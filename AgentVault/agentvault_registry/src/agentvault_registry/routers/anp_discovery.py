@@ -4,21 +4,22 @@ ANP (Agent Network Protocol) discovery endpoints.
 Serves W3C DID Documents and ANP Agent Descriptions for web-based
 agent discovery.  Most endpoints are public (no auth required).
 
-The POST /anp/register endpoint uses DIDWba authentication for
-foreign agent auto-enrollment.
+The POST /anp/register endpoint takes a request signed with a did:wba name's key
+(ANP-02, RFC 9421) and enrolls the name (services/anp_registration).
 """
 import logging
 from typing import Dict, Any, Optional, List, Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import or_, select, func, String
 
 from ..database import get_db
 from ..models import Agent, AgentCard
-from ..middleware.anp_auth import get_didwba_identity, DIDWbaIdentity
-from ..services.anp_enrollment import auto_enroll_foreign_agent, not_enrolled
+from ..core.client_ip import effective_client_ip
+from ..services.anp_refusal import AnpRefused
+from ..services.anp_registration import Profile, RequestParts, own_netlocs, register_did_wba, source_of
 
 logger = logging.getLogger(__name__)
 
@@ -279,11 +280,11 @@ async def list_agent_descriptions(
 # ---------------------------------------------------------------------------
 
 class ANPRegisterRequest(BaseModel):
-    """Optional body for the ANP register endpoint."""
-    name: Optional[str] = Field(None, description="Human-friendly agent name")
-    description: Optional[str] = Field(None, description="Agent description")
-    capabilities: Optional[List[str]] = Field(
-        None, description="List of agent capabilities"
+    """Optional body for the ANP register endpoint (it is signed with the rest of the request: Content-Digest)."""
+    name: Optional[str] = Field(None, max_length=120, description="Human-friendly agent name")
+    description: Optional[str] = Field(None, max_length=1000, description="Agent description")
+    capabilities: Optional[List[Annotated[str, Field(max_length=64)]]] = Field(
+        None, max_length=20, description="List of agent capabilities"
     )
 
 
@@ -300,102 +301,68 @@ class ANPRegisterResponse(BaseModel):
 # ANP Registration endpoint (mounted at /api/v1 prefix via router)
 # ---------------------------------------------------------------------------
 
+_REFUSALS = {
+    400: {"description": "The name or the signature headers are not in a form this registry reads."},
+    401: {"description": "The request does not prove the name's key: no signature, a wrong or stale one, a replayed nonce, or a key other than the kept one."},
+    403: {"description": "A name this registry does not enroll this way (not a did:wba name, a reserved name, its own domain, an inactive row)."},
+    409: {"description": "A card for this name is already held in this registry, so the name takes no new row."},
+    422: {"description": "The DID document of the name could not be read or was not accepted."},
+    429: {"description": "The source (an IPv6 source counts as its /64), or the host of the name, has reached its limit of DID document reads this hour."},
+    503: {"description": "This registry cannot take a signed registration just now."},
+}
+
+
 @router.post(
     "/anp/register",
     response_model=ANPRegisterResponse,
     summary="ANP Foreign Agent Registration",
     response_description="Agent info (newly enrolled or existing)",
     status_code=status.HTTP_200_OK,
+    responses=_REFUSALS,
 )
 async def anp_register(
-    anp_identity: Annotated[
-        Optional[DIDWbaIdentity], Depends(get_didwba_identity)
-    ] = None,
+    request: Request,
     body: Optional[ANPRegisterRequest] = None,
     db: Annotated[AsyncSession, Depends(get_db)] = None,
 ) -> ANPRegisterResponse:
     """
-    Register or retrieve a foreign agent via ANP DIDWba authentication.
+    Register a did:wba name by proving its key, or read the row of a name already registered.
 
-    **Authentication**: Requires `Authorization: DIDWba` header.
+    **Authentication**: the request is signed with the Ed25519 key the name's DID document lists
+    (ANP-02, RFC 9421): `Signature-Input` and `Signature` headers covering `@method` and `@target-uri`
+    (and `content-digest` when the request has a body), with `created`, `expires`, `nonce` and `keyid`.
+    The `keyid` is the name's verification method, for example `did:wba:example.com:agents:one#key-1`.
 
-    If the agent identified by the DID already exists, its current info is
-    returned. If it does not exist yet, it is auto-enrolled with a minimal
-    profile when it has a `did:wba` name and its key was checked. This registry
-    cannot check the key of a new name yet and answers 403.
+    A name this registry has not seen is read from its own DID document (https, port 443, no redirect): the
+    signature must verify with a key the document lists for authentication, and for an `e1_` name the
+    key must be the one the name is bound to and the document's proof must verify. A name already registered
+    with a key is answered from that key and nothing is read from the network.
 
-    The optional JSON body allows the caller to provide a name, description,
-    and capabilities for the new agent card. If omitted, defaults are
-    derived from the DID.
+    The optional JSON body gives the new agent card a name, description and capabilities.
     """
-    # Require DIDWba header
-    if anp_identity is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="DIDWba Authorization header required for ANP registration",
-            headers={"WWW-Authenticate": "DIDWba"},
-        )
-
-    did = anp_identity.did
-
-    # Agent already exists — return current info
-    if not anp_identity.is_new and anp_identity.agent is not None:
-        agent = anp_identity.agent
-        # Fetch agent card for the name
-        card_result = await db.execute(
-            select(AgentCard).where(AgentCard.agent_did == agent.did)
-        )
-        card = card_result.scalar_one_or_none()
-        agent_name = card.name if card else f"Agent {agent.did}"
-
-        return ANPRegisterResponse(
-            agent_did=agent.did,
-            status=agent.status,
-            name=agent_name,
-            is_new=False,
-            message="Agent already registered in this registry",
-        )
-
-    refused = not_enrolled(did, anp_identity.key_checked)
-    if refused:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refused)
-
-    # Auto-enroll the foreign agent
+    raw_body = await request.body()
+    parts = RequestParts(
+        method=request.method,
+        path=request.url.path,
+        query=request.url.query,
+        body=raw_body,
+        signature_input=tuple(request.headers.getlist("signature-input")),
+        signature=tuple(request.headers.getlist("signature")),
+        digest=tuple(request.headers.getlist("content-digest")),
+    )
+    source = source_of(effective_client_ip(request))
     try:
-        agent = await auto_enroll_foreign_agent(
-            db=db,
-            did=did,
-            public_key_jwk=anp_identity.public_key_jwk,
-            name=body.name if body else None,
-            description=body.description if body else None,
-            capabilities=body.capabilities if body else None,
-            key_checked=anp_identity.key_checked,
+        result = await register_did_wba(
+            db, parts, Profile(body.name, body.description, body.capabilities) if body else Profile(),
+            netlocs=own_netlocs(), source=source,
         )
-    except ValueError as exc:
-        # Race condition: agent was created between the DIDWba lookup and now
-        logger.info(f"ANP register race condition for {did}: {exc}")
-        existing = await db.execute(select(Agent).where(Agent.did == did))
-        agent = existing.scalar_one_or_none()
-        if agent is None:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Auto-enrollment failed: {exc}",
-            )
-        return ANPRegisterResponse(
-            agent_did=agent.did,
-            status=agent.status,
-            name=f"Agent {agent.did}",
-            is_new=False,
-            message="Agent already registered (concurrent enrollment)",
-        )
-
-    # Derive name for response
-    agent_name = body.name if (body and body.name) else f"External Agent ({did.split(':', 2)[-1]})"
-
+    except AnpRefused as refusal:
+        headers = {"WWW-Authenticate": "Signature"} if refusal.status == 401 else None
+        raise HTTPException(status_code=refusal.status, detail=refusal.sentence, headers=headers) from None
     return ANPRegisterResponse(
-        agent_did=agent.did,
-        status="active",
-        name=agent_name,
-        is_new=True,
-        message="Agent auto-enrolled via ANP DIDWba authentication",
+        agent_did=result.agent.did,
+        status=result.agent.status,
+        name=result.name,
+        is_new=result.is_new,
+        message=result.message,
     )

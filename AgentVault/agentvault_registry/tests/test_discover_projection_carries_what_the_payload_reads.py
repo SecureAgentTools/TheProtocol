@@ -28,8 +28,9 @@ def _strip_sql_comments(sql: str) -> str:
 
 
 def _page_projection(src: str) -> str:
-    """The `SELECT … FROM base` that feeds the payload rows — comments removed."""
-    m = re.search(r"SELECT id, agent_did, name, description.*?FROM base", src, re.S)
+    """The page statement's whole select (V0688 87-SE: the outer select that joins the card back, and the inner `SELECT …
+    FROM base` that feeds it) — comments removed."""
+    m = re.search(r"SELECT pg\.\*,.*?ORDER BY pg\.rn", src, re.S)
     assert m, "the discover page query moved — find it before trusting this gate"
     return _strip_sql_comments(m.group(0))
 

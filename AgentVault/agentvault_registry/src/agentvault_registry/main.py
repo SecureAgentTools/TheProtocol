@@ -1469,6 +1469,10 @@ def create_app() -> FastAPI:
     # f052: Agent mTLS enrollment + monitoring endpoints (IRONHAND)
     from agentvault_registry.routers import agent_mtls
     app.include_router(agent_mtls.router)
+    app.include_router(agent_mtls.owner_router)        # V0688 87-HK
+    from agentvault_registry.routers import agent_key   # V0688 87-KS: the key an agent signs in with, its owner's acts
+    app.include_router(agent_key.router)
+    app.include_router(agent_key.owner_router)
     app.include_router(agent_mtls.admin_router)
     app.include_router(agent_mtls.federation_router)   # §OPLANE: the operator proxies on the federation lane
     logger.info("IRONHAND endpoints enabled: /api/v1/agent/*, /api/v1/admin/ironhand/* (+ /api/v1/federation/ironhand/*)")
@@ -1696,8 +1700,9 @@ def create_app() -> FastAPI:
         if hit and _time.time() - hit["ts"] < 30:
             return hit["data"]
         try:
-            async with _httpx.AsyncClient(timeout=5.0) as client:
-                r = await client.get(f"{e['public_url']}/api/v1/public/eventstore-stats", follow_redirects=False)
+            from agentvault_registry.core import peer_reader as _peer_reader
+            async with _peer_reader.client("eventstore_stats_peer", cls="D1", mode="row", timeout=5.0) as client:
+                r = await client.get(f"{e['public_url']}/api/v1/public/eventstore-stats")
             d = r.json() if r.status_code == 200 else None
             if isinstance(d, dict) and "event_counts" in d:
                 _es_peer_stats_cache[e["key"]] = {"ts": _time.time(), "data": d}
@@ -1985,6 +1990,7 @@ def create_app() -> FastAPI:
         from sqlalchemy import select as _sel, func as _sa_func
         from .models import PeerRegistry as _PR
         from .database import AsyncSessionLocal as _ASL
+        from .core.peer_credentials import admin_set as _admin_set, walk_may_retype as _walk_may_retype
 
         now = _time.time()
         # §2026-06-29 — the local topology entry showed a generic "Local Registry"
@@ -2004,10 +2010,12 @@ def create_app() -> FastAPI:
                 # get clobbered to hop=1 on every crawl, destroying the true
                 # discovery depth. BFS still reaches them by crawling the
                 # direct peers they're reachable through.
+                # V0688 87-FU2: nor a row the crawl itself wrote (its contact address says so): a row an administrator did not
+                # set is a peer's word for its address
                 rows = (await db.execute(
                     _sel(_PR).where(
                         _sa_func.lower(_PR.status) == "active",
-                        _PR.peer_type != "discovered",
+                        _admin_set(_PR),
                     )
                 )).scalars().all()
                 # V0685 85-B1: a frame of a partner root is shown (hop 1) but never walked, and nothing is walked into
@@ -2118,7 +2126,7 @@ def create_app() -> FastAPI:
         # verified with this registry's trust (SPIRE bundle and public roots), no redirect followed, and the DNS bypass
         # (a peer's name resolving to this host) verifies the certificate for the peer's NAME. The rows this crawl
         # writes back are peer rows that federation sync dials and transfer routing reads.
-        from agentvault_registry.routers.agent_locations import _crawl_client, _crawl_get
+        from agentvault_registry.routers.agent_locations import _crawl_client, _crawl_get, far_address_ok
 
         _partner_marks: set = set()
         for _pbase, _ptd in _partner_rows:
@@ -2149,9 +2157,17 @@ def create_app() -> FastAPI:
             queue.append({"domain": dk, "publicUrl": pub, "rawUrl": raw_url, "hop": 1})
 
         visited: set = set()
+        # V0688 87-CR: the registries that answered their own peers route this cycle (hop 2 and beyond: through the guard or the
+        # same-host path), each with the address (scheme and port) that answered. The write-back below makes a row only for one of these,
+        # and stores that address: a node listed under several addresses is stored under the one this walk reached, never one it did not.
+        reached: dict = {}
         MAX_HOPS = 8  # Matches trusted-registries depth — covers Seoul→Tokyo→A→SaoPaulo→... chains
 
-        async with _crawl_client(6.0) as client:
+        # V0688 87-FU2: this registry's own rows (hop 1) are dialled as they always were; every registry a peer's answer lists (hop 2
+        # and beyond) is dialled by the guarded client, which refuses a private, loopback or link-local address, and a listed IP
+        # literal that is not a public address is no registry at all. A peer on this host is listed by its name and is reached
+        # through `_crawl_get`'s bypass (this host's public address, the name as Host and as the TLS name), as before.
+        async with _crawl_client(6.0) as client, _crawl_client(6.0, far=True) as far_client:
             while queue:
                 level = [it for it in queue if it["domain"] not in visited]
                 queue = []
@@ -2159,9 +2175,10 @@ def create_app() -> FastAPI:
                     visited.add(it["domain"])
 
                 async def _fetch(it):
+                    far = it["hop"] >= 2
                     for attempt in range(2):  # initial + 1 retry
                         try:
-                            r = await _crawl_get(client, it["rawUrl"], "/api/v1/federation/peers/")
+                            r = await _crawl_get(far_client if far else client, it["rawUrl"], "/api/v1/federation/peers/", far=far)
                             if r.status_code == 200:
                                 body = r.json()
                                 if isinstance(body, dict):
@@ -2170,6 +2187,7 @@ def create_app() -> FastAPI:
                                     peers = body
                                 else:
                                     peers = []
+                                reached.setdefault(it["domain"], it["rawUrl"])
                                 return (it, peers)
                         except Exception:
                             if attempt == 0:
@@ -2182,7 +2200,7 @@ def create_app() -> FastAPI:
                     for peer in peers:
                         raw = (peer.get("base_url") or peer.get("url") or "").rstrip("/")
                         pub = _topo_public_url(raw)
-                        if not pub:
+                        if not pub or not far_address_ok(raw):
                             continue
                         dk = _topo_domain_key(pub)
                         if not dk:
@@ -2253,6 +2271,7 @@ def create_app() -> FastAPI:
         # hour (deduped via idempotency_key) when any rows changed.
         _wb_updated = 0
         _wb_inserted = 0
+        _wb_unreached = 0
         try:
             import datetime as _dt_wb
             now_utc = _dt_wb.datetime.now(_dt_wb.timezone.utc)
@@ -2312,6 +2331,7 @@ def create_app() -> FastAPI:
                 # lacked the slug and PUBLIC_URL — the two things a cloud operator is listed by — so every fresh
                 # operator inserted ITSELF as a discovered peer at every boot and dialed itself each cycle.
                 from agentvault_registry.core.operator_names import topology_self_names as _topo_self_names
+                from agentvault_registry.core import crawl_rows as _crawl_rows_mod
                 _self_names = _topo_self_names(dict(_os.environ), local_name)
 
                 for reg in out.get("registries", []):
@@ -2384,18 +2404,19 @@ def create_app() -> FastAPI:
                             existing.peer_type = 'cloud_operator'
                             changed = True
                         # Tag as 'discovered' only if still on the default, not a
-                        # cloud op, and we found it via BFS.
-                        elif (
-                            hop >= 2
-                            and existing.peer_type == 'direct_peer'
-                            and existing.discovered_at is None
-                            and not _is_cloud_op
-                        ):
+                        # cloud op, and we found it via BFS. V0688 87-FU2: and only a row a crawl
+                        # wrote (its contact address says so): a row an administrator set keeps its
+                        # type, so it keeps the credentials a `discovered` row does not get.
+                        elif _walk_may_retype(existing, hop, cloud_operator=_is_cloud_op):
                             existing.peer_type = 'discovered'
                             existing.discovered_at = now_utc
                             changed = True
                         if changed:
                             _wb_updated += 1
+                    elif hop >= 2 and public_url and admin_dev_row is not None and dk not in reached:
+                        # V0688 87-CR: listed by a peer and not reached by this walk: no row (the peer's word is no reason to write one)
+                        _wb_unreached += 1
+                        _crawl_rows_mod.count_write_refused("topology", "unreached")
                     elif hop >= 2 and public_url and admin_dev_row is not None:
                         # INSERT — cloud op rows land in 'cloud_operator' directly.
                         # New discoveries are fresh by definition (we just saw them),
@@ -2404,7 +2425,8 @@ def create_app() -> FastAPI:
                         db_wb.add(_PR(
                             owner_developer_id=admin_dev_row,
                             name=name,
-                            base_url=federation_url,   # §FRAMELIC row 157 — dialable, not display
+                            # The address the walk reached (V0688 87-CR), else the listing: a dialable address, not a display one (§FRAMELIC row 157).
+                            base_url=reached.get(dk) or federation_url,
                             admin_contact_email='bfs-discovered@theprotocol.cloud',
                             status='ACTIVE',
                             discovery_auth_info={},
@@ -2416,6 +2438,8 @@ def create_app() -> FastAPI:
                         ))
                         _wb_inserted += 1
                 await db_wb.commit()
+                if _wb_inserted:
+                    await _crawl_rows_mod.announce()   # V0688 87-CR: every worker decides the new row's host as a crawl's from now on
         except Exception as _wb_exc:
             logger.warning(f"[topology] DB writeback failed (non-fatal): {_wb_exc}")
 
@@ -3891,7 +3915,10 @@ def create_app() -> FastAPI:
             already_relayed = request.headers.get("X-Showcase-Relay") == "1"
             if relay_base and (unreachable or cannot_pay) and not already_relayed:
                 try:
-                    async with _hx.AsyncClient(timeout=35.0) as _relay:
+                    # V0688 87-FU2: the hosting frame's public showcase rail, named by this deployment (SHOWCASE_RELAY_URL); its answer is
+                    # read under the reader's cap, in the 35 s the call always had
+                    from agentvault_registry.core import peer_reader
+                    async with peer_reader.client("showcase_relay", cls="A1", mode="guarded", timeout=35.0, total_seconds=35.0) as _relay:
                         rr = await _relay.post(
                             f"{relay_base}/api/v1/public/showcase/call",
                             json={"service": service, "input": input_data, "task_type": task_type},
@@ -5043,6 +5070,11 @@ def create_app() -> FastAPI:
             except Exception as _pw_exc:
                 logger.debug(f"Federation topology pre-warm skipped: {_pw_exc}")
         asyncio.create_task(_prewarm_topology())
+
+        # V0688 87-CR: the outbound guard's own-address set is held, and said once in the log and the gauge, before the first request that
+        # needs it (core/own_addresses)
+        from .core import own_addresses as _own_addresses
+        asyncio.create_task(_own_addresses.warm())
 
         # 2026-05-06 — sandbox canary auto-onboard + re-fund.
         # Only runs on registry-test (sandbox A mainframe). Idempotent — safe

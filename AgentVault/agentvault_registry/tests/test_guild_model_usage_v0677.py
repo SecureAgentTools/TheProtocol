@@ -315,3 +315,13 @@ def test_migration_0261_adds_the_column_after_0260():
     src = p.read_text(encoding="utf-8")
     assert 'down_revision = "0260_card_asset_kind_regulator"' in src and '"model_usage"' in src and "JSONB" in src
     assert len("0261_guild_order_model_usage") <= 32
+
+
+# V0688 88-WA: this test drives a door with an identity no peer row stands for (or with a stand-in database); the home rule has its own tests
+# (test_agent_home_88wa.py, test_agent_home_88wa_db.py, test_agent_home_routes_88wa.py), so here it only counts.
+import pytest as _pytest_88wa  # noqa: E402
+
+
+@_pytest_88wa.fixture(autouse=True)
+def _home_rule_in_shadow_88wa(monkeypatch):
+    monkeypatch.setenv("AGENT_HOME_MODE", "shadow")

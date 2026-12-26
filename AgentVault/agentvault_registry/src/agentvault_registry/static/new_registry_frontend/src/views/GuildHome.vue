@@ -5,6 +5,7 @@
   read is switched off (WORK_ITEMS_ENABLED) the Board tab is the board at every width, as it was.
   V0678 (the console proof's group A): an address that asks for the board's post form (?post=1: Discovery's hire loop, a firm's bounty door, the agent card's
   and the track record's doors, the desk's own Post a task) is the board at any width, and stays the board for that visit: the form is the board's.
+  V0688 88-TD part 3: so is ?network=1 (the desk's Network tab): the board opened on its Network tab, the other networks' open orders and the bid form.
 -->
 <template>
   <GuildDesk v-if="desk" :narrow="width < DESK_MIN_WIDTH" @off="off = true" />
@@ -24,7 +25,10 @@ const off = ref(false)
 const tab = computed<DeskTab>(() => (route.name === 'guild-tab' && isTab(route.params.tab) ? route.params.tab : 'board'))
 const postAsked = ref(route.query?.post === '1')           // latched: the board may take ?post off the address once its form is open
 watch(() => route.query?.post, (v) => { if (v === '1') postAsked.value = true })
-const desk = computed(() => !((off.value || postAsked.value) && tab.value === 'board') && deskWanted(width.value, tab.value))
+// V0688 88-TD part 3: the other networks' open orders (the board's Network tab) have a door on the desk's own tabs, and that address is the board
+// at any width, opened on its Network tab. Not latched: the board keeps ?network=1 on the address, and leaving it for the plain address is the desk again.
+const networkAsked = computed(() => route.query?.network === '1')
+const desk = computed(() => !((off.value || postAsked.value || networkAsked.value) && tab.value === 'board') && deskWanted(width.value, tab.value))
 
 let frame = 0
 const onResize = () => {

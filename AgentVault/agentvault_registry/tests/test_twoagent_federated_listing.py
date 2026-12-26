@@ -73,7 +73,7 @@ class _Client:
 
 
 async def _run_peer_query(monkeypatch, **filters):
-    monkeypatch.setattr(fh.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(fh.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: _Client(**cfg))
     monkeypatch.setattr(fh.svid_client, "get_spiffe_id", lambda: "spiffe://test/registry")
     import agentvault_registry.routers.teg_integration as ti
     monkeypatch.setattr(ti, "_to_internal_mtls_url", lambda u: u)

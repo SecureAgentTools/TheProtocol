@@ -1033,7 +1033,6 @@ class InvitationService:
         await _emit_org_event("OrganizationMemberInvited", organization_id, {
             "org_id": organization_id,
             "invitation_id": invitation.id,
-            "email": email,
             "role": role,
             "invited_by": invited_by_id,
             "invitee_developer_id": invitee_developer_id,

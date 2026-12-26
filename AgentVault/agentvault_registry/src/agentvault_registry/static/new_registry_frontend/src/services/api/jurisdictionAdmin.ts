@@ -91,7 +91,7 @@ export interface PublicAuthorization {
 /** Parse an error body's `detail` back to an object when the RFC7807 handler
  *  stringified it, then return its blockers list (or []). */
 export function parseBlockers(err: any): any[] {
-  let detail = err?.response?.data?.detail ?? err?.detail
+  let detail = err?.response?.data?.detailObject ?? err?.response?.data?.detail ?? err?.detail   // V0688 87-FU: the client keeps the structure it turned into a sentence
   if (typeof detail === 'string' && detail.trim().startsWith('{')) {
     try { detail = JSON.parse(detail) } catch { /* keep the string */ }
   }

@@ -169,9 +169,9 @@ class ExportImportService:
         Import agent from exported configuration
         
         V0687: a DID in a file says which agent the file is about; it is never taken over. An agent keeps its DID when it
-        stands here, belongs to the importer and is to be replaced ("overwrite"); its row stays then, and what the registry
-        keeps about it (services/agent_replacement). Every other agent is new here and gets a
-        fresh DID from this registry, as one that is created does, and the report's warnings name both.
+        stands here, belongs to the importer and is to be replaced ("overwrite"); its row stays then, its credentials and what
+        the registry keeps about it (services/agent_replacement). Every other agent is new here and gets a fresh DID and
+        credentials from this registry, as one that is created does, and the report's warnings name both DIDs.
         
         Args:
             import_data: Exported agent data
@@ -227,39 +227,36 @@ class ExportImportService:
                 if refused:
                     report["errors"].append(f"Cannot overwrite agent {named}: {refused}")
                     return None, report
-                report["warnings"].append(f"Overwriting existing agent {named}")
+                report["warnings"] += [f"Overwriting existing agent {named}", agent_replacement.keeps_its_credentials(named)]
             elif conflict_resolution != "rename" and await did_is_taken(db, named):
                 # it stands here, as an agent or as the mirror of another registry's agent
                 report["errors"].append(f"Agent {named} already exists")
                 return None, report
             
-            # ALWAYS generate a new secret, and a new client_id for a new agent; an agent that is replaced keeps its own
-            new_client_id = replaced.client_id if replaced is not None else f"agent_{str(uuid.uuid4())[:8]}"
-            new_client_secret = secrets.token_urlsafe(32)
+            # A new agent gets credentials of its own; one that is replaced keeps those it has
+            new_client_id = f"agent_{str(uuid.uuid4())[:8]}" if replaced is None else None
             
             if dry_run:
                 report["success"] = True
                 report["agent_did"] = named if replaced is not None else None   # a new agent's DID is given when it is imported
                 if replaced is None:
                     report["warnings"].append(f"{named} would be imported as a new agent, with a DID given by this registry")
+                    report["new_credentials"] = {
+                        "client_id": new_client_id,
+                        "note": "These would be the new credentials (dry run)"
+                    }
                 report["warnings"].append("Dry run - no data was actually imported")
-                report["new_credentials"] = {
-                    "client_id": new_client_id,
-                    "note": "These would be the new credentials (dry run)"
-                }
                 return None, report
             
-            # Hash the client secret
-            from agentvault_registry.security import hash_password
-            hashed_secret = hash_password(new_client_secret)
-            
+            in_use = set()                          # versions of the agent that stay as they are
             if replaced is not None:
                 # V0687 87-IM: the agent's row stays; what the export carries of the owner's parts takes their place
                 agent = replaced
-                await agent_replacement.replace(
-                    db, agent, hashed_client_secret=hashed_secret, public_key_jwk=agent_data.get("public_key_jwk"),
-                    carried={part: import_data.get(part) for part in ("capabilities", "endpoints", "tags", "versions")})
+                in_use = await agent_replacement.make_room(
+                    db, agent.did, {part: import_data.get(part) for part in ("capabilities", "endpoints", "tags", "versions")})
             else:
+                from agentvault_registry.security import hash_password
+                new_client_secret = secrets.token_urlsafe(32)
                 did = await mint_unique_agent_did(db, "cos" if named.startswith("did:cos:") else "theprotocol", site="import")
                 report["warnings"].append(f"{named} is imported as a new agent with the DID {did}")
                 # §pass51 Phase 1 triage (2026-05-20):
@@ -273,7 +270,7 @@ class ExportImportService:
                 agent = Agent(
                     did=did,
                     client_id=new_client_id,  # ALWAYS use new client_id to avoid duplicates
-                    hashed_client_secret=hashed_secret,  # New secret for security
+                    hashed_client_secret=hash_password(new_client_secret),
                     creator_developer_id=developer_id,
                     public_key_jwk=agent_data.get("public_key_jwk"),
                     status="active",   # what the file says of it is not read: a status is this registry's to give
@@ -329,6 +326,9 @@ class ExportImportService:
                 report["statistics"]["tags_imported"] += 1
 
             for version in (import_data.get("versions") or []):
+                if version["version"] in in_use:
+                    report["warnings"].append(f"Version {version['version']} stays as it is: it is the agent's current version or a deployment names it")
+                    continue
                 await self._import_version(agent.did, version, db)
                 report["statistics"]["versions_imported"] += 1
             
@@ -346,12 +346,12 @@ class ExportImportService:
             
             report["success"] = True
             report["agent_did"] = agent.did
-            # Include the new credentials in the report for the user
-            report["new_credentials"] = {
-                "client_id": new_client_id,
-                "client_secret": new_client_secret,  # Only shown once, on creation
-                "note": "Save these credentials securely - the secret cannot be retrieved again"
-            }
+            if replaced is None:
+                report["new_credentials"] = {
+                    "client_id": new_client_id,
+                    "client_secret": new_client_secret,  # Only shown once, on creation
+                    "note": "Save these credentials securely - the secret cannot be retrieved again"
+                }
             
             return agent, report
             
@@ -483,7 +483,22 @@ class ExportImportService:
         db: AsyncSession
     ):
         """Import agent card"""
-        # Create card_data JSON with agent information
+        # §MCPTEST30 (2026-10-01): the card is LINKED to its agent. It carried the DID only inside its JSON, so every
+        # reader that joins on agent_cards.agent_did (discovery, the card rails, an agent's deletion) saw an agent
+        # with no card, and deleting the agent left its card active (sandbox: 296 such cards, 85 for revoked agents).
+        # agent_did is unique, so an overwrite updates the agent's own card in place rather than joining it by a second.
+        now = datetime.now(timezone.utc)
+        existing = await self._linked_card(agent_did, db, lock=True)
+        if existing is not None:
+            # V0688 87-KS: an export carries a few of a card's fields. What it carries takes its place; the rest of the card stays
+            carried = {k: card_data[k] for k in ("name", "description", "tags", "website", "logo_url") if card_data.get(k) is not None}
+            existing.card_data = {"humanReadableId": agent_did, **(existing.card_data or {}), **carried, "did": agent_did}
+            existing.name = carried.get("name", existing.name)
+            existing.description = carried.get("description", existing.description)
+            existing.developer_id = developer_id
+            existing.is_active = True
+            existing.updated_at = now
+            return
         import_card_data = {
             "did": agent_did,
             "humanReadableId": agent_did,
@@ -493,21 +508,6 @@ class ExportImportService:
             "website": card_data.get("website"),
             "logo_url": card_data.get("logo_url")
         }
-        
-        # §MCPTEST30 (2026-10-01): the card is LINKED to its agent. It carried the DID only inside its JSON, so every
-        # reader that joins on agent_cards.agent_did (discovery, the card rails, an agent's deletion) saw an agent
-        # with no card, and deleting the agent left its card active (sandbox: 296 such cards, 85 for revoked agents).
-        # agent_did is unique, so an overwrite updates the agent's own card in place rather than joining it by a second.
-        now = datetime.now(timezone.utc)
-        existing = await self._linked_card(agent_did, db)
-        if existing is not None:
-            existing.card_data = import_card_data
-            existing.name = card_data.get("name", "Imported Agent")
-            existing.description = card_data.get("description", "")
-            existing.developer_id = developer_id
-            existing.is_active = True
-            existing.updated_at = now
-            return
         agent_card = AgentCard(
             id=uuid.uuid4(),  # Generate UUID for the card
             agent_did=agent_did,
@@ -680,9 +680,11 @@ class ExportImportService:
         current_major = self.EXPORT_VERSION.split(".")[0]
         return export_major == current_major
     
-    async def _linked_card(self, agent_did: str, db: AsyncSession) -> Optional[AgentCard]:
-        """The card whose agent_did column names this agent: the link every reader of a card joins on."""
-        result = await db.execute(select(AgentCard).where(AgentCard.agent_did == agent_did))
+    async def _linked_card(self, agent_did: str, db: AsyncSession, lock: bool = False) -> Optional[AgentCard]:
+        """The card whose agent_did column names this agent: the link every reader of a card joins on. `lock`: to write it, so that nobody
+        else's change of the card is lost between this read and the write."""
+        card = select(AgentCard).where(AgentCard.agent_did == agent_did)
+        result = await db.execute(card.with_for_update().execution_options(populate_existing=True) if lock else card)
         return result.scalars().first()
 
     async def _unlinked_cards_of(self, developer_id: int, db: AsyncSession) -> List[AgentCard]:

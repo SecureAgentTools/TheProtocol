@@ -31,6 +31,13 @@ THE RULE
     refused there too. A client built with allow_private=True (V0662: a frame's trust-bundle dial to a same-host peer,
     where the frame opts in) lets the same private ranges through, and only those.
 
+  * This host's own public address is a public address too, and behind it sit the ports the host publishes. A request that
+    resolves to an address of this host (core/own_addresses) is made only to the two web ports (443, 8443), where a sibling
+    on this host is served; on any other port it is refused (reason "own_port"). A client built with own_ports=True (V0688:
+    a frame's SPIRE bundle endpoint is a published port, and the bundle dial of the invitation intake and approve is the one
+    place that asks) may dial those ports. Every request to this host's own address, dialled or refused, is counted in
+    registry_outbound_own_address_total{site, port, outcome} (port: 443, 8443 or other).
+
 Addresses an operator sets (the environment, admin peer rows) are not what this guards; they keep their own clients.
 
 FOR A CALL SITE
@@ -59,13 +66,14 @@ from typing import Any, List, Optional, Tuple, Union
 import httpx
 
 from .. import input_validators as _input_validators
+from . import own_addresses as _own
 from .tls_client import client_cert_verify
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "Destination", "GuardedClient", "GuardedTransport", "OutboundRefused", "REASONS", "SANDBOX_PRIVATE_ENV",
-    "address_refusal", "guarded_client", "guarded_request", "inspect_destination", "record_refusal",
+    "OUTBOUND_OWN_ADDRESS_TOTAL", "address_refusal", "count_own", "guarded_client", "guarded_request", "inspect_destination", "record_refusal",
     "sandbox_private_allowed",
 ]
 
@@ -83,6 +91,7 @@ REASONS = (
     "private",         # 10/8, 172.16/12, 192.168/16, fc00::/7
     "non_global",      # any other address that is not public: shared, documentation, benchmarking, reserved, ...
     "redirect_limit",  # one redirect more than the caller allows
+    "own_port",        # this host's own address, on a port other than 443 and 8443 (V0688)
 )
 
 # A request extension the guard sets on a redirect it follows, so a refusal can say which hop it was.
@@ -112,6 +121,27 @@ try:  # pragma: no cover - import guard, as elsewhere in this codebase
     )
 except Exception:  # pragma: no cover - metrics never decide a fetch
     OUTBOUND_REFUSED_TOTAL = None
+
+
+try:  # pragma: no cover - import guard, as above
+    OUTBOUND_OWN_ADDRESS_TOTAL = _Counter(
+        "registry_outbound_own_address_total",
+        "Outbound requests to this host's own address, by calling site, port class (443, 8443 or other) and outcome (dialled or refused)",
+        ["site", "port", "outcome"],
+    )
+except Exception:  # pragma: no cover - metrics never decide a fetch
+    OUTBOUND_OWN_ADDRESS_TOTAL = None
+
+
+def count_own(site: str, port: Any, outcome: str) -> None:
+    """One request to this host's own address, counted under its site, port class and outcome ("dialled": it went to the connection;
+    "refused": it did not). The label sets are fixed (a caller chooses the port, the module the outcome)."""
+    if OUTBOUND_OWN_ADDRESS_TOTAL is not None:
+        try:
+            OUTBOUND_OWN_ADDRESS_TOTAL.labels(site=_site_name(site), port=_own.port_class(port),
+                                              outcome="dialled" if outcome == "dialled" else "refused").inc()
+        except Exception:  # never let bookkeeping change the decision
+            pass
 
 
 def _count_refusal(site: str, reason: str) -> None:
@@ -245,6 +275,7 @@ class Destination:
     addresses: Tuple[str, ...] = ()
     resolved: bool = False
     literal: bool = False
+    own: bool = False      # an address this host answers on (core/own_addresses) is among `addresses`
 
 
 async def _resolve(name: str, port: int, timeout: Optional[float]) -> List[_Address]:
@@ -275,7 +306,18 @@ def _connect_form(ip: _Address) -> str:
     return str(ip)
 
 
-async def _decide(url: httpx.URL, timeout: Optional[float], allow_private: bool = False) -> Destination:
+async def _own_verdict(port: int, addresses: Tuple[str, ...], own_ports: bool) -> Tuple[bool, Optional[str]]:
+    """(an address of this host is among `addresses`, the refusal that follows): own addresses are dialled on the two web ports, and on
+    any other only by a client built with own_ports."""
+    own = await _own.own_addresses()
+    if not own or not any(_own.is_own(a, own) for a in addresses):
+        return False, None
+    if port in _own.SAME_HOST_PORTS or own_ports:
+        return True, None
+    return True, "own_port"
+
+
+async def _decide(url: httpx.URL, timeout: Optional[float], allow_private: bool = False, own_ports: bool = False) -> Destination:
     scheme = (url.scheme or "").lower()
     try:
         host = url.raw_host.decode("ascii").lower()
@@ -289,7 +331,10 @@ async def _decide(url: httpx.URL, timeout: Optional[float], allow_private: bool 
     literal = _as_address(host)
     if literal is not None:
         reason = _refusal_here(literal, allow_private)
-        return Destination(host, port, reason, () if reason else (str(literal),), True, True)
+        if reason:
+            return Destination(host, port, reason, (), True, True)
+        is_own, reason = await _own_verdict(port, (str(literal),), own_ports)
+        return Destination(host, port, reason, () if reason else (str(literal),), True, True, is_own)
     name = host[:-1] if host.endswith(".") else host
     if not name:
         return Destination(host, port, "malformed")
@@ -307,18 +352,22 @@ async def _decide(url: httpx.URL, timeout: Optional[float], allow_private: bool 
         a = _connect_form(ip)
         if a not in addresses:
             addresses.append(a)
-    return Destination(host, port, None, tuple(addresses), True, False)
+    is_own, reason = await _own_verdict(port, tuple(addresses), own_ports)
+    if reason:
+        return Destination(host, port, reason, (), True, False, True)
+    return Destination(host, port, None, tuple(addresses), True, False, is_own)
 
 
 async def inspect_destination(url: Union[str, httpx.URL], *,
-                              timeout: Optional[float] = RESOLVE_TIMEOUT_SEC, allow_private: bool = False) -> Destination:
+                              timeout: Optional[float] = RESOLVE_TIMEOUT_SEC, allow_private: bool = False,
+                              own_ports: bool = False) -> Destination:
     """What the guard would decide about `url`. The name is resolved; nothing is fetched, counted or logged. A lookup
     that does not answer within `timeout` raises TimeoutError (neither a refusal nor an empty answer)."""
     try:
         u = url if isinstance(url, httpx.URL) else httpx.URL(str(url))
     except Exception:
         return Destination("", 0, "malformed")
-    return await _decide(u, timeout, allow_private)
+    return await _decide(u, timeout, allow_private, own_ports)
 
 
 # --- the transport and the client --------------------------------------------------------------------------------
@@ -344,7 +393,7 @@ class GuardedTransport(httpx.AsyncBaseTransport):
 
     def __init__(self, site: str, *, inner: Optional[httpx.AsyncBaseTransport] = None, verify: Any = True,
                  cert: Any = None, trust_env: bool = True, limits: httpx.Limits = _DEFAULT_LIMITS,
-                 max_addresses: int = MAX_ADDRESSES_TRIED, allow_private: bool = False) -> None:
+                 max_addresses: int = MAX_ADDRESSES_TRIED, allow_private: bool = False, own_ports: bool = False) -> None:
         self.site = _site_name(site)
         # V0662: a connection layer the guard is HANDED (a caller's long-lived client's transport) is the caller's to
         # close; the guard closes only one it built
@@ -353,17 +402,22 @@ class GuardedTransport(httpx.AsyncBaseTransport):
             verify=client_cert_verify(verify, cert), cert=cert, trust_env=trust_env, limits=limits)
         self._max_addresses = max(1, int(max_addresses))
         self._allow_private = bool(allow_private)
+        self._own_ports = bool(own_ports)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         hop = "redirect" if request.extensions.get(HOP_EXTENSION) == "redirect" else "first"
         try:
-            dest = await _decide(request.url, _resolve_timeout(request), self._allow_private)
+            dest = await _decide(request.url, _resolve_timeout(request), self._allow_private, self._own_ports)
         except TimeoutError:
             raise httpx.ConnectTimeout("the destination's name did not resolve in time", request=request)
         if dest.refusal is not None:
+            if dest.refusal == "own_port":
+                count_own(self.site, dest.port, "refused")
             raise _refuse(self.site, dest.refusal, hop, request)
         if not dest.addresses:
             raise httpx.ConnectError("the destination's name resolves to no address", request=request)
+        if dest.own:
+            count_own(self.site, dest.port, "dialled")
         headers = request.headers.copy()
         headers["Connection"] = "close"
         if dest.literal:
@@ -386,14 +440,22 @@ class GuardedTransport(httpx.AsyncBaseTransport):
             await self._inner.aclose()
 
 
-class GuardedClient(httpx.AsyncClient):
+# The client class is httpx's own. A test that stands in for httpx.AsyncClient with a function while this module is first
+# imported must not make that function a base class: the class is then taken from where httpx defines it.
+if isinstance(httpx.AsyncClient, type):
+    AsyncClientBase = httpx.AsyncClient
+else:  # pragma: no cover - only under a test's stand-in
+    from httpx._client import AsyncClient as AsyncClientBase
+
+
+class GuardedClient(AsyncClientBase):
     """An httpx.AsyncClient whose every request goes through GuardedTransport(site). It takes the client's keyword
     arguments (timeout, headers, auth, base_url, ...) and verify, cert, trust_env and limits for its connections. It
     never follows a redirect by itself: fetch(..., max_redirects=n) follows up to n, each hop checked."""
 
     def __init__(self, site: str, *, inner: Optional[httpx.AsyncBaseTransport] = None, verify: Any = True,
                  cert: Any = None, trust_env: bool = True, limits: httpx.Limits = _DEFAULT_LIMITS,
-                 allow_private: bool = False, **kwargs: Any) -> None:
+                 allow_private: bool = False, own_ports: bool = False, **kwargs: Any) -> None:
         for name in ("transport", "mounts", "proxy", "proxies", "app"):
             if name in kwargs:
                 raise TypeError(f"a guarded client takes no {name}=: every request goes through its guarded transport")
@@ -402,7 +464,7 @@ class GuardedClient(httpx.AsyncClient):
         if kwargs.pop("follow_redirects", False) or "max_redirects" in kwargs:
             raise ValueError(_NO_AUTOMATIC_REDIRECTS)
         transport = GuardedTransport(site, inner=inner, verify=verify, cert=cert, trust_env=trust_env, limits=limits,
-                                     allow_private=allow_private)
+                                     allow_private=allow_private, own_ports=own_ports)
         self.site = transport.site
         super().__init__(transport=transport, follow_redirects=False, **kwargs)
 

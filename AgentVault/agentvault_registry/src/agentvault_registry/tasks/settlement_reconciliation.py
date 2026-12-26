@@ -20,6 +20,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 import httpx
+from ..core import peer_reader
 from ..es_ssl_helper import get_httpx_verify
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -458,7 +459,7 @@ async def _retry_slash_request(
             payload["referenced_attestations"] = cited   # V0685 85-SR: as the first request carried them
 
         try:
-            async with httpx.AsyncClient(**client_config) as client:
+            async with peer_reader.client("settlement_slash_retry", cls="A1", mode="row", **client_config) as client:
                 resp = await client.post(
                     slash_endpoint, json=payload,
                     headers={"Content-Type": "application/json"}

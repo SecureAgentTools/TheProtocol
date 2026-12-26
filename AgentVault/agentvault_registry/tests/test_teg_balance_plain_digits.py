@@ -32,7 +32,7 @@ def _client(monkeypatch, teg_balance):
         async def get(self, *a, **k):
             return _R(200, {"agent_id": "did:theprotocol:probe", "balance": teg_balance})
 
-    async def _token(agent_id, agent_did):
+    async def _token(agent_id, agent_did, **_kw):
         return "teg-token"
 
     monkeypatch.setattr(T, "_get_teg_client", lambda: _TegClient())

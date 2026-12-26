@@ -25,7 +25,9 @@ from .. import models, schemas
 from ..database import get_db
 from ..crud import crud_peer_registry
 from ..identity import svid_client
-from ..core.federation_auth import require_peer_registry_identity, FEDERATION_INTERNAL_SECRET
+from ..core.federation_auth import require_peer_registry_identity, FEDERATION_INTERNAL_SECRET, _refuse_an_agent
+from ..services import agent_home as _home
+from ..services.agent_home_routes import PROBE_RULE, PROBE_WHY, asks_agent_home
 from ..core.mtls_auth import get_client_spiffe_id, TRUSTED_SPIFFE_DOMAINS
 from ..core.client_ip import is_internal_request
 from .. import security
@@ -349,6 +351,7 @@ async def _get_operator_location(db: AsyncSession) -> Optional[dict]:
 
 
 @router.post("/ironhand-probe")
+@asks_agent_home("source_did", via="rule", through=PROBE_RULE, why=PROBE_WHY)   # D4
 async def federation_ironhand_probe(
     body: dict,
     db: AsyncSession = Depends(get_db),
@@ -369,8 +372,9 @@ async def federation_ironhand_probe(
     local-fire core /admin/ironhand/probe uses. Body: {source_did?, target_did, amount?}.
     The fire is low + one-way → Δ-safe. Auth: validated peer registry SVID (mTLS).
     """
-    from agentvault_registry.routers.agent_mtls import _fire_probe_core
+    from agentvault_registry.routers.agent_mtls import _fire_probe_core, probe_rate_gate
     logger.info(f"[FED ironhand-probe] peer={spiffe_id} source={(body or {}).get('source_did')}")
+    await probe_rate_gate(spiffe_id)   # V0688 88-WA (D4): at most 30 an hour per calling registry; the source is checked in _fire_probe_core
     return await _fire_probe_core(db, body or {})
 
 
@@ -1286,6 +1290,7 @@ async def get_registry_cards_for_sync(
 
 
 @router.post("/sync-request", response_model=FederationSyncResponse)
+@asks_agent_home("cards", via="origin", through=("crud.crud_peer_registry:upsert_agent_cards_from_peer",))   # F10: crud_peer_registry.upsert_agent_cards_from_peer records the origin by agent_home's rule
 async def receive_sync_request(
     sync_request: FederationSyncRequest,
     db: AsyncSession = Depends(get_db),  # P1-002: Fixed Session → AsyncSession
@@ -1476,6 +1481,7 @@ async def require_sync_trigger_identity(
     except HTTPException:
         spiffe_id = None
     if spiffe_id:
+        _refuse_an_agent(spiffe_id)   # V0688 88-WA: the same answer for an agent's identity as every lane of the gate gives
         return await require_peer_registry_identity(spiffe_id=spiffe_id)
 
     # 2. the internal lane
@@ -1495,6 +1501,7 @@ async def require_sync_trigger_identity(
         if in_licence_namespace(fed_spiffe_id) or not any(
                 fed_spiffe_id.startswith(f"spiffe://{d}/") for d in TRUSTED_SPIFFE_DOMAINS):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Federation identity from untrusted domain")
+        _refuse_an_agent(fed_spiffe_id)   # V0688 88-WA: a declared identity is no agent's either
         return await require_peer_registry_identity(spiffe_id=fed_spiffe_id)
 
     # 3. an admin developer, through the standard gate
@@ -1651,6 +1658,7 @@ async def _fxsh_validate_router(db: AsyncSession, spiffe_id: str, router_did: st
                                 detail="router/currency mismatch against gateway directory")
     # Best-effort trust-domain bind: gateway registry_id → ACTIVE peer row → trust_domain
     # must appear in the presented SPIFFE id. Legacy rows without trust_domain only log.
+    peer = None
     try:
         reg_id = str(gateways[0].get("registry_id", "")).strip()
         peer = await _fx_route_find_active_peer(db, reg_id) if reg_id else None
@@ -1665,6 +1673,9 @@ async def _fxsh_validate_router(db: AsyncSession, spiffe_id: str, router_did: st
         raise
     except Exception as _e:  # noqa: BLE001 — bind is best-effort, never a crash path
         logger.warning(f"[fxselfheal] trust-domain bind check errored (proceeding): {_e}")
+    # V0688 88-WA: and the router is an agent of the caller (the gateway directory is the record of its home): the substring above only looked for a
+    # trust domain's name inside the identity
+    await _home.require(db, spiffe_id, router_did, route="fx-parked", recorded=[peer] if peer is not None else [])
 
 
 @router.get("/fx/ledger", summary="Internal: can this frame's ledger record a movement now (federation-authed)")
@@ -1686,6 +1697,7 @@ async def fx_ledger_state_federated(_peer_identity: str = Depends(require_peer_r
 
 
 @router.get("/fx/parked-at")
+@asks_agent_home("router_did", via="helper", through=("routers.federation_sync:_fxsh_validate_router",))   # V0688 88-WA
 async def fx_parked_at(
     router_did: str = Query(..., description="The CALLER's @fx_router DID"),
     min_age_sec: int = Query(900, ge=300, le=86400),
@@ -1701,7 +1713,7 @@ async def fx_parked_at(
     from sqlalchemy import text as _text
     rows = (await db.execute(_text(
         """
-        SELECT route_id, receiver_did, amount, currency, created_at, origin_did
+        SELECT route_id, receiver_did, amount, currency, created_at, origin_did, memo
           FROM fx_route_dead_letters
          WHERE status = 'pending'
            AND phase = 'post_conversion_remote'
@@ -1716,6 +1728,7 @@ async def fx_parked_at(
         "rows": [
             {"route_id": r["route_id"], "receiver_did": r["receiver_did"],
              "amount": str(r["amount"]), "currency": r["currency"], "origin_did": r["origin_did"],
+             "memo": r["memo"],   # F8: the deposit reference the route carried, for the re-delivery's text
              "created_at": r["created_at"].isoformat() if r["created_at"] else None}
             for r in rows
         ],
@@ -1728,6 +1741,7 @@ class FxParkedClaimBody(BaseModel):
 
 
 @router.post("/fx/parked-claim")
+@asks_agent_home("router_did", via="helper", through=("routers.federation_sync:_fxsh_validate_router",))   # V0688 88-WA
 async def fx_parked_claim(
     body: FxParkedClaimBody,
     db: AsyncSession = Depends(get_db),
@@ -1770,6 +1784,7 @@ class FxParkedResolveBody(BaseModel):
 
 
 @router.post("/fx/parked-resolve")
+@asks_agent_home("router_did", via="helper", through=("routers.federation_sync:_fxsh_validate_router",))   # V0688 88-WA
 async def fx_parked_resolve(
     body: FxParkedResolveBody,
     db: AsyncSession = Depends(get_db),

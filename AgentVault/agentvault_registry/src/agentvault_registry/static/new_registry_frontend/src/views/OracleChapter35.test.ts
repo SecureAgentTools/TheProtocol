@@ -13,7 +13,7 @@ describe('chapter 35', () => {
     const sub = /id: '35'[^\n]*subtitle: '(\w+) Views of One System/.exec(view)
     expect(sub, 'the chapter 35 entry has a subtitle that counts the views').not.toBeNull()
     expect(sub![1].toLowerCase()).toBe(opening![1].toLowerCase())
-    expect(sub![1]).toBe('Eleven')                     // V0676 76-AX: View 11, rules, readers and regulators
+    expect(sub![1]).toBe('Twelve')                     // V0688 88-ND: View 12, a treaty between two networks (V0676 76-AX added View 11)
   })
 
   it('does not say a legacy frame still runs (Frame A was deleted)', () => {

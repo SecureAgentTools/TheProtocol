@@ -34,6 +34,7 @@ from agentvault_registry.agent_authz import (
     ALL_PERMISSIONS, DEV_DELEGATABLE_PERMISSIONS, agent_delegation_mode, agent_rbac_mode, resolve_agent_permissions,
 )
 from agentvault_registry import agent_delegation as capmod
+from agentvault_registry.core import peer_reader
 from agentvault_registry.core.federation_auth import get_federation_identity, require_peer_registry_identity
 from agentvault_registry.core.peer_credentials import PartnerRefusal
 # §auditfix (2026-07-19): every authority-changing operation on this surface writes a
@@ -42,6 +43,8 @@ from agentvault_registry.core.peer_credentials import PartnerRefusal
 # the mutation and its audit row land in ONE transaction. Security-critical records
 # (revocations, breaker) use the AWAITED emitter; routine ones keep emit_background.
 from agentvault_registry.services.admin_audit import log_ironkey_action
+from agentvault_registry.services import agent_home as _home
+from agentvault_registry.services.agent_home_routes import asks_agent_home
 from agentvault_registry.core.public_url import credential_home_url  # §FEFRAME W1
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
@@ -1085,7 +1088,7 @@ async def _enrich_foreign_live(db: AsyncSession, did: str, foreign: List[Dict[st
         try:
             target = await _resolve_peer_url(db, reg)
             cfg, fed_headers = _fed_client_config(target)
-            async with _httpx.AsyncClient(**cfg) as client:
+            async with peer_reader.client("delegation_live_status", cls="D2", mode="row", page="delegations_for_issuer", **cfg) as client:
                 r = await client.get(
                     f"{target}/api/v1/federation/ironkey/delegations-for-issuer",
                     params={"issuer_did": did}, headers=fed_headers, timeout=6)
@@ -1367,7 +1370,7 @@ async def delegate_cross_registry(
                    "issuer_did": issuer_did, "delegate_did": body.delegate_did,
                    "permissions": perms, "caveats": caveats, "expires_at": exp.isoformat(),
                    "credential": signed}
-        async with _httpx.AsyncClient(**cfg) as client:
+        async with peer_reader.client("delegation_credential_ship", cls="A1", mode="row", **cfg) as client:
             r = await client.post(f"{target}/api/v1/federation/ironkey/delegation-credential",
                                   json=payload, headers=fed_headers)
         ok = r.status_code in (200, 201)
@@ -1405,6 +1408,7 @@ async def delegate_cross_registry(
 
 
 @router.post("/federation/ironkey/delegation-credential", summary="Receive a delegation credential for a LOCAL agent (federation)")
+@asks_agent_home("issuer_did", "issuer_registry")
 async def receive_delegation_credential(
     body: _FedDelegationIn,
     db: AsyncSession = Depends(get_db),
@@ -1418,6 +1422,10 @@ async def receive_delegation_credential(
     mine = (await db.execute(text("SELECT 1 FROM agents WHERE did = :d"), {"d": body.delegate_did})).first()
     if not mine:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Delegate is not homed on this registry")
+    # V0688 88-WA: the credential is signed by the issuer's home, so the calling registry must be that home (or the frame of the issuing operator),
+    # and the issuer an agent of it; the signature below proves the key, never that the caller is the issuer's registry
+    await _home.require_registry(db, peer_spiffe_id, body.issuer_registry, route="ironkey-delegation-credential")
+    await _home.require(db, peer_spiffe_id, body.issuer_did, route="ironkey-delegation-credential", placed=True)   # a credential is not taken on the family's word: a card or record places the issuer
     # verify the signature against the ISSUER-HOME's published pubkey (TOFU over the allowlist)
     from agentvault_registry.routers.guild import _fetch_peer_pubkey
     from agentvault_registry.services.attestation_signer import verify_bundle_signature
@@ -1537,6 +1545,7 @@ async def receive_delegation_credential(
 
 @router.get("/federation/ironkey/delegations-for-issuer",
             summary="Federation: live status of delegations this frame holds for an issuer (peer-authed)")
+@asks_agent_home("issuer_did")
 async def delegations_for_issuer(
     issuer_did: str,
     db: AsyncSession = Depends(get_db),
@@ -1556,6 +1565,7 @@ async def delegations_for_issuer(
     (or licensed caller) that asked, and those credential ids are exactly what `delegation-revoke` takes. Now a
     caller sees only the credentials its own registry issued (resolved from its SVID, never from the request).
     """
+    await _home.require(db, peer_spiffe_id, issuer_did, route="ironkey-delegations-for-issuer")   # V0688 88-WA: the issuer's home (or its frame) asks
     caller = await _caller_peer(db, peer_spiffe_id)
     from agentvault_registry.services.contract_xframe import resolve_peer_name
     rows = (await db.execute(text("""
@@ -1610,6 +1620,7 @@ async def issuer_authority(
 
 
 @router.post("/federation/ironkey/delegation-revoke", summary="Revoke a received delegation credential (federation)")
+@asks_agent_home("issuer_registry", "credential_id")
 async def revoke_delegation_credential(
     body: _FedRevokeIn,
     db: AsyncSession = Depends(get_db),
@@ -1645,6 +1656,7 @@ async def revoke_delegation_credential(
         {"h": body.issuer_registry.rstrip("/"), "c": body.credential_id})).first()
     if not row:
         return {"ok": True, "revoked": False, "reason": "unknown_or_already_revoked"}
+    await _home.require(db, peer_spiffe_id, row.issuer_did, route="ironkey-delegation-revoke")   # V0688 88-WA: the issuer is an agent of the caller
     await db.execute(text("UPDATE agent_delegation_credentials SET revoked_at = now() "
                           "WHERE host_registry = :h AND credential_id = :c"),
                      {"h": body.issuer_registry.rstrip("/"), "c": body.credential_id})

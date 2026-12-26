@@ -40,6 +40,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
+from agentvault_registry.services import agent_own_key
 from agentvault_registry.core.path_segment import seg  # §MCPTEST30 V0526: a value in a store/TEG URL path is one encoded segment (round 9: a malformed id read as an outage)
 
 logger = logging.getLogger(__name__)
@@ -174,7 +175,7 @@ async def _teg_reinstate(agent_did: str) -> bool:
 # IRONHAND mTLS calls (in-process)
 # ---------------------------------------------------------------------------
 
-async def _ironhand_revoke(db: AsyncSession, agent: models.Agent, actor_email: str) -> str:
+async def _ironhand_revoke(db: AsyncSession, agent: models.Agent, actor_developer_id: Optional[int] = None) -> str:
     """Mirror of agent_mtls.admin_revoke_agent() but in-process so the cascade
     runs inside the calling DB session. Returns 'revoked' | 'not_enrolled' | 'failed'.
     """
@@ -209,7 +210,9 @@ async def _ironhand_revoke(db: AsyncSession, agent: models.Agent, actor_email: s
                 agent_did=agent.did,
                 spiffe_id=old_spiffe_id,
                 reason="coordinated_suspend",
-                revoked_by=actor_email,
+                revoked_by="" if actor_developer_id is not None else "enforcement_policy",
+                revoked_by_developer_id=actor_developer_id,
+                enrolled_at=getattr(agent, "mtls_enrolled_at", None),
             )
         except Exception as e:
             logger.warning(f"[CoordinatedSuspend] AgentMtlsRevoked emit failed for {agent.did}: {e}")
@@ -235,7 +238,7 @@ async def _ironhand_enroll(db: AsyncSession, agent: models.Agent) -> str:
         return "not_enrolled"
     try:
         from agentvault_registry.services.agent_spire import register_agent_spire_entry
-        spiffe_id = register_agent_spire_entry(agent.did)
+        spiffe_id = await agent_own_key.identity(db, agent.did, register_agent_spire_entry)
     except Exception as e:
         logger.warning(f"[CoordinatedReinstate] SPIRE registration failed for {agent.did}: {e}")
         return "failed"
@@ -252,7 +255,7 @@ async def _ironhand_enroll(db: AsyncSession, agent: models.Agent) -> str:
 
     try:
         from agentvault_registry.event_emitter import get_event_emitter
-        await get_event_emitter().emit_agent_mtls_enrolled(agent.did, spiffe_id)
+        await get_event_emitter().emit_agent_mtls_enrolled(agent.did, spiffe_id, enrolled_at=agent.mtls_enrolled_at)
     except Exception:
         pass
 
@@ -354,8 +357,7 @@ async def coordinated_agent_suspend(
 
     # 2. IRONHAND mTLS revoke
     try:
-        result.mtls = await _ironhand_revoke(db, agent,
-                                             actor_email=getattr(actor, "email", None) or "enforcement_policy")
+        result.mtls = await _ironhand_revoke(db, agent, actor_developer_id=getattr(actor, "id", None))
     except Exception as e:
         logger.error(f"[CoordinatedSuspend] mTLS revoke threw for {agent.did}: {e}")
         result.mtls = "failed"

@@ -93,26 +93,24 @@ async def _emit_admin_action(
     Emit an audit event to EventStore for an admin action on a developer.
 
     Schema: aggregate_type='Developer', aggregate_id=f'developer:{id}',
-    data includes actor_developer_id, actor_email, action, and caller-supplied
+    data includes actor_developer_id, target_developer_id and caller-supplied
     context.
 
     Never raises — audit emission failure should not block the admin action.
     Event policies are seeded by migration 0009; skip_in_projection=true.
 
-    V0687 87-EV: an act that came with typed words names the audit log's row of them (`audit_id`, act_words.keep) and the
-    people by their accounts' ids alone.
+    V0687 87-EV: an act that came with typed words names the audit log's row of them (`audit_id`, act_words.keep).
+    V0688 87-FU2: the people are named by their accounts' ids alone, whatever the act (never an address: an event is
+    stored for good).
     """
     try:
         emitter = get_event_emitter()
         payload = {
             "actor_developer_id": actor.id,
-            "actor_email": actor.email,
             "target_developer_id": target_developer_id,
         }
         if data:
             payload.update(data)
-            if data.get(act_words.AUDIT_ID):
-                payload.pop("actor_email", None)
         await emitter.emit(
             event_type=event_type,
             aggregate_id=f"developer:{target_developer_id}",
@@ -649,7 +647,7 @@ async def force_password_reset(
         event_type="DeveloperForcePasswordReset",
         target_developer_id=developer_id,
         actor=admin,
-        data={"target_email": dev.email, "email_sent": email_sent, "expires_at": expires.isoformat()},
+        data={"email_sent": email_sent, "expires_at": expires.isoformat()},
     )
 
     # Redact email in response
@@ -764,7 +762,7 @@ async def force_email_verify(
         event_type="DeveloperForceEmailVerify",
         target_developer_id=developer_id,
         actor=admin,
-        data={"target_email": dev.email},
+        data={},
     )
 
     return schemas.DeveloperAdminActionResponse(
@@ -814,7 +812,7 @@ async def revoke_api_keys(
         event_type="DeveloperRevokeApiKeys",
         target_developer_id=developer_id,
         actor=admin,
-        data={"target_email": dev.email, "revoked_count": revoked_count},
+        data={"revoked_count": revoked_count},
     )
 
     return schemas.DeveloperAdminActionResponse(
@@ -1105,7 +1103,7 @@ async def update_admin_flags(
         event_type="DeveloperAdminFlagsChanged",
         target_developer_id=developer_id,
         actor=admin,
-        data={"target_email": dev.email, "changes": changes},
+        data={"changes": changes},
     )
 
     count = await _agent_count(db, dev.id)

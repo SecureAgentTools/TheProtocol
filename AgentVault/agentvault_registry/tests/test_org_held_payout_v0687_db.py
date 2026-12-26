@@ -45,6 +45,7 @@ from agentvault_registry.background_tasks import leader  # noqa: E402
 from agentvault_registry.routers import org_commission as door  # noqa: E402
 from agentvault_registry.routers.teg_integration import CrossRegistryTransferRequest  # noqa: E402
 from agentvault_registry.services import admin_audit, funds_hold, held_ending, held_payout, org_treasury  # noqa: E402
+from agentvault_registry.services import backlog as backlog_service  # noqa: E402
 from agentvault_registry.services.exchange_service import EXCHANGE_ESCROW_SENTINEL as THROUGH  # noqa: E402
 from agentvault_registry.services.forensic_outflow import EXCHANGE_ESCROW as HUB  # noqa: E402
 from agentvault_registry.services.idempotency import cache  # noqa: E402
@@ -251,7 +252,12 @@ def _given_back(leg) -> dict:
 async def _ended(mk, ledger, oid, leg, ending, transfer=None) -> None:
     """How the order and everybody's units stand after this ending."""
     status, tied, fee, trail = await _left(mk, oid)
-    assert trail[-1][:2] == ("settled" if ending == REPLAY else "stage_returned", AUTHOR) and trail[-1][2]["ending"] == ending
+    last = trail[-1] if ending == REPLAY else trail[-2]
+    assert last[:2] == ("settled" if ending == REPLAY else "stage_returned", AUTHOR) and last[2]["ending"] == ending
+    if ending != REPLAY:    # V0688 87-FU: the order's own record that its bounty is back, written after the money moved
+        assert trail[-1][:2] == ("refunded", AUTHOR) and Decimal(trail[-1][2]["refund"]) == FULL
+        async with mk() as s:
+            assert await backlog_service._bounty_back(s, oid) is True, "a backlog item linked to this order does not read a refund owed"
     if ending == REPLAY:
         assert (status, tied, fee) == ("settled", transfer, FULL - DUE[leg] if leg == "settle" else None)
         assert _moved(ledger, oid) == {**_out(leg, AUTHOR), **_rest(leg)} and _remitted(ledger) == []
@@ -609,8 +615,8 @@ async def test_units_that_stayed_go_to_the_organization_and_the_order_is_closed_
                                                 "records": "Its units were not sent on to the worker."}
     await _ended(mk, ledger, oid, leg, RETURN)
     what = {"ending": RETURN, "amount": f"{due:.10f}"}
-    assert (await _trail(mk, oid))[-2:] == [("held_payout_ending", AUTHOR, {**what, "leg": leg}),
-                                            ("stage_returned", AUTHOR, {**what, "via": "held_payout", "to": POSTER})]
+    assert (await _trail(mk, oid))[-3:-1] == [("held_payout_ending", AUTHOR, {**what, "leg": leg}),
+                                              ("stage_returned", AUTHOR, {**what, "via": "held_payout", "to": POSTER})]
     (kind, order, data, _key), = told.events
     assert (kind, order, Decimal(data["refund"]), data["via"]) == ("GuildOrderCancelled", oid, FULL, "held_payout")
     assert told.stakes == ([(oid, REMOTE, "release")] if leg == "settle" else [])
@@ -765,8 +771,8 @@ async def test_an_administrator_finishes_a_return_whose_agent_is_gone(mk, ledger
         "records": f"{BEGUN} It is finished: the organization has the whole bounty back, and the order is closed unpaid."}
     assert _moved(ledger, oid) == _given_back(leg) and _remitted(ledger) == _home(leg), "each once"
     status, _tied, _fee, trail = await _left(mk, oid)
-    assert status == "cancelled" and trail[-1] == ("stage_returned", "admin:3", {"via": "held_payout", "ending": NOT_PAID, "amount": f"{DUE[leg]:.10f}",
-                                                                                 "to": POSTER})
+    assert status == "cancelled" and trail[-2] == ("stage_returned", "admin:3", {"via": "held_payout", "ending": NOT_PAID, "amount": f"{DUE[leg]:.10f}",
+                                                                                 "to": POSTER}) and trail[-1][0] == "refunded"
     assert len(told.events) == 1 and (await _records(mk, oid))[0][:2] == ("stuck_payout", "CLOSED")
 
 

@@ -32,6 +32,14 @@ GOLDEN = {
     "sig": "vbsxE+DXKZyBm9f1MxMPpkQGj4VfIhMqz4icoE5rAg9I961Lq++we6bVJrC55jpdRctDtlxrOI6ySEF+2MqfCw==",
     "written_at": "2026-12-07T17:00:00Z",
 }
+# the same anchor under a P-256 key, which is a chip's (its secret is the number 0x0102...1f20): it names its algorithm
+GOLDEN_ES256 = {
+    **GOLDEN,
+    "alg": "ES256",
+    "key_id": "d284f0626fd0836c",
+    "public_key": "AlFcPW6545a5BNP+yn9U/c0MwemXvzddylFa0KbDtANf",
+    "sig": "F9R90+T2PUeFpEA7t2HIgpG8B9Hv8DDsQalPbTW3M5C2tpi9duO1GlWdnr4G7YYL7npzL0gQi8rsTlZ1JABrpg==",
+}
 T0 = 1_765_000_000.5          # a time half-way through a second: the Date header's whole second is then exact
 
 
@@ -206,6 +214,27 @@ def test_an_anchor_is_the_registrys_format_signed_over_its_canonical_fields():
         assert not anchor_signature_ok({**GOLDEN, **changed}, GOLDEN["public_key"]), changed
     other = {k: v for k, v in GOLDEN.items() if k != "park"}
     assert not anchor_signature_ok(other, GOLDEN["public_key"])
+
+
+def test_an_anchor_of_a_chips_key_is_the_same_format_with_its_algorithm_signed():
+    from theprotocol.proxy.evidence import anchor_signature_ok, key_id_of
+    assert anchor_signature_ok(GOLDEN_ES256, GOLDEN_ES256["public_key"])
+    assert GOLDEN_ES256["key_id"] == key_id_of(GOLDEN_ES256["public_key"])
+    assert not anchor_signature_ok({k: v for k, v in GOLDEN_ES256.items() if k != "alg"}, GOLDEN_ES256["public_key"])
+
+
+async def test_a_registry_that_takes_no_chips_anchor_is_named_as_too_old(tmp_path, monkeypatch):
+    """A registry before V0688 knows no `alg` in an anchor and calls the whole of it malformed."""
+    import chips
+    chip = chips.StandIn(monkeypatch)
+    (tmp_path / "evidence.pem").write_text(chip.pem)
+    reg, p = await _exported(tmp_path, report_answer={"taken": False, "why": "malformed"})
+    assert reg.reports[-1]["anchor"]["alg"] == "ES256"
+    last = p.anchor_state["last"]
+    assert last["taken"] is False and last["why"] == "malformed" and "takes from V0688 on: this one is older" in last["because"]
+    (tmp_path / "file").mkdir()
+    _reg, p = await _exported(tmp_path / "file", report_answer={"taken": False, "why": "malformed"})
+    assert p.anchor_state["last"]["why"] == "malformed" and "because" not in p.anchor_state["last"]
 
 
 # ── the clock ──────────────────────────────────────────────────────────────────────────────────────────────────────

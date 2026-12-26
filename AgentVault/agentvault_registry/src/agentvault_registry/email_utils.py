@@ -536,9 +536,9 @@ async def relay_send(
         body["expiry_hours"] = int(expiry_hours)
 
     try:
-        import httpx
+        from agentvault_registry.core import peer_reader
 
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with peer_reader.client("mail_relay_parent", cls="A1", mode="operator", timeout=30) as client:
             resp = await client.post(url, json=body, headers={"X-Federation-License": lic})
     except Exception as exc:  # noqa: BLE001
         logger.error(

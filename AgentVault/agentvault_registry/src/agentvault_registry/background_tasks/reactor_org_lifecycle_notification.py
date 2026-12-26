@@ -27,7 +27,7 @@ Env gate: REACTOR_ORG_LIFECYCLE_NOTIFICATION_ENABLED (default true).
 """
 import logging
 import os
-from typing import List
+from typing import List, Optional
 
 from sqlalchemy import select
 
@@ -52,12 +52,17 @@ async def _org_admin_dev_ids(db, organization_id: str) -> List[int]:
     return [row[0] for row in r.fetchall() if row[0]]
 
 
-async def _org_name(db, organization_id: str) -> str:
+async def _org_name(db, organization_id: str) -> Optional[str]:
+    """The organization's name on THIS registry, or None when it has no such organization. V0688 87-FU: an operator's event is stored at its parent, whose
+    reactor reads it with the operator's developer numbers, and an account's number counts only in its own database: a person here got a notice that named
+    an organization by its bare id. An organization this registry does not hold tells nobody here."""
     r = await db.execute(
         select(models.Organization.name).where(models.Organization.id == organization_id)
     )
     row = r.first()
-    return (row[0] if row else None) or organization_id
+    if row is None:
+        return None
+    return row[0] or organization_id
 
 
 async def _dev_name(db, dev_id: int) -> str:
@@ -106,6 +111,9 @@ class OrgMemberInvitedReactor(EventStoreReactor):
             return
         async with get_db_context() as db:
             oname = await _org_name(db, org_id)
+        if oname is None:
+            logger.debug(f"[Reactor:{self.name}] organization {org_id} is not on this registry: nobody here is told")
+            return
         await _notify_user(
             int(invitee_dev_id),
             title=f"Invitation to {oname}",
@@ -130,6 +138,8 @@ class OrgMemberJoinedReactor(EventStoreReactor):
             oname = await _org_name(db, org_id)
             admin_ids = await _org_admin_dev_ids(db, org_id)
             joiner = await _dev_name(db, joined_dev_id)
+        if oname is None:
+            return                                          # the organization is not on this registry: nobody here is told
         # V0652 (af): the one who invited them hears that it was accepted
         if inviter_id and int(inviter_id) != int(joined_dev_id):
             await _notify_user(
@@ -168,6 +178,8 @@ class OrgMemberRemovedReactor(EventStoreReactor):
             oname = await _org_name(db, org_id)
             admin_ids = await _org_admin_dev_ids(db, org_id)
             removed = await _dev_name(db, removed_dev_id)
+        if oname is None:
+            return                                          # the organization is not on this registry: nobody here is told
         # Notify removed dev
         await _notify_user(
             int(removed_dev_id),

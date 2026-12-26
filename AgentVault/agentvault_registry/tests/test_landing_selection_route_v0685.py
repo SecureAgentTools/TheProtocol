@@ -66,8 +66,8 @@ class _DB:
             return _Result(self.candidates)
         if "the landing selection: the pins the public population holds" in sql:
             return _Result([r for r in self.held if r["agent_did"] in (params or {}).get("landing_pins", [])])
-        if "GROUPING SETS" in sql and ":page_limit" not in sql:   # an empty page's own facets: its population
-            return _Result(self.facets)
+        if "full_total" in sql:   # the page statement: an empty page answers ONE row, no card, that carries the facets (its population)
+            return _Result([{"agent_did": None, "full_total": None, "facets_json": [dict(f) for f in self.facets], "tags_json": []}])
         return _Result()
 
     def begin_nested(self):

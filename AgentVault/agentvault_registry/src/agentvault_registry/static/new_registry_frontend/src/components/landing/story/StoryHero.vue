@@ -128,7 +128,7 @@ onUnmounted(() => {
 /* the globe opens from its Explore button, not from the hero's empty space (a stray click there would hand the page's
    wheel to the globe's zoom); the button and the close button take the pointer */
 .shero-globe :deep(.aw-explore-overlay) { pointer-events: none !important; }
-.shero-globe :deep(.aw-explore-hint), .shero-globe :deep(.aw-explore-close) { pointer-events: auto !important; }
+.shero-globe :deep(.aw-explore-hint), .shero-globe :deep(.aw-explore-close), .shero-globe :deep(.aw-treaty-embedded) { pointer-events: auto !important; }
 /* the Explore button is the globe's one hint here, so it shows at rest, in the ghost doors' colours; no blur behind it
    (a backdrop filter over the turning globe repaints every frame) */
 .shero-globe :deep(.aw-explore-hint) {
@@ -189,6 +189,11 @@ onUnmounted(() => {
   .shero-globe :deep(.aw-explore-overlay) { align-items: flex-end; justify-content: flex-end; padding: 0 1.5rem calc(160px + 2.5rem) 0; }
   .shero-globe :deep(.aw-attribution) { left: auto; right: 1.5rem; bottom: calc(160px + 8px); max-width: 15rem; text-align: right; }
   .shero-globe :deep(.aw-explore-close) { top: auto; right: 1.5rem; bottom: calc(160px + 2.5rem); }
+  /* the treaty-network switch (shown only while this registry holds a treaty) stands on the close button's row, to its left: the
+     row lies below the doors, and a box above it would cover the third door (an iPad in portrait is 768 to 820 px wide); the
+     legend line is too long for a row here, the switch's label and the hover card name the network */
+  .shero-globe :deep(.aw-treaty-embedded) { top: auto; right: calc(1.5rem + 13rem); bottom: calc(160px + 2.5rem); }
+  .shero-globe :deep(.aw-treaty-embedded .aw-legend-row) { display: none; }
   /* and it stays faint there until it is opened (its Explore overlay gone), so its brightest lights never sit on the headline */
   .shero-globe :deep(.agentworld-container:has(> .aw-explore-overlay) > .agentworld-canvas) { opacity: 0.4; }
 }
@@ -202,6 +207,8 @@ onUnmounted(() => {
   /* the shift moves the globe's right edge off the page, and with it the close button and the map credit: both come
      back by the same amount (the credit above the fade, where it can be read) */
   .shero-globe :deep(.aw-explore-close) { right: calc(var(--shero-shift) + 16px); }
+  /* the treaty-network switch sits under the close button and comes back by the same amount */
+  .shero-globe :deep(.aw-treaty-embedded) { right: calc(var(--shero-shift) + 16px); }
   /* the credit wraps to two lines at the right, so on a short screen it stays clear of the doors */
   .shero-globe :deep(.aw-attribution) { left: auto; right: calc(var(--shero-shift) + 12px); bottom: calc(160px + 8px); max-width: 15rem; text-align: right; }
 }
@@ -235,6 +242,8 @@ onUnmounted(() => {
   .shero-globe :deep(.aw-attribution) { bottom: calc(8vh + 4px); }
   /* the band's top is transparent under the doors: the close button takes the Explore button's place instead */
   .shero-globe :deep(.aw-explore-close) { top: auto; right: auto; left: 50%; transform: translateX(-50%); bottom: calc(8vh + 3rem); }
+  /* the treaty-network switch stands above the close button, in the middle of the band */
+  .shero-globe :deep(.aw-treaty-embedded) { top: auto; right: auto; left: 50%; transform: translateX(-50%); bottom: calc(8vh + 5.5rem); }
 }
 @media (prefers-reduced-motion: reduce) {
   .shero-badge-dot { animation: none; }

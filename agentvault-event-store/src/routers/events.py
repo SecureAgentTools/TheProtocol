@@ -871,6 +871,17 @@ async def _settled_bound(db: AsyncSession, response: Optional[Response], sequenc
     return got["settled"][sequence]
 
 
+def _scan_window(asked: Optional[int]) -> int:
+    """87-ES2: how many seq values one filtered export request may look at: the caller's `window`, at most EXPORT_SCAN_WINDOW (default 50000,
+    kept between 1000 and 1000000), and never fewer than 1."""
+    try:
+        cap = int(os.getenv("EXPORT_SCAN_WINDOW", "50000"))
+    except ValueError:
+        cap = 50000
+    cap = max(1000, min(1_000_000, cap))
+    return max(1, min(int(asked), cap)) if asked else cap
+
+
 # ─── SF-4: Event Export (for cross-frame replication) ─────────────────────
 @router.get("/export", response_model=List[Event])
 async def export_events(
@@ -893,6 +904,17 @@ async def export_events(
         description="Optional event_type filter — used by reactor polling backstop "
                     "to fetch only events of interest. Backwards-compatible: existing "
                     "SF-4 callers omit it and get all event types."
+    ),
+    event_types: Optional[str] = Query(
+        None,
+        description="87-ES2, with since_seq: a comma separated list of event types; answer only these. The answer says which filter it applied in "
+                    "X-Event-Types-Applied (an older store ignores this parameter and does not). Not with event_type."
+    ),
+    window: Optional[int] = Query(
+        None, ge=1,
+        description="87-ES2, with event_types: the most seq values this request looks at after since_seq (capped by EXPORT_SCAN_WINDOW, default "
+                    "50000), so a filter on a type that rarely occurs answers fast instead of scanning the table. With settled=true the answer names "
+                    "how far it looked in X-Scanned-Through-Seq: a page of fewer than `limit` events has looked through the whole window."
     ),
     settled: bool = Query(
         False,
@@ -925,10 +947,23 @@ async def export_events(
     if since_seq is None and since is None:
         raise HTTPException(400, "Provide either `since_seq` (preferred) or `since`")
 
+    wanted_types: Optional[List[str]] = None
+    if event_types is not None:
+        from ..services import foreign_copy as _fc
+        if event_type:
+            raise HTTPException(400, "Give `event_type` or `event_types`, not both")
+        if since_seq is None:
+            raise HTTPException(400, "`event_types` needs `since_seq`")
+        try:
+            wanted_types = _fc.parse_types_param(event_types)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
     bound: Optional[int] = None
     if settled:
         bound = await _settled_bound(db, response, "events_seq_seq", "X-Settled-Seq")
 
+    scanned_through: Optional[int] = None
     if since_seq is not None:
         # Round-4 monotonic cursor path
         stmt = select(EventModel).where(
@@ -936,6 +971,13 @@ async def export_events(
         )
         if bound is not None:
             stmt = stmt.where(EventModel.seq <= bound)
+        if wanted_types is not None:
+            # 87-ES2: the request looks at no more than one window of positions, so a type that rarely occurs cannot make it scan the table
+            upper = since_seq + _scan_window(window)
+            if bound is not None:
+                upper = min(upper, bound)
+            scanned_through = max(upper, since_seq)
+            stmt = stmt.where(EventModel.seq <= upper, EventModel.event_type.in_(wanted_types))
         if event_type:
             stmt = stmt.where(EventModel.event_type == event_type)
         stmt = stmt.order_by(EventModel.seq.asc()).limit(limit)
@@ -952,6 +994,16 @@ async def export_events(
 
     result = await db.execute(stmt)
     events = result.scalars().all()
+
+    if wanted_types is not None and response is not None:
+        from ..services import foreign_copy as _fc
+        response.headers[_fc.HEADER_APPLIED] = _fc.applied_header(wanted_types)
+        # A page that came back full ends where its LIMIT cut it; one that did not has looked through the whole window. Only a settled answer
+        # may say how far it looked: without the bound, a seq below it may still commit and the caller could not move past it safely.
+        if bound is not None and scanned_through is not None:
+            if len(events) >= limit and events:
+                scanned_through = max(since_seq, int(events[-1].seq))
+            response.headers[_fc.HEADER_SCANNED] = str(scanned_through)
 
     return [
         Event(

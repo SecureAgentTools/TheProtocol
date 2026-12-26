@@ -1,9 +1,10 @@
 # The Proxy
 
 **Checked against the source** on 2026-11-09: the SDK's `theprotocol/proxy/` (the spec, the runtime, the outbox, the
-built-in sources, actions and sinks, the command line) and its eight recipes in `proxy/recipes/`. Every command below
-was run as printed against the SDK source, and each recipe was driven end to end on the sandbox with its own fake of
-the system it connects (2026-11-08). The proxy ships in the SDK from 0.8.0 on PyPI (`pip install "theprotocol-sdk[proxy]"`,
+built-in sources, actions and sinks, the command line) and its ten recipes in `proxy/recipes/`. Every command below
+was run as printed against the SDK source, and each of the first nine recipes was driven end to end on the sandbox with its
+own fake of the system it connects (2026-11-08); the tenth, PRESS CELL, is tested in CI against its fake press and has not run
+on the sandbox yet. The part on keys in a chip was run on 2026-12-20, with both kinds of chip in software. The proxy ships in the SDK from 0.8.0 on PyPI (`pip install "theprotocol-sdk[proxy]"`,
 checked in a clean environment on 2026-11-14).
 
 ::: tip Replacing a system rather than bridging it?
@@ -12,7 +13,7 @@ one, check both sides match and get a certificate. That is a migration, and it h
 :::
 
 ::: tip The proxy console
-The console has a page for the proxy: the connectors with their fields, the eight recipes with their commands, and a spec builder that checks a spec in your browser as `tp-proxy validate` would and hands you proxy.yaml, nothing sent anywhere ([the proxy console](/ui#/proxy)). Signed in, **My proxies** there shows the proxies of your agents that report their status.
+The console has a page for the proxy: the connectors with their fields, the ten recipes with their commands, and a spec builder that checks a spec in your browser as `tp-proxy validate` would and hands you proxy.yaml, nothing sent anywhere ([the proxy console](/ui#/proxy)). Signed in, **My proxies** there shows the proxies of your agents that report their status.
 :::
 
 ## Why It Matters
@@ -31,8 +32,8 @@ holds only the authority its mappings need.
 
 ## Install
 
-From PyPI (the `proxy` extra; `proxy-mqtt`, `proxy-sftp`, `proxy-sql` and its per-database variants add the sources
-that need a client library):
+From PyPI (the `proxy` extra; `proxy-mqtt`, `proxy-opcua`, `proxy-sftp`, `proxy-sql` and its per-database variants add the
+parts that need a client library):
 
 ```bash
 pip install "theprotocol-sdk[proxy]"
@@ -157,7 +158,7 @@ task id, so the registry's `payment.settled` notice names the record it paid.
 ## Evidence You Can Check Without Us
 
 The `evidence` sink writes each record it receives as a line of a hash chain (each line names the hash of the one
-before) and signs a manifest of the files with an Ed25519 key you hold. Anyone with the folder and your public key
+before) and signs a manifest of the files with a key you hold. Anyone with the folder and your public key
 checks it offline:
 
 ```bash
@@ -172,6 +173,72 @@ by a key other than the one you named.
 
 Pin the signer with `--key`, and keep its public key apart from the export. Without `--key`, `verify` checks the manifest with the key the manifest itself carries, so an export re-signed with any key holds: it then proves that nothing changed since the export was signed, not who signed it.
 
+A proxy with `service.anchors` also sends the chain's head to its registry at an interval, and the registry keeps each one with its own receive time. `verify` takes those beside the export, from a file (`--anchors`) or read as the spec's agent:
+
+```bash
+tp-proxy verify ./erp-in --anchors-from proxy.yaml --key <public key>
+```
+
+Every anchored head then has to be in the chain at its place, so a line changed or removed before an anchor fails even when the whole chain was written and signed anew. `--key` names the key you expect and is the stronger check, also beside `--anchors`.
+
+## A Key in a Chip
+
+The proxy's private keys are files, unless you want them in a chip: the box's TPM 2.0 or a PKCS#11 device (a smart card, a USB key, a security module). That goes for the agent's own key for its certificate, the key that signs the evidence, and the key of an MQTT or OPC UA connection. Such a key is made in the chip, is used there and never comes out. It takes the SDK from 0.14.0 on.
+
+```bash
+tp-proxy keygen ./agent.pem --in tpm2          # a P-256 key, made in the TPM
+tp-proxy keygen ./evidence.pem --in tpm2       # prints the public key, as for a key in a file
+```
+
+The files this writes hold no key. Each says which key of the chip is meant, and beside another chip it opens nothing. A spec names them like any key file:
+
+```yaml
+identity:
+  agent_did: env:AGENT_DID
+  client_id: env:CLIENT_ID
+  client_secret: env:CLIENT_SECRET
+  mtls: {enabled: true, dir: ./certs, private_key: "file:./agent.pem"}
+```
+
+- **The agent's certificate.** With `private_key` the proxy sends its registry a certificate request, and the registry signs the agent's name for that key without ever seeing the private half ([chapter 08](/docs/08)). It takes a registry from V0688 on; with an older one the proxy says so at its start.
+- **The evidence.** A key in a chip signs with ECDSA P-256, a key in a file with Ed25519 as before. The manifest and the anchors name the algorithm (`ES256`), and `verify` checks each export with the one its key has.
+- **There is no copy.** A chip that is lost takes its keys with it. Make new ones; for the evidence, the owner retires the old key at the registry, which then takes the next one.
+- **What it does not protect.** The agent's client secret is a password, not a key: whoever copies the file that holds it can still sign in as the agent, without the chip, unless the agent signs in with its key and its owner has switched the secret off ([below](#signing-in-with-the-agents-own-key)). And nothing the proxy sends proves that a key is in a chip: the registry knows the public key, not where the private one is kept.
+
+What a box needs for this (Debian 13 and two packages, or the proxy's image), a PKCS#11 device's options and PIN, what OPC UA asks of a key, how many keys of a TPM work at a time and how to seal the client secret are in the SDK's `proxy/README.md`, under "A key in a chip".
+
+## Signing In With the Agent's Own Key
+
+An agent signs in with a client id and a client secret, and so does everyone who holds a copy of the two. An agent that has a key of its own (P-256, in a file or in a chip) can sign in with the key: for each sign-in the key signs a short request that is good for this registry only, for two minutes, and is accepted once. The key itself is never sent. When the key has signed the agent in once, the agent's owner can switch the client secret off. It takes a registry from V0688 on and the SDK from 0.14.0.
+
+```bash
+tp-proxy keygen ./agent.pem --in tpm2      # the key, made in the chip (or any P-256 key file, mode 600)
+tp-proxy register-key proxy.yaml           # the registry takes the key, with the agent's client secret
+```
+
+```yaml
+identity:
+  agent_did: env:AGENT_DID
+  client_id: env:CLIENT_ID           # both go once the owner has switched the secret off
+  client_secret: env:CLIENT_SECRET
+  sign_in: key
+  private_key: "file:./agent.pem"
+```
+
+1. **Make the key** and name it in the spec as `private_key`, with `sign_in: key`.
+2. **Hand it over.** `tp-proxy register-key` sends the key with the agent's client secret and a proof that the agent holds it, and signs in with it once. The registry takes a key only on the client secret and the proof together, so that an access token somebody else holds for a while cannot replace the key. The agent's owner is told at once and sees the key, its id and its date on the agent's page, under Access.
+3. **Start the proxy again.** `/health` says `"sign_in": "key"` under `identity`.
+4. **Switch the secret off.** The owner does this on the agent's page, under Access, with their password (and their second factor, where the account has one), once the key has signed the agent in. From then on the secret signs nobody in and an administrator's rotation of the credentials is refused with the reason. Delete the file that holds the client id and secret and take both out of the spec.
+5. **Releasing the key.** The owner's other act on that page. The key, the agent's certificate enrollment and the agent's access tokens end together; a released key is never taken again for this agent.
+
+- **What it protects.** With the key in a chip and the secret off, a copy of the box's disk signs nobody in. A key in a file has to be guarded as the secret was; what is gained is that it is never sent.
+- **One key for both.** While the registry holds this key it is the only key that gets a certificate for the agent (`mtls: {enabled: true}`, [chapter 08](/docs/08)). Releasing it ends both.
+- **The registry's address.** The key signs for `registry` as the spec writes it. A registry that answers at several names takes the ones its own settings name; the refusal says the right one.
+- **The box's clock.** A request whose time is not the registry's is refused, and the answer says the registry's time; the proxy then signs for that time. `/health` shows by how much the clock is off, and it still has to be put right.
+- **The chip is lost or broken.** The key is gone with it and only the agent's owner can help: on the agent's page they release the key and reset the agent's credentials, which gives a new client id and secret and switches the secret on again. On the repaired box make a new key, hand it over with the new credentials (`tp-proxy register-key proxy.yaml --client-id ID --client-secret file:/run/secrets/new_secret`), start the proxy and let the owner switch the secret off again. Until then the agent signs in with the new secret.
+- **Switching the secret on again** is the same act as resetting the credentials: a new secret, the old one stays dead, and a machine that signs in with its key goes on working.
+- **Every act is in the audit log:** the key taken, the secret switched off, the key released. A sign-in with a key that does not work is refused with a plain reason and writes nothing.
+
 ## The Built-In Parts
 
 | kind | type | what it does |
@@ -180,6 +247,7 @@ Pin the signer with `--key`, and keep its public key apart from the export. With
 | source | `sftp` | the same from an SFTP server: key login, the host key pinned in `known_hosts`, each file moved or marked once read |
 | source | `sqlpoll` | new rows of a table past a cursor column (SQLite; PostgreSQL, MySQL and SQL Server with the `proxy-sql` extras) |
 | source | `mqtt` | messages on topic filters (QoS 1, a kept session) |
+| source | `opcua` | the nodes of a machine's OPC UA server that a recipe names, by subscription, over a signed and encrypted session (SDK 0.14.0, the `proxy-opcua` extra) |
 | source | `webhook` | JSON posted to a path, checked against an HMAC-SHA256 signature |
 | source | `logtail` | new lines of a log file, across rotation |
 | source | `theprotocol_events` | the registry's own webhooks (`payment.received`, `payment.settled` and the rest), checked against the webhook's secret |
@@ -192,11 +260,72 @@ Pin the signer with `--key`, and keep its public key apart from the export. With
 | sink | `journal` | accounting lines as CSV, or camt.053 for accounting systems that import account statements |
 | sink | `evidence` | the signed hash chain above |
 | sink | `calendar`, `email_digest` | an ICS calendar file, one event per delivery; a digest of the deliveries by mail at an interval |
+| sink | `opcua` | one park request to a machine's OPC UA server: one node written or one method called, and nothing else (SDK 0.14.0) |
 
-## Eight Recipes
+## A Machine That Speaks OPC UA
 
-The SDK's `proxy/recipes/` holds a ready spec for each of the eight blueprints, a fake of the legacy system it connects
-and a README. Each was driven on the sandbox with its fake; the two that move units kept the ledgers' supply delta at 0.
+From SDK 0.14.0 (`pip install "theprotocol-sdk[proxy-opcua]"`, which brings the asyncua library, 1.1.8 or later: version 1
+runs on Python 3.10, version 2 needs 3.11). The library is imported only when a spec names `opcua`; without it the
+proxy says how to install it and starts nothing. A press, a mill or a packaging line often has an OPC UA server in its
+controller. The proxy reads the few nodes a recipe names there, as the machine's own evidence of work, and writes one
+request when TheProtocol says the machine must come to rest.
+
+::: warn The boundary
+The proxy is **no control loop and no safety function.** It reads at seconds, not at the rate of a control cycle, and
+nothing in the machine waits for it. The machine's controllers, its safety controller and its emergency stop run on the
+machine and stay its own. Nothing of a safety controller and no motion set point is ever read or written, whatever a
+spec says. The park request is a request: the machine's own controller decides how it comes to rest, and may decline.
+:::
+
+**The connection is signed and encrypted, always.** A spec names the server's address, one of three policies
+(`Basic256Sha256`, `Aes128_Sha256_RsaOaep` or `Aes256_Sha256_RsaPss`), the client certificate and our key, the server's
+certificate (pinned: the file it must be), and a user. There is no setting for the policy `None`, for an older policy
+such as `Basic128Rsa15`, for an anonymous session or for accepting any certificate, and a spec that asks for one does
+not start. The key is RSA of 2048 to 4096 bits, held as something that signs and decrypts and never as text: a file
+(`file:/path`), or a key provider registered with `theprotocol.proxy.opcua.keys.register_key_provider` (the seam for a
+key kept in a chip). It is never read from the environment.
+
+**The source** subscribes to the nodes the recipe lists, each with the sampling interval and the dead band the recipe
+sets. A record carries the node, the value, its status and status code, the machine's own time (`source_time`), the server's
+(`server_time`) and ours (`received_at`), and the same value read twice is one record. A milestone is delivered once because the
+recipe keys it on the counter's node and not on the reading: a counter stamped anew after a reconnect is no new lot, and a
+counter that went to 2 while the proxy was away delivers both milestones with its first reading afterwards. Only a
+reading with status Good counts. A lost connection, a restart of the server, a lost
+subscription, a queue that overflowed on the server or the proxy's own stop is never a silence: the source writes a
+**gap**, a record that names the reason, the nodes and the time it covers (`from` and `to`), before the values that
+follow it. A gap says that the values in between are not in the record; it never says that nothing changed. A node the server does not
+know yet (a controller that restarts answers before its program is loaded) is not a refusal: the source keeps the session,
+asks for it again, at most a minute apart, and writes a gap (`node_unavailable`) that names it when it comes. A node the
+server will not monitor or show is named in the log and in the evidence with the server's own word, and the others carry on. A fast
+value, such as an energy counter, takes the same summary and local ring as a fast MQTT topic (`summarize`), and a field
+about a person, such as an operator's badge, needs its mark and its purpose in the mapping, as everywhere.
+
+**Two gates keep the proxy away from what it must not touch.** The recipe's list of nodes is the first: a node the list
+does not name is never read. The deny list is the second, and no setting lifts it: by name (an emergency stop, a safety
+controller or function, an override, a jog or move command, a motion set point), by namespace (the OPC UA Safety
+namespaces), by type (the types of OPC UA Safety) and by every parent of a node, up the whole way (at most 64 nodes), which the proxy asks the server for. Where a
+parent or a type cannot be read, a node that is read goes on and this is said once in the log and in the evidence, and a
+write target is not written until it was read. A
+site adds to the list with `deny:` (regular expressions); it can never take from it. A node on the list is refused when
+the spec is checked, or, if the server shows it to be one only on connecting, then: it is named in the log and in the
+evidence (`source_refused`), and the others carry on. A write target is checked the same way.
+
+**The sink** writes the park request and nothing else: one node (`park.write`, a node and a value) or one method
+(`park.call`), as the recipe names it. It is off unless a recipe names it. A park request is a flag, a code or a text: a target
+the server calls a `Float` or a `Double`, or whose name is a speed, a feed rate, a torque or a force, is refused. It takes the control lane's rules: the
+request is never queued, the newest wins, and an old one is dropped and recorded (`control.max_age_ms`, 2 seconds by
+default, 10 at most). The park loop (`service.park`) repeats it while the machine does not read parked. Give the proxy two users
+on the machine, one that may read the listed nodes and one that may write the park node, so that the machine's own
+permissions hold even if the proxy's do not.
+
+The PRESS CELL recipe below is the whole thing in one spec. Its fake press is an OPC UA server process, and its tests
+run against it in CI, on both major versions of the library.
+
+## Ten Recipes
+
+The SDK's `proxy/recipes/` holds a ready spec for each of nine blueprints, and a second for the foundry, a fake of the
+legacy system each connects and a README. Each of the first nine was driven on the sandbox with its fake; the two that move
+units kept the ledgers' supply delta at 0. The tenth, PRESS CELL, is tested against its fake press in CI and has not run on the sandbox yet.
 
 | recipe | the legacy system | on TheProtocol |
 |---|---|---|
@@ -208,6 +337,8 @@ and a README. Each was driven on the sandbox with its fake; the two that move un
 | LYCEUM | a student-record system's CSV of awards | each awarded credential attested; a revoked one left for the console |
 | KEYSTONE | a site test logger's runs on SFTP | a passed acceptance test delivered as a contract milestone's evidence; a failed run delivers nothing |
 | TRUNK | a mediation system's settlement table | each rated event paid to the partner's agent under a mandate; the journal booked from `payment.settled`, so only what settled |
+| FOUNDRY LINE | a plant's transport vehicle, on the plant's MQTT broker (VDA 5050) | a milestone's evidence for each finished route segment; the vehicle asked to park when the owner freezes the money |
+| PRESS CELL | a stamping press's OPC UA server | a finished lot (the press's counter of lots) as a milestone's evidence, the program's hash and the parts and energy counters in the signed evidence, gaps recorded as gaps; the press asked to stand when its agent is suspended |
 
 Try one without a registry: LYCEUM's fake writes an export and the dry run shows what would be sent.
 

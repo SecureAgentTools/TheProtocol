@@ -50,6 +50,11 @@ args = sys.argv[1:]
 f = args[args.index("-f") + 1]
 data = sys.stdin.buffer.read() if f == "-" else open(f, "rb").read()
 t0 = time.time()
+hold = os.environ.get("FAKE_HOLD_FILE")
+if hold:   # held until the test says so (an event, not a time); the cap only ends a test that never says it
+    end = time.time() + float(os.environ.get("FAKE_HOLD_MAX", "30"))
+    while not os.path.exists(hold) and time.time() < end:
+        time.sleep(0.01)
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(json.dumps({{"args": args, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),

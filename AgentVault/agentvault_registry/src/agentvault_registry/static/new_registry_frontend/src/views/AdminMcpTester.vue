@@ -2947,6 +2947,7 @@ function flowShortLabel(flowName?: string | null): string {
   if (!flowName) return 'MCP'
   switch (flowName) {
     case 'flow_federation_suite_complete': return 'Federation'
+    case 'flow_treaty_suite_complete': return 'Treaty'   // V0687 87-TS
     case 'flow_mcp_lifecycle_cloudop_sandboxalpha_complete': return 'Cloud-op α'
     // §MCPTEST30 (V0637): the key keeps a retired operator's name; the operator under Sandbox Beta answers it
     case 'flow_mcp_lifecycle_cloudop_sandboxdelta_complete': return 'Cloud-op β'

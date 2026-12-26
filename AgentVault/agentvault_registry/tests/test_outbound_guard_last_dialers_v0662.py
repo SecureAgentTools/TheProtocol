@@ -108,14 +108,14 @@ def test_a_webhook_to_a_public_name_is_sent_to_the_checked_address_and_the_clien
 # --- a frame's trust-bundle dial --------------------------------------------------------------------------------------
 
 def test_a_bundle_host_resolving_private_at_the_dial_is_refused_by_the_guard(dns):
-    dns.answers["frame.example.org"] = [[PUBLIC], ["192.168.7.7"]]   # public for the allow-internal decision, private at the dial
+    dns.answers["frame.example.org"] = [["192.168.7.7"]]   # public when the invitation came in (nothing asks again), private at the dial
     seen = []
 
     async def go():
-        # fetch_remote_bundle's sequence: its allow-internal decision looks the name up first (public), then the dial
-        internal, _ = await ftm._host_is_internal("frame.example.org", 443)
+        # an outside invitation is dialled public-only (V0688 87-FU2: the lane is recorded at intake, the name is not
+        # looked up again to decide it), so the guard sees the private answer at the dial and refuses it
         async with httpx.AsyncClient(transport=_wire(seen), timeout=5) as c:
-            return await ftm._dial_checked(c, "GET", "https://frame.example.org/bundle", allow_internal=internal)
+            return await ftm._dial_checked(c, "GET", "https://frame.example.org/bundle", allow_internal=False)
     before = _refused("frame_trust_bundle", "private")
     r, refusal = asyncio.run(go())
     assert r is None and "internal" in refusal and seen == []

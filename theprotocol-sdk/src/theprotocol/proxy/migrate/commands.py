@@ -764,9 +764,7 @@ def _identity_spec(path: Optional[str], kit: Optional[Kit] = None) -> Spec:
 def _client(spec: Spec, transport: Optional[httpx.AsyncBaseTransport]):
     from ..identity import Identity
     from ..registry import RegistryClient
-    i = spec.identity
-    ident = Identity(spec.registry, spec.value(i["agent_did"]), spec.value(i["client_id"]),
-                     spec.value(i["client_secret"]), transport=transport)
+    ident = Identity.of(spec, transport=transport)
     return RegistryClient(ident, transport=transport), ident
 
 

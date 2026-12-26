@@ -26,7 +26,8 @@ class _Db:
         self.settlement, self.commits = settlement, 0
 
     async def execute(self, stmt):
-        return SimpleNamespace(scalar_one_or_none=lambda: self.settlement)
+        # the settlement, or (the callback is bound again to the ACTIVE peers when it is dialled) the peers' base addresses
+        return SimpleNamespace(scalar_one_or_none=lambda: self.settlement, all=lambda: [("https://origin.example.test:443/",)])
 
     async def commit(self):
         self.commits += 1
@@ -51,7 +52,8 @@ def _client(monkeypatch, answer):
             if isinstance(answer, Exception):
                 raise answer
             return SimpleNamespace(status_code=answer)
-    monkeypatch.setattr(fd.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)     # the TEG moves (services/slash_order) dial through httpx itself
+    monkeypatch.setattr(fd.peer_reader, "client", lambda site, *, cls, mode, **kw: _Client(**kw))
     monkeypatch.setattr(fd.svid_client, "get_client_cert_config", lambda: None)
     return posted
 

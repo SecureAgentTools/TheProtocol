@@ -44,6 +44,7 @@ DEFAULT_LISTEN = "127.0.0.1:9108"
 EVIDENCE_PROBE_S = (30.0, 5.0)     # how often the evidence's folder is checked: while it can be written, while it cannot
 EVIDENCE_PER_MINUTE = 120          # lines of one class in a minute; more are counted, and the next line says how many
 EVIDENCE_WAITING = 1000            # lines that wait while the evidence cannot be written; more are counted as lost
+STOP_WAIT_S = 15.0         # what a stop gives each of its last writes: the park outcomes, the evidence's lines, the anchor
 CLOCK_MAX_OFFSET_MS = 2000
 ANCHOR_EVERY_S = 3600
 ANCHOR_MAX_OFFSET_MS = 86_400_000      # the largest offset the registry's anchor and report take
@@ -334,17 +335,12 @@ class Proxy:
         else:
             self.outbox = Outbox(state_path)
             self._base = None
-        ident = spec.identity
-        mtls = ident.get("mtls") or {}
-        mtls_dir = None
-        if mtls.get("enabled"):
-            mtls_dir = str(Path(spec.base or ".") / (mtls.get("dir") or "certs"))
+        spec.use_keys()
         # V0664: a spec with no identity (system to system: sources to writer sinks; the spec refuses one that needs it)
         # runs with no Identity and no registry client: nothing in it calls TheProtocol, and a sink that tried would be
         # told the context has no registry
-        self.identity: Optional[Identity] = identity or (Identity(
-            spec.registry, spec.value(ident["agent_did"]), spec.value(ident["client_id"]),
-            spec.value(ident["client_secret"]), mtls_dir=mtls_dir, transport=transport, clock=clock) if ident else None)
+        self.identity: Optional[Identity] = identity or (
+            Identity.of(spec, mtls=True, transport=transport, clock=clock) if spec.identity else None)
         self.client: Optional[RegistryClient] = (RegistryClient(self.identity, transport=transport)
                                                  if self.identity is not None else None)
         # V0683 83-PH: the registry's clock minus the proxy's (ms) as the control lane judges ages by it: None until
@@ -789,14 +785,14 @@ class Proxy:
         for name, p in list(self.sources.items()) + list(self.targets.items()):
             await p.start()
         if not self.dry_run and self.identity is not None:
-            held = False
+            signed_in = False
             try:
                 await self.identity.token()
+                signed_in = True
             except IdentityError as e:
                 if e.status == 403 and e.error_type in PARK_TYPES:
                     # V0683 83-PH: a suspended or revoked agent's proxy runs on: it reads its state at each report,
                     # anchors its evidence signed, and asks its machine to park where its owner chose that
-                    held = True
                     self._read_refusal(e.status, e.error_type, "token")
                     self._note(logging.WARNING, "the registry holds this agent suspended or revoked: the proxy runs on "
                                                 "and reads its state at each status report", why=e.detail)
@@ -805,9 +801,9 @@ class Proxy:
                 else:
                     self._note(logging.WARNING, "no token yet: the calls will retry", why=e.detail)
             if self.identity.mtls_dir:
-                if not held:
-                    await self.identity.ensure_svid()
-                # held: no certificate yet; the renewal asks each minute and enrolls once the registry issues a token
+                if signed_in:
+                    await self._first_certificate()
+                # without a certificate yet, the renewal asks each minute and enrolls once the registry issues one
                 self._svid_task = self.identity.start_svid_renewal()
         if self.service_enabled:
             from .service import start_service
@@ -827,6 +823,25 @@ class Proxy:
             # the spec this proxy runs, at every start (a changed spec is a restart)
             self._evidence("spec", {"name": self.spec.name, "sha256": getattr(self.spec, "sha256", None)})
             self._evidence_task = asyncio.ensure_future(self._evidence_loop())
+
+    async def _first_certificate(self) -> None:
+        """The agent's certificate at the start. A registry that cannot be reached, or cannot issue one just now, is no
+        reason to stand still: the records are taken in, and the renewal asks again. A settled refusal ends the start."""
+        from ..mtls import IronhandError, IronhandUnavailableError
+        try:
+            await self.identity.ensure_svid()
+            return
+        except IronhandUnavailableError as e:
+            if not e.again:
+                raise
+            why = str(e)
+        except IronhandError as e:
+            if e.status_code != 429 and e.status_code < 500:
+                raise
+            why = str(e)
+        except httpx.HTTPError as e:
+            why = f"the registry could not be reached: {type(e).__name__}"
+        self._note(logging.WARNING, "no certificate yet: the renewal asks again each minute", why=why)
 
     async def _run_source(self, name: str, src: Source) -> None:
         delay = 1.0
@@ -945,6 +960,28 @@ class Proxy:
         and the evidence is down. Answers how many were written."""
         sink = self.targets.get(self.evidence_cfg["sink"]) if self.evidence_cfg is not None else None
         n = 0
+        record = getattr(sink, "record", None)
+        if callable(record):
+            # V0688 87-KS: every line that waits is in the folder here and under the signature first, whatever the mirror does,
+            # so a stop loses none; a line already kept appends nothing when it is delivered after
+            recorded = set()
+            for ev in list(self._evidence_queue):
+                try:
+                    await record(ev, key=f"tpev-{ev.event_id}")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - a line that cannot be written holds the work, never the loop
+                    self._evidence_failed(f"{type(e).__name__}: {e}")
+                    return n
+                recorded.add(id(ev))
+            if getattr(sink, "may_lag", lambda: False)():
+                # the mirror may lag: a line counts once it is here, and the copy is a separate, patient act
+                while self._evidence_queue and id(self._evidence_queue[0]) in recorded:
+                    ev = self._evidence_queue.popleft()
+                    self.count("tp_proxy_evidence_lines_total", kind=ev.event_type.split(".", 1)[-1])
+                    n += 1
+                await self._mirror_catch_up(sink)
+                return n
         while sink is not None and self._evidence_queue:
             ev = self._evidence_queue[0]
             try:
@@ -954,28 +991,50 @@ class Proxy:
             except Exception as e:  # noqa: BLE001 - a line that cannot be written holds the work, never the loop
                 self._evidence_failed(f"{type(e).__name__}: {e}")
                 return n
-            self._evidence_queue.popleft()
-            self.count("tp_proxy_evidence_lines_total", kind=ev.event_type.split(".", 1)[-1])
-            n += 1
+            if self._evidence_queue and self._evidence_queue[0] is ev:      # not written by another flush meanwhile
+                self._evidence_queue.popleft()
+                self.count("tp_proxy_evidence_lines_total", kind=ev.event_type.split(".", 1)[-1])
+                n += 1
         return n
 
     async def evidence_tick(self) -> None:
-        """Ask the evidence sink whether a line can be written now (its folder, its room); write what waits; the
-        evidence is up again only once both succeed."""
+        """Ask the evidence sink whether a line can be written now (its folder, its room) and whether every line is signed
+        (a key in a chip may be away for a while); write what waits; the evidence is up again only once all succeed."""
         if self.evidence_cfg is None or self.dry_run:
             return
         sink = self.targets.get(self.evidence_cfg["sink"])
-        check = getattr(sink, "writable", None)
+        check, signed = getattr(sink, "writable", None), getattr(sink, "signed", None)
         try:
             why = check() if callable(check) else None
+            if why is None and callable(signed):
+                why = await signed()
         except Exception as e:  # noqa: BLE001 - a check that breaks is an evidence that cannot be shown writable
             why = f"{type(e).__name__}: {e}"
         if why is not None:
             self._evidence_failed(why)
             return
-        await self.evidence_flush()
+        await self.evidence_flush()          # (a mirror that may lag is caught up there, at every check)
         if not self._evidence_queue:
             self._evidence_ok()
+
+    async def _mirror_catch_up(self, sink: Any) -> None:
+        """V0688 87-KS: copy what a mirror that may lag still lacks. A copy that fails is the sink's to note (the status says how
+        far behind the mirror is); it never holds the work, which looks at the folder here alone."""
+        catch_up = getattr(sink, "catch_up", None)
+        if not callable(catch_up):
+            return
+        before = (getattr(sink, "mirror_status", lambda: None)() or {}).get("down")
+        try:
+            await catch_up()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - a mirror that cannot be reached is not an evidence that cannot be written
+            self._note(logging.WARNING, "the evidence mirror could not be brought up to date", why=f"{type(e).__name__}: {e}")
+        after = (getattr(sink, "mirror_status", lambda: None)() or {}).get("down")
+        if before is None and after is not None:
+            self._note(logging.WARNING, "the evidence mirror is away: the lines are kept here and the work goes on", why=after["why"])
+        elif before is not None and after is None:
+            self._note(logging.WARNING, "the evidence mirror is back and has every line", since=before["since"])
 
     async def _evidence_loop(self) -> None:
         checked: Optional[float] = None
@@ -1075,13 +1134,17 @@ class Proxy:
         self._tasks = []
         if self._park_writes:
             # the park outcomes not yet in the evidence go in before the head is anchored
-            await asyncio.gather(*list(self._park_writes), return_exceptions=True)
+            try:
+                await asyncio.wait_for(asyncio.gather(*list(self._park_writes), return_exceptions=True), timeout=STOP_WAIT_S)
+            except (asyncio.CancelledError, Exception) as e:  # noqa: BLE001 - never keeps a proxy from stopping
+                self._note(logging.WARNING, "the last park outcomes did not reach the evidence or its mirror in time",
+                           why=type(e).__name__)
         self._park_writes_closed = True
         if self._evidence_task is not None:
             # V0683 83-PH: the lines that wait go in before the head is anchored (what cannot be written is counted)
             self._evidence_task = None
             try:
-                await asyncio.wait_for(self.evidence_flush(), timeout=15)
+                await asyncio.wait_for(self.evidence_flush(), timeout=STOP_WAIT_S)
             except (asyncio.CancelledError, Exception) as e:  # noqa: BLE001 - never keeps a proxy from stopping
                 self._note(logging.WARNING, "the evidence lines that waited were not written", why=f"{type(e).__name__}: {e}")
             if self._evidence_queue:
@@ -1090,7 +1153,7 @@ class Proxy:
             # V0683 83-PH: the head as it stands now nothing more is written, anchored at shutdown
             self._anchor_task = None
             try:
-                await asyncio.wait_for(self._send_anchor(), timeout=15)
+                await asyncio.wait_for(self._send_anchor(), timeout=STOP_WAIT_S)
             except (asyncio.CancelledError, Exception) as e:  # noqa: BLE001 - an anchor never keeps a proxy from stopping
                 self._note(logging.WARNING, "the anchor at shutdown was not sent", why=f"{type(e).__name__}: {e}")
         if self._svid_task is not None:
@@ -1282,8 +1345,10 @@ class Proxy:
         if not ans:
             return self._anchored(anchor, "report", False, "the registry's answer names no anchor (a registry before "
                                                            "V0683 does not take them)")
+        too_old = ("the evidence is signed with a P-256 key, which a registry takes from V0688 on: this one is older, and "
+                   "takes Ed25519 only") if ans.get("why") == "malformed" and "alg" in anchor else None
         return self._anchored(anchor, "report", bool(ans.get("taken")), None if ans.get("taken") else ans.get("why"),
-                              pinned=ans.get("pinned"))
+                              pinned=ans.get("pinned"), because=too_old)
 
     async def _send_signed_anchor(self, anchor: Dict[str, Any], why: str) -> Dict[str, Any]:
         assert self.client is not None
@@ -1643,7 +1708,8 @@ class Proxy:
                           # V0683 83-PH: the registry holds the agent suspended or revoked (its typed refusal), or None
                           "held": next((k.rsplit("/agent_", 1)[-1] for k in PARK_TYPES
                                         if self.identity.last_error and getattr(self.identity, "last_error_type", None) == k), None),
-                          "mtls": bool(self.identity.mtls_dir), "svid": bool(self.identity.client_cert())}
+                          "mtls": bool(self.identity.mtls_dir), "svid": bool(self.identity.client_cert()),
+                          "own_key": self.identity.own_key, "sign_in": self.identity.sign_in}
                          if self.identity is not None else None),
             # V0683 83-PH
             "clock": ({"offset_ms": self.clock["offset_ms"], "rtt_ms": self.clock.get("rtt_ms"),
@@ -1664,6 +1730,7 @@ class Proxy:
             # V0683 83-PH: what the evidence records, and whether it can be written (while not, no new work goes out)
             "evidence": ({"sink": self.evidence_cfg["sink"], "record": list(self.evidence_cfg["record"]),
                           "hold_work": self.evidence_cfg["hold_work"], "down": self.evidence_down,
-                          "waiting": len(self._evidence_queue), "lost": self._evidence_lost}
+                          "waiting": len(self._evidence_queue), "lost": self._evidence_lost,
+                          "mirror": getattr(self.targets.get(self.evidence_cfg["sink"]), "mirror_status", lambda: None)()}
                          if self.evidence_cfg is not None else None),
         }

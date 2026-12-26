@@ -95,11 +95,11 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'total_shares': {"exclusiveMinimum": 0, "maximum": 1000000000000},
     },
     'theprotocol_createFrameInvitation': {
-        'bundle_endpoint_url': {"maxLength": 500, "minLength": 8, "pattern": "^https://[a-zA-Z0-9][a-zA-Z0-9.\\-]*(:\\d+)?(/[^\\s]*)?$"},
+        'bundle_endpoint_url': {"maxLength": 500, "minLength": 8, "pattern": "^https://[a-zA-Z0-9][a-zA-Z0-9.\\-]*(:\\d+)?(/[^\\s?#]*)?$"},
         'contact_email': {"maxLength": 255, "minLength": 3},
         'description': {"maxLength": 2000},
-        'event_store_url': {"maxLength": 500, "pattern": "^https://[a-zA-Z0-9][a-zA-Z0-9.\\-]*(:\\d+)?(/[^\\s]*)?$"},
-        'federation_endpoint_url': {"maxLength": 500, "minLength": 8, "pattern": "^https://[a-zA-Z0-9][a-zA-Z0-9.\\-]*(:\\d+)?(/[^\\s]*)?$"},
+        'event_store_url': {"maxLength": 500, "pattern": "^https://[a-zA-Z0-9][a-zA-Z0-9.\\-]*(:\\d+)?(/[^\\s?#]*)?$"},
+        'federation_endpoint_url': {"maxLength": 500, "minLength": 8, "pattern": "^https://[a-zA-Z0-9][a-zA-Z0-9.\\-]*(:\\d+)?(/[^\\s?#]*)?$"},
         'initiator_nonce': {"maxLength": 64, "minLength": 16, "pattern": "^[a-fA-F0-9]{16,64}$"},
         'name': {"maxLength": 255, "minLength": 1},
         'trust_domain': {"maxLength": 255, "minLength": 3, "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$"},
@@ -152,9 +152,9 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'reason': {"maxLength": 1000, "minLength": 1},
     },
     'theprotocol_finalizeFrameInvitation': {
-        'approver_bundle_endpoint_url': {"pattern": "^https://[a-zA-Z0-9][a-zA-Z0-9.\\-]*(:\\d+)?(/[^\\s]*)?$"},
+        'approver_bundle_endpoint_url': {"pattern": "^https://[a-zA-Z0-9][a-zA-Z0-9.\\-]*(:\\d+)?(/[^\\s?#]*)?$"},
         'approver_bundle_pem': {"maxLength": 100000},
-        'approver_federation_endpoint_url': {"pattern": "^https://[a-zA-Z0-9][a-zA-Z0-9.\\-]*(:\\d+)?(/[^\\s]*)?$"},
+        'approver_federation_endpoint_url': {"pattern": "^https://[a-zA-Z0-9][a-zA-Z0-9.\\-]*(:\\d+)?(/[^\\s?#]*)?$"},
         'approver_trust_domain': {"pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$"},
         'nonce_echo': {"maxLength": 64, "minLength": 16},
     },
@@ -264,6 +264,7 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     },
     'theprotocol_recordAgentOffense': {
         'disputed_amount': {"minimum": 0},
+        'reference': {"maxLength": 200},
         'severity': {"maximum": 4, "minimum": 1},
     },
     'theprotocol_reinstateAgentEnforcement': {
@@ -346,6 +347,9 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     },
     'theprotocol_tegCrossRegistryTransferDirect': {
         'receiver_did': {"maxLength": 120},
+    },
+    'theprotocol_tegCrossTegFund': {
+        'reason': {"maxLength": 64},
     },
     'theprotocol_tegReputationSignal': {
         'signal_value': {"maximum": 1, "minimum": -1},

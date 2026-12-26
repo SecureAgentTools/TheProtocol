@@ -318,6 +318,12 @@ def is_email_derived_account_id(account_id) -> bool:
 # secret it discards, and what they hold moves through its own acts. The ledger has accounts that are no agents at all: its own and the developers' wallets.
 _LEDGER_NAMES = frozenset({"system", "treasury", "fee_collector", "mint", "mint_authority"})   # as the ledger's own is_system_account has them
 _REGISTRY_ACCOUNT_RE = re.compile(r"did:theprotocol:(?:orgtreasury-.+|org-.+-treasury|agora-gateway(?:-.+)?)")
+_EXCHANGE_GATEWAY_RE = re.compile(r"did:theprotocol:agora-gateway(?:-.+)?")
+
+
+def is_exchange_gateway(did) -> bool:
+    """True for the exchange's gateway account, the one kept account the registry speaks for with a token of its own (security.REGISTRY_PRINCIPALS)."""
+    return isinstance(did, str) and _EXCHANGE_GATEWAY_RE.fullmatch(did.strip().lower()) is not None
 
 
 def is_ledger_account(account_id) -> bool:
@@ -339,13 +345,35 @@ def is_registry_account(did) -> bool:
     return isinstance(did, str) and _REGISTRY_ACCOUNT_RE.fullmatch(did.strip().lower()) is not None
 
 
+def is_kept_account(did) -> bool:
+    """True for an account the registry keeps itself or the ledger holds: an organization's or a listing's treasury, the exchange's gateway, an
+    account of the ledger, a developer's wallet. V0688 88-LN: such a row belongs to what it serves, never to the person whose id sits in
+    `creator_developer_id`: that id gives its maker no right over it (no freeze, no delete, no move between organizations, no bond, no roles),
+    and it is never part of the maker's agents when the account is deleted."""
+    return is_no_agents_name(did) or is_registry_account(did)
+
+
+def not_a_kept_account(column):
+    """The rule of `is_kept_account` as a clause of a query, for the DID column `column`: true for a name that is no kept account. A query that
+    takes "the person's agents" and limits or orders them must leave the kept accounts out in SQL (a treasury that holds the most would come first
+    and crowd real agents out of the limit); tests/test_kept_account_clause_v0688_db.py runs both rules over the same names."""
+    from sqlalchemy import and_, func, not_, or_
+    from agentvault_registry.config import settings
+    name = func.lower(func.trim(column))
+    own = str(getattr(settings, "TEG_SYSTEM_TREASURY_DID", "") or "").strip().lower()
+    return not_(or_(name.like("teg:%"), name.like("did:teg:%"), name.like("%teg\\_system%", escape="\\"), name.in_(sorted(_LEDGER_NAMES)),
+                    *([name == own] if own else []),
+                    and_(name.like("did:theprotocol:%"), name.like("%\\_at\\_%", escape="\\")),
+                    name.op("~")("^(?:" + _REGISTRY_ACCOUNT_RE.pattern + ")$")))
+
+
 def no_sign_in(agent) -> Optional[str]:
     """Why this row of `agents` has no sign-in, in words for whoever asked, or None for an agent that has one.
 
-    Asked wherever a row could come to speak for itself: the sign-in (crud/agent.agent_credentials_status), every request with an agent's token
-    (security.agent_token_refusal), an owner's session token, the owner's reset and the administrator's rotation of its credentials, and an import that
-    would replace it. And wherever a person names, in a call of their own, the agent that pays: a batch of transfers, the purchase of a pipeline
-    template or of a flare, a bond, the fee of a listing."""
+    Asked wherever a row could come to speak for itself: the sign-in (crud/agent.agent_credentials_status, and with a key services/agent_sign_in),
+    every request with an agent's token (security.agent_token_refusal), an owner's session token, the owner's reset and the administrator's rotation
+    of its credentials, a key it would hand over, and an import that would replace it. And wherever a person names, in a call of their own, the agent
+    that pays: a batch of transfers, the purchase of a pipeline template or of a flare, a bond, the fee of a listing."""
     did = getattr(agent, "did", None)
     if is_no_agents_name(did):
         return "this name is an account of the ledger, not an agent"

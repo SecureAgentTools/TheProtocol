@@ -14,6 +14,7 @@ from ...core.error_handling import TEGException, ErrorCode, insufficient_balance
 from ...core.suspension import debit_refusal, refuse_if_suspended  # V0682 82-S1
 from ...core import funds_hold as _funds_hold  # V0682 82-FH
 from ...database.db_session import get_db
+from ...database.row_locks import lock_profiles, releases_locks
 from ...database.crud import AgentCRUD, TransferService, TransactionCRUD, ReputationService, SystemConfigCRUD, ReputationSignalAlreadyApplied
 from ...database.models import TransactionStatus
 from .schemas import (
@@ -779,6 +780,7 @@ async def test_faucet(
         403: {"model": ErrorResponse, "description": "Forbidden — admin API key required"},
     }
 )
+@releases_locks
 async def bulk_transfer_tokens(
     request: BulkTransferRequest,
     is_admin: Annotated[bool, Security(verify_admin_key)],
@@ -874,10 +876,7 @@ async def bulk_transfer_tokens(
             agent_ids.add(fee_collector_id)
 
         ids_sorted = sorted(agent_ids)
-        locked = db.query(AgentTEGProfile).filter(
-            AgentTEGProfile.agent_id.in_(ids_sorted)
-        ).order_by(AgentTEGProfile.agent_id).with_for_update().all()
-        profile_by_id = {p.agent_id: p for p in locked}
+        profile_by_id = lock_profiles(db, ids_sorted)
 
     def _ensure_profile(agent_id: str) -> AgentTEGProfile:
         prof = profile_by_id.get(agent_id)

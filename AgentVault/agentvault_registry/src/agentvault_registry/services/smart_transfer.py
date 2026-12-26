@@ -26,7 +26,7 @@ No money moves in this module. Rule 13: all movement happens via the existing
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import select
 from sqlalchemy import text as sa_text
@@ -60,11 +60,17 @@ class RouteDecision:
 
 def _fx_origination_capable() -> bool:
     """Mirror of the ironhand_probe FX-frame guard: cross-currency routes may only be
-    ORIGINATED by an FX-capable frame (local booth FX_ENABLED or routing FX_ROUTE_ENABLED).
-    FX mesh = Frame-A (west) <-> Frame-C (middle-east); Frame-B has FX deactivated."""
+    ORIGINATED by an FX-capable frame (local booth FX_ENABLED or routing FX_ROUTE_ENABLED)."""
     _on = ("1", "true", "yes", "on")
     return (os.getenv("FX_ENABLED", "").strip().lower() in _on or
             os.getenv("FX_ROUTE_ENABLED", "").strip().lower() in _on)
+
+
+def fx_booth_off_detail(local_rid: Optional[str], local_ccy: Any, target_ccy: Any) -> str:
+    """V0688 87-FU: the refusal of a payment in another currency from a frame that does not run a currency booth. It names the two
+    currencies and the cause, and no frame (the sentence of V0687 and before named two frames that are gone)."""
+    return (f"{local_rid or 'this frame'} cannot pay in another currency ({local_ccy}→{target_ccy}): payments between currencies "
+            f"need a frame that runs the currency booth, and FX is switched off on this frame.")
 
 
 async def _partner_route(db: AsyncSession, dec: RouteDecision, *, amount: str, message: str) -> Optional[RouteDecision]:
@@ -240,11 +246,7 @@ async def derive_route(
     # FX-frame guard — refuse cleanly BEFORE any leg fires (probe-identical semantics).
     if dec.is_cross_currency and not dec.fx_capable:
         dec.method = "refused"
-        dec.refusal_detail = (
-            f"{local_rid or 'this frame'} is not an FX frame — cross-currency "
-            f"({local_ccy}→{target_ccy}) routes run only between Frame-A (west) and "
-            f"Frame-C (middle-east). This frame has FX disabled."
-        )
+        dec.refusal_detail = fx_booth_off_detail(local_rid, local_ccy, target_ccy)
         return dec
 
     # ── Route map (probe-identical; local returned early above) ──

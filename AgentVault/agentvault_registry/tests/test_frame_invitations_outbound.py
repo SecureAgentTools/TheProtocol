@@ -160,7 +160,12 @@ def _admin(**flags):
 def _fake_httpx(monkeypatch):
     FakeClient.calls = []
     FakeClient.answer = _Response(201, {"id": REMOTE_ID, "status": "pending", "created_at": NOW.isoformat()})
-    monkeypatch.setattr(inv.httpx, "AsyncClient", FakeClient)
+    FakeClient.made = []
+
+    def _build(site, *, cls, mode, **kw):
+        FakeClient.made.append((site, cls, mode))
+        return FakeClient(**kw)
+    monkeypatch.setattr(inv.peer_reader, "client", _build)
 
 
 # ---- the outbound endpoint ----------------------------------------------------------------------------------------------
@@ -177,6 +182,9 @@ def test_an_outbound_invitation_is_recorded_under_the_id_the_peer_returned(monke
     # what the peer was told: OUR facts, and the nonce the row keeps
     (url, sent, kw), = FakeClient.calls
     assert url == f"{PEER}/api/v1/federation/frame-invitations" and kw.get("verify") is True
+    # V0688 87-FU2: the target is an address a federation administrator typed (the admin lane): the reader's operator mode, the
+    # answer bounded
+    assert FakeClient.made == [("frame_invitation_create", "A1", "operator")]
     assert sent["trust_domain"] == "frame.example.org"
     assert sent["bundle_endpoint_url"] == OWN["FRAME_LOCAL_BUNDLE_ENDPOINT_URL"]
     assert sent["federation_endpoint_url"] == OWN["FRAME_LOCAL_FEDERATION_ENDPOINT_URL"]
@@ -375,7 +383,7 @@ async def test_the_mtls_leg_verifies_against_the_freshest_bundle_and_the_body_na
     class _Posting(FakeClient):
         async def post(self, url, json=None):
             posted.append((url, json, self.kw)); return _Response(200, {"status": "completed"})
-    monkeypatch.setattr(inv.httpx, "AsyncClient", _Posting)
+    monkeypatch.setattr(inv.peer_reader, "client", lambda site, *, cls, mode, **kw: _Posting(**kw))
     # awaited in the plugin's loop: a sync test that runs its own loop leaves the thread without one for the next file
     ok, err, _ = await inv._post_bilateral_finalize(row, pem, "tp_fed_" + "d" * 64)
     assert ok and posted[0][1]["approver_federation_endpoint_url"] == OWN["FRAME_LOCAL_FEDERATION_ENDPOINT_URL"]

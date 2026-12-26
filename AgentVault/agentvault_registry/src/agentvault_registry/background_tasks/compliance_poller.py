@@ -52,6 +52,7 @@ from ..models import (
 )
 from ..config import settings
 from ..core.base_network_params import DriftSeverity, GRACE_PERIOD_HOURS
+from ..core import peer_reader
 from ..core.peer_credentials import SECRET, PeerAddress, is_partner, partner_refusal, peer_headers
 from ..services.federation_compliance_monitor import get_federation_compliance_monitor
 from ..event_emitter import get_event_emitter
@@ -409,7 +410,7 @@ class CompliancePoller:
         else:
             client_config["headers"] = peer_headers(PeerAddress(base_url, peer), SECRET, blanks=True)
 
-        async with httpx.AsyncClient(**client_config) as client:
+        async with peer_reader.client("compliance_poller", cls="D1", mode="row", **client_config) as client:
             response = await client.get(url)
 
         if response.status_code != 200:

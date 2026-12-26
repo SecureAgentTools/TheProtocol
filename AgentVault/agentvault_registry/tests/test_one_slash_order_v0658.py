@@ -34,6 +34,7 @@ import httpx
 import pytest
 from sqlalchemy.sql import operators as ops
 from sqlalchemy.sql.elements import BinaryExpression, BindParameter, BooleanClauseList, False_, Grouping, Null, True_
+from sqlalchemy.sql.functions import Function
 
 from agentvault_registry import event_emitter as event_emitter_module
 from agentvault_registry.models import Agent, CrossRegistrySettlement, Developer, PeerRegistry, ReputationBond, Stake
@@ -142,16 +143,28 @@ _IS_NOT = {getattr(ops, n) for n in ("is_not", "isnot") if hasattr(ops, n)}
 _NOT_IN = {getattr(ops, n) for n in ("not_in_op", "notin_op") if hasattr(ops, n)}
 
 
+def _is_the_kept_account_clause(clause) -> bool:
+    from agentvault_registry.identifiers import not_a_kept_account
+    return str(clause) == str(not_a_kept_account(Agent.did))
+
+
 def _conditions(clause):
     if clause is None:
+        return []
+    if _is_the_kept_account_clause(clause):
+        # V0688 88-LN: the rule of a kept account as a clause of the query. The double does not run SQL functions; the cascade applies the same
+        # rule again where it reads the rows (slash_order.cascade_agents), which this double runs, and the clause itself is run on a real database
+        # (test_kept_accounts_in_queries_v0688_db.py)
         return []
     if isinstance(clause, Grouping):
         return _conditions(clause.element)
     if isinstance(clause, BooleanClauseList):
-        assert clause.operator is ops.and_, f"the test database reads AND only: {clause}"
+        if clause.operator is ops.or_:   # one of the groups holds (the administrator-set rows: a null type OR a type that is not `discovered`)
+            return [("__or__", None, [_conditions(el) for el in clause.clauses])]
+        assert clause.operator is ops.and_, f"the test database reads AND and OR only: {clause}"
         return [c for el in clause.clauses for c in _conditions(el)]
     assert isinstance(clause, BinaryExpression), f"the test database cannot read {type(clause).__name__}: {clause}"
-    key = getattr(clause.left, "key", None)
+    key = clause.left if isinstance(clause.left, Function) else getattr(clause.left, "key", None)
     right = clause.right
     if isinstance(right, Grouping):
         right = right.element
@@ -168,6 +181,23 @@ def _conditions(clause):
     return [(key, clause.operator, value)]
 
 
+def _value_of(expr, row):
+    """A column of the row, or lower(), trim() and coalesce() of one (the only functions the registry's selections use here)."""
+    if isinstance(expr, Function):
+        args = [_value_of(a, row) for a in expr.clauses]
+        name = expr.name.lower()
+        if name == "lower":
+            return None if args[0] is None else str(args[0]).lower()
+        if name == "trim":
+            return None if args[0] is None else str(args[0]).strip()
+        if name == "coalesce":
+            return next((a for a in args if a is not None), None)
+        raise AssertionError(f"the test database cannot apply the function {name}")
+    if isinstance(expr, BindParameter):
+        return expr.effective_value
+    return getattr(row, getattr(expr, "key", None), None)
+
+
 def _like(value, pattern):
     value = str(value or "")
     return value.startswith(pattern[:-1]) if pattern.endswith("%") else value == pattern
@@ -175,7 +205,11 @@ def _like(value, pattern):
 
 def _matches(row, conditions):
     for key, op, value in conditions:
-        have = getattr(row, key, None)
+        if key == "__or__":
+            if not any(_matches(row, group) for group in value):
+                return False
+            continue
+        have = _value_of(key, row) if isinstance(key, Function) else getattr(row, key, None)
         if op is ops.eq:
             ok = have == value
         elif op is ops.ne:
@@ -296,6 +330,8 @@ class World:
         import agentvault_registry.input_validators as iv
         import agentvault_registry.services.federation_license_gate as flg
         monkeypatch.setattr(httpx, "AsyncClient", _Client)
+        from agentvault_registry.core import peer_reader as _pr       # V0688 87-FU2: the callbacks go through the bounded reader
+        monkeypatch.setattr(_pr, "client", lambda site, *, cls, mode, **kw: _Client(**kw))
         if so is not None:
             monkeypatch.setattr(so, "get_teg_client", lambda: teg_client)
             monkeypatch.setattr(so, "get_event_emitter", lambda: world.emitter)
@@ -584,6 +620,7 @@ def test_an_administrators_approval_drains_the_order(monkeypatch):
                                 slashed_amount=0, minted_amount=0, status="PENDING_ADMIN_APPROVAL",
                                 ruling="IN_FAVOR_OF_COMPLAINANT", callback_url=f"{ORIGIN}/cb", saga_state="INITIATED")
     w.db.tables[CrossRegistrySettlement].append(s)
+    w.db.tables[PeerRegistry].append(PeerRegistry(name="origin", base_url=ORIGIN, status="ACTIVE"))   # the callback's peer
     out = _run(fd.approve_settlement("s-9", None, current_admin=types.SimpleNamespace(id=1, email="a@example.test"),
                                      db=w.db))
     assert (out["status"], out["slashed_amount"], s.status) == ("SLASHED", 100, "SLASHED")

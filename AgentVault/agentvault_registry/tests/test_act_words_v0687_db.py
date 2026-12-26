@@ -1032,6 +1032,34 @@ async def test_the_reference_of_an_offense_is_on_its_record_and_in_the_event_onl
     assert [(r["id"], r["trigger_reference"]) for r in recent] == [(event["data"]["action_id"], said)], "an administrator reads it there"
 
 
+async def test_an_offense_recorded_by_hand_keeps_a_row_that_names_the_administrator_and_what_was_typed(w):
+    """V0688 87-FU: the record's reference was kept on the action and nowhere an auditor reads who recorded it."""
+    admin = w.caller
+    a = await w.agent()
+    await w.call("POST", f"/api/v1/admin/enforcement/agents/{a.did}/record-offense", {"reference": w.typed})
+    (row,) = await w.rows_with(w.typed)
+    assert row.action == "admin.enforcement.offense_recorded"
+    async with w.maker() as s:
+        got = (await s.execute(text("SELECT actor_id, target_id FROM security_audit_logs WHERE id = :i"), {"i": row.id})).one()
+    assert (got.actor_id, got.target_id) == (str(admin.id), a.did)
+
+
+async def test_an_offense_against_an_agent_that_is_not_here_keeps_no_row(w):
+    w.failing = False
+    r = None
+    async with Caller(transport=httpx.ASGITransport(app=w.app, raise_app_exceptions=False), base_url="https://here.example") as c:
+        r = await c.request("POST", "/api/v1/admin/enforcement/agents/did:theprotocol:nobody/record-offense", json={"reference": w.typed})
+    assert r.status_code == 404
+    assert await w.rows_with(w.typed) == []
+
+
+async def test_a_reference_over_200_is_refused_at_the_door_with_the_number(w):
+    a = await w.agent()
+    async with Caller(transport=httpx.ASGITransport(app=w.app, raise_app_exceptions=False), base_url="https://here.example") as c:
+        r = await c.request("POST", f"/api/v1/admin/enforcement/agents/{a.did}/record-offense", json={"reference": "x" * 201})
+    assert r.status_code == 422 and "200" in r.text
+
+
 async def test_the_audit_log_finds_the_row_an_event_names_whatever_its_age(w, store):
     await a_registry_is_blacklisted(w)
     named = (await w.emitted("RegistryBlacklisted"))["data"]["audit_id"]

@@ -148,12 +148,22 @@ async def test_unavailable_raises_and_writes_nothing(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_mint_failed_raises(tmp_path):
+async def test_mint_failed_raises_with_the_registrys_reason(tmp_path):
     iron = _client(tmp_path, {"status": "not_enrolled", "delivery": "mint_failed",
-                              "error": "SPIRE unreachable", "message": "no cert"})
+                              "error": "SPIRE unreachable", "message": "no cert."})
     with pytest.raises(IronhandUnavailableError) as ei:
         await iron.enroll("jwt")
+    assert str(ei.value) == "no cert. The registry's reason: SPIRE unreachable."
     assert ei.value.delivery == "mint_failed" and ei.value.again
+
+
+@pytest.mark.asyncio
+async def test_a_reason_that_the_advice_names_is_said_once(tmp_path):
+    iron = _client(tmp_path, {"status": "not_enrolled", "delivery": "mint_failed", "message": "no cert.",
+                              "error": "no runner", "instructions": "The runner did not serve this (no runner)."})
+    with pytest.raises(IronhandUnavailableError) as ei:
+        await iron.enroll("jwt")
+    assert str(ei.value) == "no cert. The runner did not serve this (no runner)."
 
 
 @pytest.mark.asyncio

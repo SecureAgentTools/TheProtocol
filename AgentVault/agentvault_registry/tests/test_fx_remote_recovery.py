@@ -156,7 +156,7 @@ def _wire(monkeypatch, keeper, *, rows, redis, delivered=None, deliver_result=No
                         lambda: "did:theprotocol:router-local", raising=False)
     monkeypatch.setattr(ti, "_local_frame_currency", lambda: "BVT", raising=False)
 
-    async def _deliver(self, db, router_agent, router_did, rid, receiver, amount):
+    async def _deliver(self, db, router_agent, router_did, rid, receiver, amount, memo=""):
         if deliver_result is not None:
             return deliver_result
         return (True, None, amount, f"tx-{rid[:6]}")
@@ -322,7 +322,7 @@ async def test_a_re_delivery_whose_outcome_is_not_known_is_held_here_and_never_s
     pay twice. This frame holds the route (redelivery_unknown, the transfer named) and the next pass skips it."""
     sends: list = []
 
-    async def _deliver(self, db, router_agent, router_did, rid, receiver, amount):
+    async def _deliver(self, db, router_agent, router_did, rid, receiver, amount, memo=""):
         sends.append(rid)
         return (False, err(), "0", "tid-redeliver-1")
 
@@ -466,7 +466,7 @@ async def test_the_parked_listing_names_each_rows_origin(monkeypatch):
 
         def all(self):
             return [{"route_id": ROW["route_id"], "receiver_did": ROW["receiver_did"], "amount": "10.5",
-                     "currency": "BVT", "origin_did": "did:theprotocol:payer-1",
+                     "currency": "BVT", "origin_did": "did:theprotocol:payer-1", "memo": "agdep:" + "3f1c6f7a-0b5e-4d5b-9f17-0a2d9d3b6f01",
                      "created_at": datetime.datetime(2026, 10, 12, 12, 0, tzinfo=datetime.timezone.utc)}]
 
     class _Db:
@@ -482,4 +482,5 @@ async def test_the_parked_listing_names_each_rows_origin(monkeypatch):
     out = await listing(router_did="did:theprotocol:router-local", min_age_sec=900, limit=25, db=_Db(),
                         spiffe_id="spiffe://frame-b/service/registry")
     assert out["rows"][0]["origin_did"] == "did:theprotocol:payer-1"
-    assert "origin_did" in seen[0] and "phase = 'post_conversion_remote'" in seen[0]
+    assert out["rows"][0]["memo"] == "agdep:3f1c6f7a-0b5e-4d5b-9f17-0a2d9d3b6f01"       # F8: the reference rides to the re-delivery
+    assert "origin_did" in seen[0] and "phase = 'post_conversion_remote'" in seen[0] and "memo" in seen[0].split("FROM")[0]

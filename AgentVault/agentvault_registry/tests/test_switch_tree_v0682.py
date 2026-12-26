@@ -341,6 +341,7 @@ def _readers():
     from agentvault_registry.core import compute_mode, landing_page, machine_proxy_mode, mtls_auth, physical_mode, regulator_writes
     from agentvault_registry.core.slash_attestation_mode import slash_attestation_mode
     from agentvault_registry.mcp import learned_toolsets
+    from agentvault_registry.services import agent_home
     return {
         "GATEWAY_KEEPER_ENABLED": lambda: gateway_float_keeper.env_inputs()["GATEWAY_KEEPER_ENABLED"],
         "EXCHANGE_PASSPORT_ENABLED": exchange_passport.passport_enabled,
@@ -384,6 +385,7 @@ def _readers():
         "COMPUTE_WORKLOADS_MODE": compute_mode.compute_workloads_mode,      # V0683 83-PH: the compute workload extension
         "MACHINE_PROXY_MODE": machine_proxy_mode.machine_proxy_mode,       # V0683 83-PH: anchors and safe-park
         "PHYSICAL_PROFILES_MODE": physical_mode.physical_profiles_mode,    # V0683 83-PB: the physical profile extension
+        "AGENT_HOME_MODE": agent_home.mode,                                 # V0688 88-WA: whose agent a DID is, shadow or enforce
         "LANDING_PAGE": landing_page.landing_page,                         # V0685 85-LB1: which landing page the console shows
         "SLASH_ATTESTATION_MODE": slash_attestation_mode,                  # V0685 85-SR: a slash's attestation reduction
         "MCP_LEARNED_TOOLSETS": learned_toolsets.enabled,                   # V0685 85-MD: off for the word off alone
@@ -391,7 +393,10 @@ def _readers():
         # V0687 87-EV: what a treaty with another network lets agents do, one switch per act
         "TREATY_A2A_MODE": lambda: treaty_acts.mode(treaty_acts.A2A),
         "TREATY_AUDIT_GRANTS_MODE": lambda: treaty_acts.mode(treaty_acts.AUDIT_GRANTS),
+        "TREATY_CONTRACTS_MODE": lambda: treaty_acts.mode(treaty_acts.CONTRACTS),       # V0688 87-TC
         "TREATY_GUILD_MODE": lambda: treaty_acts.mode(treaty_acts.GUILD),
+        # F8: what a passport order is opened from at the venue; off for any word that is not exactly shadow or enforce
+        "AGORA_PASSPORT_FUNDING_MODE": exchange_passport.funding_mode,
     }
 
 

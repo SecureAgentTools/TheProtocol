@@ -25,6 +25,11 @@ from agentvault_registry import security
 
 logger = logging.getLogger(__name__)
 
+def simulation_console_enabled() -> bool:
+    """ADMIN_SIMULATION_ENABLED, the one read: the router's gate below and the public configuration's `simulation_balance_check`."""
+    return (os.getenv("ADMIN_SIMULATION_ENABLED") or "false").strip().lower() in ("true", "1", "yes")
+
+
 def _require_simulation_enabled() -> None:
     """§EXCISION — the simulation console is Commander tooling, not an operator feature.
 
@@ -36,7 +41,7 @@ def _require_simulation_enabled() -> None:
     Dark by default (the `API_TEST_EXECUTION_ENABLED` precedent). Deliberately NOT
     gated on `IS_CENTRAL_REGISTRY`: the Hetzner frame sets that true.
     """
-    if (os.getenv("ADMIN_SIMULATION_ENABLED") or "false").strip().lower() not in ("true", "1", "yes"):
+    if not simulation_console_enabled():
         raise HTTPException(
             status_code=503,
             detail="Simulation console is not enabled on this registry.",
@@ -83,6 +88,23 @@ _SIM_INSTANCE_CAP = int(os.getenv("SIM_INSTANCE_CAP", "16"))
 
 # Docker socket path
 DOCKER_SOCKET = "/var/run/docker.sock"
+
+# V0688 87-FU point 26. The balance check starts a host-network container through the docker socket (`_run_host_script`) and that container
+# reads the simulation's own credentials file. A registry that holds no socket cannot start it: the answer was 503
+# "Failed to create container: {}" from a call that never had anything to call. The route now says so first,
+# in one sentence the MCP tester holds the tool to on a node whose admin simulation status reports it (api_tests/contracts/mcp_switches.
+# SIM_BALANCE_CHECK_NO_SOCKET; the state is on the admin read only, never in the public configuration); where the socket is held the route runs
+# the script as before.
+BALANCE_CHECK_NO_SOCKET = ("Simulation balance-check unavailable on this node: it runs as a host container started through the "
+                           "docker socket, and this registry holds no docker socket")
+
+
+def balance_check_state() -> str:
+    """The admin simulation status' `balance_check`: "off" (the simulation console is not enabled here, its gate answers), "no_docker_socket"
+    (enabled, but nothing to start the host container with) or "served"."""
+    if not simulation_console_enabled():
+        return "off"
+    return "served" if os.path.exists(DOCKER_SOCKET) else "no_docker_socket"
 
 # ─── DEADMAN SWITCH ────────────────────────────────────────────────────────
 # 2026-05-01: when the sim is cranked hard (e.g. 16 × 50 pairs), runaway risk
@@ -524,6 +546,8 @@ async def get_simulation_status():
         "uptime_seconds": int(time.time() - started_at) if started_at and running else 0,
         "params": params if running else {},
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        # V0688 87-FU point 26: whether the balance check can run here (served | no_docker_socket); an admin read, the one the MCP tester takes it from
+        "balance_check": balance_check_state(),
     }
 
 
@@ -968,6 +992,9 @@ async def get_simulation_logs(tail: int = 40):
 async def get_simulation_agents():
     """Get all sim agents with live balances via host-network container."""
     global _agent_cache
+    if not os.path.exists(DOCKER_SOCKET):
+        # V0688 87-FU point 26: said before the cache and before any docker call (a cached answer from a node that had the socket is not this node's)
+        raise HTTPException(503, detail=BALANCE_CHECK_NO_SOCKET)
     now = time.time()
 
     if _agent_cache["agents"] and (now - _agent_cache["ts"]) < _AGENT_CACHE_TTL:

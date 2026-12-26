@@ -12,9 +12,9 @@ from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, status, Security
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-from sqlalchemy import select, text
+from sqlalchemy import text
 from ...database.db_session import get_db
-from ...database import models
+from ...database.row_locks import lock_profile
 from ...core.security import verify_admin_token
 from ...core.idempotency import IdempotencyService
 
@@ -64,7 +64,7 @@ def bridge_lock(
         logger.info(f"[Bridge] LOCK idempotent replay {req.bridge_tx_id} -> cached")
         return cached
     try:
-        profile = db.execute(select(models.AgentTEGProfile).where(models.AgentTEGProfile.agent_id == req.agent_id).with_for_update()).scalar_one_or_none()
+        profile = lock_profile(db, req.agent_id)
         if not profile: raise HTTPException(404, f"Agent {req.agent_id} not found")
         if profile.token_balance < req.amount: raise HTTPException(400, f"Insufficient: {profile.token_balance} < {req.amount}")
         db.execute(text("SELECT set_config('teg.entry_type','bridge_lock',true), set_config('teg.entry_ref',:r,true)"), {"r": str(req.bridge_tx_id)})
@@ -96,7 +96,7 @@ def bridge_unlock(
         logger.info(f"[Bridge] UNLOCK idempotent replay {req.bridge_tx_id} -> cached")
         return cached
     try:
-        profile = db.execute(select(models.AgentTEGProfile).where(models.AgentTEGProfile.agent_id == req.agent_id).with_for_update()).scalar_one_or_none()
+        profile = lock_profile(db, req.agent_id)
         if not profile: raise HTTPException(404, f"Agent {req.agent_id} not found")
         # SEC-03 (2026-10-17): an unlock releases one bridge lock this TEG made, once, by the lock's own record: the row
         # the balance journal's trigger wrote in the lock's transaction (entry_type 'bridge_lock', entry_ref its
@@ -149,7 +149,7 @@ def bridge_mint(
         logger.info(f"[Bridge] MINT idempotent replay {req.bridge_tx_id} -> cached")
         return cached
     try:
-        profile = db.execute(select(models.AgentTEGProfile).where(models.AgentTEGProfile.agent_id == req.agent_id).with_for_update()).scalar_one_or_none()
+        profile = lock_profile(db, req.agent_id)
         if not profile: raise HTTPException(404, f"Agent {req.agent_id} not found")
         profile.wrapped_balance += req.amount
         db.commit()
@@ -177,7 +177,7 @@ def bridge_burn(
         logger.info(f"[Bridge] BURN idempotent replay {req.bridge_tx_id} -> cached")
         return cached
     try:
-        profile = db.execute(select(models.AgentTEGProfile).where(models.AgentTEGProfile.agent_id == req.agent_id).with_for_update()).scalar_one_or_none()
+        profile = lock_profile(db, req.agent_id)
         if not profile: raise HTTPException(404, f"Agent {req.agent_id} not found")
         if profile.wrapped_balance < req.amount: raise HTTPException(400, f"Insufficient wrapped: {profile.wrapped_balance} < {req.amount}")
         profile.wrapped_balance -= req.amount

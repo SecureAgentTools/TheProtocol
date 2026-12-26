@@ -84,6 +84,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, ClassVar, Dict, List, Mapping, Optional, Set, Tuple
 
+from .._copies import cut_off
 from ..plugins import PluginError, Record, Source
 from ..spec import is_ref
 from .filedrop import _rows_json, _rows_jsonl
@@ -300,7 +301,9 @@ class _Paramiko:
                     f"for a second step ({', '.join(asks) or 'another method'}): this source logs in with its key "
                     f"alone and never answers a prompt, so it is refused. Ask the system's operator for a key-only "
                     f"login for this account")
-            sftp = client.open_sftp()
+            with cut_off(client, t) as step:
+                step()
+                sftp = client.open_sftp()                   # paramiko waits for this answer without a limit
             sftp.get_channel().settimeout(t)
         except PluginError:
             client.close()

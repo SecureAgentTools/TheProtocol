@@ -71,6 +71,12 @@ def spire(monkeypatch):
     return rec
 
 
+class _NoOwnKey:
+    """This registry holds no key of the agent's own (services/agent_own_key), so SPIRE makes it one."""
+    async def execute(self, *a, **k):
+        return types.SimpleNamespace(first=lambda: None)
+
+
 def _agent(**kw):
     d = dict(did=DID, spiffe_id=None, mtls_enabled=False, mtls_enrolled_at=None, status="suspended")
     d.update(kw)
@@ -95,7 +101,7 @@ def test_an_owner_disabled_agent_is_not_re_enrolled_by_a_reinstate(spire):
 def test_the_suspend_keeps_its_restore_marker(spire):
     a = _agent(spiffe_id=SVID, mtls_enabled=True, mtls_enrolled_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
                status="active")
-    assert _run(cs._ironhand_revoke(None, a, actor_email="admin@frame.example")) == "revoked"
+    assert _run(cs._ironhand_revoke(None, a, actor_developer_id=4)) == "revoked"
     assert spire["delete"] == [DID] and a.mtls_enabled is False
     assert a.spiffe_id == SVID, "the suspension keeps what it took, so the reinstate can restore exactly that"
     assert spire["card"] == [(DID, None, False)], "the card still says disabled"
@@ -108,8 +114,8 @@ def test_the_suspend_keeps_its_restore_marker(spire):
 def test_control_round_trip_restores_what_the_suspend_took(spire):
     a = _agent(spiffe_id=SVID, mtls_enabled=True, mtls_enrolled_at=datetime(2026, 9, 1, tzinfo=timezone.utc),
                status="active")
-    assert _run(cs._ironhand_revoke(None, a, actor_email="admin@frame.example")) == "revoked"
-    assert _run(cs._ironhand_enroll(None, a)) == "enrolled"
+    assert _run(cs._ironhand_revoke(None, a, actor_developer_id=4)) == "revoked"
+    assert _run(cs._ironhand_enroll(_NoOwnKey(), a)) == "enrolled"
     assert spire["register"] == [DID] and a.mtls_enabled is True and a.spiffe_id == SVID
     assert [e[0] for e in spire["emitter"].received] == ["revoked", "enrolled"]
 
@@ -122,5 +128,5 @@ def test_control_an_already_enrolled_agent_is_left_alone(spire):
 
 def test_control_the_suspend_of_a_never_enrolled_agent_revokes_nothing(spire):
     a = _agent(status="active")
-    assert _run(cs._ironhand_revoke(None, a, actor_email="admin@frame.example")) == "not_enrolled"
+    assert _run(cs._ironhand_revoke(None, a, actor_developer_id=4)) == "not_enrolled"
     assert spire["delete"] == [] and a.spiffe_id is None

@@ -28,6 +28,8 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Query
 
+from agentvault_registry.core import peer_reader
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/public", tags=["Public"])
@@ -68,7 +70,9 @@ def origin_for(manifest: Optional[Dict[str, Any]], trust_domain: str) -> Optiona
 async def fetch_document(url: str) -> Dict[str, Any]:
     """One GET of a public JSON document: {status, body, error}. Never raises."""
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT_S, follow_redirects=False) as c:
+        # the caller's own cap (MAX_BYTES) answers a document just over it; the bound's is 64 KB above, so a far larger answer is refused there
+        async with peer_reader.client("frame_document", cls="D1", mode="row", max_bytes=MAX_BYTES + 64 * 1024,
+                                      timeout=TIMEOUT_S) as c:
             async with c.stream("GET", url, headers={"Accept": "application/json"}) as r:
                 if r.status_code != 200:
                     return {"status": r.status_code, "body": None, "error": f"the frame answered {r.status_code}"}
@@ -77,6 +81,10 @@ async def fetch_document(url: str) -> Dict[str, Any]:
                     buf += chunk
                     if len(buf) > MAX_BYTES:
                         return {"status": 200, "body": None, "error": f"the document is larger than {MAX_BYTES} bytes"}
+    except peer_reader.PeerAnswerRefused as e:
+        if e.reason == "too_large":
+            return {"status": 200, "body": None, "error": f"the document is larger than {MAX_BYTES} bytes"}
+        return {"status": None, "body": None, "error": "the frame could not be reached (PeerAnswerRefused)"}
     except httpx.TimeoutException:
         return {"status": None, "body": None, "error": f"the frame did not answer within {TIMEOUT_S:g} s"}
     except httpx.HTTPError as e:

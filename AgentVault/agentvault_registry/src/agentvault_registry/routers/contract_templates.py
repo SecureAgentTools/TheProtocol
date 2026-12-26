@@ -831,6 +831,9 @@ async def instantiate_template(tid: str, body: InstantiateIn, request: Request,
                        "terms": m.get("terms"),
                        "due_seconds": (int(m["due_days"]) * 86400) if m.get("due_days") else None})
     royalty_bps = t["royalty_bps"] if t["pricing_model"] == "royalty" else None
+    if body.provider_did:
+        from agentvault_registry.services import contract_cross_root as _cx
+        await _cx.refuse_other_doors(db, body.provider_did, actor_did=agent.did)    # V0688 87-TC: a template offer carries no home to another network
     from agentvault_registry.routers.contracts_v2 import mint_contract
     c = await mint_contract(
         db, client_did=agent.did, title=str(v.get("title_tpl") or t["title"])[:200],

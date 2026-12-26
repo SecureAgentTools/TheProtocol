@@ -23,6 +23,8 @@ from typing import Any, Awaitable, Callable, Optional, Tuple
 
 import httpx
 
+from agentvault_registry.core import peer_reader
+
 logger = logging.getLogger(__name__)
 
 ENABLED = (os.getenv("DIRECTORY_PUSH_ENABLED", "true") or "true").strip().lower() not in ("0", "false", "no", "off")
@@ -85,7 +87,7 @@ def _client(url: str) -> httpx.AsyncClient:
     from agentvault_registry.routers.public_directory import _client_kwargs
     kwargs = _client_kwargs(url)
     kwargs["timeout"] = TIMEOUT
-    return httpx.AsyncClient(**kwargs)
+    return peer_reader.client("directory_push", cls="A1", mode="operator", **kwargs)
 
 
 async def push_once(*, read_epoch: Optional[Callable[[], Awaitable[Tuple[str, str]]]] = None, memo: Any = None,

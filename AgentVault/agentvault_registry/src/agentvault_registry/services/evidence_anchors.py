@@ -1,15 +1,18 @@
 """V0683 83-PH: evidence anchors, the heads of a proxy's evidence chain kept at the registry (migration 0311).
 
-A proxy keeps a hash-chained evidence file signed with its own Ed25519 key (theprotocol-sdk, proxy/evidence). Every
+A proxy keeps a hash-chained evidence file signed with its own key (theprotocol-sdk, proxy/evidence). Every
 `anchor_every_s` and at shutdown it sends the chain's head to the registry, which keeps it in a small table with its
 own receive time: one row per anchor, never the event store, never the ledger. `tp-proxy verify` then requires every
 anchored head at its seq, so a chain rewritten or cut short after an anchor fails.
 
     {"format": "theprotocol-evidence-anchor/1", "agent_did", "seq", "hash", "manifest_sha256", "key_id",
-     "written_at", "offset_ms", "machine"?, "park"?, "sig", "public_key"?}
+     "written_at", "offset_ms", "machine"?, "park"?, "alg"?, "sig", "public_key"?}
 
-`sig` is the evidence key's Ed25519 signature over the canonical JSON (keys sorted, no spaces, as the SDK's canonical) of
-every field but `sig` and `public_key`; `key_id` is the first 16 hex characters of the SHA-256 of the raw public key.
+`sig` is the evidence key's signature over the canonical JSON (keys sorted, no spaces, as the SDK's canonical) of every
+field but `sig` and `public_key`; `key_id` is the first 16 hex characters of the SHA-256 of the raw public key. An anchor
+without `alg` is signed with Ed25519 (its public key is 32 bytes). V0688 87-HK: `alg` "ES256" names the one other, ECDSA
+over P-256 with SHA-256, for a key that lives in a chip: its raw public key is the point in its compressed form (33 bytes)
+and `sig` is r and s, 32 bytes each. Nothing is guessed: a key that does not fit the algorithm named verifies nothing.
 `machine` {state, read_at} and `park` {outcome, at} are the status report's own fields (services/proxy_status): a
 suspended agent cannot report, so its signed anchor carries them, and the owner sees them beside the suspension.
 
@@ -56,7 +59,7 @@ logger = logging.getLogger(__name__)
 
 FORMAT = "theprotocol-evidence-anchor/1"
 SIGNED = ("format", "agent_did", "seq", "hash", "manifest_sha256", "key_id", "written_at", "offset_ms")
-SIGNED_OPTIONAL = ("machine", "park")
+SIGNED_OPTIONAL = ("machine", "park", "alg")
 FIELDS = SIGNED + SIGNED_OPTIONAL + ("sig", "public_key")
 MAX_BYTES = 4096
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -65,9 +68,13 @@ _STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 _MAX_SEQ = 2 ** 53
 _MAX_OFFSET_MS = 86_400_000
 
-# a valid public key whose private half was discarded when it was made: what a signature is checked against when no key
-# is pinned for the name (the anchor is refused either way)
-_NO_KEY = base64.b64encode(bytes.fromhex("c614bd5f17e1b2b7d6e3c722f792edfd028b426a0b227b8f2fa5fe49a451430e")).decode()
+ED25519, ES256 = "Ed25519", "ES256"
+KEY_BYTES = {ED25519: 32, ES256: 33}          # the raw public key of each, by which one is known from the other
+
+# valid public keys whose private halves were discarded when they were made: what a signature is checked against when no
+# key of the anchor's algorithm is pinned for the name (the anchor is refused either way)
+_NO_KEY = {ED25519: base64.b64encode(bytes.fromhex("c614bd5f17e1b2b7d6e3c722f792edfd028b426a0b227b8f2fa5fe49a451430e")).decode(),
+           ES256: base64.b64encode(bytes.fromhex("03f7a80cf7d0147f89f6a2ed9e62d181a5d3a72e0f29bc11395be3a2f7827ec005")).decode()}
 
 REFUSAL = {
     "type": "https://docs.theprotocol.cloud/errors/anchor_not_verified",
@@ -132,6 +139,11 @@ def canonical(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
+def alg_of(public_key_b64: str) -> str:
+    """The algorithm of a raw public key, which its length says."""
+    return ES256 if len(base64.b64decode(public_key_b64)) == KEY_BYTES[ES256] else ED25519
+
+
 def key_id_of(public_key_b64: str) -> str:
     return hashlib.sha256(base64.b64decode(public_key_b64)).hexdigest()[:16]
 
@@ -159,8 +171,9 @@ def check(anchor: Any) -> Dict[str, Any]:
           and isinstance(a["written_at"], str) and _STAMP.match(a["written_at"])
           and (a["offset_ms"] is None or (isinstance(a["offset_ms"], int) and not isinstance(a["offset_ms"], bool)
                                           and abs(a["offset_ms"]) <= _MAX_OFFSET_MS))
+          and ("alg" not in a or a["alg"] == ES256)
           and _b64(a["sig"], 64) is not None
-          and ("public_key" not in a or _b64(a["public_key"], 32) is not None))
+          and ("public_key" not in a or _b64(a["public_key"], KEY_BYTES[a.get("alg", ED25519)]) is not None))
     if not ok:
         raise AnchorRefused("malformed")
     try:
@@ -179,12 +192,22 @@ def signed_body(anchor: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def signature_ok(anchor: Dict[str, Any], public_key_b64: str) -> bool:
+    """Whether the anchor verifies under the key, with the algorithm the anchor names (Ed25519 when it names none)."""
     from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
     try:
-        body = signed_body(anchor)
-        Ed25519PublicKey.from_public_bytes(base64.b64decode(public_key_b64)).verify(
-            base64.b64decode(anchor["sig"]), canonical(body).encode("utf-8"))
+        body = canonical(signed_body(anchor)).encode("utf-8")
+        raw, sig = base64.b64decode(public_key_b64), base64.b64decode(anchor["sig"])
+        if len(raw) != KEY_BYTES[anchor.get("alg", ED25519)]:
+            return False
+        if len(raw) == KEY_BYTES[ES256]:
+            ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), raw).verify(
+                encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")), body, ec.ECDSA(hashes.SHA256()))
+        else:
+            Ed25519PublicKey.from_public_bytes(raw).verify(sig, body)
         return True
     except (InvalidSignature, ValueError, TypeError, KeyError):
         return False
@@ -299,8 +322,11 @@ async def take_signed(db: Any, anchor: Any, now: Optional[dt.datetime] = None) -
         _count("signed", "not_verified")
         raise AnchorRefused("not_verified") from None
     pinned = await key_in_force(db, a["agent_did"])
-    # the same work whether or not a key is pinned for that name: a signature is checked either way
-    verified = signature_ok(a, pinned["public_key"] if pinned is not None else _NO_KEY)
+    # the same work whether or not a key is pinned for that name, and whichever kind it is: one signature of the anchor's own
+    # algorithm is checked either way
+    alg = a.get("alg", ED25519)
+    fits = pinned is not None and alg_of(pinned["public_key"]) == alg
+    verified = signature_ok(a, pinned["public_key"] if fits else _NO_KEY[alg])
     if (pinned is None or pinned["key_id"] != a["key_id"] or not verified
             or a["seq"] <= await _last_seq(db, a["agent_did"], a["key_id"])):
         _count("signed", "not_verified")
@@ -350,7 +376,7 @@ async def listing(db: Any, did: str, limit: int = 200) -> Dict[str, Any]:
         "signed_extra FROM agent_evidence_anchors WHERE agent_did = :d ORDER BY received_at DESC, id DESC LIMIT :n"),
         {"d": did, "n": max(1, min(1000, int(limit)))})).mappings().all()
     return {"agent_did": did,
-            "keys": [{"key_id": k["key_id"], "public_key": k["public_key"], "pinned_at": _s(k["pinned_at"]),
+            "keys": [{"key_id": k["key_id"], "alg": alg_of(k["public_key"]), "public_key": k["public_key"], "pinned_at": _s(k["pinned_at"]),
                       "retired_at": _s(k["retired_at"]), "retired_by": k["retired_by"]} for k in keys],
             "anchors": [{"format": FORMAT, "agent_did": did, "seq": r["seq"], "hash": r["head_hash"],
                          "manifest_sha256": r["manifest_sha256"], "key_id": r["key_id"],

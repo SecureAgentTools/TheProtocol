@@ -1115,11 +1115,16 @@ _SQL_PRICING_EFFECTIVE = (
 #   §REPBOND: under REPUTATION_BOND_MODE=enforce an unbonded provider leaves the population the same way.
 #   §ENFPROP: under ENFORCEMENT_PROPAGATION_MODE=enforce a suspended/revoked agent (its own row, or its home's block
 #   on a mirrored card) leaves the population the same way.
-_CARD_POPULATION_TEMPLATE = (
+# V0688 87-SE: the part of the rule that reads no card JSON (the discover statement applies it before it reads a card at all)
+# and the part that does (the card's own bond and enforcement extensions); the two joined are the rule, byte for byte.
+_CARD_POPULATION_CHEAP = (
     "c.is_active = TRUE AND c.agent_did IS NOT NULL"
     " AND (CAST(:include_unlisted AS boolean) OR c.unlisted = FALSE)"
-    " AND (CAST(:include_unbonded AS boolean) OR @@CARD_IS_BONDED@@)"
-    " AND (CAST(:include_enforced AS boolean) OR NOT @@CARD_IS_ENFORCED@@)"
+)
+_CARD_POPULATION_TEMPLATE = (
+    _CARD_POPULATION_CHEAP
+    + " AND (CAST(:include_unbonded AS boolean) OR @@CARD_IS_BONDED@@)"
+    + " AND (CAST(:include_enforced AS boolean) OR NOT @@CARD_IS_ENFORCED@@)"
 )
 
 
@@ -1151,6 +1156,15 @@ def card_population_params(viewer_is_admin: bool = False, include_unbonded: Opti
     }
 
 
+# V0688 87-SE (gwo_ced0b4dd655dc0542aa495b4): ONE READ OF EACH CARD. A card is a compressed, out-of-line jsonb on a busy
+# frame, and every JSON path read of it unpacks the whole card again: the statement read each card about seven times (the
+# bond and enforcement checks, the origin, the price, the tags, the page's own columns), and `COUNT(*) OVER ()` made it
+# compute every column of the select list for every card of the population before the page's LIMIT cut it to thirty
+# (measured on sandbox B, first page, 2.86 s at load 27, 4,402 cards in the population: 757 ms in the scan's bond filter,
+# 880 ms in `base`, 1.1 s in the page select). Now the inner SELECT below unpacks a card ONCE (`|| '{}'` returns the
+# unpacked copy, which every later read of that row uses), the cards that are not listed at all never get unpacked, the
+# slim row carries on a NARROW card (only what `base` and the filters read, _NARROW_CARD_SQL) and the page statement
+# joins the whole card back for the rows of the page alone.
 _DISCOVER_SLIM_CTE_TEMPLATE = """
 WITH slim AS (
     SELECT DISTINCT ON (c.agent_did)
@@ -1160,10 +1174,19 @@ WITH slim AS (
         CASE WHEN (c.card_data#>>'{federation_metadata,source_registry}') IS NULL THEN 'Local'
              ELSE COALESCE(NULLIF(c.card_data#>>'{federation_metadata,origin_registry_name}',''),'Federated')
         END AS origin,
-        c.card_data,
+        @@NARROW_CARD@@ AS card_data,
         c.unlisted,
         @@PAY_EXT@@ AS pay_ext
-    FROM agent_cards c
+    FROM (
+        -- the cards the rule's cheap part lists, each unpacked once (OFFSET 0 keeps the copy from being inlined into
+        -- every read of it)
+        SELECT c.id, c.agent_did, c.name, c.description, c.created_at, c.updated_at,
+               c.developer_id, c.is_active, c.unlisted,
+               c.card_data::jsonb || '{}'::jsonb AS card_data
+        FROM agent_cards c
+        WHERE @@CARD_CHEAP@@
+        OFFSET 0
+    ) c
     -- who discovery lists: _CARD_POPULATION_TEMPLATE above, the rule GET /discover's mirrors pass too (V0640)
     WHERE @@CARD_POPULATION@@
       -- §REPBOND: the viewer's own "bonded only" filter (any mode).
@@ -1186,7 +1209,6 @@ base AS (
         @@IS_PAID@@ AS is_paid,
         (a.last_active_at IS NOT NULL AND a.last_active_at > now() - interval '24 hours') AS is_live,
         @@SAFE_PRICE@@ AS safe_price,
-        @@PRICING_EFFECTIVE@@ AS pricing_effective,
         -- §CHATCOHERE D5 — the registry's own last word on whether this agent
         -- answers. NULL means "never probed here", which is NOT "broken": a
         -- federated mirror is legitimately never probed locally (§RAT's law —
@@ -1275,6 +1297,23 @@ base AS (
 """
 
 
+# V0688 87-SE: the NARROW card the slim row carries on, under the name `card_data` so the SQL below `slim` (the price rule,
+# the search, the tag and encirclement filters, the bond and enforcement predicates) stays the text it was. It holds the
+# top-level keys those read (a key the card lacks stays absent: a read of it answers NULL, as on the card itself) and the
+# entries of `extensions` the bond and enforcement predicates look up (by uri), nothing else. Whoever adds a read of
+# another key of `s.card_data` below `slim` adds the key here: tests/test_discover_narrow_card_87se.py fails otherwise.
+_NARROW_CARD_KEYS = ("pricing", "tags", "skills", "flare")
+_NARROW_CARD_EXTENSION_URIS = (_rb.BOND_EXTENSION_URI, _ep.ENFORCEMENT_EXTENSION_URI)
+_NARROW_CARD_SQL = (
+    "(CASE WHEN jsonb_typeof(c.card_data::jsonb) = 'object' THEN"
+    " (SELECT COALESCE(jsonb_object_agg(e.key, e.value), '{}'::jsonb) FROM jsonb_each(c.card_data::jsonb) e"
+    " WHERE e.key IN (" + ", ".join("'" + k + "'" for k in _NARROW_CARD_KEYS) + "))"
+    " || jsonb_build_object('extensions', jsonb_path_query_array(c.card_data::jsonb, '$.extensions[*] ? ("
+    + " || ".join('@.uri == "' + u + '"' for u in _NARROW_CARD_EXTENSION_URIS) + ")'))"
+    " ELSE '{}'::jsonb END)"
+)
+
+
 def _render_discover_cte(template: str) -> str:
     """Substitute the price-rule SQL into the template, asserting every token.
 
@@ -1286,13 +1325,20 @@ def _render_discover_cte(template: str) -> str:
         "@@PAY_EXT@@": _PAY_EXT_SQL,
         "@@IS_PAID@@": _SQL_IS_PAID,
         "@@SAFE_PRICE@@": _SQL_SAFE_PRICE,
-        "@@PRICING_EFFECTIVE@@": _SQL_PRICING_EFFECTIVE,
     }
     out = template
     for token, sql in subs.items():
         if token not in out:
             raise RuntimeError(f"discover CTE template lost its {token} token")
         out = out.replace(token, sql)
+    # V0688 87-SE: the effective price is read for the page's rows alone (the page statement carries it), so only the
+    # one-card statement below holds this token now; an unsubstituted one still stops at the last check of this function.
+    if "@@PRICING_EFFECTIVE@@" in out:
+        out = out.replace("@@PRICING_EFFECTIVE@@", _SQL_PRICING_EFFECTIVE)
+    # V0688 87-SE: the slim CTE's own tokens (the one-card statement carries none of them)
+    for token, sql in (("@@NARROW_CARD@@", _NARROW_CARD_SQL), ("@@CARD_CHEAP@@", _CARD_POPULATION_CHEAP)):
+        if token in out:
+            out = out.replace(token, sql)
     # V0640: the population (who discovery lists) is ONE rule, the one GET /discover's mirrors pass; it carries the
     # card-level bond and enforcement tokens, which the loop below then substitutes.
     if "@@CARD_POPULATION@@" in out:
@@ -1327,11 +1373,11 @@ def _extension_cte_template(template: str, keys: tuple = ("quantum",)) -> str:
     the frame serves an extension; where it serves none the page is read with _DISCOVER_SLIM_CTE, byte for byte the
     statement it was before, and where it serves the quantum one alone with the statement V0660 built."""
     mods = [(k, m) for k, m, _f in _DISCOVER_EXTENSIONS if k in keys]
-    anchor = "        @@PAY_EXT@@ AS pay_ext\n    FROM agent_cards c"
+    anchor = "        @@PAY_EXT@@ AS pay_ext\n    FROM ("
     if template.count(anchor) != 1:
         raise RuntimeError("the discover CTE template lost its pay_ext anchor; the extension variant cannot be built")
     cols = "".join(",\n        " + m.sql_extension("c") + f" AS {k}_ext" for k, m in mods)
-    out = template.replace(anchor, "        @@PAY_EXT@@ AS pay_ext" + cols + "\n    FROM agent_cards c")
+    out = template.replace(anchor, "        @@PAY_EXT@@ AS pay_ext" + cols + "\n    FROM (")
     head, sep, tail = out.rpartition("\n)\n")
     if not sep or tail.strip():
         raise RuntimeError("the discover CTE template no longer ends with its base CTE; the extension filters cannot be added")
@@ -1360,12 +1406,18 @@ _COMPUTE_DOCUMENTED = _cac.served()
 
 # The columns the page projection carries where the frame serves the quantum extension (the payload reads both; a
 # column the payload reads and the projection does not carry is a 500, tests/test_discover_projection_carries_...).
-_DISCOVER_QUANTUM_COLUMNS = ("quantum_ext,\n                   (SELECT j FROM qfacet) AS quantum_facets_json,\n"
-                             "                   ")
-_DISCOVER_EXTENSION_COLUMNS = {   # V0683 83-PB: the same, per served extension
+_DISCOVER_QUANTUM_COLUMNS = "quantum_ext,\n                   "
+_DISCOVER_EXTENSION_COLUMNS = {   # V0683 83-PB: the per-row column of each served extension (read out of `base`, in the page's inner select)
     "quantum": _DISCOVER_QUANTUM_COLUMNS,
-    "physical": "physical_ext,\n                   (SELECT j FROM pfacet) AS physical_facets_json,\n                   ",
-    "compute": "compute_ext,\n                   (SELECT j FROM cfacet) AS compute_facets_json,\n                   ",
+    "physical": "physical_ext,\n                   ",
+    "compute": "compute_ext,\n                   ",
+}
+# V0688 87-SE: the facets of a served extension are scalar subqueries over their own CTE; they ride the OUTER select, beside the
+# page's facets and tags, so an empty page (which has no row of its own) still carries them on the one row it answers.
+_DISCOVER_EXTENSION_FACET_COLUMNS = {
+    "quantum": "(SELECT j FROM qfacet) AS quantum_facets_json",
+    "physical": "(SELECT j FROM pfacet) AS physical_facets_json",
+    "compute": "(SELECT j FROM cfacet) AS compute_facets_json",
 }
 
 
@@ -1386,7 +1438,7 @@ def _quantum_param(v: Any) -> Optional[str]:
     return v if isinstance(v, str) else None
 
 # §MCPTEST30 V0614 (2026-10-14) — the facet and tag sets as SELECT bodies over `base`: the page statement carries them
-# as CTEs (one statement, one snapshot), and an empty page, which has no row to carry them, reads them with this same text.
+# as CTEs (one statement, one snapshot). Since V0688 an empty page answers one row that carries them (see _discover_page_sql).
 _DISCOVER_FACET_SELECT = """
     SELECT origin, COUNT(*) AS count,
            COUNT(*) FILTER (WHERE is_live) AS live_24h,
@@ -1416,6 +1468,74 @@ def _json_list(v) -> list:
         except ValueError:
             return []
     return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def _discover_page_sql(slim_cte: str, served: tuple, sort_sql: str, origin_clause: str) -> str:
+    """The page statement: the slim CTE, the facet and tag sets as CTEs of the same statement (one snapshot), then the page.
+    V0688 87-SE: the INNER select cuts `base` (narrow rows) to the page, the OUTER one joins each page row's whole card back
+    and derives from it what the payload reads of the card. The statement ALWAYS answers a row: a page with no row of its own
+    (past the end, a filter without a hit) answers one row whose page columns are NULL (its agent_did is NULL; a listed card
+    always has one) and which carries the facets and the tags, so the card pass is run once and not once more for each of the
+    facets, the tags and the extensions' facets. A module function so a test can build the statement for any sort and read
+    its plan (tests/test_discover_reads_each_card_once_87se_db.py)."""
+    _q_cte = "".join(f", {_f} AS ({_m.SQL_FACETS})" for _k, _m, _f in _DISCOVER_EXTENSIONS if _k in served)
+    _q_cols = "".join(_DISCOVER_EXTENSION_COLUMNS[_k] for _k in served)
+    _q_facets = "".join(f",\n                   {_DISCOVER_EXTENSION_FACET_COLUMNS[_k]}" for _k in served)
+    return slim_cte + f"""
+            , facet AS ({_DISCOVER_FACET_SELECT}
+            ), tagc AS ({_DISCOVER_TAG_SELECT}
+            ){_q_cte}
+            -- V0688 87-SE: the INNER select reads `base` (narrow rows) and cuts it to the page; the OUTER one joins the
+            -- whole card back for those rows alone and derives from it what the payload reads of the card. `rn` carries the
+            -- page's order out of the inner select: the same ORDER BY as a window, so the outer select does not rely on a
+            -- subquery's order. The facets and the tags are scalar subqueries of the OUTER select: with no page row (past
+            -- the end, a filter without a hit) the LEFT JOINs still answer ONE row that carries them.
+            SELECT pg.*,
+                   fc.card_data,
+                   s.card_data->>'humanReadableId' AS human_readable_id,
+                   s.card_data->>'did'             AS card_did,
+                   s.card_data->'tags'             AS tags,
+                   {_SQL_PRICING_EFFECTIVE}        AS pricing,
+                   s.card_data->>'iconUrl'         AS icon_url,
+                   s.card_data->'flare'            AS flare,
+                   s.card_data#>>'{{fees,settlement_currency}}'          AS fee_ccy,
+                   COALESCE(s.card_data#>>'{{pricing,currency}}',
+                            pg.pay_ext->'params'->>'currency')           AS pricing_ccy,
+                   s.card_data#>>'{{federation_metadata,source_registry}}' AS source_registry,
+                   (SELECT COALESCE(jsonb_agg(jsonb_build_object('origin', f.origin, 'count', f.count,
+                                                                 'live_24h', f.live_24h, 'paid', f.paid)
+                                              ORDER BY f.count DESC, f.origin), '[]'::jsonb)
+                      FROM facet f)                                  AS facets_json,
+                   (SELECT COALESCE(jsonb_agg(jsonb_build_object('tag', t.tag, 'count', t.count)
+                                              ORDER BY t.count DESC, t.tag), '[]'::jsonb)
+                      FROM tagc t)                                   AS tags_json{_q_facets}
+            FROM (SELECT 1) one
+            LEFT JOIN (
+            SELECT id, agent_did, name, description, created_at, updated_at,
+                   developer_id, is_local, origin, reputation_score, last_active_at,
+                   developer_verified, is_paid, is_live, unlisted,
+                   -- §CARDLINK (2026-09-08) — A COLUMN LIVES IN THREE PLACES HERE, NOT TWO.
+                   -- The slim CTE selects it, THIS projection has to carry it out of `base`, and
+                   -- the payload dict below has to name it. I did the CTE and the payload and
+                   -- missed this line: `/agent-cards/discover` answered 500 with
+                   -- `NoSuchColumnError: last_health` on EU until the roll's public-rail smoke
+                   -- refused (§DISCECHO — /health was 200 the whole time). §EXCISION-10's
+                   -- field-by-field-mapper class, one layer further out.
+                   last_health, last_health_at,
+                   is_bonded, reputation_bond_status, staked_balance, is_enforced, pay_ext,
+                   {_q_cols}COUNT(*) OVER () AS full_total,
+                   ROW_NUMBER() OVER ({sort_sql}) AS rn
+            FROM base
+            {origin_clause}
+            {sort_sql}
+            LIMIT :page_limit OFFSET :page_offset
+            ) pg ON TRUE
+            LEFT JOIN agent_cards fc ON fc.id = pg.id
+            -- the page's own cards are read once too: `s` is the unpacked copy every derived column above reads, `fc.card_data`
+            -- is the stored card the payload returns as it is
+            LEFT JOIN LATERAL (SELECT fc.card_data::jsonb || '{{}}'::jsonb AS card_data, pg.pay_ext AS pay_ext OFFSET 0) s ON TRUE
+            ORDER BY pg.rn
+    """
 
 
 # ── §BUYSERVICE (2026-08-24): the SAME price rule, asked about ONE card ──────
@@ -1764,8 +1884,7 @@ async def discover_agent_cards(
         # facet total that disagree: the federation suite's discovery_ranked_page_is_public_and_partitions read
         # facets 6542 against total 6544 while the V0613 round's own lifecycles created agents, and the 10-13
         # nightly 6473 against 6472. The facet and tag sets now ride as two scalar subqueries over the same `base`
-        # (computed once, where it was computed three times). An empty page has no row to carry them, so it reads
-        # them on its own below.
+        # (computed once, where it was computed three times). An empty page answers ONE row that carries them (V0688).
         # §REPBOND — a bonded provider ranks first (shadow and enforce; off = untouched).
         if _bond_mode != "off" and sort in ("relevance", "proven"):
             sort_sql = sort_sql.replace("ORDER BY ", "ORDER BY is_bonded DESC, ", 1)
@@ -1774,6 +1893,10 @@ async def discover_agent_cards(
         # the statement is the one before V0660, byte for byte.
         # V0683 83-PB: and so for each extension the frame serves (physical, compute), each with its facets CTE.
         _slim_cte = _discover_cte_for(_served)
+        # V0688 87-SE: the planner prices the card pass above jit_above_cost, so Postgres compiles it: about 90 ms of generation
+        # and emission for a statement that runs in well under a second (read-only EXPLAIN ANALYZE on sandbox B, three pairs
+        # interleaved: 594, 584 and 538 ms without JIT, 823, 702 and 630 ms with it). SET LOCAL lasts this transaction only.
+        await db.execute(text("SET LOCAL jit = off"))
         landing_dids: List[str] = []
         if landing:
             # V0685 85-LA2: the rule's candidates (this registry's agents, answerable and alive in the last 24 hours) and
@@ -1811,85 +1934,33 @@ async def discover_agent_cards(
                             "pinned": min(len(pinned), len(landing_dids)),
                             "rule": len(landing_dids) - min(len(pinned), len(landing_dids)),
                             "order": (ranking_meta or {}).get("formula")}
-        _q_cte = "".join(f", {_f} AS ({_m.SQL_FACETS})" for _k, _m, _f in _DISCOVER_EXTENSIONS if _k in _served)
-        _q_cols = "".join(_DISCOVER_EXTENSION_COLUMNS[_k] for _k in _served)
-        page_sql = text(
-            _slim_cte
-            + f"""
-            , facet AS ({_DISCOVER_FACET_SELECT}
-            ), tagc AS ({_DISCOVER_TAG_SELECT}
-            ){_q_cte}
-            SELECT id, agent_did, name, description, created_at, updated_at,
-                   developer_id, is_local, origin, reputation_score, last_active_at,
-                   developer_verified, is_paid, is_live, unlisted,
-                   -- §CARDLINK (2026-09-08) — A COLUMN LIVES IN THREE PLACES HERE, NOT TWO.
-                   -- The slim CTE selects it, THIS projection has to carry it out of `base`, and
-                   -- the payload dict below has to name it. I did the CTE and the payload and
-                   -- missed this line: `/agent-cards/discover` answered 500 with
-                   -- `NoSuchColumnError: last_health` on EU until the roll's public-rail smoke
-                   -- refused (§DISCECHO — /health was 200 the whole time). §EXCISION-10's
-                   -- field-by-field-mapper class, one layer further out.
-                   last_health, last_health_at,
-                   is_bonded, reputation_bond_status, staked_balance, card_data, is_enforced,
-                   card_data->>'humanReadableId' AS human_readable_id,
-                   card_data->>'did'             AS card_did,
-                   card_data->'tags'             AS tags,
-                   pricing_effective             AS pricing,
-                   card_data->>'iconUrl'         AS icon_url,
-                   card_data->'flare'            AS flare,
-                   card_data#>>'{{fees,settlement_currency}}'          AS fee_ccy,
-                   COALESCE(card_data#>>'{{pricing,currency}}',
-                            pay_ext->'params'->>'currency')            AS pricing_ccy,
-                   card_data#>>'{{federation_metadata,source_registry}}' AS source_registry,
-                   {_q_cols}COUNT(*) OVER () AS full_total,
-                   (SELECT COALESCE(jsonb_agg(jsonb_build_object('origin', f.origin, 'count', f.count,
-                                                                 'live_24h', f.live_24h, 'paid', f.paid)
-                                              ORDER BY f.count DESC), '[]'::jsonb)
-                      FROM facet f)                                  AS facets_json,
-                   (SELECT COALESCE(jsonb_agg(jsonb_build_object('tag', t.tag, 'count', t.count)
-                                              ORDER BY t.count DESC, t.tag), '[]'::jsonb)
-                      FROM tagc t)                                   AS tags_json
-            FROM base
-            {origin_clause}
-            {sort_sql}
-            LIMIT :page_limit OFFSET :page_offset
-            """
-        )
+        page_sql = text(_discover_page_sql(_slim_cte, _served, sort_sql, origin_clause))
         if origin_list:
             page_sql = page_sql.bindparams(bindparam("origin_list", expanding=True))
         if landing_dids:
             page_sql = page_sql.bindparams(bindparam("landing_dids", expanding=True))
-        page_rows = (await db.execute(page_sql, {
+        answered = (await db.execute(page_sql, {
             **base_params, **sort_params,
             **({"origin_list": origin_list} if origin_list else {}),
             **({"landing_dids": landing_dids} if landing_dids else {}),
             "page_limit": limit, "page_offset": offset,
         })).mappings().all()
+        if not answered:
+            # the statement answers a row whatever the page holds: none at all is a broken contract, never an empty page
+            raise RuntimeError("the discover page statement answered no row")
 
+        # the facets over the origin-UNfiltered set and the top tags ride the first row, from the page's own snapshot. A page
+        # with no row of its own (past the end, a filter without a hit) is that one row alone: no agent_did (a listed card has one)
+        page_rows = [r for r in answered if r["agent_did"] is not None]
         quantum_facets_raw = None
         ext_facets_raw: Dict[str, Any] = {}
-        if page_rows:
-            # the facets over the origin-UNfiltered set and the top tags, from the page's own snapshot
-            facet_rows = _json_list(page_rows[0]["facets_json"])
-            tag_rows = _json_list(page_rows[0]["tags_json"])
-            if _q_served:
-                quantum_facets_raw = page_rows[0]["quantum_facets_json"]
-            for _k in _served:
-                if _k != "quantum":
-                    ext_facets_raw[_k] = page_rows[0][f"{_k}_facets_json"]
-        else:
-            # an empty page carries no row: the facets and the tags in two statements of their own, as before V0614
-            facet_rows = (await db.execute(text(_slim_cte + _DISCOVER_FACET_SELECT + "    ORDER BY count DESC\n"),
-                                           dict(base_params))).mappings().all()
-            tag_rows = (await db.execute(text(_slim_cte + _DISCOVER_TAG_SELECT),
-                                         dict(base_params))).mappings().all()
-            if _q_served:
-                _qrow = (await db.execute(text(_slim_cte + _qac.SQL_FACETS), dict(base_params))).mappings().first()
-                quantum_facets_raw = _qrow["j"] if _qrow else None
-            for _k, _m, _f in _DISCOVER_EXTENSIONS:
-                if _k != "quantum" and _k in _served:
-                    _erow = (await db.execute(text(_slim_cte + _m.SQL_FACETS), dict(base_params))).mappings().first()
-                    ext_facets_raw[_k] = _erow["j"] if _erow else None
+        facet_rows = _json_list(answered[0]["facets_json"])
+        tag_rows = _json_list(answered[0]["tags_json"])
+        if _q_served:
+            quantum_facets_raw = answered[0]["quantum_facets_json"]
+        for _k in _served:
+            if _k != "quantum":
+                ext_facets_raw[_k] = answered[0][f"{_k}_facets_json"]
     except Exception:
         logger.exception("discover_agent_cards query failed")
         raise HTTPException(

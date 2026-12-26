@@ -7,16 +7,14 @@ thin: extract → dispatch → call helper.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-import aiohttp
-
+from agentvault_registry.core import peer_reader
 from agentvault_registry.core.peer_credentials import SECRET, PeerAddress, is_partner, peer_headers
-from agentvault_registry.es_ssl_helper import get_es_ssl_context, spire_trust_loaded, svid_stamp
+from agentvault_registry.es_ssl_helper import get_httpx_verify
 
 logger = logging.getLogger(__name__)
 
@@ -85,36 +83,6 @@ def is_notification_stale(
         return age > threshold, age
     except (ValueError, TypeError):
         return False, None
-
-
-# Single shared aiohttp session reused across helpers to avoid per-call
-# TCP+TLS handshake. Lazily initialized; closed on registry shutdown is not
-# strictly required (event loop cleanup handles it).
-_shared_session: Optional[aiohttp.ClientSession] = None
-_shared_session_stamp: tuple = ()
-
-
-def _get_session() -> aiohttp.ClientSession:
-    """§MTLSHOPS V0378: _post_federation_admin posts through this session to a peer's federation terminator, which
-    verifies client certificates and refuses a bare session at the handshake. The session presents the SVID and is
-    rebuilt when the SVID file changes, because it binds its TLS context at construction (the rule of
-    teg_integration._get_teg_client)."""
-    global _shared_session, _shared_session_stamp
-    stamp = svid_stamp()   # §SVIDRACE (V0639): the cert, the key and the bundle; recorded only for a SPIRE context
-    if stamp and stamp != _shared_session_stamp and _shared_session is not None:
-        try:
-            asyncio.get_running_loop().create_task(_shared_session.close())
-        except RuntimeError:
-            pass
-        _shared_session = None
-    if _shared_session is None or _shared_session.closed:
-        ctx = get_es_ssl_context()
-        _shared_session = aiohttp.ClientSession(
-            connector=aiohttp.TCPConnector(ssl=ctx) if ctx is not None else None,
-            timeout=aiohttp.ClientTimeout(total=10),
-        )
-        _shared_session_stamp = stamp if spire_trust_loaded(ctx, stamp) else ()
-    return _shared_session
 
 
 async def _post_teg_admin(
@@ -323,15 +291,20 @@ async def _post_federation_admin(
     url = peer_base_url.rstrip("/") + path
     headers = {**peer_headers(peer_base_url, SECRET, spiffe_id=our_spiffe_id), "Content-Type": "application/json"}
     try:
-        async with _get_session().post(url, headers=headers, json=body) as resp:
-            if resp.status >= 400:
-                text = (await resp.text())[:300]
-                logger.info(
-                    f"[ReactorHelper:{source_label}] Peer {op_name} returned "
-                    f"{resp.status}: {text} (peer={peer_base_url})"
-                )
-                return None
-            return await resp.json()
+        # §MTLSHOPS V0378: the peer's federation terminator verifies client certificates and refuses a bare client at the
+        # handshake, so the client presents the SVID. It is built for the call, so it holds the SVID of the moment (a rotation
+        # reaches the next call) and its answer is read through the bounded reader (class A1).
+        async with peer_reader.client("reactor_federation_admin", cls="A1", mode="row", timeout=10.0,
+                                      verify=get_httpx_verify()) as client:
+            resp = await client.post(url, headers=headers, json=body)
+        if resp.status_code >= 400:
+            text = resp.text[:300]
+            logger.info(
+                f"[ReactorHelper:{source_label}] Peer {op_name} returned "
+                f"{resp.status_code}: {text} (peer={peer_base_url})"
+            )
+            return None
+        return resp.json()
     except Exception as e:
         logger.info(
             f"[ReactorHelper:{source_label}] Peer {op_name} network error "
@@ -381,7 +354,7 @@ async def _post_federation_admin_mtls(
             return None
         client_config.update(cert_config)
     try:
-        async with httpx.AsyncClient(**client_config) as client:
+        async with peer_reader.client("reactor_federation_admin_mtls", cls="A1", mode="row", **client_config) as client:
             resp = await client.post(url, json=body)
             if resp.status_code >= 400:
                 logger.info(

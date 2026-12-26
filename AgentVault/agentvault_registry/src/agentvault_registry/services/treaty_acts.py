@@ -130,7 +130,15 @@ ACT_ROUTES: Dict[str, Tuple[Tuple[str, str], ...]] = {
         ("POST", r"/api/v1/federation/guild/work-credential"),
         ("POST", r"/api/v1/federation/guild/notice"),
     ),
-    CONTRACTS: (),
+    # V0688 87-TC: the four calls the two registries of a contract make on each other (routers/contract_federation): the home's offers are
+    # asked for with the first, a replica's truth is read with the next two, and the provider's acts reach the home through the last. The
+    # contract's own routes for people and agents are no federation route and are on no list.
+    CONTRACTS: (
+        ("GET", r"/api/v1/federation/contract-courier"),
+        ("GET", r"/api/v1/federation/contract-digest"),
+        ("GET", r"/api/v1/federation/contracts-for-peer"),
+        ("POST", r"/api/v1/federation/contract-command"),
+    ),
     A2A: (),
     AUDIT_GRANTS: (
         ("POST", r"/api/v1/federation/audit-read"),
@@ -162,6 +170,7 @@ def route_act(method: str, path: str) -> Optional[str]:
 # (trust domains) of one partner root. Resolved at the call, so an act's module is imported when its items are counted.
 OPEN_ITEM_COUNTERS: Dict[str, str] = {
     GUILD: "agentvault_registry.services.cross_root_reservations:count_open_guild",
+    CONTRACTS: "agentvault_registry.services.cross_root_reservations:count_open_contracts",
     A2A: "agentvault_registry.services.cross_root_reservations:count_open_a2a",
     AUDIT_GRANTS: "agentvault_registry.services.audit_grants:count_live_for_frames",
 }

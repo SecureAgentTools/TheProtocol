@@ -107,7 +107,9 @@ async def test_the_first_delivery_keeps_each_peers_refusal(monkeypatch):
         async def emit_dispute_compensation_request(self, **kw):
             received.append(kw["dispute_id"])
     monkeypatch.setattr(cd, "get_event_emitter", lambda: _Emitter())
-    monkeypatch.setattr(cd.httpx, "AsyncClient", _client((400, REFUSAL)))
+    _fake = _client((400, REFUSAL))
+    monkeypatch.setattr(cd.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(cd.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     monkeypatch.setattr(svid_client, "get_client_cert_config", lambda *a, **k: dict(CERT))
 
     class _Dispute:
@@ -131,7 +133,9 @@ async def test_a_retry_keeps_each_peers_answer_after_its_count(monkeypatch, answ
     monkeypatch.setenv("CROSS_REGISTRY_SETTLEMENT_DELIVERY", "on")     # V0660 (k): off, a retry sends nothing
     monkeypatch.setenv("BILATERAL_PEER_URL", ORIGIN)                   # nor without a dialable address
     from agentvault_registry.tasks import settlement_reconciliation as rec
-    monkeypatch.setattr(rec.httpx, "AsyncClient", _client(answer))
+    _fake = _client(answer)
+    monkeypatch.setattr(rec.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(rec.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     monkeypatch.setattr(rec.svid_client, "get_client_cert_config", lambda *a, **k: dict(CERT))
     s = _Settlement()
     s.error_message = "retry_count=1, last_retry=2026-10-24T17:40:00+00:00"

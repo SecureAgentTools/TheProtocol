@@ -576,8 +576,8 @@ _EXPECTED_4XX = (
     # (§TWOAGENT V0437: the /contracts/{contract_id}/{accept,submit}-federated rows left with their routes: both are 410)
     ("POST", "/admin/ironhand/register-agent-proxy", 401, "federation-auth required (peer mTLS) — 401 correct for a JWT tester"),
     ("POST", "/admin/ironhand/delete-agent-proxy", 401, "federation-auth required (peer mTLS) — 401 correct for a JWT tester"),
-    # /anp/register is DIDWba-authenticated (a distinct scheme), not JWT.
-    ("POST", "/anp/register", 401, "DIDWba Authorization required (distinct auth scheme) — 401 correct for a JWT tester"),
+    # /anp/register takes a request signed with a did:wba name's key (RFC 9421), not a JWT.
+    ("POST", "/anp/register", 401, "RFC 9421 request signature required (distinct auth scheme) — 401 correct for a JWT tester"),
     # transfer-ownership to the CURRENT owner + closed-dispute ruling + already-used
     # invite = correct idempotent/state rejections.
     ("POST", "/admin/agents/{agent_did}/transfer-ownership", 400, "transfer to current owner — idempotent rejection is correct"),

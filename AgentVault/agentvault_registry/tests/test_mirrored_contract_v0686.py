@@ -146,6 +146,8 @@ EXEMPT = {
     "services/contract_settlement.py::accept_unconfirmed": ("notes an accept that did not end, whose callers are read here", "trail"),
     "services/contract_settlement.py::claim_release": ("notes the claim of a release, whose callers are read here", "trail"),
     "services/contract_settlement.py::claim_end": ("notes the claim of an end, whose callers are read here", "trail"),
+    "services/contract_cross_root.py::finish_return": (
+        "V0688 87-TC: the payment of a part that return_unsubmitted claimed (it asks first); the sweep finishes it from that claim's event", "_pay_legs, trail"),
     "services/contract_settlement.py::_pay_legs": (
         "the legs of the three that pay, behind their check", "2 a leg"),
     "services/contract_settlement.py::_release_stopped": ("the end of a release that stopped, behind its check", "contract_milestones.status, trail"),
@@ -162,11 +164,13 @@ HOME_OF = HOME + "::"
 HELPERS = {                                # a helper of the settlement that asks nothing itself, and every function that runs it
     "units_set_aside": {"routers/contracts_v2.py::accept_as", "routers/contracts.py::_do_accept", "background_tasks/contract_reaper.py::_end_accept"},
     "accept_unconfirmed": {"routers/contracts_v2.py::accept_as", "routers/contracts.py::_do_accept"},
-    "claim_release": {"routers/contracts_v2.py::release_milestone", "routers/contracts.py::approve_contract_completion"},
+    "claim_release": {"routers/contracts_v2.py::release_milestone", "routers/contracts.py::approve_contract_completion",
+                      "services/contract_cross_root.py::pay_handed_in"},
     "claim_end": {"routers/contracts_v2.py::cancel_as", "routers/contracts_v2.py::admin_resolve_contract", "routers/contracts.py::mark_contract_failed",
-                  HOME_OF + "settle_linked_contract_for_ruling"},
+                  HOME_OF + "settle_linked_contract_for_ruling", "services/contract_cross_root.py::cancel_whole",
+                  "services/contract_cross_root.py::return_all"},
     "_release_stopped": {HOME_OF + "drive_release"},
-    "_pay_legs": {HOME_OF + "drive_release", HOME_OF + "_pay_end"},
+    "_pay_legs": {HOME_OF + "drive_release", HOME_OF + "_pay_end", "services/contract_cross_root.py::finish_return"},
     "_pay_end": {HOME_OF + "refund_remainder", HOME_OF + "resolve_split"},
 }
 

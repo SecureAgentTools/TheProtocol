@@ -344,15 +344,53 @@ def _find(obj: Any, key: str) -> Optional[Any]:
     return None
 
 
+CARD_PATH = "/.well-known/registry-card.json"
+
+
+async def _card_of(base_url: str) -> Optional[Dict[str, Any]]:
+    """V0688 87-FU: a peer's public card, read at its own address; None when it cannot be read (the caller says so)."""
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as c:
+            r = await c.get(base_url.rstrip("/") + CARD_PATH)
+        card = r.json() if r.status_code == 200 else None
+    except Exception:                                                  # noqa: BLE001 - an unreadable card is said, never raised
+        return None
+    return card if isinstance(card, dict) else None
+
+
+async def _bundle_address(bag: Any, parse: Any, own: str, card_of: Any = None) -> Tuple[str, str]:
+    """V0688 87-FU: the bundle address the invitation names, and a sentence saying which one it is.
+
+    An invitation carries the SENDER's bundle address and the receiving network dials it. The tester sends a network its own address, and a
+    registry whose way out runs over the same bridge as its own published port cannot dial that (the partner, the pairs, EU, ASIA, sbx-beta:
+    the host drops the packet), so the one row failed there. A registry with an active peer asks that peer's address, read from the peer's
+    own card, which it can dial; its own only when it has no active peer, or none whose card can be read (the row says so)."""
+    card_of = card_of or _card_of
+    rows, why = await _all_peers(bag, parse)
+    real = [r for r in rows if str(r.get("status") or "").upper() == "ACTIVE" and isinstance(r.get("id"), int)
+            and str(r.get("base_url") or "").startswith("https://")
+            and not str(r.get("base_url") or "").rstrip("/").endswith(".theprotocol.test")]
+    if not real:
+        return own, "this frame's own: it has no active peer" + (f" ({why})" if why else "")
+    for r in [x for x in real if x.get("peer_type") == "frame"] + [x for x in real if x.get("peer_type") != "frame"]:
+        card = await card_of(str(r["base_url"]))
+        theirs = _find(card, "spire_bundle_endpoint") if card else None
+        if isinstance(theirs, str) and theirs.startswith("https://"):
+            return theirs, f"the active peer {r.get('name') or r.get('id')}'s, read from its card"
+    return own, f"this frame's own: the card of none of its {len(real)} active peers could be read"
+
+
 async def _invitation(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner: Dict[str, Any]) -> None:
     create, reject = "theprotocol_createFrameInvitation", "theprotocol_rejectFrameInvitation"
     ok, body, code = await rpc("theprotocol_getRegistryCard", {}, jwt=bag.developer_jwt, timeout=20)
-    endpoint = _find(parse(body) if isinstance(body, dict) else {}, "spire_bundle_endpoint") if ok else None
-    if not (isinstance(endpoint, str) and endpoint.startswith("https://")):
+    own = _find(parse(body) if isinstance(body, dict) else {}, "spire_bundle_endpoint") if ok else None
+    if not (isinstance(own, str) and own.startswith("https://")):
         why = "this frame's card names no https SPIRE bundle endpoint, which an invitation's intake probes"
         outcomes[create] = lc()._not_measured(create, "3", f"NOT MEASURED: {why}")
         effect_unmeasured(outcomes, reject, why)
         return
+    endpoint, which = await _bundle_address(bag, parse, own)
     tag = f"{int(time.time())}{secrets.token_hex(2)}"
     ok, inv = await step(rpc, parse, create, "3", {
         "trust_domain": f"mcp-earn-{tag}.invalid", "bundle_endpoint_url": endpoint,
@@ -361,6 +399,10 @@ async def _invitation(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict],
         "initiator_nonce": secrets.token_hex(16),
         "description": "The MCP tester's invitation: a trust domain that does not exist, rejected at once."},
         bag.developer_jwt, outcomes)
+    row = outcomes.get(create)
+    if isinstance(row, dict):
+        # the row says which address was asked: a refusal of a wrong or dead address stays a refusal, and a reader of the run sees whose it was
+        row["args_used"] = {**(row.get("args_used") or {}), "bundle_address_asked": which}
     iid = (inv.get("id") or inv.get("invitation_id")) if ok and isinstance(inv, dict) else None
     if not iid:
         effect_unmeasured(outcomes, reject, "no invitation of the run's own could be made")

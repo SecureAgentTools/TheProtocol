@@ -154,6 +154,7 @@ class _Rig:
         def _no_client(*a, **k):
             raise AssertionError("a request was made to somebody")
         monkeypatch.setattr(fs.httpx, "AsyncClient", _no_client)
+        monkeypatch.setattr(fs.peer_reader, "client", _no_client)
 
     async def cycle(self):
         await fs.federation_sync_worker._perform_sync_cycle()

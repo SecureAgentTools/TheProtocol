@@ -2934,7 +2934,8 @@ const flow = computed(() => [
 }
 /* Allow explore overlay and close button to receive clicks through the globe bg */
 .lp-globe-bg :deep(.aw-explore-overlay),
-.lp-globe-bg :deep(.aw-explore-close) {
+.lp-globe-bg :deep(.aw-explore-close),
+.lp-globe-bg :deep(.aw-treaty-embedded) {
   pointer-events: auto !important;
 }
 .lp-hero-inner {

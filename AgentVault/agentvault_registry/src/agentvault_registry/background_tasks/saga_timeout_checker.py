@@ -31,6 +31,10 @@ from ._worker_base import BackgroundWorker
 
 logger = logging.getLogger(__name__)
 
+# 87-ES2: the event types this module reads from a PEER's copy in the event store (`/events/foreign`). The store copies only the types somebody
+# here reads (scripts/foreign_copy_list.py makes the list from these declarations); a type read here and not named here is not copied on `read`.
+READS_FROM_PEERS = ("CrossFrameTransferSettled",)   # _settled_transfer_ids: a transfer settled on the receiving frame, before a refund
+
 
 def _refund_txid(transfer_id: str) -> str:
     """§PlanB-②: deterministic, collision-free refund-leg id (distinct from

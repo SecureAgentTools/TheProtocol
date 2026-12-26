@@ -82,6 +82,7 @@ from agentvault_registry.services.cloud_provisioner import (
     _safe_name,
 )
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
+from agentvault_registry.core.peer_credentials import contact_of_request as _contact_of_request   # V0688 87-CR: a row's contact is never a crawl's
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
 logger = logging.getLogger(__name__)
@@ -592,7 +593,7 @@ async def self_provision_cloud_operator(
             base_url=peer_url,
             status="ACTIVE",
             owner_developer_id=current_developer.id,
-            admin_contact_email=current_developer.email,
+            admin_contact_email=_contact_of_request(current_developer.email),
             discovery_auth_info={},
             peer_type="cloud_operator",  # §BATCH5: typed at creation; the boot-time reclassify never sees a row written after boot
             health_check_failure_count=0,

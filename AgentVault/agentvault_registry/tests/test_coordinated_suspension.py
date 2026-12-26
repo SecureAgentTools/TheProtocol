@@ -45,7 +45,8 @@ class _FakeAdmin:
 # Fake SQLAlchemy session — most calls go through helpers we monkeypatch
 class _FakeSession:
     async def execute(self, *args, **kwargs) -> Any:
-        return MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[]))))
+        return MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[]))),
+                         first=MagicMock(return_value=None))            # no row: this registry holds no key of the agent's own
 
 
 # ---------------------------------------------------------------------------- helpers

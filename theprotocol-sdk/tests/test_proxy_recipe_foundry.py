@@ -228,14 +228,26 @@ def test_a_fatal_fault_stops_it_a_hash_is_reported_and_every_message_passes_its_
 # ── the recipe through the runtime, against the in-process broker ───────────────────────────────────────────────────
 
 class FoundryRegistry(ParkRegistry):
-    """The park tests' registry, taking a contract milestone's submission (the provider's deliverable) as well."""
+    """The park tests' registry, taking a contract milestone's submission (the provider's deliverable) as well, in order as
+    the real one does (contracts_v2.submit_as: 409 "Milestones release in order" for any milestone but the lowest pending
+    one; a milestone already delivered is refused the same way) and answering the contract's read with its milestones."""
 
-    def __init__(self, **kw):
+    def __init__(self, milestones: int = 2, away: int = 0, **kw):
         super().__init__(**kw)
         self.submissions: list = []
+        self.milestone_status = {s: "pending" for s in range(1, milestones + 1)}
+        self.milestone_deliverable: dict = {}
+        self.away = away          # the next submissions answer 503, as a registry that cannot be reached yet does
+        self.attempts: list = []  # every submission that got an answer: (seq, status), in the order they came
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         parts = request.url.path.split("/")
+        if request.method == "GET" and parts[1:5] == ["api", "v1", "contracts", "v2"] and len(parts) == 6:
+            if not self._authorized(request):
+                return httpx.Response(401, json={"detail": "Could not validate credentials"})
+            return httpx.Response(200, json={"id": parts[5], "status": "in_progress", "milestones": [
+                {"seq": s, "status": v, "deliverable": self.milestone_deliverable.get(s)}
+                for s, v in self.milestone_status.items()]})
         if request.method == "POST" and parts[1:5] == ["api", "v1", "contracts", "v2"] and parts[-1] == "submit":
             self.calls.append({"method": "POST", "path": request.url.path, "key": request.headers.get("idempotency-key"),
                                "auth": ""})
@@ -243,8 +255,20 @@ class FoundryRegistry(ParkRegistry):
                 return httpx.Response(401, json={"detail": "Could not validate credentials"})
             if self.status != "active":
                 return self._held(request.url.path)
-            self.submissions.append((parts[5], int(parts[7]), request.headers.get("idempotency-key"),
-                                     json.loads(request.content)))
+            seq = int(parts[7])
+            if self.away > 0:
+                self.away -= 1
+                self.attempts.append((seq, 503))
+                return httpx.Response(503, json={"detail": "away"})
+            lowest = min((s for s, v in self.milestone_status.items() if v == "pending"), default=None)
+            if lowest != seq:
+                self.attempts.append((seq, 409))
+                return httpx.Response(409, json={"detail": f"Milestones release in order \u2014 next submittable is {lowest}"})
+            body = json.loads(request.content)
+            self.milestone_status[seq] = "submitted"
+            self.milestone_deliverable[seq] = body.get("deliverable")
+            self.submissions.append((parts[5], seq, request.headers.get("idempotency-key"), body))
+            self.attempts.append((seq, 200))
             return httpx.Response(200, json={"ok": True})
         return super().handle(request)
 

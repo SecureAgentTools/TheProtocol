@@ -57,6 +57,9 @@ class RecordingDB:
     def __init__(self):
         self.used = []
 
+    def rollback(self):
+        """Releasing the session's locks reads and writes nothing (V0688 88-OS)."""
+
     def __getattr__(self, name):
         self.used.append(name)
         raise TouchedDatabase(name)

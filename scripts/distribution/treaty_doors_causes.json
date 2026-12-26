@@ -1,0 +1,14 @@
+[
+ {
+  "lane": "registry",
+  "method": "GET",
+  "path": "/api/v1/federation/operator-self/logs",
+  "cause": "fixed in V0688 by order 87-TS: core/mtls_auth.require_vouched_peer_cert now meets the treaty's route list before the route's own licence check (today the partner is stopped only by a missing licence header)"
+ },
+ {
+  "lane": "registry",
+  "method": "POST",
+  "path": "/api/v1/federation/operator-self/restart",
+  "cause": "fixed in V0688 by order 87-TS: core/mtls_auth.require_vouched_peer_cert now meets the treaty's route list before the route's own licence check (today the partner is stopped only by a missing licence header)"
+ }
+]

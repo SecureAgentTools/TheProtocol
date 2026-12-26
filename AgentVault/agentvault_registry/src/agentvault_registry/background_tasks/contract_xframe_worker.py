@@ -22,6 +22,7 @@ import logging
 from sqlalchemy import text
 
 from ..database import AsyncSessionLocal as async_session_factory
+from ..services import contract_cross_root as _cx
 from ..services import contract_xframe as xf
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,9 @@ async def _sweep_outbox(db) -> int:
     """Emit mirrors for committed transitions the peer has not been told about."""
     sent = 0
     for row in await xf.pending_mirrors(db, BATCH):
+        if await _cx.is_partner_home(db, row["home"]):     # V0688 87-TC: no event feed reaches a partner network; it asks for what names its agents
+            await xf.mark_mirrored(db, row["cid"], row["max_seq"])
+            continue
         env = await xf.emit_mirror(db, row["cid"], reason="outbox")
         if env is not None:
             await xf.mark_mirrored(db, row["cid"], row["max_seq"])
@@ -113,6 +117,37 @@ async def _bootstrap_from_peers(db) -> int:
     return adopted
 
 
+async def _pull_from_partners(db) -> int:
+    """V0688 87-TC: the contracts that name an agent of this registry as provider, from the registries of the partner roots the treaty serves.
+
+    A partner network has no event feed and no card sync with this one, so nothing is pushed here: this registry asks, every cycle, which is how
+    long an offer takes to appear (one cycle plus the call). Each envelope is verified against its home's keys and then admitted only when it
+    is that registry's own contract of this registry's own agent (contract_cross_root.replica_refusal). Nothing is asked while the switch is not on."""
+    from ..services.exchange_passport import peer_request
+
+    adopted = 0
+    for name, domain in await _cx.partners_to_ask(db):
+        try:
+            code, body = await peer_request(db, name, "GET", "/api/v1/federation/contracts-for-peer")
+        except Exception:      # noqa: BLE001 — unreachable, or the treaty does not carry the call now: asked again next cycle
+            continue
+        if code != 200 or not isinstance(body, dict):
+            continue
+        for env in (body.get("contracts") or []):
+            why = await _cx.replica_refusal(db, (name, domain), env)
+            if why is not None:
+                logger.warning("[XFRAME] partner pull: an envelope from %s is not stored: %s", name, why)
+                continue
+            if await xf.verify_envelope(db, env):
+                if await xf.upsert_replica(db, env, verified=True):
+                    adopted += 1
+            else:
+                logger.warning("[XFRAME] partner pull: unverifiable envelope from %s, skipped", name)
+    if adopted:
+        await db.commit()
+    return adopted
+
+
 _cycle_n = 0
 BOOTSTRAP_EVERY = 5
 
@@ -128,6 +163,9 @@ async def _cycle():
                 adopted = await _bootstrap_from_peers(db)
                 if adopted:
                     logger.info("[XFRAME] bootstrap adopted %d replica(s) from peers", adopted)
+            from_partners = await _pull_from_partners(db)
+            if from_partners:
+                logger.info("[XFRAME] partner pull adopted %d replica(s)", from_partners)
             checked, healed, stale = await _reconcile_replicas(db)
             if sent or healed or stale:
                 logger.info(

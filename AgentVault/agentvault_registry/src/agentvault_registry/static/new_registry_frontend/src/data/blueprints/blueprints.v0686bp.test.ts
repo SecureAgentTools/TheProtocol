@@ -73,7 +73,10 @@ describe('FOUNDRY LINE: each step of its worked path, with the status the code g
     expect(text).toMatch(/fake fleet/)
     expect(text).toMatch(/No plant runs it yet/)
     expect(text).toMatch(/Not built, and not claimed: a machine’s own hardware key/)
-    expect(text).toMatch(/OPC UA and ROS 2/)
+    // 87-OU: OPC UA is built (the press cell recipe), so what stays unbuilt is named without it
+    expect(text).toMatch(/beyond MQTT and OPC UA, such as ROS 2/)
+    expect(text).not.toMatch(/such as OPC UA/)
+    expect(text).toMatch(/Nothing of a safety controller and no motion set point is ever read or written/)
   })
 
   it('the vehicle is in the cast, the loom and the drawing\'s replay, and the frozen machine is a second attack that walks real edges and nodes', () => {

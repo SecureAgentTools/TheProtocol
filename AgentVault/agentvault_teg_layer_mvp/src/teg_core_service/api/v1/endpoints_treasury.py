@@ -40,6 +40,7 @@ from ...core import partner_fence  # V0685 85-B2
 from ...database.home_frame_resolver import is_system_account
 from ...core.idempotency import IdempotencyService
 from ...database.db_session import get_db
+from ...database.row_locks import lock_profile, locking, releases_locks
 from ...database.crud import AgentCRUD, TransferService, SystemConfigCRUD
 from ...database.models import AgentTEGProfile, TEGTransaction, TransactionStatus
 from ...event_emitter import EventEmitter
@@ -1539,6 +1540,7 @@ class CrossTEGTreasuryResponse(BaseModel):
     }
 )
 @log_performance("treasury_external_debit")
+@releases_locks
 async def treasury_external_debit(
     request: CrossTEGTreasuryDebitRequest,
     is_admin: Annotated[bool, Security(verify_admin_token)],
@@ -1556,7 +1558,8 @@ async def treasury_external_debit(
                     amount=str(request.amount), target_teg=request.target_teg_id):
         try:
             treasury_did = SystemConfigCRUD.get_treasury_did(db)
-            treasury = AgentCRUD.get_or_create(db, treasury_did)
+            AgentCRUD.get_or_create(db, treasury_did)
+            treasury = lock_profile(db, treasury_did)
 
             if treasury.token_balance < request.amount:
                 raise TEGException(
@@ -1637,6 +1640,7 @@ async def treasury_external_debit(
     }
 )
 @log_performance("treasury_external_credit")
+@releases_locks
 async def treasury_external_credit(
     request: CrossTEGTreasuryCreditRequest,
     http_request: Request,
@@ -1664,7 +1668,8 @@ async def treasury_external_credit(
                     amount=str(request.amount), source_teg=request.source_teg_id):
         try:
             treasury_did = SystemConfigCRUD.get_treasury_did(db)
-            treasury = AgentCRUD.get_or_create(db, treasury_did)
+            AgentCRUD.get_or_create(db, treasury_did)
+            treasury = lock_profile(db, treasury_did)
 
             # Credit treasury
             treasury.token_balance += request.amount
@@ -1759,7 +1764,8 @@ class CrossTEGFundSendRequest(BaseModel):
     target_teg_id: str = Field(..., description="Target TEG identifier (must resolve via PARTNER_TEGS or target_url override)")
     target_url: Optional[str] = Field(None, description="Optional override for target TEG mTLS URL (e.g., https://nginx-federation:8443)")
     correlation_id: str = Field(..., description="Idempotency anchor — used as TEGTransaction.transaction_id on both sides")
-    reason: str = Field(default="cross_teg_fund", description="Reason tag for audit trail")
+    reason: str = Field(default="cross_teg_fund", max_length=64,   # V0688 87-FU: the row's message (column of 256) holds it with the target and the id
+                        description="Reason tag for audit trail")
 
     @field_validator('amount')
     def validate_amount(cls, v):
@@ -1799,6 +1805,7 @@ class CrossTEGFundSendResponse(BaseModel):
     }
 )
 @log_performance("treasury_cross_teg_fund_send")
+@releases_locks
 async def treasury_cross_teg_fund_send(
     request: CrossTEGFundSendRequest,
     is_admin: Annotated[bool, Security(verify_admin_token)],
@@ -1865,24 +1872,30 @@ async def treasury_cross_teg_fund_send(
                     ),
                 )
 
-        if existing_tx is not None and existing_tx.status == "completed":
+        def _prior_success(row):
             # True idempotent replay: peer + local both succeeded last time.
-            treasury_did = SystemConfigCRUD.get_treasury_did(db)
-            cur_balance = AgentCRUD.get_balance(db, treasury_did)
+            cur_balance = AgentCRUD.get_balance(db, SystemConfigCRUD.get_treasury_did(db))
             logger.info(
                 f"[CROSS-TEG-FUND-SEND] IDEMPOTENT replay corr={correlation_id} → returning prior success"
             )
             return CrossTEGFundSendResponse(
                 transaction_id=correlation_id,
                 status="completed",
-                amount=existing_tx.amount,
+                amount=row.amount,
                 direction="debit",
                 new_treasury_balance=cur_balance,
                 correlation_id=correlation_id,
                 target_teg_id=target_teg_id,
-                timestamp=existing_tx.timestamp,
+                timestamp=row.timestamp,
                 peer_response=None,
             )
+
+        def _sent():
+            # the send's own record, under its row lock: whoever takes it and the treasury takes it first
+            return locking(db, db.query(TEGTransaction).filter(TEGTransaction.transaction_id == correlation_id)).first()
+
+        if existing_tx is not None and existing_tx.status == "completed":
+            return _prior_success(existing_tx)
 
         # ── Step 1: Resolve target URL (PARTNER_TEGS or caller override) ──
         # The partner rule (2026-10-17): an override is the address of this one send and adds no partner (it used to add
@@ -1910,7 +1923,14 @@ async def treasury_cross_teg_fund_send(
         # drain, which sends the treasury's whole balance, could never resume its own stalled send: the treasury read 0
         # (its own debit) < the amount, and the value stayed in transit.
         treasury_did = SystemConfigCRUD.get_treasury_did(db)
-        treasury = AgentCRUD.get_or_create(db, treasury_did)
+        AgentCRUD.get_or_create(db, treasury_did)
+        # V0688 88-OS: of two retries of one id the second decides from what the first left. Read before the treasury's
+        # lock, both saw a reversed send and both debited it.
+        if existing_tx is not None:
+            existing_tx = _sent()
+            if existing_tx.status == "completed":
+                return _prior_success(existing_tx)
+        treasury = lock_profile(db, treasury_did)
         resuming = existing_tx is not None and existing_tx.status in ("pending", "failed")
 
         if not resuming and treasury.token_balance < request.amount:
@@ -2035,13 +2055,16 @@ async def treasury_cross_teg_fund_send(
                     f"[CROSS-TEG-FUND-SEND] peer {target_teg_id} REJECTED {peer_status_code}: {peer_error_text}"
                 )
                 # Re-credit treasury (Vector C compensation)
-                treasury_after_rollback = AgentCRUD.get_or_create(db, treasury_did)
-                treasury_after_rollback.token_balance += request.amount
-                treasury_after_rollback.audited_balance = treasury_after_rollback.token_balance
-                tx_after = db.query(TEGTransaction).filter(
-                    TEGTransaction.transaction_id == correlation_id
-                ).first()
-                if tx_after is not None:
+                # The record first, then the treasury (the one order), and only a send that still holds its debit is paid
+                # back (V0688 88-OS).
+                tx_after = _sent()
+                if tx_after is not None and tx_after.status == "completed":
+                    return _prior_success(tx_after)          # another attempt of this id landed meanwhile
+                if tx_after is None or tx_after.status != "reversed":
+                    treasury_after_rollback = lock_profile(db, treasury_did)
+                    treasury_after_rollback.token_balance += request.amount
+                    treasury_after_rollback.audited_balance = treasury_after_rollback.token_balance
+                if tx_after is not None and tx_after.status != "reversed":
                     # MUST be a member of the transactionstatus PG enum
                     # (pending|completed|failed|reversed). Writing a non-member
                     # ("rolled_back") raised InvalidTextRepresentation on the

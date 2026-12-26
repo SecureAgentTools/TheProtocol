@@ -246,6 +246,9 @@ BUILTINS: Dict[str, Dict[str, str]] = {
                "logtail": "theprotocol.proxy.sources.logtail:LogTailSource",
                # V0659 (k): a broker's messages; paho-mqtt comes with the proxy-mqtt extra, imported at start()
                "mqtt": "theprotocol.proxy.sources.mqtt:MqttSource",
+               # V0688 87-OU: a machine's OPC UA values by subscription, over a signed and encrypted session; asyncua comes with
+               # the proxy-opcua extra and is imported when the source starts
+               "opcua": "theprotocol.proxy.sources.opcua:OpcUaSource",
                # V0683 83-PH: one vehicle's VDA 5050 3.0.1 state and connection (the MQTT source, read into the proxy's words)
                "vda5050": "theprotocol.proxy.sources.vda5050:Vda5050Source",
                # V0683 83-PB: paid A2A work for the machine, refused while it cannot take it (the proxy-inbound extra)
@@ -279,7 +282,9 @@ BUILTINS: Dict[str, Dict[str, str]] = {
              "quantum_submit": "theprotocol.proxy.quantum.plugins:QuantumSubmitSink",
              # V0683 83-PH: a broker's topics, a durable record lane and a control lane that never queues (paho-mqtt
              # and jsonschema, the proxy-mqtt extra, used once it starts)
-             "mqtt": "theprotocol.proxy.sinks.mqtt:MqttSink"},
+             "mqtt": "theprotocol.proxy.sinks.mqtt:MqttSink",
+             # V0688 87-OU: the park request to a machine (one node written or one method called), on the control lane only
+             "opcua": "theprotocol.proxy.sinks.opcua:OpcUaSink"},
 }
 
 

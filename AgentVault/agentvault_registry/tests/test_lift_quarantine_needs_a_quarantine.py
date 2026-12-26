@@ -95,5 +95,5 @@ def test_the_route_answers_409_for_nothing_to_lift_and_400_otherwise(monkeypatch
     monkeypatch.setattr(enforcement_admin, "get_federation_compliance_monitor", lambda: _Monitor())
     req = enforcement_admin.RegistryLiftQuarantineRequest(new_policy_hash="a" * 64)
     with pytest.raises(HTTPException) as e:
-        asyncio.run(enforcement_admin.lift_registry_quarantine(1, req, db=None, admin=SimpleNamespace(email="a@x.test")))
+        asyncio.run(enforcement_admin.lift_registry_quarantine(1, req, db=None, admin=SimpleNamespace(email="a@x.test", id=4)))
     assert e.value.status_code == code and str(e.value.detail) == str(raised)

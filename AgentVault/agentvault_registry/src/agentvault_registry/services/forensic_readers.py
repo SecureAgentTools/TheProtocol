@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -55,13 +56,15 @@ class FrameReaders:
         self.calls = 0
 
     # ── the TEG ────────────────────────────────────────────────────────────────────────────────────────────────────
-    async def _teg_post(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    async def _teg_post(self, path: str, body: Dict[str, Any], timeout: Optional[float] = None) -> Dict[str, Any]:
+        """`timeout`: a caller with a budget (a worker cycle) asks for less than TEG_TIMEOUT; it never gets more."""
         self.calls += 1
         url = f"{self.teg.base_url}{self.teg.api_prefix}/admin/forensics/{path}"
         headers = {"Authorization": f"Bearer {os.getenv('TEG_ADMIN_API_KEY', '')}"}
         try:
             client = self._http or self.teg._client
-            r = await client.post(url, json=body, headers=headers, timeout=TEG_TIMEOUT)
+            r = await client.post(url, json=body, headers=headers,
+                                  timeout=TEG_TIMEOUT if timeout is None else max(0.5, min(TEG_TIMEOUT, float(timeout))))
         except httpx.HTTPError as e:
             return {"error": f"the TEG did not answer ({type(e).__name__})"}
         if r.status_code != 200:
@@ -70,6 +73,70 @@ class FrameReaders:
             return r.json() or {}
         except ValueError:
             return {"error": "the TEG answered no JSON"}
+
+    async def arrived(self, *, transfer_ids: Optional[List[str]] = None, receiver: Optional[str] = None, sender: Optional[str] = None,
+                      memos: Optional[List[str]] = None, since: Optional[datetime] = None,
+                      until: Optional[datetime] = None, timeout: Optional[float] = None) -> List[Dict[str, Any]]:
+        """(V0688 88-LN) What other TEGs' transfers completed into this frame's TEG, as its own rows hold them: by transfer id, or by
+        receiver in a window (narrowed by sender and memos). A transfer the TEG holds no completed row of did not arrive, whatever a
+        peer says: the registry pays out, opens an order and emits an event only from these. A failed read raises ReadFailed (an
+        unread record is not an absent one); a read that reached the TEG's cap raises it too, since the rest may hold the one asked.
+        What arrived under a passport order's reference is read by `arrived_totals` (the sum, no cap) and `arrived_page` (the rows)."""
+        body: Dict[str, Any] = {}
+        if transfer_ids:
+            body["transfer_ids"] = list(dict.fromkeys(transfer_ids))
+        if receiver:
+            body.update({"receiver": receiver, "since": _s(since), "until": _s(until)})
+            if sender:
+                body["sender"] = sender
+            if memos:
+                body["memos"] = list(dict.fromkeys(memos))
+        got = await self._teg_post("arrived", body, timeout)
+        if "error" in got:
+            raise ReadFailed(got["error"])
+        if got.get("truncated"):
+            raise ReadFailed("the TEG's list of arrivals reached its cap: narrow the window")
+        return list(got.get("arrived") or [])
+
+    async def arrived_page(self, *, receiver: str, since: Optional[datetime], until: Optional[datetime], ref: str, senders: List[str],
+                           after: str = "", timeout: Optional[float] = None) -> Tuple[List[Dict[str, Any]], bool]:
+        """(F8) One page of the rows that arrived at `receiver` under one reference from `senders`, in transfer id order, starting after
+        the transfer id `after`: (rows, whether there are more after them). A TEG that does not page (it answers no `paged`) raises
+        ReadFailed, since asking it for the next page again would only return the first."""
+        body = {"receiver": receiver, "since": _s(since), "until": _s(until), "rows": True, "after": str(after or ""),
+                "references": [{"ref": str(ref), "senders": list(dict.fromkeys(str(x) for x in senders))}]}
+        got = await self._teg_post("arrived", body, timeout)
+        if "error" in got:
+            raise ReadFailed(got["error"])
+        if got.get("paged") is not True:
+            raise ReadFailed("the TEG does not answer a read by reference in pages")
+        return list(got.get("arrived") or []), got.get("truncated") is True
+
+    async def arrived_totals(self, *, receiver: str, since: Optional[datetime], until: Optional[datetime],
+                             references: List[Dict[str, Any]], timeout: Optional[float] = None) -> Dict[str, Tuple[int, Decimal]]:
+        """(F8) What arrived at `receiver` under each of at most 10 references, as a total: reference -> (distinct completed transfers,
+        credited). The TEG counts and sums them in its query from the senders named for that reference, so the answer has no row cap: a
+        reference that many small sends name answers like any other. A TEG that does not know the word answers the window's rows and no
+        `references`, and a TEG that left a reference out answered something else: both raise ReadFailed, since an unread record is not an
+        absent one."""
+        body = {"receiver": receiver, "since": _s(since), "until": _s(until),
+                "references": [{"ref": str(r["ref"]), "senders": list(dict.fromkeys(str(x) for x in r["senders"]))} for r in references]}
+        got = await self._teg_post("arrived", body, timeout)
+        if "error" in got:
+            raise ReadFailed(got["error"])
+        answered = got.get("references")
+        if not isinstance(answered, list):
+            raise ReadFailed("the TEG does not answer a read by reference")
+        out: Dict[str, Tuple[int, Decimal]] = {}
+        for item in answered:
+            try:
+                out[str(item["ref"])] = (int(item["count"]), Decimal(str(item["credited_total"])))
+            except (KeyError, TypeError, ValueError, ArithmeticError) as e:
+                raise ReadFailed(f"the TEG's answer for a reference is unreadable ({type(e).__name__})") from e
+        missing = [str(r["ref"]) for r in references if str(r["ref"]) not in out]
+        if missing:
+            raise ReadFailed("the TEG left a reference out of its answer")
+        return out
 
     async def _per_account(self, path: str, accounts: List[Dict[str, Any]], limit: int) -> Dict[Any, Dict[str, Any]]:
         got = await self._teg_post(path, {"accounts": accounts, "limit": limit})
@@ -92,13 +159,13 @@ class FrameReaders:
         return await self._per_account("journal", accounts, JOURNAL_LIMIT)
 
     async def rows(self, *, transaction_ids: Optional[List[str]] = None,
-                   attached_messages: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+                   attached_messages: Optional[List[str]] = None, timeout: Optional[float] = None) -> List[Dict[str, Any]]:
         """The TEG's rows by id and by attached message (a leg key). A failed read raises: the caller cannot tell an
-        absent row from an unread one otherwise."""
-        return (await self.rows_read(transaction_ids=transaction_ids, attached_messages=attached_messages))[0]
+        absent row from an unread one otherwise. `timeout`: see _teg_post."""
+        return (await self.rows_read(transaction_ids=transaction_ids, attached_messages=attached_messages, timeout=timeout))[0]
 
     async def rows_read(self, *, transaction_ids: Optional[List[str]] = None, attached_messages: Optional[List[str]] = None,
-                        booked: bool = False) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+                        booked: bool = False, timeout: Optional[float] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
         """The rows (as `rows`) and what the TEG said of its read (V0684 84-RR): `fee_collector`, the account its fees
         are collected in and its fee collector pays from (None when it named none), and `messages_truncated`, true when
         its read by attached message reached its cap. `booked` (V0686 86-DS): by attached message, only what the TEG's own
@@ -112,7 +179,7 @@ class FrameReaders:
                     **({"booked": True} if booked else {})}
             if not body["transaction_ids"] and not body["attached_messages"]:
                 break
-            got = await self._teg_post("rows", body)
+            got = await self._teg_post("rows", body, timeout)
             if "error" in got:
                 raise ReadFailed(f"TEG rows: {got['error']}")
             rows.extend(got.get("rows") or [])

@@ -117,6 +117,21 @@ describe('point 3: what the page covers, and the door to Needs you', () => {
     w.unmount()
   })
 
+  it('V0688 87-FU: the line stands under the Emergency control, never above it, so it cannot push the button under the tab bar', async () => {
+    const w = await open(6)
+    queue(w).vm.$emit('count', 0)
+    await flushPromises()
+    const html = w.html()
+    const button = html.indexOf('pa-btn-panic')
+    const door = html.indexOf('data-testid="pa-needs-door"')
+    expect(button, 'the Emergency control is on the page').toBeGreaterThan(-1)
+    expect(door, 'the line is on the page').toBeGreaterThan(-1)
+    expect(door, 'the line comes after the button in the page').toBeGreaterThan(button)
+    // nothing that can wrap stands between the top of the page and the button except the key note and the queue, as before
+    expect(html.slice(0, button)).not.toContain('pa-needs-door')
+    w.unmount()
+  })
+
   it('control: no door where the badge counts nothing, only what the queue holds, or is not provided', async () => {
     for (const [attn, held] of [[0, 0], [2, 2], [null, 0], ['none', 0]] as Array<[number | null | 'none', number]>) {
       const w = await open(attn)

@@ -24,6 +24,7 @@ import pathlib
 import stat
 import sys
 import threading
+import time
 
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://ci:ci@localhost:5432/ci")
 os.environ.setdefault("API_KEY_SECRET", "ci-dummy-secret-0123456789abcdef")
@@ -120,18 +121,32 @@ def test_a_take_becomes_text_with_its_language(env):
     assert call["args"][call["args"].index("-l") + 1] == "de"
 
 
-def test_one_at_a_time_and_the_fourth_is_told_busy(env, monkeypatch):
-    monkeypatch.setenv("FAKE_SLEEP", "0.6")
+@pytest.mark.parametrize("fourth_is_late_by", [0.0, 1.5])
+def test_one_at_a_time_and_the_fourth_is_told_busy(env, monkeypatch, tmp_path, fourth_is_late_by):
+    """Four callers, three places. Time decides nothing here: the stand-in model holds every take that has a place until the test has seen the
+    fourth caller answered (an event the test sets), so a slow box, or a fourth caller that comes seconds late, cannot let it in. It read 200
+    once in CI (run 4793) when a sleep of 0.6 s ended before the fourth caller's request had come."""
+    release = tmp_path / "release"
+    monkeypatch.setenv("FAKE_HOLD_FILE", str(release))
     results = {}
 
     def take(i):
-        import time
-        time.sleep(i * 0.1)
+        if i == 3:
+            time.sleep(fourth_is_late_by)
         results[i] = _post(env["client"], wav(1.0), headers={"X-Test-Caller": f"c{i}"})   # four callers, one place each
     with Sidecar(env):
         ts = [threading.Thread(target=take, args=(i,)) for i in range(4)]
-        [t.start() for t in ts]
+        try:
+            [t.start() for t in ts]
+            end = time.monotonic() + 30
+            while time.monotonic() < end and not any(r.status_code == 503 for r in list(results.values())):
+                time.sleep(0.01)
+            answered_while_held = sorted(r.status_code for r in list(results.values()))
+        finally:
+            release.write_text("go")                  # the three held takes may be read now
         [t.join(30) for t in ts]
+    assert answered_while_held == [503], "while the three places were held, only the fourth caller was answered, and told busy"
+    assert not any(t.is_alive() for t in ts)
     codes = sorted(r.status_code for r in results.values())
     assert codes == [200, 200, 200, 503]
     busy = next(r for r in results.values() if r.status_code == 503)

@@ -50,6 +50,7 @@ from ..database import get_db
 from ..email_utils import send_themed_email
 from ..event_emitter import get_event_emitter
 from ..services.home_extensions import is_native
+from ..identifiers import is_kept_account as _kept
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/account")
@@ -224,11 +225,39 @@ async def _has_pending_fiat_purchase(db: AsyncSession, dev_id: int) -> bool:
     return res.scalar_one_or_none() is not None
 
 
+async def _owned_organizations(db: AsyncSession, dev_id: int) -> list:
+    """The organizations (id, name, slug) the developer owns and that are still open, the oldest first."""
+    rows = (await db.execute(
+        select(models.Organization.id, models.Organization.name, models.Organization.slug)
+        .where(models.Organization.owner_id == dev_id)
+        .where(models.Organization.is_active.is_(True))
+        .order_by(models.Organization.created_at, models.Organization.id)
+    )).all()
+    return [tuple(r) for r in rows]
+
+
+def _organizations_detail(owned: list) -> str:
+    """The sentence a person reads: which organizations, and what to do about each before the account can go."""
+    shown = ", ".join(f"{name} ({slug})" for _id, name, slug in owned[:10]) + (f" and {len(owned) - 10} more" if len(owned) > 10 else "")
+    return (f"You own {'an organization' if len(owned) == 1 else str(len(owned)) + ' organizations'}: {shown}. Hand "
+            f"{'it' if len(owned) == 1 else 'each of them'} over to another member (Ownership, Transfer) or close "
+            f"{'it' if len(owned) == 1 else 'each of them'} before the account can be deleted. An organization's treasury and the accounts of "
+            "its listings belong to the organization, not to you: they are never part of your agents and are not touched by this deletion.")
+
+
+async def _deletion_waits_for_organizations(db: AsyncSession, dev_id: int) -> None:
+    """V0688 88-LN: 409 while the developer owns an open organization. Asked when the deletion is requested, and again by the worker before it
+    anonymizes (an organization handed to the person during the cooling-off holds the account pending, as a hold does)."""
+    owned = await _owned_organizations(db, dev_id)
+    if owned:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_organizations_detail(owned))
+
+
 async def _has_active_dispute(db: AsyncSession, dev_id: int) -> bool:
     """Active = OPEN or VOTING. Match against agents owned by this developer."""
-    agent_dids = (await db.execute(
+    agent_dids = [d for d in (await db.execute(
         select(models.Agent.did).where(models.Agent.creator_developer_id == dev_id)
-    )).scalars().all()
+    )).scalars().all() if not _kept(d)]
     if not agent_dids:
         return False
     res = await db.execute(
@@ -251,8 +280,8 @@ async def _deletion_waits_for_holds(db: AsyncSession, dev_id: int, site: str) ->
     from ..services import funds_hold
     try:
         async with db.begin_nested():
-            dids = list((await db.execute(
-                select(models.Agent.did).where(models.Agent.creator_developer_id == dev_id))).scalars().all())
+            dids = [d for d in (await db.execute(
+                select(models.Agent.did).where(models.Agent.creator_developer_id == dev_id))).scalars().all() if not _kept(d)]
     except Exception as exc:  # noqa: BLE001
         logger.error("[AccountDeletion] the agents of developer %s could not be read for the funds hold check: %s",
                      dev_id, exc)
@@ -297,6 +326,7 @@ async def request_deletion(
       • Caller has a pending Stripe fiat purchase (Stripe webhook
         hasn't fired yet: wait for resolution).
       • Caller has an active dispute (OPEN/VOTING).
+      • Caller owns an open organization (V0688 88-LN: named in the answer; hand it over or close it first).
       • Caller is a federation operator with at least one ACTIVE peer.
 
     Idempotent on `pending_deletion`: a second request while pending
@@ -348,6 +378,9 @@ async def request_deletion(
             "You have an active dispute. Disputes must be resolved before "
             "an account can be deleted.",
         )
+
+    # V0688 88-LN: an organization's owner hands it over or closes it first
+    await _deletion_waits_for_organizations(db, current_developer.id)
 
     if await _is_federation_operator_with_downstream(db, current_developer):
         raise HTTPException(
@@ -499,6 +532,10 @@ async def _redact_agent_cards(db: AsyncSession, developer_id: int, report: dict)
         select(models.AgentCard).where(models.AgentCard.developer_id == developer_id)
     )
     for card in cards_res.scalars().all():
+        # V0688 88-LN: the card of an account the registry keeps for itself is the organization's, not the person's
+        if _kept(getattr(card, "agent_did", None) or (card.card_data or {}).get("did")):
+            report["cards_kept_accounts_left"] = int(report.get("cards_kept_accounts_left", 0)) + 1
+            continue
         if not is_native(card.card_data):
             report["cards_mirrors_left"] = int(report.get("cards_mirrors_left", 0)) + 1
             continue
@@ -548,7 +585,8 @@ async def anonymize_developer(
     report: dict = {
         "developer_id": developer_id,
         "deletion_id": deletion_id,
-        "last_known_email": last_known_email,
+        # V0688 87-FU: ids and counts only. The report is printed whole into the log at the end; the person's last address is kept in
+        # `last_known_email` above for the confirmation mail and goes nowhere else.
         "agents_revoked": 0,
         "cards_redacted": 0,
         "cards_mirrors_left": 0,
@@ -571,7 +609,11 @@ async def anonymize_developer(
     agents_res = await db.execute(
         select(models.Agent).where(models.Agent.creator_developer_id == developer_id)
     )
-    agents = agents_res.scalars().all()
+    everything = agents_res.scalars().all()
+    # V0688 88-LN: an organization's or a listing's account is the organization's, whoever made it: it is neither drained nor revoked here
+    agents = [a for a in everything if not _kept(a.did)]
+    if len(agents) != len(everything):
+        report["kept_accounts_left"] = len(everything) - len(agents)
     total_forfeit = Decimal("0")
     total_staked_left = Decimal("0")
     for agent in agents:
@@ -654,6 +696,8 @@ async def anonymize_developer(
         # this hash.
         agent.hashed_client_secret = ANONYMIZED_PASSWORD_SENTINEL
         report["agents_revoked"] = int(report["agents_revoked"]) + 1
+    # V0688 87-KS: and the key an agent signs in with instead
+    await db.execute(delete(models.AgentOwnKey).where(models.AgentOwnKey.agent_did.in_([agent.did for agent in agents])))
 
     # Step 5 — Redact agent_cards. Keep DID + capabilities (non-PII protocol
     # surface), wipe everything else. Mark inactive.

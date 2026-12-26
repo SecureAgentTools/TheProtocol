@@ -47,7 +47,7 @@ async def test_the_header_path_resolves_the_admin(monkeypatch):
         assert dev_id == 7
         return _Admin()
 
-    monkeypatch.setattr(mcp_tester.developer_crud, "get_developer_by_id", load)
+    monkeypatch.setattr(mcp_tester.developer_crud, "get_developer_by_id_strict", load)
     token = jwt.encode({"sub": "7"}, security.SECRET_KEY, algorithm=security.ALGORITHM)
     dev = await mcp_tester._resolve_admin_from_header(_req({"Authorization": f"Bearer {token}"}), access_token=None, db=None)
     assert dev.id == 7

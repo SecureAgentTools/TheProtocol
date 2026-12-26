@@ -84,7 +84,7 @@ async def test_an_mtls_agent_svid_is_not_a_peer_registry(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         await fs.require_sync_trigger_identity(_req(), db=None, authorization=None)
     assert exc.value.status_code == 403
-    assert "not a valid peer registry" in exc.value.detail
+    assert exc.value.detail == "This route is for registries, and the identity presented is an agent's"      # the answer every lane of the gate gives an agent
 
 
 async def test_the_internal_lane_from_outside_the_host_is_refused():

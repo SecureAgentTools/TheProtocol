@@ -81,6 +81,11 @@ class NotificationType:
     mail_by_emitter: bool = False
 
     def __post_init__(self):
+        # V0688 87-FU: what is pushed to a phone or a browser by default also stands in the console's bell by default (38 kinds were on for a push and not for
+        # the bell, which was written before the bell was a real channel, so whoever had neither heard nothing). A type that names the bell itself, on or
+        # off, keeps its word; a row someone saved overrides every default; mail is not touched.
+        if "inapp" not in self.default_enabled and any(self.default_enabled.get(c) for c in PUSH_CHANNELS):
+            object.__setattr__(self, "default_enabled", {**self.default_enabled, "inapp": True})
         if not self.label_key:
             object.__setattr__(
                 self, "label_key",
@@ -125,6 +130,11 @@ CATALOG: Tuple[NotificationType, ...] = (
        default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
     _t("security.api_key_created", "security", "info",
        default_enabled={"push_desktop": True}),
+    # V0688 87-KS: an agent handed over a key of its own (routers/agent_key): its owner hears of it at once, so a key they did not set
+    # up is seen and released
+    _t("security.agent_key_taken", "security", "warning",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True},
+       desc_key="notifCatalog.security_agent_key_taken.desc"),
     # V0671 71-A1: the audit grant (services/audit_grants.py). The audited party learns of a grant issued about it and of the first read of
     # each day; the auditor learns it holds one. In-app by default, pushed only by choice: a read is information, not a decision.
     _t("audit.grant_issued", "security", "warning", default_enabled={"inapp": True}),
@@ -180,6 +190,11 @@ CATALOG: Tuple[NotificationType, ...] = (
     _t("agent.suspended", "agents", "warning",
        default_enabled={"push_desktop": True, "push_mobile": True},
        es_event_types=("AgentSuspended",), coalesce_window_s=300),
+    # V0688 88-LN: an administrator gave an agent to another owner: the old owner is told it left their account, the new owner
+    # that it is theirs and that its secret is theirs to reset (services/owner_change)
+    _t("agent.owner_changed", "agents", "warning",
+       default_enabled={"inapp": True, "email": True, "push_desktop": True, "push_mobile": True},
+       es_event_types=("AgentOwnershipTransferred",)),
     _t("agent.reinstated", "agents", "info",
        default_enabled={"push_desktop": True},
        es_event_types=("AgentReinstated",), coalesce_window_s=300),

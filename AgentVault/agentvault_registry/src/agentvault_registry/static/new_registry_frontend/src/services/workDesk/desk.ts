@@ -61,10 +61,11 @@ export function otherParty(item: Pick<WorkItem, 'my_role' | 'parties'>): WorkPar
 
 /** What a row says of a party: its name, its firm, its home registry by name, with its network when that is another one. Never an address or a DID: an
  *  unnamed party is said to be unnamed. */
-export function partyWords(p: WorkParty | null | undefined): { name: string; firm: string; home: string; named: boolean } {
-  if (!p) return { name: '', firm: '', home: '', named: false }
+export function partyWords(p: WorkParty | null | undefined): { name: string; firm: string; home: string; named: boolean; elsewhere: boolean } {
+  if (!p) return { name: '', firm: '', home: '', named: false, elsewhere: false }
   const { name, network } = p.home || {}
-  return { name: p.name || '', firm: p.firm?.name || '', home: name && network ? `${name} (${network})` : name || network || '', named: !!p.name }
+  // elsewhere: its home is on another network, whose agents this registry holds no card for: a missing name there is not an agent without one (V0688 88-TD part 5)
+  return { name: p.name || '', firm: p.firm?.name || '', home: name && network ? `${name} (${network})` : name || network || '', named: !!p.name, elsewhere: !!network }
 }
 
 /** Width decides (design 6): the Board tab below 1,100 px is the phone board, as today; every other tab is the desk at any width. */
@@ -169,6 +170,8 @@ export interface PartyCell {
   yours: boolean
   /** a party with no name: said to be unnamed, never shown by an address */
   unnamed: boolean
+  /** the party's home is on another network (its name is not this registry's to know) */
+  elsewhere: boolean
   /** an open order with no worker yet: the row says so, with its open bids */
   noWorker: boolean
   bids: number | null
@@ -182,10 +185,10 @@ export function partyCell(item: Pick<WorkItem, 'kind' | 'state' | 'my_role' | 'p
   const bids = typeof item.bid_count === 'number' ? item.bid_count : null
   if (!p) {
     const open = item.kind === 'order' && item.state?.phase === 'open'
-    return { who: null, home: '', hover: '', yours, unnamed: false, noWorker: open, bids: open ? bids : null }
+    return { who: null, home: '', hover: '', yours, unnamed: false, elsewhere: false, noWorker: open, bids: open ? bids : null }
   }
   const w = partyWords(p)
   const who = w.firm || w.name || null
-  return { who, home: w.home, hover: w.firm && w.name ? w.name : '', yours, unnamed: !who, noWorker: false, bids: null }
+  return { who, home: w.home, hover: w.firm && w.name ? w.name : '', yours, unnamed: !who, elsewhere: w.elsewhere, noWorker: false, bids: null }
 }
 

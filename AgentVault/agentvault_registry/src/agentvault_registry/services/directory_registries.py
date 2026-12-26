@@ -34,6 +34,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from ..core import peer_reader
+
 logger = logging.getLogger(__name__)
 
 SITE = "registry_jwks"
@@ -296,7 +298,7 @@ async def _ask_index(query: str, url: Optional[str] = None) -> Dict[str, Any]:
     kwargs = _client_kwargs(up)
     kwargs["timeout"] = INDEX_TIMEOUT_SEC
     try:
-        async with httpx.AsyncClient(**kwargs) as client:
+        async with peer_reader.client("directory_index_registries", cls="D2", mode="operator", page="registry_cards", **kwargs) as client:
             r = await client.post(f"{up}/graphql", json={"query": query})
     except Exception as e:  # noqa: BLE001
         logger.warning("[directory] registries: index unreachable at %s: %s", up, e)

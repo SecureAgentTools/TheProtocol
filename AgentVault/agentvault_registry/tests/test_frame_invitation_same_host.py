@@ -371,7 +371,7 @@ def _admin_app(monkeypatch, session):
     monkeypatch.setattr(fi, "_emit_event", _no_event)
     monkeypatch.setattr(fi, "_schedule_compliance_baseline", lambda *a, **kw: None)
     _Client.calls = []
-    monkeypatch.setattr(fi.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(fi.peer_reader, "client", lambda site, *, cls, mode, **kw: _Client(**kw))
     return TestClient(app)
 
 

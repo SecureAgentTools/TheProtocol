@@ -4,9 +4,9 @@
   file:/path) and says why when it holds anything else. A setting is labelled in words, its key beside it. An object whose
   fields are known is a sub-form (one with an enabled switch shows the rest once it is on); a list of text is one item a
   line; a map of text one Name: value a line; only a setting with no fixed shape is JSON, and the form says so.
-  It edits the config object it is given, in place. Required fields and credentials are always shown; the other settings
-  fold behind one button that counts them, and a setting that held a value when the form opened (or when it was last
-  folded) stays in view, so nothing set is ever hidden.
+  It edits the config object it is given, in place. Required fields and credentials are always shown; the other settings,
+  and the credentials its `folds` names, fold behind one button that counts them, and a setting that held a value when the
+  form opened (or when it was last folded) stays in view, so nothing set is ever hidden.
 -->
 <template>
   <div class="ppf" :class="{ nested }" :data-testid="`ppf-${prefix}`">
@@ -78,7 +78,7 @@ import { useI18n } from '@/composables/useI18n'
 import { SECRET_KEY, fieldWords, fieldsOf, secretProblem, type FieldDesc } from '@/services/proxy/spec'
 
 type Json = any
-const props = defineProps<{ schema: Json; config: Record<string, Json>; prefix: string; nested?: boolean }>()
+const props = defineProps<{ schema: Json; config: Record<string, Json>; prefix: string; nested?: boolean; folds?: string[] }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t, tp } = useI18n()
 const fields = computed(() => fieldsOf(props.schema))
@@ -87,7 +87,7 @@ const isSet = (v: Json) => v !== undefined && v !== null && v !== ''
 const kept = ref<Set<string>>(new Set(Object.keys(props.config).filter((k) => isSet(props.config[k]))))
 const all = ref(false)
 const isSecret = (f: FieldDesc) => f.secret || SECRET_KEY.test(f.key)
-const always = (f: FieldDesc) => !!f.required || isSecret(f) || kept.value.has(f.key)
+const always = (f: FieldDesc) => !!f.required || (isSecret(f) && !props.folds?.includes(f.key)) || kept.value.has(f.key)
 // a sub-form shows all its fields; one with an enabled switch shows the switch first and the rest once it is on
 const toggleField = computed(() => fields.value.find((f) => f.key === 'enabled' && f.type === 'boolean'))
 const shown = computed(() => {
@@ -131,6 +131,8 @@ function setNum(key: string, v: string, type: string) {
 }
 function setBool(key: string, on: boolean) {
   if (on) props.config[key] = true
+  // a switch turned off over settings that stay in the spec is written out, so nobody reads them as switched on
+  else if (key === 'enabled' && Object.keys(props.config).some((k) => k !== key)) props.config[key] = false
   else delete props.config[key]
   changed()
 }

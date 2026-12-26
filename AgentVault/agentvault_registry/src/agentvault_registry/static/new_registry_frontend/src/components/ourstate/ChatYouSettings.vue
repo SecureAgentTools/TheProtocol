@@ -21,7 +21,7 @@
         <ReadFailedNotice v-if="handleRead === 'unread'" dense :retry="loadHandle" data-testid="pm-handle-unread" />
         <p class="pm-awaynote">{{ t('pocket.more.handleWhat', 'A handle is an address, not a profile. 3–32 characters; letters, digits, - and _.') }}</p>
         <div class="pm-handlerow">
-          <input v-model="handleDraft" class="pm-awayinput" data-testid="pm-handle-input" maxlength="32"
+          <input v-model="handleDraft" class="pm-awayinput" data-testid="pm-handle-input" maxlength="32" @input="handleTouched = true"
                  :placeholder="t('pocket.more.handlePh', 'yourname')" :aria-label="t('pocket.more.handle', 'Your handle')" />
           <button class="pm-handlebtn" data-testid="pm-handle-claim" :disabled="handleBusy || handleRead !== 'read'" @click.stop="claimHandle">
             {{ handleBusy ? '…' : t('pocket.more.handleClaim', 'Claim') }}</button>
@@ -286,6 +286,8 @@ function viewMyCard() {
 
 const handleOpen = ref(false)
 const handleDraft = ref('')
+// V0688 87-FU: a read that lands after the person typed must not write over what they typed
+const handleTouched = ref(false)
 const handleBusy = ref(false)
 const handleMsg = ref('')
 const handleQr = ref('')
@@ -296,7 +298,7 @@ async function loadHandle() {
   try {
     const r = await apiClient.get('/chat/handles/me')
     myHandle.value = r.data?.handle || ''
-    handleDraft.value = myHandle.value
+    if (!handleTouched.value) handleDraft.value = myHandle.value
     if (myHandle.value) void renderHandleQr()
     handleRead.value = 'read'
   } catch (e: any) { handleRead.value = absentRoute(e) ? 'read' : (handleRead.value === 'read' ? 'read' : 'unread') }

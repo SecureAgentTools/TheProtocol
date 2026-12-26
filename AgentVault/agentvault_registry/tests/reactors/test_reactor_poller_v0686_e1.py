@@ -69,6 +69,7 @@ def _reactor(event_type: str, interval: int = 30):
     got: List[dict] = []
 
     class _R(EventStoreReactor):
+        reads_foreign = True   # 87-ES2: these tests follow a peer's copies to a reactor; a reactor that does not read them is tested in test_reactor_reads_foreign_87es2.py
         async def handle_event(self, event_data: dict) -> None:
             got.append(event_data)
     _R.event_type, _R.leader_key, _R.name, _R.dispatch_mode = event_type, f"e1_{event_type}", event_type, "serial"

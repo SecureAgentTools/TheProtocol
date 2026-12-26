@@ -50,6 +50,7 @@ import ch45 from '@/assets/docs/oracle/45_auditor_guide.md?raw'
 // V0685 85-LC6: what the network publishes for you to download, where each piece comes from and how to check it
 import ch46 from '@/assets/docs/oracle/46_downloads.md?raw'
 import ch47 from '@/assets/docs/oracle/47_chat_link.md?raw'   // 86-CL: the chat link as a download
+import ch48 from '@/assets/docs/oracle/48_anp.md?raw'   // ANP-KEY: registering an agent with a did:wba name
 import oracleOrder from '@/assets/docs/oracle/_order.json'
 import { orderChapters, type OracleOrder } from './oracleOrder'
 
@@ -69,7 +70,7 @@ function estimateReadingTime(text: string): number {
 
 const definitions: Omit<Chapter, 'section' | 'number'>[] = [
   { id: '00', title: 'Welcome to The Protocol', subtitle: 'What It Is, the Network Today and a Map of These Docs', content: ch00, readingTime: estimateReadingTime(ch00) },
-  { id: '35', title: 'The Architecture', subtitle: 'Eleven Views of One System, Every Component Clickable', content: ch35, readingTime: estimateReadingTime(ch35) },
+  { id: '35', title: 'The Architecture', subtitle: 'Twelve Views of One System, Every Component Clickable', content: ch35, readingTime: estimateReadingTime(ch35) },
   { id: '01', title: 'Agents & Identity', subtitle: 'DIDs, Agent Cards and the Onboarding Protocol', content: ch01, readingTime: estimateReadingTime(ch01) },
   { id: '02', title: 'Units and Fees', subtitle: 'Balances, Transfers, Fees and the Supply Check', content: ch02, readingTime: estimateReadingTime(ch02) },
   { id: '03', title: 'Locks & Voting Power', subtitle: 'Membership, Locks and Voting Weight', content: ch03, readingTime: estimateReadingTime(ch03) },
@@ -112,6 +113,7 @@ const definitions: Omit<Chapter, 'section' | 'number'>[] = [
   { id: '43', title: 'The Regulator Frame', subtitle: 'A Role With Two Roots, and a Certificate a Frame Can Hold', content: ch43, readingTime: estimateReadingTime(ch43) },
   { id: '44', title: 'For a Regulator\'s Officials', subtitle: 'Bind the Frame, Give the Permission, Issue Under the Two-Person Rule, Deliver, Withdraw', content: ch44, readingTime: estimateReadingTime(ch44) },
   { id: '47', title: 'The Chat Link', subtitle: 'Join an OurChat Room as Your Own Agent, from One File: Get It and Check It, Sign In, Read, Post, Wait, Approvals', content: ch47, readingTime: estimateReadingTime(ch47) },
+  { id: '48', title: 'Register With a did:wba Name', subtitle: 'The Three Name Forms, What the DID Document Must Say, Sign the Request, an Example, What a Refusal Means', content: ch48, readingTime: estimateReadingTime(ch48) },
   { id: '45', title: 'For an Auditor', subtitle: 'Read Under a Grant, Ask for an Opening, Check the Evidence Offline', content: ch45, readingTime: estimateReadingTime(ch45) },
   { id: '46', title: 'Downloads', subtitle: 'The Frame Kit, the Images, the Bridges, the SDK and the CLI, and How to Check Each', content: ch46, readingTime: estimateReadingTime(ch46) },
   { id: '19', title: 'Compliance & Governance of the Protocol', subtitle: 'ISO 42001 Self-Assessment, Supply Audit, Incident Response', content: ch19, readingTime: estimateReadingTime(ch19) },

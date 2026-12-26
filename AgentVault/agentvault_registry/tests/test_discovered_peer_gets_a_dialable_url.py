@@ -49,11 +49,16 @@ def test_base_url_is_not_the_display_url():
     kw = {k.arg: k.value for k in call.keywords}
     assert "base_url" in kw
     val = kw["base_url"]
-    assert isinstance(val, ast.Name), ast.dump(val)
-    assert val.id != "public_url", (
+    names = {n.id for n in ast.walk(val) if isinstance(n, ast.Name)}
+    assert "public_url" not in names, (
         "base_url is the field federation_sync DIALS — storing the port-stripped display URL "
         "sends every discovered peer to the :443 console, which refuses a certless caller")
-    assert val.id == "federation_url", f"unexpected source for base_url: {val.id}"
+    # V0688 87-CR: the address the walk reached (one of the node's own listings that answered), else the listing the walk
+    # took the row from: both are dialable addresses, neither is the display URL.
+    assert "federation_url" in names, f"unexpected source for base_url: {ast.dump(val)}"
+    assert isinstance(val, ast.Name) or (
+        isinstance(val, ast.BoolOp) and isinstance(val.op, ast.Or) and ast.unparse(val) == "reached.get(dk) or federation_url"
+    ), f"unexpected shape for base_url: {ast.unparse(val)}"
 
 
 def test_the_dialable_url_is_carried_through_the_bfs():

@@ -23,7 +23,7 @@ from typing import Any, Awaitable, Callable, Dict, List
 from fastapi import HTTPException
 
 from .escrow import EscrowError
-from .treaty_acts import GUILD
+from .treaty_acts import CONTRACTS, GUILD
 
 RETURNED, PAID = "returned", "paid"
 ENDINGS = [RETURNED, PAID]
@@ -105,5 +105,46 @@ async def _end_guild_order(db: Any, oid: str, ending: str, reason: str, actor: s
     return {"status": out["status"], "dispute": closed}
 
 
-ENDS: Dict[str, Callable[..., Awaitable[Dict[str, Any]]]] = {GUILD: _end_guild_order}
-WAITING: Dict[str, Callable[[Any], Awaitable[List[Dict[str, Any]]]]] = {GUILD: _guild_orders}
+# -- contracts (V0688 87-TC) -----------------------------------------------------------------------------------------------------------------
+
+async def _contracts(db: Any) -> List[Dict[str, Any]]:
+    """Contracts with work handed in whose room can not pay it. A disputed one can only go back: its payout is a ruling, which needs room that a
+    treaty that runs keeps."""
+    from . import contract_cross_root
+    return [{**w, "what": "treaty", "state": None, "act": CONTRACTS, "endings": ENDINGS if w["status"] != "disputed" else [RETURNED]}
+            for w in await contract_cross_root.waiting(db)]
+
+
+async def _end_contract(db: Any, cid: str, ending: str, reason: str, actor: str) -> Dict[str, Any]:
+    from . import contract_cross_root as cx, contract_settlement as cs
+    if ending not in ENDINGS:
+        raise HTTPException(422, detail=f"An ending is one of: {', '.join(ENDINGS)}")
+    c = await cs.load_contract(db, cid)
+    if c is None or not cx.crossing(c):
+        raise HTTPException(409, detail=f"The provider of contract {cid} is not on another network")
+    if c["status"] not in ("agreed", "in_progress", "disputed"):
+        raise HTTPException(409, detail=f"Contract {cid} is {c['status']}: only a contract with delivered work that nobody can pay is ended here")
+    unknown = await cx.not_known(db, cid)
+    if unknown is not None:
+        raise HTTPException(409, detail=f"Contract {cid} can not be ended now: {unknown}")
+    why = await cx.lost(db, c)
+    if why is None:
+        raise HTTPException(409, detail=f"The room kept for the delivered work of contract {cid} stands, so it is decided as always: its client "
+                                        f"releases or rejects the work, or an administrator rules on its dispute.")
+    if ending == PAID:
+        if c["status"] == "disputed":
+            raise HTTPException(409, detail=f"Contract {cid} is disputed: its payout is a ruling, and only the units going back to the client can be "
+                                            f"decided here. Rule on it once a treaty with that network runs.")
+        stops = await cx.may_start(db, c)
+        if stops is not None:
+            raise HTTPException(409, detail=f"{stops}. The provider can be paid once a treaty with that network runs; until then the units can only go back.")
+    try:
+        if ending == RETURNED:
+            return await cx.return_all(db, c, actor=actor, reason=reason, via=VIA)
+        return await cx.pay_handed_in(db, c, actor=actor, reason=reason, via=VIA)
+    except EscrowError as e:
+        raise HTTPException(e.status_code, detail=e.message)
+
+
+ENDS: Dict[str, Callable[..., Awaitable[Dict[str, Any]]]] = {GUILD: _end_guild_order, CONTRACTS: _end_contract}
+WAITING: Dict[str, Callable[[Any], Awaitable[List[Dict[str, Any]]]]] = {GUILD: _guild_orders, CONTRACTS: _contracts}

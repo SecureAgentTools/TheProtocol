@@ -28,7 +28,7 @@
         <section class="pb-sec" data-testid="pb-identity" data-tour="proxy-identity">
           <h2>{{ t('proxy.b.identity', 'Its agent') }}</h2>
           <p class="pb-fine">{{ t('proxy.b.identitySays', 'The proxy acts as its own agent. Name its credentials by reference; the values stay in the environment or a file.') }}</p>
-          <ProxyPartForm :schema="IDENTITY_SCHEMA" :config="doc.identity" prefix="identity" />
+          <ProxyPartForm :schema="identitySchema" :config="doc.identity" :folds="KEY_OR_SECRET" prefix="identity" />
         </section>
 
         <section v-for="role in ROLES" :key="role" class="pb-sec" :data-testid="`pb-${role}s`" :data-tour="role === 'source' ? 'proxy-sources' : undefined">
@@ -155,15 +155,17 @@ import ProxyTabs from '@/components/proxy/ProxyTabs.vue'
 import { useI18n } from '@/composables/useI18n'
 import {
   CORE_SCHEMA, ROLES, SECTION, addMapping, addPart, checkSpecDetailed, composeSnippet, newSpec, plugin, pluginsOf, previewMapping,
-  problemTarget, removePart, runCommands, toProxyYaml, type Role,
+  problemTarget, removePart, runCommands, signsInWith, toProxyYaml, type Role,
 } from '@/services/proxy/spec'
 
 type Json = any
 const { t, tp } = useI18n()
-const IDENTITY_SCHEMA = CORE_SCHEMA.properties.identity
+/** An agent signs in with its client secret or with a key of its own: of the two, the form asks for the one the recipe names. */
+const KEY_OR_SECRET = ['client_secret', 'private_key', 'key_password']
 const OUTPUTS = ['yaml', 'compose', 'run'] as const
 
 const doc = reactive<Json>(newSpec('my-proxy'))
+const identitySchema = computed<Json>(() => ({ ...CORE_SCHEMA.properties.identity, required: ['agent_did', ...signsInWith(doc.identity)] }))
 const adding = reactive<Record<Role, { type: string; name: string }>>({
   source: { type: pluginsOf('source')[0]?.name || '', name: '' },
   action: { type: pluginsOf('action')[0]?.name || '', name: '' },

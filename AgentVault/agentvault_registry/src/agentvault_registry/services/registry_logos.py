@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import card_icons
+from ..core import peer_reader   # V0688 87-FU2: the bounded reader of a peer's answer
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +166,9 @@ async def fetch_from_peer(plan: Tuple[str, dict, dict]) -> bytes:
     url = target + FEDERATION_ICON_PATH
 
     async def go() -> bytes:
-        async with httpx.AsyncClient(**cfg) as client:
+        # V0688 87-FU2: the address is an ACTIVE peer's (dial_plan); the reader bounds the decoded bytes and the whole call under
+        # this module's own limits, which bite first and name the reason
+        async with peer_reader.client("registry_logo", cls="S1", mode="row", **cfg) as client:
             async with client.stream("GET", url, headers=headers) as r:
                 # any Content-Encoding is refused before a byte is read: identity was asked for, so a body that is compressed is a peer ignoring it, and a compressed body is
                 # the only kind whose decoded size the cap below could not bound chunk by chunk

@@ -103,7 +103,7 @@ def test_a_literal_password_is_refused_at_load_and_a_reference_loads(tmp_path):
                                               "password": "hunter2-written-out", "table": "public.customers", "key": ["id"]}}
     with pytest.raises(SpecError) as e:
         parse(F.spec_doc(tmp_path, sinks={"crm": sink}), base=tmp_path)
-    assert "sinks.crm.config.password" in e.value.problems
+    assert "sinks.crm.config.password: a credential is written out: give it as env:NAME or file:/path" in e.value.problems
     sink["config"]["password"] = "env:CRM_PASSWORD"
     assert parse(F.spec_doc(tmp_path, sinks={"crm": sink}), base=tmp_path) is not None
 

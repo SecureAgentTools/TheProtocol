@@ -285,7 +285,7 @@ def test_red_every_slash_update_records_its_own_event(monkeypatch):
     from tests._doubles import StrictEmitter
     emitter = StrictEmitter()                          # the real EventEmitter.emit signature, every call recorded
     monkeypatch.setattr(FD, "get_event_emitter", lambda: emitter)
-    admin = type("Admin", (), {"email": "admin@test.sandbox"})()
+    admin = type("Admin", (), {"email": "admin@test.sandbox", "id": 4})()
     cfg = FD.PeerSlashConfigUpdate(auto_slash_enabled=True, auto_slash_max_avt=500)
     for _ in range(2):
         asyncio.run(FD.update_peer_slash_config(peer_id=33, config=cfg, current_admin=admin, db=_Db()))

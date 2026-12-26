@@ -21,6 +21,7 @@ caller, and records the registry asked only after it answered).
 """
 from __future__ import annotations
 
+import httpx
 import asyncio
 import types
 from decimal import Decimal
@@ -174,7 +175,8 @@ def wires(monkeypatch):
     import agentvault_registry.input_validators as iv
     from agentvault_registry.services import reward_funding
     monkeypatch.setattr(iv, "validate_webhook_url", lambda url, **kw: url)
-    monkeypatch.setattr(fd.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)     # the TEG moves (services/slash_order) dial through httpx itself
+    monkeypatch.setattr(fd.peer_reader, "client", lambda site, *, cls, mode, **kw: _Client(**kw))
     monkeypatch.setattr(fd, "get_event_emitter", lambda: _Emitter())
     monkeypatch.setattr(gate, "resolve_peer_operator_did", _no_operator)
     monkeypatch.setattr(reward_funding, "fund_reward_via_waterfall", _pay)
@@ -345,7 +347,9 @@ def _send(monkeypatch, answers):
     # V0660 (k): a request goes out only where delivery is on and the card names a dialable address
     monkeypatch.setenv("CROSS_REGISTRY_SETTLEMENT_DELIVERY", "on")
     monkeypatch.setenv("BILATERAL_PEER_URL", OUR_URL)
-    monkeypatch.setattr(crud_disputes.httpx, "AsyncClient", _Client)
+    _fake = _Client
+    monkeypatch.setattr(crud_disputes.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(crud_disputes.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     monkeypatch.setattr(crud_disputes, "get_event_emitter", lambda: _Emitter())
     # V0660 (k) review: no request goes to an https peer without our client certificate
     monkeypatch.setattr(svid_client, "get_client_cert_config", lambda *a, **k: {"cert": ("/c.pem", "/k.pem")})

@@ -233,3 +233,13 @@ async def test_control_a_repeat_local_revoke_tells_nobody(wired):
     await api.revoke_delegation(grant_id=5, current=me, db=_local_revoke_db("2026-09-23T10:00:00+00:00"))
     await _drain()
     assert wired == []
+
+
+# V0688 88-WA: this test drives a door with an identity no peer row stands for (or with a stand-in database); the home rule has its own tests
+# (test_agent_home_88wa.py, test_agent_home_88wa_db.py, test_agent_home_routes_88wa.py), so here it only counts.
+import pytest as _pytest_88wa  # noqa: E402
+
+
+@_pytest_88wa.fixture(autouse=True)
+def _home_rule_in_shadow_88wa(monkeypatch):
+    monkeypatch.setenv("AGENT_HOME_MODE", "shadow")

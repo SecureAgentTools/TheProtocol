@@ -5,11 +5,13 @@ Routes:
   POST /api/v1/agent/enable-mtls            — Enroll agent for mTLS
   POST /api/v1/agent/disable-mtls           — Unenroll agent from mTLS
   GET  /api/v1/agent/mtls-status            — Check enrollment status
+  GET  /api/v1/agents/{did}/own-key         — The key an agent made itself (its owner)
   GET  /api/v1/agent/revoked-identities     — Revoked SPIFFE IDs (SDK polling)
   GET  /api/v1/admin/ironhand/identities    — Full monitoring view (admin)
 """
 import asyncio
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -17,11 +19,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Security
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentvault_registry import models
+from agentvault_registry import identifiers, models
 from agentvault_registry import security
+from agentvault_registry.services import agent_home as _home
+from agentvault_registry.services.agent_home_routes import PROBE_RULE, PROBE_WHY, asks_agent_home
 from agentvault_registry.database import get_db
 from agentvault_registry.security import get_current_agent, require_agent_permission
 from agentvault_registry.services.agent_spire import (
@@ -32,10 +36,14 @@ from agentvault_registry.services.agent_spire import (
     sanitize_did_for_spiffe,
     local_container_exists_for_agent,
     mint_agent_svid,
+    sign_agent_request,
+    ironhand_mode,
     _build_spiffe_id,
     _parent_fingerprint_for_self,
 )
-from agentvault_registry.services.spire_ops_client import SpireOpsUnavailable
+from agentvault_registry.services import agent_certificate, agent_own_key
+from agentvault_registry.services.spire_ops_client import RunnerMissing, RunnerSilent, SpireOpsUnavailable
+from agentvault_registry.core import peer_reader
 from agentvault_registry.core.federation_auth import require_peer_registry_identity
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
@@ -138,6 +146,18 @@ def _effective_client_ip(request: Optional[Request]) -> Optional[str]:
     return request.client.host if request.client else None
 
 
+async def _certificate_request(request: Optional[Request]) -> object:
+    """V0688 87-HK: what the body holds as `csr`, or None. Without one (no body, an empty one, anything that is no JSON object
+    with that field) enable-mtls does what it did before it knew requests, so nothing here refuses a body."""
+    if request is None:
+        return None
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except (ValueError, RecursionError):
+        return None
+    return body.get("csr") if isinstance(body, dict) else None
+
+
 def _attach_delivery(
     response: dict,
     request: Optional[Request],
@@ -146,6 +166,7 @@ def _attach_delivery(
     premint: Optional[dict] = None,
     deployment: Optional[str] = None,
     signal: Optional[str] = None,
+    csr: object = None,
 ) -> dict:
     """Decide and attach how this caller actually receives its certificate.
 
@@ -157,18 +178,22 @@ def _attach_delivery(
     ``premint``/``deployment``/``signal`` let the fresh-enrollment path pass in
     the certificate it already obtained BEFORE writing state (§EXTMTLS-C), so
     the agent is never charged a second mint and detection runs exactly once.
+
+    ``csr`` (V0688 87-HK): the agent made its key itself and sent a certificate
+    request. Its certificate always comes in the answer, wherever the agent
+    runs (the Workload API hands out keys of its own), and without a key.
     """
     if deployment is None or signal is None:
         deployment, signal = _detect_deployment(request, agent_did)
     response["deployment"] = deployment
     response["deployment_signal"] = signal
-    if deployment != "onbox":
+    if deployment != "onbox" or csr is not None:
         # §EXTTEST (the dev machine's V0649 re-check): the label names a container on THIS registry's host, the one SPIRE's
         # docker attestor matches; an agent running elsewhere has no such container, so its answer carries no label. The
         # on-host answer keeps it, beside the instructions that use it.
         response.pop("docker_label", None)
 
-    if deployment == "onbox":
+    if deployment == "onbox" and csr is None:
         socket_path = _workload_socket_path()
         mount_dir = os.path.dirname(socket_path) or "/"
         volume = _socket_volume(mount_dir)
@@ -196,7 +221,7 @@ def _attach_delivery(
             f"{agent_did} (signal={signal})"
         )
         response["delivery"] = "unavailable"
-        response["instructions"] = (
+        response["instructions"] = _NO_INLINE_FOR_A_REQUEST if csr is not None else (
             "This agent is not running on this registry's host, so it cannot reach "
             "the SPIFFE Workload API socket the on-host path depends on, and inline "
             "certificate delivery is disabled on this registry "
@@ -211,19 +236,24 @@ def _attach_delivery(
 
     ttl = _inline_svid_ttl()
     try:
-        minted = premint if premint is not None else mint_agent_svid(agent_did, ttl_seconds=ttl)
+        if premint is not None:
+            minted = premint
+        elif csr is not None:
+            minted = sign_agent_request(agent_did, csr, ttl_seconds=ttl)
+        else:
+            minted = mint_agent_svid(agent_did, ttl_seconds=ttl)
     except RuntimeError as e:
         # Enrollment state already committed; say plainly that the credential
         # did not arrive rather than implying a working identity.
         logger.error(f"[IRONHAND] Inline SVID mint failed for {agent_did}: {e}")
         response["delivery"] = "mint_failed"
-        response["error"] = str(e)[:200]
+        response["error"] = internal_detail(e, _NOT_ISSUED, logger)
         response["instructions"] = (
             "Enrollment is recorded but issuing the certificate failed on this "
             "registry; no certificate was issued. Retry, or fall back to "
             "agent-JWT authentication."
         )
-        return response
+        return response if csr is None else _not_signed(response, e)
 
     logger.info(
         f"[IRONHAND] Inline SVID issued: agent={agent_did} "
@@ -234,8 +264,9 @@ def _attach_delivery(
     response["svid"] = {
         "spiffe_id": minted["spiffe_id"],
         "svid_pem": minted["svid_pem"],
-        "key_pem": minted["key_pem"],
+        **({"key_pem": minted["key_pem"]} if csr is None else {}),
         "bundle_pem": minted["bundle_pem"],
+        **({"own_key": minted["own_key"]} if csr is not None else {}),
         "ttl_seconds": minted["ttl_seconds"],
         "ttl_capped_by_ca": minted["ttl_capped_by_ca"],
         # Prefer the certificate's own notAfter; fall back to arithmetic only if
@@ -251,14 +282,67 @@ def _attach_delivery(
         "once and is deliberately short-lived — call this endpoint again before "
         "expires_at to rotate."
     )
+    if csr is not None:
+        response["instructions"] = (
+            "Write svid_pem and bundle_pem to svid.pem and bundle.pem beside your own key "
+            "(key.pem: the key itself, or the file that says which chip it is in); the SDK "
+            "does this with IronhandClient(private_key=...). This registry has not seen your "
+            "private key and cannot replace it. Call this endpoint again with a request "
+            "before expires_at to renew the certificate."
+        )
     return response
+
+
+_NO_INLINE_FOR_A_REQUEST = (
+    "This registry gives out no certificate in its answers (IRONHAND_INLINE_SVID_ENABLED is "
+    "off), and a certificate for a key of your own comes no other way. Agent-to-agent calls "
+    "go on with your agent JWT and payment tokens."
+)
+
+
+def _already_enrolled(agent: models.Agent) -> dict:
+    return {
+        "status": "already_enrolled",
+        "spiffe_id": agent.spiffe_id,
+        "enrolled_at": agent.mtls_enrolled_at.isoformat() if agent.mtls_enrolled_at else None,
+        "message": "Agent is already enrolled for mTLS.",
+    }
+
+
+# what an agent is told when no certificate was issued: the reason (the runner's own words, what the frame that owns the SPIRE
+# server answered) is in the registry's log under the error id
+_NOT_ISSUED = "No certificate was issued"
+_NOT_SERVED = "the runner gave no usable answer"   # what the runner said (its socket path among it) goes to the log under the id, not to the agent
+
+
+def _not_signed(response: dict, e: Exception) -> dict:
+    """The answer to an enrolled agent whose certificate request nobody signed."""
+    response["delivery"] = "mint_failed"
+    response["error"] = internal_detail(e, _NOT_ISSUED, logger)
+    response["instructions"] = _what_the_operator_can_do(e) or (
+        "The enrollment stands, and no new certificate was issued. The one the agent holds is good until it "
+        "ends; agent-to-agent calls also go with its agent JWT and payment tokens."
+    )
+    return response
+
+
+def _what_the_operator_can_do(e: Exception) -> str | None:
+    """About a certificate request that nobody signed, where the reason alone does not say it. A frame without a runner: the
+    sentence below. A runner that is there and silent is started again; nobody stands a frame up anew for that."""
+    if isinstance(e, RunnerMissing):
+        return _runner_unavailable_detail(e)
+    if isinstance(e, RunnerSilent):
+        return ("Certificate requests are signed through this frame's runner, which gave no answer just now: it is being "
+                "restarted, or it has stopped and the frame's operator has to start it. Agent-to-agent calls go on with "
+                "agent JWTs meanwhile.")
+    return None
 
 
 def _runner_unavailable_detail(e: Exception) -> str:
     """The sentence for an enrollment the frame runner did not serve (§EXTTEST run 2): a kit frame issues agent
     certificates through its runner (IRONHAND_SPIRE_MODE=runner), which frame-up installs only with --with-runner."""
     return (f"Agent certificates on this frame are issued through its frame runner, which did not serve this "
-            f"request ({str(e)[:200]}). A frame stood up from the kit issues agent certificates only with the "
+            f"request ({internal_detail(e, _NOT_SERVED, logger)}). A frame stood up from the kit issues agent certificates only with the "
             f"runner (frame-up.py --with-runner), and the runner comes with a fresh standup: frame-down, then "
             f"frame-up.py --with-runner (the frame's accounts and agents go with the old one); agent-to-agent calls keep "
             f"working with agent JWTs meanwhile. How mTLS identities are issued: "
@@ -299,6 +383,7 @@ def _detect_deployment(request: Optional[Request], agent_did: str) -> tuple[str,
 
 
 router = APIRouter(prefix="/api/v1/agent", tags=["Agent mTLS (IRONHAND)"])
+owner_router = APIRouter(prefix="/api/v1/agents", tags=["Agent mTLS (IRONHAND)"])
 admin_router = APIRouter(prefix="/api/v1/admin/ironhand", tags=["IRONHAND Monitoring (Admin)"])
 
 # ── Prometheus metrics ────────────────────────────────────────
@@ -317,9 +402,46 @@ except ImportError:
     _PROM_AVAILABLE = False
 
 
+# the body is optional and read by hand (_certificate_request): a declared one would refuse callers that were never refused
+_REQUEST_BODY = {"requestBody": {"required": False, "content": {"application/json": {"schema": {
+    "type": "object",
+    "properties": {"csr": {
+        "type": "string", "title": "Csr", "maxLength": agent_certificate.MAX_REQUEST_CHARS,
+        "description": "A certificate request (PKCS#10, PEM) for a P-256 key the agent made and keeps"}},
+}}}}}
+
+
+async def _deliver(db: AsyncSession, agent: models.Agent, response: dict, request: Optional[Request], csr: object,
+                   **known) -> dict:
+    """_attach_delivery for an agent that is enrolled, and the record of whose key its certificate is for."""
+    args = (response, request, agent.did, sanitize_did_for_spiffe(agent.did))
+    out = (_attach_delivery(*args, **known) if csr is None
+           else await asyncio.to_thread(lambda: _attach_delivery(*args, csr=csr, **known)))
+    if out["delivery"] in ("inline", "workload_api"):
+        await agent_own_key.certificate_for(db, agent.did, csr, lock=csr is not None)      # as it is now: nothing is handed out else
+        # signing took a moment: an administrator may have stopped the agent or revoked its identity meanwhile, and then nothing
+        # of this is handed out (the first enrollment asks the same, below)
+        await _as_it_is_now(db, agent)
+        _is_not_revoked(agent)
+        _is_active(agent)
+        if await agent_own_key.note(db, agent.did, out.get("svid")):
+            await db.commit()
+    return out
+
+
+async def without_an_entry(did: str) -> None:
+    """While this registry holds an agent's own key, SPIRE has no entry for the agent (services/agent_own_key.identity). Best
+    effort: each enrollment and each renewal with the held key asks again."""
+    try:
+        await asyncio.to_thread(delete_agent_spire_entry, did)
+    except Exception as e:  # noqa: BLE001 - SPIRE, docker, the runner and the operator's parent each fail in their own way
+        logger.warning(f"[IRONHAND] The SPIRE entry of {did} could not be removed: {type(e).__name__}")
+
+
 @router.post(
     "/enable-mtls",
     summary="Enroll agent for mTLS identity",
+    openapi_extra=_REQUEST_BODY,
 )
 async def enable_mtls(
     request: Request,
@@ -338,48 +460,47 @@ async def enable_mtls(
     3. Fetch the SVID from the Workload API socket (`socket_path`, /opt/spire/sockets/agent.sock by default)
        with a SPIFFE Workload API client (pyspiffe WorkloadApiClient)
 
+    An agent that made its key itself (in a file, a TPM 2.0 or a PKCS#11 device) sends a certificate request in the body,
+    {"csr": "<PEM>"}: its certificate comes in the answer, for that key, and no private key passes in either direction. The
+    request holds the agent's SPIFFE ID as its one name, an empty subject and a P-256 key, and nothing else; another one is
+    refused with a 400 whose `error.context.expected_spiffe_id` is the right name.
+
+    While this registry holds the agent's own key (POST /api/v1/agent/own-key), only a certificate request for that key is
+    answered; everything else is refused with a 409 (`own_key_held`).
+
     Returns the SPIFFE ID and enrollment instructions.
     """
     # D6-802 (2026-10-17): an administrator's revoke stands until an administrator enrolls the agent again
     # (POST /api/v1/admin/ironhand/enroll/{did} or /api/v1/admin/agents/{did}/force-mtls-enrol). Asked first, so a
     # revoked agent is neither enrolled nor issued a rotation certificate here.
-    if getattr(current_agent, "mtls_revoked_at", None) is not None:
-        raise HTTPException(
-            status_code=403,
-            detail=("An administrator revoked this agent's mTLS identity; only an administrator can enroll it again."),
-        )
+    _is_not_revoked(current_agent)
+    did = current_agent.did
+    csr = await _certificate_request(request)
+    held = await agent_own_key.certificate_for(db, current_agent.did, csr)
 
     # Check if already enrolled
     if current_agent.mtls_enabled and current_agent.spiffe_id:
-        # Verify SPIRE entry still exists
-        entry_id = check_agent_spire_entry(current_agent.did)
+        # Verify SPIRE entry still exists (there is none, on purpose, while this registry holds the agent's own key)
+        entry_id = held or check_agent_spire_entry(current_agent.did)
         if entry_id:
             # §EXTMTLS — an inline SVID is short-lived ON PURPOSE, so calling
             # this endpoint again is how an external agent ROTATES. Returning a
             # bare "already enrolled" here would strand it at expiry.
-            return _attach_delivery(
-                {
-                    "status": "already_enrolled",
-                    "spiffe_id": current_agent.spiffe_id,
-                    "enrolled_at": current_agent.mtls_enrolled_at.isoformat() if current_agent.mtls_enrolled_at else None,
-                    "message": "Agent is already enrolled for mTLS.",
-                },
+            return await _deliver(
+                db,
+                current_agent,
+                _already_enrolled(current_agent),
                 request,
-                current_agent.did,
-                sanitize_did_for_spiffe(current_agent.did),
+                csr,
             )
-        else:
-            # DB says enrolled but SPIRE entry is gone — re-register
+        elif ironhand_mode() != "proxy":
+            # DB says enrolled but SPIRE entry is gone — re-register. (An operator's registry does not read its parent's
+            # SPIRE, so there every renewal comes this way.)
             logger.warning(
                 f"[IRONHAND] Agent {current_agent.did} marked enrolled but SPIRE entry missing. Re-registering."
             )
 
-    # Check agent status
-    if current_agent.status != "active":
-        raise HTTPException(
-            status_code=403,
-            detail=f"Agent must be active to enroll (current status: {current_agent.status})"
-        )
+    _is_active(current_agent)
 
     # §EXTMTLS-C (2026-08-09) — NEVER CLAIM AN IDENTITY WE CANNOT DELIVER.
     # Decide deployment and obtain the certificate BEFORE any state is written.
@@ -390,7 +511,13 @@ async def enable_mtls(
     # nothing: no SPIRE entry, no flags, no card patch.
     deployment, signal = _detect_deployment(request, current_agent.did)
     premint: Optional[dict] = None
-    if deployment == "external":
+    # Its SPIRE entry was not found, and that can mean "not readable just now" (an operator's registry never reads it). So
+    # an enrolled agent's request that gets no certificate is answered by the record: the enrollment stands.
+    stands = csr is not None and current_agent.mtls_enabled and current_agent.spiffe_id
+    if deployment == "external" or csr is not None:
+        if stands and not _inline_svid_enabled():
+            return _attach_delivery(_already_enrolled(current_agent), request, current_agent.did,
+                                    sanitize_did_for_spiffe(current_agent.did), deployment=deployment, signal=signal, csr=csr)
         if not _inline_svid_enabled():
             logger.info(
                 f"[IRONHAND] Refusing to enroll {current_agent.did}: external "
@@ -407,8 +534,11 @@ async def enable_mtls(
                     "Not enrolled: this agent runs outside this registry's host and "
                     "inline certificate delivery is disabled here, so no identity "
                     "was issued and nothing now claims otherwise."
+                ) if csr is None else (
+                    "Not enrolled: inline certificate delivery is disabled here, so no "
+                    "identity was issued and nothing now claims otherwise."
                 ),
-                "instructions": (
+                "instructions": _NO_INLINE_FOR_A_REQUEST if csr is not None else (
                     "Agent-to-agent calls continue to authenticate with your agent "
                     "JWT and payment tokens, which is fully supported. For mTLS, "
                     "either run this agent on the registry's host, ask the operator "
@@ -418,24 +548,32 @@ async def enable_mtls(
                 ),
             }
         try:
-            premint = mint_agent_svid(current_agent.did, ttl_seconds=_inline_svid_ttl())
+            premint = (mint_agent_svid(current_agent.did, ttl_seconds=_inline_svid_ttl()) if csr is None else
+                       await asyncio.to_thread(sign_agent_request, current_agent.did, csr, _inline_svid_ttl()))
         except RuntimeError as e:
             logger.error(
                 f"[IRONHAND] Refusing to enroll {current_agent.did}: mint failed "
                 f"before any state was written: {e}"
             )
+            if stands:
+                return _not_signed({**_already_enrolled(current_agent), "deployment": deployment, "deployment_signal": signal}, e)
+            advice = _what_the_operator_can_do(e) if csr is not None else (
+                _runner_unavailable_detail(e) if isinstance(e, SpireOpsUnavailable) else None)
             return {
                 "status": "not_enrolled",
                 "deployment": deployment,
                 "deployment_signal": signal,
                 "delivery": "mint_failed",
                 "spiffe_id": None,
-                "error": str(e)[:200],
+                "error": internal_detail(e, _NOT_ISSUED, logger),
                 "message": (
                     "Not enrolled: issuing the certificate failed, so nothing was "
                     "recorded and no identity is claimed. Retry."
+                ) if csr is None else (
+                    "Not enrolled: no certificate was signed for this request, so nothing "
+                    "was recorded and no identity is claimed."
                 ),
-                **({"instructions": _runner_unavailable_detail(e)} if isinstance(e, SpireOpsUnavailable) else {}),
+                **({"instructions": advice} if advice else {}),
             }
 
     # Register SPIRE entry. Pass the local parent fingerprint so operator-side
@@ -445,7 +583,7 @@ async def enable_mtls(
     # harmless) so the DB and SPIRE stay consistent for the admin drift views.
     sanitized = sanitize_did_for_spiffe(current_agent.did)
     try:
-        spiffe_id = register_agent_spire_entry(
+        spiffe_id = premint["spiffe_id"] if held else register_agent_spire_entry(
             current_agent.did,
             fingerprint=_parent_fingerprint_for_self(),
         )
@@ -472,41 +610,35 @@ async def enable_mtls(
                     f"issued: https://docs.theprotocol.cloud/learn/security")
         )
 
-    # Update agent record
-    current_agent.spiffe_id = spiffe_id
-    current_agent.mtls_enabled = True
-    current_agent.mtls_enrolled_at = datetime.now(timezone.utc)
-
-    # Patch agent card with mTLS metadata
-    await _patch_agent_card_mtls(db, current_agent.did, spiffe_id, enabled=True)
+    # V0688 87-KS: this took a moment. Meanwhile the agent may have handed its own key over, or its owner released that, or an
+    # administrator suspended the agent or revoked its identity: then nothing of this is written, and nothing handed out
+    try:
+        held = await agent_own_key.certificate_for(db, current_agent.did, csr, lock=True)
+        await _as_it_is_now(db, current_agent)
+        _is_not_revoked(current_agent)
+        _is_active(current_agent)
+    except HTTPException:
+        await db.rollback()
+        await without_an_entry(did)
+        raise
+    new = await enroll(db, current_agent, spiffe_id)
+    await agent_own_key.note(db, current_agent.did, premint)
 
     await db.commit()
-
-    # Emit enrollment event (non-blocking, best-effort)
-    try:
-        from agentvault_registry.event_emitter import get_event_emitter
-        emitter = get_event_emitter()
-        await emitter.emit_agent_mtls_enrolled(current_agent.did, spiffe_id)
-    except Exception as e:
-        logger.warning(f"[IRONHAND] Enrollment event emission failed (non-fatal): {e}")
-
-    logger.info(f"[IRONHAND] Agent enrolled: {current_agent.did} → {spiffe_id}")
-
-    # A1 (2026-07-24): agent.mtls_enrolled was subscribable but never fired.
-    import asyncio as _aio
-    from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
-    _aio.create_task(dispatch_webhook_for_agents(
-        "agent.mtls_enrolled",
-        {"agent_did": current_agent.did, "spiffe_id": spiffe_id},
-        [current_agent.did], source_label="ironhand.enroll"))
+    if held:
+        await without_an_entry(did)
+    if new:
+        await announce_enrollment(current_agent, "ironhand.enroll")
 
     # §EXTMTLS — same endpoint, adaptive delivery. Fields below are ADDITIVE:
     # every key the previous response carried is still present and unchanged.
     return _attach_delivery(
         {
-            "status": "enrolled",
-            "spiffe_id": spiffe_id,
-            "enrolled_at": current_agent.mtls_enrolled_at.isoformat(),
+            **({
+                "status": "enrolled",
+                "spiffe_id": spiffe_id,
+                "enrolled_at": current_agent.mtls_enrolled_at.isoformat(),
+            } if new else _already_enrolled(current_agent)),
             "docker_label": f"com.theprotocol.agent-did:{sanitized}",
         },
         request,
@@ -515,7 +647,107 @@ async def enable_mtls(
         premint=premint,
         deployment=deployment,
         signal=signal,
+        csr=csr,
     )
+
+
+def _is_not_revoked(agent: models.Agent) -> None:
+    if getattr(agent, "mtls_revoked_at", None) is not None:
+        raise HTTPException(
+            status_code=403,
+            detail=("An administrator revoked this agent's mTLS identity; only an administrator can enroll it again."),
+        )
+
+
+def _is_active(agent: models.Agent) -> None:
+    if agent.status != "active":
+        raise HTTPException(
+            status_code=403,
+            detail=f"Agent must be active to enroll (current status: {agent.status})"
+        )
+
+
+async def _as_it_is_now(db: AsyncSession, agent: models.Agent) -> None:
+    """Read again what an enrollment hangs on. The caller holds the agent's row locked, so it stays like this until the commit."""
+    await db.refresh(agent, ["status", "mtls_enabled", "spiffe_id", "mtls_enrolled_at", "mtls_revoked_at"])
+
+
+async def enroll(db: AsyncSession, agent: models.Agent, spiffe_id: str) -> bool:
+    """Write the agent's enrollment down, on its record and its card, in the caller's transaction. Answers whether it is new: the
+    agent was not enrolled, or under another SPIFFE ID. A certificate that is renewed changes neither, so the enrollment stays as
+    it began, and nobody is told of it."""
+    await _patch_agent_card_mtls(db, agent.did, spiffe_id, enabled=True)
+    if agent.mtls_enabled and agent.spiffe_id == spiffe_id:
+        return False
+    agent.spiffe_id = spiffe_id
+    agent.mtls_enabled = True
+    agent.mtls_enrolled_at = datetime.now(timezone.utc)
+    return True
+
+
+async def announce_enrollment(agent: models.Agent, source: str) -> None:
+    """After the commit: tell the peers and the subscribers that the agent has this identity now."""
+    # Emit enrollment event (best-effort)
+    try:
+        from agentvault_registry.event_emitter import get_event_emitter
+        await get_event_emitter().emit_agent_mtls_enrolled(agent.did, agent.spiffe_id, enrolled_at=agent.mtls_enrolled_at)
+    except Exception as e:
+        logger.warning(f"[IRONHAND] Enrollment event emission failed (non-fatal): {e}")
+
+    logger.info(f"[IRONHAND] Agent enrolled: {agent.did} → {agent.spiffe_id}")
+
+    # A1 (2026-07-24): agent.mtls_enrolled was subscribable but never fired.
+    import asyncio as _aio
+    from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
+    _aio.create_task(dispatch_webhook_for_agents(
+        "agent.mtls_enrolled",
+        {"agent_did": agent.did, "spiffe_id": agent.spiffe_id},
+        [agent.did], source_label=source))
+
+
+async def leave(db: AsyncSession, agent: models.Agent) -> Optional[str]:
+    """End the agent's enrollment, on its record and its card, in the caller's transaction. Answers the SPIFFE ID it had."""
+    # Clear agent record — keep mtls_enrolled_at as revocation marker
+    old_spiffe_id = agent.spiffe_id
+    agent.spiffe_id = None
+    agent.mtls_enabled = False
+    # NOTE: mtls_enrolled_at is intentionally NOT cleared.
+    # It serves as a marker that this agent was once enrolled,
+    # used by /revoked-identities to track revocations.
+
+    # Patch agent card
+    await _patch_agent_card_mtls(db, agent.did, None, enabled=False)
+    return old_spiffe_id
+
+
+async def announce_leaving(agent: models.Agent, old_spiffe_id: Optional[str], reason: str) -> None:
+    """After the commit: tell the peers and the subscribers that the identity is no longer the agent's."""
+    did = agent.did
+    # Emit revocation event — THIS IS THE REAL-TIME SIGNAL
+    # Subscribed agents add this SPIFFE ID to their local blocklist immediately
+    if old_spiffe_id:
+        try:
+            from agentvault_registry.event_emitter import get_event_emitter
+            emitter = get_event_emitter()
+            await emitter.emit_agent_mtls_revoked(
+                agent_did=did,
+                spiffe_id=old_spiffe_id,
+                reason=reason,
+                enrolled_at=agent.mtls_enrolled_at,
+            )
+            logger.info(f"[IRONHAND] Revocation event emitted for {old_spiffe_id}")
+        except Exception as e:
+            logger.warning(f"[IRONHAND] Revocation event emission failed (non-fatal): {e}")
+
+    logger.info(f"[IRONHAND] Agent unenrolled: {did} (was {old_spiffe_id})")
+
+    # A1 (2026-07-24): agent.mtls_revoked was subscribable but never fired.
+    import asyncio as _aio
+    from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
+    _aio.create_task(dispatch_webhook_for_agents(
+        "agent.mtls_revoked",
+        {"agent_did": did, "spiffe_id": old_spiffe_id, "reason": reason},
+        [did], source_label="ironhand.unenroll"))
 
 
 @router.post(
@@ -540,43 +772,9 @@ async def disable_mtls(
         logger.error(f"[IRONHAND] SPIRE deletion failed for {current_agent.did}: {e}")
         # Continue — DB cleanup should still happen
 
-    # Clear agent record — keep mtls_enrolled_at as revocation marker
-    old_spiffe_id = current_agent.spiffe_id
-    current_agent.spiffe_id = None
-    current_agent.mtls_enabled = False
-    # NOTE: mtls_enrolled_at is intentionally NOT cleared.
-    # It serves as a marker that this agent was once enrolled,
-    # used by /revoked-identities to track revocations.
-
-    # Patch agent card
-    await _patch_agent_card_mtls(db, current_agent.did, None, enabled=False)
-
+    old_spiffe_id = await leave(db, current_agent)
     await db.commit()
-
-    # Emit revocation event — THIS IS THE REAL-TIME SIGNAL
-    # Subscribed agents add this SPIFFE ID to their local blocklist immediately
-    if old_spiffe_id:
-        try:
-            from agentvault_registry.event_emitter import get_event_emitter
-            emitter = get_event_emitter()
-            await emitter.emit_agent_mtls_revoked(
-                agent_did=current_agent.did,
-                spiffe_id=old_spiffe_id,
-                reason="agent_unenroll",
-            )
-            logger.info(f"[IRONHAND] Revocation event emitted for {old_spiffe_id}")
-        except Exception as e:
-            logger.warning(f"[IRONHAND] Revocation event emission failed (non-fatal): {e}")
-
-    logger.info(f"[IRONHAND] Agent unenrolled: {current_agent.did} (was {old_spiffe_id})")
-
-    # A1 (2026-07-24): agent.mtls_revoked was subscribable but never fired.
-    import asyncio as _aio
-    from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
-    _aio.create_task(dispatch_webhook_for_agents(
-        "agent.mtls_revoked",
-        {"agent_did": current_agent.did, "spiffe_id": old_spiffe_id, "reason": "agent_unenroll"},
-        [current_agent.did], source_label="ironhand.unenroll"))
+    await announce_leaving(current_agent, old_spiffe_id, "agent_unenroll")
 
     return {
         "status": "unenrolled",
@@ -596,9 +794,11 @@ async def mtls_status(
     current_agent: models.Agent = Security(get_current_agent),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return the agent's current mTLS enrollment status."""
+    """Return the agent's current mTLS enrollment status. `spire_entry_exists` is null where there is none to look for: the
+    agent is not enrolled, or this registry holds its own key."""
     spire_entry_exists = None
-    if current_agent.mtls_enabled:
+    own_key = await agent_own_key.in_force(db, current_agent)
+    if current_agent.mtls_enabled and not (own_key and own_key["held_at"]):
         entry_id = check_agent_spire_entry(current_agent.did)
         spire_entry_exists = entry_id is not None
 
@@ -611,7 +811,27 @@ async def mtls_status(
             f"com.theprotocol.agent-did:{sanitize_did_for_spiffe(current_agent.did)}"
             if current_agent.mtls_enabled else None
         ),
+        "own_key": own_key,
     }
+
+
+@owner_router.get("/{did}/own-key", summary="The key an agent made itself, as far as this registry knows it, to its owner")
+async def own_key_for_the_owner(did: str, developer: models.Developer = Depends(security.get_current_developer),
+                                db: AsyncSession = Depends(get_db)):
+    """
+    `own_key` is the key this registry holds for the agent (`held_at`: since when; `signed_in_at`, `last_signed_in_at`: when
+    it signed the agent in), else the one the agent's latest certificate was issued for on its own certificate request; null
+    when there is neither. It names the key (`alg`, `key_id`, `public_key`, as `tp-proxy keygen` prints it) and the
+    certificates issued for it. This registry never saw the private half; where the agent keeps it, this registry does not
+    know. `client_secret_off_at`: since when the agent's client secret is switched off; null while it works.
+    """
+    from agentvault_registry.services.owner_freeze import FreezeError, owned_agent
+    try:
+        agent = await owned_agent(db, did, developer)
+    except FreezeError as e:
+        return e.response()
+    return {"agent_did": agent.did, "own_key": await agent_own_key.in_force(db, agent),
+            "client_secret_off_at": agent_own_key.stamp(agent.secret_off_at)}
 
 
 @router.get(
@@ -702,6 +922,9 @@ async def ironhand_targets(
     rows = (await db.execute(
         select(models.AgentCard.agent_did, models.AgentCard.card_data)
     )).all()
+    probe_dids = set((await db.execute(
+        select(models.CanaryAgent.agent_did).where(models.CanaryAgent.is_active.is_(True))
+    )).scalars().all())   # V0688 88-WA (D4): the sources the console offers are this registry's own canary and probe agents
     out = []
     for did, card in rows:
         if not did:
@@ -726,6 +949,7 @@ async def ironhand_targets(
             "trust_domain": td,
             "currency": "BVT" if "frame-c" in td else "AVT",
             "mtls": mtls,
+            "probe_source": did in probe_dids,
             # FX capability of the agent's HOME frame (for the cockpit to grey invalid
             # cross-currency routes): FX mesh = Frame-A (west) + Frame-C (middle-east).
             # Frame-B (east) is non-FX. Mirrors the card's fees.fx.{enabled,route_enabled};
@@ -871,7 +1095,9 @@ async def ironhand_identities(
     orphan_ids = {s for s in spire_spiffe_ids if s not in db_spiffe_ids and _spiffe_to_did(s) not in known_dids}
     # Cross-registry = in SPIRE, not locally enrolled, but a known fleet agent (homed elsewhere) — not drift.
     cross_registry_ids = (spire_spiffe_ids - db_spiffe_ids) - orphan_ids
-    missing_ids = db_spiffe_ids - spire_spiffe_ids  # in DB but no SPIRE entry (SVID on the frame)
+    # in DB but no SPIRE entry (SVID on the frame); an agent whose own key this registry holds has none on purpose
+    own_key_dids = await agent_own_key.holders(db)
+    missing_ids = {a.spiffe_id for a in enrolled_agents if a.spiffe_id and a.did not in own_key_dids} - spire_spiffe_ids
 
     # 4. Build response — join friendly names from the agent-card cache (the `agents`
     #    table has no name column; the signed card carries it), and treat a frame-enrolled
@@ -978,7 +1204,8 @@ async def admin_revoke_agent(
 
     \f
     D6-802 (2026-10-17): recorded on the agent (`mtls_revoked_at`), whether or not it is enrolled now."""
-    result = await db.execute(select(models.Agent).where(models.Agent.did == agent_did))
+    # locked: an enrollment that is being written just now is waited for, and then it is revoked too
+    result = await db.execute(select(models.Agent).where(models.Agent.did == agent_did).with_for_update())
     agent = result.scalar_one_or_none()
     if not agent:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_did}")
@@ -1003,7 +1230,7 @@ async def admin_revoke_agent(
             from agentvault_registry.event_emitter import get_event_emitter
             await get_event_emitter().emit_agent_mtls_revoked(
                 agent_did=agent_did, spiffe_id=old_spiffe_id,
-                reason="admin_revocation", revoked_by=current_admin.email,
+                reason="admin_revocation", revoked_by_developer_id=current_admin.id, enrolled_at=agent.mtls_enrolled_at,
             )
         except Exception as e:
             logger.warning(f"[IRONHAND] Event emission failed: {e}")
@@ -1048,30 +1275,16 @@ async def admin_enroll_agent(
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_did}")
 
     try:
-        spiffe_id = register_agent_spire_entry(agent_did)
+        spiffe_id = await agent_own_key.identity(db, agent_did, register_agent_spire_entry)
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e)[:200])
 
-    agent.spiffe_id = spiffe_id
-    agent.mtls_enabled = True
-    agent.mtls_enrolled_at = datetime.now(timezone.utc)
+    await _as_it_is_now(db, agent)
     agent.mtls_revoked_at = None  # D6-802: an administrator's enrolment ends an administrator's revoke
-    await _patch_agent_card_mtls(db, agent_did, spiffe_id, enabled=True)
+    new = await enroll(db, agent, spiffe_id)
     await db.commit()
-
-    try:
-        from agentvault_registry.event_emitter import get_event_emitter
-        await get_event_emitter().emit_agent_mtls_enrolled(agent_did, spiffe_id)
-    except Exception:
-        pass
-
-    # A1 (2026-07-24): agent.mtls_enrolled webhook (admin path).
-    import asyncio as _aio
-    from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
-    _aio.create_task(dispatch_webhook_for_agents(
-        "agent.mtls_enrolled",
-        {"agent_did": agent_did, "spiffe_id": spiffe_id},
-        [agent_did], source_label="ironhand.admin_enroll"))
+    if new:
+        await announce_enrollment(agent, "ironhand.admin_enroll")
 
     return {"status": "enrolled", "did": agent_did, "spiffe_id": spiffe_id}
 
@@ -1151,6 +1364,9 @@ def _canary_hub_bearer(source_agent) -> str:
     """The token the canary hub fires a canary with, AS its source agent. L3: `act` records the delegating authority (the
     canary system, not the agent's own will). V0682 82-S2 (D34): minted through agent_token_claims, so it carries the
     agent's credential version like every agent token, and a reset of the agent's credential ends it too."""
+    why = identifiers.no_sign_in(source_agent)            # V0688 88-LN: a row the registry keeps is not a canary's source
+    if why:
+        raise HTTPException(status_code=409, detail=f"A canary is fired as an agent that signs in: {why}.")
     return security.create_access_token(
         data=security.agent_token_claims(source_agent, act={"sub": "service:canary-hub", "reason": "canary"}))
 
@@ -1204,7 +1420,7 @@ async def _proxy_remote_probe(db: AsyncSession, body: dict) -> dict:
     else:
         client_config["headers"] = peer_headers(PeerAddress(url, peer), EITHER, blanks=True)
     try:
-        async with _httpx.AsyncClient(**client_config) as c:
+        async with peer_reader.client("ironhand_probe_remote", cls="A1", mode="row", **client_config) as c:
             r = await c.post(url, json=fwd)
     except Exception as e:
         raise HTTPException(status_code=502, detail=internal_detail(e, f"remote probe unreachable ({origin})", logger))
@@ -1224,6 +1440,7 @@ async def _proxy_remote_probe(db: AsyncSession, body: dict) -> dict:
     "/probe-remote",
     summary="Federation-auth: fire THIS registry's probe/agent on behalf of the hub cockpit",
 )
+@asks_agent_home("source_did", via="rule", through=PROBE_RULE, why=PROBE_WHY)   # D4
 async def ironhand_probe_remote(
     body: dict,
     peer_spiffe_id: str = Depends(require_peer_registry_identity),
@@ -1234,7 +1451,27 @@ async def ironhand_probe_remote(
     no admin JWT — the caller is a validated peer registry (mTLS SPIFFE) and the transfer
     is low + one-way. Body: {source_did?, target_did, amount?}."""
     logger.info(f"[IRONHAND probe-remote] peer={peer_spiffe_id} source={(body or {}).get('source_did')}")
+    await probe_rate_gate(peer_spiffe_id)   # V0688 88-WA (D4)
     return await _fire_probe_core(db, body or {})
+
+
+async def probe_source_allowed(db: AsyncSession, source_did: str) -> bool:
+    """V0688 88-WA (D4): is this an ACTIVE canary or probe agent of this registry (canary_agents)? The one list the console offers sources from."""
+    return (await db.execute(
+        select(models.CanaryAgent.id).where(models.CanaryAgent.agent_did == source_did, models.CanaryAgent.is_active.is_(True)).limit(1)
+    )).first() is not None
+
+
+PROBE_PER_CALLER = (30, 3600)       # a registry may ask this registry to fire a probe at most so many times in so many seconds
+
+
+async def probe_rate_gate(peer_identity: str) -> None:
+    """V0688 88-WA (D4): the cap per calling registry on the two federation doors; 429 with the wait when it is spent."""
+    from ..services import chat_service as _cs
+    limit, window = PROBE_PER_CALLER
+    if not await _cs._rate_gate(f"fed:probe_peer:{peer_identity}", limit, window):
+        raise HTTPException(status_code=429, headers={"Retry-After": str(window)},
+                            detail=f"This registry fires at most {limit} probes an hour for one calling registry.")
 
 
 async def _fire_probe_core(db: AsyncSession, body: dict) -> dict:
@@ -1285,6 +1522,13 @@ async def _fire_probe_core(db: AsyncSession, body: dict) -> dict:
             raise HTTPException(
                 status_code=400,
                 detail="source_did must be an agent registered on this registry (source must be local)",
+            )
+        # V0688 88-WA (D4): the probe moves units, so it is fired only as one of this registry's own canary or probe agents, never as an agent of a
+        # person, whoever asks: both federation doors and the administrator's own probe come through here
+        if not await probe_source_allowed(db, source_did):
+            raise HTTPException(
+                status_code=403,
+                detail="A probe is fired only as one of this registry's own canary or probe agents; this agent is not one.",
             )
 
     # ── Legacy fallback: no sender at all OR no target → drive the Alpha demo. ──
@@ -1372,15 +1616,13 @@ async def _fire_probe_core(db: AsyncSession, body: dict) -> dict:
     _fx_capable = ((_os.getenv("FX_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")) or
                    (_os.getenv("FX_ROUTE_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")))
     if is_cross_ccy and not _fx_capable:
+        from agentvault_registry.services.smart_transfer import fx_booth_off_detail
         return {
             "ok": False, "method": "fx-unavailable", "source": sender_did, "source_name": sender_name,
             "target_did": target_did, "target_registry": dest_reg or target_td, "amount": amount,
             "currency": f"{local_ccy}->{target_ccy}", "http_status": None, "latency_ms": 0,
             "via": "blocked: source frame is not an FX frame", "node_path": [],
-            "result": {"detail": (
-                f"{local_rid or 'this frame'} is not an FX frame — cross-currency "
-                f"({local_ccy}→{target_ccy}) routes run only between Frame-A (west) and "
-                f"Frame-C (middle-east). This frame has FX disabled.")},
+            "result": {"detail": fx_booth_off_detail(local_rid, local_ccy, target_ccy)},
         }
     # Route → endpoint + body (mirrors canary_runner's ironhand_mtls payload).
     if is_local:
@@ -1509,6 +1751,12 @@ async def _fire_probe_core(db: AsyncSession, body: dict) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _same_name(column, agent_did: str):
+    """The rows whose DID gives the certificate name of `agent_did`. A name holds the DID with its colons as hyphens, so whose
+    name it is, is asked by the name and not by one spelling of the DID."""
+    return func.replace(column, ":", "-") == sanitize_did_for_spiffe(agent_did)
+
+
 async def _deny_if_local_agent(db: AsyncSession, agent_did: str, peer_spiffe_id: str, op: str) -> None:
     """RP1 (2026-07-24 wiring audit): a peer may only manage SPIRE entries for ITS OWN
     (remote) agents — the whole purpose of these proxies is delegating for operator-side
@@ -1516,8 +1764,8 @@ async def _deny_if_local_agent(db: AsyncSession, agent_did: str, peer_spiffe_id:
     row is this registry's own (incl. the sovereign agents); a peer must not be able to
     plant or revoke a local agent's SPIRE identity through this proxy."""
     _local = (await db.execute(
-        select(models.Agent).where(models.Agent.did == agent_did)
-    )).scalar_one_or_none()
+        select(models.Agent.did).where(_same_name(models.Agent.did, agent_did)).limit(1)
+    )).first()
     if _local is not None:
         logger.error(
             f"[IRONHAND-PROXY] peer={peer_spiffe_id} attempted SPIRE {op} of LOCAL agent "
@@ -1527,12 +1775,36 @@ async def _deny_if_local_agent(db: AsyncSession, agent_did: str, peer_spiffe_id:
             status_code=403,
             detail="Peers cannot manage SPIRE entries of this registry's local agents",
         )
+    # V0688 88-WA: a certificate path is made from the DID, so it must be of a plain shape and fold to no other agent's path; and the peer must be the
+    # registry this agent belongs to (or the frame of its operator): the family check below is for WHICH SPIRE server, this one is for WHOSE agent
+    await _home.refuse_unplain_or_folding(db, agent_did)
+    await _home.require(db, peer_spiffe_id, agent_did, route=f"ironhand-proxy-{op}", placed=True)   # a certificate is not made on the family's word: a card or record places the agent
+
+
+def _deny_unless_the_frames_own(peer_spiffe_id: str) -> None:
+    """The proxies are served by the frame that has the SPIRE server, for the registries of its own trust domain: a registry of another trust
+    domain, and a registry that is itself a proxy (an operator holds no server), is refused."""
+    from agentvault_registry.services.agent_spire import _extract_trust_domain
+    if _extract_trust_domain(peer_spiffe_id) != _LOCAL_TRUST_DOMAIN or ironhand_mode() == "proxy":
+        raise HTTPException(status_code=403, detail="Certificates are signed by the frame that has the SPIRE server, for the "
+                                                    "registries of its own trust domain")
+
+
+def _the_callers_trust_domain(peer_spiffe_id: str, body: dict) -> str:
+    """The trust domain a proxy acts in: the caller's own. A request may repeat it and may not name another."""
+    from agentvault_registry.services.agent_spire import _extract_trust_domain
+    own = _extract_trust_domain(peer_spiffe_id)
+    named = body.get("trust_domain")
+    if named and (not isinstance(named, str) or named.strip().lower() != str(own or "").lower()):
+        raise HTTPException(status_code=403, detail="The trust domain named in the request is not the caller's own")
+    return own
 
 
 @admin_router.post(
     "/register-agent-proxy",
     summary="Federation-auth: register agent SPIRE entry on behalf of a peer operator",
 )
+@asks_agent_home("agent_did", via="helper", through=("routers.agent_mtls:_deny_if_local_agent",))   # asks the function
 async def register_agent_spire_proxy(
     body: dict,
     peer_spiffe_id: str = Depends(require_peer_registry_identity),
@@ -1555,21 +1827,19 @@ async def register_agent_spire_proxy(
     AND frame-b-spire-server on the same host) route entry creation to the
     correct one based on the requesting peer's trust domain.
     """
-    from agentvault_registry.services.agent_spire import _extract_trust_domain
-
     agent_did = body.get("agent_did", "")
     parent_fp = body.get("parent_fingerprint", "")
     dns_sans = body.get("dns_sans") or []
-    explicit_td = body.get("trust_domain") or None
-    peer_td = _extract_trust_domain(peer_spiffe_id) if peer_spiffe_id else None
-    effective_td = explicit_td or peer_td
 
     if not agent_did or not agent_did.startswith("did:"):
         raise HTTPException(status_code=400, detail="Invalid or missing agent_did")
     if not parent_fp:
         raise HTTPException(status_code=400, detail="Missing parent_fingerprint")
 
+    _deny_unless_the_frames_own(peer_spiffe_id)
+    effective_td = _the_callers_trust_domain(peer_spiffe_id, body)
     await _deny_if_local_agent(db, agent_did, peer_spiffe_id, "register")
+    await _deny_unless_the_peers(db, agent_did, peer_spiffe_id)
 
     logger.info(
         f"[IRONHAND-PROXY] register request from peer={peer_spiffe_id}, "
@@ -1592,6 +1862,7 @@ async def register_agent_spire_proxy(
     "/mint-agent-proxy",
     summary="Federation-auth: issue an inline agent SVID on behalf of a peer operator",
 )
+@asks_agent_home("agent_did", via="helper", through=("routers.agent_mtls:_deny_if_local_agent",))   # asks the function
 async def mint_agent_svid_proxy(
     body: dict,
     peer_spiffe_id: str = Depends(require_peer_registry_identity),
@@ -1613,12 +1884,7 @@ async def mint_agent_svid_proxy(
     Body: {"agent_did": "did:...", "ttl_seconds": 1800,
            "trust_domain": "agentvault.com", "dns_sans": [...]}
     """
-    from agentvault_registry.services.agent_spire import _extract_trust_domain
-
     agent_did = body.get("agent_did", "")
-    explicit_td = body.get("trust_domain") or None
-    peer_td = _extract_trust_domain(peer_spiffe_id) if peer_spiffe_id else None
-    effective_td = explicit_td or peer_td
     dns_sans = body.get("dns_sans") or []
     try:
         ttl = int(body.get("ttl_seconds") or 1800)
@@ -1629,7 +1895,10 @@ async def mint_agent_svid_proxy(
     if not agent_did or not agent_did.startswith("did:"):
         raise HTTPException(status_code=400, detail="Invalid or missing agent_did")
 
+    _deny_unless_the_frames_own(peer_spiffe_id)
+    effective_td = _the_callers_trust_domain(peer_spiffe_id, body)
     await _deny_if_local_agent(db, agent_did, peer_spiffe_id, "mint")
+    await _deny_unless_the_peers(db, agent_did, peer_spiffe_id)
 
     logger.info(
         f"[IRONHAND-PROXY] mint request from peer={peer_spiffe_id}, "
@@ -1647,6 +1916,7 @@ async def mint_agent_svid_proxy(
     "/delete-agent-proxy",
     summary="Federation-auth: delete agent SPIRE entry on behalf of a peer operator",
 )
+@asks_agent_home("agent_did", via="helper", through=("routers.agent_mtls:_deny_if_local_agent",))   # asks the function
 async def delete_agent_spire_proxy(
     body: dict,
     peer_spiffe_id: str = Depends(require_peer_registry_identity),
@@ -1664,17 +1934,15 @@ async def delete_agent_spire_proxy(
     trust_domain (§pass32 Phase 6): optional override, defaults to the
     trust domain extracted from peer_spiffe_id.
     """
-    from agentvault_registry.services.agent_spire import _extract_trust_domain
-
     agent_did = body.get("agent_did", "")
-    explicit_td = body.get("trust_domain") or None
-    peer_td = _extract_trust_domain(peer_spiffe_id) if peer_spiffe_id else None
-    effective_td = explicit_td or peer_td
 
     if not agent_did or not agent_did.startswith("did:"):
         raise HTTPException(status_code=400, detail="Invalid or missing agent_did")
 
+    _deny_unless_the_frames_own(peer_spiffe_id)
+    effective_td = _the_callers_trust_domain(peer_spiffe_id, body)
     await _deny_if_local_agent(db, agent_did, peer_spiffe_id, "delete")
+    await _deny_unless_the_peers(db, agent_did, peer_spiffe_id)
 
     logger.info(
         f"[IRONHAND-PROXY] delete request from peer={peer_spiffe_id}, agent={agent_did}, "
@@ -1707,6 +1975,59 @@ for _path, _handler in (("/register-agent-proxy", register_agent_spire_proxy),
                                     summary=f"`{_path.strip('/')}` for a peer operator, through the federation lane (vouched SVID)")
 
 
+_PLAIN_DID = re.compile(r"did:[a-z0-9]+:[A-Za-z0-9:._-]{1,200}")      # what a certificate's name can hold, and nothing to leave its path
+
+
+async def _deny_unless_the_peers(db: AsyncSession, agent_did: str, peer_spiffe_id: str) -> None:
+    """Whose agent is it? A DID that names a frame has to name this one. And this frame keeps a copy of its operators' cards,
+    each with the registry it came from: an agent whose card came from another registry, or is this one's, is not the
+    caller's. Where neither says whose it is (an older DID, and an agent minutes old) the caller is believed."""
+    from agentvault_registry.core.federation_auth import requester_source_forms
+    from agentvault_registry.identifiers import agent_did_issuer
+    from agentvault_registry.services.agent_spire import _extract_trust_domain
+    from agentvault_registry.services.spiffe_canonical import canonical_equals
+    theirs = agent_did_issuer(agent_did) in (None, _LOCAL_TRUST_DOMAIN)
+    cards = (await db.execute(select(models.AgentCard.card_data).where(_same_name(models.AgentCard.agent_did, agent_did)))).scalars().all()
+    forms = await requester_source_forms(db, peer_spiffe_id) if cards else ()
+    for card in cards:
+        fed = (card or {}).get("federation_metadata") or {}
+        source = fed.get("source_registry") or fed.get("first_synced_from")
+        theirs = theirs and _extract_trust_domain(source) == _LOCAL_TRUST_DOMAIN and any(canonical_equals(source, f) for f in forms)
+    if not theirs:
+        logger.error(f"[IRONHAND-PROXY] peer={peer_spiffe_id} asked for a certificate for {agent_did}, another registry's agent: refused")
+        raise HTTPException(status_code=403, detail="This agent belongs to another registry: each one asks for its own agents only")
+
+
+@federation_router.post("/sign-agent-proxy",
+                        summary="`sign-agent-proxy` for a peer operator, through the federation lane (vouched SVID)")
+@asks_agent_home("agent_did", via="helper", through=("routers.agent_mtls:_deny_if_local_agent",))   # asks the function
+async def sign_agent_request_proxy(
+    body: dict,
+    peer_spiffe_id: str = Depends(require_peer_registry_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    For an operator of this frame: have a certificate signed for a key one of the operator's own agents made itself. Body:
+    {agent_did, ttl_seconds, csr}, `csr` being the agent's certificate request (PEM). The answer holds the certificate and the
+    trust bundle; no private key passes in either direction. Auth: the operator's certificate.
+    """
+    agent_did = body.get("agent_did")
+    if not isinstance(agent_did, str) or not _PLAIN_DID.fullmatch(agent_did):
+        raise HTTPException(status_code=400, detail="Invalid or missing agent_did")
+    _deny_unless_the_frames_own(peer_spiffe_id)
+    await _deny_if_local_agent(db, agent_did, peer_spiffe_id, "sign")
+    await _deny_unless_the_peers(db, agent_did, peer_spiffe_id)
+    try:
+        ttl = max(60, min(int(body.get("ttl_seconds") or 1800), 3600))
+    except (TypeError, ValueError, OverflowError):
+        ttl = 1800
+    logger.info(f"[IRONHAND-PROXY] sign request from peer={peer_spiffe_id}, agent={agent_did}, ttl={ttl}s")
+    try:
+        return await asyncio.to_thread(sign_agent_request, agent_did, body.get("csr"), ttl)
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e)[:300])
+
+
 async def _patch_agent_card_mtls(
     db: AsyncSession,
     agent_did: str,
@@ -1723,7 +2044,7 @@ async def _patch_agent_card_mtls(
         return
 
     card_data = dict(card.card_data or {})
-    fed_meta = dict(card_data.get("federation_metadata", {}))
+    fed_meta = dict(card_data.get("federation_metadata") or {})
 
     if enabled and spiffe_id:
         fed_meta["spiffe_id"] = spiffe_id
@@ -1731,6 +2052,8 @@ async def _patch_agent_card_mtls(
     else:
         fed_meta.pop("spiffe_id", None)
         fed_meta.pop("mtls_enabled", None)
+    if fed_meta == (card_data.get("federation_metadata") or {}):
+        return                          # the card says so already: it is not written, and no peer fetches it again
 
     card_data["federation_metadata"] = fed_meta
     card.card_data = card_data

@@ -31,7 +31,7 @@ describe('the other party, by name, never by an address', () => {
     expect(otherParty({ my_role: null, parties: { payer, provider } } as any)).toBe(payer)
   })
   it('says the name, the firm and the home registry, and an unnamed party as unnamed', () => {
-    expect(partyWords(payer as any)).toEqual({ name: 'Treasury', firm: 'TheProtocol Sessions', home: 'EU', named: true })
+    expect(partyWords(payer as any)).toEqual({ name: 'Treasury', firm: 'TheProtocol Sessions', home: 'EU', named: true, elsewhere: false })
     const w = partyWords(provider as any)
     expect(w.named).toBe(false)
     expect(JSON.stringify(w)).not.toContain('did:')

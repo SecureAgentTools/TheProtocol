@@ -180,6 +180,7 @@ async def homes(monkeypatch):
     monkeypatch.setattr(xp, "fetch_home_jwks", fetch_home_jwks)
     monkeypatch.setattr(xp, "_JWKS_CACHE", {})
     monkeypatch.setattr(G.httpx, "AsyncClient", Lane)
+    monkeypatch.setattr(G.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: Lane(**cfg))
     monkeypatch.setattr(G, "_resolve_peer_url", peer_url)
     monkeypatch.setattr(G, "_self_public_url", lambda: URL[os.environ["REGISTRY_FEDERATION_NAME"]])
     # the Guild's money and side effects stubbed (V0666's award harness); the bids, the claim, the relation and the audit are the real SQL
@@ -444,6 +445,7 @@ async def test_a_staked_bid_whose_owner_reference_fails_on_a_database_error_give
     async def database_error(db, payload):
         await db.execute(text("SELECT 1 / 0"))                         # the key read failing: the transaction is aborted here
     monkeypatch.setattr(h.G.httpx, "AsyncClient", StakedLane)
+    monkeypatch.setattr(h.G.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: StakedLane(**cfg))
     monkeypatch.setattr(h.G.guild_escrow, "escrow_deposit", lock)
     monkeypatch.setattr(h.G.guild_escrow, "escrow_payout", give_back)
     monkeypatch.setattr(dc, "sign_devcard_payload", database_error)

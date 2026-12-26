@@ -58,7 +58,21 @@ def test_a_failed_read_keeps_the_last_set():
     asyncio.run(m.refresh_peer_trust_domains(fetch=good, now=lambda: 10.0))
     asyncio.run(m.refresh_peer_trust_domains(fetch=bad, now=lambda: 10.0 + m.PEER_TRUST_TTL_SECONDS + 1))
     assert m.is_trusted_spiffe_id("spiffe://peer.example.org/service/registry")
-    assert "RuntimeError" in m._PEER_TRUST_LAST_ERROR
+    assert m._PEER_TRUST_LAST_ERROR == "RuntimeError", "the type only: the public route answers with it (V0688 87-FU)"
+
+
+def test_a_failed_read_puts_its_words_in_the_log_and_not_in_the_answer(caplog):
+    async def good():
+        return [("frame", "ACTIVE", "peer.example.org")]
+
+    async def bad():
+        raise RuntimeError("could not connect to server at 10.1.2.3 as user secretuser")
+
+    asyncio.run(m.refresh_peer_trust_domains(fetch=good, now=lambda: 10.0))
+    with caplog.at_level("WARNING"):
+        asyncio.run(m.refresh_peer_trust_domains(fetch=bad, now=lambda: 10.0 + m.PEER_TRUST_TTL_SECONDS + 1))
+    assert "secretuser" not in m._PEER_TRUST_LAST_ERROR and "10.1.2.3" not in m._PEER_TRUST_LAST_ERROR
+    assert "secretuser" in caplog.text, "the log has what a person looking for the cause needs"
 
 
 def test_no_other_site_asks_the_old_question():

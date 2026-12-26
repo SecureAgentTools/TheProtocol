@@ -2,6 +2,7 @@
 // FE = public board (browse) + admin oversight/resolve. Agent actions (post/bid/award/submit/verify)
 // are agent-JWT context → SDK/API, not the developer FE.
 import { apiClient } from './client'
+import type { RelayedWork } from '@/services/guild/relayedWork'
 
 /** V0658 (q): a party of an order (or a contract) that is the reader's: his agent ("agent") or his organization's
  *  ("organization"). The owner reads (GET /guild/owned, a developer's GET /guild/orders/{id}) name them. */
@@ -117,8 +118,14 @@ export const guildApi = {
     const { data } = await apiClient.get('/guild/network-board')
     return data
   },
-  async crossRegistryAct(body: { target_registry_url: string; order_id: string; action: 'bid' | 'submit'; price?: number; eta_seconds?: number; pitch?: string; deliverable?: any }): Promise<any> {
+  /** `order_title`: the order's title as the board showed it; this registry keeps it with its record of an accepted bid (V0688 88-TD) and never sends it on */
+  async crossRegistryAct(body: { target_registry_url: string; order_id: string; action: 'bid' | 'submit'; price?: number; eta_seconds?: number; pitch?: string; deliverable?: any; order_title?: string }): Promise<any> {
     const { data } = await apiClient.post('/guild/cross-registry/proxy', body)
+    return data
+  },
+  /** V0688 88-TD: the orders on other registries that the caller's agents bid on through this one (the caller's own agents only); `orderId` narrows it to one order */
+  async relayedWork(orderId?: string): Promise<{ orders: RelayedWork[] }> {
+    const { data } = await apiClient.get('/guild/cross-registry/mine', orderId ? { params: { order_id: orderId } } : undefined)
     return data
   },
   async award(id: string, bidId: number): Promise<any> {

@@ -36,9 +36,13 @@ from typing import Any, Dict, Optional
 import aiohttp  # noqa: F401 (legacy; _proxy_to_local_teg now uses the SVID httpx client)
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status, Security
+from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, Field
 
 from ..core.federation_auth import get_federation_identity
+from ..database import get_db
+from ..services import agent_home
+from ..services.agent_home_routes import asks_agent_home
 from ..es_ssl_helper import get_es_ssl_context, get_httpx_verify, spire_trust_loaded, svid_stamp
 from ..core.path_segment import seg  # §MCPTEST30 V0523: a caller's value is one path segment, encoded
 
@@ -133,11 +137,13 @@ async def _proxy_to_local_teg(
 
 
 @router.post("/{agent_did:path}/block")
+@asks_agent_home("agent_did")
 async def federation_block_agent(
     agent_did: str,
     body: Optional[BlocklistBody] = None,
     request: Request = None,
     federation_identity: str = Security(get_federation_identity),
+    db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Add `agent_did` to the local TEG's external blocklist on behalf of a
     federation peer. Idempotent. Mode 2 federation auth required."""
@@ -146,6 +152,9 @@ async def federation_block_agent(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="agent_did path param required",
         )
+    # V0688 88-WA: only the registry the agent belongs to (or its frame) says whether it is blocked here, and an operator's own agent only its
+    # frame: any peer used to be able to silence any agent on this registry's TEG, a local one included
+    await agent_home.require(db, federation_identity, agent_did, route="federation-block", parent_may=True)
     body = body or BlocklistBody()
     logger.info(
         f"[FedBlocklist] Block request from {federation_identity[:80]} for "
@@ -163,11 +172,13 @@ async def federation_block_agent(
 
 
 @router.post("/{agent_did:path}/unblock")
+@asks_agent_home("agent_did")
 async def federation_unblock_agent(
     agent_did: str,
     body: Optional[BlocklistBody] = None,
     request: Request = None,
     federation_identity: str = Security(get_federation_identity),
+    db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Remove `agent_did` from the local TEG's external blocklist on behalf
     of a federation peer. Idempotent. Mode 2 federation auth required."""
@@ -176,6 +187,9 @@ async def federation_unblock_agent(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="agent_did path param required",
         )
+    # V0688 88-WA: only the registry the agent belongs to (or its frame) says whether it is blocked here, and an operator's own agent only its
+    # frame: any peer used to be able to silence any agent on this registry's TEG, a local one included
+    await agent_home.require(db, federation_identity, agent_did, route="federation-unblock", parent_may=True)
     body = body or BlocklistBody()
     logger.info(
         f"[FedBlocklist] Unblock request from {federation_identity[:80]} for "

@@ -55,6 +55,7 @@ from ..config import settings
 from ..services.legal_acceptance import SUBJECT_CHECKOUT as _SUBJECT_CHECKOUT, record_acceptance as _record_acceptance
 from ..database import AsyncSessionLocal, get_db
 from ..event_emitter import get_event_emitter
+from ..identifiers import not_a_kept_account
 from ..models import (
     Agent,
     Developer,
@@ -103,6 +104,7 @@ from ..services.fiat_providers.metrics import (
 from ..es_ssl_helper import get_httpx_verify  # noqa: E402
 # §FLARESHOP (2026-08-16) — THE flare grant writer + tier tables live here now.
 from ..services import flare_grants as _flare_grants  # noqa: E402
+from agentvault_registry.core import peer_reader
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 from ..core.registry_identity import EARNED_CORNERS, EARNED_ENCIRCLEMENTS   # V0665: the earned catalogs (the shop never sells them)
 
@@ -1431,7 +1433,7 @@ async def _create_operator_routed_checkout(
         },
     }
     try:
-        async with httpx.AsyncClient(timeout=20.0, verify=False) as client:
+        async with peer_reader.client("fiat_mainframe_checkout", cls="A1", mode="operator", timeout=20.0, verify=False) as client:
             resp = await client.post(
                 proxy_url,
                 json=proxy_payload,
@@ -2532,7 +2534,7 @@ async def _post_operator_callback(
     verify = get_httpx_verify()
 
     try:
-        async with httpx.AsyncClient(timeout=timeout_sec, verify=verify) as client:
+        async with peer_reader.client("fiat_operator_callback", cls="A1", mode="row", timeout=timeout_sec, verify=verify) as client:
             resp = await client.post(
                 url,
                 content=payload_signed.encode("utf-8"),
@@ -2745,7 +2747,7 @@ async def _handle_routed_settle(event: ProviderEvent):
             return
 
         # Step 2a: Build settlement payload (used by both HTTP push + event fallback).
-        callback_body = {
+        settlement = {
             "mainframe_fiat_purchase_id": purchase.id,
             "stripe_session_id": purchase.stripe_session_id,
             "stripe_payment_intent_id": purchase.stripe_payment_intent_id,
@@ -2753,7 +2755,6 @@ async def _handle_routed_settle(event: ProviderEvent):
             "amount_avt": str(purchase.amount_avt),
             "tier_label": purchase.tier_label,
             "anonymous_flow": purchase.anonymous_flow,
-            "customer_email": purchase.customer_email,
             "agent_did": purchase.agent_did or "",
             "requested_developer_name": purchase.requested_developer_name,
             "requested_agent_name": purchase.requested_agent_name,
@@ -2761,6 +2762,8 @@ async def _handle_routed_settle(event: ProviderEvent):
             "operator_registry_name": purchase.target_operator_registry_name,
             "cross_teg_correlation_id": purchase.cross_teg_correlation_id,
         }
+        # The HTTP push body carries the customer's address; the event does not (see below).
+        callback_body = {**settlement, "customer_email": purchase.customer_email}
 
         # Step 2b: PB-2 (2026-05-10) Event-sourced FALLBACK path. Emit
         # FiatRoutedSettlementInitiated to EventStore. The operator-side
@@ -2770,10 +2773,12 @@ async def _handle_routed_settle(event: ProviderEvent):
         # async transfer pattern (CrossFrameInitiated reactor). Fires
         # BEFORE the HTTP push so the fallback is armed before the primary
         # path attempts.
+        # The event carries no customer address: the operator's own purchase row (written at its checkout) holds it,
+        # and the reactor reads it from there. The HTTP push below keeps it in its body.
         await _emit(
             event_type="FiatRoutedSettlementInitiated",
             aggregate_id=purchase.id,
-            data=callback_body,
+            data=settlement,
             idempotency_key=f"fiat-routed-initiated-{purchase.id}",
         )
 
@@ -3077,7 +3082,8 @@ async def _resolve_or_create_anonymous(
         select(Agent).where(
             Agent.creator_developer_id == dev.id,
             Agent.status == "active",
-        ).limit(1)
+            not_a_kept_account(Agent.did),       # V0688 88-LN: units bought by e-mail go to the person's agent, never to a treasury they made
+        ).order_by(Agent.id).limit(1)
     )
     agent: Optional[Agent] = row.scalar_one_or_none()
     if agent is None:

@@ -188,11 +188,23 @@ def test_keygen_never_writes_over_a_key_and_writes_it_0600(tmp_path):
 async def test_an_sftp_mirror_copies_the_file_and_the_manifest_and_a_failure_is_a_retry(tmp_path, monkeypatch):
     import sys
     import types
-    put = []
+    sent, there = {}, {}
 
     class SFTP:
-        def put(self, local, remote):
-            put.append((os.path.basename(local), remote))
+        def get_channel(self):
+            return None
+
+        def remove(self, name):
+            raise FileNotFoundError(name)
+
+        def putfo(self, f, name):
+            sent[name] = f.read()
+
+        def posix_rename(self, old, new):
+            there[new] = sent.pop(old)
+
+        def rename(self, old, new):
+            raise FileNotFoundError(old)
 
     class Client:
         def load_system_host_keys(self):
@@ -219,7 +231,7 @@ async def test_an_sftp_mirror_copies_the_file_and_the_manifest_and_a_failure_is_
     sink, _ = _evidence(tmp_path, mirror={"type": "sftp", "host": "erp.example", "path": "/in/evidence/"})
     await sink.start()
     await sink.deliver(_ev(1), key="tpx-1", dry_run=False)
-    assert [r for _l, r in put] == ["/in/evidence/manifest.json", f"/in/evidence/{put[1][0]}"]
+    assert there == {f"/in/evidence/{p.name}": p.read_bytes() for p in (tmp_path / "export").iterdir()} and len(there) == 2 and sent == {}
     sink.config["mirror"]["host"] = "down.example"
     with pytest.raises(Retry, match="sftp mirror could not be written"):
         await sink.deliver(_ev(2), key="tpx-2", dry_run=False)

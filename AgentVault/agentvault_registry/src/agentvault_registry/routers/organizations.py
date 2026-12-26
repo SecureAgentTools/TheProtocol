@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.database import get_db
+from agentvault_registry.identifiers import is_kept_account
 from agentvault_registry.models import Developer, Organization, Team, OrganizationMember, TeamMember
 from agentvault_registry.services.organization_service import (
     OrganizationService,
@@ -1873,6 +1874,21 @@ async def get_org_audit(
     evs = r.json() or []
     # ES returns ASC — serve newest-first, capped
     evs = list(reversed(evs))[:limit]
+    # V0688 87-FU2: an invitation event names the invitation, not the invitee's address (an event is stored for good). The
+    # organization's own admins typed that address, and the invitation holds it: it is shown beside the event, from this
+    # organization's invitations only. An event of before V0688 carries it itself.
+    from agentvault_registry.models import OrganizationInvitation
+    invited: Dict[str, str] = {}
+    wanted = {str((e.get("data") or {}).get("invitation_id")) for e in evs
+              if isinstance(e.get("data"), dict) and e["data"].get("invitation_id") and not e["data"].get("email")}
+    if wanted:
+        try:
+            got = (await db.execute(
+                select(OrganizationInvitation.id, OrganizationInvitation.email).where(
+                    OrganizationInvitation.organization_id == org_id, OrganizationInvitation.id.in_(sorted(wanted))))).all()
+            invited = {str(i): a for i, a in got if a}
+        except Exception as exc:  # noqa: BLE001 - the trail is shown without the addresses
+            logger.warning(f"[ORG-AUDIT] the invitees' addresses of org {org_id} could not be read: {type(exc).__name__}")
     return {
         "org_id": org_id,
         "count": len(evs),
@@ -1880,7 +1896,9 @@ async def get_org_audit(
             {
                 "event_type": e.get("event_type"),
                 "timestamp": e.get("timestamp") or e.get("event_timestamp"),
-                "data": e.get("data") or {},
+                "data": ({**(e.get("data") or {}), "email": invited[str(e["data"]["invitation_id"])]}
+                         if isinstance(e.get("data"), dict) and str(e["data"].get("invitation_id")) in invited
+                         else (e.get("data") or {})),
             }
             for e in evs
         ],
@@ -2666,7 +2684,7 @@ async def cancel_org_work_order(
     treasury_agent = await _org_poster_or_raise(db, org_id)
     await _org_order_or_404(db, oid, treasury_agent.did)
     from agentvault_registry.routers import guild as _guild
-    return await _guild.cancel(oid, treasury_agent, db)
+    return await _guild._cancel(oid, treasury_agent, db)
 
 
 # ── Organization Agent Management (f040) ──
@@ -3335,6 +3353,11 @@ async def assign_agent_to_org(
     if not agent:
         raise HTTPException(404, "Agent not found")
 
+    # V0688 88-LN: the registry puts an organization's own accounts in it and nobody moves them: not the person whose id is on the row either
+    if is_kept_account(agent.did):
+        raise HTTPException(403, "This is an account the registry keeps for an organization: it stays where the registry put it, "
+                                 "and nobody assigns it")
+
     # Must be agent creator (org admin permission already checked by get_organization_with_permission)
     if agent.creator_developer_id != developer.id:
         raise HTTPException(403, "Only the agent creator can assign agents; anyone else files a join request "
@@ -3365,6 +3388,9 @@ async def unassign_agent_from_org(
     agent = result.scalar_one_or_none()
     if not agent:
         raise HTTPException(404, "Agent not found in this organization")
+    if is_kept_account(agent.did):
+        raise HTTPException(403, "This is an account the registry keeps for an organization: it stays where the registry put it, "
+                                 "and nobody takes it out")
 
     agent.organization_id = None
     agent.team_id = None

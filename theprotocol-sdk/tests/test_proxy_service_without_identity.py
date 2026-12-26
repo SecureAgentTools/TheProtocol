@@ -5,15 +5,18 @@ and the proxy's status names its identity None. /health and /metrics read the id
 so both raised on such a proxy (a TypeError: the service answered each with an error). Such a proxy holds no token and
 needs none: /health answers on the outbox and the switches alone, and /metrics carries no identity gauge (one of 0
 would read as "the registry refused", one of 1 as "it holds a token"). A proxy with an identity answers as before.
+
+V0687: `tp-proxy run` writes its log for such a spec too: there is no token to keep out of it.
 """
 from __future__ import annotations
 
+import json
 import socket
 
 import httpx
 import pytest
 
-from theprotocol.proxy import spec as S
+from theprotocol.proxy import cli, spec as S
 from theprotocol.proxy.runtime import Proxy
 from theprotocol.proxy.service import health, render_metrics, start_service
 
@@ -82,3 +85,16 @@ async def test_the_service_answers_both_over_http_without_an_identity(proxy):
         await runner.cleanup()
     assert (h.status_code, h.json()["status"]) == (200, "ok")
     assert m.status_code == 200 and "tp_proxy_outbox_rows" in m.text
+
+
+def test_the_log_of_a_run_without_an_identity_is_written(tmp_path, capsys):
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "a.jsonl").write_text('{"row": 1}\n')
+    doc = json.loads(json.dumps(EDGE_LOG).replace('"in"', json.dumps(str(tmp_path / "in"))).replace('"out"', json.dumps(str(tmp_path / "out"))))
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps(doc))
+    assert cli.main(["run", str(spec), "--once", "--no-service", "--log-level", "debug"]) == 0
+    err = capsys.readouterr().err
+    assert "Logging error" not in err and "Traceback" not in err
+    lines = [json.loads(ln) for ln in err.splitlines()]
+    assert lines and "the source has no more records" in [ln.get("msg") or ln.get("message") for ln in lines], lines

@@ -56,7 +56,16 @@ function asRuled(ruled: NonNullable<QueueItem['ruled']>): string {
   return tp('disputesView.v2.treatyPaidRuled', 'Paid now as dispute #{id} was ruled: worker {pct}%, poster {rest}%. If the payment is refused, nothing changes.',
     { id: ruled.dispute_id, pct: shown(pct), rest: shown(100 - pct) })
 }
-const words = computed(() => props.item.treaty_act ? {
+const words = computed(() => props.item.treaty_act === 'contracts' ? {
+  how: t('disputesView.v2.treatyContractHow', 'Who gets the units of the work that was handed in?'),
+  why: t('disputesView.v2.treatyContractWhy', 'Why (kept in the contract\'s history, where its parties read it)'),
+  looked: '',
+  paid: t('disputesView.v2.treatyContractPaidWhat', 'The milestones that were handed in are paid now, if a treaty with the provider\'s network runs. Otherwise this is refused and nothing changes.'),
+  notPaid: '',
+  end: t('disputesView.v2.endContract', 'End the contract'),
+  done: t('disputesView.v2.treatyContractDone', 'The contract has ended'),
+  failed: t('disputesView.v2.treatyContractFailed', 'The contract was not ended.'),
+} : props.item.treaty_act ? {
   how: t('disputesView.v2.treatyHow', 'Who gets the bounty?'),
   why: t('disputesView.v2.heldOrderWhy', 'Why (kept in the order\'s history, which anyone can read)'),
   looked: '',
@@ -85,9 +94,12 @@ const words = computed(() => props.item.treaty_act ? {
   done: t('disputesView.v2.heldDone', 'The release has ended'),
   failed: t('disputesView.v2.heldFailed', 'The release was not ended.'),
 })
+const ofContract = computed(() => props.item.treaty_act === 'contracts')
 const options = computed(() => [
-  { value: 'returned' as HeldEnding, label: t('disputesView.v2.treatyReturned', 'The poster.'), what: t('disputesView.v2.treatyReturnedWhat', 'The whole bounty goes back. The worker gets nothing.') },
-  { value: 'paid' as HeldEnding, label: props.item.treaty_act ? t('disputesView.v2.treatyPaid', 'The worker.') : t('disputesView.v2.heldPaid', 'Paid.'), what: words.value.paid },
+  { value: 'returned' as HeldEnding, label: ofContract.value ? t('disputesView.v2.treatyContractReturned', 'The client.') : t('disputesView.v2.treatyReturned', 'The poster.'),
+    what: ofContract.value ? t('disputesView.v2.treatyContractReturnedWhat', 'All that is left in the contract\'s escrow goes back. The provider gets nothing more.')
+      : t('disputesView.v2.treatyReturnedWhat', 'The whole bounty goes back. The worker gets nothing.') },
+  { value: 'paid' as HeldEnding, label: ofContract.value ? t('disputesView.v2.treatyContractPaid', 'The provider.') : props.item.treaty_act ? t('disputesView.v2.treatyPaid', 'The worker.') : t('disputesView.v2.heldPaid', 'Paid.'), what: words.value.paid },
   { value: 'not_paid' as HeldEnding, label: t('disputesView.v2.heldNotPaid', 'Not paid.'), what: words.value.notPaid },
 ].filter((o) => props.item.endings?.includes(o.value)))
 

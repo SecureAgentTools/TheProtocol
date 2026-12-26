@@ -69,7 +69,7 @@ def _row(phase="egress_unknown", *, age_h=0.1, receiver="did:theprotocol:trader-
                            origin_teg_id="teg-sbxalphaop", origin_registry_id="registry-sbxalphaop",
                            amount=Decimal(amount), currency="SBXA", parked_at_did=ROUTER, phase=phase,
                            status="pending", retries=retries, last_error=None, resolution_tx=None, resolved_at=None,
-                           receiver_did=receiver, created_at=now - datetime.timedelta(hours=age_h))
+                           receiver_did=receiver, memo=None, created_at=now - datetime.timedelta(hours=age_h))
 
 
 def _drive(monkeypatch, row, egress, *, max_retries=8):
@@ -79,7 +79,7 @@ def _drive(monkeypatch, row, egress, *, max_retries=8):
     from agentvault_registry.routers import teg_integration as ti
     seen = SimpleNamespace(egress=[], refunds=[], deliveries=[], topups=[])
 
-    async def _egress(db, router_agent, router_did, receiver_did, amount, route_id):
+    async def _egress(db, router_agent, router_did, receiver_did, amount, route_id, memo=""):
         seen.egress.append((router_did, receiver_did, amount, route_id))
         return egress
 

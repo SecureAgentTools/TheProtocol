@@ -1082,17 +1082,18 @@ async def test_b2_review_4_a_hand_in_refused_after_the_award_is_handed_in_again_
 
 
 def test_b2_review_3_every_refund_writes_its_refunded_event_after_its_money():
-    """The Guild's three refunds (the poster's cancel, return_order_bounty, the reaper's expiry) each write `refunded` after the refund leg."""
+    """The Guild's refunds (the poster's cancel, return_order_bounty, the finish of a refund that was owed, the reaper's expiry) each write
+    `refunded` after the refund leg."""
     import inspect
     from agentvault_registry.background_tasks import guild_order_reaper as reaper
     from agentvault_registry.routers import guild
-    for fn in (guild.return_order_bounty, guild.cancel_order if hasattr(guild, "cancel_order") else None):
+    for fn in (guild.return_order_bounty, guild.finish_owed_refund, guild.cancel_order if hasattr(guild, "cancel_order") else None):
         if fn is None:
             continue
         src = inspect.getsource(fn)
         assert src.index('escrow_payout(db, o["poster_did"]') < src.index("_refunded("), fn.__name__
     src = inspect.getsource(guild)
-    assert src.count("await _refunded(") == 2, "the poster's cancel and return_order_bounty"
+    assert src.count("await _refunded(") == 3, "the poster's cancel, return_order_bounty and the finish of an owed refund"
     rsrc = inspect.getsource(reaper)
     assert rsrc.index('escrow_payout(db, o["poster_did"], Decimal(str(o["bounty"])), o["id"], "refund")') < rsrc.index("await _refunded(")
 

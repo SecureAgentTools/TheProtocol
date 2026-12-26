@@ -14,12 +14,13 @@ import os
 import socket
 from typing import Optional
 from urllib.parse import urlparse as _urlparse
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, Security
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, Security
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select
 
 from agentvault_registry import models, database
 from agentvault_registry.security import get_current_developer
+from agentvault_registry.middleware.rate_limiter import shared_limiter as limiter
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -83,23 +84,72 @@ def _needs_dns_bypass(hostname: str) -> bool:
         return False
 
 
-def _crawl_client(timeout: float):
+def _crawl_client(timeout: float, *, far: bool = False):
     """CB-499: the HTTP client for crawling peers' federation listings (the trusted-registries map here, the topology
     map in main.py, the peer fallback of cross-registry receiver resolution). Peers' answers feed peer rows and transfer
     routing, so the TLS certificate is verified with this registry's own trust (the SPIRE bundle and the public roots,
-    es_ssl_helper.get_httpx_verify) and a redirect is not followed: a peer answers at its own address or not at all."""
-    import httpx as _httpx
+    es_ssl_helper.get_httpx_verify) and a redirect is not followed: a peer answers at its own address or not at all.
+
+    V0688 87-FU2: `far` is for an address that is a peer's word and no administrator's row: a registry a peer's answer lists at hop 2
+    or beyond, and a row a crawl wrote itself. That client is the guarded one (core/outbound_guard: every resolved address public,
+    the connection pinned to a checked one), where the client for an administrator's row dials a same-host peer on its internal
+    address, as federation does here."""
     from agentvault_registry.es_ssl_helper import get_httpx_verify
-    return _httpx.AsyncClient(timeout=timeout, verify=get_httpx_verify(), follow_redirects=False)
+    from agentvault_registry.core import peer_reader
+    if far:
+        return peer_reader.client("federation_crawl_far", cls="D2", mode="guarded", page="federation_listings", timeout=timeout,
+                                  verify=get_httpx_verify())
+    return peer_reader.client("federation_crawl", cls="D2", mode="row", page="federation_listings", timeout=timeout,
+                              verify=get_httpx_verify())
 
 
-async def _crawl_get(client, base_url: str, path: str):
+def _crawl_written(row) -> bool:
+    from agentvault_registry.core.peer_credentials import crawl_written
+    return crawl_written(row)
+
+
+def _ip_literal(host: str):
+    """The address a host written as an IP literal names, in any form a resolver reads (a dotted address, an IPv6 address, the short and
+    hexadecimal forms of inet_aton: 127.1, 0x7f.1, 2130706433); None for a name."""
+    host = (host or "").strip().strip("[]").split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    try:
+        return ipaddress.ip_address(socket.inet_ntoa(socket.inet_aton(host)))
+    except (OSError, ValueError, UnicodeError):
+        return None
+
+
+def far_address_ok(url: str) -> bool:
+    """Whether an address that a peer's answer lists (a registry at hop 2 or beyond) is kept at all: http or https, with a host, and
+    where the host is an IP literal, a public address. A name is kept (a peer on this host is listed by its name, and the crawl
+    reaches it through the bypass of `_crawl_get`); a name is dialled only by the guarded client."""
+    try:
+        parts = _urlparse(url or "")
+        host = (parts.hostname or "").strip().lower()
+        parts.port  # noqa: B018 - a port that is not a number raises
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not host:
+        return False
+    literal = _ip_literal(host)
+    if literal is None:
+        return True
+    from agentvault_registry.core import outbound_guard
+    return outbound_guard.address_refusal(literal) is None
+
+
+async def _crawl_get(client, base_url: str, path: str, *, far: bool = False):
     """GET `<base_url><path>` with a client from _crawl_client. When the peer's name resolves to this host (Docker DNS
     or the host's own address, _needs_dns_bypass), the request goes to the host's public address on 443 with the name
-    in the Host header, and the certificate is verified for that NAME (the sni_hostname extension), not the address."""
+    in the Host header, and the certificate is verified for that NAME (the sni_hostname extension), not the address.
+    A `far` address that is an IP literal is dialled as written, never through the bypass: the guarded client refuses
+    a private, loopback or link-local one."""
     parsed = _urlparse(base_url)
     host_ip = _get_host_public_ip()
-    if host_ip and parsed.hostname and _needs_dns_bypass(parsed.hostname):
+    if host_ip and parsed.hostname and not (far and _ip_literal(parsed.hostname) is not None) and _needs_dns_bypass(parsed.hostname):
         return await client.get(f"https://{host_ip}{path}", headers={"Host": parsed.hostname},
                                 extensions={"sni_hostname": parsed.hostname})
     return await client.get(f"{(base_url or '').rstrip('/')}{path}")
@@ -638,6 +688,27 @@ async def get_operator_location(
 
 
 @router.get(
+    "/treaty-networks",
+    summary="The networks this registry holds an active treaty with, as the globe draws them (public)",
+    description="The partner roots this registry has an ACTIVE treaty with: each network's public name and trust domain, and per "
+                "registry the position its own signed card declares, its lifecycle state, its marks (the card's visual block) and "
+                "the address of its public card. A treaty that is draining or severed is not listed, and nothing but what is drawn "
+                "is returned (no peer addresses, no licence verdicts). Read by the AgentWorld globe when its treaty-network switch "
+                "is on; never taken from this registry's own directory.",
+)
+@limiter.limit("60/minute")
+async def get_treaty_networks(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(database.get_db),
+):
+    from agentvault_registry.services import treaty_networks as _tn
+    for k, v in _NO_BROWSER_CACHE.items():
+        response.headers[k] = v
+    return {"networks": await _tn.treaty_networks(db)}
+
+
+@router.get(
     "/emission-policies",
     summary="Get event emission policies (internal; no auth)",
     description="Returns emission policy flags for all event types. "
@@ -807,6 +878,9 @@ async def _run_bfs_and_union(db: AsyncSession) -> list:
     registries = []
     visited: set = set()
     queue: list = []
+    # V0688 87-FU2: the addresses that are a peer's word and no administrator's row (a row a crawl wrote, and everything a peer's
+    # answer lists): they are dialled by the guarded client only
+    far_urls: set = set()
     # V0685 85-B1: a frame of a partner root is listed (hop 1) but never crawled (its address joins `visited` below), and
     # nothing a peer lists as one, or under its trust domain, is walked into: a treaty is not transitive
     partner_tds: set = set()
@@ -825,23 +899,28 @@ async def _run_bfs_and_union(db: AsyncSession) -> list:
         # some operator nginxes only listen on :8443, not 443. Use the raw
         # base_url for crawling; pub (port-stripped) is kept only for display.
         crawl_url = (p.base_url or "").rstrip('/')
+        far = _crawl_written(p)
+        if far:
+            far_urls.add(crawl_url)
         if crawl_url and crawl_url not in visited:
-            queue.append({"url": crawl_url, "hop": 1})
+            queue.append({"url": crawl_url, "hop": 1, "far": far})
             visited.add(crawl_url)
 
     # BFS: crawl each peer's /federation/peers/ to discover hop-2+ registries
     max_hops = 8  # covers deepest path: Seoul→Tokyo→Registry-A→SaoPaulo→BuenosAires→Santiago (hop 6+)
     try:
-        async with _crawl_client(8) as client:   # CB-499: verified TLS, no redirects
+        async with _crawl_client(8) as near_client, _crawl_client(8, far=True) as far_client:   # CB-499: verified TLS, no redirects
             while queue:
                 level = queue[:]
                 queue.clear()
                 to_fetch = [i for i in level if i["hop"] < max_hops]
 
                 async def _crawl(item: dict):
+                    far = bool(item.get("far"))
                     for attempt in range(2):  # initial + 1 retry
                         try:
-                            resp = await _crawl_get(client, item['url'], "/api/v1/federation/peers/")
+                            resp = await _crawl_get(far_client if far else near_client, item['url'], "/api/v1/federation/peers/",
+                                                    far=far)
                             if resp.status_code == 200:
                                 data = resp.json()
                                 return item, data.get("items") or (data if isinstance(data, list) else [])
@@ -862,12 +941,15 @@ async def _run_bfs_and_union(db: AsyncSession) -> list:
                         if (str(peer.get("peer_type") or peer.get("type") or "").lower() == "partner"
                                 or str(peer.get("trust_domain") or "").strip().lower() in partner_tds):
                             continue
+                        if raw_url and not far_address_ok(raw_url):
+                            continue    # V0688 87-FU2: an IP literal that is not a public address, or no http(s) address, is no registry
                         pub = _get_public_url(raw_url)
                         # Key visited set + crawl queue on the RAW url (with
                         # port) so we can actually reach nginxes that don't
                         # listen on 443 (Frame-B, some operators).
                         if raw_url and raw_url not in visited:
                             visited.add(raw_url)
+                            far_urls.add(raw_url)
                             name = peer.get("name", "")
                             registries.append({
                                 "name": name,
@@ -876,18 +958,19 @@ async def _run_bfs_and_union(db: AsyncSession) -> list:
                                 "hop": source["hop"] + 1,
                                 "peer_type": peer.get("peer_type") or peer.get("type"),
                             })
-                            queue.append({"url": raw_url, "hop": source["hop"] + 1})
+                            queue.append({"url": raw_url, "hop": source["hop"] + 1, "far": True})
     except Exception as e:
         logger.warning(f"[trusted-registries] BFS crawl error: {e}")
 
     # Resolve operator coordinates for each discovered registry (server-side, avoids browser SSL cert issues)
-    async def _fetch_op_coords(item: dict, cl):
+    async def _fetch_op_coords(item: dict, cl, far_cl):
         pub = item.get("public_url", "")
         if not pub:
             return
+        far = item.get("url") in far_urls
         for attempt in range(2):  # initial + 1 retry
             try:
-                resp = await _crawl_get(cl, pub, "/api/v1/agents/locations/operator")
+                resp = await _crawl_get(far_cl if far else cl, pub, "/api/v1/agents/locations/operator", far=far)
                 if resp.status_code == 200:
                     data = resp.json()
                     if data.get("lat") is not None and data.get("lng") is not None:
@@ -900,8 +983,8 @@ async def _run_bfs_and_union(db: AsyncSession) -> list:
                     continue
 
     try:
-        async with _crawl_client(6) as coord_client:   # CB-499
-            await asyncio.gather(*[_fetch_op_coords(r, coord_client) for r in registries])
+        async with _crawl_client(6) as coord_client, _crawl_client(6, far=True) as coord_far:   # CB-499
+            await asyncio.gather(*[_fetch_op_coords(r, coord_client, coord_far) for r in registries])
     except Exception as e:
         logger.warning(f"[trusted-registries] coord fetch error: {e}")
 
@@ -912,13 +995,14 @@ async def _run_bfs_and_union(db: AsyncSession) -> list:
     # for operator-to-operator calls). Without this, target_frame defaulted
     # to local_trust_domain and the receiver-frame reactor filtered the event
     # out, causing 100% saga refund.
-    async def _fetch_trust_domain(item: dict, cl):
+    async def _fetch_trust_domain(item: dict, cl, far_cl):
         pub = item.get("public_url", "")
         if not pub:
             return
+        far = item.get("url") in far_urls
         for attempt in range(2):
             try:
-                resp = await _crawl_get(cl, pub, "/api/v1/federation/info")
+                resp = await _crawl_get(far_cl if far else cl, pub, "/api/v1/federation/info", far=far)
                 if resp.status_code == 200:
                     data = resp.json()
                     td = data.get("spiffe_trust_domain")
@@ -931,8 +1015,8 @@ async def _run_bfs_and_union(db: AsyncSession) -> list:
                     continue
 
     try:
-        async with _crawl_client(6) as info_client:   # CB-499
-            await asyncio.gather(*[_fetch_trust_domain(r, info_client) for r in registries])
+        async with _crawl_client(6) as info_client, _crawl_client(6, far=True) as info_far:   # CB-499
+            await asyncio.gather(*[_fetch_trust_domain(r, info_client, info_far) for r in registries])
     except Exception as e:
         logger.warning(f"[trusted-registries] trust_domain fetch error: {e}")
 

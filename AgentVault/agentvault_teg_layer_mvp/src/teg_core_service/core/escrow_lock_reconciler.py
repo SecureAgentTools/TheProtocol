@@ -313,6 +313,7 @@ class EscrowLockReconciler:
         no legitimate writer ever takes it below zero). Returns (agents, total_clamped).
         """
         from ..database.models import AgentTEGProfile
+        from ..database.row_locks import for_update
         from sqlalchemy import select as _select, text as _text
 
         out_agents, out_total = 0, Decimal("0")
@@ -328,8 +329,7 @@ class EscrowLockReconciler:
         for (agent_id,) in rows:
             session, gen = self._session()
             try:
-                profile = session.execute(
-                    _select(AgentTEGProfile).where(AgentTEGProfile.agent_id == agent_id).with_for_update()
+                profile = for_update(session, _select(AgentTEGProfile).where(AgentTEGProfile.agent_id == agent_id)
                 ).scalar_one_or_none()
                 if profile is None:
                     self._close(gen)
@@ -393,6 +393,7 @@ class EscrowLockReconciler:
         """Release one agent's orphaned escrow under a row lock, re-verifying safety.
         Returns the amount released (0 in dry-run / if conditions no longer hold)."""
         from ..database.models import AgentTEGProfile
+        from ..database.row_locks import for_update
         from sqlalchemy import select as _select
 
         session, gen = self._session()
@@ -403,8 +404,7 @@ class EscrowLockReconciler:
                 " set_config('teg.entry_ref',:r,true)"
             ), {"r": str(agent_id)[:160]})
 
-            profile = session.execute(
-                _select(AgentTEGProfile).where(AgentTEGProfile.agent_id == agent_id).with_for_update()
+            profile = for_update(session, _select(AgentTEGProfile).where(AgentTEGProfile.agent_id == agent_id)
             ).scalar_one_or_none()
             if profile is None:
                 self._close(gen)

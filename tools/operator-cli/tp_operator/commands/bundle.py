@@ -328,7 +328,7 @@ def register(app, state, load_contexts, run_with_audit):
         file_path: Path = typer.Argument(..., help="Path to .tpb file"),
         api_key: Optional[str] = typer.Option(None, "--api-key"),
         conflict: str = typer.Option("rename", help="skip|rename|overwrite"),
-        mode: str = typer.Option("copy", help="copy|mirror"),
+        mode: str = typer.Option("copy", help="copy, the one mode a registry takes"),
         include_cicd: bool = typer.Option(True, "--include-cicd/--no-cicd"),
         idempotency_key: Optional[str] = typer.Option(None, "--idempotency-key"),
     ):
@@ -359,7 +359,10 @@ def register(app, state, load_contexts, run_with_audit):
             for a in data.get("produced_agents", []):
                 out.line(f"  agent: {a['did']}")
                 out.line(f"    client_id: {a['client_id']}")
-                out.line(f"    client_secret: {a['client_secret']}    [yellow](shown ONCE — save this!)[/]")
+                if a.get("client_secret"):
+                    out.line(f"    client_secret: {a['client_secret']}    [yellow](shown ONCE — save this!)[/]")
+                else:                               # V0688: an agent that was replaced (--conflict overwrite)
+                    out.line("    client_secret: unchanged, the agent keeps its credentials")
             for w in data.get("warnings", []):
                 out.line(f"  [yellow]warning:[/] {w}")
             for e in data.get("errors", []):

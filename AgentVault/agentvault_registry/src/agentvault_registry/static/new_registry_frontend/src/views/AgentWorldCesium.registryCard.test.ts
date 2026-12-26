@@ -25,7 +25,7 @@ describe('AgentWorld and the registry card', () => {
     expect(focus).not.toContain('selectedRegistry.value = target')
   })
   it('every placement carries whether the card declared it, and no description or protocol is invented', () => {
-    expect(src).toContain('placedForDisplay: !lp.declared')
+    expect(src).toContain('placedForDisplay: lp.placedForDisplay')      // V0688 G4: ownNodePlacement says it (the card's position decides; the known city is the marked fallback)
     expect(src).toContain('placedForDisplay: topoPlaced')
     expect(src).toContain('placedForDisplay: pcPlaced')
     expect(src).not.toMatch(/sovereign registry node`/)

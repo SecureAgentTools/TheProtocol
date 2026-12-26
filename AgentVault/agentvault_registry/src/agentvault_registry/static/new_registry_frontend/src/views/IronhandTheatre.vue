@@ -19,7 +19,7 @@
       <select v-if="isHub" class="iht-target iht-source" v-model="selectedSource" @change="onSourceSelect"
               :title="'SOURCE — fire AS any registry\'s probe (remote, its own SVID rides). Default: local probe. Or right-click a registry ①'">
         <option value="">source — local probe (auto)</option>
-        <option v-for="t in targetOptions" :key="'src-' + t.did" :value="t.did">{{ t.label }}</option>
+        <option v-for="t in sourceOptions" :key="'src-' + t.did" :value="t.did">{{ t.label }}</option>
       </select>
       <select class="iht-target" v-model="selectedTarget"
               :title="isHub ? 'TARGET — pick, or right-click a registry ②' : 'Pick a target — or right-click any registry on the map'">
@@ -227,6 +227,8 @@ const localRegistry = ref('')                          // this Theatre's home re
 const followAll = ref(false)                           // unhide the map's native agent layer (all left-menu identities)
 const soloDid = ref('')                                // show ONLY this one identity on the map (single left-menu click)
 const targetOptions = ref<any[]>([])
+// V0688 88-WA: a probe moves units, so it is fired only as an active canary or probe agent of the registry that homes it: only those are offered as a source
+const sourceOptions = computed(() => targetOptions.value.filter((t: any) => t.probe_source))
 const ihFetchedAt = ref(0)                             // when identities last fetched → live SVID countdown
 // Right-click menu (registry node → its agents). mode: ① pick SOURCE or ② pick TARGET.
 const targetMenu = ref<{ open: boolean; mode: 'source' | 'target'; x: number; y: number; node: string; items: any[] }>({ open: false, mode: 'target', x: 0, y: 0, node: '', items: [] })
@@ -243,6 +245,7 @@ async function loadTargets() {
         did: a.did, name: a.name, registry: a.registry,
         trust_domain: a.trust_domain, currency: a.currency, mtls: a.mtls,
         fx_capable: a.fx_capable !== false,   // home frame is FX-capable (Frame-B/east = false)
+        probe_source: !!a.probe_source,
         label: `${a.name} · ${a.registry}${a.currency && a.currency !== currentOwnCurrency() ? `  (${a.currency})` : ''}`,
       })
     }
@@ -272,6 +275,7 @@ function onMapContextMenu(e: MouseEvent) {
   })
   if (!items.length) items = targetOptions.value
   const mode = (isHub.value && pickStage.value === 'source') ? 'source' : 'target'
+  if (mode === 'source') items = items.filter((t: any) => t.probe_source)
   targetMenu.value = { open: true, mode, x: cx, y: cy, node: best.name, items }
 }
 function pickSource(t: any) {

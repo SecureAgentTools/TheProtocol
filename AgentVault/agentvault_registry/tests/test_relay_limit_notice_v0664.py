@@ -51,6 +51,8 @@ def _wire_http(monkeypatch, outcome):
     monkeypatch.setattr(guild, "_resolve_peer_url", _peer)
     monkeypatch.setattr(guild, "_fed_client_config", lambda t: ({"timeout": 15.0, "cert": ("svid.pem", "svid.key")}, {"X-Federation-Secret": "s"}))
     monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    from agentvault_registry.services import chat_federation as _fed
+    monkeypatch.setattr(_fed, "_leg_client", lambda **kw: _Client(**kw))
 
 
 @pytest.fixture(autouse=True)

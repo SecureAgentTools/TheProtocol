@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models, security
+from agentvault_registry.core import peer_reader
 from agentvault_registry.database import get_db
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 
@@ -127,7 +128,8 @@ async def _call_parent(db: AsyncSession, method: str, console_path: str, lane_pa
     verify = parent_lane.client_verify(origin) if origin else None
     if origin and verify is not None:
         try:
-            async with httpx.AsyncClient(timeout=timeout, verify=verify) as client:
+            async with peer_reader.client("operator_portal_parent_lane", cls="D1", mode="operator", timeout=timeout,
+                                          verify=verify) as client:
                 r = await client.request(method, origin + lane_path, json=json_body, params=params, headers=headers)
             if not parent_lane.route_missing(r.status_code, r.text):
                 return r, "federation lane"
@@ -137,7 +139,7 @@ async def _call_parent(db: AsyncSession, method: str, console_path: str, lane_pa
                            type(e).__name__)
     # §MCPTEST30 (V0549): the console path carries this operator's federation licence, so the parent's certificate is
     # verified (the system CA store): every operator names its parent by a public theprotocol.cloud name that verifies.
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with peer_reader.client("operator_portal_parent_console", cls="D1", mode="operator", timeout=timeout) as client:
         r = await client.request(method, _resolve_mainframe_url() + console_path, json=json_body, params=params,
                                  headers=headers)
     return r, "console"

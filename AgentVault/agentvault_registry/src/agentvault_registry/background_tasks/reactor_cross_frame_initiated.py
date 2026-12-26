@@ -231,10 +231,18 @@ _LOCAL_AGENTS_REFRESH_SEC = int(os.environ.get("REACTOR_LOCAL_AGENTS_REFRESH_SEC
 _QUARANTINE_TTL_SEC = float(os.environ.get("REACTOR_CROSS_FRAME_QUARANTINE_TTL_SEC", "30"))
 
 
+def _credit_memo(event_data: dict) -> dict:
+    """The sender's message (the Initiated event's `memo`) for the receiving TEG's row, so a read of what arrived under a reference
+    (a passport order's deposit is `agdep:<order id>`) finds a transfer that came over this lane. Nothing when the event carried none."""
+    memo = event_data.get("memo")
+    return {"memo": memo[:500]} if isinstance(memo, str) and memo else {}
+
+
 class CrossFrameInitiatedReactor(EventStoreReactor):
     event_type = "CrossFrameTransferInitiated"
     leader_key = "reactor_cross_frame_initiated"
     name = "CrossFrameInitiated"
+    reads_foreign = True  # 87-ES2: credits the receiver here for a transfer a peer started: the peer's event IS the transfer
     # 2026-05-16: Tighten polling-backstop to 10s for cross-frame reactors.
     # Canary cross-frame paths have SLO=60s + 30s grace = 90s deadline. The
     # base 30s interval risks a single WS-missed event blowing the SLO. 10s
@@ -408,6 +416,7 @@ class CrossFrameInitiatedReactor(EventStoreReactor):
         # /credit-async-bulk; otherwise we fall through to the legacy
         # per-event single-call path below.
         proxy = await _get_proxy()
+        credit_memo = _credit_memo(event_data)
         if proxy is not None:
             try:
                 await proxy.submit({
@@ -417,6 +426,7 @@ class CrossFrameInitiatedReactor(EventStoreReactor):
                     "source_frame": source_frame,
                     "amount": str(amount),
                     "idempotency_key": idem_key,
+                    **credit_memo,
                 })
             except Exception as e:
                 logger.warning(
@@ -438,6 +448,7 @@ class CrossFrameInitiatedReactor(EventStoreReactor):
                             "source_frame": source_frame,
                             "amount": str(amount),
                             "idempotency_key": idem_key,
+                            **credit_memo,
                         },
                         headers={"Authorization": f"Bearer {teg_key}"},
                     )

@@ -102,6 +102,21 @@ const EVENT_WORDS: Record<string, [string, string]> = {
   quantum_verdict: ['guild.ev.quantumVerdict', 'Acceptance test verdict'],
 }
 
+// V0688 88-TD part 5: the contract events a registry writes when a provider's act was relayed over a treaty (routers/contract_federation.py, RELAYABLE)
+const CONTRACT_EVENT_WORDS: Record<string, [string, string]> = {
+  xframe_offer_accept: ['guild.cev.offerAccept', 'Offer accepted from another registry'],
+  xframe_milestone_submit: ['guild.cev.milestoneSubmit', 'Milestone handed in from another registry'],
+  xframe_contract_cancel: ['guild.cev.contractCancel', 'Contract cancelled from another registry'],
+}
+
+/** A contract's event as the timeline words it: the relayed acts say what happened and where; every other type reads as its words, as before. */
+export function contractEventWord(type: string | null | undefined, t: T): string {
+  const k = String(type || '')
+  const w = CONTRACT_EVENT_WORDS[k]
+  if (w) return t(w[0], w[1])
+  return humanize(k) || t('guild.ev.unknown', 'Event')
+}
+
 export function eventWord(type: string | null | undefined, t: T): string {
   const k = String(type || '')
   const w = EVENT_WORDS[k]

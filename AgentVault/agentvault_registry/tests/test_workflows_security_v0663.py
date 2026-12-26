@@ -270,3 +270,13 @@ async def test_W4_candidates_reads_its_agents_in_a_handful_of_queries_and_answer
     assert out["refused"] == len(rows) - len([r for r in rows if not wr.evaluate(
         no_price, await W._facts(db, r["did"], 0.0, steps, orders))])
     assert count["n"] <= 12, f"candidates ran {count['n']} queries for {len(rows)} agents"
+
+
+# V0688 88-WA: this test drives a door with an identity no peer row stands for (or with a stand-in database); the home rule has its own tests
+# (test_agent_home_88wa.py, test_agent_home_88wa_db.py, test_agent_home_routes_88wa.py), so here it only counts.
+import pytest as _pytest_88wa  # noqa: E402
+
+
+@_pytest_88wa.fixture(autouse=True)
+def _home_rule_in_shadow_88wa(monkeypatch):
+    monkeypatch.setenv("AGENT_HOME_MODE", "shadow")

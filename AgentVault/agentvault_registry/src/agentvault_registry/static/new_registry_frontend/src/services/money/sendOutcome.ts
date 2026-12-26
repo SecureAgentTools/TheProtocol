@@ -48,6 +48,22 @@ export function failedSendOutcome(e: unknown): FailedSendOutcome {
   return isLedgerRefusalAsItCame(e) || routeCameBackSentence(e) !== null ? 'refused' : 'unknown'
 }
 
+/** V0688 87-FU: the registry's own sentence on a failed send, '' when it gave none (no answer at all, or an answer with no sentence in
+ *  it). The API client has turned an object detail into its sentence by now (services/api/client.ts). */
+export function registrySentence(e: unknown): string {
+  const detail = (e as { response?: { data?: { detail?: unknown } } } | null)?.response?.data?.detail
+  if (typeof detail !== 'string') return ''
+  const said = detail.replace(/\s+/g, ' ').trim()
+  return said.startsWith('{') ? '' : said.slice(0, 300)
+}
+
+/** V0688 87-FU: the "outcome unknown" text, and the registry's own sentence beside it where there is one: a send the registry answered
+ *  with a sentence of its own (the key still stays, so pressing again never pays twice) tells the person what it said. */
+export function unknownOutcomeText(base: string, e: unknown): string {
+  const said = registrySentence(e)
+  return said && !base.includes(said) ? `${base} ${said}` : base
+}
+
 /** One key per request: the same recipient, amount and memo keep it until the server has answered (a success or a
  *  refusal); anything else gets a new one. */
 export class SendKey {

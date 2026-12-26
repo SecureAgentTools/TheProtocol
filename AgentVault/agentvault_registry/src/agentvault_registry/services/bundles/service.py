@@ -164,7 +164,7 @@ async def idempotency_store(scope: str, idempotency_key: Optional[str],
         redacted = dict(response)
         if isinstance(redacted.get("produced_agents"), list):
             redacted["produced_agents"] = [
-                {**a, "client_secret": "[REDACTED on replay]"} if isinstance(a, dict) else a
+                {**a, "client_secret": "[REDACTED on replay]"} if isinstance(a, dict) and a.get("client_secret") else a
                 for a in redacted["produced_agents"]
             ]
         payload = json.dumps({"body_hash": _body_hash(body_dict), "response": redacted})
@@ -208,7 +208,7 @@ def _redact_email(email: Optional[str]) -> str:
 
 # ── Agent payload assembly (read from DB) ──────────────────────────────────
 
-def _restored_card_data(captured, new_did: str, name) -> dict:
+def _restored_card_data(captured, new_did: str, name, stands=None) -> dict:
     """The card a restored copy is written, with the five fields a fail-closed peer REQUIRES as defaults.
 
     A bundle made before the capture fix carries no card at all, and this used to write exactly
@@ -226,6 +226,9 @@ def _restored_card_data(captured, new_did: str, name) -> dict:
     V0687: and a copy is at home where it is restored. Where a card is at home (`federation_metadata`) and what its
     registry states about the agent (services/home_extensions) are this registry's to say, so neither is taken from a
     file; the export to the peers stamps this registry's name, as it does for every card that names none.
+
+    V0688: nor is anything else a registry writes on a card. `stands` is the card that is replaced, when the agent stands
+    here: what this registry wrote on it stays on it, and so does the name it is looked up by (`humanReadableId`).
     """
     from agentvault_registry.core.card_stub import STUB_CARD_DESCRIPTION
     from agentvault_registry.services.home_extensions import strip_home_extensions
@@ -237,12 +240,13 @@ def _restored_card_data(captured, new_did: str, name) -> dict:
         "capabilities": {"streaming": False},
     }
     card = strip_home_extensions(captured) if isinstance(captured, dict) else {}
-    card = {k: v for k, v in card.items() if k != "federation_metadata"}
+    from_a_registry = agent_replacement.written_by_the_registry(card)
     return {
         **base,
-        **card,
+        **{k: v for k, v in card.items() if k not in from_a_registry},
+        **agent_replacement.written_by_the_registry(stands),
         "did": new_did,
-        "humanReadableId": new_did,
+        "humanReadableId": (stands or {}).get("humanReadableId") or new_did,
         "name": name or "Imported Agent",
     }
 
@@ -598,13 +602,13 @@ async def restore_bundle(*,
     """Restore a bundle by its DB row id OR from uploaded bytes.
 
     V0687: a DID in a bundle says which agent it is about; it is never taken over. An agent keeps its DID when it stands
-    here, belongs to the installer and is to be replaced ("overwrite"); its row stays then, and what the registry keeps about
-    it (services/agent_replacement). Every other agent is new here and gets a fresh DID
-    from this registry, as one that is created does, and the warnings name both. So a bundle brings no agent of another
-    registry under its own DID: mode "mirror" is refused.
+    here, belongs to the installer and is to be replaced ("overwrite"); its row stays then, its credentials and what the
+    registry keeps about it (services/agent_replacement). Every other agent is new here and gets a fresh DID and
+    credentials from this registry, as one that is created does, and the warnings name both DIDs. So a bundle brings no
+    agent of another registry under its own DID: mode "mirror" is refused.
 
-    Returns {success, produced_agents:[{did, name, client_id, client_secret}],
-             warnings:[], errors:[], install_id}.
+    Returns {success, produced_agents:[{did, name, client_id, client_secret, replaced}],
+             warnings:[], errors:[], install_id}; client_secret is null for an agent that was replaced.
     """
     if conflict_resolution not in ("skip", "rename", "overwrite"):
         raise ValueError(f"Invalid conflict_resolution: {conflict_resolution}")
@@ -675,18 +679,20 @@ async def restore_bundle(*,
             if named:
                 warnings.append(f"{source_did} is restored as a new agent with the DID {new_did}")
 
-        # Always generate a fresh secret, and a client id for a new agent; an agent that is replaced keeps its own
-        new_client_id = replaced.client_id if replaced is not None else f"agent_{uuid.uuid4().hex[:8]}"
-        new_client_secret = secrets.token_urlsafe(32)
-        hashed = hash_password(new_client_secret)
-
+        called, its_card_here = ap.get("name"), None
         if replaced is not None:
-            # V0687 87-IM: the agent's row stays; what the bundle carries of the owner's parts takes their place
-            await agent_replacement.replace(
-                db, replaced, hashed_client_secret=hashed, public_key_jwk=ap.get("public_key_jwk"),
-                carried={"capabilities": ap.get("capabilities"), "endpoints": ap.get("endpoints"), "tags": ap.get("tags"),
-                         "pipelines": ap.get("pipelines") if include_cicd else None})
+            # V0687 87-IM: the agent's row stays; what the bundle carries of the owner's parts takes their place. It keeps its credentials
+            new_client_id, new_client_secret = replaced.client_id, None
+            warnings.append(agent_replacement.keeps_its_credentials(new_did))
+            await agent_replacement.make_room(db, new_did, {
+                "capabilities": ap.get("capabilities"), "endpoints": ap.get("endpoints"), "tags": ap.get("tags"),
+                "pipelines": ap.get("pipelines") if include_cicd else None})
+            stood = (await db.execute(text("SELECT name, card_data FROM agent_cards WHERE agent_did = :did FOR UPDATE"),
+                                      {"did": new_did})).first()
+            if stood is not None:
+                called, its_card_here = called or stood[0], stood[1]
         else:
+            new_client_id, new_client_secret = f"agent_{uuid.uuid4().hex[:8]}", secrets.token_urlsafe(32)
             # Insert agent — §pass51 contract: NEVER honor balance/reputation
             # from the imported payload (federation-mint protection)
             # status is forced to 'active' regardless of payload (templates
@@ -707,7 +713,7 @@ async def restore_bundle(*,
             """), {
                 "did": new_did,
                 "cid": new_client_id,
-                "csec": hashed,
+                "csec": hash_password(new_client_secret),
                 "dev_id": installer_dev_id,
                 "pk": json.dumps(ap.get("public_key_jwk")) if ap.get("public_key_jwk") else None,
             })
@@ -717,7 +723,7 @@ async def restore_bundle(*,
         # reader that joins on agent_did sees an agent with no card and a card with no agent, and the agent's deletion
         # leaves the card active. agent_did is unique (uix_agent_cards_agent_did): an overwrite updates the agent's own
         # card in place, so its mirrors follow the update, and leaves it as it is when the bundle carries none.
-        card_data = _restored_card_data(ap.get("agent_card"), new_did, ap.get("name"))
+        card_data = _restored_card_data(ap.get("agent_card"), new_did, called, its_card_here)
         its_card = """DO UPDATE
                SET developer_id = EXCLUDED.developer_id, name = EXCLUDED.name, description = EXCLUDED.description,
                    card_data = EXCLUDED.card_data, is_active = TRUE, updated_at = now()""" if ap.get("agent_card") else "DO NOTHING"
@@ -729,7 +735,7 @@ async def restore_bundle(*,
         """), {
             "dev_id": installer_dev_id,
             "did": new_did,
-            "name": ap.get("name") or "Imported Agent",
+            "name": called or "Imported Agent",
             # the CARD is the one source: it now always carries a description (the captured one, else the stub
             # sentence), so the column cannot disagree with the card the way an independent read could
             "desc": card_data.get("description") or "",
@@ -784,7 +790,9 @@ async def restore_bundle(*,
         # §pass51 P37 — restore agent_pipelines rows when include_cicd is true
         # and the payload carries them. Pipelines get fresh ids + the new DID;
         # webhook_secret is regenerated for security; source_template_id link
-        # preserved if the template still exists.
+        # preserved if the template still exists. V0688: a pipeline of that name that
+        # stands is written over in place, so its deployments go on naming it, and it
+        # keeps its webhook_secret while its address is the same (as update_pipeline).
         if include_cicd and ap.get("pipelines"):
             cicd_installed = 0
             for p in ap.get("pipelines", []):
@@ -819,7 +827,13 @@ async def restore_bundle(*,
                             CAST(:tid AS UUID), CAST(:ev AS JSON), CAST(:nc AS JSON),
                             now(), now(), :cb
                         )
-                        ON CONFLICT (agent_did, pipeline_name) DO NOTHING
+                        ON CONFLICT (agent_did, pipeline_name) DO UPDATE SET
+                            pipeline_config = EXCLUDED.pipeline_config, trigger_type = EXCLUDED.trigger_type,
+                            webhook_secret = CASE WHEN agent_pipelines.webhook_url IS NOT DISTINCT FROM EXCLUDED.webhook_url
+                                                  THEN agent_pipelines.webhook_secret ELSE EXCLUDED.webhook_secret END,
+                            webhook_url = EXCLUDED.webhook_url, is_active = EXCLUDED.is_active, template_id = EXCLUDED.template_id,
+                            environment_vars = EXCLUDED.environment_vars, notification_config = EXCLUDED.notification_config,
+                            updated_at = now()
                     """), {
                         "did": new_did,
                         "pname": p.get("pipeline_name") or "default",
@@ -849,9 +863,10 @@ async def restore_bundle(*,
         from agentvault_registry.core.public_url import credential_home_url as _credential_home_url  # §FEFRAME W1
         produced.append({
             "did": new_did,
-            "name": ap.get("name") or "Imported Agent",
+            "name": called or "Imported Agent",
             "client_id": new_client_id,
-            "client_secret": new_client_secret,  # ONE-TIME exposure
+            "client_secret": new_client_secret,  # ONE-TIME exposure; None for an agent that was replaced: it keeps its own
+            "replaced": replaced is not None,
             # §FEFRAME W1: the credential's home (this registry minted it)
             "registry_url": _credential_home_url(),
             "is_federated_mirror": False,   # kept for who reads it: a restored agent is the installer's own, at home here

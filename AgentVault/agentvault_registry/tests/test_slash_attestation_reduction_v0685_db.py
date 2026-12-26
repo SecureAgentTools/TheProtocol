@@ -29,6 +29,7 @@ Skipped unless DISPUTES_TEST_DB names a throwaway database it may WIPE (postgres
 """
 from __future__ import annotations
 
+import httpx
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -89,9 +90,10 @@ async def world(monkeypatch):
         async def post(self, url, json=None, headers=None):
             posted.append((url, json))
             return SimpleNamespace(status_code=200, text="ok")
-    monkeypatch.setattr(fd.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)     # the TEG moves (services/slash_order) dial through httpx itself
+    monkeypatch.setattr(fd.peer_reader, "client", lambda site, *, cls, mode, **kw: _Client(**kw))
 
-    async def tell_origin(settlement, confirmation, how):
+    async def tell_origin(settlement, confirmation, how, db=None):
         told.append(confirmation)
         return True, "test"
     monkeypatch.setattr(fd, "_tell_origin", tell_origin)
@@ -653,6 +655,7 @@ async def test_the_resend_carries_the_ids_of_the_dispute_whose_parties_are_the_s
             sent.append(json)
             return SimpleNamespace(status_code=200, text="ok")
     monkeypatch.setattr(rec.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(rec.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _Client(**kw))
     monkeypatch.setattr(rec.svid_client, "get_client_cert_config", lambda *a, **k: {"cert": ("c", "k"), "verify": "b"})
     monkeypatch.setenv("CROSS_REGISTRY_SETTLEMENT_DELIVERY", "on")
     monkeypatch.setenv("BILATERAL_PEER_URL", "https://origin.reduce.test")
@@ -694,6 +697,7 @@ async def test_a_dispute_read_that_fails_leaves_the_resends_transaction_working(
             sent.append(json)
             return SimpleNamespace(status_code=200, text="ok")
     monkeypatch.setattr(rec.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(rec.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _Client(**kw))
     monkeypatch.setattr(rec.svid_client, "get_client_cert_config", lambda *a, **k: {"cert": ("c", "k"), "verify": "b"})
     monkeypatch.setenv("CROSS_REGISTRY_SETTLEMENT_DELIVERY", "on")
     monkeypatch.setenv("BILATERAL_PEER_URL", "https://origin.reduce.test")

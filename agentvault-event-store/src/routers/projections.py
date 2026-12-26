@@ -567,6 +567,15 @@ async def cross_frame_audit(
         except Exception as _rep_exc:
             logger.warning(f"Cross-frame audit: replication facts not read: {_rep_exc}")
             replication = None
+        # 87-ES2: what this store copies by now (CROSS_FRAME_COPY_MODE and its list). Each peer's `replication[...]["copy"]` says from which of
+        # that peer's positions the copy is partial, and by which list. The counts above are of what the copy holds: under `read` that is
+        # the types on the list from that point on, not every event the peer wrote.
+        try:
+            from src.services.cross_frame_replicator import copy_setting_facts
+            copy_setting = copy_setting_facts()
+        except Exception as _cs_exc:
+            logger.warning(f"Cross-frame audit: copy setting not read: {_cs_exc}")
+            copy_setting = None
 
         return {
             "local_supply": {
@@ -583,6 +592,7 @@ async def cross_frame_audit(
             "fx_invariants": fx_invariants,
             "status": "OK" if consistent else "BREACH",
             "replication": replication,
+            "copy_setting": copy_setting,
         }
     except Exception as e:
         logger.error(f"Cross-frame audit error: {e}")

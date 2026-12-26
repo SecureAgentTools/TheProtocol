@@ -25,6 +25,8 @@ export interface NodeLike {
   exchange?: RegistryHoverData['exchange']
   placedForDisplay?: boolean
   trustDomain?: string | null
+  /** V0688 G2: whose network the registry belongs to; absent = this registry's own network */
+  network?: { name: string, treaty: boolean } | null
 }
 
 const word = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
@@ -64,6 +66,17 @@ export function registryPlacement(
 }
 
 /**
+ * V0688 G4: where THIS registry's own node stands, decided as for every registry: by the position its own card declares. The only
+ * fallback is the known city of its name, and the node is then marked as placed for display. An administrator's profile location is
+ * never read here: it says where a person is, not where the registry stands, and it decided the node's place on a page that could
+ * not fetch the card (the landing page's globe) or whose card named no position.
+ */
+export function ownNodePlacement(card: any, cityOfName: { lat: number, lng: number }): { lat: number, lng: number, placedForDisplay: boolean } {
+  const p = registryPlacement({ card }, cityOfName)
+  return { lat: p.lat, lng: p.lng, placedForDisplay: !p.declared }
+}
+
+/**
  * The shared hover card's data for a globe registry. Health is not on the globe (a measured site state may be passed as
  * the status), so it is left unknown; an agent count of a registry whose card was never read is unknown, not 0.
  * V0685 85-LA3: the status pill says what it is: a state that was probed (with the time of the probe when the console has it)
@@ -85,7 +98,8 @@ export function registryHoverData(node: NodeLike, card?: any, measuredStatus?: s
     // measured first, then the card's own lifecycle status (a 0.7 card says degraded while it is read-only)
     status: word(measuredStatus) || word(card?.lifecycle?.status) || word(node.status),
     statusProbe: word(measuredStatus) ? { at: typeof probedAtMs === 'number' && Number.isFinite(probedAtMs) && probedAtMs > 0 ? probedAtMs : null } : null,
-    hopDepth: num(node.hopDepth),
+    // a registry of a treaty network is no federation hop of this registry's
+    hopDepth: networkOf(node.network) ? null : num(node.hopDepth),
     publicUrl: word(ident.public_url) || word(node.publicUrl),
     description: word(card?.description) || null,
     agentCount: counted,
@@ -104,7 +118,17 @@ export function registryHoverData(node: NodeLike, card?: any, measuredStatus?: s
     softwareVersion: word(ident.software_version),
     trustDomain: word(ident.trust_domain) || word(node.trustDomain),
     placedForDisplay: !!node.placedForDisplay,
+    network: networkOf(node.network),
   }
+}
+
+/**
+ * V0688 G2: the network a hover card names. A registry of the partner roots this registry holds a treaty with carries its root's public name
+ * (the card then says "<name> treaty network"); every other registry is of this registry's own network, whatever a caller leaves out.
+ */
+export function networkOf(n: NodeLike['network']): { name: string, treaty: boolean } | null {
+  const name = word(n?.name)
+  return n && n.treaty === true && name ? { name, treaty: true } : null
 }
 
 /** A cache whose entries expire (the globe kept every fetched card for the life of the page). */

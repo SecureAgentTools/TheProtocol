@@ -197,7 +197,7 @@ A kit writes system B with one of three sinks. Each receives the mapped fields o
 
 **`rest`** sends the mapped fields as the body of an HTTP request to the new system's API: `url` (with `{field}` placeholders filled from the mapped fields and URL-encoded), `method` (`POST`, `PUT` or `PATCH`), `headers`, `bearer`, `idempotency_header` (the record's key goes out in it; `Idempotency-Key` by default) and `reference_path` (where the id the other side made is in its answer, `$.id` by default). A 2xx is done; 408, 425, 429 and 5xx are tried again, honouring `Retry-After`; any other answer refuses the record and keeps at most 300 characters of it.
 
-**`file_out`** writes CSV or JSON Lines files into a folder, for a system that loads files: `path`, `format`, `columns` (for CSV), `rows_per_file`, and `sftp` to upload each closed file. A file is written as `.part` and renamed once whole; the folder's `manifest.json` lists each file with its rows and SHA-256.
+**`file_out`** writes CSV or JSON Lines files into a folder, for a system that loads files: `path`, `format`, `columns` (for CSV), `rows_per_file`, and `sftp` to upload each closed file. A file is written as `.part` and renamed once whole; the folder's `manifest.json` lists each file with its rows and SHA-256. The upload does the same on the server, so nothing there finds half a file under its name. An account that may write and not rename gets each file under its name at once.
 
 ## Plan, Dry Run, Load, Reconcile
 

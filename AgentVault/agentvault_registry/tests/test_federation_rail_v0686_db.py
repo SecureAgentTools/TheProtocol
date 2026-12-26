@@ -65,7 +65,7 @@ class _Mgr:
     async def probe_bundle_endpoint(self, url, **kw):
         return self.probe
 
-    async def fetch_remote_bundle(self, url, td):
+    async def fetch_remote_bundle(self, url, td, **kw):
         return "-----BEGIN CERTIFICATE-----\nstub\n-----END CERTIFICATE-----\n", "application/x-pem-file", None
 
     async def add_peer_bundle(self, td, body, format_hint=None):

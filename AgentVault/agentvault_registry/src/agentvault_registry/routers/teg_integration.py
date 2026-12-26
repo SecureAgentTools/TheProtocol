@@ -36,11 +36,14 @@ from sqlalchemy import bindparam, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 # Import get_current_agent for agent authentication
 from agentvault_registry.security import get_current_agent, require_agent_permission, enforce_agent_spend  # IRONKEY
+from agentvault_registry.security import own_act_of_the_caller
 from agentvault_registry.core.federation_auth import require_peer_registry_identity
+from agentvault_registry.core import peer_reader
 from agentvault_registry.core.peer_credentials import BOTH, EITHER, PartnerRefusal, PeerAddress, address_for, partner_refusal, peer_headers
 # P2-008: Event Store integration for attestation events
 from agentvault_registry.crud_agent_enhanced import emit_attestation_event, emit_reputation_changed_event
 from agentvault_registry.services import local_trust_updater  # EigenTrust++ Phase 2
+from agentvault_registry.services.agent_home_routes import asks_agent_home  # V0688 88-WA
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
@@ -1792,7 +1795,22 @@ class TEGAttestationResponse(BaseModel):
 
 # --- Utility Functions ---
 
-async def get_teg_token_for_agent(agent_id: int, agent_did: str) -> str:
+# V0688 88-LN: the one door to a ledger token says what the token is for. An account the registry keeps for itself (an organization's or a
+# listing's treasury, the exchange's gateway: identifiers.is_registry_account) gets a token only for one of two things: reading its balance,
+# or an act of the registry's own that has already checked who may ask. A door that names neither is refused for such an account, so a door
+# added later cannot reach one by forgetting to ask (V0687 asked at five doors by themselves).
+TOKEN_FOR_BALANCE = "read_balance"
+TOKEN_FOR_REGISTRY_ACT = "registry_act"
+_TOKEN_PURPOSES = (TOKEN_FOR_BALANCE, TOKEN_FOR_REGISTRY_ACT)
+
+
+def _own_act_purpose(request: Any, payer: Any) -> Optional[str]:
+    """V0688 88-GP: TOKEN_FOR_REGISTRY_ACT when the row that pays is the caller's own and the caller's verified token is an act of this
+    registry's (the exchange's gateway sending what it holds for others), else None, and the token door refuses a kept account."""
+    return TOKEN_FOR_REGISTRY_ACT if own_act_of_the_caller(request, payer) else None
+
+
+async def get_teg_token_for_agent(agent_id: int, agent_did: str, *, purpose: Optional[str] = None) -> str:
     """
     Get or create a TEG access token for an agent.
     
@@ -1808,9 +1826,14 @@ async def get_teg_token_for_agent(agent_id: int, agent_did: str) -> str:
     # V0687: this asks in an agent's name, so never in the name of an account of the ledger or of a developer's wallet (a developer
     # reaches the own wallet through routers/teg_integration_mtls). An organization's treasury and the exchange's gateway pass: the
     # registry pays from them.
-    from ..identifiers import is_no_agents_name
+    from ..identifiers import is_no_agents_name, is_registry_account
     if is_no_agents_name(agent_did):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This name is an account of the ledger, not an agent: no agent acts in it.")
+    if purpose is not None and purpose not in _TOKEN_PURPOSES:
+        raise ValueError(f"get_teg_token_for_agent: purpose must be one of {_TOKEN_PURPOSES}, not {purpose!r}")
+    if purpose is None and is_registry_account(agent_did):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This is an account the registry keeps itself: it pays and is paid through "
+                                                                         "the registry's own acts, and no agent acts in it.")
     # Check cache first using agent.id
     if agent_id in _teg_token_cache:
         token, expiry = _teg_token_cache[agent_id]
@@ -1971,7 +1994,7 @@ async def get_teg_balance(
 
     for attempt in range(max_attempts):
         # Get TEG JWT (from cache or fresh exchange)
-        teg_token = await get_teg_token_for_agent(current_agent.id, agent_did)
+        teg_token = await get_teg_token_for_agent(current_agent.id, agent_did, purpose=TOKEN_FOR_BALANCE)
         headers = prepare_teg_headers(teg_token)
 
         try:
@@ -2064,7 +2087,7 @@ async def _sync_balances_after_transfer(
     )
     recv_agent = recv_result.scalar_one_or_none()
     if recv_agent:
-        recv_teg_token = await get_teg_token_for_agent(recv_agent.id, receiver_did)
+        recv_teg_token = await get_teg_token_for_agent(recv_agent.id, receiver_did, purpose=TOKEN_FOR_BALANCE)
         recv_headers = prepare_teg_headers(recv_teg_token)
         recv_bal_resp = await client.get(
             f"{TEG_API_BASE_URL}{TEG_API_V1_PREFIX}/token/balance",
@@ -2324,7 +2347,7 @@ async def _teg_transfer_run(transfer_request: TEGTransferRequest, request: Reque
     sender_agent_did = purse_did
 
     # Get proper TEG JWT token (for the PURSE — the funding account)
-    teg_token = await get_teg_token_for_agent(purse_agent.id, purse_did)
+    teg_token = await get_teg_token_for_agent(purse_agent.id, purse_did, purpose=_own_act_purpose(request, purse_agent))
 
     # --- Cross-registry guard: reject transfers to agents on other registries ---
     receiver_did = transfer_request.receiver_agent_id
@@ -4801,6 +4824,10 @@ async def _resolve_receiver_registry(
         fed_meta = (card.card_data or {}).get('federation_metadata', {})
         source_registry = fed_meta.get('source_registry', '') or fed_meta.get('first_synced_from', '')
         if source_registry:
+            # V0688 88-WA: the registry a payment goes to must be of the DID's own family (the same question every route between registries asks)
+            from agentvault_registry.services import agent_home as _home
+            if not _home.payment_family_ok(receiver_did, source_registry):
+                return None, None
             # V0680 80-PT: the source names its registry by trust domain (services/peer_identity): a frame's own service identity
             # (spiffe://<td>/service/registry, which most mirrored cards carry) is that trust domain's frame row, and
             # /registry/<name> is the row answering to the name or to its signed card's name. The passes below matched the
@@ -5328,11 +5355,43 @@ async def _resolve_peer_registry_url(target_registry_id: str) -> Optional[str]:
     return None
 
 
+class _Arrival:
+    """What this frame's TEG holds of one incoming transfer (V0688 88-LN): `record` is its completed receiving row or None, `sender` and
+    `amount` the row's own, `why` the reason when there is nothing to emit from."""
+    __slots__ = ("record", "sender", "amount", "why")
+
+    def __init__(self, record=None, sender=None, amount=None, why="no_arrival_record"):
+        self.record, self.sender, self.amount, self.why = record, sender, amount, why
+
+
+async def _arrival_of(db: AsyncSession, transfer_id: str, receiver_did: str) -> _Arrival:
+    if not transfer_id or transfer_id == "unknown":
+        return _Arrival(why="no_transfer_id")
+    from agentvault_registry.services.forensic_readers import FrameReaders, ReadFailed
+    try:
+        rows = await FrameReaders(db).arrived(transfer_ids=[transfer_id])
+    except ReadFailed as e:
+        logger.warning(f"[CROSS-TEG-SYNC] the arrival of {transfer_id} could not be read, no event is emitted: {e}")
+        return _Arrival(why="arrival_not_readable")
+    row = next((r for r in rows if r.get("transfer_id") == transfer_id), None)
+    if row is None:
+        logger.warning(f"[CROSS-TEG-SYNC] this frame's TEG holds no completed receiving row of {transfer_id}: no event is emitted")
+        return _Arrival(why="no_arrival_record")
+    if row.get("receiver") != receiver_did:
+        logger.warning(f"[CROSS-TEG-SYNC] {transfer_id} arrived to another account than the one named: no event is emitted")
+        return _Arrival(why="arrived_to_another_account")
+    sender = row.get("sender") or ""
+    if not sender or sender == "unknown":
+        return _Arrival(record=row, why="sender_not_recorded")
+    return _Arrival(record=row, sender=sender, amount=row.get("amount"), why="emitted")
+
+
 @router.post(
     "/cross-teg-balance-sync",
     summary="Notify this registry that an agent received a cross-TEG credit",
     tags=["Federation"]  # §pass56 PR-6: TitleCase
 )
+@asks_agent_home("sender_did")
 async def cross_teg_balance_sync(
     notification: dict,
     db: AsyncSession = Depends(get_db),
@@ -5350,6 +5409,10 @@ async def cross_teg_balance_sync(
 
     if not agent_did:
         raise HTTPException(status_code=400, detail="agent_did is required")
+    # V0688 88-WA (F15): the event this notice may write is in the SENDER's name, so the sender is an agent of the registry that calls (or of its
+    # operator): nobody else's word puts an event under another registry's agent. The credited agent is ours (looked up below), as before.
+    from agentvault_registry.services import agent_home as _home
+    await _home.require(db, _peer_identity, notification.get("sender_did"), route="cross-teg-balance-sync", placed=True)
 
     logger.info(f"[CROSS-TEG-SYNC] Received balance sync notification for {agent_did} (transfer={transfer_id})")
 
@@ -5362,6 +5425,11 @@ async def cross_teg_balance_sync(
         logger.warning(f"[CROSS-TEG-SYNC] Agent {agent_did} not found locally — may be federated-only")
         return {"status": "skipped", "reason": "agent_not_local"}
 
+    # V0688 88-LN: what this endpoint emits is what this frame's own ledger holds of the transfer, never what the peer's body says of it.
+    # The TEG's completed receiving row names the account the units came from, the receiver and the amount; no row (the transfer did
+    # not arrive here, or arrived to someone else), no event. The idempotency key below stays the one the sender's registry uses.
+    arrival = await _arrival_of(db, transfer_id, agent_did)
+
     # §PlanB-②: emit a Δ-neutral RESOLUTION ANCHOR unconditionally — BEFORE the
     # balance query below. That query (TEG /token/balance, 5s) times out under load;
     # its 200-gate previously suppressed the only id-bearing receiver emit, leaving
@@ -5370,7 +5438,7 @@ async def cross_teg_balance_sync(
     # skip_in_projection=true (projection skips it) AND carries no amount → ZERO supply
     # impact; by-transaction(transfer_id) now resolves the receive leg regardless of
     # whether the balance sync below succeeds.
-    if transfer_id and transfer_id != "unknown":
+    if arrival.record is not None and transfer_id and transfer_id != "unknown":
         try:
             from agentvault_registry.event_emitter import get_event_emitter as _gee
             _anchor = _gee()
@@ -5391,7 +5459,7 @@ async def cross_teg_balance_sync(
 
     # Query our own TEG for the agent's authoritative balance
     try:
-        teg_token = await get_teg_token_for_agent(agent.id, agent_did)
+        teg_token = await get_teg_token_for_agent(agent.id, agent_did, purpose=TOKEN_FOR_BALANCE)
         headers = prepare_teg_headers(teg_token)
         async with httpx.AsyncClient(verify=get_httpx_verify()) as client:
             bal_resp = await client.get(
@@ -5412,8 +5480,8 @@ async def cross_teg_balance_sync(
                 # f037: Emit TokensTransferred with SAME idempotency key as sender.
                 # EventStore deduplicates — if sender already emitted, this is a no-op (409).
                 # If sender's emit failed, this one lands → guaranteed exactly-once.
-                sender_did = notification.get("sender_did", "")
-                amount = notification.get("amount", "0")
+                sender_did = arrival.sender
+                amount = arrival.amount
                 if sender_did and amount:
                     try:
                         from agentvault_registry.event_emitter import get_event_emitter
@@ -5436,7 +5504,8 @@ async def cross_teg_balance_sync(
                     except Exception as emit_err:
                         logger.warning(f"[CROSS-TEG-SYNC] Event emission failed (non-fatal): {emit_err}")
 
-                return {"status": "synced", "agent_did": agent_did, "new_balance": agent.liquid_balance}
+                return {"status": "synced", "agent_did": agent_did, "new_balance": agent.liquid_balance,
+                        "event": "emitted" if (sender_did and amount) else arrival.why}
             else:
                 logger.error(f"[CROSS-TEG-SYNC] TEG balance query failed: {bal_resp.status_code}")
                 return {"status": "error", "reason": f"TEG returned {bal_resp.status_code}"}
@@ -5609,7 +5678,7 @@ async def _sync_cross_registry_balances(
         # mtls_client_kwargs (which svid_client.get_client_cert_config()
         # already populates with cert + verify). Double-keyword → TypeError.
         # The svid_client path is the canonical mTLS pattern; trust it.
-        async with httpx.AsyncClient(**mtls_client_kwargs) as mtls_client:
+        async with peer_reader.client("teg_balance_sync_notice", cls="A1", mode="row", **mtls_client_kwargs) as mtls_client:
             sync_resp = await mtls_client.post(
                 f"{target_reg_url}/api/v1/teg/cross-teg-balance-sync",
                 json={
@@ -7002,7 +7071,7 @@ async def _fx_gateway_spot(db: AsyncSession, src_ccy: str, dst_ccy: str) -> Opti
     payload = hit[1] if hit and (_t.time() - hit[0]) < _FX_RATE_TTL else None
     if payload is None:
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0)) as _c:
+            async with peer_reader.client("fx_gateway_rates", cls="D1", mode="row", timeout=httpx.Timeout(6.0, connect=4.0)) as _c:
                 _rr = await _c.get(url)
             payload = _rr.json() if _rr.status_code == 200 else None
         except Exception as _e:  # noqa: BLE001
@@ -7081,7 +7150,7 @@ async def fx_rate_public(request: Request, db: AsyncSession = Depends(get_db)):
             if _proxy:
                 _url = _proxy if _proxy.endswith("/fx/rate") else f"{_proxy}/api/v1/teg/fx/rate"
                 try:
-                    async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0)) as _c:
+                    async with peer_reader.client("fx_rate_proxy", cls="D1", mode="row", timeout=httpx.Timeout(6.0, connect=4.0)) as _c:
                         _rr = await _c.get(_url)
                     if _rr.status_code == 200:
                         _payload = _rr.json()
@@ -7200,7 +7269,7 @@ async def fx_rates_public(request: Request, db: AsyncSession = Depends(get_db)):
             if _proxy:
                 _url = _proxy if _proxy.endswith("/fx/rates") else f"{_proxy}/api/v1/teg/fx/rates"
                 try:
-                    async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0)) as _c:
+                    async with peer_reader.client("fx_rates_proxy", cls="D1", mode="row", timeout=httpx.Timeout(6.0, connect=4.0)) as _c:
                         _rr = await _c.get(_url)
                     if _rr.status_code == 200:
                         _payload = _rr.json()
@@ -7915,7 +7984,8 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{e} {NO_FUNDS_MOVED}")
 
     # Step 2: Get TEG auth token
-    teg_token = await get_teg_token_for_agent(purse_agent.id, sender_did)  # §V3: cache-key on the purse
+    teg_token = await get_teg_token_for_agent(purse_agent.id, sender_did,  # §V3: cache-key on the purse
+                                              purpose=_own_act_purpose(request, purse_agent))
 
     # Step 3: Build cross-TEG transfer request
     transfer_id = str(uuid.uuid4())
@@ -8653,8 +8723,27 @@ async def _fx_local_ledger_state() -> Dict[str, Any]:
     return out
 
 
+_DEPOSIT_REFERENCE = re.compile(r"agdep:[0-9a-fA-F-]{36}")
+
+
+def deposit_reference(memo) -> str:
+    """The deposit reference of an AGORA passport buy (`agdep:<order id>`, the order id a uuid) when the memo a route was asked to carry is
+    exactly that; "" for any other text. Only that exact form rides to the route's last leg: it fits the memo columns of every leg with
+    room to spare (a leg's text is at most 100 characters; attached_message holds 256), so the reference is never cut."""
+    m = memo if isinstance(memo, str) else ""
+    return m if _DEPOSIT_REFERENCE.fullmatch(m) else ""
+
+
+def route_leg_memo(route_id: str, leg: str, memo: str = "") -> str:
+    """The text of one leg of a route: `fxroute:<route>:<leg>`, and after a space the deposit reference when the route carries one
+    (`fxroute:<route>:egress agdep:<order>`), so the receiving side finds the payment of an order by its reference. Any other memo:
+    the leg's own text, as before."""
+    ref = deposit_reference(memo)
+    return f"fxroute:{route_id}:{leg} {ref}" if ref else f"fxroute:{route_id}:{leg}"
+
+
 async def _fx_route_local_egress(db: AsyncSession, router_agent, router_did: str,
-                                 receiver_did: str, amount: str, route_id: str):
+                                 receiver_did: str, amount: str, route_id: str, memo: str = ""):
     """LOCAL terminus (AGORA, 2026-06-12): the route's final receiver is homed on
     THIS registry (a mainframe-resident agent — e.g. the AGORA Passport deposit
     gateway, or a sovereign agent). Historically FX routes only terminated on
@@ -8676,7 +8765,7 @@ async def _fx_route_local_egress(db: AsyncSession, router_agent, router_did: str
         headers = {**prepare_teg_headers(teg_token), "Idempotency-Key": key}
     except Exception as e:  # noqa: BLE001 — nothing was posted
         return False, _LegError(str(e)[:200], nothing_moved=True), None, None
-    body = {"receiver_agent_id": receiver_did, "amount": amt, "message": f"fxroute:{route_id}:egress-local"}
+    body = {"receiver_agent_id": receiver_did, "amount": amt, "message": route_leg_memo(route_id, "egress-local", memo)}
     ambiguous, why = False, ""
     for i, delay in enumerate((0.0,) + _fx_leg_resolve_delays()):
         if delay:
@@ -9007,7 +9096,7 @@ async def _fx_route_hop_execute_inner(
                             f"(its card has not propagated here)"
                             + (f" {_FX_COMPENSATED_MARK} {NOT_DELIVERED}" if _did_refund else _uncompensated_note())))
             ok, err, credited, tx = await _fx_route_local_egress(
-                db, router_agent, local_router, final_receiver_did, amount, route_id)
+                db, router_agent, local_router, final_receiver_did, amount, route_id, memo)
             if not ok and not _leg_moved_nothing(err):
                 # §REPATLANE-2 (V0603): the egress's outcome is still not known after asking again under its own key, so
                 # it may have paid the receiver: nothing is refunded. Before a conversion the route parks here for the
@@ -9018,7 +9107,7 @@ async def _fx_route_hop_execute_inner(
                                                  currency=local_ccy, parked_at_did=local_router, phase="egress_unknown",
                                                  origin_teg_id=origin_teg_id or None,
                                                  origin_registry_id=origin_registry_id or None,
-                                                 receiver_did=final_receiver_did,
+                                                 receiver_did=final_receiver_did, memo=deposit_reference(memo),
                                                  note=f"the local egress's outcome is not known: {err}")
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                                     detail=(f"FX route local egress {OUTCOME_UNKNOWN}: nothing refunded, held "
@@ -9042,7 +9131,7 @@ async def _fx_route_hop_execute_inner(
         ok, err, credited, tx = await _fx_route_1to1_2pc(
             db, sender_agent=router_agent, sender_did=local_router, receiver_did=final_receiver_did,
             amount=amount, target_teg_id=rtid, target_registry_id=rrid, target_peer=recv_peer,
-            memo=f"fxroute:{route_id}:egress")
+            memo=route_leg_memo(route_id, "egress", memo))
         if not ok and _leg_moved_nothing(err):
             # §REPATLANE-3 (V0604): the two-phase egress provably never ran (refused at prepare, or no attempt ever
             # connected): this frame's own currency is still at its @fx_router, the boundary the local egress refunds at
@@ -9158,7 +9247,7 @@ async def _fx_route_hop_execute_inner(
             db, route_id=route_id, origin_did=origin_did, amount=fx_credited, currency=dest_ccy,
             parked_at_did=gd_router, phase="post_conversion_remote",
             origin_teg_id=origin_teg_id or None, origin_registry_id=origin_registry_id or None,
-            receiver_did=final_receiver_did)
+            receiver_did=final_receiver_did, memo=deposit_reference(memo))
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail=(f"FX route: egress delegation to {gd_reg} failed post-conversion; "
                                     f"{fx_credited} {dest_ccy} parked at {gd_router} (route_id={route_id})"))
@@ -9572,7 +9661,7 @@ async def _fx_route_origin_reserve(
             db, route_id=route_id, origin_did=sender_did, amount=fx_credited,
             currency=dest_ccy, parked_at_did=gd_router, phase="post_conversion_remote",
             origin_teg_id=_get_local_teg_id(), origin_registry_id=_get_local_registry_id(),
-            receiver_did=xfer_req.receiver_did,
+            receiver_did=xfer_req.receiver_did, memo=deposit_reference(xfer_req.message),
             # V0686 86-DS: what was given for it and for which payment, as a held swap's note says it (services/transfer_records.py reads it)
             note=f"converted from {amount} {local_ccy} and not delivered by {gd_reg}; memo {xfer_req.message or ''}")
         # §FXEGRESS — count it. Once the streak hits the threshold the NEXT origination is
@@ -9661,6 +9750,79 @@ async def fx_ledger_state(request: Request, _peer_identity: str = Depends(requir
     return await _fx_local_ledger_state()
 
 
+# V0688 88-LN: the first hop of a route is entered by the registry whose agent paid the ingress; this frame's TEG holds that credit.
+FX_HOP_INGRESS_WINDOW = timedelta(days=7)
+
+
+async def _fx_hop_ingress_credit(db: AsyncSession, route_id: str, amount: str) -> dict:
+    """The completed ingress credit of `route_id` at this frame's local @fx_router, as this frame's TEG holds it: the account it came
+    from (`sender`), the TEG that sent it and what it booked (`credited`). A route whose credit is not there, is smaller than the
+    amount the peer asks to move, or cannot be read is refused 409/503 before anything moves."""
+    from agentvault_registry.services.forensic_readers import FrameReaders, ReadFailed
+    router_did = _fx_route_local_router_did()
+    memo = f"fxroute:{route_id}:ingress"
+    now = datetime.now(timezone.utc)
+    try:
+        rows = await FrameReaders(db).arrived(receiver=router_did, memos=[memo], since=now - FX_HOP_INGRESS_WINDOW, until=now)
+    except ReadFailed as e:
+        logger.warning(f"[FX-ROUTE-HOP] route={route_id}: the ledger's record of the ingress could not be read: {e}")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail=f"FX route refused: this frame's ledger could not be read for the credit of the route {NO_FUNDS_MOVED}")
+    mine = [r for r in rows if r.get("memo") == memo and r.get("receiver") == router_did]
+    try:
+        asked = Decimal(str(amount))
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"FX route refused: the amount is not a number {NO_FUNDS_MOVED}")
+    credited = sum((Decimal(str(r["credited"])) for r in mine if r.get("credited") is not None), Decimal("0"))
+    if not mine or asked <= 0 or credited < asked:
+        logger.warning(f"[FX-ROUTE-HOP] route={route_id}: this frame's ledger holds {credited} of the route's ingress, {asked} is asked: refused")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"FX route refused: this frame's ledger holds no credit of this route that covers the amount {NO_FUNDS_MOVED}")
+    senders = {r.get("sender") for r in mine}
+    if len(senders) != 1 or not next(iter(senders)) or "unknown" in senders:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"FX route refused: this frame's ledger does not name the one account the credit came from {NO_FUNDS_MOVED}")
+    return {"sender": mine[0]["sender"], "source_teg_id": mine[0].get("source_teg_id") or "", "credited": str(credited)}
+
+
+async def _fx_hop_replay(db: AsyncSession, route_id: str, presenter: str):
+    """A route presented before: the first answer again (the same peer only), moving nothing; None when the route is new here."""
+    row = (await db.execute(text("SELECT presenter, settled_at, status_code, answer FROM fx_route_hop_claims WHERE route_id = :r"),
+                            {"r": route_id})).first()
+    if row is None:
+        return None
+    if (row.presenter or "") != (presenter or ""):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"FX route refused: this route was presented to this frame by another registry {NO_FUNDS_MOVED}")
+    if row.settled_at is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"FX route: this route was presented before and has not ended here; nothing is paid twice {NO_FUNDS_MOVED}")
+    answer = row.answer if isinstance(row.answer, dict) else {}
+    if int(row.status_code or 500) == 200:
+        return answer
+    raise HTTPException(status_code=int(row.status_code or 500), detail=answer.get("detail") or "the route ended in an error here")
+
+
+async def _fx_hop_claim(db: AsyncSession, route_id: str, presenter: str) -> None:
+    """Take the route: one presentation owns it. Two at once: the second is refused, the first runs."""
+    got = (await db.execute(text("INSERT INTO fx_route_hop_claims (route_id, presenter) VALUES (:r, :p) ON CONFLICT (route_id) DO NOTHING "
+                                 "RETURNING route_id"), {"r": route_id, "p": presenter or ""})).first()
+    await db.commit()
+    if got is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"FX route: this route was presented to this frame at the same time; nothing is paid twice {NO_FUNDS_MOVED}")
+
+
+async def _fx_hop_settle(db: AsyncSession, route_id: str, status_code: int, answer: dict) -> None:
+    try:
+        await db.rollback()          # whatever the route left open: the claim's answer is written on its own
+        await db.execute(text("UPDATE fx_route_hop_claims SET settled_at = now(), status_code = :c, answer = CAST(:a AS jsonb) "
+                              "WHERE route_id = :r"), {"r": route_id, "c": int(status_code), "a": json.dumps(answer, default=str)})
+        await db.commit()
+    except Exception as e:  # noqa: BLE001  the route's own answer goes on; a claim left running refuses a repeat, which is the safe side
+        logger.error(f"[FX-ROUTE-HOP] route={route_id}: the claim's answer could not be written: {e}")
+
+
 @router.post("/fx/route-hop", summary="Internal: continue a cross-currency FX route (federation-authed)")
 @limiter.limit("600/minute")
 async def fx_route_hop(
@@ -9685,12 +9847,32 @@ async def fx_route_hop(
     logger.info(f"[FX-ROUTE-HOP] peer={_peer_identity} route={req.route_id} → "
                 f"{req.final_receiver_did} amount={req.amount} budget={req.hop_budget} "
                 f"origin_agent={req.origin_agent_spiffe or '-'}")
-    return await _fx_route_hop_execute(
-        db, route_id=req.route_id, final_receiver_did=req.final_receiver_did, amount=req.amount,
-        hop_budget=req.hop_budget, origin_did=req.origin_did, origin_frame=req.origin_frame,
-        memo=req.memo, origin_agent_spiffe=req.origin_agent_spiffe,
-        origin_teg_id=req.origin_teg_id, origin_registry_id=req.origin_registry_id,
-        post_conversion=bool(req.post_conversion), presenter=_peer_identity)
+    # V0688 88-LN: what a peer says of a route is a claim. A repeat of a route presented before gets that first answer back and moves
+    # nothing; a first hop is paid only when this frame's own ledger holds its credit, and refunds the account that credit came from
+    # as the ledger recorded it, never the one the body names.
+    replay = await _fx_hop_replay(db, req.route_id, _peer_identity)
+    if replay is not None:
+        return replay
+    origin_did, origin_teg_id = req.origin_did, req.origin_teg_id
+    if not req.post_conversion:
+        credit = await _fx_hop_ingress_credit(db, req.route_id, req.amount)
+        origin_did, origin_teg_id = credit["sender"], credit.get("source_teg_id") or req.origin_teg_id
+    await _fx_hop_claim(db, req.route_id, _peer_identity)
+    try:
+        out = await _fx_route_hop_execute(
+            db, route_id=req.route_id, final_receiver_did=req.final_receiver_did, amount=req.amount,
+            hop_budget=req.hop_budget, origin_did=origin_did, origin_frame=req.origin_frame,
+            memo=req.memo, origin_agent_spiffe=req.origin_agent_spiffe,
+            origin_teg_id=origin_teg_id, origin_registry_id=req.origin_registry_id,
+            post_conversion=bool(req.post_conversion), presenter=_peer_identity)
+    except HTTPException as e:
+        await _fx_hop_settle(db, req.route_id, e.status_code, {"detail": e.detail})
+        raise
+    except BaseException:
+        await _fx_hop_settle(db, req.route_id, 500, {"detail": "the route ended in an error here; read /fx/route/status"})
+        raise
+    await _fx_hop_settle(db, req.route_id, 200, out)
+    return out
 
 
 # ── op→op FX route ops surface (admin desk: status + residue sweep) ───────────
@@ -9705,7 +9887,7 @@ async def _fx_router_liquid(db: AsyncSession):
     if agent is None:
         return (router_did, None, None)
     try:
-        token = await get_teg_token_for_agent(agent.id, router_did)
+        token = await get_teg_token_for_agent(agent.id, router_did, purpose=TOKEN_FOR_BALANCE)
         client = _get_teg_client()
         resp = await client.get(f"{TEG_API_BASE_URL}{TEG_API_V1_PREFIX}/token/balance",
                                 headers=prepare_teg_headers(token), timeout=10.0)
@@ -9855,16 +10037,21 @@ async def _record_fx_dead_letter(db: AsyncSession, *, route_id: str, origin_did:
                                  swap_stage: Optional[str] = None, dest_teg_id: Optional[str] = None,
                                  dest_registry_id: Optional[str] = None,
                                  cross_root: Optional[Dict[str, str]] = None,
-                                 began: Optional[datetime] = None) -> None:
+                                 began: Optional[datetime] = None, memo: Optional[str] = None) -> None:
     """Idempotently record funds parked at @fx_router by a failed-compensation route so the
     fx_router_keeper can refund the original sender (true auto-refund). One row per route_id;
     best-effort — NEVER raise into the hot path (the route already failed; this is bookkeeping).
     §FXSELFHEAL: receiver_did is captured AT PARKING TIME so remote recovery never needs the
     EventStore join (whose admin search caps at 1000 rows — the 08-04 near-miss).
     V0685 85-B2: `cross_root` (a held swap into a frame of a partner root) is written beside it; absent, the row is
-    written as before. V0686 86-TX: `began`, for a row written long after its swap: the time its legs are looked for."""
+    written as before. V0686 86-TX: `began`, for a row written long after its swap: the time its legs are looked for.
+    F8: `memo`, the deposit reference (`agdep:<order id>`) the route carried to its last leg, kept so a re-delivery pays with the same
+    text; absent, the row is written as before."""
     try:
         _at = {"began": began} if began else {}
+        _m_col, _m_val, _m = ("", "", {})
+        if memo:
+            _m_col, _m_val, _m = ", memo", ", :memo", {"memo": str(memo)[:64]}
         _cr_col, _cr_val, _cr = "", "", {}
         if cross_root:
             _cr_col, _cr_val = ", cross_root", ", CAST(:cross_root AS JSONB)"
@@ -9874,14 +10061,14 @@ async def _record_fx_dead_letter(db: AsyncSession, *, route_id: str, origin_did:
             INSERT INTO fx_route_dead_letters
                 (id, route_id, origin_did, origin_teg_id, origin_registry_id, amount, currency,
                  parked_at_did, phase, status, retries, receiver_did, last_error, created_at,
-                 swap_stage, dest_teg_id, dest_registry_id{_cr_col})
+                 swap_stage, dest_teg_id, dest_registry_id{_cr_col}{_m_col})
             VALUES (:id, :route_id, :origin_did, :otid, :orid, :amount, :ccy,
                     :parked, :phase, 'pending', 0, :receiver, :note, {":began" if began else "now()"},
-                    :stage, :dtid, :drid{_cr_val})
+                    :stage, :dtid, :drid{_cr_val}{_m_val})
             ON CONFLICT (route_id) DO NOTHING
             RETURNING id
             """
-        ), {**_cr, **_at, "id": str(uuid.uuid4()), "route_id": route_id, "origin_did": origin_did,
+        ), {**_cr, **_at, **_m, "id": str(uuid.uuid4()), "route_id": route_id, "origin_did": origin_did,
             "otid": origin_teg_id, "orid": origin_registry_id, "amount": str(amount),
             "ccy": currency, "parked": parked_at_did, "phase": phase,
             "receiver": receiver_did, "note": (note or None) and str(note)[:480],
@@ -10595,7 +10782,7 @@ async def _fund_agent_from_treasury_internal(
                         if agent2:
                             bal_resp = await client.get(
                                 f"{TEG_API_BASE_URL}{TEG_API_V1_PREFIX}/token/balance",
-                                headers={"Authorization": f"Bearer {await get_teg_token_for_agent(agent2.id, agent2.did)}"},
+                                headers={"Authorization": f"Bearer {await get_teg_token_for_agent(agent2.id, agent2.did, purpose=TOKEN_FOR_BALANCE)}"},
                                 timeout=5.0
                             )
                             if bal_resp.status_code == 200:
@@ -10858,7 +11045,7 @@ class CrossTEGTreasuryFundRequest(BaseModel):
     )
     amount: str = Field(..., description="Amount to transfer, in the frame's unit (string for precision)")
     reason: str = Field(
-        default="cross_teg_fund",
+        default="cross_teg_fund", max_length=64,   # V0688 87-FU: a tag; the TEG's transaction row and its message hold it in a column of 256 with the ids
         description="Reason: cross_teg_fund, liquidity_provision, settlement, fiat_routed_settle"
     )
     # PB-2 (2026-05-09): caller-supplied correlation_id for idempotency

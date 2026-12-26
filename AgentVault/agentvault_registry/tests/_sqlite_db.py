@@ -30,6 +30,24 @@ def _inet(_type, _compiler, **_kw):
     return "TEXT"
 
 
+class _Savepoint:
+    """What AsyncSession.begin_nested answers: `async with` it, and `rollback` gives back inside the block what was done since it began."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    async def __aenter__(self):
+        self.sync = self.session.begin_nested()
+        self.sync.__enter__()
+        return self
+
+    async def __aexit__(self, *error):
+        return self.sync.__exit__(*error)
+
+    async def rollback(self):
+        self.sync.rollback()
+
+
 class AsyncSessionShim:
     """The AsyncSession methods the routers await, over a synchronous Session."""
 
@@ -53,6 +71,9 @@ class AsyncSessionShim:
 
     async def delete(self, obj):
         self.sync.delete(obj)
+
+    def begin_nested(self):
+        return _Savepoint(self.sync)
 
     async def flush(self, *a, **k):
         self.sync.flush(*a, **k)

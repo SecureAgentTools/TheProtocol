@@ -9776,6 +9776,8 @@ async def test_flow(
         "flow_federation_suite_critical_complete": (
             "flow_federation_suite", "test_federation_suite_critical_flow",
         ),
+        # V0687 87-TS: the federation suite between two networks that hold a treaty (refuses itself anywhere else, and on production)
+        "flow_treaty_suite_complete": ("flow_treaty_suite", "test_treaty_suite_flow"),
         # V0677 77-RT: the regulator frame suite (api_tests/regulator_frame.py); the MCP tester runs it only on a regulator frame
         "flow_regulator_frame_complete": ("flow_regulator_frame", "test_regulator_frame_flow"),
         "flow_webhook_delivery_complete": ("flow_webhook_delivery", "test_webhook_delivery_flow"),

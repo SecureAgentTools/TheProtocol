@@ -54,6 +54,7 @@ from ..config import settings
 from ..crud.crud_enforcement import DEFAULT_POLICY_JSON
 from ..es_ssl_helper import get_httpx_verify
 from ..event_emitter import get_event_emitter
+from ..identifiers import is_kept_account, not_a_kept_account
 from ..models import Agent, Developer
 from ..teg_client import get_teg_client
 from . import slash_steps
@@ -318,7 +319,8 @@ def cascade_statement(agent: Any):
             .where(Agent.creator_developer_id == agent.creator_developer_id,
                    Agent.did != agent.did,
                    Agent.status != "revoked",
-                   Agent.did.notlike(SYSTEM_DID_PREFIX + "%"))
+                   Agent.did.notlike(SYSTEM_DID_PREFIX + "%"),
+                   not_a_kept_account(Agent.did))               # V0688 88-LN: an organization's or a listing's treasury is no one's agent
             .order_by(held.desc(), Agent.created_at.asc(), Agent.id.asc())
             .limit(CASCADE_MAX_AGENTS))
 
@@ -333,7 +335,7 @@ async def cascade_agents(db, agent: Any) -> Tuple[Optional[str], List[Any]]:
     # the statement's rule, applied again where it is read: the order is part of the rule, whatever answered the query
     rows = [a for a in rows
             if a.did != agent.did and (getattr(a, "status", None) or "active") != "revoked"
-            and not str(a.did).startswith(SYSTEM_DID_PREFIX)
+            and not str(a.did).startswith(SYSTEM_DID_PREFIX) and not is_kept_account(a.did)
             and getattr(a, "creator_developer_id", None) == agent.creator_developer_id]
     rows.sort(key=lambda a: (-_held(a), _created(a), getattr(a, "id", 0) or 0))
     return None, rows[:CASCADE_MAX_AGENTS]

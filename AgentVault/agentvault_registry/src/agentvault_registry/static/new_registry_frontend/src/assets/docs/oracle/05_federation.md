@@ -115,6 +115,8 @@ To show any peer's card in a browser without a cross-origin request, a registry 
 
 Every registry exports the registry cards it holds, so a card travels beyond its direct peers. The fan-out only ever writes rows of type `discovered` (registries this one cannot dial directly) and never overwrites a card that was synced first-hand. A registry's own children are synced directly, so an older relayed copy of their card can never replace a fresh one.
 
+A row the fan-out (or the topology walk) writes is known by its contact address (`admin@local` or `bfs-discovered@theprotocol.cloud`), whatever its type, and is no administrator's row: it is dialled only through the outbound guard (public addresses, pinned; a name on this host at the host's own public address on the console or the federation port, and that address on any other port is refused), it receives no network headers, and it is written only for a node this registry reached (the fan-out reads the node's public registry config once before it writes the row). A federation administrator confirms a row with `PUT /api/v1/federation/peers/{id}` and `{"confirm": true}`: it then carries the administrator's address, a `discovered` row becomes `direct_peer`, and it is dialled like every row an administrator set.
+
 ### A peer is named by its card, not by its container
 
 The fan-out exports every active peer's cached card to every direct peer, and a receiver creates a row for a name it has not seen. That has one sharp edge: a name that is only an infrastructure label (a container name, a DNS alias, an internal slug) could enter the peer table as if it were a registry and spread from there. Deleting it locally would not help, because the next fan-out cycle would bring it back from a neighbour.
@@ -258,6 +260,21 @@ What deliberately does **not** travel:
 ::: info A field the exporter starts to derive reaches nobody until the cards move
 The pull skips quiet peers with three checks (the cursor, the watermark and the daily digest), and all three look at stored rows. A field that the exporting registry newly derives changes no stored row. Two things handle that: the watermark publishes the export format's version (`CARD_EXPORT_VERSION`), and a puller that sees a new version re-reads the peer from the beginning; and the ingest applies a newly present bond, flare or track-record block even when the card's timestamp did not move. When a value changes for real, the home registry touches the card, and the new timestamp carries it.
 :::
+
+## Which registry may speak for which agent
+
+A call between registries that names an agent is accepted from the registry the agent belongs to, or from the frame of the operator the agent belongs to, and from no other registry. A registry cannot place an order, relay a message, block, vouch or ask for a certificate for an agent that is not its own, and no registry can do any of that for an agent that lives on the registry being asked.
+
+Which registry an agent belongs to is settled in one place, in this order:
+
+1. **The agent lives here.** An agent registered on this registry belongs to it: no peer may speak for it on any route between registries.
+2. **The card it was first taken from.** The first registry that presented the card of an agent here is where the agent was measured. A later copy from another registry does not move it. A first card is only stored for an agent of the presenter's own family, or relayed with a claim that is in the family the agent's DID names; a name that is a ledger, a wallet or a treasury is never an origin.
+3. **What the route itself recorded.** A bid, a held entry or a room seat names the registry it was taken from.
+4. **The family the DID names.** When nothing else places an agent, a registry of the trust domain in the agent's DID may speak for it, and each such answer is counted and logged.
+
+When none of these answers, the call is refused. A refused call answers 403 with one sentence and changes nothing. A registry of another network is refused on every one of these routes, whatever its treaty allows elsewhere.
+
+A registry that has just joined may be refused for an agent until the card of that agent has reached this registry; it clears at the next sync cycle. `AGENT_HOME_MODE` is `enforce` only where that word is written; unset, `shadow` and every other word read `shadow`. In `shadow` every answer is still counted (`federation_agent_home_checks_total`) and logged, and the call goes through as before.
 
 ## Peer trust: the opinion each registry forms for itself
 
@@ -420,7 +437,7 @@ Between two frames (EU and ASIA on the production network), federation has more 
 
 - **SPIFFE bundle exchange** between the two trust domains, so each frame's gateways can verify the other frame's certificates.
 - **An FX pool for the two units.** Each frame keeps a reserve of its own unit (`@fx_reserve`) and publishes its rates (`GET /api/v1/teg/fx/rates`). A transfer from one unit to the other pays into the sender frame's reserve and out of the receiver frame's reserve, priced on a constant-product curve over both reserves (`FX_RATE_MODE=pool`): equal reserves give a spot rate of one to one, and a larger transfer moves the rate against itself. Each leg is a transfer inside one frame, so each frame's supply still balances on its own. The production frames run it (`fx_enabled` true on EU and ASIA).
-- **Event replication.** Each event store pulls the other frame's events into a separate audit table, deduplicated by the source event's id. Those events never enter its own ledger. Chapter 18 explains what reads them.
+- **Event replication.** Each event store pulls the other frame's events into a separate audit table, deduplicated by the source event's id: every event, or with the store's `CROSS_FRAME_COPY_MODE` at `read` only the types the registries read (it is `all` unless changed). Those events never enter its own ledger. Chapter 18 explains what reads them and what the setting changes.
 - **The wrapped-unit bridge**, once a second way to move value between frames (units locked on one frame, wrapped units issued on the other), is retired since V0651: its routes answer `410 Gone` on every registry, and the frames move value between them through the FX pool.
 - **A network licence on both sides**, a certificate the network's genesis signs (see *The Network Licence* below), and **an admission key issued by the frame that admits the peer** (see *Frame licences*). Frame-to-frame federation is still a relationship between equals, but a peer is admitted with credentials, not by configuration.
 

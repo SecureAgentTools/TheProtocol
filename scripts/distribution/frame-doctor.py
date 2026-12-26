@@ -220,6 +220,9 @@ def checks(a):
                        ("ss", "install iproute2"), ("ip", "install iproute2"), ("openssl", "install openssl")):
         if not shutil.which(tool):
             problems.append(f"`{tool}` is not on PATH: {hint}.")
+    if not shutil.which("curl"):   # the runner's one use of it: SPIRE's own API, for a certificate request (agent_certificate.py)
+        notes.append("`curl` is not on PATH: a frame runner (--with-runner) needs it to have a certificate signed for a key "
+                     "that an agent made itself, for example in a TPM. Everything else works without it.")
     if sys.version_info < (3, 10):
         problems.append(f"python3 is {sys.version.split()[0]}; the frame driver needs 3.10 or newer.")
     if importlib.util.find_spec("docker") is None:   # §EXTTEST (beta.26): the driver imports the Python Docker SDK

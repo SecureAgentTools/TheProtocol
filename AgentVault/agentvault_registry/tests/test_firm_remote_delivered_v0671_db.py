@@ -102,8 +102,15 @@ async def two(monkeypatch, tmp_path):
 
     def fed_config(target):
         return {"transport": httpx.ASGITransport(app=apps[target.rstrip("/")]), "base_url": target}, {}
+
+    real_client = guild.peer_reader.client
+
+    def reader_client(site, *, cls, mode, **cfg):
+        """The bounded reader over the other registry's app: the config's transport goes in as the reader's connection layer."""
+        return real_client(site, cls=cls, mode=mode, inner=cfg.pop("transport"), **cfg)
     monkeypatch.setattr(guild, "_resolve_peer_url", resolve)
     monkeypatch.setattr(guild, "_fed_client_config", fed_config)
+    monkeypatch.setattr(guild.peer_reader, "client", reader_client)
     monkeypatch.setattr(guild, "_self_public_url", lambda: HOST)
 
     ns = type("W", (), {})()

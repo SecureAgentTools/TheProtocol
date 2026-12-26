@@ -14,6 +14,7 @@ from ...core.error_handling import TEGException, ErrorCode, agent_not_found_erro
 from ...core.supply_guard import refuse_nonzero_opening_balance  # §MONEY-R35
 from ...core.suspension import SUSPENDED  # V0682 82-S1
 from ...database.db_session import get_db
+from ...database.row_locks import lock_profile, releases_locks
 from ...database.crud import AgentCRUD
 from ...database.models import AgentTEGProfile, TEGTransaction, TEGAttestationLog
 from pydantic import BaseModel, Field
@@ -46,6 +47,7 @@ logger = get_logger(__name__)
     }
 )
 @log_performance("initialize_teg_account")
+@releases_locks
 async def initialize_teg_account(
     request: AgentInitializationRequest,
     is_admin: Annotated[bool, Security(verify_admin_token)],
@@ -113,7 +115,8 @@ async def initialize_teg_account(
                 )
             
             # Create agent profile
-            new_agent = AgentCRUD.get_or_create(db, request.agent_id)
+            AgentCRUD.get_or_create(db, request.agent_id)
+            new_agent = lock_profile(db, request.agent_id)
             
             # Set initial values (get_or_create returns existing if found)
             if new_agent.token_balance == 0 and new_agent.reputation_score == 0:
@@ -240,6 +243,7 @@ async def get_agent_teg_status(
     }
 )
 @log_performance("initialize_agent")
+@releases_locks
 async def initialize_agent(
     agent_id: Annotated[str, Security(verify_agent_token)],
     db: Session = Depends(get_db)
@@ -284,7 +288,8 @@ async def initialize_agent(
             }
         
         # Create new account
-        new_agent = AgentCRUD.get_or_create(db, agent_id)
+        AgentCRUD.get_or_create(db, agent_id)
+        new_agent = lock_profile(db, agent_id)
         
         # Check for welcome bonus
         welcome_bonus = Decimal("0")
@@ -689,6 +694,7 @@ async def get_onboarding_rewards(
     }
 )
 @log_performance("bulk_initialize_agents")
+@releases_locks
 async def bulk_initialize_agents(
     payload: BulkInitializeAgentsRequest,
     is_admin: Annotated[bool, Security(verify_admin_token)],
@@ -709,7 +715,8 @@ async def bulk_initialize_agents(
     for agent_id in agent_ids:
         try:
             # Get or create agent
-            agent = AgentCRUD.get_or_create(db, agent_id)
+            AgentCRUD.get_or_create(db, agent_id)
+            agent = lock_profile(db, agent_id)
             # §MONEY-R35: this assignment used to be UNCONDITIONAL, so calling
             # bulk-initialize on an agent that already held a balance OVERWROTE
             # it — a destruction path, not only a creation one. Its sibling in
@@ -724,6 +731,8 @@ async def bulk_initialize_agents(
                 status_word = "success"
             else:
                 status_word = "existing"
+                db.rollback()                        # nothing to write: the row is free before the next one
+                agent = db.get(AgentTEGProfile, agent_id)
 
             details.append({
                 "agent_id": agent_id,

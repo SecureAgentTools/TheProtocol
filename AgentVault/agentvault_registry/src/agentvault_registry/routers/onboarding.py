@@ -27,7 +27,7 @@ from ..security import get_current_developer_unified
 from ..config import settings
 from ..core.network_profile import money_knob  # §MONEY-M2: the profile owns the floor
 from ..event_emitter import get_event_emitter
-from ..services import stepup
+from ..services import act_words, agent_own_key, stepup
 from fastapi.responses import JSONResponse
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
@@ -1310,12 +1310,17 @@ async def reset_agent_credentials(
             },
         )
 
+    # V0688 87-KS: as the agent is now; its owner may have switched the client secret off since it was read above
+    await db.refresh(agent, with_for_update=True)
+
     # 4. Verify agent is active
     if agent.status in ("suspended", "revoked"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot reset credentials for agent with status '{agent.status}'.",
         )
+
+    own_key = await agent_own_key.held(db, agent_did)
 
     # 5. Generate new credentials
     old_client_id = agent.client_id
@@ -1325,6 +1330,10 @@ async def reset_agent_credentials(
     # 6. Atomic DB update
     agent.client_id = new_client_id
     agent.hashed_client_secret = new_hashed_secret
+    if agent.secret_off_at is not None:
+        agent.secret_off_at = None
+        act_words.keep(db, action="agent.secret_on", actor=("developer", str(current_developer.id)), target_type="agent",
+                       target_id=agent_did, words={}, severity="warning")
     db.add(agent)
     await db.commit()
 
@@ -1339,7 +1348,6 @@ async def reset_agent_credentials(
                 "old_client_id": old_client_id,
                 "new_client_id": new_client_id,
                 "reset_by_developer_id": current_developer.id,
-                "reset_by_email": current_developer.name,
             },
             idempotency_key=f"credential_reset:{agent_did}:{new_client_id}",
         ))
@@ -1360,6 +1368,8 @@ async def reset_agent_credentials(
         client_secret=new_client_secret,
         previous_client_id=old_client_id,
         status="credentials_reset",
-        warning="Store these credentials securely. They will not be shown again.",
+        warning="Store these credentials securely. They will not be shown again."
+                + (f" This registry still holds this agent's own key {own_key.key_id}, which signs it in as before: if that key is not "
+                   f"yours, release it on the agent's page." if own_key is not None else ""),
         registry_url=credential_home_url(),
     )

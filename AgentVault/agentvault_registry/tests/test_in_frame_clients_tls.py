@@ -61,7 +61,7 @@ PINNED = {
     ("routers/public_status.py", "_fresh_network_services"),
     # the cross-frame block/unblock propagation (_post_federation_admin) posts through this session to a peer's federation
     # terminator, which verifies client certificates
-    ("background_tasks/reactor_helpers.py", "_get_session"),
+    ("background_tasks/reactor_helpers.py", "_post_federation_admin"),
     ("routers/federation_blocklist.py", "_get_session"),
     # already chose: per-request ssl from get_es_ssl_context (kept pinned so it cannot regress)
     ("background_tasks/eventstore_balance_sync.py", "_sync_agent_from_teg"),
@@ -94,6 +94,10 @@ EXEMPT = {
     ("routers/supply_auditor_admin.py", "seam_endpoint"): (
         "the independent auditor's public host (AUDITOR_PUBLIC_URL), verified with the system roots: the frame's SVID is never shown to a "
         "third party"),
+    # V0688 87-FU2: the showcase call's relay to the hosting frame, read through the bounded reader (the frame's own loopback calls in the same function are not clients of this gate)
+    ("main.py", "showcase_call"): (
+        "the hosting frame's PUBLIC showcase rail (SHOWCASE_RELAY_URL), verified with the system roots: the frame's SVID is never shown to "
+        "another frame's public host"),
     ("routers/teg_integration_jwt_svid.py", "get_mtls_client"): "unmounted: main.py leaves this router out, so no route reaches it",
     ("routers/teg_integration_oauth.py", "get_teg_access_token"): "unmounted: main.py leaves this router out, so no route reaches it",
     ("routers/teg_integration_oauth.py", "make_teg_request"): "unmounted: main.py leaves this router out, so no route reaches it",
@@ -123,6 +127,8 @@ def _client_calls(node):
             mod, attr = n.func.value.id, n.func.attr
             if (mod == "httpx" and attr in ("AsyncClient", "Client")) or (mod == "aiohttp" and attr == "ClientSession"):
                 out.append((mod, n))
+            elif mod == "peer_reader" and attr == "client":
+                out.append(("httpx", n))       # V0688 87-FU2: a peer read through the reader chooses its TLS by the same rules
     return out
 
 
@@ -254,6 +260,14 @@ def test_every_exemption_names_a_function_that_still_builds_a_client():
     assert not stale, f"exemptions whose function no longer builds a client (drop them): {stale}"
 
 
+def test_the_census_sees_a_client_built_through_the_peer_reader():
+    bare = ("from agentvault_registry.core import peer_reader\nfrom x import prometheus_url\n\n\nasync def f():\n"
+            "    async with peer_reader.client('s', cls='D1', mode='operator', timeout=5.0) as c:\n        await c.get(prometheus_url())\n")
+    assert len(census(bare, "synthetic.py", exempt={})) == 1
+    chosen = bare.replace("timeout=5.0", "timeout=5.0, verify=get_httpx_verify()")
+    assert census(chosen, "synthetic.py", exempt={}) == []
+
+
 def test_the_census_refuses_a_bare_client_and_accepts_a_choice():
     bare = ("import httpx\nfrom x import prometheus_url\n\n\nasync def f():\n"
             "    async with httpx.AsyncClient(timeout=5.0) as c:\n        await c.get(prometheus_url())\n")
@@ -362,46 +376,44 @@ def test_a_refused_push_is_logged_with_a_hint_of_the_topic_never_the_topic(monke
         assert not any(topic in line for line in lines), f"{client.__name__}: a [PUSH] line carries the device topic: {lines}"
 
 
-class _Session:
-    built = []
-
-    def __init__(self, **kwargs):
-        self.kwargs, self.closed = kwargs, False
-        type(self).built.append(self)
-
-    async def close(self):
-        self.closed = True
-
-
-class _Connector:
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-
-
-def test_the_reactor_peer_session_presents_the_svid_and_rebuilds_after_a_rotation(monkeypatch):
+def test_the_reactor_peer_client_presents_the_svid_of_each_call(monkeypatch):
+    """The peer's federation terminator refuses a bare client: each call builds its client with the SVID context of that
+    moment, so a rotation reaches the next call (no pooled session to rebuild)."""
     from agentvault_registry.background_tasks import reactor_helpers as rh
 
-    sentinel = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    mtime = {"v": ((1, 1), (1, 1), (1, 1))}
-    monkeypatch.setattr(rh, "svid_stamp", lambda: mtime["v"], raising=False)
-    monkeypatch.setattr(rh, "get_es_ssl_context", lambda: sentinel, raising=False)
-    monkeypatch.setattr(rh.aiohttp, "ClientSession", _Session)
-    monkeypatch.setattr(rh.aiohttp, "TCPConnector", _Connector)
-    monkeypatch.setattr(rh, "_shared_session", None)
-    monkeypatch.setattr(rh, "_shared_session_stamp", (), raising=False)
-    _Session.built = []
+    first, second = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    contexts = iter([first, second])
+    made = []
+
+    class _Answer:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return {}
+
+    class _Client:
+        def __init__(self, **kw):
+            made.append(kw)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, **kw):
+            return _Answer()
+
+    monkeypatch.setenv("FEDERATION_INTERNAL_SECRET", "s")
+    monkeypatch.setenv("FEDERATION_INTERNAL_SPIFFE_ID", "spiffe://x/service/registry")
+    monkeypatch.setattr(rh, "get_httpx_verify", lambda: next(contexts))
+    monkeypatch.setattr(rh.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _Client(site=site, **kw))
 
     async def run():
-        a = rh._get_session()
-        b = rh._get_session()
-        mtime["v"] = ((2, 1), (1, 1), (1, 1))
-        c = rh._get_session()
-        await asyncio.sleep(0)
-        return a, b, c
+        for _ in range(2):
+            await rh._post_federation_admin("https://peer.example", "/api/v1/federation/admin/x", {}, source_label="t", op_name="x")
+    asyncio.run(run())
+    assert [kw["verify"] for kw in made] == [first, second] and {kw["site"] for kw in made} == {"reactor_federation_admin"}
 
-    a, b, c = asyncio.run(run())
-    connector = a.kwargs.get("connector")
-    assert connector is not None and connector.kwargs.get("ssl") is sentinel, (
-        "the peer session must present the SVID (a peer's federation terminator refuses a bare session)")
-    assert a is b and c is not a, "the session must be pooled while the SVID is unchanged and replaced after a rotation"
-    assert a.closed, "the pre-rotation session must be closed"
+

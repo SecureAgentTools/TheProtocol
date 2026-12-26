@@ -48,8 +48,10 @@ if not DB:
                 allow_module_level=True)
 
 import httpx  # noqa: E402
-from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from sqlalchemy import select, text  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
@@ -293,6 +295,16 @@ def _key():
     k = Ed25519PrivateKey.generate()
     raw = k.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     return k, base64.b64encode(raw).decode()
+
+
+def _chip_key():
+    """A P-256 key as a chip holds it: it signs as the proxy writes it, r and s of 32 bytes each (V0688 87-HK)."""
+    k = ec.generate_private_key(ec.SECP256R1())
+
+    def sign(data):
+        return b"".join(n.to_bytes(32, "big") for n in decode_dss_signature(k.sign(data, ec.ECDSA(hashes.SHA256()))))
+    raw = k.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint)
+    return SimpleNamespace(sign=sign), base64.b64encode(raw).decode()
 
 
 def _anchor(k, pub, did, seq, **over):
@@ -642,6 +654,43 @@ async def test_the_tokenless_route_answers_every_anchor_that_does_not_verify_ali
     assert (await w.c.get(OWNER_ANCHORS.format(frozen), headers=_dev(ids.stranger))).status_code == 404
     r = await w.c.get(MY_ANCHORS, headers=await _agt(w, active))
     assert r.status_code == 200 and [x["seq"] for x in r.json()["anchors"]] == [1]
+
+
+async def test_a_chips_key_is_pinned_listed_and_verified_like_a_files_key(world):
+    """V0688 87-HK: an anchor under a P-256 key names ES256. It goes through both doors, the listing gives back what verifies it,
+    and neither kind of key follows the other without the owner."""
+    w = world
+    ids = await _seed(w, agents=2)
+    did, plain = ids.dids
+    (chip, pub), (file, old), (other, pub2) = _chip_key(), _key(), _chip_key()
+    r = await w.c.post(REPORT_URL, json={**REPORT, "anchor": _anchor(chip, pub, did, 1)}, headers=await _agt(w, did))
+    assert r.json()["anchor"] == {"taken": False, "why": "malformed"}                     # the algorithm is named, never guessed
+    r = await w.c.post(REPORT_URL, json={**REPORT, "anchor": _anchor(chip, pub, did, 1, alg="ES256")}, headers=await _agt(w, did))
+    assert (r.json()["anchor"]["taken"], r.json()["anchor"]["pinned"]) == (True, "first"), r.text
+    later = datetime.now(timezone.utc) + timedelta(minutes=2)
+    for anchor, why in ((_anchor(chip, pub, did, 2, public_key=None), "signature"), (_anchor(file, old, did, 2), "key_in_force"),
+                        (_anchor(other, pub2, did, 2, alg="ES256"), "key_in_force"),
+                        (_anchor(other, pub, did, 2, alg="ES256"), "signature")):
+        assert await _take(w, did, anchor, later) == {"taken": False, "why": why}
+    assert (await _take(w, did, _anchor(chip, pub, did, 2, alg="ES256"), NOW + timedelta(hours=1)))["taken"] is True
+    assert (await _take(w, plain, _anchor(file, old, plain, 1), NOW - timedelta(hours=1)))["taken"] is True
+    assert await _take(w, plain, _anchor(chip, pub, plain, 1, alg="ES256"), later) == {"taken": False, "why": "key_in_force"}
+    async with w.mk() as s:                                                               # the next one is a minute and more away
+        await s.execute(text("UPDATE agent_evidence_anchors SET received_at = received_at - interval '2 hours'"))
+        await s.commit()
+    await _freeze(w, ids, did)
+    seen = set()
+    for anchor in (_anchor(chip, pub, did, 3), _anchor(other, pub, did, 3, alg="ES256"), _anchor(chip, pub, did, 2, alg="ES256"),
+                   _anchor(file, old, did, 3)):
+        r = await w.c.post(ANCHORS, json=anchor)
+        seen.add((r.status_code, r.content))
+    assert {s for s, _ in seen} == {401} and len(seen) == 1
+    r = await w.c.post(ANCHORS, json=_anchor(chip, pub, did, 3, alg="ES256"))
+    assert r.status_code == 200 and r.json()["seq"] == 3, r.text
+    for who, want, n in ((did, ("ES256", pub), 3), (plain, ("Ed25519", old), 1)):
+        got = (await w.c.get(OWNER_ANCHORS.format(who), headers=_dev(ids.owner))).json()
+        assert [(k["alg"], k["public_key"]) for k in got["keys"]] == [want] and len(got["anchors"]) == n
+        assert all(w.ea.signature_ok(a, want[1]) and a.get("alg", "Ed25519") == want[0] for a in got["anchors"])
 
 
 async def test_the_tokenless_route_takes_an_anchor_only_while_the_agent_is_suspended_or_revoked(world, monkeypatch):

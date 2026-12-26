@@ -80,19 +80,35 @@ async def test_a_name_is_internal_when_any_address_is_or_it_does_not_resolve(hos
     assert (await ftm._host_is_internal(host, 443))[0] is internal
 
 
-async def test_a_redirect_inward_is_refused_for_an_anonymous_dial_and_followed_for_an_admin(monkeypatch):
+async def test_a_redirect_inward_is_refused_on_every_lane_the_administrators_included(monkeypatch):
     def handler(request):
         if _asked(request) == "public.example.example.org":
             return httpx.Response(302, headers={"location": "https://inside.example.example.org/bundle"})
         return httpx.Response(200, text="{}")
     seen = _transport(monkeypatch, handler)
+    # V0658 (l), #357: the dial goes to the checked address, so the recorded URL is the address, not the name
     async with ftm._bundle_client(5) as c:
         r, refusal = await ftm._dial_checked(c, "GET", "https://public.example.example.org/", allow_internal=False)
-    # V0658 (l), #357: the dial goes to the checked address, so the recorded URL is the address, not the name
     assert r is None and "internal" in refusal and seen == [f"https://{DNS['public.example.example.org'][0]}/"]
+    # V0688: the administrator chose the first address, not where the remote sends the caller next
+    seen.clear()
     async with ftm._bundle_client(5) as c:
         r, refusal = await ftm._dial_checked(c, "GET", "https://public.example.example.org/", allow_internal=True)
-    assert refusal is None and r.status_code == 200
+    assert r is None and "internal" in refusal and len(seen) == 1 and "inside.example.example.org" not in seen[0]
+
+
+async def test_a_redirect_to_a_public_address_is_followed_once_on_every_lane(monkeypatch):
+    def handler(request):
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"location": "https://other.example.example.org/bundle"})
+        return httpx.Response(200, text="{}")
+    monkeypatch.setitem(DNS, "other.example.example.org", ["93.184.216.34"])
+    seen = _transport(monkeypatch, handler)
+    for internal in (False, True):
+        async with ftm._bundle_client(5) as c:
+            r, refusal = await ftm._dial_checked(c, "GET", "https://public.example.example.org/start", allow_internal=internal)
+        assert refusal is None and r.status_code == 200
+    assert any("93.184.216.34" in u for u in seen)
 
 
 async def test_a_redirect_to_plain_http_and_a_redirect_loop_are_refused(monkeypatch):
@@ -105,7 +121,7 @@ async def test_a_redirect_to_plain_http_and_a_redirect_loop_are_refused(monkeypa
         _, why = await ftm._dial_checked(c, "GET", "https://public.example.example.org/to-http", allow_internal=False)
         assert "https" in why
         _, why = await ftm._dial_checked(c, "GET", "https://public.example.example.org/loop", allow_internal=False)
-        assert "redirects" in why
+        assert "redirect" in why
 
 
 async def test_the_probe_dials_nothing_for_an_anonymous_internal_url(monkeypatch):

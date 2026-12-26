@@ -2925,12 +2925,14 @@ async def _read_posture(container: str) -> Tuple[Dict[str, Optional[str]], Dict[
     return posture, unread
 
 
-async def _read_target_switches(container: str) -> Dict[str, Any]:
+async def _read_target_switches(container: str, bearer: str = "") -> Dict[str, Any]:
     """§MCPTEST30 (V0550): hold this run to the switches its target reports (api_tests/contracts/mcp_switches.py).
 
-    Read from the target's public registry-config, from inside its own container. Never raises: a config that cannot
-    be read switches nothing, and the run's flow_values say it was not read, so a refusal read against the wrong
-    expectation is attributable."""
+    Read from the target's public registry-config, from inside its own container, and (V0688 87-FU point 26) the switch
+    keys a target states only to an admin from the admin routes in mcp_switches.ADMIN_READS, with the run's admin token
+    (`bearer`). Never raises: a config that cannot be read switches nothing, and the run's flow_values say it was not
+    read, so a refusal read against the wrong expectation is attributable; an admin read that is refused (the simulation
+    console is off there) leaves its key out and says why in target_switches_admin_read."""
     code, text = await _http_in_target(container, "GET", "/api/v1/public/registry-config")
     cfg: Any = None
     if code == "200":
@@ -2938,8 +2940,22 @@ async def _read_target_switches(container: str) -> Dict[str, Any]:
             cfg = json.loads(text)
         except Exception:                                    # noqa: BLE001
             cfg = None
-    switches = _switches.use_target(cfg)
+    answers: Dict[str, Any] = {}
+    admin_read: Dict[str, str] = {}
+    for _key, _route, _field in _switches.ADMIN_READS:
+        if not bearer:
+            admin_read[_key] = "no admin token"
+            continue
+        _acode, _atext = await _http_in_target(container, "GET", _route, bearer=bearer)
+        try:
+            answers[_route] = json.loads(_atext) if _acode == "200" else None
+        except Exception:                                    # noqa: BLE001
+            answers[_route] = None
+        admin_read[_key] = (str((answers[_route] or {}).get(_field)) if isinstance(answers[_route], dict) and _field in answers[_route]
+                            else f"not read (HTTP {_acode or 'nothing'})")
+    switches = _switches.use_target(_switches.with_admin_reads(cfg, answers))
     return {"target_switches": switches, "target_switches_read": isinstance(cfg, dict),
+            "target_switches_admin_read": admin_read,
             "target_switches_off": sorted(t for t in _switches.SWITCHED_TOOLS if _switches.switched_off(t)),
             **({} if isinstance(cfg, dict) else {"target_switches_reason": f"registry-config answered HTTP {code or 'nothing'}"})}
 
@@ -5355,7 +5371,7 @@ class TestFlowMcpLifecycle(APITestBase):
         logger.info("central posture: %s" % _central_posture)
         for _v, _why in _central_posture_unread.items():
             logger.warning("central posture: %s NOT MEASURED: %s" % (_v, _why))
-        _central_switches = await _read_target_switches(target.a_registry_container)
+        _central_switches = await _read_target_switches(target.a_registry_container, dev_jwt)
         bag.flow_values.update(_central_switches)
         logger.info("central switches: %s; switched off here: %s"
                     % (_central_switches["target_switches"], _central_switches["target_switches_off"]))
@@ -7044,7 +7060,7 @@ class TestFlowMcpLifecycle(APITestBase):
             }
 
         # §MCPTEST30 (V0550): hold this run to the operator's own switches (its env, never its parent's)
-        _cop_switches = await _read_target_switches(op.registry_container)
+        _cop_switches = await _read_target_switches(op.registry_container, dev_jwt)
         logger.info("cloud-op %s switches: %s; switched off here: %s"
                     % (op.label, _cop_switches["target_switches"], _cop_switches["target_switches_off"]))
         # §MCPTEST30 (V0637): who this run measured, read from the operator, not from the flow's key. The keys

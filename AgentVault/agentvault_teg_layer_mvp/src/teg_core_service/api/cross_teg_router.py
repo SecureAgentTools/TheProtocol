@@ -33,6 +33,9 @@ from cryptography import x509
 from cryptography.x509.oid import ExtensionOID
 
 from ..database import get_db
+from ..database.row_locks import (
+    for_update_async, lock_profile, lock_profile_async, lock_profiles, lock_profiles_async, releases_locks,
+)
 from .auth_enhanced import get_current_agent, AdminAuth
 from ..core.cross_teg import (
     CrossTEGTransferProtocol,
@@ -282,7 +285,7 @@ def _require_local_caller(request: Request, authorization: str, route: str) -> s
     design: the async lock, credit, bulk credit, refund and reverse, and the unused one-shot accept."""
     from ..core.internal_auth import local_leg_caller_ok, local_leg_sources
     caller = _validate_cross_teg_auth(request, authorization)
-    if local_leg_caller_ok(caller):
+    if local_leg_caller_ok(caller, route=route):
         return caller
     if CROSS_TEG_LOCAL_LEG_REFUSED_TOTAL is not None:
         try:
@@ -531,6 +534,9 @@ async def initiate_cross_teg_transfer(
             #  transfer" — which is what surfaced cross-frame/FX/passport funding
             #  shortfalls as alarming 5xx. The `except HTTPException: raise` guard
             #  below now lets these intended 4xx through unchanged.)
+            if (getattr(response, "error_code", "") or "") == "FUNDS_HELD":   # V0688 88-OS: the hold's own refusal
+                from ..core.funds_hold import backstop_refusal
+                raise backstop_refusal(request.source_agent_id)
             if (getattr(response, "error_code", "") or "") == "INSUFFICIENT_BALANCE":
                 raise HTTPException(
                     status_code=status.HTTP_402_PAYMENT_REQUIRED,
@@ -658,6 +664,7 @@ class TreasuryFundReceiveResponse(_BaseModel):
 
 
 @router.post("/treasury-fund", response_model=TreasuryFundReceiveResponse)
+@releases_locks
 async def receive_cross_teg_treasury_fund(
     http_request: Request,
     request: TreasuryFundReceiveRequest,
@@ -728,7 +735,8 @@ async def receive_cross_teg_treasury_fund(
 
     # ── Resolve treasury DID + get/create treasury account ──
     treasury_did = SystemConfigCRUD.get_treasury_did(db)
-    treasury = AgentCRUD.get_or_create(db, treasury_did)
+    AgentCRUD.get_or_create(db, treasury_did)
+    treasury = lock_profile(db, treasury_did)
 
     # ── Credit treasury ──
     treasury.token_balance = (treasury.token_balance or _Decimal("0")) + request.amount
@@ -1581,9 +1589,7 @@ async def lock_async(
             from ..core.funds_hold import refuse_if_held_async
             await refuse_if_held_async(session, sender_did, "/api/v1/cross-teg/lock-async", debit=amount)
 
-            profile = (await session.execute(
-                _select(_AgentTEGProfile).where(_AgentTEGProfile.agent_id == sender_did)
-            )).scalar_one_or_none()
+            profile = await lock_profile_async(session, sender_did)
             if profile is None:
                 raise HTTPException(404, f"Sender {sender_did} not found on this TEG")
             if profile.token_balance < amount:
@@ -1651,6 +1657,13 @@ async def lock_async(
     return {"status": "locked", "transfer_id": transfer_id, "amount": str(amount)}
 
 
+def _target_memo(raw: Any) -> Optional[str]:
+    """The sender's message as the initiating registry's event carried it, kept on the receiving row (the column holds 500 characters) so a
+    read of what arrived under a reference finds a transfer that came over the async lane. None when the payload carried none."""
+    memo = raw.get("memo") if isinstance(raw, dict) else None
+    return memo[:500] if isinstance(memo, str) and memo else None
+
+
 @router.post("/credit-async")
 async def credit_async(
     payload: Dict[str, Any],
@@ -1700,9 +1713,7 @@ async def credit_async(
                     "fee_amount": str(fee_amount),
                 }
 
-            profile = (await session.execute(
-                _select(_AgentTEGProfile).where(_AgentTEGProfile.agent_id == receiver_did)
-            )).scalar_one_or_none()
+            profile = await lock_profile_async(session, receiver_did)
             if profile is None:
                 # W2 guard: don't auto-create a profile for an agent whose home
                 # is a different frame. Reactor-side `agents`-table check should
@@ -1754,6 +1765,7 @@ async def credit_async(
                 target_registry_id="unknown",
                 target_agent_id=receiver_did,
                 amount=amount,
+                memo=_target_memo(payload),
                 status=_CrossTEGTransferStatus.COMPLETED,
                 role="target",
                 credit_transaction_id=tx.transaction_id,
@@ -1914,16 +1926,11 @@ def _credit_async_bulk_sync(parsed, results):
         receiver_dids = sorted({p[3] for p in new_rows})
         existing_profiles: dict = {}
         if receiver_dids:
-            existing_profiles = {
-                prof.agent_id: prof for prof in session.execute(
-                    _select(_AgentTEGProfile).where(
-                        _AgentTEGProfile.agent_id.in_(receiver_dids)
-                    )
-                ).scalars().all()
-            }
+            existing_profiles = lock_profiles(session, receiver_dids)
 
         fee_collector_address = _SystemConfigCRUD.get_fee_collection_address(session)
-        fee_profile = _AgentCRUD.get_or_create(session, fee_collector_address)
+        _AgentCRUD.get_or_create(session, fee_collector_address)
+        fee_profile = lock_profile(session, fee_collector_address)   # after the receivers: the order of agent_id
 
         total_fee_delta = _Decimal("0")
         cross_teg_rows: list = []
@@ -1976,8 +1983,10 @@ def _credit_async_bulk_sync(parsed, results):
                 target_registry_id="unknown",
                 target_agent_id=rd,
                 amount=amt,
+                memo=_target_memo(raw),
                 status=_CrossTEGTransferStatus.COMPLETED,
                 role="target",
+                credit_transaction_id=tx.transaction_id,
                 completed_at=now,
                 expires_at=expires,
             ))
@@ -2033,9 +2042,7 @@ async def _async_get_or_create_agent(session, agent_id: str):
     handles the error (typically by returning a 4xx so the saga refunds at
     timeout). System accounts bypass the guard.
     """
-    row = (await session.execute(
-        _select(_AgentTEGProfile).where(_AgentTEGProfile.agent_id == agent_id)
-    )).scalar_one_or_none()
+    row = await lock_profile_async(session, agent_id)
     if row is not None:
         return row
     # Guard against creating profiles for agents whose home is a different frame.
@@ -2085,12 +2092,7 @@ async def _credit_async_bulk_async(parsed, results):
             receiver_dids = sorted({p[3] for p in new_rows})
             existing_profiles: dict = {}
             if receiver_dids:
-                prof_rows = (await session.execute(
-                    _select(_AgentTEGProfile).where(
-                        _AgentTEGProfile.agent_id.in_(receiver_dids)
-                    )
-                )).scalars().all()
-                existing_profiles = {p.agent_id: p for p in prof_rows}
+                existing_profiles = await lock_profiles_async(session, receiver_dids)
 
             # W2 guard (bulk path): pre-resolve home frame for every receiver
             # that doesn't yet have a profile here. Single bulk RPC amortizes
@@ -2154,8 +2156,10 @@ async def _credit_async_bulk_async(parsed, results):
                     target_registry_id="unknown",
                     target_agent_id=rd,
                     amount=amt,
+                    memo=_target_memo(raw),
                     status=_CrossTEGTransferStatus.COMPLETED,
                     role="target",
+                    credit_transaction_id=tx.transaction_id,
                     completed_at=now,
                     expires_at=expires,
                 ))
@@ -2218,41 +2222,48 @@ async def refund_async(
     Called by the registry's saga_timeout_checker when a locked transfer
     exceeds its 5-min timeout without a Settled event. Re-credits the
     full original amount (no fee was deducted at lock time).
+
+    V0688 88-LN: the account and the amount are the stored transfer's (its source row, written with the lock in one
+    transaction), never the request's, as reverse-async has had them since V0682: `sender_did` and `amount` in the body
+    are only compared, and a difference is logged. A request that names neither still refunds the stored lock.
     """
     caller = _require_local_caller(http_request, authorization, "refund-async")
     await _require_current_partner(caller, "refund-async")  # the partner rule, when a peer is admitted here
 
     transfer_id = payload.get("transfer_id")
-    sender_did = payload.get("sender_did")
-    amount_str = payload.get("amount", "0")
-    if not (transfer_id and sender_did):
-        raise HTTPException(400, "Missing transfer_id or sender_did")
-    try:
-        amount = _Decimal(str(amount_str))
-    except Exception:
-        raise HTTPException(400, "Invalid amount")
-    if amount <= 0:
-        raise HTTPException(400, "Amount must be positive")
+    asked_sender, asked_amount = payload.get("sender_did"), payload.get("amount")
+    if not transfer_id:
+        raise HTTPException(400, "Missing transfer_id")
 
     # Phase 8 (2026-05-04): async session + cancel-safe rollback (mirrors Vector C).
     from ..database.db_session import AsyncSessionLocal
     async with AsyncSessionLocal() as session:
         try:
-            existing = (await session.execute(
-                _select(_CrossTEGTransfer).where(
-                    _CrossTEGTransfer.transfer_id == transfer_id,
-                    _CrossTEGTransfer.role == "source",
-                )
-            )).scalar_one_or_none()
+            # locked: of two requests for one transfer the second reads what the first left (V0688 88-OS)
+            existing = (await for_update_async(session, _select(_CrossTEGTransfer).where(
+                _CrossTEGTransfer.transfer_id == transfer_id,
+                _CrossTEGTransfer.role == "source",
+            ))).scalar_one_or_none()
             if existing is None:
                 raise HTTPException(404, f"No source-side row for {transfer_id} — nothing to refund")
             if existing.status == _CrossTEGTransferStatus.FAILED:
                 logger.info(f"[CrossTEG/refund-async] {transfer_id} already refunded — idempotent")
                 return {"status": "already_refunded", "transfer_id": transfer_id}
 
-            profile = (await session.execute(
-                _select(_AgentTEGProfile).where(_AgentTEGProfile.agent_id == sender_did)
-            )).scalar_one_or_none()
+            sender_did = existing.source_agent_id
+            amount = _Decimal(existing.amount)
+            if not sender_did or amount <= 0:
+                raise HTTPException(409, f"cross_teg_refund_no_lock: transfer {transfer_id} holds no sender or amount")
+            try:
+                asked = None if asked_amount is None else _Decimal(str(asked_amount))
+            except Exception:
+                asked = "unreadable"
+            if (asked_sender and asked_sender != sender_did) or (asked is not None and asked != amount):
+                logger.warning(f"[CrossTEG/refund-async] {transfer_id}: the request names sender={asked_sender} "
+                               f"amount={asked_amount}; the stored lock is sender={sender_did} amount={amount}, "
+                               "which is what is refunded")
+
+            profile = await lock_profile_async(session, sender_did)
             if profile is None:
                 raise HTTPException(404, f"Sender {sender_did} not found on this TEG")
             # §MONEY-R18 (cross-TEG credit family, 2026-09-04): balance_ledger_journal.entry_type
@@ -2324,12 +2335,11 @@ async def reverse_async(
     from ..database.db_session import AsyncSessionLocal
     async with AsyncSessionLocal() as session:
         try:
-            existing = (await session.execute(
-                _select(_CrossTEGTransfer).where(
-                    _CrossTEGTransfer.transfer_id == transfer_id,
-                    _CrossTEGTransfer.role == "target",
-                )
-            )).scalar_one_or_none()
+            # locked: of two requests for one transfer the second reads what the first left (V0688 88-OS)
+            existing = (await for_update_async(session, _select(_CrossTEGTransfer).where(
+                _CrossTEGTransfer.transfer_id == transfer_id,
+                _CrossTEGTransfer.role == "target",
+            ))).scalar_one_or_none()
             if existing is None:
                 logger.info(f"[CrossTEG/reverse-async] No target row for {transfer_id} — never credited, no-op")
                 return {"status": "never_credited", "transfer_id": transfer_id}
@@ -2355,9 +2365,7 @@ async def reverse_async(
             fee_amount = (amount * _CROSS_REG_FEE_RATE / _Decimal("100")).quantize(_Decimal("0.000001"))
             credited_amount = amount - fee_amount
 
-            profile = (await session.execute(
-                _select(_AgentTEGProfile).where(_AgentTEGProfile.agent_id == receiver_did)
-            )).scalar_one_or_none()
+            profile = await lock_profile_async(session, receiver_did)
             if profile is None:
                 raise HTTPException(404, f"Receiver {receiver_did} not found on this TEG")
             # §MONEY-R18 (cross-TEG credit family, 2026-09-04): balance_ledger_journal.entry_type

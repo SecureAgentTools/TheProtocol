@@ -38,7 +38,10 @@ def _own(monkeypatch):
 
 
 def test_the_own_frame_and_its_operators_are_local(monkeypatch):
+    # V0688 88-LN: this holds while this TEG's own identity is unreadable (no SVID file, no TEG_OWN_SPIFFE_ID), where the trust
+    # domain decides; with the identity known the relation "own" decides (test_ledger_own_names_v0688).
     _own(monkeypatch)
+    monkeypatch.delenv("TEG_OWN_SPIFFE_ID", raising=False)
     assert ia.local_leg_caller_ok(f"spiffe://{OWN}/service/sbx-alpha-registry")
     assert ia.local_leg_caller_ok(f"spiffe://{OWN}/operator/sbxalphaop/svid-writer")
 

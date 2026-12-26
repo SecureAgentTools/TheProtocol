@@ -90,6 +90,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, ClassVar, Deque, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
+from ... import keys
 from ..mapping import _MISSING, lookup
 from ..plugins import PluginError, Record, Source
 
@@ -248,10 +249,11 @@ def check_filter(flt: Any) -> str:
 
 # ── TLS ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def _load_cert_chain(ctx: ssl.SSLContext, cert_file: str, key_pem: str, password: Any) -> None:
+def _load_cert_chain(ctx: ssl.SSLContext, cert_file: str, key_pem: str, password: Optional[str]) -> None:
     """Load the client certificate with its private key. Python's ssl module reads a key only from a file, so the key
     goes through an anonymous in-memory file where the system has one (memfd, Linux) and otherwise through a file only
-    this process can read, in a directory of its own, removed as soon as it is loaded."""
+    this process can read, in a directory of its own, removed as soon as it is loaded. The PEM of a key in a TPM or a token
+    only names it (theprotocol.keys) and goes the same way."""
     data = key_pem.encode("utf-8")
     if not data.endswith(b"\n"):
         data += b"\n"
@@ -266,7 +268,7 @@ def _load_cert_chain(ctx: ssl.SSLContext, cert_file: str, key_pem: str, password
                 os.write(fd, data)
                 path = f"/proc/self/fd/{fd}"
                 if os.path.exists(path):
-                    ctx.load_cert_chain(cert_file, path, password)
+                    keys.load_cert_chain(ctx, cert_file, path, password)
                     return
             finally:
                 os.close(fd)
@@ -275,12 +277,7 @@ def _load_cert_chain(ctx: ssl.SSLContext, cert_file: str, key_pem: str, password
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
-        ctx.load_cert_chain(cert_file, path, password)
-
-
-def _no_prompt() -> bytes:
-    # without a key_password OpenSSL would prompt on the terminal for an encrypted key, and a daemon would hang there
-    return b""
+        keys.load_cert_chain(ctx, cert_file, path, password)
 
 
 def _watched(on_error: Callable[[BaseException], None]) -> type:
@@ -320,7 +317,9 @@ def tls_context(*, ca_file: Optional[str] = None, cert_file: Optional[str] = Non
         if not (cert_file and private_key):
             raise PluginError("mqtt: a client certificate is tls.cert_file with its tls.private_key")
         try:
-            _load_cert_chain(ctx, cert_file, private_key, key_password if key_password is not None else _no_prompt)
+            _load_cert_chain(ctx, cert_file, private_key, key_password)
+        except keys.KeyUnavailable as exc:
+            raise PluginError(f"mqtt: tls.private_key: {exc}") from None
         except (OSError, ssl.SSLError, ValueError) as exc:
             raise PluginError(f"mqtt: the client certificate {cert_file!r} and its private key do not load together "
                               f"(a wrong key, a wrong tls.key_password, or a file that cannot be read): "

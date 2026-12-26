@@ -278,10 +278,9 @@ class BatchWriter:
         """
         from .models import AgentTEGProfile
         from .home_frame_resolver import check_home_or_raise
+        from .row_locks import lock_profile
 
-        profile = db.query(AgentTEGProfile).filter(
-            AgentTEGProfile.agent_id == agent_id
-        ).first()
+        profile = lock_profile(db, agent_id)
         if profile is None:
             check_home_or_raise(agent_id)
             profile = AgentTEGProfile(
@@ -313,8 +312,12 @@ class BatchWriter:
         total_deduction = req.amount + req.fee_amount
 
         # Get or create sender / receiver profiles (flush-only, no commit)
-        sender = BatchWriter._get_or_create_profile(db, req.sender_id)
-        receiver = BatchWriter._get_or_create_profile(db, req.receiver_id)
+        fee_collector_id = (system_config_crud.get_fee_collection_address(db)
+                            if req.fee_amount > Decimal("0") else None)
+        # every row of this transfer is locked before anything is computed from it, in the order of agent_id
+        profiles = {aid: BatchWriter._get_or_create_profile(db, aid)
+                    for aid in sorted({a for a in (req.sender_id, req.receiver_id, fee_collector_id) if a})}
+        sender, receiver = profiles[req.sender_id], profiles[req.receiver_id]
 
         # Layer 0: Audited balance integrity check — ALL parties, not just sender
         import os
@@ -353,12 +356,9 @@ class BatchWriter:
         receiver.token_balance += req.amount
 
         # Fee collection
-        fee_collector = None
-        if req.fee_amount > Decimal("0"):
-            fee_collector_id = system_config_crud.get_fee_collection_address(db)
-            if fee_collector_id:
-                fee_collector = BatchWriter._get_or_create_profile(db, fee_collector_id)
-                fee_collector.token_balance += req.fee_amount
+        fee_collector = profiles.get(fee_collector_id) if fee_collector_id else None
+        if fee_collector is not None:
+            fee_collector.token_balance += req.fee_amount
 
         # Update audited balances to match (transfer is legitimate)
         sender.audited_balance = sender.token_balance

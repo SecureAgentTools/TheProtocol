@@ -812,6 +812,13 @@ async def authorize_payment(
     token). This is intentional: idempotent retry should not issue a new token.
     """
     from agentvault_registry.services.idempotency import idempotency_lookup, idempotency_store
+    # V0688 88-LN: an account the registry keeps itself is called over no A2A endpoint and cannot be bonded; asked for as the payee it would
+    # be refused by the bond gate below with a word about a bond it can never have
+    from agentvault_registry.identifiers import is_kept_account as _kept
+    if _kept(req.target_agent_did):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="The payee is an account the registry keeps itself: nothing is called there over A2A, and what it "
+                                   "holds moves through the registry's own acts.")
     # §REPBOND — the PAYEE is the provider: the bond gate applies at authorize time
     # (before the idempotent replay, so a payee that lost its bond is refused fresh).
     # V0686 86-TX: a payee homed on a frame of a partner root is asked by that act's switch and the treaty instead of by its bond

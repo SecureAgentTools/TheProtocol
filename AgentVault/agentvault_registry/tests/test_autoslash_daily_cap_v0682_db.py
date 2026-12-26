@@ -17,6 +17,7 @@ Skipped unless DISPUTES_TEST_DB names a throwaway database it may WIPE (postgres
 """
 from __future__ import annotations
 
+import httpx
 import asyncio
 import os
 import uuid
@@ -85,7 +86,8 @@ async def world(monkeypatch):
 
         async def post(self, url, json=None, headers=None):
             return SimpleNamespace(status_code=200, text="ok")
-    monkeypatch.setattr(fd.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)     # the TEG moves (services/slash_order) dial through httpx itself
+    monkeypatch.setattr(fd.peer_reader, "client", lambda site, *, cls, mode, **kw: _Client(**kw))
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as s:
         from agentvault_registry.models import Agent, Developer

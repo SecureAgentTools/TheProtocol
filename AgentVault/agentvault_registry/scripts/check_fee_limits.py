@@ -96,6 +96,12 @@ def judge(card: Dict[str, Any], mod) -> Dict[str, Any]:
     out: Dict[str, Any] = {"kind": limits.kind, "charged": charged, "declared": declared, "differs": [], "unread": []}
     if not charged:
         out["unread"].append("fees.intra_registry")
+    else:
+        # V0688 87-FU: a card that states some of the charged numbers and not the others is not a pass: each limited setting it leaves out is unread
+        for f in FIELDS:
+            path = "transaction_fees." + f
+            if f not in charged and (path in limits.locked or path in limits.bounded):
+                out["unread"].append("fees.intra_registry." + f)
     for source, nums in (("charged", charged), ("declared", declared)):
         for f in FIELDS:
             path = "transaction_fees." + f

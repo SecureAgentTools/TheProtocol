@@ -234,11 +234,15 @@ class FederationComplianceMonitor:
         peer_id: int,
         new_policy_hash: str,
         admin_email: str,
+        admin_id: Optional[int] = None,
     ) -> None:
         """
         Lift quarantine after operator submits corrected policy.
         Updates policy_hash to the corrected value.
         Emits RegistryQuarantineLifted event.
+
+        V0688 87-FU2: the event names the administrator by the account's id (`lifted_by_developer_id`), never by address; a
+        lift the trust policy made itself names nobody.
         """
         result = await db.execute(
             select(FederatedRegistryCompliance).where(
@@ -278,7 +282,7 @@ class FederationComplianceMonitor:
             data={
                 "peer_registry_id": peer_id,
                 "new_policy_hash": new_policy_hash,
-                "lifted_by": admin_email,
+                **({"lifted_by_developer_id": admin_id} if admin_id is not None else {}),
             },
         )
 

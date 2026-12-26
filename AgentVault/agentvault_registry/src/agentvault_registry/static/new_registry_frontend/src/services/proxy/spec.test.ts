@@ -4,8 +4,8 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  addMapping, addPart, checkSpec, composeSnippet, fieldsOf, fieldWords, isRef, newSpec, CORE_SCHEMA, problemTarget, plugin, pluginsOf, previewMapping, RECIPES,
-  removePart, runCommands, SDK_VERSION, secretPaths, secretProblem, toProxyYaml, type Role,
+  addMapping, addPart, checkSpec, checkSpecDetailed, composeSnippet, fieldsOf, fieldWords, isRef, newSpec, CORE_SCHEMA, problemTarget, plugin, pluginsOf, previewMapping, RECIPES,
+  removePart, runCommands, SDK_VERSION, SECRET_RULE, secretPaths, secretProblem, toProxyYaml, type Role,
 } from './spec'
 
 describe('the catalog the builder offers', () => {
@@ -30,8 +30,8 @@ describe('the catalog the builder offers', () => {
     expect(secretPaths(plugin('sink', 'rest')!.config_schema)).toEqual(['bearer'])
   })
 
-  it('carries the nine recipes with their commands and their spec text', () => {
-    expect(RECIPES.map((r) => r.id)).toEqual(['bazaar', 'dynamo', 'foundry_line', 'hansa', 'keystone', 'lyceum', 'meridian', 'scrivener', 'trunk'])
+  it('carries the ten recipes with their commands and their spec text', () => {
+    expect(RECIPES.map((r) => r.id)).toEqual(['bazaar', 'dynamo', 'foundry_line', 'hansa', 'keystone', 'lyceum', 'meridian', 'press_cell', 'scrivener', 'trunk'])
     for (const r of RECIPES) {
       expect(r.commands[0]).toMatch(/^tp-proxy validate/)
       expect(r.proxy_yaml).toMatch(/^#|^version: 1/m)
@@ -202,6 +202,7 @@ describe('a setting, for a person', () => {
     expect(fieldWords('id_field')).toBe('ID field')
     expect(fieldWords('dir')).toBe('Folder')
     expect(fieldWords('idempotency_header')).toBe('Idempotency header')
+    expect(['pkcs11', 'tpm2', 'tcti', 'pin'].map(fieldWords)).toEqual(['PKCS#11', 'TPM 2.0', 'TCTI', 'PIN'])
   })
 
   it('its shape: a sub-form for an object with known fields, lines for a list of text, name: value lines for a map of text, JSON only for the rest', () => {
@@ -218,6 +219,83 @@ describe('a setting, for a person', () => {
   })
 })
 
+// what signs the agent in, its client secret or a key of its own, and where this box's chips are (keys) when that key lives in one
+describe('the agent\'s own key', () => {
+  const withKeys = (identity?: any, keys?: any) => {
+    const doc = newSpec('press', 'https://registry.example.org')
+    addPart(doc, 'source', 'orders', 'filedrop'); doc.sources.orders.config = { path: '/in', format: 'json', id_field: 'id' }
+    addPart(doc, 'sink', 'proof', 'evidence'); doc.sinks.proof.config = { dir: '/out', signing_key: 'file:/keys/evidence.pem' }
+    addMapping(doc, 'orders', 'proof').fields = { id: '$.payload.id' }
+    if (identity) doc.identity = { ...doc.identity, ...identity }
+    if (keys) doc.keys = keys
+    return doc
+  }
+  const key = { agent_did: 'env:AGENT_DID', sign_in: 'key', private_key: 'file:./agent.pem' }
+  const KEYS = { tpm2: { tcti: 'device:/dev/tpmrm0' }, pkcs11: { module: '/usr/lib/vendor/pkcs11.so', pin: 'env:CHIP_PIN' } }
+
+  it('a spec that names its chips and the agent\'s own key is clean, and keeps both, the chips right after the identity', () => {
+    const doc = withKeys({ private_key: 'file:./agent.pem', mtls: { enabled: true, dir: './certs' } }, KEYS)
+    expect(checkSpec(doc)).toEqual([])
+    const y = toProxyYaml(doc)
+    expect(y).toContain('private_key: "file:./agent.pem"')
+    expect([y.indexOf('\nidentity:'), y.indexOf('\nkeys:'), y.indexOf('\nstate:')].every((at, i, all) => at > 0 && (!i || at > all[i - 1]!))).toBe(true)
+  })
+
+  it('refuses a PIN, a private key and its password written out, each by its path and never its value', () => {
+    const said = checkSpec(withKeys({ private_key: 'MIGHAgEA', key_password: 'open sesame', mtls: { enabled: true } }, { pkcs11: { module: '/m.so', pin: '4711' } }))
+    expect(said).toEqual(['identity.key_password', 'identity.private_key', 'keys.pkcs11.pin'].map((p) => `${p}: ${SECRET_RULE}`))
+    expect(said.join()).not.toMatch(/MIGHAgEA|sesame|4711/)
+  })
+
+  it('takes a key or the client id and secret for the sign-in, and says in tp-proxy\'s words what is missing', () => {
+    const only = (identity: any) => checkSpec({ ...withKeys(), identity })
+    expect(only(key)).toEqual([])
+    expect(only({ agent_did: 'env:AGENT_DID', sign_in: 'key' }))
+      .toEqual(['spec.identity.private_key: the agent signs in with its own key (sign_in: key), so name that key here'])
+    expect(only({ agent_did: 'env:AGENT_DID', client_id: 'env:CLIENT_ID' }))
+      .toEqual(['spec.identity.client_secret: the agent signs in with its client id and client secret: name both, or a key of its own (sign_in: key and private_key)'])
+    for (const other of [{ sign_in: 'secret' }, { private_key: 'file:./agent.pem', mtls: { enabled: true } }]) {       // a key for the certificate alone signs nobody in
+      expect(only({ agent_did: 'env:AGENT_DID', ...other }).map((p) => p.split(':')[0])).toEqual(['spec.identity.client_id', 'spec.identity.client_secret'])
+    }
+    expect(checkSpec(withKeys({ key_password: 'env:PW' })))
+      .toEqual(["spec.identity.key_password: the password of the agent's own key, and there is no private_key"])
+  })
+
+  it('a recipe that calls nothing on TheProtocol needs neither', () => {
+    const doc = withKeys()
+    delete doc.identity
+    expect(checkSpec(doc)).toEqual([])
+  })
+
+  it('asks what a key is for when nothing uses it; a sign-in or a switch that says otherwise is an answer', () => {
+    expect(checkSpec(withKeys({ private_key: 'file:./agent.pem' })))
+      .toEqual(['spec.identity.private_key: nothing uses this key: say sign_in: key to sign in with it, or mtls: {enabled: true} for a certificate'])
+    for (const used of [{ sign_in: 'key' }, { sign_in: 'secret' }, { mtls: { enabled: true } }, { mtls: { enabled: false } }]) {
+      expect(checkSpec(withKeys({ private_key: 'file:./agent.pem', ...used }))).toEqual([])
+    }
+  })
+
+  it('what a key signs is for one registry, so the recipe names its address', () => {
+    for (const registry of ['https://', 'https://registry.example.org:port']) {
+      expect(checkSpec({ ...withKeys(key), registry }))
+        .toEqual(["spec.registry: what the agent's own key signs is for one registry, by its address: name it (https://...)"])
+      expect(checkSpec({ ...withKeys(), registry })).toEqual([])
+    }
+  })
+
+  it('the steps to run it hand the key over once, when it signs in', () => {
+    expect(runCommands(withKeys(key)).map((c) => c.split(' ').slice(0, 2).join(' '))).toEqual(['tp-proxy validate', 'tp-proxy register-key', 'tp-proxy run', 'tp-proxy run'])
+    expect(runCommands(withKeys({ private_key: 'file:./agent.pem', mtls: { enabled: true } }))).toHaveLength(3)
+  })
+
+  it('a chip without its library or its address is named in the form\'s words', () => {
+    const words = (doc: any) => checkSpecDetailed(doc).map((d) => d.say!({ t: (_k, f) => f, tp: (_k, f, p) => f.replace(/\{(\w+)\}/g, (_m, k) => String(p[k])) }))
+    expect(words(withKeys(undefined, { pkcs11: {} }))).toEqual(['Module is required'])
+    expect(words(withKeys(undefined, { tpm2: {} }))).toEqual(['TCTI is required'])
+    expect(words(withKeys(undefined, { pkcs11: { module: 'pkcs11.so' } }))).toEqual(['Module must start with /'])
+  })
+})
+
 // pass 4: a problem is said as where and what, and names the control that fixes it
 describe('a problem, placed', () => {
   it('splits where from what and finds the field a part\'s problem is about', () => {
@@ -227,6 +305,7 @@ describe('a problem, placed', () => {
     expect(problemTarget("actions.pay.config: 'max_amount' is a required property").target).toBe('ppf-action-pay-max_amount')
     expect(problemTarget('identity.client_secret: a credential is written out').target).toBe('ppf-identity-client_secret')
     expect(problemTarget("spec.identity: 'agent_did' is a required property").target).toBe('ppf-identity-agent_did')
+    expect(problemTarget('spec.identity.private_key: the agent signs in with its own key').target).toBe('ppf-identity-private_key')
     expect(problemTarget("mappings[2].to: no action or sink called 'x'").target).toBe('pb-mapping-2-to')
     expect(problemTarget('mappings[0].fields.award: a path must start with $. (mapping m)').target).toBe('pb-mapping-0')
     expect(problemTarget('something else entirely')).toEqual({ where: '', what: 'something else entirely', target: null })

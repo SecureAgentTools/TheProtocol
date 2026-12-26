@@ -38,6 +38,7 @@ class FrameFederationRevokedReactor(EventStoreReactor):
     event_type = "FrameFederationRevoked"
     leader_key = "reactor_frame_federation_revoked"
     name = "FrameFederationRevoked"
+    reads_foreign = True  # 87-ES2: a federation a peer revoked is ended here, with the frame_federation.revoked webhook
 
     async def handle_event(self, event_data: dict) -> None:
         event_data = without_act_words(self.event_type, event_data)   # V0687 87-EV: to every subscriber

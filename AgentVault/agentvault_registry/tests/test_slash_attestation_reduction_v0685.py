@@ -411,7 +411,9 @@ async def test_the_first_request_carries_the_ids_the_dispute_cites_and_only_then
     emitter = StrictEmitter()       # the real emit signature, and the receipt is asserted below
     monkeypatch.setattr(cd, "get_event_emitter", lambda: emitter)
     monkeypatch.setattr(svid_client, "get_client_cert_config", lambda *a, **k: {"cert": ("c", "k"), "verify": "b"})
-    monkeypatch.setattr(cd.httpx, "AsyncClient", _Client)
+    _fake = _Client
+    monkeypatch.setattr(cd.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(cd.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     peer = SimpleNamespace(name="peer", base_url="https://peer.example.test:8443", status="ACTIVE",
                            federation_access_token=None)
     dispute = SimpleNamespace(id=50, complainant_did="did:c", defendant_did="did:d", referenced_attestations=cited)

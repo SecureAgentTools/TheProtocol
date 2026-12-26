@@ -13,7 +13,7 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy import select, and_, or_
 
 from ..models import Agent, Dispute, Evidence
-from ..core import reputation_manager
+from ..core import peer_reader, reputation_manager
 from ..event_emitter import get_event_emitter
 import asyncio
 import uuid
@@ -1096,7 +1096,7 @@ async def _process_cross_registry_compensation(
             payload["referenced_attestations"] = cited
 
         try:
-            async with httpx.AsyncClient(**client_config) as client:
+            async with peer_reader.client("dispute_slash_request", cls="A1", mode="row", **client_config) as client:
                 resp = await client.post(
                     slash_endpoint,
                     json=payload,

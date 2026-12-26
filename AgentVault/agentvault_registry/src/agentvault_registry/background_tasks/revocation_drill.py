@@ -132,6 +132,7 @@ async def _ensure_victim_enrolled(victim_did: str) -> bool:
 async def _revoke_victim(victim_did: str) -> Optional[str]:
     """Revoke victim: delete SPIRE entry + flip DB flag. Returns old SPIFFE ID."""
     old_spiffe_id: Optional[str] = None
+    since: Optional[datetime.datetime] = None
     try:
         delete_agent_spire_entry(victim_did)
     except Exception as e:
@@ -140,7 +141,7 @@ async def _revoke_victim(victim_did: str) -> Optional[str]:
         result = await db.execute(select(models.Agent).where(models.Agent.did == victim_did))
         agent = result.scalar_one_or_none()
         if agent:
-            old_spiffe_id = agent.spiffe_id
+            old_spiffe_id, since = agent.spiffe_id, agent.mtls_enrolled_at
             agent.mtls_enabled = False
             agent.spiffe_id = None
             await db.commit()
@@ -154,6 +155,7 @@ async def _revoke_victim(victim_did: str) -> Optional[str]:
                 spiffe_id=old_spiffe_id,
                 reason="revocation_drill",
                 revoked_by="canary_revocation_drill_worker",
+                enrolled_at=since,
             )
     except Exception as e:
         logger.debug(f"[RevocationDrill] event emit failed (non-fatal): {e}")

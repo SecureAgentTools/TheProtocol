@@ -35,10 +35,10 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, NamedTuple, Optional, Tuple
 
 import httpx
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.models import (
@@ -48,6 +48,7 @@ from agentvault_registry.models import (
     ExchangeOrder,
     ExchangeParticipant,
 )
+from agentvault_registry.core import peer_reader
 from agentvault_registry.core.peer_credentials import BOTH, LICENCE, PeerAddress, address_for, partner_refusal, peer_headers
 from agentvault_registry.services import exchange_service as svc
 
@@ -204,7 +205,12 @@ async def peer_request(
     if err:
         raise PassportError(502, err)
     try:
-        async with httpx.AsyncClient(**cfg) as c:
+        # a read is a small document (class D1); every other method is a command whose answer is a status and a receipt (A1)
+        if method.upper() == "GET":
+            reader = peer_reader.client("passport_read", cls="D1", mode="row", **cfg)
+        else:
+            reader = peer_reader.client("passport_command", cls="A1", mode="row", **cfg)
+        async with reader as c:
             r = await c.request(method, url, json=json_body)
     except httpx.HTTPError as e:
         raise PassportError(502, f"peer '{registry_name}' unreachable: {e}")
@@ -276,7 +282,7 @@ async def fetch_home_jwks(db: AsyncSession, home: str, *, force: bool = False) -
     last_err: Optional[str] = None
     for _attempt in range(_JWKS_RETRIES):
         try:
-            async with httpx.AsyncClient(**(cfg or {"timeout": PEER_TIMEOUT})) as c:
+            async with peer_reader.client("passport_home_jwks", cls="D1", mode="row", **(cfg or {"timeout": PEER_TIMEOUT})) as c:
                 r = await c.get(url)
             if not (r.text or "").strip():                # the transient empty-200 race
                 last_err = f"empty body (HTTP {r.status_code})"
@@ -771,6 +777,366 @@ async def _outstanding_repat_obligations(db: AsyncSession) -> Decimal:
     return svc.q18(Decimal(str(v or 0)))
 
 
+# ── F8: a passport buy is funded from what its buyer's send delivered ──────────────────────────────────────────────
+# Until now the sweep opened a 'funding' order when the gateway's POOL covered it: any units at the gateway, whoever sent them and
+# for whatever order, so one buyer's send could open another buyer's order, and an order whose own send never came could open from
+# another's. The buyer's send names its order (the message `agdep:<order id>`, which an FX route's last leg carries after its own name),
+# and the venue's TEG holds the completed rows. AGORA_PASSPORT_FUNDING_MODE:
+#   off      (the default, and what any other word reads as) the pool decides, as before; nothing here reads or writes.
+#   shadow   the pool still decides; each order's decision and what the arrival read says of it are counted and logged
+#            (passport_funding_decisions_total), and a read that failed or reached its cap changes nothing.
+#   enforce  an order opens only when what arrived for it (the sum of the `credited` of the distinct completed transfers carrying its
+#            reference from an account named for it) covers its escrow, and the pool still covers the move; a read that failed or
+#            reached its cap funds nothing. An order that is cancelled with units arrived for it books them back to its buyer.
+FUNDING_MODES = ("off", "shadow", "enforce")
+FUNDING_READ_BATCH = 10                              # orders per read: the TEG's references limit
+FUNDING_WINDOW_MARGIN = timedelta(hours=1)           # before the oldest order of a read: clocks and a send made as the order was made
+LATE_ARRIVAL_WINDOW = timedelta(hours=24)            # how long after the cancellation an arrival is still given back; after it, by hand
+LATE_ARRIVAL_EVERY_SEC = 300.0
+LATE_BOOK_DELAY = timedelta(minutes=10)                # an order is read for a book-back only this long after its cancellation (the mover's call is over by then)
+PASSPORT_STALE_REASON = "passport funding deposit never landed (stale); cancelled, no escrow held"[:255]
+PASSPORT_SEND_REFUSED_REASON = "passport funding send refused at the buyer's registry; cancelled, no escrow held"[:255]
+LATE_REASONS = (PASSPORT_STALE_REASON, PASSPORT_SEND_REFUSED_REASON)   # the cancellations whose late arrivals are booked back
+_UNKNOWN_FUNDING_MODES: set = set()
+_SHADOW_SEEN: set = set()
+_OTHER_SENDER_SEEN: set = set()
+_LATE_ARRIVAL_LAST = [0.0]
+BOOK_PAGES_PER_PASS = 2                              # pages of one order's arrivals read in one pass (the rest, on the next)
+_HELD_SEEN: set = set()                              # orders whose held book-back was named in the log (once each)
+_BOOK_CURSOR: Dict[str, str] = {}                    # order id -> the transfer id its next page starts after (a reference many sends name)
+_LATE_CURSOR: list = [None]                          # (updated_at, id) of the last cancelled order the late pass read: its next pass starts after it
+_SWEEP_CURSOR: list = [None]                         # (created_at, id) of the last order the enforce sweep took: its next scan starts after it
+
+try:  # metrics are best-effort; observability never breaks a sweep
+    from prometheus_client import Counter as _Counter
+    _DECISIONS = _Counter("passport_funding_decisions_total", "F8: a passport order's funding decision by the pool and by the arrival read",
+                          ["mode", "pool", "arrival"])
+    _UNFUNDED = _Counter("passport_unfunded_credits_total", "F8: units arrived for a passport order that was never funded, booked back",
+                         ["mode", "when"])
+    _HELD = _Counter("passport_unfunded_held_total",
+                     "F8: units arrived for a cancelled passport order that were NOT booked back, by why (the order's deposit leg exists at the "
+                     "TEG: read by hand; or the leg could not be read)", ["why"])
+    _OTHER_SENDER = _Counter("passport_funding_other_sender_total",
+                             "F8 shadow: a transfer that arrived under a passport order's reference from an account enforce would not count "
+                             "(not the buyer, not an FX router), by whether the sender's DID is of the buyer's home registry",
+                             ["home"])
+except Exception:  # pragma: no cover
+    _DECISIONS = _UNFUNDED = _OTHER_SENDER = _HELD = None
+
+
+def funding_mode() -> str:
+    """AGORA_PASSPORT_FUNDING_MODE: exactly `shadow` or `enforce` (blanks around the word are ignored, its case is not); unset or empty is
+    off, and any other word reads as off with one log line naming it, so a misspelt `enforce` never enforces and never goes unseen."""
+    word = (os.getenv("AGORA_PASSPORT_FUNDING_MODE") or "").strip()
+    if word in FUNDING_MODES:
+        return word
+    if word and word not in _UNKNOWN_FUNDING_MODES:
+        _UNKNOWN_FUNDING_MODES.add(word)
+        logger.warning("[AGORA-passport] AGORA_PASSPORT_FUNDING_MODE=%r is not off, shadow or enforce: read as off", word)
+    return "off"
+
+
+def deposit_reference(order_id: str) -> str:
+    """What the buyer's funding send names: the message `agdep:<order id>` (routers/exchange.py, the buyer's registry)."""
+    return f"agdep:{order_id}"
+
+
+def funding_senders(buyer_did: str) -> list:
+    """The accounts whose send can fund an order of `buyer_did` here: the buyer (a send between TEGs of one currency), this frame's own
+    FX router (an FX route's last leg, a local transfer from it) and the router of this frame's gateway (an operator's parent: its
+    route pays this TEG with a two-phase leg). Any other account naming the reference funds nothing. At most 3, the TEG takes 4."""
+    from agentvault_registry.routers import teg_integration as ti
+    out = [buyer_did]
+    local = ti._fx_route_local_router_did()
+    gateway = (ti._fx_route_my_gateway() or {}).get("router_did")
+    for did in (local, gateway):
+        if did and did not in out:
+            out.append(did)
+    return out
+
+
+def _carries(memo: Any, ref: str) -> bool:
+    memo = memo if isinstance(memo, str) else ""
+    return memo == ref or memo.endswith(" " + ref)
+
+
+def _amount(value: Any) -> Decimal:
+    try:
+        out = Decimal(str(value))
+    except Exception:  # noqa: BLE001
+        return Decimal("0")
+    return out if out.is_finite() and out > 0 else Decimal("0")
+
+
+class Arrival(NamedTuple):
+    """What arrived at the gateway under one order's reference from the accounts named for it: how many distinct completed transfers, and
+    the sum of what they credited. The TEG counts them in its query, so a reference that many small sends name answers like any other."""
+    count: int
+    total: Decimal
+
+
+class _BudgetSpent(Exception):
+    """The worker's cycle has no time left for another read: the read is not started, and what it would have read stays unread."""
+
+
+def _left(deadline: Optional[float]) -> Optional[float]:
+    """Seconds a read may still take inside the worker's cycle (None: no deadline); raises _BudgetSpent when under half a second is left."""
+    if deadline is None:
+        return None
+    left = deadline - time.monotonic()
+    if left < 0.5:
+        raise _BudgetSpent()
+    return left
+
+
+async def arrivals_for(db: AsyncSession, orders: list, now: Optional[datetime] = None,
+                       deadline: Optional[float] = None) -> Dict[str, Optional[Arrival]]:
+    """order id -> Arrival of what completed into this venue's gateway under each order's reference from an account named for it, read
+    from the TEG's own rows, ten orders a read. A batch whose read fails is read again one order at a time, so a reference that fails
+    (or a TEG that cannot answer for it) leaves only ITS order unread: None, which is never an empty answer, since an unread record is
+    not an absent one. A TEG that does not answer a read by reference fails every read the same way and every order is unread. Each
+    read is bounded by what is left of the cycle's `deadline` and not started when nothing is."""
+    from agentvault_registry.services.forensic_readers import FrameReaders
+    now = now or datetime.now(timezone.utc)
+    out: Dict[str, Optional[Arrival]] = {o.id: None for o in orders}
+    readers = FrameReaders(db)
+
+    async def read(batch: list) -> None:
+        got = await readers.arrived_totals(
+            receiver=GATEWAY_DID, since=min(_aware(o.created_at) for o in batch) - FUNDING_WINDOW_MARGIN, until=now,
+            references=[{"ref": deposit_reference(o.id), "senders": funding_senders(o.agent_did)} for o in batch], timeout=_left(deadline))
+        for o in batch:
+            count, total = got[deposit_reference(o.id)]
+            out[o.id] = Arrival(max(0, count), total if total.is_finite() and total > 0 else Decimal("0"))
+
+    for i in range(0, len(orders), FUNDING_READ_BATCH):
+        batch = orders[i:i + FUNDING_READ_BATCH]
+        try:
+            await read(batch)
+            continue
+        except _BudgetSpent:
+            break
+        except Exception as e:  # noqa: BLE001  ReadFailed or whatever else stopped it
+            if len(batch) > 1:
+                logger.warning("[AGORA-passport] the arrival read of %d orders failed (%s: %s): reading them one by one", len(batch),
+                               type(e).__name__, e)
+            else:
+                logger.warning("[AGORA-passport] the arrival read for order %s failed (%s: %s): it stays unread", batch[0].id,
+                               type(e).__name__, e)
+                continue
+        for o in batch:
+            try:
+                await read([o])
+            except _BudgetSpent:
+                return out
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[AGORA-passport] the arrival read for order %s failed (%s: %s): it stays unread", o.id, type(e).__name__, e)
+    return out
+
+
+async def arrival_page(db: AsyncSession, order: Any, after: str = "", now: Optional[datetime] = None,
+                       deadline: Optional[float] = None) -> Tuple[Dict[str, Decimal], Optional[str]]:
+    """One page of the transfers that arrived under the order's reference from an account named for it: ({transfer id: credited}, the id
+    the next page starts after, or None when this was the last). Every row is matched again here (reference and sender), so a TEG that
+    ignored the question and answered the whole window cannot book back what is not the order's. A failed read raises."""
+    from agentvault_registry.services.forensic_readers import FrameReaders
+    ref, senders = deposit_reference(order.id), funding_senders(order.agent_did)
+    rows, more = await FrameReaders(db).arrived_page(
+        receiver=GATEWAY_DID, since=_aware(order.created_at) - FUNDING_WINDOW_MARGIN, until=now or datetime.now(timezone.utc),
+        ref=ref, senders=senders, after=after, timeout=_left(deadline))
+    found: Dict[str, Decimal] = {}
+    last = ""
+    for row in rows:
+        tid = str(row.get("transfer_id") or "")
+        last = max(last, tid)
+        if tid and _carries(row.get("memo"), ref) and row.get("sender") in senders:
+            found[tid] = _amount(row.get("credited"))
+    return found, (last if more and last > after else None)
+
+
+def _domain(did: Any) -> str:
+    """The trust domain a DID names (did:theprotocol:<domain>:<id>), or empty."""
+    parts = did.split(":") if isinstance(did, str) else []
+    return parts[2] if len(parts) >= 4 and parts[0] == "did" else ""
+
+
+async def other_sender_arrivals(db: AsyncSession, orders: list, now: Optional[datetime] = None,
+                                deadline: Optional[float] = None) -> Dict[str, Dict[str, Tuple[str, Decimal]]]:
+    """order id -> {transfer id: (sender, credited)} of what completed into the gateway with exactly the order's reference as its message from
+    an account that is NOT named for the order (funding_senders): the receiving rows of the TEG's memo read, whoever sent them. A walletless
+    subagent's funding send is one of these (it spends its principal's purse, so the sender is the principal). Shadow measures them; nothing
+    here funds or books anything."""
+    from agentvault_registry.services.forensic_readers import FrameReaders
+    now = now or datetime.now(timezone.utc)
+    out: Dict[str, Dict[str, Tuple[str, Decimal]]] = {o.id: {} for o in orders}
+    readers = FrameReaders(db)
+    for i in range(0, len(orders), FUNDING_READ_BATCH):
+        batch = orders[i:i + FUNDING_READ_BATCH]
+        since = min(_aware(o.created_at) for o in batch) - FUNDING_WINDOW_MARGIN
+        rows = await readers.arrived(receiver=GATEWAY_DID, since=since, until=now, memos=[deposit_reference(o.id) for o in batch],
+                                     timeout=_left(deadline))
+        for row in rows:
+            for o in batch:
+                sender = row.get("sender")
+                if (row.get("memo") == deposit_reference(o.id) and row.get("transfer_id") and isinstance(sender, str) and sender
+                        and sender not in funding_senders(o.agent_did)):
+                    out[o.id][str(row["transfer_id"])] = (sender, _amount(row.get("credited")))
+    return out
+
+
+async def note_other_senders(db: AsyncSession, orders: list, deadline: Optional[float] = None) -> int:
+    """Shadow: count and name, once per order and transfer, what arrived for an order from an account enforce would not count, and say
+    whether the sender's DID is of the buyer's home registry (a principal funding for a subagent is). Never changes funding: a read that
+    fails is logged and ends here. Returns how many new arrivals it noted."""
+    if not orders:
+        return 0
+    try:
+        found = await other_sender_arrivals(db, orders, deadline=deadline)
+    except _BudgetSpent:
+        return 0  # no time left in the cycle: skipped, not a failure
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[AGORA-passport] the read for arrivals from other senders failed (%s: %s)", type(e).__name__, e)
+        return 0
+    noted = 0
+    for o in orders:
+        for tid, (sender, credited) in found[o.id].items():
+            if credited <= 0 or (o.id, tid) in _OTHER_SENDER_SEEN:
+                continue
+            if len(_OTHER_SENDER_SEEN) > 5000:
+                _OTHER_SENDER_SEEN.clear()
+            _OTHER_SENDER_SEEN.add((o.id, tid))
+            mine, theirs = _domain(o.agent_did), _domain(sender)
+            home = "unknown" if not (mine and theirs) else ("same_home" if mine == theirs else "other_home")
+            _count(_OTHER_SENDER, home)
+            logger.warning("[AGORA-passport] shadow: %s of transfer %s arrived under order %s's reference from %s, not its buyer %s or an FX "
+                           "router (sender's home %s the buyer's): enforce would not count it", credited, tid, o.id, sender, o.agent_did,
+                           {"same_home": "is", "other_home": "is not", "unknown": "is not known to be"}[home])
+            noted += 1
+    return noted
+
+
+def _aware(t: Optional[datetime]) -> datetime:
+    t = t or datetime.now(timezone.utc)
+    return t if t.tzinfo is not None else t.replace(tzinfo=timezone.utc)
+
+
+def _count(counter: Any, *labels: str) -> None:
+    if counter is not None:
+        try:
+            counter.labels(*labels).inc()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _shadow_note(order: Any, pool_ok: bool, arrival: str) -> None:
+    """Shadow: one log line per order and state where the pool and the arrival read disagree (enforce would decide otherwise)."""
+    if pool_ok == (arrival == "arrived"):
+        return
+    key = (order.id, pool_ok, arrival)
+    if key in _SHADOW_SEEN:
+        return
+    if len(_SHADOW_SEEN) > 5000:
+        _SHADOW_SEEN.clear()
+    _SHADOW_SEEN.add(key)
+    logger.warning("[AGORA-passport] shadow: order %s, the pool %s it, what arrived for it reads %s: enforce would%s fund it",
+                   order.id, "covers" if pool_ok else "does not cover", arrival, "" if (arrival == "arrived" and pool_ok) else " not")
+
+
+async def _not_booked(db: AsyncSession, transfers: Dict[str, Decimal]) -> Dict[str, Decimal]:
+    """The transfers that credited something and are not booked back yet (the late-arrival pass reads the same rows again and again)."""
+    paid = {tid: amt for tid, amt in transfers.items() if amt > 0}
+    if paid:
+        have = {r[0] for r in (await db.execute(
+            text("SELECT ref FROM exchange_gateway_credits WHERE ref = ANY(:refs)"),
+            {"refs": [f"unfunded-{tid}" for tid in paid]})).all()}
+        paid = {tid: amt for tid, amt in paid.items() if f"unfunded-{tid}" not in have}
+    return paid
+
+
+def deposit_leg_message(order_id: str) -> str:
+    """The message the mover's gateway-to-escrow leg for an order carries at the TEG (`exref:` + the mover key `ord-<id>:dep`)."""
+    return f"exref:ord-{order_id}:dep"
+
+
+async def deposit_leg_moved(db: AsyncSession, order: Any, deadline: Optional[float] = None) -> bool:
+    """Whether the TEG holds the sweep's deposit leg for this order (gateway to escrow) in any state but failed. A sweep whose mover call
+    outlasted its lease can move the order's deposit while the expiry cancels the same order; the units that arrived for it are then
+    in the escrow already, and booking them back too would pay twice. A failed read raises."""
+    from agentvault_registry.services.forensic_readers import FrameReaders
+    legs = await FrameReaders(db).rows(attached_messages=[deposit_leg_message(order.id)], timeout=_left(deadline))
+    return any(str(r.get("status") or "").lower() != "failed" for r in legs)
+
+
+async def book_unfunded(db: AsyncSession, order: Any, transfers: Dict[str, Decimal], when: str) -> int:
+    """Units that arrived for an order that never opened go back to ITS BUYER (never the row's sender: for an FX buy that is a router)
+    through the repatriation credit the refund of a terminal order uses; one credit per arriving transfer, its ref `unfunded-<transfer
+    id>` so a second pass books nothing twice. The units already sit at the gateway, so no leg is added and Δ is unchanged. A buyer
+    whose home is not known cannot be repatriated: logged, the units stay as they do today."""
+    paid = await _not_booked(db, transfers)
+    if not paid:
+        return 0
+    home = await svc._foreign_home(db, order.agent_did)
+    if not home:
+        logger.warning("[AGORA-passport] order %s: %s arrived for it and its buyer has no known home registry: nothing booked back",
+                       order.id, sum(paid.values()))
+        return 0
+    for tid, amt in paid.items():
+        await svc._add_gateway_credit(db, order.agent_did, home, amt, "unfunded", f"unfunded-{tid}")
+        _count(_UNFUNDED, "enforce", when)
+    logger.info("[AGORA-passport] order %s was not funded: %s arrived for it (%d transfer(s)) booked back to %s (%s)",
+                order.id, sum(paid.values()), len(paid), order.agent_did, when)
+    return len(paid)
+
+
+async def settle_unfunded(db: AsyncSession, order: Any, when: str, deadline: Optional[float] = None,
+                          max_pages: int = BOOK_PAGES_PER_PASS) -> int:
+    """Book back what arrived for a cancelled order, `max_pages` pages of its reference a pass (a reference many sends name needs several
+    passes; the next page is remembered). Before the first credit the TEG is asked for the order's deposit leg: when the sweep moved it,
+    the units are in the escrow, nothing is booked and the order is named in the log for a hand read; a leg that cannot be read books
+    nothing either. A page that cannot be read ends the pass: the order is read again on the next. Returns the transfers booked."""
+    booked = 0
+    moved: Optional[bool] = None
+    after = _BOOK_CURSOR.get(order.id, "")
+    for _ in range(max_pages):
+        try:
+            found, nxt = await arrival_page(db, order, after, deadline=deadline)
+            fresh = await _not_booked(db, found)
+        except _BudgetSpent:
+            break
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[AGORA-passport] order %s: the page of what arrived for it could not be read (%s: %s): read again next time",
+                           order.id, type(e).__name__, e)
+            break
+        if fresh and moved is None:
+            try:
+                moved = await deposit_leg_moved(db, order, deadline)
+            except _BudgetSpent:
+                break
+            except Exception as e:  # noqa: BLE001
+                _count(_HELD, "unreadable")
+                logger.warning("[AGORA-passport] order %s: its deposit leg could not be read (%s: %s): nothing booked back, read again next time",
+                               order.id, type(e).__name__, e)
+                break
+        if fresh and moved:
+            _count(_HELD, "deposit_moved")
+            if order.id not in _HELD_SEEN:
+                if len(_HELD_SEEN) > 5000:
+                    _HELD_SEEN.clear()
+                _HELD_SEEN.add(order.id)
+                logger.warning("[AGORA-passport] order %s is cancelled and %s arrived for it, but its deposit leg %s exists at the TEG: the "
+                               "units are in the escrow, nothing is booked back, read it by hand", order.id,
+                               sum(fresh.values(), Decimal("0")), deposit_leg_message(order.id))
+            break
+        booked += await book_unfunded(db, order, fresh, when)
+        if nxt is None:
+            _BOOK_CURSOR.pop(order.id, None)
+            break
+        if len(_BOOK_CURSOR) > 1000:
+            _BOOK_CURSOR.clear()
+        _BOOK_CURSOR[order.id] = after = nxt
+    return booked
+
+
 async def sweep_foreign_funding(db: AsyncSession, batch: Optional[int] = None,
                                 deadline: Optional[float] = None) -> int:
     """Worker batch H: open passport 'funding' orders FIFO against gateway
@@ -783,14 +1149,8 @@ async def sweep_foreign_funding(db: AsyncSession, batch: Optional[int] = None,
         return 0
     if batch is None:
         batch = PASSPORT_SWEEP_BATCH
-    rows = (
-        await db.execute(
-            select(ExchangeOrder)
-            .where(ExchangeOrder.status == "funding", ExchangeOrder.client_order_id.like("passport:%"))
-            .order_by(ExchangeOrder.created_at.asc())
-            .limit(batch)
-        )
-    ).scalars().all()
+    mode = funding_mode()
+    rows = await _funding_batch(db, batch, mode)
     if not rows:
         return 0
     try:
@@ -807,11 +1167,29 @@ async def sweep_foreign_funding(db: AsyncSession, batch: Optional[int] = None,
         except Exception as _re:
             logger.warning("[AGORA-passport] repat-reserve read failed (%s) — funding without reserve this cycle", _re)
             reserve = Decimal("0")
+    # F8 enforce: what arrived for each order, from the TEG's own rows, read BEFORE the orders are decided. A read that failed leaves its
+    # order unread and unfunded this cycle. Shadow reads AFTER the loop (below): the pool decides as with the switch off and a slow read
+    # costs the funding no time.
+    arrivals: Dict[str, Optional[Arrival]] = {}
+    if mode == "enforce":
+        try:
+            arrivals = await arrivals_for(db, list(rows), deadline=deadline)
+        except Exception as e:  # noqa: BLE001  not a failed read (those leave their order unread) but whatever else stopped it
+            logger.warning("[AGORA-passport] the arrival read failed (%s: %s): no order is funded this cycle (enforce)", type(e).__name__, e)
+    pools: Dict[str, bool] = {}
     done = 0
     for o in rows:
         if deadline is not None and time.monotonic() > deadline:
             break  # cycle budget spent — remaining funded orders open next cycle (FIFO preserved, exref-idempotent)
-        if (bal - reserve) < o.escrow_amount:
+        pool_ok = (bal - reserve) >= o.escrow_amount
+        pools[o.id] = pool_ok
+        if mode == "enforce":
+            got = arrivals.get(o.id)
+            arrival = "unread" if got is None else "arrived" if got.total >= o.escrow_amount else "short"
+            _count(_DECISIONS, mode, "covers" if pool_ok else "short", arrival)
+            if arrival != "arrived":
+                continue  # enforce: what arrived for the order decides; the pool only has to cover the move
+        if not pool_ok:
             continue  # §2026-06-17: SKIP an uncoverable order so coverable ones behind it still open. Was `break`, which let a single underfunded foreign buy stall the entire FIFO queue indefinitely. §2026-06-19: `- reserve` keeps outstanding repat obligations (pending refunds/dividends) un-spent so order-funding can't starve a repatriation; gateway_float_keeper tops the gateway to cover the rest. Permanently-unfunded orders are cleared by expire_stale_funding (below); scan stays bounded by `limit batch` + `deadline`.
         try:
             await svc.mover.move(GATEWAY_DID, svc.EXCHANGE_ESCROW_SENTINEL, o.escrow_amount, "passport_deposit", f"ord-{o.id}:dep")
@@ -825,6 +1203,9 @@ async def sweep_foreign_funding(db: AsyncSession, batch: Optional[int] = None,
         await svc._listing_lock(db, o.listing_id)
         await db.refresh(o)
         if o.status != "funding":
+            if o.status == "cancelled":  # (an order another worker opened in the meantime is fine: the mover's key moves a deposit once)
+                logger.warning("[AGORA-passport] order %s was cancelled while its deposit moved (%s): the units are in the escrow, read it by hand",
+                               o.id, deposit_leg_message(o.id))
             await db.commit()
             continue
         o.status = "open"
@@ -843,7 +1224,100 @@ async def sweep_foreign_funding(db: AsyncSession, batch: Optional[int] = None,
             )
         done += 1
         logger.info("[AGORA-passport] order %s funded+opened (%d fills)", o.id, len(fills))
+    if mode == "shadow" and pools:
+        await _shadow_reads(db, [o for o in rows if o.id in pools], pools, deadline)
     return done
+
+
+async def _funding_batch(db: AsyncSession, batch: int, mode: str) -> list:
+    """The funding orders one sweep looks at. Off and shadow: the oldest `batch`, as always. Enforce: an order opens only when its own
+    deposit arrived, so orders whose deposit never lands must not hold every newer order back; the scan goes on from where the last one
+    stopped (oldest first, wrapping to the oldest), `batch` orders a cycle, and the batch is decided oldest first."""
+    base = select(ExchangeOrder).where(ExchangeOrder.status == "funding", ExchangeOrder.client_order_id.like("passport:%"))
+    order = (ExchangeOrder.created_at.asc(), ExchangeOrder.id.asc())
+    if mode != "enforce":
+        return list((await db.execute(base.order_by(ExchangeOrder.created_at.asc()).limit(batch))).scalars().all())
+    cur = _SWEEP_CURSOR[0]
+    rows: list = []
+    if cur is not None:
+        rows = list((await db.execute(base.where(tuple_(ExchangeOrder.created_at, ExchangeOrder.id) > cur).order_by(*order).limit(batch))
+                     ).scalars().all())
+    if len(rows) < batch:  # the end of the queue: wrap to the oldest, without taking one twice
+        have = {o.id for o in rows}
+        for o in (await db.execute(base.order_by(*order).limit(batch))).scalars().all():
+            if len(rows) < batch and o.id not in have:
+                rows.append(o)
+    if rows:
+        _SWEEP_CURSOR[0] = (rows[-1].created_at, rows[-1].id)
+    return sorted(rows, key=lambda o: (o.created_at, o.id))
+
+
+async def _shadow_reads(db: AsyncSession, orders: list, pools: Dict[str, bool], deadline: Optional[float]) -> None:
+    """Shadow, after the funding loop: what arrived for the orders the loop decided, counted and logged beside each order's pool decision,
+    and what arrived for them from accounts enforce would not count. Bounded by what is left of the cycle and skipped when nothing is."""
+    try:
+        arrivals = await arrivals_for(db, orders, deadline=deadline)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[AGORA-passport] shadow: the arrival read failed (%s: %s)", type(e).__name__, e)
+        arrivals = {}
+    for o in orders:
+        got = arrivals.get(o.id)
+        arrival = "unread" if got is None else "arrived" if got.total >= o.escrow_amount else "short"
+        _count(_DECISIONS, "shadow", "covers" if pools[o.id] else "short", arrival)
+        _shadow_note(o, pools[o.id], arrival)
+    await note_other_senders(db, [o for o in orders if arrivals.get(o.id) is None or arrivals[o.id].total < o.escrow_amount], deadline=deadline)
+
+
+async def _cancel_unfunded(db: AsyncSession, o: Any, reason: str) -> bool:
+    """Cancel a passport order that is still 'funding' (no real escrow is held, see expire_stale_funding): status cancelled and
+    escrow_refunded = escrow_amount, so held is 0 and no refund leg fires. The caller commits. False when the order is no longer funding
+    (opened by the sweep, or already cancelled): that is committed here and nothing is changed."""
+    await svc._listing_lock(db, o.listing_id)
+    await db.refresh(o)
+    if o.status != "funding":
+        await db.commit()
+        return False
+    o.status = "cancelled"
+    o.escrow_refunded = o.escrow_amount  # held→0: no real escrow held, no refund leg
+    o.reject_reason = reason
+    return True
+
+
+def send_definitely_refused(status_code: int) -> bool:
+    """An HTTP answer of the buyer's own registry that says the funding send was not made: a 4xx (a 408 may hide a send that went on, and a
+    5xx or no answer at all can too: those orders are left to the venue's own expiry, and what arrives late is booked back)."""
+    return 400 <= int(status_code) < 500 and int(status_code) != 408
+
+
+async def tell_venue_send_refused(db: AsyncSession, venue_registry: str, order_id: str, agent_did: str, status_code: int) -> bool:
+    """The buyer's side of cancel_on_buyer_notice: tell the venue its relayed order will never be funded. Best effort (False when the venue
+    could not be told: its own expiry cancels the order later), and the buyer's own answer to its caller does not wait on it."""
+    try:
+        code, _ = await peer_request(
+            db, venue_registry, "POST", "/api/v1/federation/agora-order-funded",
+            {"order_id": order_id, "agent_did": agent_did, "failed": True, "note": f"funding send refused: HTTP {status_code}"},
+        )
+        return 200 <= code < 300
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[AGORA-passport] could not tell %s that the funding send of order %s was refused: %s", venue_registry, order_id, e)
+        return False
+
+
+async def cancel_on_buyer_notice(db: AsyncSession, peer_spiffe: str, order_id: str, agent_did: str) -> bool:
+    """The buyer's registry says the funding send of an order it relayed was refused (an HTTP 4xx answer of its own TEG: nothing was sent).
+    The order is cancelled when it is still 'funding', belongs to that agent and was relayed by the calling peer; any other order, or one
+    that has opened, is left as it is. Units that arrive for it later are booked back like those of an expired one (the late-arrival pass)."""
+    if not (order_id and agent_did):
+        return False
+    o = (await db.execute(select(ExchangeOrder).where(ExchangeOrder.id == str(order_id)[:64], ExchangeOrder.agent_did == agent_did))
+         ).scalar_one_or_none()
+    if o is None or not (o.client_order_id or "").startswith(f"passport:{peer_spiffe.split('/')[-1][:20]}:"):
+        return False
+    if not await _cancel_unfunded(db, o, PASSPORT_SEND_REFUSED_REASON):
+        return False
+    await db.commit()
+    logger.info("[AGORA-passport] order %s cancelled: its buyer's registry reports the funding send refused", o.id)
+    return True
 
 
 async def expire_stale_funding(db: AsyncSession, batch: int = 200,
@@ -877,23 +1351,79 @@ async def expire_stale_funding(db: AsyncSession, batch: int = 200,
             .limit(batch)
         )
     ).scalars().all()
+    # The expiry cancels and books nothing back itself: a sweep's mover call for the order can still be in flight at this moment (it can
+    # outlast the order's lease) and land after any leg check made now. The late-arrival pass reads these orders LATE_BOOK_DELAY after
+    # the cancellation, always after the deposit-leg check, and books back what arrived.
     done = 0
     for o in rows:
         if deadline is not None and time.monotonic() > deadline:
             break  # cycle budget spent — the rest cancel next cycle (idempotent)
-        await svc._listing_lock(db, o.listing_id)
-        await db.refresh(o)
-        if o.status != "funding":  # raced (opened by the sweep / already cancelled)
-            await db.commit()
-            continue
-        o.status = "cancelled"
-        o.escrow_refunded = o.escrow_amount  # held→0: no real escrow held, no refund leg
-        o.reject_reason = "passport funding deposit never landed (stale); cancelled, no escrow held"[:255]
+        if not await _cancel_unfunded(db, o, PASSPORT_STALE_REASON):
+            continue  # raced (opened by the sweep / already cancelled)
         await db.commit()
         done += 1
     if done:
         logger.info("[AGORA-passport] expired %d stale unfunded 'funding' orders", done)
+    mode = funding_mode()
+    if mode != "off":
+        try:
+            await book_late_arrivals(db, mode, deadline=deadline)
+        except Exception as e:  # noqa: BLE001  a pass that cannot read is tried again next time; the expiry above has done its work
+            logger.warning("[AGORA-passport] the late-arrival pass failed (%s: %s)", type(e).__name__, e)
     return done
+
+
+async def book_late_arrivals(db: AsyncSession, mode: str, batch: int = 50, deadline: Optional[float] = None, force: bool = False) -> int:
+    """Units that arrived for an order that never opened, or arrive for it after the cancellation (a recovered FX delivery, a send that was
+    slow): for the orders cancelled between 24 hours and LATE_BOOK_DELAY ago, the read, the deposit-leg check, and a credit back to the buyer for each
+    transfer not credited yet. The expiry books nothing itself, so this is where every such unit goes home. Every five
+    minutes at most. After 24 hours an arrival that no order holds is read by hand with the same read. Shadow only says what it would book."""
+    now_m = time.monotonic()
+    if not force and now_m - _LATE_ARRIVAL_LAST[0] < LATE_ARRIVAL_EVERY_SEC:
+        return 0
+    _LATE_ARRIVAL_LAST[0] = now_m
+    now_dt = datetime.now(timezone.utc)
+    base = select(ExchangeOrder).where(
+        ExchangeOrder.status == "cancelled",
+        ExchangeOrder.client_order_id.like("passport:%"),
+        ExchangeOrder.reject_reason.in_(LATE_REASONS),
+        ExchangeOrder.updated_at >= now_dt - LATE_ARRIVAL_WINDOW,
+        ExchangeOrder.updated_at <= now_dt - LATE_BOOK_DELAY,
+    )
+    order = (ExchangeOrder.updated_at.asc(), ExchangeOrder.id.asc())
+    # `batch` orders a pass, oldest cancellation first, from where the last pass stopped and wrapping to the oldest: nothing marks an order
+    # settled (a recovered delivery can come at any time in its 24 hours), so every cancellation of the window is read in turn, and
+    # `batch` orders every five minutes reads up to 600 of them every hour.
+    cur = _LATE_CURSOR[0]
+    rows: list = []
+    if cur is not None:
+        rows = list((await db.execute(base.where(tuple_(ExchangeOrder.updated_at, ExchangeOrder.id) > cur).order_by(*order).limit(batch))
+                     ).scalars().all())
+    if len(rows) < batch:
+        have = {o.id for o in rows}
+        for o in (await db.execute(base.order_by(*order).limit(batch))).scalars().all():
+            if len(rows) < batch and o.id not in have:
+                rows.append(o)
+    if rows:
+        _LATE_CURSOR[0] = (rows[-1].updated_at, rows[-1].id)
+    if not rows:
+        return 0
+    arrivals = await arrivals_for(db, list(rows), deadline=deadline)
+    booked = 0
+    for o in rows:
+        if deadline is not None and time.monotonic() > deadline:
+            break
+        got = arrivals.get(o.id)
+        if got is None or got.total <= 0:
+            continue
+        if mode == "enforce":
+            booked += await settle_unfunded(db, o, "late", deadline)
+            await db.commit()
+        else:
+            logger.warning("[AGORA-passport] shadow: %s arrived for order %s after it was cancelled: enforce would book it back to %s",
+                           got.total, o.id, o.agent_did)
+            _count(_UNFUNDED, "shadow", "late")
+    return booked
 
 
 # ═══ §PASSPORTSELL P1 (2026-08-22) — read-only federation views for fill-tracking ═══

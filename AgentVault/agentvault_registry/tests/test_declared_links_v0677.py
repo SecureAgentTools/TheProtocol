@@ -434,6 +434,7 @@ async def test_the_bidders_home_attaches_its_owner_reference_only_where_the_swit
         return {"payload": {"purpose": "guild_owner_reference"}, "signature": SIG}
     monkeypatch.setenv("GUILD_ENABLED", "true")
     monkeypatch.setattr(guild.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(guild.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: _Client(**cfg))
     monkeypatch.setattr(guild, "_resolve_peer_url", peer_url)
     monkeypatch.setattr(guild, "_fed_client_config", lambda url: ({}, {}))
     monkeypatch.setattr(guild, "_agent_reputation", reputation)
@@ -487,3 +488,13 @@ def test_nothing_here_moves_a_unit_refuses_work_or_changes_an_orders_status():
     sql = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and "UPDATE" in n.value]
     assert sql and not [q for q in sql if "status" in q], sql
     assert not [n for n in ast.walk(tree) if isinstance(n, ast.Raise) and "HTTPException" in ast.dump(n)], "it answers; it never refuses a rail"
+
+
+# V0688 88-WA: this test drives a door with an identity no peer row stands for (or with a stand-in database); the home rule has its own tests
+# (test_agent_home_88wa.py, test_agent_home_88wa_db.py, test_agent_home_routes_88wa.py), so here it only counts.
+import pytest as _pytest_88wa  # noqa: E402
+
+
+@_pytest_88wa.fixture(autouse=True)
+def _home_rule_in_shadow_88wa(monkeypatch):
+    monkeypatch.setenv("AGENT_HOME_MODE", "shadow")

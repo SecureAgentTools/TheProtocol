@@ -26,16 +26,17 @@ if not os.environ.get("ORGS_TEST_DB"):
     pytest.skip("needs a REAL Postgres it may wipe: set ORGS_TEST_DB. Skipped, never silently passed.", allow_module_level=True)
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
+from fastapi import Request  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
-from agentvault_registry import models  # noqa: E402
+from agentvault_registry import models, security  # noqa: E402
 from agentvault_registry.routers import guild  # noqa: E402
 from agentvault_registry.services import (attestation_signer, guild_cross_root as gcr, guild_receipt_v2, guild_reputation, track_record,  # noqa: E402
                                           trust_replay)
 from tests import _treaty_guild as g  # noqa: E402
 from tests._treaty_guild import BTD, NEIGHBOUR, SISTER, THEIRS, guild_world  # noqa: E402,F401
 from tests.test_a2a_cross_root_v0686_db import frame, mk, world  # noqa: E402,F401  (fixtures)
-from tests.test_federation_partner_roots_v0685_db import BFTD, GTD  # noqa: E402
+from tests.test_federation_partner_roots_v0685_db import BFTD, GTD, _migration_runner  # noqa: E402
 
 D = Decimal
 ORDER = "gwo_" + "5f" * 12                                                                # an order on the partner's frame
@@ -389,3 +390,118 @@ async def test_a_credential_is_taken_while_work_is_finished(guild_world, monkeyp
     await comes_to(w, monkeypatch, state)
     out = await ship(w, held, status=None)
     assert (out.status_code == 200, len(await kept(w))) == (taken, int(taken)), out.text
+
+
+# --- V0688 88-TD part 1: this registry keeps which order its agent bid on, and where ------------------------------------------------------------
+
+MINE = "/api/v1/guild/cross-registry/mine"
+OTHER_ORDER = "gwo_" + "6a" * 12
+
+
+def reader(w, developer=None):
+    """The read dependency of the world: an agent by its header, or one developer whose id `developer` (a dict) names."""
+    async def _actor(request: Request):
+        async with w.mk() as db:
+            if developer is not None and developer.get("id") is not None:
+                return {"kind": "developer", "developer": await db.get(models.Developer, developer["id"])}
+            did = request.headers.get("Authorization", "").split("agent ", 1)[-1].strip()
+            return {"kind": "agent", "agent_did": did, "agent": None}
+    w.app.dependency_overrides[security.get_current_actor_for_read] = _actor
+
+
+async def rows(w, agent=NEIGHBOUR, query=""):
+    return (await g.here(w, "GET", MINE + query, agent=agent))["orders"]
+
+
+def says_open(w, *order_ids):
+    w.there.says = {**{route("bid", o): {"order_id": o, "bid_id": 12} for o in order_ids},
+                    **{f"/api/v1/federation/guild/orders/{o}": {"stake_required": 0} for o in order_ids}}
+
+
+async def test_a_bid_the_host_accepted_is_kept_once_with_its_order_its_host_and_the_title_cut_at_200(guild_world):
+    w = guild_world
+    reader(w)
+    says_open(w, ORDER)
+    await act(w, "bid", price=4, order_title="T" * 500)
+    (row,) = await rows(w)
+    assert (row["order_id"], row["bidder_did"], row["host_key"], row["price"]) == (ORDER, NEIGHBOUR, BFTD, "4.0000000000"), row
+    assert row["title"] == "T" * 200 and row["partner"] is True and row["host_registry"] == THEIRS
+    await act(w, "bid", price=3, order_title="Translate a page")
+    (row,) = await rows(w)
+    assert (row["price"], row["title"]) == ("3.0000000000", "Translate a page"), "a second bid of the same agent on the same order updates its row, it adds none"
+    asked = [a for a in w.there.asked if a["path"] == route("bid")]
+    assert asked and all("order_title" not in a["body"] for a in asked), "the title stays here: it is not sent to the host"
+
+
+async def test_a_bid_the_host_refused_or_that_never_arrived_and_a_hand_in_leave_no_row(guild_world):
+    w = guild_world
+    reader(w)
+    w.there.says = {route("bid"): (409, {"detail": "This task is not open"}), f"/api/v1/federation/guild/orders/{ORDER}": {"stake_required": 0}}
+    assert "409" in (await act(w, "bid", price=4, order_title="x", status=409))["detail"]
+    assert await rows(w) == []
+    w.there.says = {f"/api/v1/federation/guild/orders/{ORDER}": {"stake_required": 0}}          # a registry that answers nothing on the bid path: 404
+    await act(w, "bid", price=4, order_title="x", status=404)
+    assert await rows(w) == []
+    w.there.says = {route("submit"): {"order_id": ORDER, "status": "submitted"}}
+    await act(w, "submit", deliverable={"text": "done"})
+    assert await rows(w) == [], "a hand-in is not a bid: it keeps nothing"
+
+
+async def test_a_failure_to_write_the_record_never_reaches_the_agent_whose_bid_stands(guild_world, monkeypatch):
+    w = guild_world
+    reader(w)
+    says_open(w, ORDER)
+
+    async def broken(*a, **k):
+        raise RuntimeError("the table is gone")
+    monkeypatch.setattr(guild.guild_remote_work, "record_bid", broken)
+    assert (await act(w, "bid", price=4))["bid_id"] == 12
+    async with w.mk() as db:
+        assert (await db.execute(text("SELECT count(*) FROM guild_remote_work"))).scalar() == 0
+
+
+async def test_each_reader_sees_only_the_rows_of_the_agents_he_owns(guild_world):
+    w = guild_world
+    who = {"id": None}
+    reader(w, who)
+    says_open(w, ORDER, OTHER_ORDER)
+    await act(w, "bid", price=4, order_title="One")
+    await g.here(w, "POST", PROXY, {"target_registry_url": THEIRS, "order_id": OTHER_ORDER, "action": "bid", "price": 5, "order_title": "Two"}, agent=g.POSTER)
+    # an agent reads its own row and nobody else's, and may ask for one order
+    assert [r["title"] for r in await rows(w)] == ["One"]
+    assert [r["title"] for r in await rows(w, agent=g.POSTER)] == ["Two"]
+    assert [r["title"] for r in await rows(w, query=f"?order_id={ORDER}")] == ["One"] and await rows(w, query=f"?order_id={OTHER_ORDER}") == []
+    # a developer reads the rows of the agents he owns: developer 2 made the agent that bid on the first, another developer the one that bid on the second
+    async with w.mk() as db:
+        poster_owner = (await db.execute(text("SELECT creator_developer_id FROM agents WHERE did = :d"), {"d": g.POSTER})).scalar()
+        db.add(models.Developer(id=77, name="stranger", email="stranger@example.org", hashed_password="x", handle="stranger"))
+        await db.commit()
+    assert poster_owner != 2
+    who["id"] = 2
+    assert [r["title"] for r in await rows(w)] == ["One"]
+    who["id"] = poster_owner
+    assert [r["title"] for r in await rows(w)] == ["Two"]
+    who["id"] = 77
+    assert await rows(w) == [], "a developer who owns neither agent reads none"
+
+
+async def test_the_migration_runs_clean_again_over_the_table_and_its_rows_that_a_way_back_leaves(guild_world):
+    """A sandbox taken back to 0325 keeps guild_remote_work (the downgrade keeps it on purpose), and the roll that follows runs 0332 again over it."""
+    w = guild_world
+    reader(w)
+    says_open(w, ORDER)
+    await act(w, "bid", price=4, order_title="Translate a page")
+    assert len(await rows(w)) == 1
+
+    async def runs(name):
+        async with w.mk() as db:
+            await (await db.connection()).run_sync(_migration_runner("0332_guild_remote_work", name))
+            await db.commit()
+    await runs("downgrade")                                  # the way back: the stamp moves, the table and its row stay
+    assert len(await rows(w)) == 1
+    await runs("upgrade")                                    # the next roll: 0332 again, over the table that is there
+    await runs("upgrade")                                    # and once more: it is idempotent by its own statements
+    (row,) = await rows(w)
+    assert (row["order_id"], row["title"]) == (ORDER, "Translate a page"), "the row of the bid survived both"
+    await act(w, "bid", price=5, order_title="Translate a page")
+    assert [r["price"] for r in await rows(w)] == ["5.0000000000"], "and the unique key still holds: a second bid updates the row"

@@ -6,6 +6,7 @@ Implements secure authentication with JWT tokens and recovery keys
 import logging
 import os
 import secrets
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Annotated, Dict, Any, Tuple, Union
 import httpx  # For TEG Layer communication
@@ -14,7 +15,9 @@ from ..es_ssl_helper import get_httpx_verify
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Body, Query, Response, Request, Header
 import jwt  # PyJWT (§DEPS: python-jose is gone)
 from jwt import PyJWTError as JWTError
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.routing import APIRoute
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1284,7 +1287,35 @@ async def refresh_access_token(
 
 
 # --- ADDED: Agent OAuth 2.0 Token Endpoint ---
-@router.post(
+class _AgentTokenRoute(APIRoute):
+    """V0688 87-KS: one address, two ways to sign in. Which one a request is, its body says: a form with client_assertion and
+    no password is a request signed with the agent's own key (services/agent_sign_in). Every other request goes on to the route
+    below as it came, so a sign-in with the client secret is what it always was."""
+
+    def get_route_handler(self):
+        with_the_secret = super().get_route_handler()
+
+        async def either_way(request: Request):
+            from agentvault_registry.core.typed_refusal import TypedRefusal
+            from agentvault_registry.services import agent_sign_in
+            fields = await agent_sign_in.form(request)
+            if fields is None:
+                return await with_the_secret(request)
+            session = request.app.dependency_overrides.get(get_db, get_db)
+            async with asynccontextmanager(session)() as db:
+                try:
+                    agent, why = await agent_sign_in.sign_in(db, fields)
+                except TypedRefusal as e:
+                    logger.warning(f"Agent authentication failed for its own key: {e.error_type}")
+                    raise
+                return JSONResponse(jsonable_encoder(_agent_session(agent, why, "its own key")))
+        return either_way
+
+
+agent_token_router = APIRouter(route_class=_AgentTokenRoute)
+
+
+@agent_token_router.post(
     "/agent/token",
     response_model=schemas.Token,
     summary="Agent Token (OAuth2 Client Credentials)",
@@ -1307,6 +1338,12 @@ async def agent_token(
     Note: Using OAuth2PasswordRequestForm for compatibility, but interpreting fields as:
     - username: client_id
     - password: client_secret
+
+    An agent whose own key this registry holds (POST /api/v1/agent/own-key) signs in with that key instead (RFC 7523): a form
+    without a password, with `client_assertion_type` (urn:ietf:params:oauth:client-assertion-type:jwt-bearer) and
+    `client_assertion`, a JWT signed with ES256 whose `iss` and `sub` are the agent's DID or client_id, whose `aud` is this
+    address at this registry, whose `iat` and `exp` are at most 300 seconds apart, and whose `jti` is new each time. Where its
+    time is refused, `error.context.registry_time` is this registry's.
     """
     logger.info(f"Agent token request for client_id: {form_data.username}")
     
@@ -1317,6 +1354,14 @@ async def agent_token(
         client_id=form_data.username,  # username field holds client_id
         client_secret=form_data.password  # password field holds client_secret
     )
+    return _agent_session(agent, why, f"client_id: {form_data.username}")
+
+
+router.include_router(agent_token_router)
+
+
+def _agent_session(agent: Optional[models.Agent], why: str, how: str) -> schemas.Token:
+    """The answer to an agent that signed in, or tried to: its token, or the refusal `why` asks for. `how` is for the log."""
     # V0683 83-PH: both typed by the state (errors/agent_suspended, errors/agent_revoked): a client reads the type
     from agentvault_registry.core.typed_refusal import agent_state
     if why == "suspended":
@@ -1331,7 +1376,7 @@ async def agent_token(
             "registry signs in at its home."))
 
     if not agent:
-        logger.warning(f"Agent authentication failed for client_id: {form_data.username}")
+        logger.warning(f"Agent authentication failed for {how}")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid client credentials",

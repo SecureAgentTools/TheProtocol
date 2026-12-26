@@ -64,6 +64,8 @@ export interface RegistryHoverData {
   trustDomain?: string | null
   /** V0677 77-KA: the registry's card declares no position; the view placed it where it could be seen */
   placedForDisplay?: boolean
+  /** V0688 G2: the partner root's network this registry belongs to (a treaty network); null or absent = this registry's own network */
+  network?: { name: string, treaty: boolean } | null
   visual?: RegistryVisual | null
   fees?: RegistryFees | null
   frame?: string | null          // 'A' | 'B' | frame name — gates the hop palette
@@ -119,6 +121,14 @@ const statusNote = computed(() => {
     ? t('registryHoverCard.probed', 'probed')
     : tp('registryHoverCard.probedAt', 'probed {time}', { time: probeClock(facts.value.probedAt, appLocale()) })
 })
+// V0688 G3: the pill of a state nobody probed says whose state it is: the registry card's own, and that this page measured nothing
+const statusTitle = computed(() => facts.value.probed ? undefined
+  : t('registryHoverCard.notProbedTitle', "The state shown is the one this registry's own card declares. This page measured nothing, so it does not say the registry is up."))
+// V0688 G2: whose network the registry belongs to: this registry's own, or the partner root's (a treaty network) by the name its certificate carries
+const treaty = computed(() => r.value.network?.treaty === true && !!r.value.network?.name)
+const networkLine = computed(() => treaty.value
+  ? tp('registryHoverCard.treatyNetwork', '{name} treaty network', { name: r.value.network!.name })
+  : t('registryHoverCard.ownNetwork', 'Our network'))
 const hopFrame = computed(() => (r.value.frame === 'B' ? 'B' : 'A'))
 const hopHue = computed(() => hopColor(r.value.hopDepth || 0, hopFrame.value))
 const curDesc = computed(() => (facts.value.unit ? describe(facts.value.unit as any) : null))
@@ -180,7 +190,7 @@ const resolvedIconUrl = computed<string | undefined>(() => registryLogo(r.value.
       </span>
       <div class="rhc-name-wrap">
         <span class="rhc-name">{{ facts.title }}</span>
-        <span class="rhc-status-badge" :class="[statusClass, { 'rhc-unprobed': !facts.probed }]" :data-probed="facts.probed" data-testid="rhc-status">{{ facts.status }} · {{ statusNote }}</span>
+        <span class="rhc-status-badge" :class="[statusClass, { 'rhc-unprobed': !facts.probed }]" :data-probed="facts.probed" :title="statusTitle" data-testid="rhc-status">{{ facts.status }} · {{ statusNote }}</span>
         <span v-if="curDesc" class="rhc-hop-badge" data-testid="rhc-unit"
           :title="`Settlement currency: ${facts.unit}`"
           :style="{ borderColor: curDesc.accent + '88', color: curDesc.accent }">
@@ -207,6 +217,7 @@ const resolvedIconUrl = computed<string | undefined>(() => registryLogo(r.value.
       </div>
     </div>
 
+    <div class="rhc-network" :class="{ 'rhc-network--treaty': treaty }" data-testid="rhc-network" :data-treaty="treaty">{{ networkLine }}</div>
     <RegistryPlate v-if="plateEntry" compact :plates="plateEntry.plates" :frame="plateEntry.frame" />
     <!-- V0677 77-KH: no plate verified here yet, the card's own statement, said as such -->
     <div v-if="facts.regulatedByStated" class="rhc-regulated" data-testid="rhc-regulated">
@@ -267,7 +278,7 @@ const resolvedIconUrl = computed<string | undefined>(() => registryLogo(r.value.
       <span style="color:#90a4ae;font-size:10px;margin-left:4px">{{ formatFeedTime(new Date(r.lastSyncedAt).getTime()) }}</span>
     </div>
 
-    <div class="rhc-hint">▸ click for the full registry card</div>
+    <div v-if="!treaty" class="rhc-hint">▸ click for the full registry card</div>
   </div>
 </template>
 
@@ -309,6 +320,8 @@ const resolvedIconUrl = computed<string | undefined>(() => registryLogo(r.value.
 .rhc-stat-label { font-size: 9px; text-transform: uppercase; letter-spacing: 0.5px; color: #78909c; }
 .rhc-stat-value { font-size: 13px; font-weight: 700; color: #e0e0e0; }
 .rhc-v--ok { color: #00e676; }
+.rhc-network { font-size: 10px; letter-spacing: 0.04em; color: #90a4ae; margin: 0 0 4px; }
+.rhc-network--treaty { color: #ffe9a8; }
 .rhc-placed { font-size: 10px; font-style: italic; color: #90a4ae; margin: 2px 0; }
 .rhc-status-badge.rhc-unprobed { border-style: dashed; }
 .rhc-status-badge.unknown { background: rgba(144,164,174,0.15); border: 1px solid rgba(144,164,174,0.4); color: #90a4ae; }

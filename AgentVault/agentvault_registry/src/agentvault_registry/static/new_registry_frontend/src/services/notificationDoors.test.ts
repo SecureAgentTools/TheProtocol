@@ -49,6 +49,10 @@ describe('doorForNotification', () => {
     expect(doorForNotification({ type_key: 'account.suspended' }))
       .toEqual({ path: '/pocket/approvals' })
   })
+  it('an agent that signs in with a key of its own now is on Agents, where its credentials are reset', () => {
+    expect(doorForNotification({ type_key: 'security.agent_key_taken', click: '/ui/#/agent/did:theprotocol:x?tab=access' }))
+      .toEqual({ path: '/pocket/agents' })
+  })
   it('agent lifecycle and authority land on Agents', () => {
     for (const t of ['agent.slashed', 'capability.revoked', 'delegation.breaker_tripped']) {
       expect(doorForNotification({ type_key: t })).toEqual({ path: '/pocket/agents' })

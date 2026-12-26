@@ -26,6 +26,7 @@ from ..database import get_db
 from ..models import Agent, AgentCard, Developer
 from ..core.frame_currency import frame_currency
 from ..core.public_url import credential_home_url
+from ..core.typed_refusal import TypedRefusal
 from ..security import get_current_developer_unified, verify_password
 
 logger = logging.getLogger(__name__)
@@ -224,6 +225,9 @@ async def download_bundle(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="client_id does not match the agent record",
         )
+    if agent.secret_off_at is not None:
+        raise TypedRefusal(409, "This agent's client secret is switched off, and a bundle carries one: reset the agent's credentials "
+                                "first. That switches the secret on again.", "client_secret_off")
     # §MCPTEST30 (V0640): and the secret the bundle will carry is the agent's own. The bundle writes it into
     # .env.secret as given, so a mistyped secret built a bundle whose agent could never sign in, with no error
     # anywhere until it ran. Checked as POST /auth/agent/token checks it (the stored hash); nothing is built otherwise.

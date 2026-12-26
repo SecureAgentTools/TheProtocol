@@ -169,7 +169,7 @@ async def _other_unit(mk, monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-CANNOT = [(_market_off, "switched off (EXCHANGE_ENABLED)"), (_card_gone, "no federated agent card is cached"), (_other_unit, "cross-currency")]
+CANNOT = [(_market_off, "switched off (EXCHANGE_ENABLED)"), (_card_gone, "no federated agent card is cached"), (_other_unit, "cannot pay in another currency")]   # V0688 87-FU: the sentence says it so, and names no frame
 
 
 @pytest.mark.parametrize("cannot, why", CANNOT, ids=[f.__name__.strip("_") for f, _w in CANNOT])

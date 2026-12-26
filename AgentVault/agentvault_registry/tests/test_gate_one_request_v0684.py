@@ -416,3 +416,16 @@ def test_an_announcement_the_read_cannot_carry_is_dropped_and_the_rest_answered(
     json.dumps(out, allow_nan=False)                      # what the route's answer is rendered with
     assert [i["action_ref"] for i in out["items"]] == ["fine"]
     assert "stored-before" not in redis.sets[L._intent_index(6)]
+
+
+@pytest.fixture(autouse=True)
+def _the_provider_is_of_this_network(monkeypatch):
+    """V0688 87-TC: these tests stand in for the database and drive the doors with providers of this network, which the question of
+    services/contract_cross_root (is this agent homed on a frame of a partner root?) answers 'no' for; that question has its own tests
+    (test_contract_cross_root_offer_v0688_tc.py)."""
+    from agentvault_registry.services import contract_cross_root as cx
+
+    async def nobody(*args, **kwargs):
+        return None
+    for name in ("admit_offer", "refuse_other_doors", "not_open_with"):
+        monkeypatch.setattr(cx, name, nobody)

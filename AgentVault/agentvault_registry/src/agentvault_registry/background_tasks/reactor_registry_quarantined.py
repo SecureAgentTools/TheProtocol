@@ -34,6 +34,7 @@ class RegistryQuarantinedReactor(EventStoreReactor):
     event_type = "RegistryQuarantined"
     leader_key = "reactor_registry_quarantined"
     name = "RegistryQuarantined"
+    reads_foreign = True  # 87-ES2: a quarantined peer is removed as a partner on this frame's TEG (by TEG id)
 
     async def handle_event(self, event_data: dict) -> None:
         teg_id = event_data.get("teg_id")

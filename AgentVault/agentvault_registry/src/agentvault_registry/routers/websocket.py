@@ -15,7 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from agentvault_registry.database import get_db, get_db_context
-from agentvault_registry.security import SECRET_KEY, ALGORITHM
+from agentvault_registry.security import (
+    SECRET_KEY, ALGORITHM, access_token_subject, refuse_closed_account, token_version_current,
+)
 from agentvault_registry.models import Developer
 import jwt  # PyJWT (§DEPS: python-jose is gone)
 from jwt import PyJWTError as JWTError
@@ -211,6 +213,9 @@ class ConnectionManager:
     # V0650 (g): the one topic that wakes waiting GET /chat/sync calls. Its `chat:` prefix keeps it off the socket:
     # topic_allowed refuses every chat: topic but a developer's own chat:dev:<id>.
     CHAT_WAKE_TOPIC = "chat:wake"
+    # V0688 87-CR: the one topic that tells every worker the peer rows changed (core/crawl_rows.announce). Never a socket message, and
+    # topic_allowed refuses it like every topic it does not name.
+    CRAWL_ROWS_TOPIC = "crawl:rows"
 
     def __init__(self):
         # Store connections by user_id: the user's LATEST socket on this worker (presence and older readers ask this)
@@ -288,6 +293,28 @@ class ConnectionManager:
             await r.publish(f"{self.REDIS_TOPIC_PREFIX}{self.CHAT_WAKE_TOPIC}", json.dumps({"payload": {"keys": keys}}))
         except Exception as e:  # noqa: BLE001
             logger.debug("[WS] chat wake publish failed: %s", e)
+
+    async def crawl_rows_subscribe(self) -> bool:
+        """V0688 87-CR: have this worker hear the others' words that the peer rows changed. True when the channel was subscribed just now
+        (the caller reads the rows again: one written before this worker listened is not announced to it), False when it already was or
+        cannot be (no Redis)."""
+        channel = f"{self.REDIS_TOPIC_PREFIX}{self.CRAWL_ROWS_TOPIC}"
+        was = channel in self._subscribed_channels
+        await self._ensure_topic_subscribed(self.CRAWL_ROWS_TOPIC)
+        return (not was) and channel in self._subscribed_channels
+
+    async def announce_crawl_rows(self):
+        """V0688 87-CR: the peer rows changed: publish the word for every other worker (this worker's own copy is the caller's to invalidate).
+        True: Redis took it. False: Redis is there and did not (the others read within their age). None: no Redis, one worker."""
+        r = await self._get_redis()
+        if r is None:
+            return None
+        try:
+            await r.publish(f"{self.REDIS_TOPIC_PREFIX}{self.CRAWL_ROWS_TOPIC}", json.dumps({"payload": {}}))
+            return True
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[WS] crawl rows announce failed: %s", e)
+            return False
 
     # ------------------------------------------------------------------
     # Redis Pub/Sub helpers
@@ -715,6 +742,10 @@ class ConnectionManager:
         if topic == self.CHAT_WAKE_TOPIC:     # V0650 (g): a wake for waiting sync calls, never a socket message
             self._wake_local_chat((message or {}).get("keys") or [])
             return
+        if topic == self.CRAWL_ROWS_TOPIC:    # V0688 87-CR: the peer rows changed on another worker, never a socket message
+            from agentvault_registry.core import crawl_rows
+            crawl_rows.invalidate()
+            return
         message["timestamp"] = datetime.now(timezone.utc).isoformat()
         message["id"] = f"msg_{datetime.now(timezone.utc).timestamp()}"
 
@@ -850,6 +881,11 @@ async def get_current_user_ws(
     """Authenticate a WebSocket connection: the JWT offered as the `theprotocol.bearer.<jwt>` subprotocol
     first; a `?token=` query parameter is refused since V0377 (§MTLSHOPS (d), see the module head).
 
+    The token is judged as the REST routes judge a developer login, through their helpers: a developer ACCESS token
+    (security.access_token_subject) with the account's current token_version, of an account that is not deleted,
+    suspended or anonymized. A database that cannot answer closes with 1013 (try again later), not with 1008, which the
+    console reads as an ended login.
+
     On auth failure, accept-then-close so the client receives a real WS
     close frame with code=1008 (Policy Violation) instead of the HTTP 500
     that an HTTPException-in-WS-dep produces. Raising HTTPException inside
@@ -857,8 +893,8 @@ async def get_current_user_ws(
     see abnormal closure (1006) and cannot distinguish auth failure from
     a network blip, which drives retry storms on the frontend.
     """
-    async def _reject(reason: str) -> None:
-        # Accept first so the close is a proper WS close frame with code=1008.
+    async def _reject(reason: str, code: int = 1008) -> None:
+        # Accept first so the close is a proper WS close frame with its code.
         # Pre-accept close sends an HTTP rejection that browsers report as 1006.
         try:
             await websocket.accept(subprotocol=_select_subprotocol(websocket))
@@ -870,7 +906,7 @@ async def get_current_user_ws(
         # reconnect after a recreate logged two tracebacks and "Exception in ASGI application"
         # while the client had already been told 1008. Prototyped in the image: same 1008 and
         # reason on the client, nothing escapes.
-        raise WebSocketException(code=1008, reason=reason)
+        raise WebSocketException(code=code, reason=reason)
 
     sub_token = _token_from_subprotocol(websocket)
     if sub_token:
@@ -888,26 +924,31 @@ async def get_current_user_ws(
 
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        developer_id = payload.get("sub")
-        if not developer_id:
-            await _reject("invalid_token")
-
-        result = await db.execute(
-            select(Developer).where(Developer.id == int(developer_id))
-        )
-        developer = result.scalar_one_or_none()
-        if not developer:
-            await _reject("unknown_developer")
-
-        return developer
-    except (WebSocketException, WebSocketDisconnect):
-        raise
     except JWTError as e:
         logger.warning(f"JWT decode error during WS auth: {e}")
         await _reject("invalid_token")
-    except Exception as e:
-        logger.error(f"WebSocket auth error: {e}")
-        await _reject("auth_failed")
+    developer_id = access_token_subject(payload)
+    if developer_id is None:
+        await _reject("invalid_token")
+
+    try:
+        current = await token_version_current(db, developer_id, payload.get("tv"))
+        developer = None
+        if current:
+            result = await db.execute(select(Developer).where(Developer.id == developer_id))
+            developer = result.scalar_one_or_none()
+    except Exception as e:  # noqa: BLE001 - whatever the database raises: the login is not judged
+        logger.error(f"WebSocket auth could not reach the database: {e}")
+        await _reject("credentials_unavailable", code=1013)
+    if not current:
+        await _reject("invalid_token")
+    if not developer:
+        await _reject("unknown_developer")
+    try:
+        refuse_closed_account(developer)
+    except HTTPException as e:
+        await _reject(e.detail.lower().replace(" ", "_"))
+    return developer
 
 
 def topic_allowed(user_data: dict, topic: str) -> bool:

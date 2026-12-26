@@ -58,9 +58,11 @@ class MtlsAgentClient:
     Args:
         cert_dir: Directory containing svid.pem, key.pem, bundle.pem.
         timeout: Request timeout in seconds.
+        key_password: The password key.pem is under, when it has one. The key may be in a TPM or in a token: key.pem then
+            only names it (theprotocol.keys).
     """
 
-    def __init__(self, cert_dir: str = "/tmp/svid", timeout: float = 30.0):
+    def __init__(self, cert_dir: str = "/tmp/svid", timeout: float = 30.0, key_password: Optional[str] = None):
         if not _HTTPX_AVAILABLE:
             raise ImportError("httpx is required for MtlsAgentClient")
 
@@ -68,6 +70,7 @@ class MtlsAgentClient:
         self.key_path = f"{cert_dir}/key.pem"
         self.bundle_path = f"{cert_dir}/bundle.pem"
         self.timeout = timeout
+        self._key_password = key_password
         self._own_spiffe_id: Optional[str] = None
 
     @property
@@ -118,7 +121,6 @@ class MtlsAgentClient:
         )
 
         async with httpx.AsyncClient(
-            cert=self.cert,
             verify=self._verify(),
             timeout=self.timeout,
         ) as client:
@@ -133,17 +135,19 @@ class MtlsAgentClient:
 
         httpx >= 0.28 drops `cert=` when `verify=` is a CA file path (it returns the context built from the path before
         it reaches the client-certificate step), so with a current httpx this client presented NO certificate. A
-        context holding the chain is honoured by every httpx version and is the only form httpx 1.0 accepts.
+        context holding the chain is honoured by every httpx version and is the only form httpx 1.0 accepts. `cert=` is not
+        given beside it: httpx would load the key a second time, without its password.
         """
         import ssl
+
+        from ..keys import load_cert_chain
         ctx = ssl.create_default_context(cafile=self.bundle_path)
-        ctx.load_cert_chain(*self.cert)
+        load_cert_chain(ctx, *self.cert, password=self._key_password)
         return ctx
 
     async def health_check(self, url: str) -> Dict[str, Any]:
         """Check an agent's health endpoint over mTLS."""
         async with httpx.AsyncClient(
-            cert=self.cert,
             verify=self._verify(),
             timeout=10.0,
         ) as client:

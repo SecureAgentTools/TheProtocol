@@ -41,6 +41,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models, security
+from agentvault_registry.core import peer_reader
 from agentvault_registry.core.registry_identity import get_software_version
 from agentvault_registry.database import get_db
 from agentvault_registry.core.federation_view import key_of as _manifest_key_of
@@ -234,7 +235,7 @@ async def fleet_status(
     async def probe(key: str, base: str) -> Tuple[str, Dict[str, Any]]:
         t0 = time.monotonic()
         try:
-            async with httpx.AsyncClient(timeout=3.0, verify=True) as client:
+            async with peer_reader.client("fleet_health_probe", cls="D1", mode="operator", timeout=3.0, verify=True) as client:
                 r = await client.get(f"{base}/health")
             return key, {
                 "health": "up" if r.status_code == 200 else "degraded",

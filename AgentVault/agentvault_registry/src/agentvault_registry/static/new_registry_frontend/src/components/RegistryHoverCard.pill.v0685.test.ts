@@ -133,6 +133,18 @@ describe('the three pill strings are in all nine bundles', () => {
     expect(h.notProbed).not.toContain('{')
     expect(h.notProbed).not.toBe(h.probed)
   })
+  it('V0688 G3: the unprobed word does not read as "verified" in any bundle (de, pt, ru, ja and ko said "not verified" for a state nobody measured)', () => {
+    expect(de.registryHoverCard.notProbed).not.toMatch(/geprüft/i)
+    expect(pt.registryHoverCard.notProbed).not.toMatch(/verificad/i)
+    expect(ru.registryHoverCard.notProbed).not.toMatch(/проверен/i)
+    expect(ja.registryHoverCard.notProbed).not.toContain('確認')
+    expect(ko.registryHoverCard.notProbed).not.toContain('확인')
+  })
+  it('V0688 G3: the unprobed pill carries a title that says the state is the card\'s own and this page measured nothing; the probed pill does not', () => {
+    expect(pill({ status: 'active' }).attributes('title')).toContain('own card declares')
+    expect(pill({ status: 'active' }).attributes('title')).toContain('measured nothing')
+    expect(pill({ status: 'up', statusProbe: { at: at(1, 1) } }).attributes('title')).toBeUndefined()
+  })
   it('the other eight say them in their own language, not in English', () => {
     for (const l of Object.keys(bundles).filter((x) => x !== 'en')) {
       for (const k of ['probedAt', 'probed', 'notProbed']) expect(bundles[l].registryHoverCard[k], `${l}.${k}`).not.toBe((en as any).registryHoverCard[k])

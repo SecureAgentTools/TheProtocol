@@ -17,6 +17,7 @@ No network, no database.
 from __future__ import annotations
 
 import ast
+import asyncio
 import copy
 import importlib.util
 import json
@@ -528,20 +529,35 @@ def test_a_joining_frame_is_judged_by_the_limits_of_the_approving_registry(monke
 
 
 class _Resp:
-    def __init__(self, status=200, body=None, raw=None):
+    def __init__(self, status=200, body=None, raw=None, chunk=64 * 1024):
         self.status_code = status
         self.content = raw if raw is not None else json.dumps(body).encode()
+        self.chunk, self.sent = chunk, 0
+    async def aiter_bytes(self):
+        for i in range(0, len(self.content), self.chunk):
+            self.sent += min(self.chunk, len(self.content) - i)
+            yield self.content[i:i + self.chunk]
+
+
+class _Stream:
+    def __init__(self, resp):
+        self.resp = resp
+    async def __aenter__(self):
+        return self.resp
+    async def __aexit__(self, *a):
+        return False
 
 
 class _Client:
+    """V0688 87-FU: the fee check reads a document as a stream, counted as it arrives."""
     def __init__(self, routes):
         self.routes, self.asked = routes, []
-    async def get(self, url, headers=None):
+    def stream(self, method, url, headers=None):
         self.asked.append(url)
         r = self.routes.get(url)
         if isinstance(r, Exception):
             raise r
-        return r if r is not None else _Resp(404, {})
+        return _Stream(r if r is not None else _Resp(404, {}))
     async def aclose(self):
         return None
 
@@ -595,7 +611,9 @@ async def test_an_invitation_that_names_no_host_is_no_check():
 
 def test_the_check_reads_with_no_credential_no_redirect_and_a_size_cap():
     src = (PKG / "services" / "frame_fee_check.py").read_text()
-    assert "follow_redirects=False" in src and "MAX_BYTES" in src and "Authorization" not in src and "X-Federation" not in src
+    # V0688 87-FU: the client is the guarded one, which never follows a redirect by itself (it refuses follow_redirects=True)
+    assert "outbound_guard.guarded_client(SITE" in src and "follow_redirects=True" not in src and "MAX_BYTES" in src
+    assert "Authorization" not in src and "X-Federation" not in src
 
 
 class _Stop(Exception):
@@ -765,3 +783,103 @@ def test_the_node_table_names_the_eight_production_registries():
     cfl = _script()
     assert list(cfl.PRODUCTION) == ["eu", "asia", "rosa", "nila", "amsterdam", "lisbon", "shenzhen", "hochiminh"]
     assert all(u.startswith("https://") and u.endswith(".theprotocol.cloud") for u in cfl.NODES.values())
+
+
+# ---- V0688 87-FU: the limit checks read what a number is -------------------------------------------------------------------------------------------
+
+import math
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 10 ** 400, True, "0.5x", [1]])
+def test_a_value_that_is_no_number_the_limits_can_compare_is_a_violation_not_a_pass_or_a_crash(bad):
+    from agentvault_registry.services import federation_policy_validator as v
+    limits = bnp.fee_limits({"FEDERATION_ENABLED": "true"})
+    for path in limits.locked:
+        doc = {}
+        cur = doc
+        parts = path.split(".")
+        for part in parts[:-1]:
+            cur = cur.setdefault(part, {})
+        cur[parts[-1]] = bad
+        assert [x.path for x in v.fee_limit_violations(doc, limits)] == [path], (path, bad)
+    for path in limits.bounded:
+        doc = {}
+        cur = doc
+        parts = path.split(".")
+        for part in parts[:-1]:
+            cur = cur.setdefault(part, {})
+        cur[parts[-1]] = bad
+        assert [x.path for x in v.fee_limit_violations(doc, limits)] == [path], (path, bad)
+
+
+def test_a_truth_value_never_equals_a_locked_number():
+    from agentvault_registry.services import federation_policy_validator as v
+    assert [x.path for x in v.locked_violations({"a": {"b": True}}, {"a.b": 1.0})] == ["a.b"]
+    assert [x.path for x in v.locked_violations({"a": {"b": True}}, {"a.b": 1})] == ["a.b"]
+    assert v.locked_violations({"a": {"b": 1.0}}, {"a.b": 1.0}) == [] and v.locked_violations({"a": {"b": 1}}, {"a.b": 1.0}) == []
+
+
+def test_the_refusal_does_not_echo_a_number_of_thousands_of_digits():
+    from agentvault_registry.services import federation_policy_validator as v
+    limits = bnp.fee_limits({"FEDERATION_ENABLED": "true"})
+    path = next(iter(limits.locked))
+    doc = {}
+    cur = doc
+    parts = path.split(".")
+    for part in parts[:-1]:
+        cur = cur.setdefault(part, {})
+    cur[parts[-1]] = 10 ** 400
+    (problem,) = v.fee_limit_problems(doc, limits)
+    assert len(problem) < 400 and "..." in problem and path in problem
+
+
+def test_the_production_check_is_not_a_pass_for_a_card_that_states_only_some_of_the_charged_numbers():
+    cfl = _script()
+    card = _card()
+    del card["fees"]["intra_registry"]["max_rate_percent"]
+    code, rows = cfl.run({"x": "u"}, fetch=lambda url: card)
+    assert code == 2 and rows[0]["unread"] == ["fees.intra_registry.max_rate_percent"]
+    code, rows = cfl.run({"x": "u"}, fetch=lambda url: _card())
+    assert code == 0 and rows[0]["unread"] == []
+
+
+def test_a_document_over_the_cap_is_not_read_to_its_end():
+    """V0688 87-FU: the read stops once the count passes the cap; the rest of an unbounded body is never pulled."""
+    huge = _Resp(200, raw=b"{" + b" " * (ffc.MAX_BYTES * 5) + b"}")
+    client = _Client({"https://joiner.example/.well-known/registry-card.json": huge})
+    problems, why = asyncio.run(ffc.joining_frame_fee_check("https://joiner.example", client=client))
+    assert problems == [] and why and "more than" in why
+    assert huge.sent <= ffc.MAX_BYTES + huge.chunk, "the body was read past the cap"
+
+
+def test_both_documents_share_one_limit_in_all(monkeypatch):
+    class _Slow(_Client):
+        def stream(self, method, url, headers=None):
+            async def _never():
+                await asyncio.sleep(5)
+            raise_after = _never()
+            self.asked.append(url)
+            return _Hang(raise_after)
+    class _Hang:
+        def __init__(self, coro):
+            self.coro = coro
+        async def __aenter__(self):
+            await self.coro
+        async def __aexit__(self, *a):
+            return False
+    monkeypatch.setattr(ffc, "TOTAL_SECONDS", 0.05)
+    problems, why = asyncio.run(ffc.joining_frame_fee_check("https://joiner.example", client=_Slow({})))
+    assert problems == [] and "no answer within" in why and "in all" in why
+
+
+def test_the_default_client_is_the_guarded_one(monkeypatch):
+    made = []
+    class _G(_Client):
+        pass
+    def factory(site, **kw):
+        made.append(site)
+        return _G(_routes(_card()))
+    monkeypatch.setattr(ffc.outbound_guard, "guarded_client", factory)
+    monkeypatch.setattr(ffc, "verify_registry_card", lambda card, jwks: (True, "ok"))
+    assert asyncio.run(ffc.joining_frame_fee_check("https://joiner.example")) == ([], None)
+    assert made == [ffc.SITE]

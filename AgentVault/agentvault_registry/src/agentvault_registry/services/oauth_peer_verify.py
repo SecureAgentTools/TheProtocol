@@ -19,8 +19,9 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
-import httpx
 import jwt  # PyJWT
+
+from ..core import peer_reader   # V0688 87-FU2: the bounded reader of a peer's answer
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,10 @@ async def fetch_peer_jwks(jwks_uri: str, *, ttl_seconds: int = _DEFAULT_TTL_SECO
         return cached[1]
 
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        # V0688 87-FU2: the address is a field an administrator typed into a trust entry (oauth_federation) and is bound to
+        # no peer's row, so the guard decides it (a public address, the connection pinned to a checked one) and the answer
+        # is bounded
+        async with peer_reader.client("oauth_peer_jwks", cls="D1", mode="guarded", timeout=5.0) as client:
             response = await client.get(jwks_uri)
             response.raise_for_status()
             document = response.json()

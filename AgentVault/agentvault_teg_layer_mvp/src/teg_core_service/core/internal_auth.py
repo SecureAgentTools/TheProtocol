@@ -96,10 +96,22 @@ def treasury_fund_sources() -> list:
 
 def treasury_fund_source_ok(spiffe_id: Optional[str]) -> bool:
     """True iff `spiffe_id` may credit this treasury: its trust domain, or the exact id, is a configured source. A caller
-    that authenticated with the shared key has no identity and is never a source."""
+    that authenticated with the shared key has no identity and is never a source.
+
+    V0688 88-LN: with no CROSS_TEG_TREASURY_FUND_SOURCES, an OPERATOR's treasury takes funding from its frame's /service/
+    identity only, no longer from any identity of the shared trust domain: a sibling operator or the operator's own
+    identities state an amount the receiver cannot check. A FRAME's treasury keeps its own domain as the source, because
+    the drain of an operator's purge (services/operator_drain) credits the frame from the operator's own TEG. A configured
+    source is read as before (a trust domain, or an exact id)."""
     if not spiffe_id or not spiffe_id.startswith("spiffe://"):
         return False
     domain = spiffe_id[len("spiffe://"):].split("/", 1)[0]
+    explicit = (os.environ.get("CROSS_TEG_TREASURY_FUND_SOURCES") or "").strip()
+    if not explicit:
+        mine = _owner(own_spiffe_id())
+        if mine is not None and mine[1].startswith("operator/"):
+            theirs = _owner(spiffe_id)
+            return theirs is not None and theirs[0] == mine[0] and theirs[1] == "service/"
     for src in treasury_fund_sources():
         if src.startswith("spiffe://"):
             if spiffe_id == src:
@@ -133,18 +145,24 @@ def local_leg_sources() -> list:
     return [own] if own else []
 
 
-def local_leg_caller_ok(caller: Optional[str]) -> bool:
-    """True iff `caller` (what the cross-TEG auth returned: a SPIFFE id, or the label "shared-key") may call a local leg."""
+def local_leg_caller_ok(caller: Optional[str], route: str = "") -> bool:
+    """True iff `caller` (what the cross-TEG auth returned: a SPIFFE id, or the label "shared-key") may call a local leg.
+
+    V0688 88-LN: the legs follow the relation the lock and unlock routes have followed since V0682 (own_frame_caller_ok:
+    this TEG's own identities, a frame's /service/ ids or an operator's own /operator/<op>/ ids), no longer "the same trust
+    domain": an operator's identity shares its frame's domain and booked on the frame's ledger. CROSS_TEG_LOCAL_LEG_SOURCES
+    still widens it, by trust domain or exact id."""
     domain = trust_domain_of(caller)
     if not domain:
         return False
-    for src in local_leg_sources():
-        if src.startswith("spiffe://"):
-            if caller == src:
+    if (os.environ.get("CROSS_TEG_LOCAL_LEG_SOURCES") or "").strip():
+        for src in local_leg_sources():
+            if src.startswith("spiffe://"):
+                if caller == src:
+                    return True
+            elif domain == src:
                 return True
-        elif domain == src:
-            return True
-    return False
+    return own_frame_caller_ok(caller, route=route)
 
 
 # §TEGSCOPE (2026-10-07; sessionlogs2026/FINDINGS_2026-10-02_TEG_ADMIN_SCOPE.md) — the admin ROLE

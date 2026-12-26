@@ -541,6 +541,9 @@ async def _returned(payout: Payout, told: Told, found: Found, ending: str, actor
     await guild._audit(db, oid, await guild._next_seq(db, oid), "stage_returned", actor,
                        {"via": "held_payout", "ending": ending, "amount": amount, "to": o["poster_did"]})
     await db.commit()
+    # V0688 87-FU: the whole bounty is back with the organization, and the order's own record says so (a backlog item linked to the order
+    # reads this event; without it the item stayed "refund owed" for good)
+    await guild._refunded(db, oid, actor, o["bounty"])
     guild._emit("GuildOrderCancelled", oid, {"refund": str(bounty), "via": "held_payout"})
     await guild_contract_mirror.sync_from_order(db, oid)
     closed = await dispute_settlement.close_records_of_held_payout(

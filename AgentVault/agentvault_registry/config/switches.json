@@ -124,6 +124,20 @@
    "scope": "frame"
   },
   {
+   "name": "AGENT_HOME_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "shadow",
+    "enforce"
+   ],
+   "other": "shadow",
+   "default": "shadow",
+   "env_only": true,
+   "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
+   "note": "Whose agent a DID is, on every route between registries (services/agent_home): enforce (the word alone) answers 403 with one sentence; shadow, unset and every other word count and log what would be refused and let the call go as before."
+  },
+  {
    "name": "AGENT_RBAC_MODE",
    "component": "registry",
    "type": "mode",
@@ -183,6 +197,25 @@
    "profiles": {
     "production": "false"
    }
+  },
+  {
+   "name": "AGORA_PASSPORT_FUNDING_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "off",
+   "default": "off",
+   "case": "exact",
+   "depends_on": [
+    "EXCHANGE_PASSPORT_ENABLED=true"
+   ],
+   "env_only": true,
+   "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
+   "note": "What funds a passport buy on this venue (services/exchange_passport): off, the gateway's pool covers the order, as before; shadow, the pool decides and what the venue's TEG holds under the order's own reference is read and counted beside it; enforce, an order opens only when what arrived for it, under its reference from the buyer or an FX router, covers its escrow, and units that arrived for an order that was cancelled are booked back to its buyer."
   },
   {
    "name": "API_TEST_CATEGORY_CONCURRENCY",
@@ -252,7 +285,12 @@
    "env_only_reason": "who may read this frame's audit records",
    "refusal": "every audit grant route answers 404",
    "note": "Audit grants (services/audit_grants): a grant's reads pass the policy engine's agentvault/audit/allow.",
-   "posture_key": "audit_grants_enabled"
+   "posture_key": "audit_grants_enabled",
+   "profiles": {
+    "production": "on",
+    "sandbox-parity": "on",
+    "sandbox-membership": "on"
+   }
   },
   {
    "name": "AUDIT_RETENTION_ENABLED",
@@ -391,7 +429,12 @@
    "default": "off",
    "env_only": true,
    "env_only_reason": "a staged switch change will be an approval plan: plans must not be switchable from a plan",
-   "note": "Approval plans: off, on (non-production acts) or production (production steps too)."
+   "note": "Approval plans: off, on (non-production acts) or production (production steps too).",
+   "profiles": {
+    "production": "on",
+    "sandbox-parity": "on",
+    "sandbox-membership": "on"
+   }
   },
   {
    "name": "CHAT_APPROVAL_PRESENCE",
@@ -446,7 +489,12 @@
   {
    "name": "CHAT_SESSION_INVITES_ENABLED",
    "component": "registry",
-   "backfilled": true
+   "backfilled": true,
+   "profiles": {
+    "production": "true",
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
   },
   {
    "name": "CLOUD_HOSTED",
@@ -607,6 +655,13 @@
    "default": "off"
   },
   {
+   "name": "CROSS_ROOT_CLOSE_HELD_AFTER_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "600",
+   "note": "How old a held swap of a payment across a treaty must be before the registry reads it again and, only when the ledgers show that no unit reached the other network, closes it. At most five are read in one pass."
+  },
+  {
    "name": "CROSS_TEG_ENABLED",
    "component": "teg",
    "backfilled": true,
@@ -665,7 +720,12 @@
   {
    "name": "DECLARED_LINKS_ENABLED",
    "component": "registry",
-   "backfilled": true
+   "backfilled": true,
+   "profiles": {
+    "production": "true",
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
   },
   {
    "name": "DIRECTORY_CARD_PING_ENABLED",
@@ -980,13 +1040,6 @@
    "note": "How old the licence cycle's check of a partner frame may be while it still counts as active, in seconds. Unset or empty: three sync intervals (FEDERATION_SYNC_INTERVAL_SECONDS, 600 when unset); never under two intervals."
   },
   {
-   "name": "PEER_TRUST_ROUTE_MAX_AGE_SECONDS",
-   "component": "registry",
-   "type": "number",
-   "default": "5",
-   "note": "How old, in seconds, the registry's copy of its peer rows may be when GET /api/v1/federation/licence/verdicts reads it; older, and the route reads the rows again. Never under 2; unset, empty or not a number reads 5. The other readers of the copy keep PEER_TRUST_TTL_SECONDS (60)."
-  },
-  {
    "name": "FEDERATION_SYNC_INTERVAL_SECONDS",
    "component": "registry",
    "backfilled": true,
@@ -1092,25 +1145,6 @@
    "component": "registry",
    "backfilled": true,
    "default": "false"
-  },
-  {
-   "name": "SWARM_SCANNER_MODE",
-   "component": "registry",
-   "type": "mode",
-   "values": [
-    "off",
-    "shadow"
-   ],
-   "other": "off",
-   "default": "off",
-   "note": "The swarm scanner (background_tasks/swarm_scanner): off, or shadow (it records findings for the frame's admins and never acts on an account)."
-  },
-  {
-   "name": "SWARM_SCANNER_INTERVAL_SEC",
-   "component": "registry",
-   "type": "number",
-   "default": "60",
-   "note": "Seconds between two cycles of the swarm scanner."
   },
   {
    "name": "FORFEITURE_RETRY_ENABLED",
@@ -1411,7 +1445,12 @@
    "name": "GUILD_ACCEPTANCE_MODE",
    "component": "registry",
    "backfilled": true,
-   "default": "off"
+   "default": "off",
+   "profiles": {
+    "production": "on",
+    "sandbox-parity": "on",
+    "sandbox-membership": "on"
+   }
   },
   {
    "name": "GUILD_ENABLED",
@@ -1425,13 +1464,25 @@
    "name": "GUILD_MINTS_CONTRACTS",
    "component": "registry",
    "backfilled": true,
-   "default": "false"
+   "default": "false",
+   "profiles": {
+    "production": "true",
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
   },
   {
    "name": "GUILD_ORG_BID_MODE",
    "component": "registry",
    "backfilled": true,
    "default": "enforce"
+  },
+  {
+   "name": "GUILD_OWED_REFUND_DAYS",
+   "component": "registry",
+   "type": "number",
+   "default": "30",
+   "note": "How many days back the Guild reaper finishes the refund a cancelled or expired order still owes its poster: it asks the ledger first and sends only what is missing. An older one is an administrator's to decide."
   },
   {
    "name": "GUILD_SELF_DEALING_MODE",
@@ -1739,6 +1790,34 @@
    "default": "false"
   },
   {
+   "name": "OPERATOR_FRAME_FEE_BASE_RATE_PERCENT",
+   "component": "registry",
+   "type": "text",
+   "default": "",
+   "note": "The base fee rate, in percent, of the standalone frame this operator belongs to; empty is the network's number. Written by the cloud provisioner on the operators of a standalone frame only (core/base_network_params.fee_limits)."
+  },
+  {
+   "name": "OPERATOR_FRAME_FEE_DESTINATION",
+   "component": "registry",
+   "type": "text",
+   "default": "",
+   "note": "Where the standalone frame's fee moves (treasury_recycle is the only destination with a mover); empty is the network's destination."
+  },
+  {
+   "name": "OPERATOR_FRAME_FEE_MAX_RATE_PERCENT",
+   "component": "registry",
+   "type": "text",
+   "default": "",
+   "note": "The maximum fee rate, in percent, of the standalone frame this operator belongs to; empty is the network's number."
+  },
+  {
+   "name": "OPERATOR_FRAME_FEE_VELOCITY_SCALING_FACTOR",
+   "component": "registry",
+   "type": "text",
+   "default": "",
+   "note": "The velocity scaling factor of the standalone frame this operator belongs to; empty is the network's number."
+  },
+  {
    "name": "OPERATOR_RENAME_ALLOW_MUTATING",
    "component": "registry",
    "backfilled": true
@@ -1747,19 +1826,34 @@
    "name": "ORG_AGENT_COMMISSION_ENABLED",
    "component": "registry",
    "backfilled": true,
-   "default": "false"
+   "default": "false",
+   "profiles": {
+    "production": "true",
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
   },
   {
    "name": "ORG_DOOR_PERMITS_ENABLED",
    "component": "registry",
    "backfilled": true,
-   "default": "false"
+   "default": "false",
+   "profiles": {
+    "production": "true",
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
   },
   {
    "name": "ORG_WORKFLOWS_ENABLED",
    "component": "registry",
    "backfilled": true,
-   "default": "false"
+   "default": "false",
+   "profiles": {
+    "production": "true",
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
   },
   {
    "name": "OWNER_SUSPEND_MODE",
@@ -1807,6 +1901,13 @@
    "component": "registry",
    "backfilled": true,
    "default": "true"
+  },
+  {
+   "name": "PEER_TRUST_ROUTE_MAX_AGE_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "5",
+   "note": "How old, in seconds, the registry's copy of its peer rows may be when GET /api/v1/federation/licence/verdicts reads it; older, and the route reads the rows again. Never under 2; unset, empty or not a number reads 5. The other readers of the copy keep PEER_TRUST_TTL_SECONDS (60)."
   },
   {
    "name": "PHONE_ACTION_COST",
@@ -2210,6 +2311,14 @@
    "default": "true"
   },
   {
+   "name": "REACTOR_SHARED_POLLER",
+   "component": "registry",
+   "type": "bool",
+   "parser": "not_off",
+   "default": "true",
+   "note": "One shared poll of the event store per process (background_tasks/reactor_poller): the reactors that lead read the one answer instead of each polling its own type; off (or 0, false, no) gives every reactor its own poll, as before V0686."
+  },
+  {
    "name": "REACTOR_SUPPLY_BREACH_ENABLED",
    "component": "registry",
    "backfilled": true,
@@ -2220,14 +2329,6 @@
    "component": "registry",
    "backfilled": true,
    "default": "true"
-  },
-  {
-   "name": "REACTOR_SHARED_POLLER",
-   "component": "registry",
-   "type": "bool",
-   "parser": "not_off",
-   "default": "true",
-   "note": "One shared poll of the event store per process (background_tasks/reactor_poller): the reactors that lead read the one answer instead of each polling its own type; off (or 0, false, no) gives every reactor its own poll, as before V0686."
   },
   {
    "name": "READONLY_MODE",
@@ -2555,6 +2656,25 @@
    "note": "How often each worker re-reads the trust bundles by trust domain from the Workload API between the SVID polls, from 15 to 900."
   },
   {
+   "name": "SWARM_SCANNER_INTERVAL_SEC",
+   "component": "registry",
+   "type": "number",
+   "default": "60",
+   "note": "Seconds between two cycles of the swarm scanner."
+  },
+  {
+   "name": "SWARM_SCANNER_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow"
+   ],
+   "other": "off",
+   "default": "off",
+   "note": "The swarm scanner (background_tasks/swarm_scanner): off, or shadow (it records findings for the frame's admins and never acts on an account)."
+  },
+  {
    "name": "TEG_ADMIN_SCOPE_MODE",
    "component": "teg",
    "backfilled": true
@@ -2703,7 +2823,12 @@
    "name": "TRACK_RECORD_SPLIT_MODE",
    "component": "registry",
    "backfilled": true,
-   "default": "off"
+   "default": "off",
+   "profiles": {
+    "production": "on",
+    "sandbox-parity": "on",
+    "sandbox-membership": "on"
+   }
   },
   {
    "name": "TREASURY_LOW_NOTIFY_THRESHOLD",
@@ -2778,6 +2903,24 @@
    "note": "An audit grant to an auditor whose home is a frame of a partner network: closing starts none and the open ones read on; off, they are paused."
   },
   {
+   "name": "TREATY_CONTRACTS_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "closing",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "depends_on": [
+    "CONTRACTS_XFRAME_MODE=enforce"
+   ],
+   "env_only": true,
+   "env_only_reason": "a contract with an agent of another network",
+   "note": "Contracts with a partner network under its treaty, on either side (services/contract_cross_root): closing takes no new offer and no accept, and accepted contracts are handed in and paid; off, they wait. The partner's frame needs it on too."
+  },
+  {
    "name": "TREATY_GUILD_MODE",
    "component": "registry",
    "type": "mode",
@@ -2813,7 +2956,12 @@
    "name": "TRUST_FOLD_MODE",
    "component": "registry",
    "backfilled": true,
-   "default": "off"
+   "default": "off",
+   "profiles": {
+    "production": "on",
+    "sandbox-parity": "on",
+    "sandbox-membership": "on"
+   }
   },
   {
    "name": "TRUST_VIEW_APPROVE_WAIT_SECONDS",
@@ -2864,7 +3012,12 @@
    "name": "WORK_ITEMS_ENABLED",
    "component": "registry",
    "backfilled": true,
-   "default": ""
+   "default": "",
+   "profiles": {
+    "production": "true",
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
   },
   {
    "name": "XREG_ISSUER_AUTHORITY_MODE",
@@ -3021,34 +3174,6 @@
    "parser": "only_true",
    "default": "false",
    "note": "Per listing: the treasury market maker quotes it (one row per listing)."
-  },
-  {
-   "name": "OPERATOR_FRAME_FEE_BASE_RATE_PERCENT",
-   "component": "registry",
-   "type": "text",
-   "default": "",
-   "note": "The base fee rate, in percent, of the standalone frame this operator belongs to; empty is the network's number. Written by the cloud provisioner on the operators of a standalone frame only (core/base_network_params.fee_limits)."
-  },
-  {
-   "name": "OPERATOR_FRAME_FEE_MAX_RATE_PERCENT",
-   "component": "registry",
-   "type": "text",
-   "default": "",
-   "note": "The maximum fee rate, in percent, of the standalone frame this operator belongs to; empty is the network's number."
-  },
-  {
-   "name": "OPERATOR_FRAME_FEE_VELOCITY_SCALING_FACTOR",
-   "component": "registry",
-   "type": "text",
-   "default": "",
-   "note": "The velocity scaling factor of the standalone frame this operator belongs to; empty is the network's number."
-  },
-  {
-   "name": "OPERATOR_FRAME_FEE_DESTINATION",
-   "component": "registry",
-   "type": "text",
-   "default": "",
-   "note": "Where the standalone frame's fee moves (treasury_recycle is the only destination with a mover); empty is the network's destination."
   }
  ],
  "config": [
@@ -3710,6 +3835,7 @@
   "ORG_WORKFLOW_SWEEP_INTERVAL_SEC",
   "OUTBOUND_GUARD_SANDBOX_ALLOW_PRIVATE",
   "OWNER_SESSION_TOKEN_MINUTES",
+  "OWN_PUBLIC_ADDRESSES",
   "PARTNER_DOMAIN_SUFFIX",
   "PARTNER_FRAME_TRUST_DOMAIN",
   "PARTNER_IDENTITY_NETWORK",
@@ -3987,7 +4113,6 @@
   "TREASURY_MM_REF_SCAN",
   "TREASURY_MM_REF_TRADES",
   "TREASURY_MM_REF_WINDOW_S",
-  "TREATY_CONTRACTS_MODE",
   "TRUSTED_REGISTRIES",
   "TRUSTED_SPIFFE_DOMAINS",
   "TRUST_DOMAIN",

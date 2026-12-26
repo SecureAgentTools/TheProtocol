@@ -55,6 +55,7 @@ def rig(monkeypatch):
     monkeypatch.setattr(guild, "_resolve_peer_url", resolve)
     monkeypatch.setattr(guild, "_fed_client_config", lambda target: ({}, {}))
     monkeypatch.setattr(guild.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(guild.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: _Client(**cfg))
     yield _Client
     guild._peer_pubkey_cache.clear()
 

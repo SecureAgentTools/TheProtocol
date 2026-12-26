@@ -449,7 +449,7 @@ async def approve_funding_request(
                 "request_id": request_id,
                 "requester_did": funding_req.requester_did,
                 "approved_amount": str(approved_amount),
-                "approved_by": admin_email,
+                "approved_by_developer_id": getattr(admin, "id", None),
                 "funded": funding_req.status == FundingRequestStatus.FUNDED.value,
                 "transaction_id": transaction_id,
                 "funding_error": funding_error,

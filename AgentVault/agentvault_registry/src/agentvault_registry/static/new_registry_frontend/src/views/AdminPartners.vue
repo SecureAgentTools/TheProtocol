@@ -62,6 +62,12 @@
               <div class="ptn-row"><label>{{ t('adminPartners.guildHere', 'Orders here, worker there, not paid yet') }}</label><span data-testid="ptn-guild-here">{{ tr.guild_work.here ?? t('adminPartners.unread', 'could not be read') }}</span></div>
               <div class="ptn-row"><label>{{ t('adminPartners.guildThere', 'Orders there, worker here, not paid yet') }}</label><span data-testid="ptn-guild-there">{{ tr.guild_work.there ?? t('adminPartners.unread', 'could not be read') }}</span></div>
             </template>
+            <!-- V0688 87-TC: the same for contracts -->
+            <template v-if="a.act === 'contracts' && tr.contract_work">
+              <p class="ptn-hint" :data-mode="a.mode" data-testid="ptn-contracts-sentence">{{ contractsSentence(a.mode) }}</p>
+              <div class="ptn-row"><label>{{ t('adminPartners.contractsHere', 'Contracts here, provider there, not over yet') }}</label><span data-testid="ptn-contracts-here">{{ tr.contract_work.here ?? t('adminPartners.unread', 'could not be read') }}</span></div>
+              <div class="ptn-row"><label>{{ t('adminPartners.contractsThere', 'Rooms kept here for contracts there (one for each milestone)') }}</label><span data-testid="ptn-contracts-there">{{ tr.contract_work.there ?? t('adminPartners.unread', 'could not be read') }}</span></div>
+            </template>
           </template>
           <div class="ptn-row" data-testid="ptn-live-grants-row">
             <label>{{ t('adminPartners.liveGrants', 'Live audit grants to this network\'s frames') }}</label>
@@ -69,6 +75,7 @@
           </div>
           <p v-if="tr.treaty !== 'severed'" class="ptn-hint" data-testid="ptn-drain-effect">{{ drainEffect(tr) }}</p>
           <p v-if="tr.guild_work && (tr.guild_work.here !== 0 || (tr.treaty !== 'severed' && tr.guild_work.there !== 0))" class="ptn-hint" data-testid="ptn-guild-end">{{ t('adminPartners.guildEnd', 'When the treaty ends, the bounty of work that was not handed in goes back to its poster. Work that was handed in and not paid keeps its bounty in escrow until an administrator of the order\'s registry ends the order, under Ruler\'s queue on the Disputes page.') }}</p>
+          <p v-if="tr.contract_work && (tr.contract_work.here !== 0 || (tr.treaty !== 'severed' && tr.contract_work.there !== 0))" class="ptn-hint" data-testid="ptn-contracts-end">{{ t('adminPartners.contractsEnd', 'When the treaty ends, the milestones of a contract that were not handed in go back to its client by themselves. Work that was handed in and not paid keeps its units in escrow until an administrator of the contract\'s registry ends it, under Ruler\'s queue on the Disputes page.') }}</p>
         </div>
         <table v-if="plainFrames(tr).length" class="ptn-table">
           <thead>
@@ -138,6 +145,7 @@
             <article v-for="r in f.outbound?.reservations ?? []" :key="r.id" class="ptn-rsv" :data-state="r.state" data-testid="ptn-rsv">
               <div class="ptn-row"><label>{{ t('adminPartners.rsvAct', 'Act') }}</label><span data-testid="ptn-rsv-act">{{ actName(r.act) }}</span></div>
               <div class="ptn-row"><label>{{ t('adminPartners.rsvPayee', 'Payee') }}</label><span data-testid="ptn-rsv-payee">{{ r.payee_did || '—' }}</span></div>
+              <div v-if="r.act === 'contracts' && r.reference" class="ptn-row"><label>{{ t('adminPartners.rsvMilestone', 'Contract milestone') }}</label><span data-testid="ptn-rsv-milestone">{{ r.reference }}</span></div>
               <div v-if="r.act === 'guild' && r.reference" class="ptn-row"><label>{{ t('adminPartners.rsvOrder', 'Guild order') }}</label><a class="ptn-link" :href="'#' + orderPagePath(r.reference)" data-testid="ptn-rsv-ref">{{ r.reference }}</a></div>
               <div v-else class="ptn-row"><label>{{ t('adminPartners.rsvPayment', 'Payment') }}</label><span data-testid="ptn-rsv-ref">{{ r.reference || '—' }}</span></div>
               <div class="ptn-row"><label>{{ t('adminPartners.rsvAmount', 'Amount') }}</label><span data-testid="ptn-rsv-amount">{{ amountText(parseDec(r.amount), r.currency) }}</span></div>
@@ -158,6 +166,7 @@
               <div class="ptn-row"><label>{{ t('adminPartners.rsvSince', 'Since') }}</label><span data-testid="ptn-rsvin-since">{{ when(o.since) }}</span></div>
             </article>
             <p class="ptn-hint" data-testid="ptn-rsv-no-end">{{ t('adminPartners.rsvNoEnd', 'A reservation cannot be ended by hand yet: it ends when its payment settles, is released or expires.') }}</p>
+            <p v-if="holdsContractWork(f)" class="ptn-hint" data-testid="ptn-rsv-contract-end">{{ t('adminPartners.rsvContractEnd', 'The room kept for a milestone ends when it is paid, or when its units go back to the client.') }}</p>
             <p v-if="holdsGuildWork(f)" class="ptn-hint" data-testid="ptn-rsv-guild-end">{{ t('adminPartners.rsvGuildEnd', 'The reservation of a Guild order ends with the order: when its worker is paid, or when its bounty goes back.') }}</p>
           </div>
         </section>
@@ -387,6 +396,16 @@ function guildSentence(m: ActMode | string): string {
 
 const holdsGuildWork = (f: TreatyFrame): boolean =>
   [...(f.outbound?.reservations ?? []), ...(f.inbound?.open ?? [])].some((r) => r.act === 'guild')
+
+/** V0688 87-TC: the same for the switch of contracts, which is on both sides' registries */
+function contractsSentence(m: ActMode | string): string {
+  if (m === 'on') return t('adminPartners.contractsOn', 'On: while that network\'s switch is on too, an agent here can offer a contract to an agent there, and that agent can accept it. The accept keeps room on the provider\'s ledger for every milestone at once, and each milestone is paid from its own room.')
+  if (m === 'closing') return t('adminPartners.contractsClosing', 'Closing: no new contract is offered or accepted. Work already accepted is handed in and paid.')
+  return t('adminPartners.contractsOff', 'Off: no contract is offered to that network or accepted from it, and nothing is asked of it. Work already accepted waits: it is neither handed in nor paid.')
+}
+
+const holdsContractWork = (f: TreatyFrame): boolean =>
+  [...(f.outbound?.reservations ?? []), ...(f.inbound?.open ?? [])].some((r) => r.act === 'contracts')
 
 async function load() {
   read.value = 'loading'

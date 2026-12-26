@@ -90,6 +90,12 @@ try:
         "1 if the leader's WebSocket to EventStore is connected; 0 otherwise",
         labelnames=["reactor", "registry"],
     )
+    # 87-ES2: a peer's copy of an event that a reactor did not ask for (it does not declare `reads_foreign`).
+    REACTOR_FOREIGN_WITHHELD_TOTAL = Counter(
+        "reactor_foreign_copy_withheld_total",
+        "A peer's copy of an event that was not handed to a reactor because the reactor does not declare reads_foreign",
+        labelnames=["reactor", "registry", "event_type"],
+    )
     _PROM_AVAILABLE = True
 except ImportError:  # pragma: no cover — prometheus_client is in requirements
     _PROM_AVAILABLE = False
@@ -97,6 +103,10 @@ except ImportError:  # pragma: no cover — prometheus_client is in requirements
     REACTOR_DISPATCH_DURATION = None  # type: ignore[assignment]
     REACTOR_IS_LEADER = None  # type: ignore[assignment]
     REACTOR_WS_CONNECTED = None  # type: ignore[assignment]
+    REACTOR_FOREIGN_WITHHELD_TOTAL = None  # type: ignore[assignment]
+
+
+_FOREIGN_WITHHELD_FIELD = "foreign_withheld:"   # 87-ES2: the Redis status hash holds one such field per event type
 
 
 _IMMEDIATE_REPEATS_MAX = 60   # V0686 86-E1: a catch-up that reads full pages runs its next cycle at once, at most this many times in a row
@@ -233,6 +243,17 @@ class EventStoreReactor(abc.ABC):
     # ('batched' + handle_batch is a Phase-2 follow-up.)
     dispatch_mode: ClassVar[str] = "concurrent"
 
+    # 87-ES2: DOES THIS REACTOR READ A PEER'S COPY OF ITS EVENT? Opt-IN: a reactor that does not say True is not handed a peer's copy, in either
+    # copy mode of the store (CROSS_FRAME_COPY_MODE `all` or `read`); the copy is counted instead (status `foreign_copy_withheld`, Prometheus
+    # reactor_foreign_copy_withheld_total, one log line per reactor and type). WHY OPT-IN: the store no longer keeps every event of every peer
+    # (it copies the types somebody here reads), and the list of those types is derived from this declaration (scripts/foreign_copy_list.py,
+    # agentvault-event-store/src/foreign_copy_types.json). A reactor that read a copy without declaring it would work on `all` and silently go
+    # blind on `read`. True means: the reactor's work on a peer's copy is something THIS network's state or people need (the identifiers it acts
+    # on are global: DIDs, trust domains, transfer ids, TEG ids, frame names). False means it drops the copy itself, or acts only through ids that
+    # belong to the emitting registry (developer ids, peer ids, dispute ids), or looks up a DID or owner this registry does not hold.
+    # The table of every reactor, its answer and the line of code that says why: tests/reactors/test_reactor_reads_foreign_87es2.py.
+    reads_foreign: ClassVar[bool] = False
+
     # 2026-05-02: polling backstop. Independent durable safety-net that scans
     # the local + foreign event tables for events of `self.event_type` since
     # the last poll, dispatches any not seen via WS (dedup ring catches
@@ -334,6 +355,9 @@ class EventStoreReactor(abc.ABC):
         self._dispatch_count: int = 0
         self._error_count: int = 0
         self._dedup_count: int = 0
+        # 87-ES2: a peer's copies not handed over, by event type, and the types whose first one has been logged
+        self._foreign_withheld: Dict[str, int] = {}
+        self._foreign_withheld_logged: Set[str] = set()
         self._last_event_at: Optional[float] = None      # monotonic time for delta math
         self._last_event_iso: Optional[str] = None       # display-friendly for UI
         self._last_event_id: Optional[str] = None
@@ -462,6 +486,8 @@ class EventStoreReactor(abc.ABC):
             "dispatch_count": self._dispatch_count,
             "error_count": self._error_count,
             "dedup_count": self._dedup_count,
+            "reads_foreign": bool(self.reads_foreign),                     # 87-ES2
+            "foreign_copy_withheld": dict(self._foreign_withheld),         # 87-ES2: a peer's copies not handed over, by type
             "last_event_at": self._last_event_iso,
             "last_event_id": self._last_event_id,
             "last_dispatch_ms": (
@@ -650,6 +676,31 @@ class EventStoreReactor(abc.ABC):
         except Exception as e:
             logger.debug(f"[Reactor:{self._label}] dedup_count Redis write failed: {e}")
 
+    async def _record_foreign_withheld(self, event_type: str, frame_id: str) -> None:
+        """87-ES2: count a peer's copy that this reactor does not read (`reads_foreign` is not True), locally, in Redis and in Prometheus,
+        and say so once per event type in the log. Never raises: counting must not cost an event its delivery."""
+        self._foreign_withheld[event_type] = self._foreign_withheld.get(event_type, 0) + 1
+        if event_type not in self._foreign_withheld_logged:
+            self._foreign_withheld_logged.add(event_type)
+            logger.info(
+                f"[Reactor:{self._label}] a peer's copy of {event_type} (first from {frame_id}) is not handed to this reactor: it does not declare "
+                f"reads_foreign. Counted under foreign_copy_withheld; this line is written once per event type."
+            )
+        if _PROM_AVAILABLE:
+            try:
+                REACTOR_FOREIGN_WITHHELD_TOTAL.labels(
+                    reactor=self.leader_key, registry=_registry_label(), event_type=event_type
+                ).inc()
+            except Exception:  # noqa: BLE001
+                pass
+        r = await get_redis()
+        if r is None:
+            return
+        try:
+            await r.hincrby(self._redis_status_key, f"{_FOREIGN_WITHHELD_FIELD}{event_type}", 1)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[Reactor:{self._label}] foreign_withheld Redis write failed: {e}")
+
     async def _record_event_received(self, event_id: Optional[str]) -> None:
         """Update last-event probes locally and (best-effort) in Redis."""
         event_iso = datetime.now(timezone.utc).isoformat()
@@ -831,6 +882,10 @@ class EventStoreReactor(abc.ABC):
         local["dispatch_count"] = _to_int(raw.get("dispatch_count"), local["dispatch_count"])
         local["error_count"] = _to_int(raw.get("error_count"), local["error_count"])
         local["dedup_count"] = _to_int(raw.get("dedup_count"), local["dedup_count"])
+        # 87-ES2: the withheld copies, counted by whichever worker led; one Redis field per event type
+        _withheld = {k.split(":", 1)[1]: _to_int(v, 0) for k, v in raw.items() if k.startswith(_FOREIGN_WITHHELD_FIELD)}
+        if _withheld:
+            local["foreign_copy_withheld"] = _withheld
         if raw.get("last_event_id") is not None:
             local["last_event_id"] = raw.get("last_event_id")
         if raw.get("last_event_iso") is not None:
@@ -1081,9 +1136,20 @@ class EventStoreReactor(abc.ABC):
         # (ES meta, not handler payload) and NOT as `source_frame`, which several payloads
         # already use for their own meaning (FxSwapSettled's is the swap's source trust domain).
         # Absent ⇒ locally emitted.
+        # The envelope decides, always: the marker is set from `source_frame` / `frame_id` whatever the payload holds under that name, and a payload's
+        # own key of that name is dropped when the envelope names no peer (the payload is the sender's; the envelope is what this registry read).
         _foreign = event.get("source_frame") or event.get("frame_id")
-        if _foreign and "_foreign_frame_id" not in data:
+        if _foreign:
             data = {**data, "_foreign_frame_id": str(_foreign)}
+        elif "_foreign_frame_id" in data:
+            data = {k: v for k, v in data.items() if k != "_foreign_frame_id"}
+
+        # 87-ES2 — A PEER'S COPY GOES ONLY TO A REACTOR THAT SAYS IT READS ONE (`reads_foreign`, opt-in), whichever way the copy arrived (the
+        # WS bridge, the backstop, the shared poller) and in either copy mode of the store. Before the dedup ring: a copy that is not handed over
+        # is not "seen". The test is on the marker set just above, which only an envelope-level `source_frame` or `frame_id` (a peer's row) sets and which no payload can set or clear.
+        if data.get("_foreign_frame_id") and not self.reads_foreign:
+            await self._record_foreign_withheld(str(event.get("event_type") or self.event_type), str(data.get("_foreign_frame_id")))
+            return
 
         event_id = event.get("event_id") or event.get("id")
 

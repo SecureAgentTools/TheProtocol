@@ -51,7 +51,7 @@ class _Mgr:
     async def probe_bundle_endpoint(self, url, **kw):
         return True, None
 
-    async def fetch_remote_bundle(self, url, td):
+    async def fetch_remote_bundle(self, url, td, **kw):
         return PEM, "application/x-pem-file", None
 
     async def add_peer_bundle(self, td, body, format_hint=None):
@@ -251,7 +251,7 @@ async def test_an_invitation_this_registry_sent_still_completes_beside_a_refused
     assert nothing_done(frame)
 
     _Peer.posted = []
-    monkeypatch.setattr(frame.route.httpx, "AsyncClient", _Peer)
+    monkeypatch.setattr(frame.route.peer_reader, "client", lambda site, *, cls, mode, **kw: _Peer(**kw))
     r = await call(frame, "POST", "/api/v1/admin/federation/frame-invitations/outbound",
                    json={"target_registry_url": ALPHA["url"], "contact_email": "ops@example.org"})
     assert r.status_code == 201, r.text

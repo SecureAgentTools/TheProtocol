@@ -99,6 +99,11 @@
       "type": "string",
       "x-secret": true
      },
+     "key_password": {
+      "description": "That key's password, if it has one.",
+      "type": "string",
+      "x-secret": true
+     },
      "mtls": {
       "additionalProperties": false,
       "properties": {
@@ -110,13 +115,59 @@
        }
       },
       "type": "object"
+     },
+     "private_key": {
+      "description": "The agent's own P-256 key, by reference: its PEM file, or the file tp-proxy keygen wrote for a key in a chip. It signs the agent in (sign_in: key), and with mtls the agent's certificate is for it. The registry never sees it. Left out, the registry makes a key for the certificate.",
+      "type": "string",
+      "x-secret": true
+     },
+     "sign_in": {
+      "description": "What signs the agent in: its client id and client secret (secret, also when this is left out), or its own key (key), once tp-proxy register-key has handed that over to the registry.",
+      "enum": [
+       "secret",
+       "key"
+      ]
      }
     },
     "required": [
-     "agent_did",
-     "client_id",
-     "client_secret"
+     "agent_did"
     ],
+    "type": "object"
+   },
+   "keys": {
+    "additionalProperties": false,
+    "properties": {
+     "pkcs11": {
+      "additionalProperties": false,
+      "properties": {
+       "module": {
+        "pattern": "^/",
+        "type": "string"
+       },
+       "pin": {
+        "type": "string",
+        "x-secret": true
+       }
+      },
+      "required": [
+       "module"
+      ],
+      "type": "object"
+     },
+     "tpm2": {
+      "additionalProperties": false,
+      "properties": {
+       "tcti": {
+        "minLength": 1,
+        "type": "string"
+       }
+      },
+      "required": [
+       "tcti"
+      ],
+      "type": "object"
+     }
+    },
     "type": "object"
    },
    "mappings": {
@@ -1074,6 +1125,11 @@
        "minLength": 1,
        "type": "string"
       },
+      "key_password": {
+       "description": "That key's password, if it has one.",
+       "type": "string",
+       "x-secret": true
+      },
       "min_free_mb": {
        "minimum": 0,
        "type": "integer"
@@ -1139,6 +1195,7 @@
        "type": "boolean"
       },
       "signing_key": {
+       "description": "The key that signs the evidence, by reference: the PEM file tp-proxy keygen wrote (Ed25519), or the file it wrote for a key in a chip (P-256).",
        "type": "string",
        "x-secret": true
       }
@@ -1475,6 +1532,193 @@
     "internal": false,
     "kind": "sink",
     "name": "mqtt"
+   },
+   {
+    "class": "theprotocol.proxy.sinks.opcua:OpcUaSink",
+    "config_schema": {
+     "additionalProperties": false,
+     "properties": {
+      "application_uri": {
+       "description": "Our application URI; it must be in the client certificate (default: its first one).",
+       "minLength": 1,
+       "type": "string"
+      },
+      "check_every_s": {
+       "default": 5,
+       "maximum": 300,
+       "minimum": 0.05,
+       "type": "number"
+      },
+      "control": {
+       "additionalProperties": false,
+       "properties": {
+        "max_age_ms": {
+         "default": 2000,
+         "maximum": 10000,
+         "minimum": 1,
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "deny": {
+       "description": "The site's own additions to the deny list: regular expressions (case-insensitive) searched in a node's id, name, browse name, type and parents. The built-in list (safety controllers, motion set points) stays whatever this says.",
+       "items": {
+        "minLength": 1,
+        "type": "string"
+       },
+       "maxItems": 200,
+       "type": "array"
+      },
+      "endpoint": {
+       "description": "opc.tcp://host:port[/path]",
+       "pattern": "^opc\\.tcp://[^/\\s]+",
+       "type": "string"
+      },
+      "park": {
+       "additionalProperties": false,
+       "description": "What a park request does: write one node, or call one method (exactly one of the two).",
+       "maxProperties": 1,
+       "minProperties": 1,
+       "properties": {
+        "call": {
+         "additionalProperties": false,
+         "properties": {
+          "args": {
+           "description": "The method's arguments; the text {park_id} is the request's own id.",
+           "items": {
+            "type": [
+             "string",
+             "number",
+             "boolean"
+            ]
+           },
+           "maxItems": 8,
+           "type": "array"
+          },
+          "method": {
+           "minLength": 1,
+           "type": "string"
+          },
+          "object": {
+           "minLength": 1,
+           "type": "string"
+          }
+         },
+         "required": [
+          "object",
+          "method"
+         ],
+         "type": "object"
+        },
+        "write": {
+         "additionalProperties": false,
+         "properties": {
+          "node": {
+           "minLength": 1,
+           "type": "string"
+          },
+          "value": {
+           "description": "What is written; the text {park_id} is the request's own id.",
+           "type": [
+            "string",
+            "number",
+            "boolean"
+           ]
+          }
+         },
+         "required": [
+          "node",
+          "value"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "object"
+      },
+      "security": {
+       "additionalProperties": false,
+       "description": "The connection is signed and encrypted: a policy from the short list, our client certificate and key, and the server's certificate pinned. Nothing here can be set to accept less.",
+       "properties": {
+        "certificate_file": {
+         "description": "Our client certificate (PEM or DER); its application URI is the connection's.",
+         "minLength": 1,
+         "type": "string"
+        },
+        "key_password": {
+         "description": "The key file's password, when it is encrypted.",
+         "type": "string",
+         "x-secret": true
+        },
+        "mode": {
+         "description": "SignAndEncrypt: the only mode, and the default.",
+         "type": "string"
+        },
+        "policy": {
+         "description": "Basic256Sha256, Aes128_Sha256_RsaOaep or Aes256_Sha256_RsaPss.",
+         "type": "string"
+        },
+        "private_key": {
+         "description": "Our key, as a reference (file:/path, or a key provider's): taken as something that signs and decrypts, never as text. Not env:.",
+         "type": "string",
+         "x-secret": true
+        },
+        "server_certificates": {
+         "description": "The server's certificate, as the file it is pinned by (or the named list of files, for a certificate that is being replaced).",
+         "items": {
+          "minLength": 1,
+          "type": "string"
+         },
+         "maxItems": 16,
+         "minItems": 1,
+         "type": "array"
+        }
+       },
+       "required": [
+        "policy",
+        "certificate_file",
+        "private_key",
+        "server_certificates"
+       ],
+       "type": "object"
+      },
+      "timeout_s": {
+       "default": 10,
+       "exclusiveMinimum": 0,
+       "maximum": 120,
+       "type": "number"
+      },
+      "user": {
+       "additionalProperties": false,
+       "description": "Who the session is: a user name and password, or certificate: true (the client certificate). An anonymous session is refused.",
+       "properties": {
+        "certificate": {
+         "type": "boolean"
+        },
+        "password": {
+         "type": "string",
+         "x-secret": true
+        },
+        "username": {
+         "minLength": 1,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "required": [
+      "endpoint",
+      "security",
+      "user",
+      "park"
+     ],
+     "type": "object"
+    },
+    "description": "The park request to a machine over a signed and encrypted OPC UA session: one node the recipe names is written, or one method it names is called, on a control lane that never queues (newest wins, an age limit); nothing else is ever written",
+    "internal": false,
+    "kind": "sink",
+    "name": "opcua"
    },
    {
     "class": "theprotocol.proxy.quantum.plugins:QuantumSubmitSink",
@@ -2084,6 +2328,192 @@
     "name": "mqtt"
    },
    {
+    "class": "theprotocol.proxy.sources.opcua:OpcUaSource",
+    "config_schema": {
+     "additionalProperties": false,
+     "properties": {
+      "application_uri": {
+       "description": "Our application URI; it must be in the client certificate (default: its first one).",
+       "minLength": 1,
+       "type": "string"
+      },
+      "check_every_s": {
+       "default": 5,
+       "description": "How often the session is asked whether it is still answering.",
+       "maximum": 300,
+       "minimum": 0.05,
+       "type": "number"
+      },
+      "deny": {
+       "description": "The site's own additions to the deny list: regular expressions (case-insensitive) searched in a node's id, name, browse name, type and parents. The built-in list (safety controllers, motion set points) stays whatever this says.",
+       "items": {
+        "minLength": 1,
+        "type": "string"
+       },
+       "maxItems": 200,
+       "type": "array"
+      },
+      "endpoint": {
+       "description": "opc.tcp://host:port[/path]",
+       "pattern": "^opc\\.tcp://[^/\\s]+",
+       "type": "string"
+      },
+      "finish_after_idle_s": {
+       "default": 0,
+       "description": "With a value, finish once subscribed and quiet this long (tp-proxy run --once); 0 listens until stopped.",
+       "minimum": 0,
+       "type": "number"
+      },
+      "nodes": {
+       "description": "The nodes read: the first gate. A node this list does not name is never read.",
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "deadband": {
+          "additionalProperties": false,
+          "description": "A change smaller than this is not sent (numbers only).",
+          "properties": {
+           "type": {
+            "enum": [
+             "absolute",
+             "percent"
+            ]
+           },
+           "value": {
+            "minimum": 0,
+            "type": "number"
+           }
+          },
+          "required": [
+           "type",
+           "value"
+          ],
+          "type": "object"
+         },
+         "name": {
+          "description": "Lowercase letters, digits and _: the name a mapping reads it by.",
+          "type": "string"
+         },
+         "node": {
+          "description": "ns=2;s=Press1.State, or nsu=<namespace URI>;s=Press1.State.",
+          "type": "string"
+         },
+         "queue_size": {
+          "default": 10,
+          "description": "The server's queue for the node between two publications; an overflow is a gap.",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+         },
+         "sampling_ms": {
+          "description": "How often the server looks at the node (default: publishing_ms).",
+          "maximum": 3600000,
+          "minimum": 10,
+          "type": "number"
+         }
+        },
+        "required": [
+         "name",
+         "node"
+        ],
+        "type": "object"
+       },
+       "maxItems": 500,
+       "minItems": 1,
+       "type": "array"
+      },
+      "publishing_ms": {
+       "default": 500,
+       "description": "How often the server sends what it collected.",
+       "maximum": 3600000,
+       "minimum": 50,
+       "type": "number"
+      },
+      "security": {
+       "additionalProperties": false,
+       "description": "The connection is signed and encrypted: a policy from the short list, our client certificate and key, and the server's certificate pinned. Nothing here can be set to accept less.",
+       "properties": {
+        "certificate_file": {
+         "description": "Our client certificate (PEM or DER); its application URI is the connection's.",
+         "minLength": 1,
+         "type": "string"
+        },
+        "key_password": {
+         "description": "The key file's password, when it is encrypted.",
+         "type": "string",
+         "x-secret": true
+        },
+        "mode": {
+         "description": "SignAndEncrypt: the only mode, and the default.",
+         "type": "string"
+        },
+        "policy": {
+         "description": "Basic256Sha256, Aes128_Sha256_RsaOaep or Aes256_Sha256_RsaPss.",
+         "type": "string"
+        },
+        "private_key": {
+         "description": "Our key, as a reference (file:/path, or a key provider's): taken as something that signs and decrypts, never as text. Not env:.",
+         "type": "string",
+         "x-secret": true
+        },
+        "server_certificates": {
+         "description": "The server's certificate, as the file it is pinned by (or the named list of files, for a certificate that is being replaced).",
+         "items": {
+          "minLength": 1,
+          "type": "string"
+         },
+         "maxItems": 16,
+         "minItems": 1,
+         "type": "array"
+        }
+       },
+       "required": [
+        "policy",
+        "certificate_file",
+        "private_key",
+        "server_certificates"
+       ],
+       "type": "object"
+      },
+      "timeout_s": {
+       "default": 10,
+       "exclusiveMinimum": 0,
+       "maximum": 120,
+       "type": "number"
+      },
+      "user": {
+       "additionalProperties": false,
+       "description": "Who the session is: a user name and password, or certificate: true (the client certificate). An anonymous session is refused.",
+       "properties": {
+        "certificate": {
+         "type": "boolean"
+        },
+        "password": {
+         "type": "string",
+         "x-secret": true
+        },
+        "username": {
+         "minLength": 1,
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "required": [
+      "endpoint",
+      "security",
+      "user",
+      "nodes"
+     ],
+     "type": "object"
+    },
+    "description": "Values of named OPC UA nodes by subscription (sampling interval, dead band), over a signed and encrypted session with the server's certificate pinned; a lost connection, a restart or a lost subscription is recorded as a gap; safety nodes and motion set points are never read",
+    "internal": false,
+    "kind": "source",
+    "name": "opcua"
+   },
+   {
     "class": "theprotocol.proxy.quantum.plugins:QuantumResultSource",
     "config_schema": {
      "additionalProperties": false,
@@ -2641,7 +3071,7 @@
   ]
  },
  "schema": "theprotocol.proxy.catalog/v1",
- "sdk_version": "0.13.2",
+ "sdk_version": "0.14.0",
  "value_nodes": {
   "as": [
    "text",

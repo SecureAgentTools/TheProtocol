@@ -82,10 +82,10 @@
 
     <section class="px-recipes" data-testid="px-recipes" data-tour="proxy-recipes">
       <div class="px-section-head">
-        <h2>{{ t('proxy.recipesTitle', 'Nine recipes') }}</h2>
+        <h2>{{ t('proxy.recipesTitle', 'Ten recipes') }}</h2>
         <a :href="safeExternalUrl(PROXY_RECIPES_URL)" target="_blank" rel="noopener" class="px-fine px-link">{{ t('proxy.recipesRepo', 'The recipes in the repository') }}</a>
       </div>
-      <p class="px-fine">{{ t('proxy.recipesBody', 'A ready spec for nine of the blueprints, each with a fake of the system it connects, run end to end on the sandbox before it shipped.') }}</p>
+      <p class="px-fine">{{ t('proxy.recipesBody', 'Ten ready specs for nine of the blueprints, each with a fake of the system it connects. Nine ran end to end on the sandbox before they shipped; the tenth, PRESS CELL, is tested against its fake in CI.') }}</p>
       <ul class="px-recipe-list">
         <li v-for="r in RECIPES" :key="r.id" class="px-recipe" :data-testid="`px-recipe-${r.id}`">
           <header>

@@ -33,7 +33,6 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from urllib.parse import urlparse
 
-import httpx
 from sqlalchemy import select, update
 
 # §pass46 (2026-05-19) — Probe budget. Internal Docker network RTT is <50ms;
@@ -42,6 +41,7 @@ from sqlalchemy import select, update
 # concurrent via asyncio.gather).
 PROBE_TIMEOUT_SEC = 3.0
 
+from ..core import peer_reader
 from ..database import AsyncSessionLocal
 from ..event_emitter import get_event_emitter
 from ..identity import svid_client
@@ -117,9 +117,9 @@ async def _probe_one(
     status_code is None on connection failure; error_name is set in that case."""
     probe_url = candidate_base + "/api/v1/federation/agent-cards"
     try:
-        async with httpx.AsyncClient(
-            timeout=PROBE_TIMEOUT_SEC, **cert_config
-        ) as client:
+        # V0688 87-FU2: the host is the peer row's own (only the port varies), so the answer is bounded and the address is not judged
+        async with peer_reader.client("peer_url_self_heal_probe", cls="D1", mode="row",
+                                      timeout=PROBE_TIMEOUT_SEC, **cert_config) as client:
             resp = await client.get(probe_url, params={"limit": "1"})
         return (candidate_base, resp.status_code, None)
     except Exception as exc:

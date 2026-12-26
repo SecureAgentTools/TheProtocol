@@ -164,7 +164,7 @@ import { usePocketLock } from '@/composables/usePocketLock'
 import { usePocketNfc, buildPayUri } from '@/composables/usePocketNfc'
 import { useI18n } from '@/composables/useI18n'
 import { typedAmount } from '@/services/money/typedAmount'
-import { answeredAgain, failedSendOutcome, SendKey, sendReference } from '@/services/money/sendOutcome'
+import { answeredAgain, failedSendOutcome, SendKey, sendReference, unknownOutcomeText } from '@/services/money/sendOutcome'
 import { wholeLedgerRefusalSentence } from '@/services/api/ledgerRefusal'
 import { sendArrival } from '@/services/money/sendArrival'
 import { newIdempotencyKey } from '@/services/api/idempotencyKey'
@@ -378,7 +378,7 @@ async function doSend() {
   } catch (e: any) {
     if (failedSendOutcome(e) === 'unknown') {
       // the value may have moved: the key stays, so pressing again cannot pay twice
-      result.value = { ok: false, unknown: true, msg: t('pocket.send.unknownOutcome', 'The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice.') }
+      result.value = { ok: false, unknown: true, msg: unknownOutcomeText(t('pocket.send.unknownOutcome', 'The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice.'), e) }
     } else {
       sendKey.answered()
       result.value = { ok: false, msg: wholeLedgerRefusalSentence(e) || e?.response?.data?.detail || e?.message || t('pocket.send.sendFailed', 'Send failed') }

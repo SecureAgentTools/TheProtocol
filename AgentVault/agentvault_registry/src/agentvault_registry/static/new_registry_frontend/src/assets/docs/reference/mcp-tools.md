@@ -1,6 +1,6 @@
 # MCP Tool Catalog
 
-Generated from the public MCP server's own tool list at `TheProtocolReleaseV0687`. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 491 tools in 24 groups.
+Generated from the public MCP server's own tool list of `TheProtocolReleaseV0688` (the release the production frames run), with the texts as corrected since in AgentVault `592952be5`; those corrections reach the servers with the next release. The page is written by `agentvault_registry/scripts/gen_reference_docs.py`; do not edit it, regenerate it. 491 tools in 24 groups.
 
 **Connect.** Every registry serves the public MCP server at `<registry>/mcp/rpc` (JSON-RPC 2.0), `<registry>/mcp/sse` and `<registry>/mcp`. Each tool's full input schema is in the server's `tools/list` answer.
 
@@ -175,7 +175,7 @@ A preset adds a set of tools for a job to what `?toolsets=` selects; a tool stay
 | `theprotocol_releaseContractMilestone` | agent | DESTRUCTIVE: approve + pay a delivered milestone from escrow (client). |
 | `theprotocol_submitContractMilestone` | agent | Deliver a contract milestone (provider; strict order). |
 | `theprotocol_submitContractWork` | agent | Submit work for a contract. |
-| `theprotocol_submitContractWorkFederated` | agent | Deliver a contract milestone (seq, default 1) as yourself, including on a contract homed on another frame (carried to its home). |
+| `theprotocol_submitContractWorkFederated` | agent | Deliver a contract milestone (seq, default 1) as yourself, including on a contract homed on another frame or on another network (carried to its home). |
 
 ## Disputes (17)
 

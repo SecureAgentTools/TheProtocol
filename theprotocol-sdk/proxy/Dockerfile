@@ -6,7 +6,7 @@
 # `tp-proxy migrate` is in every image; a migration needs the drivers of the systems it reads and writes:
 #   --build-arg EXTRAS=proxy,proxy-sql,proxy-sftp   (PostgreSQL, MySQL, SQL Server, SFTP; see compose.migrate.yaml)
 ARG EXTRAS=proxy
-FROM python:3.12-slim AS build
+FROM python:3.12-slim-trixie AS build
 ARG EXTRAS
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
@@ -15,10 +15,15 @@ COPY proxy/migrations ./proxy/migrations
 COPY src ./src
 RUN pip wheel --no-cache-dir --wheel-dir /wheels ".[${EXTRAS}]"
 
-FROM python:3.12-slim
+FROM python:3.12-slim-trixie
 ARG EXTRAS
 RUN useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin tpproxy \
  && mkdir -p /data /config && chown tpproxy:tpproxy /data
+# OpenSSL's providers for a private key in a TPM 2.0 and in a hardware token (Debian 13 has both). A token also needs its
+# maker's PKCS#11 library, added here or mounted; a TPM its device and the group that may use it (see compose.yaml)
+RUN apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tpm2-openssl pkcs11-provider >/dev/null \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=build /wheels /wheels
 RUN pip install --no-cache-dir --no-index --find-links /wheels "theprotocol-sdk[${EXTRAS}]" && rm -rf /wheels
 USER tpproxy

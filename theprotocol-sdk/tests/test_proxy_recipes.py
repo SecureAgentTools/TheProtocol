@@ -1,6 +1,7 @@
 """V0659 (d), the proxy's recipes (sessionlogs2026/DESIGN_2026-11-07_PROXY_LIBRARY.md, "Recipes"): MERIDIAN, HANSA,
 DYNAMO, BAZAAR, SCRIVENER, LYCEUM, KEYSTONE and TRUNK, each a ready proxy.yaml in proxy/recipes/<name>/ with a fake of
-its legacy system in fake/. V0683 83-PH adds FOUNDRY LINE (VDA 5050), whose own tests are tests/test_proxy_recipe_foundry.py.
+its legacy system in fake/. V0683 83-PH adds FOUNDRY LINE (VDA 5050), whose own tests are tests/test_proxy_recipe_foundry.py;
+87-OU adds PRESS CELL (OPC UA), whose own tests are tests/test_proxy_recipe_press_cell.py.
 
 Offline, no network: every recipe parses with its plugins checked (stub credentials); the recipes whose source can run
 here (a file drop, an SQLite table) are run through the real runtime in a DRY run over what their fake writes, and the
@@ -15,6 +16,7 @@ import asyncio
 import importlib.util
 import os
 import pathlib
+import re
 import socket
 import sqlite3
 import sys
@@ -28,10 +30,11 @@ from theprotocol.proxy.spec import parse
 
 RECIPES = pathlib.Path(__file__).resolve().parent.parent / "proxy" / "recipes"
 NAMES = ["meridian", "hansa", "dynamo", "bazaar", "scrivener", "lyceum", "keystone", "trunk",
-         "foundry_line"]          # V0683 83-PH: VDA 5050, its own tests in tests/test_proxy_recipe_foundry.py
+         "foundry_line",          # V0683 83-PH: VDA 5050, its own tests in tests/test_proxy_recipe_foundry.py
+         "press_cell"]            # 87-OU: OPC UA, its own tests in tests/test_proxy_recipe_press_cell.py
 ENV = {"AGENT_DID": "did:theprotocol:recipe-test", "CLIENT_ID": "agent_client_recipe", "CLIENT_SECRET": "x" * 32,
        "GATE_HMAC": "g" * 32, "ERP_HMAC": "e" * 32, "SHOP_HMAC": "s" * 32, "TP_WEBHOOK_SECRET": "t" * 32,
-       "WMS_HMAC": "w" * 32, "PMS_HMAC": "p" * 32}
+       "WMS_HMAC": "w" * 32, "PMS_HMAC": "p" * 32, "PRESS_READER_PASSWORD": "r" * 24, "PRESS_PARK_PASSWORD": "q" * 24}
 PARTNER = "did:theprotocol:eu.theprotocol.cloud:00000000-0000-4000-8000-00000000c0de"
 
 
@@ -68,7 +71,7 @@ def _run(doc: dict, tmp: pathlib.Path) -> list:
 
 # ── every recipe ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def test_there_are_the_nine_recipes():
+def test_there_are_the_ten_recipes():
     assert sorted(p.name for p in RECIPES.iterdir() if p.is_dir()) == sorted(NAMES)
     assert (RECIPES / "README.md").is_file()
 
@@ -81,8 +84,13 @@ def test_a_recipe_parses_with_its_plugins_checked_and_carries_its_fake(name):
     assert fakes, f"{name} has no fake of its legacy system"
     assert (RECIPES / name / "README.md").is_file(), f"{name} has no README"
     text = (RECIPES / name / "proxy.yaml").read_text()
-    for secret_word in ("password:", "client_secret: \"", "secret: \"", "private_key: \""):
+    for secret_word in ("client_secret: \"", "secret: \"", "private_key: \""):
         assert secret_word not in text, f"{name}'s spec writes a secret literally ({secret_word})"
+    # a password is only ever a reference (87-OU: the OPC UA recipes name a user's password: env:NAME)
+    for line in text.splitlines():
+        if not line.lstrip().startswith("#"):
+            for m in re.finditer(r"\bpassword:\s*(\S+)", line):
+                assert m.group(1).startswith(("env:", "file:")), f"{name}'s spec writes a password literally: {line.strip()}"
 
 
 # ── run through the runtime, dry, over what the fake writes ───────────────────────────────────────────────────────────

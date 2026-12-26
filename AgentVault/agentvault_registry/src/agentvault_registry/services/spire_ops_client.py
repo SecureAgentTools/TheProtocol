@@ -32,6 +32,14 @@ class SpireOpsUnavailable(RuntimeError):
     """The runner could not do the identity op: no socket, no answer, or a refusal (its sentence is the message)."""
 
 
+class RunnerMissing(SpireOpsUnavailable):
+    """There is no socket where the runner's would be: this frame was stood up without one."""
+
+
+class RunnerSilent(SpireOpsUnavailable):
+    """The runner's socket is there and nobody answers on it: the runner is being restarted, or it has stopped."""
+
+
 def operator_socket_path() -> str:
     explicit = os.getenv(OPERATOR_SOCKET_ENV, "").strip()
     if explicit:
@@ -52,11 +60,11 @@ def call(op: str, *, timeout: float = 30.0, **fields) -> dict:
     """One identity op on the runner's operator socket; the op's result ({rc, stdout, stderr, ...}) or a raise."""
     path = operator_socket_path()
     if not os.path.exists(path):
-        raise SpireOpsUnavailable(f"no frame runner operator socket at {path}")
+        raise RunnerMissing(f"no frame runner operator socket at {path}")
     try:
         envelope = _frc._exchange(path, {"op": op, **fields}, timeout)
     except Exception as exc:  # noqa: BLE001 — the class is the finding; the caller fails closed with it
-        raise SpireOpsUnavailable(f"the frame runner at {path} did not answer {op} ({type(exc).__name__})") from exc
+        raise RunnerSilent(f"the frame runner at {path} did not answer {op} ({type(exc).__name__})") from exc
     if isinstance(envelope, dict) and envelope.get("ok") is True and isinstance(envelope.get("result"), dict):
         return envelope["result"]
     reason = (envelope or {}).get("refused") or (envelope or {}).get("error") or "no reason given"
@@ -143,3 +151,19 @@ def entry_delete(entry_id: str) -> Tuple[int, str, str]:
 
 def x509_mint(*, spiffe_id: str, ttl: int, dns: Optional[List[str]] = None) -> Tuple[int, str, str]:
     return triple(call("spire_x509_mint", spiffe_id=spiffe_id, ttl=int(ttl), dns=list(dns or [])))
+
+
+def x509_sign(*, spiffe_id: str, ttl: int, csr: str) -> dict:
+    """V0688 87-HK: SPIRE's certificate for the key of an agent's certificate request (PEM): {svid_pem, bundle_pem}.
+    SpireOpsUnavailable without a runner; a RuntimeError that says why when the runner is there and had nothing signed."""
+    try:
+        result = call("spire_x509_sign", spiffe_id=spiffe_id, ttl=int(ttl), csr=csr)
+    except SpireOpsUnavailable as e:
+        if "unknown op" in str(e):
+            raise RuntimeError("this frame's runner is older than this registry and signs no certificate request yet: it has to "
+                               "be updated and started again") from e
+        raise
+    rc, _out, err = triple(result)
+    if rc != 0:
+        raise RuntimeError(f"the frame runner had no certificate signed (exit={rc}): {err.strip()[:200]}")
+    return {"svid_pem": str(result.get("svid_pem") or ""), "bundle_pem": str(result.get("bundle_pem") or "")}

@@ -37,6 +37,7 @@ class FiatRoutedSettlementCompletedReactor(EventStoreReactor):
     event_type = "FiatRoutedSettlementCompleted"
     leader_key = "reactor_fiat_routed_settlement_completed"
     name = "FiatRoutedSettlementCompleted"
+    reads_foreign = True  # 87-ES2: the mainframe closes a purchase routed to another frame only from that frame's event
 
     async def handle_event(self, event_data: dict) -> None:
         # Operator registries also subscribe to this event type but have no

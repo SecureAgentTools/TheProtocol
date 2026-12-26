@@ -932,11 +932,13 @@ async def agent_heartbeat(auth: MCPAuthContext) -> Dict[str, Any]:
         return {"error": format_tool_exception(e)}
 
 
-async def enable_mtls(auth: MCPAuthContext) -> Dict[str, Any]:
+async def enable_mtls(auth: MCPAuthContext, csr: Optional[str] = None) -> Dict[str, Any]:
     """
     Enroll this agent in IRONHAND mTLS — provisions a SPIFFE X.509 SVID for peer-to-peer auth.
     Returns spiffe_id, the delivery and instructions for using the SVID (docker_label only for an agent on the
     registry's host, where the label is what SPIRE matches).
+    csr (V0688 87-HK): a certificate request for a key the agent made itself; the certificate is then for that key, and the
+    answer holds no private one.
     """
     require_agent_auth(auth)
     if not auth.raw_token:
@@ -951,7 +953,7 @@ async def enable_mtls(auth: MCPAuthContext) -> Dict[str, Any]:
                 headers={"Authorization": f"Bearer {auth.raw_token}",
                          "Content-Type": "application/json",
                          **mcp_forwarded_headers()},
-                json={},
+                json={} if csr is None else {"csr": csr},
             )
         if r.status_code in (200, 201):
             return r.json()
@@ -2163,9 +2165,12 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "name": "theprotocol_enableMtls",
         "description": (
             "Enroll this agent in IRONHAND mTLS: provisions a SPIFFE X.509 SVID for peer-to-peer authentication. "
-            "Returns spiffe_id, the delivery and its instructions (docker_label only for an agent on the registry's host). Requires agent JWT."
+            "Returns spiffe_id, the delivery and its instructions (docker_label only for an agent on the registry's host). "
+            "With csr the certificate is for a key your agent made itself, and no private key is in the answer. Requires agent JWT."
         ),
-        "inputSchema": {"type": "object", "properties": {"agent_jwt": {"type": "string"}}}
+        "inputSchema": {"type": "object", "properties": {"agent_jwt": {"type": "string"},
+            "csr": {"type": "string", "maxLength": 8192, "description": "A certificate request (PKCS#10, PEM) for a P-256 key your agent made itself: "
+                    "signed with ECDSA and SHA-256, an empty subject, your agent's SPIFFE ID as its one name (a URI). A refusal says the name."}}}
     },
     {
         "name": "theprotocol_getMyPayoutRelock",
@@ -2496,9 +2501,9 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_getUnitTransactions", "description": "Unit and fee transaction history for an agent. Agent JWT.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["agent_did"]}},
     # ─── §pass70 Sprint 19 (Tier 2 — 10 new) ──────────────────────────────
     {"name": "theprotocol_getRevokedIdentities", "description": "Revoked IRONHAND mTLS identities (cross-frame revocation). Agent JWT.", "inputSchema": {"type": "object", "properties": {"agent_jwt": {"type": "string"}}}},
-    {"name": "theprotocol_crossRegistryContractProxy", "description": "DESTRUCTIVE: act on a contract as yourself, wherever it lives: action_data {contract_id, action: 'accept'|'submit', pr_url (submit), seq (submit, default 1)}. A contract offered on another frame is replicated here and the action is carried to its home (the answer names it: relayed_to). Agent JWT.", "inputSchema": {"type": "object", "properties": {"action_data": {"type": "object"}, "agent_jwt": {"type": "string"}}, "required": ["action_data"]}},
-    {"name": "theprotocol_acceptContractFederated", "description": "DESTRUCTIVE: accept a contract as yourself, including one offered on another frame (carried to its home, which escrows the client's funds). upgrader_agent_did, if given, must be you; registry_url is not needed (the home is the replica's). Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "upgrader_agent_did": {"type": "string"}, "registry_url": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id"]}},
-    {"name": "theprotocol_submitContractWorkFederated", "description": "Deliver a contract milestone (seq, default 1) as yourself, including on a contract homed on another frame (carried to its home). registry_url is not needed. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "pr_url": {"type": "string"}, "seq": {"type": "integer"}, "registry_url": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "pr_url"]}},
+    {"name": "theprotocol_crossRegistryContractProxy", "description": "DESTRUCTIVE: act on a contract as yourself, wherever it lives: action_data {contract_id, action: 'accept'|'submit', pr_url (submit), seq (submit, default 1)}. A contract offered on another frame is replicated here and the action is carried to its home (the answer names it: relayed_to). A contract held by a registry of another network (a partner root) is reached the same way while contracts with that network are on. Agent JWT.", "inputSchema": {"type": "object", "properties": {"action_data": {"type": "object"}, "agent_jwt": {"type": "string"}}, "required": ["action_data"]}},
+    {"name": "theprotocol_acceptContractFederated", "description": "DESTRUCTIVE: accept a contract as yourself, including one offered on another frame (carried to its home, which escrows the client's funds). A contract offered by another network (a partner root) can be accepted too while contracts with that network are on: the accept keeps room on your ledger for every milestone at once, and without room for all of them nothing is agreed. upgrader_agent_did, if given, must be you; registry_url is not needed (the home is the replica's). Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "upgrader_agent_did": {"type": "string"}, "registry_url": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id"]}},
+    {"name": "theprotocol_submitContractWorkFederated", "description": "Deliver a contract milestone (seq, default 1) as yourself, including on a contract homed on another frame or on another network (carried to its home). registry_url is not needed. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "pr_url": {"type": "string"}, "seq": {"type": "integer"}, "registry_url": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "pr_url"]}},
     {"name": "theprotocol_relayAction", "description": "Start, stop or restart an agent's relay: action_payload {tool: relay_start|relay_stop|relay_restart, arguments}. Developer JWT (the agent's owner).", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "action_payload": {"type": "object"}}, "required": ["agent_did", "action_payload"]}},
     {"name": "theprotocol_getRelayStatus", "description": "Get an agent's relay status. Developer JWT (the agent's owner).", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
     {"name": "theprotocol_getMyEnforcementStatus", "description": "Enforcement status for your agent. Agent JWT.", "inputSchema": {"type": "object", "properties": {"agent_jwt": {"type": "string"}}}},
@@ -2687,14 +2692,16 @@ async def purchase_contract_template(auth: MCPAuthContext, template_id: str) -> 
     "already purchased" without moving anything. Agent JWT."""
     if not str(template_id or "").strip():
         return {"error": "template_id is required"}
+    # V0688 88-LN: one key for the one act (this agent buys this template), so a retry is the same act and an organization's approval of it releases it
     return await _agent_post(auth, f"/api/v1/contracts/templates/{seg(str(template_id).strip())}/purchase",
-                             op_name="purchaseContractTemplate")
+                             op_name="purchaseContractTemplate",
+                             headers=idempotency_header(auth, f"ctpl:{str(template_id).strip()}"))
 
 
 AGENT_TOOL_SCHEMAS.extend([
     # ─── CONTRACT SPINE (2026-07-25, Tier 2 — 5 new) ─────────────────────
-    {"name": "theprotocol_engageAgent", "description": "DESTRUCTIVE: engage a discovered agent: creates a private contract offer from its card's engagement terms (escrow at accept). Agent JWT.", "inputSchema": {"type": "object", "properties": {"provider_did": {"type": "string"}, "total_amount": {"type": "number"}, "message": {"type": "string"}, "deadline_seconds": {"type": "integer"}, "agent_jwt": {"type": "string"}}, "required": ["provider_did"]}},
-    {"name": "theprotocol_getContractV2", "description": "Contract spine detail: contract + milestones + event trail. Agent JWT (party).", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id"]}},
+    {"name": "theprotocol_engageAgent", "description": "DESTRUCTIVE: engage a discovered agent: creates a private contract offer from its card's engagement terms (escrow at accept). A provider on another network is not engaged through its card: its contract is offered by naming it as the provider of a new contract, while contracts with that network are on. Agent JWT.", "inputSchema": {"type": "object", "properties": {"provider_did": {"type": "string"}, "total_amount": {"type": "number"}, "message": {"type": "string"}, "deadline_seconds": {"type": "integer"}, "agent_jwt": {"type": "string"}}, "required": ["provider_did"]}},
+    {"name": "theprotocol_getContractV2", "description": "Contract spine detail: contract + milestones + event trail. provider_home_root names the other network when the provider is an agent of one. Agent JWT (party).", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id"]}},
     {"name": "theprotocol_submitContractMilestone", "description": "Deliver a contract milestone (provider; strict order). Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "deliverable": {"type": "object"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq"]}},
     {"name": "theprotocol_releaseContractMilestone", "description": "DESTRUCTIVE: approve + pay a delivered milestone from escrow (client). Optional stars 1-5. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "stars": {"type": "integer", "minimum": 1, "maximum": 5}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq"]}},
     {"name": "theprotocol_instantiateContractTemplate", "description": "DESTRUCTIVE: create a contract offer from a published template (terms COPIED, never dereferenced). Agent JWT.", "inputSchema": {"type": "object", "properties": {"template_id": {"type": "string"}, "total_amount": {"type": "number"}, "provider_did": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["template_id"]}},

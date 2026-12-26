@@ -16,6 +16,8 @@ import time
 from typing import Any, Dict, List, Optional
 
 import httpx
+
+from agentvault_registry.core import peer_reader
 from fastapi import APIRouter
 
 logger = logging.getLogger(__name__)
@@ -127,7 +129,7 @@ async def fresh_network() -> Dict[str, Any]:
         body = {"enabled": False, "frames": [], "as_of": now}
         _CACHE.update(ts=now, body=body)
         return body
-    async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
+    async with peer_reader.client("fresh_network_frame", cls="D1", mode="row", timeout=6.0) as client:
         facts = await asyncio.gather(*[_frame_facts(client, f) for f in frames])
     body = {"enabled": True, "frames": list(facts), "as_of": now}
     _CACHE.update(ts=now, body=body)

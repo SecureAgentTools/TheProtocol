@@ -171,6 +171,7 @@
           'TheProtocol Proxy, free and open source in the SDK, connects systems like these through webhooks, file drops, MQTT, SFTP and SQL, so the bridge is a spec file, not an integration project. This blueprint\'s recipe is not written yet.') }}</template>
         <span class="bps-proxy-links">
           <a v-if="recipeUrl" :href="safeExternalUrl(recipeUrl)" target="_blank" rel="noopener" data-testid="bp-proxy-recipe">{{ t('blueprintsView.legacy.proxyRecipeLink', 'The recipe') }}</a>
+          <a v-for="r in secondRecipes" :key="r.id" :href="safeExternalUrl(r.url)" target="_blank" rel="noopener" :data-testid="`bp-proxy-recipe-${r.id}`">{{ t('blueprintsView.legacy.proxyRecipeSecondLink', 'A second recipe, over OPC UA') }}</a>
           <a :href="safeExternalUrl(PROXY_DOCS_URL)" target="_blank" rel="noopener" data-testid="bp-proxy-docs">{{ t('blueprintsView.legacy.proxyDocsLink', 'How the proxy works') }}</a>
           <!-- V0664 C3: the proxy console, its connectors, its recipes and a spec builder -->
           <RouterLink :to="{ name: 'proxy' }" data-testid="bp-proxy-console">{{ t('blueprintsView.legacy.proxyConsoleLink', 'Build a spec in the console') }}</RouterLink>
@@ -231,7 +232,7 @@ import FlowLoom from './FlowLoom.vue'
 import { RAIL_BY_ID } from '@/data/blueprints/rails'
 import type { Blueprint } from '@/data/blueprints/types'
 import { BLUEPRINTS } from '@/data/blueprints'
-import { PROXY_DOCS_URL, proxyRecipeUrl } from '@/data/blueprints/proxy'
+import { PROXY_DOCS_URL, proxyRecipeUrl, proxySecondRecipes } from '@/data/blueprints/proxy'
 
 const props = defineProps<{ bp: Blueprint }>()
 const { t } = useI18n()
@@ -246,6 +247,7 @@ const attackDone = ref(false)
 const attack = computed(() => props.bp.attacks[activeAttack.value])
 
 const recipeUrl = computed(() => proxyRecipeUrl(props.bp.id))
+const secondRecipes = computed(() => proxySecondRecipes(props.bp.id))   // 87-OU: the press cell beside the foundry line's vehicle
 
 // a related line names a chamber by id; its name is read from that chamber, so the two never drift, and an id the data
 // does not hold draws nothing (the data test holds every id)

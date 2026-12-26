@@ -27,6 +27,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy import select, text
 
 from agentvault_registry import models
+from agentvault_registry.identifiers import is_kept_account
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,8 @@ async def owned_agent(db: Any, did: str, dev: Any, *, lock: bool = False) -> Any
     if lock:
         q = q.with_for_update().execution_options(populate_existing=True)
     agent = (await db.execute(q)).scalar_one_or_none()
-    if agent is None or dev is None or agent.creator_developer_id != dev.id:
+    # V0688 88-LN: an account the registry keeps for an organization is no one's agent to freeze, whoever made it
+    if agent is None or dev is None or agent.creator_developer_id != dev.id or is_kept_account(agent.did):
         raise FreezeError(404, "not_found", "No such agent")
     return agent
 

@@ -1,0 +1,133 @@
+{
+  "about": "Made by scripts/foreign_copy_list.py from what the code that reads a peer's copy declares. Do not edit by hand: run the script right after the AgentVault pin moves; CI checks this file against the pinned commit. A type leaves the list one release AFTER its last reader (`retiring` names the release the last reader left in).",
+  "readers": {
+    "AdminBroadcastEdited": [
+      "reactor AdminBroadcastEditedReceived (background_tasks/reactor_admin_broadcast_received.py)"
+    ],
+    "AdminBroadcastRetracted": [
+      "reactor AdminBroadcastRetractedReceived (background_tasks/reactor_admin_broadcast_received.py)"
+    ],
+    "AdminBroadcastSent": [
+      "reactor AdminBroadcastSentReceived (background_tasks/reactor_admin_broadcast_received.py)"
+    ],
+    "AgentReinstated": [
+      "reactor AgentReinstatedReactor (background_tasks/reactor_agent_reinstated.py)"
+    ],
+    "AgentSuspended": [
+      "reactor AgentSuspendedReactor (background_tasks/reactor_agent_suspended.py)"
+    ],
+    "ContractMirrored": [
+      "reactor ContractMirroredReactor (background_tasks/reactor_contract_mirrored.py)"
+    ],
+    "CrossFrameTransferInitiated": [
+      "reactor CanaryCrossFrameInitiatedReactor (background_tasks/reactor_canary_validator.py)",
+      "reactor CrossFrameInitiatedReactor (background_tasks/reactor_cross_frame_initiated.py)"
+    ],
+    "CrossFrameTransferRefunded": [
+      "reactor CanaryCrossFrameRefundedReactor (background_tasks/reactor_canary_validator.py)",
+      "reactor CrossFrameRefundedReactor (background_tasks/reactor_cross_frame_refunded.py)"
+    ],
+    "CrossFrameTransferSettled": [
+      "module background_tasks/saga_timeout_checker.py",
+      "module routers/mcp_tester.py",
+      "reactor CanaryCrossFrameSettledReactor (background_tasks/reactor_canary_validator.py)",
+      "reactor CrossFrameSettledReactor (background_tasks/reactor_cross_frame_settled.py)",
+      "reactor CrossFrameSettledTrustReactor (background_tasks/reactor_peer_trust_observed.py)"
+    ],
+    "CrossRegistryTransferCompleted": [
+      "reactor CrossRegistryCompletedTrustReactor (background_tasks/reactor_peer_trust_observed.py)"
+    ],
+    "FederationLicenseSuspended": [
+      "reactor FederationLicenseSuspendedReactor (background_tasks/reactor_federation_license_suspended.py)"
+    ],
+    "FederationPolicyUpdated": [
+      "reactor FederationPolicyUpdatedReactor (background_tasks/reactor_federation_policy_updated.py)"
+    ],
+    "FiatRoutedSettlementCompleted": [
+      "reactor FiatRoutedSettlementCompletedReactor (background_tasks/reactor_fiat_routed_settlement_completed.py)"
+    ],
+    "FiatRoutedSettlementInitiated": [
+      "reactor FiatRoutedSettlementInitiatedReactor (background_tasks/reactor_fiat_routed_settlement_initiated.py)"
+    ],
+    "FrameFederationRevoked": [
+      "reactor FrameFederationRevokedReactor (background_tasks/reactor_frame_federation_revoked.py)"
+    ],
+    "FxSwapSettled": [
+      "reactor FxSwapSettledTrustReactor (background_tasks/reactor_peer_trust_observed.py)"
+    ],
+    "OperatorApplicationRevoked": [
+      "reactor OperatorApplicationRevokedReactor (background_tasks/reactor_operator_application_revoked.py)"
+    ],
+    "PeerRegistryDeactivated": [
+      "reactor PeerRegistryDeactivatedReactor (background_tasks/reactor_peer_deactivated.py)"
+    ],
+    "RegistryQuarantined": [
+      "reactor RegistryQuarantinedReactor (background_tasks/reactor_registry_quarantined.py)"
+    ],
+    "ReputationChanged": [
+      "module services/eigentrust_engine.py",
+      "store: routers/projections.py, the cross-frame reputation projection (/projections/cross-frame-reputation)"
+    ],
+    "TokensBridgeLocked": [
+      "store: routers/projections.py, cross_frame_audit: the bridge events counted per peer (and its other live name)"
+    ],
+    "TokensBridgeUnlocked": [
+      "store: routers/projections.py, cross_frame_audit: the bridge events counted per peer (and its other live name)"
+    ],
+    "TokensTransferred": [
+      "reactor BalanceSyncReactor (background_tasks/eventstore_balance_sync.py)",
+      "reactor CanaryTokensTransferredReactor (background_tasks/reactor_canary_validator.py)",
+      "reactor TransferPushReactor (background_tasks/reactor_push_notify.py)"
+    ],
+    "UnitsBridgeLocked": [
+      "store: routers/projections.py, cross_frame_audit: the bridge events counted per peer (and its other live name)"
+    ],
+    "UnitsBridgeUnlocked": [
+      "store: routers/projections.py, cross_frame_audit: the bridge events counted per peer (and its other live name)"
+    ],
+    "UnitsTransferred": [
+      "reactor BalanceSyncReactor (background_tasks/eventstore_balance_sync.py)",
+      "reactor CanaryTokensTransferredReactor (background_tasks/reactor_canary_validator.py)",
+      "reactor TransferPushReactor (background_tasks/reactor_push_notify.py)"
+    ],
+    "WrappedTokensBurned": [
+      "store: routers/projections.py, cross_frame_audit: the bridge events counted per peer"
+    ],
+    "WrappedTokensMinted": [
+      "store: routers/projections.py, cross_frame_audit: the bridge events counted per peer"
+    ]
+  },
+  "release": "V0688",
+  "retiring": {},
+  "types": [
+    "AdminBroadcastEdited",
+    "AdminBroadcastRetracted",
+    "AdminBroadcastSent",
+    "AgentReinstated",
+    "AgentSuspended",
+    "ContractMirrored",
+    "CrossFrameTransferInitiated",
+    "CrossFrameTransferRefunded",
+    "CrossFrameTransferSettled",
+    "CrossRegistryTransferCompleted",
+    "FederationLicenseSuspended",
+    "FederationPolicyUpdated",
+    "FiatRoutedSettlementCompleted",
+    "FiatRoutedSettlementInitiated",
+    "FrameFederationRevoked",
+    "FxSwapSettled",
+    "OperatorApplicationRevoked",
+    "PeerRegistryDeactivated",
+    "RegistryQuarantined",
+    "ReputationChanged",
+    "TokensBridgeLocked",
+    "TokensBridgeUnlocked",
+    "TokensTransferred",
+    "UnitsBridgeLocked",
+    "UnitsBridgeUnlocked",
+    "UnitsTransferred",
+    "WrappedTokensBurned",
+    "WrappedTokensMinted"
+  ],
+  "version": 1
+}

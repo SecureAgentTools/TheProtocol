@@ -15,7 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.core.federation_auth import require_peer_registry_identity
 from agentvault_registry.database import get_db
+from agentvault_registry.services import agent_home
 from agentvault_registry.services import exchange_passport as passport
+from agentvault_registry.services.agent_home_routes import asks_agent_home
 from agentvault_registry.services import exchange_service as svc
 
 logger = logging.getLogger(__name__)
@@ -36,14 +38,18 @@ class FundedNotice(BaseModel):
     sent_amount: Optional[str] = None
     send_tx_id: Optional[str] = None
     note: Optional[str] = None
+    agent_did: Optional[str] = Field(default=None, max_length=120)
+    failed: Optional[bool] = None    # true: the buyer's funding send was refused, so the order will never be funded (agent_did names whose)
 
 
 @router.post("/agora-order", summary="Relay a federated agent's order (peer registries only)")
+@asks_agent_home("agent_did")
 async def federated_order(
     body: FederatedOrderRequest,
     peer_spiffe: str = Depends(require_peer_registry_identity),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
+    await agent_home.require(db, peer_spiffe, body.agent_did, route="agora-order", placed=True)   # V0688 88-WA: only the agent's own registry (or its frame) relays its order, and a card or record here places the agent: the family's word does not move money
     try:
         return await passport.accept_federated_order(db, peer_spiffe, body.model_dump())
     except svc.ExchangeError as e:
@@ -58,6 +64,7 @@ class FederatedVoteRequest(BaseModel):
 
 
 @router.post("/agora-vote", summary="Relay a federated holder's vote (peer registries only)")
+@asks_agent_home("voter_did")
 async def federated_vote(
     body: FederatedVoteRequest,
     peer_spiffe: str = Depends(require_peer_registry_identity),
@@ -73,6 +80,7 @@ async def federated_vote(
     home market). peer_spiffe = the home frame's identity → stamped as voter_registry_id. The
     vote is validated against this market's frozen snapshot. Mirrors /agora-order.
     """
+    await agent_home.require(db, peer_spiffe, body.voter_did, route="agora-vote", placed=True)   # V0688 88-WA: a vote is an act, so a card or record here places the voter
     try:
         return await passport.accept_federated_vote(db, peer_spiffe, body.model_dump())
     except svc.ExchangeError as e:
@@ -80,13 +88,25 @@ async def federated_vote(
 
 
 @router.post("/agora-order-funded", summary="Funding notice for a relayed order (informational)")
+@asks_agent_home("order_id")
 async def federated_order_funded(
     body: FundedNotice,
     peer_spiffe: str = Depends(require_peer_registry_identity),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
+    # V0688 88-WA: the notice is about an order of one agent; only that agent's registry (or its frame) writes it into the audit trail
+    from sqlalchemy import select
+    from agentvault_registry.models import ExchangeOrder
+    owner = (await db.execute(select(ExchangeOrder.agent_did).where(ExchangeOrder.id == body.order_id).limit(1))).scalar_one_or_none()
+    if owner is None:        # no such order here: nothing places an agent, and a notice about nothing is not written into the audit trail
+        agent_home.refuse_unplaced(route="agora-order-funded", who=peer_spiffe, subject=f"order {body.order_id}")
+    else:
+        await agent_home.require(db, peer_spiffe, owner, route="agora-order-funded")
     # The sweeper settles against gateway solvency regardless; this notice is
     # the audit breadcrumb tying home-side send → venue order.
+    if body.failed is True:
+        cancelled = await passport.cancel_on_buyer_notice(db, peer_spiffe, body.order_id, body.agent_did or "")
+        return {"ok": True, "order_id": body.order_id, "cancelled": cancelled}
     logger.info(
         "[AGORA-passport] funded-notice from %s: order=%s sent=%s tx=%s",
         peer_spiffe, body.order_id, body.sent_amount, body.send_tx_id,
@@ -102,6 +122,7 @@ class FederatedOrderStatusRequest(BaseModel):
 
 
 @router.post("/agora-order-status", summary="Read a federated agent's order status (peer registries only)")
+@asks_agent_home("agent_did")
 async def federated_order_status(
     body: FederatedOrderStatusRequest,
     peer_spiffe: str = Depends(require_peer_registry_identity),
@@ -116,6 +137,7 @@ async def federated_order_status(
     home side's fill-tracking (§PASSPORTSELL): a passport buy's 200 is acceptance, not
     a fill — this is where a fill becomes a fact the home may act on.
     """
+    await agent_home.require(db, peer_spiffe, body.agent_did, route="agora-order-status")   # V0688 88-WA
     try:
         return await passport.federated_order_status(db, peer_spiffe, body.model_dump())
     except svc.ExchangeError as e:
@@ -128,6 +150,7 @@ class FederatedCertificateRequest(BaseModel):
 
 
 @router.post("/agora-certificate", summary="Sign a federated holder's holding certificate (peer registries only)")
+@asks_agent_home("agent_did")
 async def federated_certificate(
     body: FederatedCertificateRequest,
     peer_spiffe: str = Depends(require_peer_registry_identity),
@@ -145,6 +168,7 @@ async def federated_certificate(
     claim about books it does not keep. 404 while the relayed order has not
     filled yet — the home polls, and "not yet" is an honest answer.
     """
+    await agent_home.require(db, peer_spiffe, body.agent_did, route="agora-certificate")   # V0688 88-WA
     try:
         return await passport.federated_certificate(db, peer_spiffe, body.model_dump())
     except svc.ExchangeError as e:
@@ -156,6 +180,7 @@ class FederatedPortfolioRequest(BaseModel):
 
 
 @router.post("/agora-portfolio", summary="Read a federated agent's market holdings (peer registries only)")
+@asks_agent_home("agent_did")
 async def federated_portfolio(
     body: FederatedPortfolioRequest,
     peer_spiffe: str = Depends(require_peer_registry_identity),
@@ -169,6 +194,7 @@ async def federated_portfolio(
     Read-only market positions for the vouched agent: the restart-proof rebuild
     source for the home side's holdings ledger (§PASSPORTSELL).
     """
+    await agent_home.require(db, peer_spiffe, body.agent_did, route="agora-portfolio")   # V0688 88-WA
     try:
         return await passport.federated_portfolio(db, peer_spiffe, body.model_dump())
     except svc.ExchangeError as e:

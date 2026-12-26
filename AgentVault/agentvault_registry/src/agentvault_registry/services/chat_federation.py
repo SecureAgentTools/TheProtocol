@@ -40,7 +40,7 @@ import datetime
 import logging
 import os
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -48,6 +48,7 @@ from sqlalchemy import func, select, text as sa_text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agentvault_registry.core import peer_reader
 from agentvault_registry.core.peer_credentials import LICENCE, PartnerRefusal, is_partner, partner_refusal, peer_headers
 from agentvault_registry.models import (
     ChatFederationOutbox,
@@ -709,22 +710,44 @@ def _tls_fingerprint(kwargs: Dict[str, Any]) -> tuple:
     return (tuple(cert) if isinstance(cert, (list, tuple)) else cert, bundle, mtime)
 
 
-def peer_client(target: str, kwargs: Dict[str, Any]) -> httpx.AsyncClient:
-    """One keep-alive client per peer, rebuilt when the SVID or the trust bundle changes (the old one closes once its
-    calls finish). A fresh TLS handshake per message was most of a delivery's time."""
-    # the client class is part of what a pooled client was built with: the same in production, swapped by a test
-    fp = (_tls_fingerprint(kwargs), httpx.AsyncClient)
-    hit = _POOL.get(target)
+def _pooled(key: str, kwargs: Dict[str, Any], build: Callable[..., Any]) -> httpx.AsyncClient:
+    """The pooled client under `key`, built by `build(**kwargs, limits=...)` when there is none or the one there was built
+    before an SVID or bundle rotation."""
+    # the client factories are part of what a pooled client was built with: the same in production, swapped by a test
+    fp = (_tls_fingerprint(kwargs), build, peer_reader.client, httpx.AsyncClient)
+    hit = _POOL.get(key)
     if hit is not None and hit[0] == fp and not getattr(hit[1], "is_closed", False):
         return hit[1]
-    client = httpx.AsyncClient(**kwargs, limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=60.0))
-    _POOL[target] = (fp, client)
+    client = build(**kwargs, limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=60.0))
+    _POOL[key] = (fp, client)
     if hit is not None:
         try:
             asyncio.get_running_loop().create_task(hit[1].aclose())
         except RuntimeError:
             pass
     return client
+
+
+def _leg_client(**kw: Any) -> httpx.AsyncClient:
+    return peer_reader.client("chat_federation_leg", cls="A1", mode="row", **kw)
+
+
+def _file_client(**kw: Any) -> httpx.AsyncClient:
+    from agentvault_registry.services import chat_media
+    return peer_reader.client("chat_federation_file", cls="F1", mode="row", max_bytes=int(chat_media.MAX_BYTES) + 64 * 1024, **kw)
+
+
+def peer_client(target: str, kwargs: Dict[str, Any]) -> httpx.AsyncClient:
+    """One keep-alive client per peer for the chat legs (a post, a state, a rule read), rebuilt when the SVID or the trust
+    bundle changes (the old one closes once its calls finish). A fresh TLS handshake per message was most of a delivery's
+    time. Every answer is read through the bounded reader (class A1)."""
+    return _pooled(target, kwargs, _leg_client)
+
+
+def peer_file_client(target: str, kwargs: Dict[str, Any]) -> httpx.AsyncClient:
+    """The same, for a file's bytes (a chat attachment fetched from its home or the room's host): class F1, whose cap is the
+    chat file cap plus 64 KB, in a pool of its own so a legs' client keeps its small cap."""
+    return _pooled(target + "|file", kwargs, _file_client)
 
 
 async def close_pool() -> None:
@@ -973,7 +996,7 @@ async def fetch_relayed_attachment(db: AsyncSession, sender_base: str, attachmen
     url = f"{target.rstrip('/')}/api/v1/federation/chat/attachments/{attachment_id}"
     got = bytearray()
     try:
-        async with peer_client(target, kwargs).stream("GET", url, headers=headers) as r:
+        async with peer_file_client(target, kwargs).stream("GET", url, headers=headers) as r:
             if r.status_code != 200:
                 raise cs.ChatError(502, f"the sender's registry did not give the file ({r.status_code}); the message was NOT sent")
             async for chunk in r.aiter_bytes():
@@ -982,6 +1005,11 @@ async def fetch_relayed_attachment(db: AsyncSession, sender_base: str, attachmen
                     raise cs.ChatError(413, f"files are limited to {max_bytes // (1024 * 1024)} MB here; the message was NOT sent")
     except cs.ChatError:
         raise
+    except peer_reader.PeerAnswerRefused as e:
+        if e.reason == "too_large":      # a file far past the cap is the same answer as one just past it
+            raise cs.ChatError(413, f"files are limited to {max_bytes // (1024 * 1024)} MB here; the message was NOT sent")
+        logger.warning("[CHATFED] file %s from %s not fetched: %s", attachment_id, sender_base, type(e).__name__)
+        raise cs.ChatError(502, "the sender's registry could not be reached for the file; the message was NOT sent")
     except Exception as e:  # noqa: BLE001
         logger.warning("[CHATFED] file %s from %s not fetched: %s", attachment_id, sender_base, type(e).__name__)
         raise cs.ChatError(502, "the sender's registry could not be reached for the file; the message was NOT sent")

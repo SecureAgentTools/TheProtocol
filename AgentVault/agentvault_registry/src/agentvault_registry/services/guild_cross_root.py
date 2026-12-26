@@ -85,9 +85,10 @@ class Caller(NamedTuple):
     root: str                         # the partner root it belongs to ('' when this network's list names none)
 
 
-async def caller(db: Any, spiffe_id: Optional[str]) -> Optional[Caller]:
-    """The partner's frame a federation call came from, while its treaty and the switch let Guild work be asked about. None for a registry of this
-    network, which is matched as before (routers/guild._caller_is); nothing is read while the switch is off.
+async def caller(db: Any, spiffe_id: Optional[str], act: str = GUILD) -> Optional[Caller]:
+    """The partner's frame a federation call came from, while its treaty and the switch let Guild work be asked about (`act`: another act's
+    routes ask it of their own switch, V0688 87-TC). None for a registry of this network, which is matched as before (routers/guild._caller_is);
+    nothing is read while the switch is off.
 
     Only that frame's own registry speaks for its trust domain. Whoever else calls under it (one of its operators, another of its services, a frame
     whose row is not active or whose treaty does not serve this act) is refused (403) and never matched by a name with a registry of this network."""
@@ -96,7 +97,7 @@ async def caller(db: Any, spiffe_id: Optional[str]) -> Optional[Caller]:
     from ..routers import teg_integration as ti
     from .peer_identity import FRAME_ROW_TYPES
     from .treaty_stamp import partner_root_of
-    if treaty_acts.mode(GUILD) == treaty_acts.OFF or await ti._partner_rows_held() is False:
+    if treaty_acts.mode(act) == treaty_acts.OFF or await ti._partner_rows_held() is False:
         return None
     domain = frame_licence_trust_domain(spiffe_id) or ti._norm_td(spiffe_id).partition("/")[0]
     rows = await ti._rows_of_trust_domain(db, domain)
@@ -105,8 +106,9 @@ async def caller(db: Any, spiffe_id: Optional[str]) -> Optional[Caller]:
         return None
     _td, kind, _name = _s3_canonical(spiffe_id) or (None, None, None)
     row = next((r for r in frames if ti._is_partner_row(r) and identity_is_peer_row(spiffe_id, r)), None)
-    if row is None or kind != "frame" or not treaty_acts.is_served(GUILD, treaty_acts.state_of_verdict(row.licence_state)):
-        raise _no(403, f"{spiffe_id} is not the registry of an active partner frame: for {domain} only that registry asks about Guild work here")
+    if row is None or kind != "frame" or not treaty_acts.is_served(act, treaty_acts.state_of_verdict(row.licence_state)):
+        raise _no(403, f"{spiffe_id} is not the registry of an active partner frame: for {domain} only that registry asks about "
+                       f"{treaty_acts.ACT_LABELS.get(act, act)} here")
     who = (frame_domain(row), str(row.name or ""), str(row.base_url or "").rstrip("/"))
     return Caller(*who, root=await partner_root_of(db, row))
 

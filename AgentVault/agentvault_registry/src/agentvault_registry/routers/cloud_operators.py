@@ -40,6 +40,7 @@ from agentvault_registry.services.cloud_provisioner import (
     _cloud_operator_did,
 )
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
+from agentvault_registry.core.peer_credentials import contact_of_request as _contact_of_request   # V0688 87-CR: a row's contact is never a crawl's
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
 logger = logging.getLogger(__name__)
@@ -284,7 +285,7 @@ async def provision_cloud(
                 await _ups2(db, existing_peer, "ACTIVE", admin_id=current_admin.id, reason="reprovisioned")
             existing_peer.name = op_display
             existing_peer.owner_developer_id = current_admin.id
-            existing_peer.admin_contact_email = app_record.email
+            existing_peer.admin_contact_email = _contact_of_request(app_record.email)
             existing_peer.health_check_failure_count = 0
             existing_peer.spiffe_id = _peer_spiffe
             peer_registered = True
@@ -299,7 +300,7 @@ async def provision_cloud(
                 base_url=peer_url,
                 status="ACTIVE",
                 owner_developer_id=current_admin.id,
-                admin_contact_email=app_record.email,
+                admin_contact_email=_contact_of_request(app_record.email),
                 spiffe_id=_peer_spiffe,  # S3
                 peer_type="cloud_operator",  # §BATCH5: typed at creation; the boot-time reclassify never sees a row written after boot
                 discovery_auth_info={},
@@ -588,6 +589,7 @@ async def reconcile_operator_identity(
     # session, which expires ORM objects (current_admin) → a later attr access would
     # MissingGreenlet. Read the value before the apply.
     admin_email = current_admin.email
+    admin_id = current_admin.id
 
     from agentvault_registry.services.operator_rename_apply import apply_operator_rename_local
     # 1) Apply on THIS mainframe's own rows. dry_run rolls back after counting.
@@ -612,7 +614,8 @@ async def reconcile_operator_identity(
                     "new_base_url": (body.new_base_url or ""),
                     "new_operator_did": (body.new_operator_did or ""),
                     "home_frame": os.getenv("SPIRE_TRUST_DOMAIN", ""),
-                    "actor": f"reconcile:{admin_email}",
+                    "actor": "reconcile",
+                    "actor_developer_id": admin_id,
                 },
             )
             fanout_emitted = True

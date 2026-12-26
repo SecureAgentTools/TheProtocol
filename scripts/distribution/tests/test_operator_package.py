@@ -20,7 +20,8 @@ def test_the_kits_only_operator_compose_is_the_bundles():
 
 
 def test_no_terminator_in_the_kit_forwards_a_certificate_without_its_marker():
-    confs = [p for p in HERE.rglob("*.conf") if "X-SSL-Client-Cert" in p.read_text(errors="replace")]
+    # a terminator FORWARDS the certificate with proxy_set_header; a conf that only names the header (87-TS's gateway names log maps it to a log field) forwards nothing
+    confs = [p for p in HERE.rglob("*.conf") if re.search(r"proxy_set_header\s+X-SSL-Client-Cert\b", p.read_text(errors="replace"))]
     assert confs, "the rule cannot see its subject"
     bare = [str(p.relative_to(HERE)) for p in confs
             if not re.search(r"proxy_set_header\s+X-(Registry|TEG)-Proxy-Auth\b", p.read_text(errors="replace"))]

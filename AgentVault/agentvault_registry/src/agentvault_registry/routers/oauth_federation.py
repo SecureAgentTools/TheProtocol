@@ -45,6 +45,8 @@ from agentvault_registry.database import get_db
 from agentvault_registry.models import OAuthTokenExchange
 from agentvault_registry.security import get_current_developer, admin_credential
 from agentvault_registry.services import oauth_keystore
+from agentvault_registry.services import agent_home as _home  # V0688 88-WA
+from agentvault_registry.services.agent_home_routes import asks_agent_home  # V0688 88-WA
 from agentvault_registry.services.oauth_peer_verify import (
     PeerTokenError,
     clear_cache as clear_peer_jwks_cache,
@@ -322,6 +324,7 @@ async def _enforce_exchange_rate_limit(db: AsyncSession, entry: TrustEntry) -> N
         501: {"description": "Federation not configured on this registry"},
     }
 )
+@asks_agent_home("subject_token")
 async def exchange_token(
     request: TokenExchangeRequest,
     db: AsyncSession = Depends(get_db)
@@ -363,6 +366,14 @@ async def exchange_token(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid agent DID in token")
     if identifiers.is_no_agents_name(agent_did) or identifiers.is_registry_account(agent_did):   # V0687: an agent's token, for an agent's name
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The token names an account, not an agent")
+
+    # V0688 88-WA (F17): the peer vouches for ITS agents. An agent of this registry never comes in through the exchange, and the agent must live at
+    # the registry of the trust row (or at an operator of it): its token is verified against that registry's keys, so that registry is the home
+    peer_row = await _home.row_for_trust_entry(db, entry)
+    if peer_row is None:
+        await _home.require_not_at_home(db, agent_did, route="oauth-token-exchange")
+    else:
+        await _home.require(db, None, agent_did, route="oauth-token-exchange", caller_row=peer_row)
 
     requested_scope = request.scope or "teg:transfer:execute"
     if not any(op in requested_scope for op in entry.allowed_operations):

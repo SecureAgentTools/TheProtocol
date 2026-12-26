@@ -210,6 +210,19 @@ To act yourself, list the peers with `GET /api/v1/admin/federation/peers/all` an
 
 ---
 
+## Peer Rows Your Registry Wrote Itself
+
+Two background jobs add peer rows from what another registry tells your registry: the topology walk (the registries your peers list) and the registry card fan-out (the cards a parent carries). Such a row says so in its contact address (`bfs-discovered@theprotocol.cloud` from the walk, `admin@local` from the fan-out), whatever its type. A registry's word for another registry's address is not an administrator's, so:
+
+- **It is dialled through the outbound guard.** A public address only, pinned to the address the guard checked. A name that resolves to your own host (a sibling operator on the same server) is dialled at the host's public address with the name as `Host` and as the TLS server name, on the console port (443) or the federation port (8443). A loopback, link-local or special-use address, an address written as an address, and any other port on a private name are refused before a connection. The same holds for the host's own public address, whichever name or table it comes from: it is dialled on the console port (443) and the federation port (8443) only, and any other port is refused. The host's own addresses are the entries of `OWN_PUBLIC_ADDRESSES` (a comma-separated list, IPv4 and IPv6), `PUBLIC_IP`, and the answers of the name in `PUBLIC_HOSTNAME` (`api.theprotocol.cloud` when unset). The registry logs the set it holds when it starts (`[own-addresses]`), and the gauge `registry_own_addresses` shows how many addresses each source holds. `registry_outbound_own_address_total` counts every request to the host's own address by calling site, port (443, 8443 or other) and outcome.
+- **It is written only for a node your registry reached.** The walk writes a row for a listed registry that answered its own peers route; the fan-out reads the node's public registry config once first. A node that was listed and not reached gets no row.
+- **It does not get the network's headers**, does not seed the topology walk, and the walk never retypes a row an administrator set.
+- **Only a discovery writes its contact address.** A request for a peer row, an update or an invitation that names `bfs-discovered@theprotocol.cloud` or `admin@local` is refused, and an update does not change the contact address of a row a discovery wrote: confirming does. A row you set decides the route of its host only while it is ACTIVE; a request that is pending, rejected or inactive does not.
+
+If a flow needs a lane the public address does not serve, confirm the row: `PUT /api/v1/federation/peers/{peer_id}` with `{"confirm": true}` (MCP `theprotocol_updateFederationPeer`, `updates: {"confirm": true}`). It needs the admin flag `admin_federation`; an administrator who does not own the row can send nothing else. A confirmation names no other contact address, and it is kept in the audit log (`admin.federation_peer.confirmed`, with the administrator, the row and its host). The row then carries your address as its contact, a row typed `discovered` becomes `direct_peer`, and it is dialled like every row an administrator set. A row an administrator already set answers 409. Rows an administrator set are never changed by the walk or the fan-out.
+
+---
+
 ## A Reverse Proxy in Front
 
 Federation traffic is mutual TLS with SPIFFE certificates. The `nginx-federation` terminator verifies the client's certificate against your SPIRE trust bundle (`ssl_verify_client on`) and vouches for it to the registry with a marker only it holds (`REGISTRY_PROXY_TRUST_SECRET`). The registry ignores a forwarded `X-SSL-Client-Cert` header that arrives without that marker, or whose `X-SSL-Client-Verify` is not `SUCCESS`.

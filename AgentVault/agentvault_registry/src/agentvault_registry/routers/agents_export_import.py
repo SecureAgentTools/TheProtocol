@@ -89,11 +89,12 @@ class ImportResponse(BaseModel):
         default_factory=dict,
         description="Import statistics (capabilities_imported, etc.)"
     )
-    # The service mints fresh credentials on every import (the secret is stored hashed) —
+    # The service mints fresh credentials for every new agent (the secret is stored hashed) —
     # without this field the model silently dropped them, leaving imported agents with
     # unusable credentials until a manual reset.
     new_credentials: Optional[Dict[str, str]] = Field(
-        None, description="Fresh client credentials for the imported agent — the secret is shown ONCE and cannot be retrieved again")
+        None, description="The client credentials of a new agent: the secret is shown once and cannot be read again. Null for an agent "
+                          "that was replaced (overwrite): it keeps its own, and a new secret comes from a reset of its credentials")
 
 
 class BulkExportRequest(BaseModel):
@@ -271,8 +272,9 @@ async def import_agent(
     - skip: Don't import
     - rename: Import as a new agent beside it
     - overwrite: Replace it (only if it is yours and active). What the export carries of its card, capabilities,
-      endpoints, tags and versions takes the place of what stands here, and it gets a new client secret.
-      Everything else this registry holds about the agent stays as it is
+      endpoints, tags and versions takes the place of what stands here; its current version and the ones a deployment
+      names stay. It keeps its credentials (a new client secret comes from POST
+      /onboard/agents/{agent_did}/reset-credentials), and everything else this registry holds about it stays as it is
     
     Args:
         request: Import configuration and options

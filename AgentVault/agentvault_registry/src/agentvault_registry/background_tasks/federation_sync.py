@@ -21,6 +21,7 @@ from .. import models
 from ..config import settings
 from ..crud import crud_peer_registry
 from ..database import get_db, AsyncSessionLocal
+from ..core import crawl_reach as _crawl_reach, peer_reader
 from ..core.peer_credentials import EITHER, LICENCE, PeerAddress, peer_headers
 from ..identity import svid_client
 from ..services.bayesian_trust import derived_trust_for, refresh_derived_trust
@@ -958,7 +959,7 @@ async def _peer_get_json(url: str) -> Tuple[int, Any]:
             cfg.update(cert_cfg)
         else:
             headers = peer_headers(url, EITHER, blanks=True)
-        async with httpx.AsyncClient(**cfg) as client:
+        async with peer_reader.client("federation_peer_document", cls="D1", mode="row", **cfg) as client:
             r = await client.get(url, headers=headers)
         try:
             body = r.json()
@@ -2178,7 +2179,8 @@ class FederationSyncWorker(BackgroundWorker):
         if extra_headers:
             client_config['headers'] = extra_headers
         
-        async with httpx.AsyncClient(**client_config) as client:
+        async with peer_reader.client("federation_agent_cards_page", cls="D2", mode="row", page="agent_cards_page",
+                                      items=_sync_page_limit(), **client_config) as client:
             try:
                 # §FEDSYNC-V2 — digest probe mode: fetch + compare, never sync.
                 if digest_probe:
@@ -2436,10 +2438,10 @@ class FederationSyncWorker(BackgroundWorker):
         if headers:
             rc_config['headers'] = headers
 
-        async with httpx.AsyncClient(**rc_config) as client:
+        async with peer_reader.client("federation_registry_card", cls="D1", mode="row", **rc_config) as client:
             try:
                 resp = await client.get(rc_url)
-            except (httpx.ConnectError, httpx.TimeoutException) as e:
+            except (httpx.ConnectError, httpx.TimeoutException, peer_reader.PeerAnswerRefused) as e:
                 logger.debug("[RegistryCardSync] peer=%s connect/timeout: %s", peer.name, e)
                 await self._note_partner_card_read(peer, False, f"{type(e).__name__}: {e}")
                 return
@@ -2515,7 +2517,7 @@ class FederationSyncWorker(BackgroundWorker):
                 jwks_url = _to_registry_dialable_url(peer.base_url.rstrip('/')) + '/.well-known/registry-jwks.json'
                 jwks_cfg = dict(client_config)
                 jwks_cfg['timeout'] = 5.0
-                async with httpx.AsyncClient(**jwks_cfg) as jwks_client:
+                async with peer_reader.client("federation_registry_jwks", cls="D1", mode="row", **jwks_cfg) as jwks_client:
                     jwks_resp = await jwks_client.get(jwks_url)
                 if jwks_resp.status_code == 200:
                     jwks = jwks_resp.json()
@@ -2686,7 +2688,7 @@ class FederationSyncWorker(BackgroundWorker):
             sc_cfg = dict(client_config)
             sc_cfg["timeout"] = 5.0
             sc_cfg.pop("headers", None)  # public well-known doc
-            async with httpx.AsyncClient(**sc_cfg) as client:
+            async with peer_reader.client("federation_stock_card", cls="D1", mode="row", **sc_cfg) as client:
                 resp = await client.get(fetch_url)
             if resp.status_code != 200:
                 logger.info("[StockCardSync] peer=%s HTTP %s", peer.name, resp.status_code)
@@ -2719,7 +2721,7 @@ class FederationSyncWorker(BackgroundWorker):
                     jwks_cfg = dict(client_config)
                     jwks_cfg["timeout"] = 5.0
                     jwks_cfg.pop("headers", None)
-                    async with httpx.AsyncClient(**jwks_cfg) as jc:
+                    async with peer_reader.client("federation_stock_jwks", cls="D1", mode="row", **jwks_cfg) as jc:
                         jr = await jc.get(jwks_url)
                     if jr.status_code == 200:
                         match = next((k for k in jr.json().get("keys", []) if k.get("kid") == kid), None)
@@ -2818,6 +2820,7 @@ class FederationSyncWorker(BackgroundWorker):
         from ..services import registry_card_fanout as _fanout
         own_mode = _fanout.mode() == "own"
         passed_over = 0
+        _reach_budget = _crawl_reach.Budget()      # V0688 87-CR: the nodes this pass may ask before it writes a row for them
 
         for parent in direct_peers:
             # Skip peers without an mTLS-routable base_url
@@ -2872,9 +2875,10 @@ class FederationSyncWorker(BackgroundWorker):
                 client_config['headers'] = extra_headers
 
             try:
-                async with httpx.AsyncClient(**client_config) as client:
+                async with peer_reader.client("federation_registry_cards_fanout", cls="D2", mode="row", page="registry_cards",
+                                              **client_config) as client:
                     resp = await client.get(fanout_url)
-            except (httpx.ConnectError, httpx.TimeoutException) as e:
+            except (httpx.ConnectError, httpx.TimeoutException, peer_reader.PeerAnswerRefused) as e:
                 logger.info(
                     "[RegistryCardFanout] peer=%s connect/timeout: %s",
                     parent.name, e,
@@ -2997,6 +3001,7 @@ class FederationSyncWorker(BackgroundWorker):
                             _fanout_refused("mode_own_new_name" if peer_row is None else "mode_own_third_registry")
                             passed_over += 1
                             continue
+                        _row_written = False
                         if peer_row is None:
                             # §FEDSYNCTRUTH (2026-09-03) — a NEW peer row is created only under a name
                             # the peer itself answers to (not a container label; equal to the card's
@@ -3020,6 +3025,19 @@ class FederationSyncWorker(BackgroundWorker):
                                     f"({_why}; card says "
                                     f"{((card.get('identity') or {}).get('registry_name') if isinstance(card.get('identity'), dict) else None)!r})"
                                 )
+                                continue
+                            # V0688 87-CR: a name taken from a parent's table is asked once before it becomes a row: the same way every
+                            # later flow will dial the row (a public address pinned, or this host's own address for a name on this host).
+                            # The lookups above are reads: their transaction ends before the node is asked (up to READ_TIMEOUT_SECONDS), so
+                            # no connection of the pool is held while a node that does not answer is waited for.
+                            await db.rollback()
+                            _refused_before = _reach_budget.refused
+                            if not await _crawl_reach.reached(entry.get("base_url"), budget=_reach_budget):
+                                _out_of_budget = _reach_budget.refused > _refused_before
+                                _fanout_refused("reach_budget" if _out_of_budget else "unreached")
+                                logger.info(f"[RegistryCardFanout] no row for '{peer_name}': "
+                                            + ("this pass has asked its share of nodes; it is asked on a later pass" if _out_of_budget else
+                                               "its public registry config was not reached the way a crawl-written row is dialled"))
                                 continue
                             # New peer discovered via fan-out — create a minimal
                             # row so subsequent BFS / federation_sync iterations
@@ -3051,6 +3069,7 @@ class FederationSyncWorker(BackgroundWorker):
                             )
                             db.add(peer_row)
                             await db.flush()
+                            _row_written = True
                         else:
                             # §pass66.1 (2026-05-23) — backfill trust_domain on
                             # existing peer rows that BFS discovered before the
@@ -3105,6 +3124,9 @@ class FederationSyncWorker(BackgroundWorker):
                         )
                         await db.commit()
                         total_upserted += 1
+                        if _row_written:
+                            from ..core import crawl_rows as _crawl_rows
+                            await _crawl_rows.announce()
 
                     # §2026-06-18 Federated Stock Cards CARRY: ingest this peer's
                     # relayed catalog (transitive cross-frame propagation). Own

@@ -29,6 +29,7 @@ from ..es_ssl_helper import get_httpx_verify
 from sqlalchemy import select, and_, or_
 
 from .. import models
+from ..core import peer_reader
 from ..database import get_db_context
 from ..models import FiatPurchase, FiatPurchaseStatus
 
@@ -148,7 +149,7 @@ class FiatRoutedLocalReconciler:
             mainframe_url.rstrip("/") + "/api/v1/admin/fiat/routed/" + fp.mainframe_fiat_purchase_id
         )
         try:
-            async with httpx.AsyncClient(timeout=15.0, verify=False) as client:
+            async with peer_reader.client("fiat_mainframe_status", cls="A1", mode="operator", timeout=15.0, verify=False) as client:
                 resp = await client.get(
                     url,
                     headers={"X-Federation-License": license_key},

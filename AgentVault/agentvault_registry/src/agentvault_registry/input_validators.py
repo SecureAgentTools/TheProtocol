@@ -334,12 +334,10 @@ def validate_federation_callback_url(url: str, allowed_base_urls: list[str]) -> 
     # and a federation peer may sit on the registry's own network)
     validate_webhook_url(url, resolve=False)
 
-    # Check that the callback URL starts with a known peer base URL
-    url_lower = url.lower().rstrip("/")
-    for base_url in allowed_base_urls:
-        base_lower = base_url.lower().rstrip("/")
-        if url_lower.startswith(base_lower):
-            return url
+    # the callback names a known peer's registry: scheme, host and port equal, never a prefix of the string
+    from .core.peer_reader import bound_to_any
+    if bound_to_any(url, allowed_base_urls):
+        return url
 
     raise ValueError(
         "Callback URL must be under a registered peer registry base URL"

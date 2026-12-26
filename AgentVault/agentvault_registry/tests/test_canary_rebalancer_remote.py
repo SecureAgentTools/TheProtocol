@@ -137,7 +137,8 @@ def test_admin_login_url_encodes_the_form_body(monkeypatch):
         form = urllib.parse.parse_qs(seen["body"].decode())
         return httpx.Response(200, json={"access_token": "tok"}) if form.get("password") == ["a+b%c=d&e"] else httpx.Response(401)
     real_client = httpx.AsyncClient
-    monkeypatch.setattr(rb.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(rb.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw:
+                        real_client(transport=httpx.MockTransport(handler)))
     rb._admin_jwt_cache.clear()
     tok = asyncio.run(rb._get_admin_jwt(cache_key="t", login_url="http://op/api/v1/auth/login", email="a@x", password="a+b%c=d&e"))
     assert tok == "tok"

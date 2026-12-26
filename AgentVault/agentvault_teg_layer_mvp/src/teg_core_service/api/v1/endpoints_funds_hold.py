@@ -37,6 +37,7 @@ from ...database.crud import SystemConfigCRUD
 from ...database.db_session import get_db
 from ...database.home_frame_resolver import is_system_account
 from ...database.models import TEGFundsHold, TEGFundsHoldBackstop, TEGFundsHoldEscalation
+from ...database.row_locks import locking
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +204,7 @@ def _end_window(expires_at: datetime) -> datetime:
 
 def _hold(db: Session, hold_id: str, *, lock: bool = False) -> TEGFundsHold:
     q = db.query(TEGFundsHold).filter(TEGFundsHold.hold_id == hold_id)
-    h = (q.with_for_update() if lock else q).one_or_none()
+    h = (locking(db, q) if lock else q).one_or_none()
     if h is None:
         raise TEGException(status_code=HTTP_404_NOT_FOUND, error_code=ErrorCode.VALIDATION_INVALID_INPUT,
                            message=f"funds_hold_not_found: no hold {hold_id} on this TEG")

@@ -40,7 +40,7 @@ class _Mgr:
     def __init__(self):
         self.imported = []
 
-    async def fetch_remote_bundle(self, url, td):
+    async def fetch_remote_bundle(self, url, td, **kw):
         return "-----BEGIN CERTIFICATE-----\nstub\n-----END CERTIFICATE-----\n", "application/x-pem-file", None
 
     async def add_peer_bundle(self, td, body, format_hint=None):

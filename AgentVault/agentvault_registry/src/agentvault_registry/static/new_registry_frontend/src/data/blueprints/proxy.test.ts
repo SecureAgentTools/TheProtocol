@@ -2,10 +2,10 @@
 // are the public ones (the docs site's chapter 37, the recipes folder in the public repository).
 import { describe, it, expect } from 'vitest'
 import { RECIPES } from '@/services/proxy/spec'
-import { BLUEPRINTS, PROXY_DOCS_URL, PROXY_RECIPES_URL, PROXY_RECIPE_IDS, proxyRecipeUrl, recipeBlueprintId } from './index'
+import { BLUEPRINTS, PROXY_DOCS_URL, PROXY_RECIPES_URL, PROXY_RECIPE_IDS, proxyRecipeUrl, proxySecondRecipes, recipeBlueprintId } from './index'
 
 describe('TheProtocol Proxy beside the blueprints', () => {
-  it('names the nine written recipes, once each', () => {
+  it('names the nine blueprints with a written recipe, once each', () => {
     expect([...PROXY_RECIPE_IDS].sort()).toEqual(['bazaar', 'dynamo', 'foundry', 'hansa', 'keystone', 'lyceum', 'meridian', 'scrivener', 'trunk'])
     expect(new Set(PROXY_RECIPE_IDS).size).toBe(PROXY_RECIPE_IDS.length)
   })
@@ -29,12 +29,25 @@ describe('TheProtocol Proxy beside the blueprints', () => {
     // a recipe whose folder is not named for its blueprint (foundry_line, the FOUNDRY LINE blueprint) links both ways
     expect(recipeBlueprintId('foundry_line')).toBe('foundry')
     expect(proxyRecipeUrl('foundry')).toBe(`${PROXY_RECIPES_URL}/foundry_line`)
-    expect(RECIPES.length).toBe(PROXY_RECIPE_IDS.length)
-    for (const r of RECIPES) {
+    const second = RECIPES.filter((r) => proxySecondRecipes(recipeBlueprintId(r.id)).some((x) => x.id === r.id))
+    expect(second.map((r) => r.id)).toEqual(['press_cell'])
+    expect(RECIPES.length - second.length).toBe(PROXY_RECIPE_IDS.length)
+    for (const r of RECIPES.filter((x) => !second.includes(x))) {
       const bp = recipeBlueprintId(r.id)
       expect(BLUEPRINTS.find((b) => b.id === bp), r.id).toBeDefined()
       expect(proxyRecipeUrl(bp), r.id).toBe(`${PROXY_RECIPES_URL}/${r.id}`)
     }
+  })
+
+  it('87-OU: a second recipe of a blueprint (the press cell, over OPC UA) shows beside its first and names its own folder', () => {
+    expect(recipeBlueprintId('press_cell')).toBe('foundry')
+    expect(proxyRecipeUrl('foundry')).toBe(`${PROXY_RECIPES_URL}/foundry_line`)
+    expect(proxySecondRecipes('foundry')).toEqual([{ id: 'press_cell', url: `${PROXY_RECIPES_URL}/press_cell` }])
+    expect(proxySecondRecipes('hansa')).toEqual([])
+    const bp = BLUEPRINTS.find((b) => b.id === 'foundry')!
+    expect(bp.legacy?.some((l) => /OPC UA/.test(l.system))).toBe(true)
+    expect(bp.nonClaims.some((c) => /beyond MQTT and OPC UA, such as ROS 2/.test(c))).toBe(true)
+    expect(bp.nonClaims.some((c) => /OPC UA/.test(c) && /safety controller/.test(c))).toBe(true)
   })
 
   it('points at public https addresses', () => {

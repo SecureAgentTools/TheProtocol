@@ -9,8 +9,12 @@
 <template>
   <div class="wd" :class="{ narrow }" data-testid="wd-root">
     <nav class="wd-tabs" :aria-label="t('guildDesk.tabs.aria', 'The Guild')" data-tour="wd-tabs">
-      <RouterLink v-for="tb in shownTabs" :key="tb.key" :to="tabTo(tb.key)" class="wd-tab" :class="{ on: tab === tb.key }"
-        :aria-current="tab === tb.key ? 'page' : undefined" :data-testid="`wd-tab-${tb.key}`">{{ tb.label }}</RouterLink>
+      <template v-for="tb in shownTabs" :key="tb.key">
+        <RouterLink :to="tabTo(tb.key)" class="wd-tab" :class="{ on: tab === tb.key }"
+          :aria-current="tab === tb.key ? 'page' : undefined" :data-testid="`wd-tab-${tb.key}`">{{ tb.label }}</RouterLink>
+        <!-- V0688 88-TD part 3: the other networks' open orders and the bid form are the board's Network tab (views/GuildHome renders the board for ?network=1 at any width) -->
+        <RouterLink v-if="tb.key === 'board'" :to="{ name: 'guild', query: { network: '1' } }" class="wd-tab" data-testid="wd-tab-network">{{ t('guild.tab.network', 'Network') }}</RouterLink>
+      </template>
       <!-- V0678 (the console proof's group A): the board's own Post a task form (views/GuildHome renders the board for ?post=1 at any width) -->
       <RouterLink v-if="tab === 'board' && signedIn" :to="{ name: 'guild', query: { post: '1' } }" class="wd-tab wd-post" data-testid="wd-post"
         data-tour="guild-post">{{ t('guildDesk.post', 'Post a task') }}</RouterLink>
@@ -374,7 +378,7 @@ const PartyLine = defineComponent({
       }
       if (!c.who && !c.unnamed) return h('span', { class: 'wd-mute' }, '')
       return h('span', { class: 'wd-party', title: c.hover || undefined }, [
-        h('span', { class: c.unnamed ? 'wd-name wd-mute' : 'wd-name' }, c.unnamed ? t('guildDesk.party.unnamed', 'an agent with no name') : c.who as string),
+        h('span', { class: c.unnamed ? 'wd-name wd-mute' : 'wd-name' }, c.unnamed ? (c.elsewhere ? t('guildDesk.party.unnamedElsewhere', 'an agent') : t('guildDesk.party.unnamed', 'an agent with no name')) : c.who as string),
         c.home ? h('span', { class: 'wd-home' }, ' · ' + c.home) : null,
         c.yours ? h('span', { class: 'wd-yours' }, ' · ' + t('guildDesk.party.yours', 'yours')) : null,
       ])

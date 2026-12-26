@@ -283,7 +283,8 @@ async def fleet_status(_admin=Depends(require_mail_authority), db: AsyncSession 
     import httpx
 
     verify_ctx = ssl.create_default_context()
-    async with httpx.AsyncClient(verify=verify_ctx, follow_redirects=True) as client:
+    from agentvault_registry.core import peer_reader
+    async with peer_reader.client("mail_fleet_probe", cls="D1", mode="row", verify=verify_ctx) as client:
         results = await asyncio.gather(*[_probe(client, n) for n in nodes], return_exceptions=True)
 
     out: list[NodeMailStatus] = []

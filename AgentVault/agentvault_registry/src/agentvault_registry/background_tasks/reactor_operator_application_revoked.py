@@ -49,6 +49,7 @@ class OperatorApplicationRevokedReactor(EventStoreReactor):
     event_type = "OperatorApplicationRevoked"
     leader_key = "reactor_operator_application_revoked"
     name = "OperatorApplicationRevoked"
+    reads_foreign = True  # 87-ES2: a revoked operator's peer row is made inactive here by the operator's name
 
     async def handle_event(self, event_data: dict) -> None:
         operator_name = event_data.get("operator_name")

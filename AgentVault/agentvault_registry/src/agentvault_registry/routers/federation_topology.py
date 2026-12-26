@@ -54,6 +54,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import models, security
 from agentvault_registry.database import get_db
 from agentvault_registry.services import act_words
+from agentvault_registry.core import peer_reader   # V0688 87-FU2: the bounded reader of a peer's answer
 from agentvault_registry.core.path_segment import seg  # §MCPTEST30 V0526: a value in a store/TEG URL path is one encoded segment (round 9: a malformed id read as an outage)
 from agentvault_registry.background_tasks.license_drift_monitor import (
     detect_drift_for_operator,
@@ -770,7 +771,8 @@ async def peer_probe(
     # so every frame and operator peer read ok=false (measured on sbx-alpha: its three active peers, each on :8443) and
     # the next candidate, the console host without the port, was never asked. With none ok, the first answer stands.
     first: Optional[Dict[str, Any]] = None
-    async with httpx.AsyncClient(timeout=4.0, verify=False, follow_redirects=True) as client:
+    # V0688 87-FU2: the address is the peer row's; the answer is bounded and a redirect is not followed (a 3xx is an answer: it reads ok)
+    async with peer_reader.client("peer_probe", cls="D1", mode="row", timeout=4.0, verify=False) as client:
         for url in candidates:
             t0 = _time.monotonic()
             try:

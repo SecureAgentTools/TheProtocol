@@ -124,8 +124,8 @@ AREAS: Tuple[Area, ...] = (
        """{routers,services}/agent*.py routers/{agents*,internal_agents,onboarding,flare_shop,agent_delegation_api,agent_authz_api,agent_mtls,
           developers_signing,public_badge,enforcement_admin,enforcement_agent,agent_signing_keys_admin,dev_card,physical}.py {routers,services}/onboard*.py
           {routers,services}/flare*.py {routers,services}/achievement*.py routers/admin_achievement_rewards.py identity/** agent_templates/** core/{registry_identity,machine_proxy_mode}.py
-          services/{spiffe_canonical,spawn_anchor,export_import_service,coordinated_suspension,showcase_visitor,anp_enrollment,home_extensions,card_*,
-          xreg_*,enforcement_*,owner_freeze,safe_park,evidence_anchors,physical_caveats,physical_presence}.py
+          services/{spiffe_canonical,spawn_anchor,export_import_service,coordinated_suspension,showcase_visitor,anp_*,did_document_fetch,ed25519_keys,home_extensions,card_*,
+          xreg_*,enforcement_*,owner_change,owner_freeze,safe_park,evidence_anchors,physical_caveats,physical_presence}.py
           background_tasks/{agent_*,attestation_*,reactor_agent_*,showcase_visitor_sweeper,revocation_drill}.py
           api_tests/contracts/{achievement_claims,revocation}.py"""),
     _a("9", "Accounts, teams and support",
@@ -202,10 +202,10 @@ SHARED_PATHS: Tuple[str, ...] = _globs("""
   mcp/{__init__,server,server_admin,auth_bridge,audit,audit_sanitizer,arguments,tool_result,refusal,tool_switches,route_constraints,binary_answers,
   oauth,tools_developer,tools_agent,tools_admin,tools_discovery}.py
   background_tasks/{__init__,leader,_worker_base,reactor_base,reactor_helpers,reactor_poller,funds_hold_expiry}.py
-  core/{__init__,access_log_mask,auth_tiers,caller_errors,client_ip,dsn,es_url_for_target,event_catalog,first_boot,image_sniff,journal,log_identity,
+  core/{__init__,access_log_mask,actor_fields,auth_tiers,caller_errors,client_ip,dsn,es_url_for_target,event_catalog,first_boot,image_sniff,journal,log_identity,
   metrics_multiproc,metrics_public,outbound_guard,path_segment,process_identity,prom_self,public_url,registry_environment,registry_slug,sandbox_creds,
   secret_hash,tls_client,web_address,base_network_params,card_stub,policy_marks,legacy_surfaces,mtls_auth,observability_urls,provider_facts,
-  typed_refusal,landing_page,peer_credentials}.py
+  typed_refusal,landing_page,peer_credentials,peer_reader,crawl_rows,crawl_reach,host_names,own_addresses}.py
   api_tests/{__init__,base,enhanced_base,auth_manager,endpoint_timeouts,request_bodies,http_road,probe_meter,fixture_tags,endpoints_registry,
   multiframe_helpers,test_fixes,test_fixes_extended,test_results_analyzer,zkp_v2_helpers,run_areas}.py api_tests/core/** api_tests/fixtures/**
   api_tests/categories/__init__.py api_tests/categories/flow_mcp_lifecycle/** api_tests/federation_suite/broadcast_cleanup.py

@@ -399,6 +399,8 @@ flowchart LR
 
 `status` has no edit route. An owner's own switches are the card's listing and `is_active` (above), which change what discovery shows and leave the agent able to act.
 
+**Changing owner.** When an administrator gives an agent to another owner, the agent keeps its identity, its card, its balance and its history and starts at the new owner with a new secret that nobody knows (the new owner resets it under the agent's settings); the old owner's secret, the permits and grants they held over the agent, and the organization it was assigned to (unless the new owner belongs to it) end with the move, and both owners get a notice.
+
 **Activity.** A call the agent makes with its agent token updates its `last_active_at`, when it last called the registry (written at most once a minute per agent, not on every call). A health probe that reads healthy writes `last_reached_at`, when the registry last reached it, and never `last_active_at`: the two are kept apart. `POST /api/v1/agents/heartbeat` (agent token, no body) is the explicit form; it is not written to the ledger, and its answer's `next_heartbeat_seconds` says when to send the next one ([chapter 36](/docs/36)).
 
 ### Health checks

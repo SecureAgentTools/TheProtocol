@@ -48,6 +48,7 @@ from decimal import Decimal, InvalidOperation
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent_certificate  # noqa: E402  (beside this file, stdlib only)
 import frame_dns  # noqa: E402  (beside this file, stdlib only)
 
 VERSION = "4"   # 4: the sandbox ops (§TESTBED), unadopt, the calling frame identified by its container   # 2: ping names the images, the domain, the resumable steps and the spec fields · 3: the dns ops (P5)
@@ -71,7 +72,7 @@ VERSION = "4"   # 4: the sandbox ops (§TESTBED), unadopt, the calling frame ide
 IDENTITY_OPS = ("spire_bundle_set", "spire_bundle_show", "spire_bundle_list", "spire_bundle_delete",
                 "spire_federation_create", "spire_federation_update", "spire_federation_list", "spire_federation_delete",
                 "spire_entry_create", "spire_entry_show", "spire_entry_update_federates", "spire_entry_delete",
-                "spire_entry_count", "spire_x509_mint", "spire_agent_list", "spire_agent_ban", "spire_agent_evict")
+                "spire_entry_count", "spire_x509_mint", "spire_x509_sign", "spire_agent_list", "spire_agent_ban", "spire_agent_evict")
 # §F6 WP6.2 (2026-09-26, agentvault2-a1's go on his "do it fully autonomously"): the operator lifecycle the registry ran
 # through a docker:cli sidecar holding the Docker socket (restart_cloud_service, fetch_cloud_logs), done here on the
 # operator's own compose stack. Bound by the OPERATOR's containers (Runner._caller_operator), so they serve frames this
@@ -115,6 +116,11 @@ NIGHTLY_RESERVED_RE = re.compile(r"nt[0-9]{6}.*")
 # the host sidecar pieces a nightly frame is wired into: the stream SNI map (its federation address) and the bundle
 # refresh (its ES vhost verifies the pair's roots). Never Prometheus, the public auditor, the apex or the prod compose.
 NIGHTLY_WIRE = "sni,bundle"
+# V0687 (the demonstration network, session-lead's decision 1 of 2026-12-21): a production frame may be wired into only SOME of this
+# host's sidecar pieces, named per frame in the policy (wire_only_names {frame name: "piece,piece"}); every other frame keeps --wire-prod.
+# The pieces are the driver's own WIRE_PIECES (scripts/hetzner_demo/standup_driver.py); a test pins the two lists equal, so a piece the
+# driver gains is not silently refused here, and one it loses is not silently passed on to fail mid-standup.
+WIRE_ONLY_PIECES = ("prometheus", "auditor", "sni", "bundle", "apex", "directory")
 
 
 _CGROUP_CONTAINER_RE = re.compile(r"(?:docker-|/docker/)([0-9a-f]{64})")
@@ -143,6 +149,7 @@ def frame_of_project(project):
 # argument below is refused unless it has the one shape a frame's own identity work needs, and the SPIRE CLI is always
 # called with an argument LIST, so no value ever reaches a shell.
 SPIRE_BIN = "/opt/spire/bin/spire-server"
+SPIRE_SOCKET = "/tmp/spire-server/private/api.sock"     # the server's own default, which SPIRE_BIN uses too
 IDENTITY_KINDS = ("agent", "operator", "service")                          # the SPIFFE paths a frame's registry may name
 SELECTOR_KEYS = ("com.agentvault.service", "com.theprotocol.agent-did")    # the two label keys a frame's entries use
 DNS_NAME_RE = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
@@ -734,6 +741,18 @@ class Config:
         # host auditor slot, the SNI map, the apex ws lane). True on the host that runs the fleet; a stranger's
         # host that has no sidecars.json sets it false and the frame relies on its own kit.
         self.wire_prod = bool(conf.get("wire_prod", True))
+        # V0687: {frame name: "piece,piece"}: that frame is wired into those host pieces only (--wire-only), not the fleet's whole wiring
+        # (--wire-prod). Read at start and refused loudly here, never at a frame's standup. A nightly pair's name is reserved (its
+        # wiring is NIGHTLY_WIRE) and cannot appear. Without wire_prod there is no wiring at all, and the key changes nothing.
+        self.wire_only_names = {}
+        for _name, _pieces in dict(conf.get("wire_only_names") or {}).items():
+            _list = [p.strip() for p in str(_pieces).split(",")]
+            if not NAME_RE.fullmatch(str(_name)) or NIGHTLY_RESERVED_RE.fullmatch(str(_name)):
+                raise SystemExit(f"the runner policy's wire_only_names names {_name!r}: not a frame name this runner may build")
+            if not _list or any(p not in WIRE_ONLY_PIECES for p in _list) or len(set(_list)) != len(_list):
+                raise SystemExit(f"the runner policy's wire_only_names[{_name!r}] must be a comma list of distinct pieces out of "
+                                 f"{', '.join(WIRE_ONLY_PIECES)}, not {_pieces!r}")
+            self.wire_only_names[str(_name)] = ",".join(_list)
         # §LANTERNT3 (2026-09-16: lantern is no sandbox): the posture a frame this runner builds is
         # BORN with. It was the literal "sandbox" in driver_argv, and standup_driver.py:695 turns the rate limiter OFF
         # for any posture that is not "production" — so every frame the runner has ever built (hansa, orchard, both
@@ -1048,7 +1067,8 @@ class Runner:
                 "--max-load", str(self.cfg.max_load)]
         if self.cfg.wire_prod:   # §SOVKIT: optional; a host without sidecars runs the frame on its own kit
             # §NIGHTPROV: a nightly frame takes the two pieces it federates through, never the fleet's whole wiring
-            argv += ["--wire-only", NIGHTLY_WIRE] if nightly else ["--wire-prod"]
+            only = NIGHTLY_WIRE if nightly else self.cfg.wire_only_names.get(name)
+            argv += ["--wire-only", only] if only else ["--wire-prod"]
         if nightly:
             # §NIGHTPROV: the pair's sandbox shape, derived here and never taken from a caller: the tester runs against
             # the frame itself (the docker socket, his "tester keeps socket"), both frames share the job's fixture set
@@ -3255,6 +3275,28 @@ print(json.dumps({"status": r.status, "body": body}))
         return {"rc": r.returncode, "stdout": r.stdout[:MAX_SPIRE_OUTPUT].decode("utf-8", "replace"),
                 "stderr": r.stderr[:4096].decode("utf-8", "replace")}
 
+    def _spire_sign(self, spire, question, timeout=20):
+        """SPIRE's MintX509SVID on the server's private socket: `spire-server x509 mint` makes a key of its own and takes no
+        request. The socket is reached through the server's process, so nothing is mounted or published for it."""
+        pid = ((self._docker_inspect(spire) or {}).get("State") or {}).get("Pid")
+        if not pid:
+            return {"rc": 1, "answer": b"", "stderr": f"{spire} is not running"}
+        cmd = ["curl", "-q", "-sS", "--noproxy", "*", "--max-time", str(timeout // 2), "--http2-prior-knowledge",
+               "--unix-socket", f"/proc/{int(pid)}/root{SPIRE_SOCKET}", "-H", "content-type: application/grpc", "-H", "te: trailers",
+               "--data-binary", "@-", "-D", "/dev/stderr", "-o", "-", "http://localhost/spire.api.server.svid.v1.SVID/MintX509SVID"]
+        try:
+            r = subprocess.run(cmd, input=question, capture_output=True, timeout=timeout)
+        except FileNotFoundError:
+            return {"rc": 127, "answer": b"", "stderr": "this host has no curl, which the frame runner needs for this"}
+        except subprocess.TimeoutExpired:
+            return {"rc": 124, "answer": b"", "stderr": f"{spire} gave no answer within {timeout}s"}
+        said = r.stderr[:8192].decode("utf-8", "replace")
+        head = dict(re.findall(r"(?mi)^grpc-(status|message):[ \t]*([^\r\n]*)", said))
+        if r.returncode == 0 and head.get("status") == "0":
+            return {"rc": 0, "answer": r.stdout[:MAX_SPIRE_OUTPUT], "stderr": ""}
+        why = urllib.parse.unquote(head.get("message") or "") or next(iter(re.findall(r"(?m)^curl: .*", said)), "no reason given")
+        return {"rc": r.returncode or 1, "answer": b"", "stderr": why[:1000]}
+
     def _identity_result(self, uid, op, ctx, res, **fields):
         # the audit names what was asked and how it ended; never a bundle body, a certificate or a key
         self.audit(uid, op, frame=ctx["frame"], project=ctx["project"], rc=res["rc"], **fields)
@@ -3421,6 +3463,30 @@ print(json.dumps({"status": r.status, "body": body}))
             argv += ["-dns", d]
         res = self._spire_exec(ctx["spire"], argv)
         return self._identity_result(uid, "spire_x509_mint", ctx, res, spiffe_id=sid, ttl=ttl, dns=len(dns))
+
+    def op_spire_x509_sign(self, req, uid):
+        """An X509-SVID for a key an AGENT of this frame made and keeps: no private key passes here in either direction.
+        What may be asked and what may go out again is agent_certificate's; the trust bundle comes along, as a mint's does."""
+        ctx = self._identity_ctx(req, uid)
+        sid = spec_spiffe_id(req.get("spiffe_id"), ctx["trust_domain"], ("agent",))
+        ttl = spec_ttl(req.get("ttl"))
+        try:
+            der, key = agent_certificate.request(req.get("csr"), sid)
+        except agent_certificate.NotOurs as exc:
+            raise Refused(f"csr: {exc}") from None
+        bundle = self._spire_exec(ctx["spire"], ["bundle", "show", "-format", "pem"])
+        res = {"rc": bundle["rc"], "stdout": "", "stderr": bundle["stderr"]}
+        if bundle["rc"] == 0:
+            signed = self._spire_sign(ctx["spire"], agent_certificate.question(der, ttl))
+            res.update(rc=signed["rc"], stderr=signed["stderr"])
+        if res["rc"] == 0:
+            try:
+                certs = agent_certificate.chain(signed["answer"])
+                agent_certificate.check(certs[0], sid, key, time.time() + ttl)
+                res.update(svid_pem=agent_certificate.pem(certs), bundle_pem=bundle["stdout"])
+            except agent_certificate.NotOurs as exc:
+                res.update(rc=1, stderr=f"SPIRE's answer is kept back: {exc}")
+        return self._identity_result(uid, "spire_x509_sign", ctx, res, spiffe_id=sid, ttl=ttl)
 
     def op_spire_agent_list(self, req, uid):
         ctx = self._identity_ctx(req, uid)

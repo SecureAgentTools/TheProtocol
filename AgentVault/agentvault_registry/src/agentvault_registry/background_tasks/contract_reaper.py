@@ -105,8 +105,15 @@ async def _end_accept(db, cid: str, took) -> int:
         named = (await db.execute(text(
             "SELECT payload->>'open_offer' = 'false' FROM contract_events WHERE contract_id=:c AND event_type='agreed' "
             "ORDER BY id DESC LIMIT 1"), {"c": cid})).scalar() is True
+        from agentvault_registry.services import contract_cross_root as _cx
+        if _cx.crossing(at.row):      # V0688 87-TC: the rooms kept for its milestones end with the accept, in the transaction that takes it back
+            against = await _cx.give_back(db, cid, "the accept took nothing from the client and aged out")
+            if against:
+                await db.rollback()
+                logger.error("[CONTRACT-REAPER] %s: its accept is not reverted: %s", cid, against)
+                return 0
         await db.execute(text(
-            "UPDATE contracts SET status='offered', agreed_at=NULL, updated_at=now(), "
+            "UPDATE contracts SET status='offered', agreed_at=NULL, updated_at=now(), cross_root=NULL, "
             "provider_did = CASE WHEN :named THEN provider_did END, "
             "counterparty_home_registry = CASE WHEN :named THEN counterparty_home_registry END "
             "WHERE id=:c AND status='agreed' AND escrow_ref IS NULL"), {"c": cid, "named": named})
@@ -134,9 +141,11 @@ async def _sweep_stuck_releasing(db) -> int:
     be read no release is driven again. Each sweep goes on after the last release the one before it drove (and from
     the first again once past the last), so releases whose drive keeps failing never hold back the ones behind.
     V0686 86-DS: a release that is held for an administrator (cs.RELEASING) is left out. One to another registry is held
-    once its request has ended without a recorded transfer; with one, the legs on this registry are left and are driven."""
+    once its request has ended without a recorded transfer; with one, the legs on this registry are left and are driven.
+    V0688 87-TC: one to a provider across a treaty is driven though it is held without a recorded payment: the record of its room says whether the
+    payment was made (a made one is tied and the release goes on), and while that record says the outcome is not known it is left alone."""
     global _STUCK_FROM
-    from agentvault_registry.services import funds_hold as _fh
+    from agentvault_registry.services import contract_cross_root as cx, funds_hold as _fh
     waiting = await _fh.waiting_purses(db)
     if waiting is None:
         return 0
@@ -147,7 +156,9 @@ async def _sweep_stuck_releasing(db) -> int:
         page = (await db.execute(text(f"""
             SELECT r.contract_id, r.seq, c.client_did, COALESCE(c.payee_did, c.provider_did) FROM ({cs.RELEASING}) r
             JOIN contracts c ON c.id = r.contract_id
-            WHERE NOT r.held AND r.since < now() - make_interval(mins => :stuck)
+            JOIN contract_milestones ms ON ms.contract_id = r.contract_id AND ms.seq = r.seq
+            WHERE (NOT r.held OR (c.cross_root IS NOT NULL AND ms.payout_transfer_id IS NULL))   -- V0688 87-TC: a payment across a treaty is read from its room
+              AND r.since < now() - make_interval(mins => :stuck)
               AND c.origin_surface <> 'guild'            -- a Guild order's mirror: the order settles (V0686 86-MR)
               AND NOT (c.client_did = ANY(:w)
                        AND COALESCE(c.payee_did, c.provider_did) IS DISTINCT FROM c.client_did)
@@ -175,6 +186,12 @@ async def _sweep_stuck_releasing(db) -> int:
             m = await cs.load_milestone(db, cid, int(seq))
             if not c or not m or m["status"] != "releasing":
                 continue
+            if cx.crossing(c) and not m.get("payout_transfer_id"):
+                try:
+                    await cx.made(db, cid, int(seq))
+                except cx.NotKnown:      # the ledgers have not said what became of its payment: it waits, and is not driven or written about again
+                    await db.rollback()
+                    continue
             out = await cs.drive_release(db, c, m, actor_did="reaper")
             logger.warning("[CONTRACT-REAPER] re-drove stuck release %s m%s: %s", cid, seq, out)
             n += 1
@@ -313,9 +330,21 @@ async def _sweep_guild_convergence(db) -> int:
         return 0
 
 
+async def _sweep_other_networks(db) -> int:
+    """V0688 87-TC: the contracts whose provider is on a partner network (services/contract_cross_root.reconcile)."""
+    from agentvault_registry.services import contract_cross_root
+    try:
+        return sum((await contract_cross_root.reconcile(db)).values())
+    except Exception as e:  # noqa: BLE001 — the next round tries again; the other sweeps run
+        await db.rollback()
+        logger.warning("[CONTRACT-REAPER] the contracts of providers on other networks: %s: %s", type(e).__name__, e)
+        return 0
+
+
 async def _sweep_once() -> int:
     total = 0
     async with get_db_context() as db:
+        total += await _sweep_other_networks(db)
         total += await _sweep_expired_offers(db)
         total += await _sweep_stuck_escrow(db)
         total += await _sweep_stuck_releasing(db)

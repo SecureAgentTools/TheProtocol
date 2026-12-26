@@ -47,7 +47,9 @@ export interface ProducedAgent {
   did: string
   name: string
   client_id: string
-  client_secret: string
+  /** shown once; null for an agent that was replaced (conflict "overwrite"): it keeps its own credentials */
+  client_secret: string | null
+  replaced?: boolean
 }
 
 export interface RestoreResult {

@@ -28,6 +28,7 @@ class FederationPolicyUpdatedReactor(EventStoreReactor):
     event_type = "FederationPolicyUpdated"
     leader_key = "reactor_federation_policy_updated"
     name = "FederationPolicyUpdated"
+    reads_foreign = True  # 87-ES2: a peer's policy update starts this frame's compliance re-poll of that peer
 
     async def handle_event(self, event_data: dict) -> None:
         global _last_refresh

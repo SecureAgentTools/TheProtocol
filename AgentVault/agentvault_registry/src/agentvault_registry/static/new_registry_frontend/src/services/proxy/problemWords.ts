@@ -48,6 +48,8 @@ export const PATTERN_RULES: Record<string, [string, string]> = {
   '^[0-9a-f]{64}$': ['proxy.b.w.rule.sha256', 'be a SHA-256 digest: 64 characters, each a digit or a letter from a to f'],
   '^[A-Za-z_][A-Za-z0-9_]{0,62}$': ['proxy.b.w.rule.field', 'use only letters, digits and underscore, start with a letter or underscore, and be at most 63 characters'],
   '^\\d+(\\.\\d+)?$': ['proxy.b.w.rule.amount', 'be a number in digits, with a decimal point if it needs one, for example 5 or 12.50'],
+  // 87-OU: SDK 0.14.0's opcua source and sink (the machine's address)
+  '^opc\\.tcp://[^/\\s]+': ['proxy.b.w.rule.opcua', 'start with opc.tcp:// and a host name, for example opc.tcp://press-1.plant.example:4840'],
 }
 
 const show = (v: Json): string => (typeof v === 'string' ? v : JSON.stringify(v))

@@ -22,16 +22,15 @@ Intraregistry consequences (Pattern C — DB write + side effects):
 - Idempotent: hash refresh is read-modify-write on a unique compliance
   row; replay just re-confirms the same value.
 """
-import asyncio
 import logging
 import os
 import ssl
 from datetime import datetime, timezone
 from typing import Optional, Tuple
 
-import aiohttp
 from sqlalchemy import select
 
+from ..core import peer_reader
 from ..core.peer_credentials import SECRET, PeerAddress, address_for, partner_refusal, peer_headers
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import dispatch_webhook_event
@@ -107,16 +106,15 @@ async def _fetch_peer_policy_hash(peer_url: str) -> Tuple[Optional[str], Optiona
             headers = peer_headers(peer_url, SECRET, spiffe_id=our_spiffe_id)
 
     try:
-        connector = aiohttp.TCPConnector(ssl=ssl_ctx) if ssl_ctx else None
-        timeout = aiohttp.ClientTimeout(total=10)
-        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as sess:
-            async with sess.get(url, headers=headers) as resp:
-                if resp.status >= 400:
-                    text = (await resp.text())[:200]
-                    return None, f"HTTP {resp.status}: {text}"
-                body = await resp.json()
-                ph = body.get("policy_hash") or body.get("hash")
-                return ph, None
+        async with peer_reader.client("registry_policy_hash", cls="A1", mode="row", timeout=10.0,
+                                      verify=ssl_ctx if ssl_ctx else True) as client:
+            resp = await client.get(url, headers=headers)
+        if resp.status_code >= 400:
+            text = resp.text[:200]
+            return None, f"HTTP {resp.status_code}: {text}"
+        body = resp.json()
+        ph = body.get("policy_hash") or body.get("hash")
+        return ph, None
     except Exception as e:
         return None, f"{type(e).__name__}: {e}"
 

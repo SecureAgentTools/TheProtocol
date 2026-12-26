@@ -351,11 +351,17 @@ def agent_credential_version(agent: Any) -> Optional[str]:
     Derived from the stored client-secret hash, which a credential reset (POST /onboard/agents/{did}/reset-credentials)
     and an admin rotation (POST /admin/agents/{did}/rotate-credentials) both replace: the developer token's `tv` pattern
     without a version column (no migration). Keyed with API_KEY_SECRET, so the claim tells a holder nothing about the
-    stored hash. None for an agent with no stored secret."""
+    stored hash. None for an agent with no stored secret.
+
+    V0688 87-KS: an agent may also sign in with its own key, and its owner's release of that key ends its tokens the same way
+    while the client secret stays as it is: `credential_epoch` goes up then, and is part of the fingerprint from that moment
+    on. An agent that never had a key released has none, and its fingerprint is what it was."""
     stored = getattr(agent, "hashed_client_secret", None)
     if not stored:
         return None
-    return hmac.new(SECRET_KEY.encode(), b"agent-credential\x00" + str(stored).encode(), hashlib.sha256).hexdigest()[:32]
+    epoch = getattr(agent, "credential_epoch", None)
+    return hmac.new(SECRET_KEY.encode(), b"agent-credential\x00" + str(stored).encode()
+                    + (b"" if epoch is None else b"\x00" + str(epoch).encode()), hashlib.sha256).hexdigest()[:32]
 
 
 def agent_token_claims(agent: Any, **extra: Any) -> dict:
@@ -375,10 +381,26 @@ def agent_token_claims(agent: Any, **extra: Any) -> dict:
     return claims
 
 
-def _for_the_registrys_own_act(claims: Any) -> bool:
-    """True for a token this registry made to carry out an act of its own (`act.sub` = "service:…")."""
+# V0688 88-LN: the registry's own principals BY NAME, each with the rows it may speak for. A row the registry keeps itself has no credentials; the one
+# token it speaks with is the one the registry makes for an act of its own, and only the exchange's gateway has such an act. Before this, any `act.sub`
+# that began with "service:" opened any kept account, so the canary hub, told to fire as an organization's treasury, got a token for it.
+REGISTRY_PRINCIPALS = {"service:exchange-gateway": identifiers.is_exchange_gateway}
+
+
+def _for_the_registrys_own_act(claims: Any, did: Any = None) -> bool:
+    """True for a token this registry made to carry out an act of its own, for the row it names: `act.sub` is one of REGISTRY_PRINCIPALS and
+    that principal speaks for this row."""
     act = claims.get("act") if isinstance(claims, dict) else None
-    return isinstance(act, dict) and str(act.get("sub") or "").startswith("service:")
+    speaks_for = REGISTRY_PRINCIPALS.get(str(act.get("sub") or "")) if isinstance(act, dict) else None
+    return speaks_for is not None and bool(speaks_for(did))
+
+
+def own_act_of_the_caller(request: Any, agent: Any) -> bool:
+    """V0688 88-GP: True when this request's VERIFIED agent token is one the registry made for an act of its own, for the very row
+    `agent` (_for_the_registrys_own_act). Read from what verify_agent_token checked; never from a header, a body field or a DID."""
+    claims = getattr(getattr(request, "state", None), "agent_claims", None)
+    return (isinstance(claims, dict) and agent is not None and claims.get("id") == getattr(agent, "id", None)
+            and claims.get("did") == getattr(agent, "did", None) and _for_the_registrys_own_act(claims, agent.did))
 
 
 async def agent_token_refusal(db: AsyncSession, claims: Any, agent: Any) -> Optional[str]:
@@ -393,7 +415,7 @@ async def agent_token_refusal(db: AsyncSession, claims: Any, agent: Any) -> Opti
       made for an act of its own, as the exchange's gateway does when it sends what it holds for others.
     - an owner session token whose session ended (owner_token_refusal)."""
     no_sign_in = identifiers.no_sign_in(agent)
-    if no_sign_in and not (identifiers.is_registry_account(agent.did) and _for_the_registrys_own_act(claims)):
+    if no_sign_in and not (identifiers.is_registry_account(agent.did) and _for_the_registrys_own_act(claims, agent.did)):
         return no_sign_in
     if isinstance(claims, dict) and claims.get("cv") is not None:
         current = agent_credential_version(agent) if agent is not None else None
@@ -1175,6 +1197,25 @@ async def get_current_developer_optional(
         return None
 # --- END MODIFIED ---
 
+def refuse_closed_account(developer: models.Developer) -> None:
+    """401 for a deleted, suspended or anonymized account, in get_current_developer's order and words. The account's state is asked for an
+    API key as for a session."""
+    if getattr(developer, "deleted_at", None) is not None:
+        detail = "Account deleted"
+    elif bool(getattr(developer, "is_suspended", False)):
+        detail = "Account suspended"
+    elif getattr(developer, "deletion_status", None) == "anonymized":
+        detail = "Account anonymized"
+    else:
+        return
+    logger.warning(f"Refused developer ID {developer.id}: {detail}")
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=detail,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 # --- Dependency for programmatic API Key Auth ---
 async def verify_programmatic_api_key(
     api_key: Optional[str] = Depends(api_key_header_scheme), # Use X-Api-Key header
@@ -1200,6 +1241,7 @@ async def verify_programmatic_api_key(
             detail="Invalid or inactive API Key"
         )
 
+    refuse_closed_account(developer)
     logger.debug(f"Successfully authenticated developer ID via programmatic API key: {developer.id}")
     return developer
 
@@ -1872,8 +1914,11 @@ async def verify_agent_token(
             _stash_rate_principal(request, f"a:{agent_did}")
             # §FEFRAME W3: an owner session token's claims ride along for owner_token_refusal (None on any other token)
             # D6-281: and the credential version a token minted from the agent's credential carries (agent_token_refusal)
-            return {"did": agent_did, "id": agent_id, "act": act, "via": payload.get("via"),
-                    "owner": payload.get("owner"), "owner_tv": payload.get("owner_tv"), "cv": payload.get("cv")}
+            verified = {"did": agent_did, "id": agent_id, "act": act, "via": payload.get("via"),
+                        "owner": payload.get("owner"), "owner_tv": payload.get("owner_tv"), "cv": payload.get("cv")}
+            if request is not None:   # V0688 88-GP: a route asks the verified claims (own_act_of_the_caller), never a header again
+                request.state.agent_claims = verified
+            return verified
         except ValueError:
             logger.warning(f"Agent JWT verification failed: agent_id '{agent_id_str}' is not an integer")
             raise credentials_exception
@@ -2159,6 +2204,7 @@ async def get_current_developer_unified(
         logger.debug(f"Attempting API key authentication via X-Api-Key header")
         developer = await _developer_for_api_key(db, x_api_key)
         if developer:
+            refuse_closed_account(developer)
             await _publish_presented_key(db, x_api_key, request)   # §POCKETPAIR: this path published nothing before
             logger.debug(f"Successfully authenticated developer ID {developer.id} via X-Api-Key")
             return developer
@@ -2216,6 +2262,7 @@ async def get_current_developer_unified(
                             detail="User not found"
                         )
 
+                    refuse_closed_account(developer)
                     logger.debug(f"Successfully authenticated developer ID {developer.id} via JWT")
                     return developer
             
@@ -2223,6 +2270,7 @@ async def get_current_developer_unified(
             logger.debug("Attempting API key authentication via Bearer token")
             developer = await _developer_for_api_key(db, credential)
             if developer:
+                refuse_closed_account(developer)
                 await _publish_presented_key(db, credential, request)   # §POCKETPAIR: published nothing before
                 logger.debug(f"Successfully authenticated developer ID {developer.id} via API key as Bearer")
                 return developer

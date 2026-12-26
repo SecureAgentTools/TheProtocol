@@ -9,18 +9,20 @@ What this layer guarantees, whatever a plugin does:
 * a dry run sends no write at all;
 * the proxy's certificate (IRONHAND), when it has one, is presented on every call, and the renewed one from its renewal on;
 * a registry that cannot be reached, or does not answer in time, raises `Retry`, and so does a gateway in front of it that
-  does not take the proxy's certificate; credentials the registry refuses raise `Refused` with its answer (a token route
-  that is down, `Retry`). Every answer the registry gives (a 429 and a 5xx included) is returned to the plugin, which
-  reads it, Retry-After included.
+  does not take the proxy's certificate, and a key of the agent's own that cannot be used just now; credentials the registry
+  refuses raise `Refused` with its answer (a token route that is down, `Retry`). Every answer the registry gives (a 429 and a
+  5xx included) is returned to the plugin, which reads it, Retry-After included.
 """
 from __future__ import annotations
 
 import asyncio
+import gc
 import ssl
 from typing import Any, Dict, Mapping, Optional
 
 import httpx
 
+from ..keys import FILE, KeyUnavailable, kind_of, load_cert_chain
 from .identity import Identity, IdentityError
 from .plugins import PluginError, Refused, Retry
 
@@ -81,14 +83,32 @@ class RegistryClient:
         kw: Dict[str, Any] = {"timeout": self._timeout, "transport": self._transport}
         cert = self.identity.client_cert()
         if cert:
-            # the SVID is presented on every call; the registry's own certificate is checked as always
-            ctx = ssl.create_default_context()
-            ctx.load_cert_chain(certfile=cert[0], keyfile=cert[1])
-            kw["verify"] = ctx
+            try:
+                kw["verify"] = await self._context(cert)
+            except KeyUnavailable:
+                if old is None:
+                    raise
+                # a TPM holds two keys for TLS at a time: let go of the one in use, then load the renewed pair
+                self._http = None
+                await old.aclose()
+                old = None
+                gc.collect()
+                kw["verify"] = await self._context(cert)
         self._http, self._cert, self._svid = httpx.AsyncClient(**kw), cert, svid
         if old is not None:
             await old.aclose()
         return self._http
+
+    async def _context(self, cert: Any) -> ssl.SSLContext:
+        """The SVID is presented on every call; the registry's own certificate is checked as always."""
+        ctx = ssl.create_default_context()
+        with open(cert[1], "rb") as f:
+            in_a_file = kind_of(f.read(4096)) == FILE
+        if in_a_file:                                   # at once: a renewal writes the pair in this loop, and is not halfway here
+            load_cert_chain(ctx, *cert, password=self.identity.key_password)
+        else:                                           # a chip takes its time, and its PEM never changes
+            await asyncio.to_thread(load_cert_chain, ctx, *cert, password=self.identity.key_password)
+        return ctx
 
     async def aclose(self) -> None:
         if self._http is not None:
@@ -103,6 +123,8 @@ class RegistryClient:
                 raise Retry(e.detail, status=e.status) from None
             # the problem type rides along (V0683 83-PH: a suspended or revoked agent's refusal is read by its type)
             raise Refused(e.detail, status=e.status, answer={"type": e.error_type} if e.error_type else None) from None
+        except KeyUnavailable as e:
+            raise Retry(str(e)) from None
         h = {k: v for k, v in (extra or {}).items() if k.lower() not in ("authorization", "idempotency-key")}
         h["Authorization"] = f"Bearer {token}"
         if key:
@@ -132,6 +154,8 @@ class RegistryClient:
                 raise Retry(f"{m} {path}: no answer in time ({type(e).__name__})") from None
             except httpx.HTTPError as e:
                 raise Retry(f"{m} {path}: the registry could not be reached ({type(e).__name__})") from None
+            except KeyUnavailable as e:
+                raise Retry(f"{m} {path}: the proxy's certificate cannot be used now: {e}") from None
             if r.status_code == 401 and attempt == 1:
                 self.identity.invalidate()     # a token the registry no longer takes: ask for a new one, once
                 continue
@@ -154,3 +178,5 @@ class RegistryClient:
             raise Retry(f"{m} {path}: no answer in time ({type(e).__name__})") from None
         except httpx.HTTPError as e:
             raise Retry(f"{m} {path}: the registry could not be reached ({type(e).__name__})") from None
+        except KeyUnavailable as e:
+            raise Retry(f"{m} {path}: the proxy's certificate cannot be used now: {e}") from None

@@ -38,7 +38,7 @@ from prometheus_client import REGISTRY  # noqa: E402
 from agentvault_registry.background_tasks import federation_sync as fs  # noqa: E402
 from agentvault_registry.services import federation_reachability as fr  # noqa: E402
 
-_REAL_ASYNC_CLIENT = httpx.AsyncClient  # the fixture below swaps the module's class for a scripted one
+_REAL_PEER_CLIENT = fs.peer_reader.client  # the fixture below swaps the reader's client factory for a scripted one
 
 TIMEOUT_TEXT = f"{fr.SYNC_TIMEOUT_MARK} no answer within 10 s"
 
@@ -237,7 +237,7 @@ def hung(monkeypatch):
         async def __aexit__(self, *exc):
             return False
 
-    monkeypatch.setattr(fs.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(fs.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: _Client(**cfg))
     monkeypatch.setattr(ti, "_to_internal_mtls_url", lambda u: u)
     monkeypatch.setattr(fs.svid_client, "get_client_cert_config", lambda **kw: {"verify": False})
     monkeypatch.setattr(fs, "_card_pull_backoff_reason", _no_backoff)
@@ -345,7 +345,7 @@ async def test_a_real_hanging_peer_is_dialled_once_and_costs_one_timeout(hung, m
     import asyncio
     import time
 
-    monkeypatch.setattr(fs.httpx, "AsyncClient", _REAL_ASYNC_CLIENT)
+    monkeypatch.setattr(fs.peer_reader, "client", _REAL_PEER_CLIENT)
     accepted, held = [], []
 
     async def _hang(reader, writer):

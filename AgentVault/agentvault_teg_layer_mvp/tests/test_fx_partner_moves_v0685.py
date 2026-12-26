@@ -379,9 +379,11 @@ def test_a_partner_certificate_never_rides_the_shared_key():
     try:
         t0, before, n = total(), balances(), transactions()
         # a certificate refused for its root, or one of a partner root that is no internal identity: the key does not help
-        for caller, signer, what in ((OWN_REG, PARTNER, "a partner-signed certificate for this frame beside the key"),
-                                     (f"spiffe://{PARTNER}/workload/x", None, "a partner workload beside the key")):
-            _refused(move(caller, "@fx_reserve", AGENT2, 5, signer=signer, token=KEY), 403, what, says="partner rule")
+        # V0688 87-TC: the first is refused at the fence now, for this route as for every other (no CA of the trust domain it names signed it), before
+        # the route's own rule is asked: the same 403, nothing moved, and the fence's words
+        for caller, signer, what, says in ((OWN_REG, PARTNER, "a partner-signed certificate for this frame beside the key", "signed this certificate directly"),
+                                           (f"spiffe://{PARTNER}/workload/x", None, "a partner workload beside the key", "partner rule")):
+            _refused(move(caller, "@fx_reserve", AGENT2, 5, signer=signer, token=KEY), 403, what, says=says)
             _refused(move(caller, AGENT, "@fx_reserve", 5, signer=signer, token=KEY), 403, what + " (into the reserve)")
         assert balances() == before and transactions() == n, "the key moved something beside a partner's certificate"
         # a partner's own certificate beside the key is still the partner: capped, counted, and held to its live list

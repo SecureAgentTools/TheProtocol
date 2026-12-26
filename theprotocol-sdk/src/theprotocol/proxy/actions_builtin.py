@@ -353,9 +353,21 @@ class MilestoneEvidenceAction(Action):
         if r.status_code == 409:
             g = await self.ctx.call("GET", f"/api/v1/contracts/v2/{cid}")
             doc = _answer(g) if g.status_code == 200 else {}
-            for ms in (doc.get("milestones") or []) if isinstance(doc, Mapping) else []:
+            milestones = (doc.get("milestones") or []) if isinstance(doc, Mapping) else []
+            for ms in milestones:
                 if int(ms.get("seq", -1)) == seq and ((ms.get("deliverable") or {}).get("record") == key):
                     return Outcome.done(f"{cid}#{seq}", "already delivered: an earlier attempt of this record landed")
+            # The registry takes milestones in order (409 "Milestones release in order"). A lot that is still pending
+            # while an earlier one is not delivered yet is "not yet", not a refusal: the earlier one is on its way
+            # (it waits for a connection that came back) and this one is asked for again after it. A milestone that is
+            # delivered, released, rejected, or of a contract that ended, stays a refusal.
+            ended = isinstance(doc, Mapping) and doc.get("status") not in (None, "agreed", "in_progress")
+            mine = next((ms for ms in milestones if int(ms.get("seq", -1)) == seq), None)
+            earlier = sorted(int(ms["seq"]) for ms in milestones
+                             if ms.get("seq") is not None and int(ms["seq"]) < seq and ms.get("status") == "pending")
+            if not ended and mine is not None and mine.get("status") == "pending" and earlier:
+                raise Retry(f"milestone {seq} of {cid} waits for milestone {earlier[0]}: the registry takes milestones "
+                            f"in order and {earlier[0]} is still pending", status=409)
         raise _status_error(r, f"milestone {seq} of {cid}")
 
 

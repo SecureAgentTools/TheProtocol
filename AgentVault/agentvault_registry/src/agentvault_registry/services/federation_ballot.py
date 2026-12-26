@@ -33,6 +33,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core import network_profile as _np
+from ..core import peer_reader
 from ..core.peer_credentials import PeerAddress
 
 logger = logging.getLogger(__name__)
@@ -208,7 +209,7 @@ async def fetch_peer_jwks(row) -> Dict[str, Any]:
     from ..routers.teg_integration import _to_internal_mtls_url
     url = PeerAddress(_to_internal_mtls_url(row.base_url.rstrip("/")) + "/.well-known/registry-jwks.json", row)
     try:
-        async with httpx.AsyncClient(**_mtls_kwargs(url)) as c:
+        async with peer_reader.client("ballot_peer_jwks", cls="D1", mode="row", **_mtls_kwargs(url)) as c:
             r = await c.get(url)
         if r.status_code == 200 and isinstance(r.json(), dict):
             return r.json()

@@ -110,7 +110,14 @@ async def world(monkeypatch):
 
         async def post(self, url, headers=None, json=None):
             return SimpleNamespace(status_code=200, json=lambda: dict(HEAD))
+
+        is_closed = False
+
+        async def aclose(self):
+            return None
     monkeypatch.setattr(httpx, "AsyncClient", _Host)
+    from agentvault_registry.core import peer_reader    # V0688 87-FU2: the join dials through the bounded reader
+    monkeypatch.setattr(peer_reader, "client", lambda site, *, cls, mode, **kw: _Host(**kw))
     monkeypatch.setattr(fed, "self_base_url", lambda: B)
     monkeypatch.setattr(fed, "federation_enabled", lambda: True)
     monkeypatch.setattr(fed, "assert_peer_allowed", _peer)

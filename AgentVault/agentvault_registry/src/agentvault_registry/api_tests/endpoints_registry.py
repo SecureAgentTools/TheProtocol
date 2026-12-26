@@ -906,6 +906,10 @@ class EndpointsRegistry:
                 {"method": "POST", "path": "/admin/api-test/test-flow", "auth": "developer", "description": "Federation suite — smoke only (flow_federation_suite_smoke_complete)"},
                 {"method": "POST", "path": "/admin/api-test/test-flow", "auth": "developer", "description": "Federation suite — critical severity only (flow_federation_suite_critical_complete)"},
             ],
+            "flow_treaty_suite": [
+                # V0687 87-TS: the federation suite between two networks that hold a treaty. Sandbox-only, refuses itself elsewhere.
+                {"method": "POST", "path": "/admin/api-test/test-flow", "auth": "developer", "description": "Treaty suite — full run (flow_treaty_suite_complete)"},
+            ],
             "flow_webhook_delivery": [
                 {"method": "POST", "path": "/webhooks", "auth": "developer", "description": "Register test webhook (quality gate)"},
                 {"method": "GET", "path": "/webhooks/{webhook_id}/deliveries", "auth": "developer", "description": "Verify retry attempts (quality gate)"},

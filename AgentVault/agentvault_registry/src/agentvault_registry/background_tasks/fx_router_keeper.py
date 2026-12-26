@@ -519,7 +519,7 @@ class FxRouterKeeper(BackgroundWorker):
             logger.error(f"[fx_router_keeper] egress_unknown route={dl.route_id}: {dl.last_error}")
             return "failed"
         ok, err, credited, tx = await _fx_route_local_egress(db, router_agent, router_did, dl.receiver_did,
-                                                             str(dl.amount), dl.route_id)
+                                                             str(dl.amount), dl.route_id, dl.memo or "")
         if ok:
             await _record_fx_delivery(db, route_id=dl.route_id, receiver_did=dl.receiver_did,
                                       amount=credited or dl.amount, currency=dl.currency,
@@ -570,7 +570,8 @@ class FxRouterKeeper(BackgroundWorker):
             headers = peer_headers(PeerAddress(base, peer), EITHER, blanks=True)
         if headers:
             cfg["headers"] = headers
-        return httpx.AsyncClient(**cfg), base
+        from ..core import peer_reader
+        return peer_reader.client("fx_router_keeper_peer", cls="A1", mode="row", **cfg), base
 
     async def _origin_peers(self, db):
         """The bounded set of frames that can park at MY router: the configured FX gateway
@@ -590,11 +591,12 @@ class FxRouterKeeper(BackgroundWorker):
         return peers
 
     async def _deliver_one(self, db, router_agent, router_did: str, rid: str,
-                           receiver_did: str, amount: str):
-        """Deliver a recovered route to its intended receiver, local or remote."""
+                           receiver_did: str, amount: str, memo: str = ""):
+        """Deliver a recovered route to its intended receiver, local or remote. `memo` is the deposit reference the route carried (F8):
+        the delivery names it as the route's own legs do."""
         from ..routers.teg_integration import (
             _fx_route_1to1_2pc, _fx_route_find_active_peer, _resolve_receiver_registry,
-            _fx_route_local_egress, _LegError,
+            _fx_route_local_egress, _LegError, route_leg_memo,
         )
         from .. import models
         rtid, rrid = await _resolve_receiver_registry(db, receiver_did)
@@ -606,18 +608,19 @@ class FxRouterKeeper(BackgroundWorker):
                 # nothing was posted: a refusal that proves nothing moved (§REPATLANE-3)
                 return False, _LegError(f"cannot resolve receiver {receiver_did}", nothing_moved=True), None, None
             return await _fx_route_local_egress(db, router_agent, router_did, receiver_did,
-                                                amount, rid)
+                                                amount, rid, memo)
         recv_peer = await _fx_route_find_active_peer(db, rrid) if rrid else None
         return await _fx_route_1to1_2pc(
             db, sender_agent=router_agent, sender_did=router_did, receiver_did=receiver_did,
             amount=amount, target_teg_id=rtid, target_registry_id=rrid, target_peer=recv_peer,
-            memo=f"fxroute:{rid}:recovery")
+            memo=route_leg_memo(rid, "recovery", memo))
 
     async def _process_remote_parked(self, db, cfg) -> Dict[str, Any]:
         from .. import models
         from ..routers.teg_integration import (
             _fx_route_local_router_did, _fx_route_already_delivered, _record_fx_delivery,
             _local_frame_currency, _fx_route_held_here, _leg_moved_nothing, _record_fx_dead_letter,
+            deposit_reference as _deposit_reference,
         )
         if not _rr_keeper_enabled():
             return {"enabled": False, "mode": _rr_mode()}
@@ -747,7 +750,8 @@ class FxRouterKeeper(BackgroundWorker):
                             continue
 
                         ok, err, credited, tx = await self._deliver_one(
-                            db, router_agent, router_did, rid, receiver, amount)
+                            db, router_agent, router_did, rid, receiver, amount,
+                            _deposit_reference(row.get("memo")))
                         if ok:
                             # Record BEFORE resolving: if the resolve ack is lost, the origin
                             # row stays 'sweeping' (never auto-released) and this ledger row

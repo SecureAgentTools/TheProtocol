@@ -1019,7 +1019,7 @@ async def download_template(
                 "SELECT 1 FROM agents WHERE did = :a AND creator_developer_id = :d LIMIT 1"
             ), {"a": template.author_did, "d": current_developer.id})).first() is not None
             purchased = is_author or (await db.execute(text(
-                "SELECT 1 FROM pipeline_purchases WHERE template_id = :t AND buyer_did IN "
+                "SELECT 1 FROM pipeline_purchases WHERE template_id = :t AND status = 'done' AND buyer_did IN "
                 "(SELECT did FROM agents WHERE creator_developer_id = :d) LIMIT 1"
             ), {"t": template_id, "d": current_developer.id})).first() is not None
             if not purchased:

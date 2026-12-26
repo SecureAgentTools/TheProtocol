@@ -39,7 +39,8 @@ export const PHYSICAL_AI_ROWS: PhysicalRow[] = [
     check: 'The anchors\' times and the evidence key in force on the machine\'s card, then the proxy\'s verify run over the evidence file with the registry\'s anchors. What the machine collects about interventions in its own software, and the tracing log of point 1.2.1(f), stay the manufacturer\'s.',
     parts: [
       { state: 'live', text: 'Evidence anchors and the key pin: live where the registry\'s MACHINE_PROXY_MODE is on. It is off unless an operator sets it.', switches: ['MACHINE_PROXY_MODE'] },
-      { state: 'planned', text: 'Evidence keys held in hardware (a TPM or a PKCS#11 module): planned, not built.', absent: 'pkcs11|tpm2|tpm_devid|tss2|hardware_key|hsm_key' },
+      { state: 'live', text: 'Evidence keys held in hardware (a TPM 2.0 or a PKCS#11 device): the proxy makes the key there and signs with it, live where the registry\'s MACHINE_PROXY_MODE is on. Off unless an operator sets it.', switches: ['MACHINE_PROXY_MODE'] },
+      { state: 'planned', text: 'A chip\'s own proof that it holds the key: planned, not built. Until then the registry knows the key and not where it is kept.', absent: 'tpm_devid|tpm2_certify|key_attest' },
     ],
   },
   {

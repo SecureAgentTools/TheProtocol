@@ -44,14 +44,14 @@ def test_a_spec_with_references_loads_and_resolves_them(tmp_path, monkeypatch):
 def test_a_literal_client_secret_is_refused_at_load_naming_its_path(tmp_path):
     doc = F.spec_doc(tmp_path)
     doc["identity"]["client_secret"] = F.CLIENT_SECRET
-    assert any(p.startswith("identity.client_secret") for p in _problems(doc, tmp_path))
+    assert _problems(doc, tmp_path) == ["identity.client_secret: a credential is written out: give it as env:NAME or file:/path"]        # the place and the reason, never the value
 
 
 def test_a_literal_in_a_plugins_secret_field_is_refused(tmp_path):
     doc = F.spec_doc(tmp_path, sources={"gate": {"type": "webhook", "config": {
         "listen": "127.0.0.1:8711", "path": "/in", "secret": "hmac-key-written-out"}}},
         mappings=[{"name": "m", "version": 1, "from": "gate", "to": "attest", "fields": {"a": "$.payload"}}])
-    assert "sources.gate.config.secret" in _problems(doc, tmp_path)
+    assert "sources.gate.config.secret: a credential is written out: give it as env:NAME or file:/path" in _problems(doc, tmp_path)
 
 
 def test_a_key_named_for_a_credential_is_refused_as_a_literal_in_any_plugin(tmp_path):
@@ -59,7 +59,8 @@ def test_a_key_named_for_a_credential_is_refused_as_a_literal_in_any_plugin(tmp_
     doc["sources"]["feed"]["config"].update({"db_password": "hunter22", "api_key": "abc123",
                                              "token_url": "https://idp.example/token"})
     problems = _problems(doc, tmp_path)
-    assert "sources.feed.config.db_password" in problems and "sources.feed.config.api_key" in problems
+    for named in ("db_password", "api_key"):
+        assert f"sources.feed.config.{named}: a credential is written out: give it as env:NAME or file:/path" in problems
     assert not any("token_url" in p for p in problems), "a key that only mentions one is not a credential"
 
 

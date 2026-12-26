@@ -52,6 +52,7 @@ class AgentSuspendedReactor(EventStoreReactor):
     event_type = "AgentSuspended"
     leader_key = "reactor_agent_suspended"
     name = "AgentSuspended"
+    reads_foreign = True  # 87-ES2: a peer's suspension of an agent blocks it on this frame's TEG and cross-frame blocklist
 
     async def handle_event(self, event_data: dict) -> None:
         target_did = (

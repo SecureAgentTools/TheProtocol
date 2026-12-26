@@ -162,6 +162,7 @@ class TransferPushReactor(EventStoreReactor):
     event_type = "TokensTransferred"
     leader_key = "reactor_push_transfer"
     name = "PushNotify:Transfer"
+    reads_foreign = True  # 87-ES2: tells a subscribed device about a transfer to its agent, also when only a peer's store holds the event
 
     async def handle_event(self, event_data: dict) -> None:
         if not await any_transfer_subscribers():

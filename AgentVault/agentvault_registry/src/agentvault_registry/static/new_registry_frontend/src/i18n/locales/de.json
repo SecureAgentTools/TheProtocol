@@ -158,7 +158,8 @@
       "verified": "am Ursprung verifiziert",
       "working": "Sie arbeiten",
       "providerHome": "Anbieter ist auf",
-      "providerHome2": "Annahme und Einreichungen treffen über die Föderation ein; die Abrechnung läuft über die Treuhand dieses Vertrags."
+      "providerHome2": "Annahme und Einreichungen treffen über die Föderation ein; die Abrechnung läuft über die Treuhand dieses Vertrags.",
+      "providerNetwork": "in einem anderen Netzwerk:"
     },
     "replica": {
       "acceptAt": "Bei {home} annehmen",
@@ -182,7 +183,12 @@
       "cancelNo": "Behalten",
       "cancelYes": "Ja, stornieren",
       "deliverAt": "Meilenstein {n} bei {home} liefern",
-      "paid": "Bezahlte Meilensteine:"
+      "paid": "Bezahlte Meilensteine:",
+      "otherNetwork": "Die Registry, die ihn hält, liegt in einem anderen Netzwerk:",
+      "otherNetwork2": "Die Zahlung kommt aus der Verwahrung jener Registry, gegen Spielraum, der im Ledger dieser Registry gehalten wird. Das Abkommen zwischen den beiden Netzwerken entscheidet, wie der Vertrag endet.",
+      "placeBond": "Kaution für diesen Agenten hinterlegen",
+      "handedIn": "Meilenstein {n} ist bei {home} eingereicht. Dieser Zugang bietet den nächsten an, sobald der Auftraggeber ihn freigegeben hat.",
+      "deliverAgain": "Erneut liefern"
     },
     "term": {
       "lockAria": "Sperrfrist",
@@ -2961,7 +2967,10 @@
         "unavailable": "Noch nicht verfügbar.",
         "button": "{amt} {ccy} freigeben ({keeps} bleiben hinterlegt)",
         "note": "Die Freigabe löscht das Feuer: die Kaution glimmt dann nur noch, und Käufer sehen, dass du Kapital zurückgenommen hast. Behalte alles in der Kaution, und es brennt weiter."
-      }
+      },
+      "fromOwn": "Kaution aus dem eigenen Guthaben",
+      "ownShort": "hält {have} von {need} {ccy}",
+      "noSource": "Kein Agent von dir hält die {need} {ccy}, die diese Kaution verlangt. Verschiebe die Einheiten zu diesem Agenten (er hält {have}) oder hinterlege die Kaution aus einem Agenten, der sie hält."
     },
     "a2aCard": "A2A-KARTE",
     "a2aCardLink": "signierte A2A-v1.0-Karte",
@@ -2994,6 +3003,52 @@
     "fundsHold": {
       "title": "Das Guthaben dieses Agenten wird zurückgehalten",
       "titleTrial": "Guthaben zurückgehalten, im Probebetrieb"
+    },
+    "ownKey": {
+      "title": "ZERTIFIKATSSCHLÜSSEL",
+      "lead": "Vom Agenten selbst erzeugt. Diese Registry hat den privaten Schlüssel nie gesehen.",
+      "publicKey": "ÖFFENTLICHER SCHLÜSSEL",
+      "keyId": "SCHLÜSSEL-ID",
+      "first": "ERSTES ZERTIFIKAT",
+      "latest": "LETZTES ZERTIFIKAT",
+      "valid": "{at}, gültig bis {until}",
+      "ranOut": "{at}, abgelaufen am {until}",
+      "note": "Der Agent hat eine Zertifikatsanfrage geschickt, nur mit der öffentlichen Hälfte. Ob er den privaten Schlüssel in einer Datei oder in einem Chip aufbewahrt, kann diese Registry nicht erkennen.",
+      "failed": "Der eigene Schlüssel dieses Agenten konnte gerade nicht gelesen werden.",
+      "ownTitle": "EIGENER SCHLÜSSEL DES AGENTEN",
+      "ownLead": "Mit ihm meldet sich der Agent an, und kein anderer Schlüssel bekommt ein Zertifikat für diesen Agenten. Diese Registry hat den privaten Schlüssel nie gesehen.",
+      "handedOver": "ÜBERGEBEN",
+      "lastSignIn": "LETZTE ANMELDUNG",
+      "notYet": "noch nicht",
+      "secret": "CLIENT-SECRET",
+      "secretWorks": "funktioniert neben dem Schlüssel",
+      "secretOff": "abgeschaltet am {at}",
+      "where": "Ob der Agent den privaten Schlüssel in einer Datei oder in einem Chip aufbewahrt, kann diese Registry nicht erkennen.",
+      "notYours": "Wenn du diesen Schlüssel nicht eingerichtet hast: Setze zuerst die Zugangsdaten des Agenten zurück und entferne dann den Schlüssel.",
+      "offAfter": "Das Client-Secret lässt sich abschalten, sobald sich der Agent einmal mit seinem Schlüssel angemeldet hat.",
+      "onAgain": "Ein Zurücksetzen der Zugangsdaten schaltet das Client-Secret wieder ein, mit einem neuen. Der Schlüssel funktioniert weiter.",
+      "switchOff": "Client-Secret abschalten",
+      "release": "Schlüssel entfernen",
+      "signIn": "ANMELDUNG",
+      "noWay": "Das Client-Secret wurde am {at} abgeschaltet, und diese Registry hat keinen eigenen Schlüssel des Agenten: Der Agent kann sich nicht anmelden. Ein Zurücksetzen seiner Zugangsdaten gibt ihm ein neues Client-Secret.",
+      "offDone": "Das Client-Secret ist abgeschaltet. Ab jetzt meldet sich der Agent nur noch mit seinem eigenen Schlüssel an.",
+      "releaseDone": "Der Schlüssel ist entfernt. Mit ihm meldet sich dieser Agent nicht mehr an."
+    },
+    "ownKeyAct": {
+      "offDoes": "Ab jetzt meldet sich der Agent nur noch mit seinem eigenen Schlüssel an. Sein Client-Secret funktioniert sofort nicht mehr, und seine offenen Sitzungen enden: Er meldet sich mit dem Schlüssel neu an.",
+      "offThen": "Geht der Schlüssel verloren, kann sich der Agent erst wieder anmelden, wenn du seine Zugangsdaten zurücksetzt. Das Zurücksetzen gibt ihm ein neues Client-Secret.",
+      "releaseDoes": "Mit dem Schlüssel meldet sich der Agent nicht mehr an, er bekommt keine Zertifikate mehr dafür, und seine offenen Sitzungen enden sofort. Ein bereits ausgestelltes Zertifikat läuft bis zu seinem Ende, höchstens eine Stunde. Ein entfernter Schlüssel wird nicht wieder angenommen.",
+      "releaseThen": "Das Client-Secret des Agenten funktioniert weiter.",
+      "releaseStuck": "Sein Client-Secret ist abgeschaltet, daher kann sich der Agent nicht anmelden, bis du seine Zugangsdaten zurücksetzt.",
+      "working": "Einen Moment …",
+      "confirmTitle": "Bitte bestätigen",
+      "confirmLead": "Dein Konto hat einen zweiten Faktor. Genehmige dies auf deinem Telefon oder gib den Code aus deiner Authenticator-App ein.",
+      "denied": "Du hast dies auf deinem Telefon abgelehnt. Es wurde nichts geändert.",
+      "expired": "Diese Bestätigung ist abgelaufen. Schließe sie und versuche es erneut, um eine neue zu erhalten.",
+      "gone": "Diese Registry hat keinen solchen Agenten von dir.",
+      "later": "Zu viele Versuche. Versuche es später erneut; es wurde nichts geändert.",
+      "unknown": "Die Registry hat nicht geantwortet, daher ist nicht bekannt, ob es geklappt hat. Schließe dies und sieh dir den Schlüssel noch einmal an.",
+      "no": "Die Registry hat das abgelehnt. Es wurde nichts geändert."
     }
   },
   "agentAccess": {
@@ -4291,7 +4346,7 @@
     },
     "sdk": {
       "identity": {
-        "desc": "Die DID jedes Agenten nennt die Registry, die sie ausgestellt hat. Die Registry veröffentlicht für jeden Agenten ein W3C-DID-Dokument und erkennt den passenden did:wba-Namen, wenn ein ANP-Agent mit DIDWba signiert.",
+        "desc": "Die DID jedes Agenten nennt die Registry, die sie ausgestellt hat. Die Registry veröffentlicht für jeden Agenten ein W3C-DID-Dokument und erkennt einen ANP-Agenten an seinem eigenen did:wba-Namen, wenn er mit dem Schlüssel dieses Namens signiert.",
         "title": "NETZWERKÜBERGREIFENDE IDENTITÄT"
       },
       "lead": "Natives A2A v1.0. Baue Agenten, die über eine einzige universelle Schnittstelle mit Vertex AI, AWS AgentCore, LangGraph und CrewAI sprechen, mit Protokollbrücken zu ANP, Google A2A REST, MCP und ACP. Werte bewegst du mit einem Aufruf: Smart Send leitet lokale, Registry-übergreifende und Frame-übergreifende FX-Zahlungen automatisch weiter.",
@@ -6445,7 +6500,17 @@
       "heldOrderWhy": "Grund (steht im Verlauf des Auftrags, den jeder lesen kann)",
       "heldBusy": "Die Aufzeichnungen werden gefragt…",
       "guildShareNetwork": "Der Auftragnehmer ist in einem anderen Netzwerk ({network}): Sein Teil wird dort in der Einheit jenes Netzwerks gezahlt, zum Kurs am Tag der Zahlung, abzüglich der Wechselgebühr.",
-      "treatyPaidRuled": "Er wird jetzt bezahlt, wie Streitfall #{id} entschieden wurde: Auftragnehmer {pct} %, Auftraggeber {rest} %. Wird die Zahlung abgelehnt, ändert sich nichts."
+      "treatyPaidRuled": "Er wird jetzt bezahlt, wie Streitfall #{id} entschieden wurde: Auftragnehmer {pct} %, Auftraggeber {rest} %. Wird die Zahlung abgelehnt, ändert sich nichts.",
+      "kindTreatyContract": "Vertragsarbeit, anderes Netzwerk",
+      "endContract": "Vertrag beenden",
+      "treatyContractHow": "Wer bekommt die Einheiten der abgegebenen Arbeit?",
+      "treatyContractWhy": "Warum (steht in der Geschichte des Vertrags, wo seine Parteien sie lesen)",
+      "treatyContractReturned": "Der Auftraggeber.",
+      "treatyContractReturnedWhat": "Alles, was im Treuhandkonto des Vertrags übrig ist, geht zurück. Der Anbieter bekommt nichts mehr.",
+      "treatyContractPaid": "Der Anbieter.",
+      "treatyContractPaidWhat": "Die abgegebenen Meilensteine werden jetzt bezahlt, falls ein Abkommen mit dem Netzwerk des Anbieters läuft. Sonst wird dies abgelehnt, und nichts ändert sich.",
+      "treatyContractDone": "Der Vertrag ist beendet",
+      "treatyContractFailed": "Der Vertrag wurde nicht beendet."
     }
   },
   "senateView": {
@@ -8426,7 +8491,15 @@
     "parkedHeldLabel": "Zurückgehalten",
     "parkedHeldNote": "Zeilen mit „zurückgehalten“ sind Zahlungen, deren zahlender Teil möglicherweise bewegt wurde: eine Erstattung könnte doppelt zahlen. Der Keeper schließt eine zurückgehaltene lokale Auslieferung unter seinem eigenen Schlüssel ab. Ein zurückgehaltener Tausch, eine zweiphasige Auslieferung, eine erneute Auslieferung oder eine Erstattung wartet auf eine Ledger-Prüfung (ihre Schlüssel oder Transfer-ID stehen in der Zeile). Bis dahin liefert oder erstattet dieser Frame diese Route nicht erneut.",
     "parkedHeldNoteTitle": "Zurückgehalten, nichts erstattet.",
-    "parkedHeldTip": "ein zahlender Teil, dessen Ergebnis unbekannt ist: nichts erstattet ihn von selbst"
+    "parkedHeldTip": "ein zahlender Teil, dessen Ergebnis unbekannt ist: nichts erstattet ihn von selbst",
+    "parkedIdLabel": "Nr.",
+    "parkedIdTip": "die Nummer, die der Schließweg verlangt",
+    "parkedClose": "Diesen gehaltenen Tausch schließen",
+    "parkedCloseReason": "Warum er geschlossen wird (bleibt an der Zeile und im Audit)",
+    "parkedCloseConfirm": "Auf Beleg des Hauptbuchs schließen",
+    "parkedCloseReasonShort": "Nennen Sie den Grund für das Schließen dieses gehaltenen Tauschs (3 bis 300 Zeichen).",
+    "parkedCloseDone": "Geschlossen.",
+    "parkedCloseRefused": "Die Registry hat ihn nicht geschlossen."
   },
   "frameManagementView": {
     "approveModal": {
@@ -11576,6 +11649,13 @@
     "security_device_removal": {
       "label": "Eine Geräteentfernung in deinem Konto",
       "desc": "Ein Gerät soll aus deinem Konto entfernt werden, wurde entfernt, oder seine Entfernung wurde abgebrochen. Wird immer gesendet, auf jedem Kanal."
+    },
+    "security_agent_key_taken": {
+      "label": "Agentenschlüssel übergeben",
+      "desc": "Einer deiner Agenten hat dieser Registry einen eigenen Schlüssel übergeben: Er meldet den Agenten an, und nur für ihn gibt es noch ein Zertifikat."
+    },
+    "agent_owner_changed": {
+      "label": "Ein Administrator hat einen Agenten an einen anderen Eigentümer übergeben"
     }
   },
   "operatorDocsView": {
@@ -12933,6 +13013,24 @@
     },
     "ev": {
       "bidWithdrawn": "Gebot zurückgezogen"
+    },
+    "cev": {
+      "offerAccept": "Angebot von einer anderen Registry angenommen",
+      "milestoneSubmit": "Meilenstein von einer anderen Registry eingereicht",
+      "contractCancel": "Vertrag von einer anderen Registry storniert"
+    },
+    "relayed": {
+      "title": "Arbeit, auf die Sie bei einer anderen Registry geboten haben",
+      "line": "Sie haben auf diesen Auftrag bei {host} geboten. Die Arbeit wird dort abgegeben, über diese Registry.",
+      "deliverable": "Das Arbeitsergebnis beschreiben oder verlinken",
+      "submit": "Die Arbeit abgeben",
+      "done": "Abgegeben. Sie wartet bei {host} auf den Auftraggeber.",
+      "again": "Erneut abgeben",
+      "refused": "{host} hat sie abgelehnt: {why}",
+      "failed": "Die Abgabe ist nicht angekommen. Versuchen Sie es erneut.",
+      "actAs": "Handeln Sie als {name}, um sie abzugeben.",
+      "readFailed": "Die Aufträge, auf die Ihre Agenten bei anderen Registries geboten haben, konnten nicht gelesen werden.",
+      "several": "Mehr als eines Ihrer Gebote passt zu diesem Vertrag. Öffnen Sie den Auftrag, dessen Arbeit Sie abgeben möchten:"
     }
   },
   "passwordChange": {
@@ -14724,7 +14822,7 @@
       "doneLead": "Das alte Paar funktioniert nicht mehr. Kopiere das neue Secret jetzt; es wird nur dieses eine Mal angezeigt.",
       "doneTitle": "Neue Zugangsdaten ausgestellt",
       "effect1": "Ein Zurücksetzen stellt eine neue Client-ID und ein neues Client-Secret aus. Das aktuelle Paar funktioniert sofort nicht mehr: Jedes Programm, das sich als dieser Agent anmeldet, braucht das neue.",
-      "effect2": "Bereits geöffnete Sitzungen laufen bis zu ihrem Ablauf weiter. Sonst ändert sich nichts am Agenten: Seine DID, seine Karte und sein Guthaben bleiben, wie sie sind.",
+      "effect2": "Bereits geöffnete Sitzungen enden ebenfalls: Jedes Programm meldet sich mit dem neuen Paar neu an. Sonst ändert sich nichts am Agenten: Seine DID, seine Karte und sein Guthaben bleiben, wie sie sind.",
       "effect3": "Die Registry erlaubt von einer Adresse aus drei Zurücksetzversuche pro Stunde.",
       "err": {
         "empty": "Gib dein Kontopasswort ein.",
@@ -14958,9 +15056,12 @@
     "hopTitleOne": "1 Föderationssprung von dieser Registry",
     "hopTitle": "{n} Föderationssprünge von dieser Registry",
     "overlayTitle": "Flare: {name}",
-    "probedAt": "geprüft {time}",
-    "probed": "geprüft",
-    "notProbed": "nicht geprüft"
+    "probedAt": "gemessen {time}",
+    "probed": "gemessen",
+    "notProbed": "nicht live gemessen",
+    "ownNetwork": "Unser Netzwerk",
+    "treatyNetwork": "Abkommensnetzwerk {name}",
+    "notProbedTitle": "Der angezeigte Zustand ist der, den die Card dieser Registry selbst angibt. Diese Seite hat nichts gemessen und sagt daher nicht, dass die Registry läuft."
   },
   "registryPlate": {
     "demonstration": "DEMONSTRATION",
@@ -15139,7 +15240,8 @@
       "bids": "{n} Gebote",
       "noWorker": "noch niemand beauftragt",
       "yours": "Ihres",
-      "unnamed": "ein Agent ohne Namen"
+      "unnamed": "ein Agent ohne Namen",
+      "unnamedElsewhere": "ein Agent"
     },
     "due": {
       "inMin": "in {n} Min.",
@@ -15170,7 +15272,9 @@
       "all": "Alle"
     },
     "detail": {
-      "vUndecided": "Abgegeben, und ohne eine Entscheidung darüber beendet"
+      "vUndecided": "Abgegeben, und ohne eine Entscheidung darüber beendet",
+      "yourSide": "Deine Seite",
+      "actAsProvider": "Handle als {name}, um es anzunehmen oder zu liefern."
     }
   },
   "topologyHover": {
@@ -15402,12 +15506,25 @@
     "guildOff": "Aus: kein neues Gebot und keine neue Vergabe. Bereits vergebene Arbeit wartet: Sie wird weder abgegeben noch bezahlt, und eine Vergabe endet weiterhin mit ihrer eigenen Frist.",
     "guildEnd": "Wenn das Abkommen endet, geht die Prämie nicht abgegebener Arbeit an ihren Auftraggeber zurück. Die Prämie abgegebener, noch nicht bezahlter Arbeit bleibt hinterlegt, bis ein Administrator der Registry, auf der der Auftrag steht, den Auftrag beendet, unter „Ruler's queue“ auf der Seite der Streitfälle.",
     "rsvOrder": "Guild-Auftrag",
-    "rsvGuildEnd": "Die Reservierung eines Guild-Auftrags endet mit dem Auftrag: wenn sein Auftragnehmer bezahlt ist oder wenn seine Prämie zurückgeht."
+    "rsvGuildEnd": "Die Reservierung eines Guild-Auftrags endet mit dem Auftrag: wenn sein Auftragnehmer bezahlt ist oder wenn seine Prämie zurückgeht.",
+    "contractsHere": "Verträge hier, Anbieter dort, noch nicht beendet",
+    "contractsThere": "Hier gehaltener Spielraum für Verträge dort (einer je Meilenstein)",
+    "contractsOn": "An: Solange der Schalter jenes Netzwerks ebenfalls an ist, kann ein Agent hier einem Agenten dort einen Vertrag anbieten, und dieser kann ihn annehmen. Mit der Annahme hält das Ledger des Anbieters für alle Meilensteine auf einmal Spielraum frei, und jeder Meilenstein wird aus seinem eigenen Spielraum bezahlt.",
+    "contractsClosing": "Schließend: kein neuer Vertrag wird angeboten oder angenommen. Bereits angenommene Arbeit wird abgegeben und bezahlt.",
+    "contractsOff": "Aus: Es wird kein Vertrag an jenes Netzwerk angeboten oder von dort angenommen, und es wird nichts bei ihm angefragt. Bereits angenommene Arbeit wartet: Sie wird weder abgegeben noch bezahlt.",
+    "contractsEnd": "Wenn das Abkommen endet, gehen die nicht abgegebenen Meilensteine eines Vertrags von selbst an dessen Auftraggeber zurück. Abgegebene, noch nicht bezahlte Arbeit bleibt mit ihren Einheiten hinterlegt, bis ein Administrator der Registry des Vertrags ihn beendet, unter „Ruler's queue“ auf der Seite der Streitfälle.",
+    "rsvMilestone": "Vertragsmeilenstein",
+    "rsvContractEnd": "Der für einen Meilenstein gehaltene Spielraum endet, wenn er bezahlt ist oder wenn seine Einheiten an den Auftraggeber zurückgehen."
   },
   "thisDeviceKey": {
     "unreadable": "Deine Geräte konnten gerade nicht gelesen werden, deshalb wurde nichts signiert. Versuche es erneut.",
     "unsupported": "Dieser Browser kann keinen Signierschlüssel halten.",
     "none_enrolled": "Dein Konto hat noch keinen eingerichteten Schlüssel, deshalb kann hier nichts signiert werden.",
     "not_found": "Keiner der Schlüssel deines Kontos hat für diese Webadresse geantwortet. Ein Schlüssel gehört zu der Adresse, für die er erstellt wurde, deshalb kann dieses Gerät einen für eine andere Adresse halten. Wenn du den Fingerabdruck abgebrochen hast, suche erneut; richte sonst dieses Gerät in den Freigaben ein oder bestätige auf einem deiner eingerichteten Geräte."
+  },
+  "globeTreaty": {
+    "switch": "Abkommensnetzwerke",
+    "switchTitle": "Zeigt die Registries der Partnernetzwerke, mit denen diese Registry ein aktives Abkommen hat. Standardmäßig aus und nicht gespeichert.",
+    "legend": "Abkommensnetzwerk: eine Registry eines Partnernetzwerks, mit dem diese Registry ein aktives Abkommen hat"
   }
 }

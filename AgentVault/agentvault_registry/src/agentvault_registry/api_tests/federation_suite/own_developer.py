@@ -49,7 +49,8 @@ async def _refused(rig, label: str, tool: str, args: Dict[str, Any]) -> Optional
     return None
 
 
-async def register(rig, label: str, admin_label: str, tag: str, owners: List[Tuple[str, str]]) -> str:
+async def register(rig, label: str, admin_label: str, tag: str, owners: List[Tuple[str, str]], *, name: Optional[str] = None,
+                   email: Optional[str] = None) -> str:
     """A developer of the flow's own on `label`'s frame; its rig label (`<label>~<marker>`). Appended to `owners`
     (label, password) at once, so `retire` reaches it even if a later step fails."""
     # V0664 (session-lead seq 4292): an account is written only where the target ITSELF states "sandbox" (its
@@ -61,8 +62,8 @@ async def register(rig, label: str, admin_label: str, tag: str, owners: List[Tup
     if not stated:
         raise PreconditionUnmet(f"{label} is not a stated sandbox ({why}): this suite registers no developer there")
     marker = uuid.uuid4().hex[:10]
-    name = f"{tag}-own-{marker}"
-    email = f"{name}@fedsuite-probe.dev"
+    name = name or f"{tag}-own-{marker}"           # 87-TS: the treaty suite gives its account values nothing else carries
+    email = email or f"{name}@fedsuite-probe.dev"
     password = f"FedSuiteOwn!{uuid.uuid4().hex}"
     code, resp = -1, None
     for _ in range(3):

@@ -42,6 +42,7 @@ import httpx
 from sqlalchemy import select, update as sa_update
 
 from .. import models
+from ..core import peer_reader
 from ..database import get_db_context
 from .leader import try_acquire_leadership, get_redis
 from . import vitals as _vitals
@@ -216,7 +217,7 @@ async def _get_agent_jwt(canary: models.CanaryAgent) -> str:
     if cached and cached[1] > now + datetime.timedelta(minutes=5):
         return cached[0]
 
-    async with httpx.AsyncClient(timeout=CANARY_RUNNER_HTTP_TIMEOUT_SEC) as client:
+    async with peer_reader.client("canary_agent_token", cls="A1", mode="operator", timeout=CANARY_RUNNER_HTTP_TIMEOUT_SEC) as client:
         r = await client.post(
             f"{canary.registry_url}/api/v1/auth/agent/token",
             headers={"Content-Type": "application/x-www-form-urlencoded"},
@@ -551,8 +552,8 @@ async def _fire_transfer(
                 else:
                     mtls_attempted = True
                     t_mtls_start = (await _now_utc()).timestamp()
-                    async with httpx.AsyncClient(
-                        timeout=CANARY_RUNNER_HTTP_TIMEOUT_SEC, **cert_config
+                    async with peer_reader.client(
+                        "canary_fire_mtls", cls="A1", mode="operator", timeout=CANARY_RUNNER_HTTP_TIMEOUT_SEC, **cert_config
                     ) as mclient:
                         mr = await mclient.post(
                             mtls_url,
@@ -594,7 +595,8 @@ async def _fire_transfer(
                         return out
                     mtls_failure_reason = f"http_{mr.status_code}"
             except (httpx.ConnectError, httpx.ReadTimeout, ssl.SSLError) as exc:
-                mtls_failure_reason = type(exc).__name__
+                # a call past the reader's total time is the read timeout it was before the call had one
+                mtls_failure_reason = "ReadTimeout" if getattr(exc, "reason", "") == "too_slow" else type(exc).__name__
             except Exception as exc:  # noqa: BLE001
                 mtls_failure_reason = type(exc).__name__
                 logger.warning(
@@ -613,7 +615,7 @@ async def _fire_transfer(
 
     t_start = fired_at.timestamp()
     try:
-        async with httpx.AsyncClient(timeout=CANARY_RUNNER_HTTP_TIMEOUT_SEC) as client:
+        async with peer_reader.client("canary_fire_bearer", cls="A1", mode="operator", timeout=CANARY_RUNNER_HTTP_TIMEOUT_SEC) as client:
             r = await client.post(
                 bearer_url,
                 headers={
@@ -972,7 +974,7 @@ async def _dispatch_remote(rp) -> None:
                 while True:
                     attempt += 1
                     try:
-                        async with _httpx.AsyncClient(**client_config) as c:
+                        async with peer_reader.client("canary_dispatch_remote", cls="A1", mode="row", **client_config) as c:
                             r = await c.post(url, json={
                                 "remote_path_id": rp.remote_path_id, "test_id": test_id,
                             })

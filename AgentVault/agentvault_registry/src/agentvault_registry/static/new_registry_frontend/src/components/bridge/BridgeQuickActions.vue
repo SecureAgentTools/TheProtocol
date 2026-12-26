@@ -33,7 +33,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useAuthStore } from '@/stores/auth'
 import { useStakingStore } from '@/stores/staking'
 import { tegApi } from '@/services/api/teg'
-import { answeredAgain, failedSendOutcome, SendKey, sendReference } from '@/services/money/sendOutcome'
+import { answeredAgain, failedSendOutcome, SendKey, sendReference, unknownOutcomeText } from '@/services/money/sendOutcome'
 import { routeCameBackSentence, wholeLedgerRefusalSentence } from '@/services/api/ledgerRefusal'
 import { newIdempotencyKey } from '@/services/api/idempotencyKey'
 import { fundAgentLocal } from '@/services/api/command'
@@ -393,7 +393,7 @@ async function onConfirm(p: { amount: string; reason: string }): Promise<void> {
   } catch (e: any) {
     if (key === 'send' && failedSendOutcome(e) === 'unknown') {
       // the value may have moved: the key stays, so pressing send again cannot pay twice
-      say(false, t('bridge.qa.unknownOutcome', 'The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice.'))
+      say(false, unknownOutcomeText(t('bridge.qa.unknownOutcome', 'The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice.'), e))
       return
     }
     if (key === 'send') sendKey.answered()

@@ -59,12 +59,8 @@ class _Db:
         sql = str(stmt)
         if "peer_registries" in sql:
             return _Res([])
-        if "full_total" in sql:
-            return _Res(self.page_rows)
-        if "GROUPING SETS" in sql:
-            return _Res([dict(f) for f in FACETS])
-        if "jsonb_array_elements_text" in sql:
-            return _Res([])
+        if "full_total" in sql:   # an empty page answers ONE row, no card, that carries the facets of the population (V0688 87-SE)
+            return _Res(self.page_rows or [{"agent_did": None, "full_total": None, "facets_json": [dict(f) for f in FACETS], "tags_json": []}])
         return _Res([])
 
 

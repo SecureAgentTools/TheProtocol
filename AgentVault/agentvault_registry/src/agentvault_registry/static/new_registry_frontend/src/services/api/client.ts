@@ -140,6 +140,7 @@ function setupRetry(instance: AxiosInstance) {
 
 import { marketPath } from './tier'
 import { wholeLedgerRefusalSentence } from './ledgerRefusal'
+import { detailInWords } from './refusal'
 import { actsAsAgent, asksAboutSession, type SentTier } from './authTiers'
 
 function explicitAuthorization(requestConfig: AxiosRequestConfig): string | null {
@@ -382,6 +383,14 @@ apiClient.interceptors.response.use(
       // Also surface the headers context (e.g., X-Verification-Required) so
       // call sites can branch on response shape without reaching deep into
       // body.error.context.headers.
+      // V0688 87-FU: a detail the registry raised as an OBJECT arrives as text with braces; every view that shows `detail` as it came
+      // would show that text. It becomes the object's own sentence here, once, and the structure stays on `detailObject` for the readers
+      // that branch on its fields (services/api/refusal.ts serverRefusal).
+      const said = detailInWords(data.detail)
+      if (said) {
+        data.detailObject = said.object
+        data.detail = said.words
+      }
       const wrappedHeaders = data?.error?.context?.headers
       if (wrappedHeaders && data.contextHeaders == null) {
         data.contextHeaders = wrappedHeaders

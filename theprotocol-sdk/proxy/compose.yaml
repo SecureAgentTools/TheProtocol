@@ -20,6 +20,10 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # for a key in this box's TPM 2.0 (README, "A key in a chip"): the device, and the group that may use it, as a number
+    # (stat -c %g /dev/tpmrm0)
+    # devices: ["/dev/tpmrm0"]
+    # group_add: ["${TPM_GROUP}"]
 
 volumes:
   proxy-state: {}

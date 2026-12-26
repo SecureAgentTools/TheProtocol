@@ -28,6 +28,7 @@ class AgentReinstatedReactor(EventStoreReactor):
     event_type = "AgentReinstated"
     leader_key = "reactor_agent_reinstated"
     name = "AgentReinstated"
+    reads_foreign = True  # 87-ES2: a peer's reinstatement of an agent lifts that block on this frame's TEG and on the remote frames
 
     async def handle_event(self, event_data: dict) -> None:
         target_did = (

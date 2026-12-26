@@ -222,13 +222,66 @@ def test_the_refusal_sentence_is_the_old_one_with_every_switch_off_and_names_wha
     assert "audit grants" not in _refused("GET", "/api/v1/federation/agent-cards").detail
 
 
-@pytest.mark.parametrize("act_env", ["TREATY_CONTRACTS_MODE", "TREATY_A2A_MODE"])
+@pytest.mark.parametrize("act_env", ["TREATY_A2A_MODE"])
 def test_an_act_whose_switch_is_on_but_that_has_no_route_yet_is_not_named_as_something_a_partner_may_call(partners, monkeypatch, act_env):
     monkeypatch.setenv(act_env, "on")
     assert ta.scope_sentence() == "the licence reads, the registry card and its picture, and the FX ledger read"
     assert "Guild" not in _refused("GET", "/api/v1/federation/agent-cards").detail
     monkeypatch.setenv("TREATY_AUDIT_GRANTS_MODE", "on")
     assert ta.scope_sentence().endswith("and the routes of audit grants")           # the act that has a route is still named
+
+
+CONTRACT_ROUTES = (("GET", "/api/v1/federation/contract-courier"), ("GET", "/api/v1/federation/contract-digest"),
+                   ("GET", "/api/v1/federation/contracts-for-peer"), ("POST", "/api/v1/federation/contract-command"))
+
+
+def test_the_contracts_act_opens_the_four_calls_the_two_registries_of_a_contract_make_and_no_other(monkeypatch):
+    """V0688 87-TC: the four federation routes of a contract (routers/contract_federation) are the contracts act's; the contract's own routes for
+    people and agents, and the other acts' routes, are not."""
+    assert ta.ACT_ROUTES[ta.CONTRACTS] == CONTRACT_ROUTES
+    for mode in ("off", ""):
+        monkeypatch.setenv("TREATY_CONTRACTS_MODE", mode)
+        assert [ta.route_act(m, p) for m, p in CONTRACT_ROUTES] == [None] * 4, mode
+    for mode in ("on", "closing"):
+        monkeypatch.setenv("TREATY_CONTRACTS_MODE", mode)
+        assert [ta.route_act(m, p) for m, p in CONTRACT_ROUTES] == ["contracts"] * 4, mode
+        assert ta.route_act("GET", "/api/v1/federation/contract-courier/") == "contracts", "a trailing slash is dropped"
+        assert ta.route_act("POST", "/api/v1/federation/contract-courier") is None, "the method is exact"
+        assert ta.route_act("GET", "/api/v1/federation/contract-command") is None
+        assert ta.route_act("GET", "/api/v1/federation/contract-digestive") is None, "a path that only begins like an allowed one is refused"
+        assert ta.route_act("GET", "/api/v1/contracts/v2") is None and ta.route_act("POST", "/api/v1/contracts/v2/ctr_1/accept") is None
+        assert ta.route_act("GET", "/api/v1/federation/guild/board") is None, "another act's route stays that act's"
+
+
+def test_a_partner_reads_that_contracts_are_open_once_the_switch_is_on_or_closing(partners, monkeypatch):
+    for mode, named in (("off", False), ("closing", True), ("on", True)):
+        monkeypatch.setenv("TREATY_CONTRACTS_MODE", mode)
+        assert ta.scope_sentence().endswith("and the routes of contracts") is named, mode
+        assert ("contracts" in _refused("GET", "/api/v1/federation/agent-cards").detail) is named, mode
+
+
+def test_the_contracts_counter_is_the_function_the_reservations_export():
+    from agentvault_registry.services import cross_root_reservations as crr
+    dotted = ta.OPEN_ITEM_COUNTERS[ta.CONTRACTS]
+    module, _, attr = dotted.partition(":")
+    assert module == "agentvault_registry.services.cross_root_reservations" and callable(getattr(crr, attr))
+    assert ta._resolve(dotted) is crr.count_open_contracts
+
+
+def test_each_acts_counter_asks_for_its_own_act(monkeypatch):
+    """The counters are three thin functions over one `count_open`: each must name its own act, or a partner's open contracts are read as open
+    Guild orders (and the end of a treaty waits on the wrong list)."""
+    from agentvault_registry.services import cross_root_reservations as crr
+    asked = []
+
+    async def fake_count_open(db, frames, act):
+        asked.append((tuple(frames), act))
+        return 7
+    monkeypatch.setattr(crr, "count_open", fake_count_open)
+    for act, fn in ((ta.GUILD, crr.count_open_guild), (ta.A2A, crr.count_open_a2a), (ta.CONTRACTS, crr.count_open_contracts)):
+        asked.clear()
+        assert asyncio.run(fn(object(), ["frame.one"])) == 7
+        assert asked == [(("frame.one",), act)], act
 
 
 def test_every_acts_routes_are_whole_path_patterns_with_an_upper_case_method():

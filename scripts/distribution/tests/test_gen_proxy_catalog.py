@@ -106,7 +106,7 @@ def test_the_vectors_file_the_console_gets_is_the_one_the_sdk_tests_read(av):
 # five sections, the command block of "Try it locally", the row of the recipes table, proxy.yaml as its file text).
 
 RECIPES = STACK / "theprotocol-sdk" / "proxy" / "recipes"
-IDS = ["bazaar", "dynamo", "foundry_line", "hansa", "keystone", "lyceum", "meridian", "scrivener", "trunk"]
+IDS = ["bazaar", "dynamo", "foundry_line", "hansa", "keystone", "lyceum", "meridian", "press_cell", "scrivener", "trunk"]
 
 
 def test_write_makes_the_recipes_file_from_the_sdks_recipes(av):

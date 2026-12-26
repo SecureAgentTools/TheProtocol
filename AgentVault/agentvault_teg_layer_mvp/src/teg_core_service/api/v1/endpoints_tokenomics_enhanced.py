@@ -19,6 +19,7 @@ from starlette.status import HTTP_403_FORBIDDEN, HTTP_404_NOT_FOUND, HTTP_400_BA
 from ...api.auth import get_current_agent
 from ...core.config import get_settings
 from ...database.db_session import get_db
+from ...database.row_locks import lock_profile, locking, releases_locks
 from ...database.models import (
     AgentTEGProfile, TEGTransaction, TransactionStatus, TransactionType,
     TEGRewardDistribution, TEGRewardConfig, StakingRewardDistribution,
@@ -571,6 +572,7 @@ async def get_apy_tiers(
     response_model=RewardsClaimResponse,
     summary="Claim all pending rewards"
 )
+@releases_locks
 async def claim_rewards(
     current_agent: str = Security(get_current_agent),
     db: Session = Depends(get_db)
@@ -585,9 +587,7 @@ async def claim_rewards(
     caller before the rewards logic even ran. Load the profile row explicitly
     (same pattern as unstake below).
     """
-    agent_profile = db.query(AgentTEGProfile).filter(
-        AgentTEGProfile.agent_id == current_agent
-    ).first()
+    agent_profile = lock_profile(db, current_agent)
     if not agent_profile:
         raise HTTPException(
             status_code=404,
@@ -760,6 +760,7 @@ class UnstakeResponse(BaseModel):
     response_model=StakeResponse,
     summary="Stake tokens for rewards"
 )
+@releases_locks
 async def stake_tokens(
     request: StakeRequest,
     current_agent = Security(get_current_agent),
@@ -776,9 +777,7 @@ async def stake_tokens(
     from ...database.models import Stake
     
     # Get agent profile
-    agent = db.query(AgentTEGProfile).filter(
-        AgentTEGProfile.agent_id == current_agent
-    ).first()
+    agent = lock_profile(db, current_agent)
     
     if not agent:
         raise HTTPException(
@@ -851,6 +850,7 @@ async def stake_tokens(
     response_model=UnstakeResponse,
     summary="Unstake tokens"
 )
+@releases_locks
 async def unstake_tokens(
     request: UnstakeRequest,
     current_agent = Security(get_current_agent),
@@ -868,13 +868,13 @@ async def unstake_tokens(
     from ...database.models import Stake
     
     # Get stake record
-    stake = db.query(Stake).filter(
+    stake = locking(db, db.query(Stake).filter(
         and_(
             Stake.stake_id == request.stake_id,
             Stake.agent_id == current_agent,
             Stake.is_active == True
         )
-    ).first()
+    )).first()
     
     if not stake:
         raise HTTPException(
@@ -899,9 +899,7 @@ async def unstake_tokens(
         )
     
     # Get agent profile
-    agent = db.query(AgentTEGProfile).filter(
-        AgentTEGProfile.agent_id == current_agent
-    ).first()
+    agent = lock_profile(db, current_agent)
     
     if not agent:
         raise HTTPException(

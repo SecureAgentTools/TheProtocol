@@ -62,6 +62,11 @@ async def for_partner_frame(db: Any, peer: Any) -> Dict[str, str]:
         raise StampRefusal(f"this network's partner certificate for {home} does not verify ({why})")
     if ctx.state != "active":
         raise StampRefusal(f"this network's list says {ctx.state or 'nothing'} for its partner certificate for {home}")
+    # V0688 87-FU: the other network's word too. Its own verified list revoking its partner certificate for this network asks this treaty to
+    # drain (the next treaty cycle writes that onto the opt-in row, and no act is opened from then on); until it has, the act is refused here
+    due = fl.drain_due(ctx, root_td=host)
+    if due is not None:
+        raise StampRefusal(f"{due[1]}: it opens no new act")
     # the treaty's own state on this frame (its opt-in row), not the verdict copied onto the peer rows by the next licence cycle: a withdrawal opens
     # no new act from the moment it is made
     opted = fl.treaty_state_of((await fl.newest_opt_ins(db)).get(home))

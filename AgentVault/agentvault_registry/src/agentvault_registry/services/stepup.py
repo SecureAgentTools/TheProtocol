@@ -61,12 +61,14 @@ DEVICE_ONLY_ACTIONS = frozenset({"chat.approval", "device_add", "funds_hold.rele
 # V0683 83-DY: every action type a step-up rail mints a prompt for. Only those rails make such a prompt: the mandate
 # confirmations' create route (routers/liability.create_challenge) refuses each of these by name, and a consumer spends
 # or answers only a prompt without a mandate (is_step_up_prompt). The device-only ones above; a code or a device for
-# placing and renewing a funds hold (services.funds_hold.presence), an agent's credential reset (routers/onboarding), a
+# placing and renewing a funds hold (services.funds_hold.presence), an agent's credential reset (routers/onboarding),
+# switching its client secret off and releasing its own key (routers/agent_key), a
 # binding vote and a commons ballot (services.governance_presence); a device's registration challenge
 # (services.device_enrollment.REGISTER_ACTION); and the ceiling raise (routers/liability), the one mandate prompt a
 # rail of its own mints.
 STEP_UP_ACTIONS = DEVICE_ONLY_ACTIONS | frozenset({
-    "funds_hold.place", "funds_hold.renew", "agent.reset_credentials", "governance.vote", "commons.ballot",
+    "funds_hold.place", "funds_hold.renew", "agent.reset_credentials", "agent.secret_off", "agent.release_own_key",
+    "governance.vote", "commons.ballot",
     "device_register", "cockpit.ceiling_raise"})
 
 # V0683 83-DY: the keys the step-up rails write into a prompt's facts, and the lines the phone and the console show for

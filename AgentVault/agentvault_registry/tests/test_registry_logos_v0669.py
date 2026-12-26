@@ -23,6 +23,7 @@ from PIL import Image
 
 from agentvault_registry import database
 from agentvault_registry.services import card_icons as ci
+from tests import _peer_reader_fakes as fakes
 
 try:
     from agentvault_registry.services import registry_logos as rl
@@ -248,11 +249,9 @@ def test_a_registry_with_no_icon_uploaded_says_so(monkeypatch):
 
 # --- the dial and its answers ------------------------------------------------------------------------------------
 
-_REAL_CLIENT = httpx.AsyncClient      # the module is patched in place: a second _client in one test must wrap the real class, not the first patch
-
-
 def _client(monkeypatch, handler):
-    monkeypatch.setattr(rl.httpx, "AsyncClient", lambda **cfg: _REAL_CLIENT(transport=httpx.MockTransport(handler)))
+    """The peer's connection layer is the handler; the reader's bound (V0688 87-FU2) stays in place over it."""
+    monkeypatch.setattr(rl.peer_reader, "client", fakes.stand_in(handler))
 
 
 class _Lazy(httpx.AsyncByteStream):
@@ -269,7 +268,7 @@ def _lazy_client(monkeypatch, status, gen, headers=None):
     class T(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
             return httpx.Response(status, headers=headers or {}, stream=_Lazy(gen))
-    monkeypatch.setattr(rl.httpx, "AsyncClient", lambda **cfg: _REAL_CLIENT(transport=T()))
+    monkeypatch.setattr(rl.peer_reader, "client", fakes.stand_in(T()))
 
 
 @pytest.mark.parametrize("status,reason", [(404, "not_served"), (405, "not_served"), (500, "unreachable"), (503, "unreachable"), (401, "unreachable")])

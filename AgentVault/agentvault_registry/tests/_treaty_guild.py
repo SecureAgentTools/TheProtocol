@@ -24,7 +24,7 @@ from sqlalchemy import select, text
 from agentvault_registry import models, security, teg_client
 from agentvault_registry.background_tasks import guild_order_reaper
 from agentvault_registry.config import settings
-from agentvault_registry.core import federation_auth, mtls_auth
+from agentvault_registry.core import federation_auth, mtls_auth, peer_reader
 from agentvault_registry.identity import svid_client
 from agentvault_registry.routers import federation_licence as licence_routes, frame_invitations, guild, teg_integration as ti
 from agentvault_registry.services import attestation_signer, cross_root_reservations as crr, federation_licence as fl, guild_live_card, partner_treaty
@@ -46,7 +46,7 @@ D = Decimal
 
 
 # what the Guild's routes read and the models do not declare: these migrations make it
-BY_MIGRATION = ("0118_guild_travel_credentials", "0119_guild_v2_remote_money", "0130_guild_contract_link", "0287_trust_fold_marks")
+BY_MIGRATION = ("0118_guild_travel_credentials", "0119_guild_v2_remote_money", "0130_guild_contract_link", "0287_trust_fold_marks", "0332_guild_remote_work")
 STEPS = "CREATE TABLE IF NOT EXISTS agent_workflow_steps (id BIGSERIAL PRIMARY KEY, workflow_id VARCHAR(40), step_key VARCHAR(64), order_id VARCHAR(40))"   # 0220
 GATEWAY = "ALTER TABLE exchange_gateway_credits ALTER COLUMN status SET DEFAULT 'pending', ALTER COLUMN attempts SET DEFAULT 0"   # 0091
 
@@ -170,6 +170,7 @@ async def guild_world(world, monkeypatch, tmp_path):
     w.theirs.acts_on = {"a2a", "guild"}
     w.there, w.hooks, w.dialled = TheirRegistry(), [], []           # w.dialled: every address called, but this registry's own ledger
     monkeypatch.setattr(httpx, "AsyncClient", _clients(w))
+    monkeypatch.setattr(peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, total_seconds=None, **kw: httpx.AsyncClient(**kw))
     monkeypatch.setattr(ti, "TEG_API_BASE_URL", OWN_BASE)
     monkeypatch.setattr(teg_client, "get_teg_client", lambda: SimpleNamespace(base_url=OWN_BASE, api_prefix="/api/v1", _client=w.wire))
     monkeypatch.setattr(federation_auth, "FEDERATION_INTERNAL_SECRET", SECRET)

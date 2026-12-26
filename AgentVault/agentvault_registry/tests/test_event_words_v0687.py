@@ -364,6 +364,7 @@ MEANT = {
         routers/teg_integration.py _emit_bulk_transfer_events TokensTransferred.memo
         routers/teg_integration.py _fund_agent_from_treasury_internal TokensTransferred.memo
         routers/teg_integration.py _fx_route_1to1_2pc TokensTransferred.memo
+        routers/teg_integration.py fx_route_hop TokensTransferred.memo
         routers/teg_integration.py fx_route_sweep TokensTransferred.memo
         services/reward_funding.py _emit_leg_events TokensTransferred.memo
         services/reward_funding.py fund_reward_via_waterfall TokensTransferred.memo
@@ -409,6 +410,7 @@ MEANT = {
         routers/agent_delegation_api.py delegate_cross_registry AgentXRegDelegationIssued.caveats
         routers/agent_delegation_api.py mint_act_token AgentActTokenMinted.act_as
         routers/agent_delegation_api.py receive_delegation_credential AgentXRegDelegationReceived.caveats
+        routers/agent_mtls.py announce_leaving AgentMtlsRevoked.reason
         routers/consul_admin.py _set_check_mode ComplianceEnforcementModeChanged.check
         routers/consul_admin.py _set_check_mode ComplianceEnforcementModeChanged.idempotency_key
         routers/federation_cli_audit.py receive_cli_audit OperatorCliAction.command
@@ -442,27 +444,6 @@ MEANT = {
         services/agent_cicd_service.py _send_webhook DeploymentWebhookExhausted.last_error
         services/settlement_saga.py record_slash_failed SettlementSlashFailed.error
         services/webhook_service.py _emit_retry_exhausted WebhookRetryExhausted.last_error
-    """,
-    "an address in an event without a typed text: every public answer withholds it": """
-        routers/admin_agents.py _emit_admin_action emit.actor_email
-        routers/admin_developers.py _emit_admin_action emit.actor_email
-        routers/admin_developers.py force_email_verify DeveloperForceEmailVerify.target_email
-        routers/admin_developers.py force_password_reset DeveloperForcePasswordReset.target_email
-        routers/admin_developers.py revoke_api_keys DeveloperRevokeApiKeys.target_email
-        routers/admin_developers.py update_admin_flags DeveloperAdminFlagsChanged.target_email
-        routers/admin_diagnostics.py _run_one CommandCenterProbe.actor
-        routers/agent_mtls.py admin_revoke_agent AgentMtlsRevoked.revoked_by
-        routers/agent_signing_keys_admin.py rotate_signing_key AgentSigningKeyRotated.rotated_by_email
-        routers/cloud_operators.py reconcile_operator_identity OperatorRenamed.actor
-        routers/federation_admission.py complete_admission RegistryFederated.admitted_by
-        routers/federation_disputes.py update_peer_slash_config PeerSlashConfigUpdated.updated_by_email
-        routers/fiat_onramp.py _handle_routed_settle FiatRoutedSettlementInitiated.customer_email
-        routers/funding_requests.py approve_funding_request FundingRequestApproved.approved_by
-        routers/onboarding.py reset_agent_credentials AgentCredentialReset.reset_by_email
-        services/coordinated_suspension.py _ironhand_revoke AgentMtlsRevoked.revoked_by
-        services/diagnostics/actions.py run_action CommandCenterAction.actor
-        services/federation_compliance_monitor.py lift_quarantine RegistryQuarantineLifted.lifted_by
-        services/organization_service.py create_invitation OrganizationMemberInvited.email
     """,
     "data that another function builds, out of ids, codes, times and amounts": """
         background_tasks/federation_sync.py _emit_trust_action emit.*

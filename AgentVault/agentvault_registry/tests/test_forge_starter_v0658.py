@@ -78,7 +78,7 @@ def _download(monkeypatch, card=CARD, template_type=None, ui="https://sbx-alpha.
         monkeypatch.delenv("PUBLIC_UI_URL", raising=False)
         monkeypatch.setattr(B, "credential_home_url", lambda: None)
     agent = SimpleNamespace(did=DID, creator_developer_id=7, client_id=CLIENT_ID,
-                            hashed_client_secret=hash_password(SECRET))
+                            hashed_client_secret=hash_password(SECRET), secret_off_at=None)
     row = SimpleNamespace(name=card.get("name", "My Agent"), card_data=card)
     kw = {} if template_type is None else {"template_type": template_type}
     req = B.BundleRequest(agent_did=DID, client_id=CLIENT_ID, client_secret=SECRET, **kw)

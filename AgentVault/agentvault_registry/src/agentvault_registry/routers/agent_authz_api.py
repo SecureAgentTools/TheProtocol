@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
+from agentvault_registry.identifiers import is_kept_account
 from agentvault_registry.database import get_db
 from agentvault_registry.security import get_current_agent, get_current_developer, require_admin_flag, admin_credential
 from agentvault_registry.agent_authz import (
@@ -83,7 +84,7 @@ async def _load_owned_agent(db: AsyncSession, did: str, dev: models.Developer) -
     ), {"did": did})).first()
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Agent not found")
-    if not (admin_credential(dev) or row.creator_developer_id == dev.id):   # §POCKETPAIR
+    if not (admin_credential(dev) or (row.creator_developer_id == dev.id and not is_kept_account(row.did))):   # §POCKETPAIR; V0688 88-LN: no kept account
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not your agent")
     return row  # row-like; only .did/.status/.creator_developer_id used
 

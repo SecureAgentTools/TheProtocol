@@ -281,6 +281,138 @@
    ],
    "added": "V0672",
    "note": "The cockpit desk on."
+  },
+  {
+   "key": "CHAT_SESSION_INVITES_ENABLED",
+   "value": "true",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "Whoever connects an agent to the chat gets a one-time invite that sets it up."
+  },
+  {
+   "key": "DECLARED_LINKS_ENABLED",
+   "value": "true",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "A person with accounts on two registries can say that both are theirs; it counts once both sides have confirmed it."
+  },
+  {
+   "key": "WORK_ITEMS_ENABLED",
+   "value": "true",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "One list of a person's work, orders and contracts together."
+  },
+  {
+   "key": "AUDIT_GRANTS_MODE",
+   "value": "on",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "An owner can let an outside auditor read their own records for a time, and take it back."
+  },
+  {
+   "key": "GUILD_ACCEPTANCE_MODE",
+   "value": "on",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "An order can name a test before anyone bids; it pays only when the work passes it."
+  },
+  {
+   "key": "TRACK_RECORD_SPLIT_MODE",
+   "value": "on",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "A track record shows work for related parties apart from work for others (with TRUST_FOLD_MODE)."
+  },
+  {
+   "key": "TRUST_FOLD_MODE",
+   "value": "on",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "Only work for others raises trust (with TRACK_RECORD_SPLIT_MODE)."
+  },
+  {
+   "key": "GUILD_MINTS_CONTRACTS",
+   "value": "true",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "An awarded order also appears among a person's contracts, with its payments."
+  },
+  {
+   "key": "ORG_AGENT_COMMISSION_ENABLED",
+   "value": "true",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "An organization can let one of its agents post and pay orders from the organization's funds, within limits it sets (first of the three organization switches)."
+  },
+  {
+   "key": "ORG_WORKFLOWS_ENABLED",
+   "value": "true",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "An organization can run a chain of orders (needs ORG_AGENT_COMMISSION_ENABLED)."
+  },
+  {
+   "key": "ORG_DOOR_PERMITS_ENABLED",
+   "value": "true",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "Such an agent can give a helper agent a smaller permit (needs ORG_AGENT_COMMISSION_ENABLED)."
+  },
+  {
+   "key": "CHAT_APPROVAL_PLANS",
+   "value": "on",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
+   ],
+   "added": "V0688",
+   "note": "One card can carry a plan of two to twelve steps; steps that touch production stay excluded. Always `on` on an operator, never `production`."
   }
  ],
  "derived": [

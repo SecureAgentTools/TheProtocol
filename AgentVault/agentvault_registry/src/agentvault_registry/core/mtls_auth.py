@@ -439,8 +439,9 @@ async def refresh_peer_trust_domains(*, fetch=_fetch_peer_rows, now=time.monoton
         _PEER_TRUST_LAST_ERROR = ""
         _PEER_TRUST_EVER_READ = True
     except Exception as exc:  # the last set stands; a registry with no database is not a registry that trusts nobody new
-        _PEER_TRUST_LAST_ERROR = f"{type(exc).__name__}: {str(exc)[:160]}"
-        logger.warning(f"[mtls-auth] peer trust domains not refreshed, keeping {len(_PEER_TRUST_DOMAINS)}: {_PEER_TRUST_LAST_ERROR}")
+        # V0688 87-FU: the public verdicts route answers with this; the type of the error says what kind of read failed, its words stay in the log
+        _PEER_TRUST_LAST_ERROR = type(exc).__name__
+        logger.warning(f"[mtls-auth] peer trust domains not refreshed, keeping {len(_PEER_TRUST_DOMAINS)}: {type(exc).__name__}: {str(exc)[:160]}")
     return _PEER_TRUST_DOMAINS
 
 
@@ -1069,6 +1070,14 @@ async def require_vouched_peer_cert(request: Request) -> None:
     reaches them; the licence stays the route's own check, the certificate is the second factor."""
     if not forwarded_cert_vouched(request.headers):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=OPERATOR_LANE_REFUSAL)
+    # 87-TS: the certificate the terminator vouched for meets the same reader as every other door of the federation lane: the binding to a CA of its
+    # own trust domain (a partner root's CA can sign a certificate that names OUR trust domain, and the gateway's flat bundle holds every federated
+    # root), the trust set and the treaty's route list, in that order and with those words, BEFORE the route's own licence check. While nothing is
+    # held, opted in to or partnered (binding_on() is false) nothing is parsed and the guard is the vouching alone, as before.
+    await refresh_peer_trust_domains()
+    await refresh_binding_holds()
+    if binding_on():
+        await get_client_spiffe_id(request)
 
 
 def forwarded_client_cert(headers) -> Optional[str]:

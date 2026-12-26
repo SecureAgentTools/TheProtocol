@@ -1059,6 +1059,26 @@ def wait(desc: str, fn, tries: int, sleep: float) -> bool:
     log(f"federate: {desc}: TIMEOUT"); return False
 
 
+RATES_WAIT_TRIES, RATES_WAIT_SLEEP = 60, 10     # V0688 87-FU: ten minutes (it was five: a fresh frame had its rates after about six and a half)
+CARD_PULL_EVERY = 6                              # a sync is asked for again every sixth try, once a minute
+
+
+def rates_wait_fn(rates, pull):
+    """V0688 87-FU: what the wait for a frame's first exchange rates runs on each try. The rates exist once the frame has read its peer's card, and the
+    scheduled read of a fresh frame came after about six and a half minutes (86-NW's check, run 1: the old five-minute wait ended first), so the sync is asked
+    for on the first try and again every minute, as the nightly pair's card pull does, and the line says what is being waited for. `pull` never raises."""
+    state = {"n": 0}
+
+    def fn():
+        n = state["n"]
+        state["n"] += 1
+        if n % CARD_PULL_EVERY == 0:
+            pull()
+        ok, detail = rates()
+        return ok, detail if ok else f"the peer's card is read first, then the rates come: {detail}"
+    return fn
+
+
 def _code(url: str, timeout: int = 8) -> int:
     st, _ = http("GET", url, timeout=timeout); return st
 
@@ -1531,8 +1551,14 @@ def run(args, ctx, meta, ports: Dict[str, int], log_fn=None) -> Dict[str, Any]:
                 st, r = http("GET", f"{base(f)}/api/v1/teg/fx/rates", timeout=30)
                 ok = isinstance(r, dict) and bool(r.get("available"))
                 return ok, f"{f['name']} available={r.get('available') if isinstance(r, dict) else st} pairs={len(r.get('pairs') or []) if isinstance(r, dict) else 0}"
+            toks = {me["name"]: my_tok, peer["name"]: peer_tok}
+
+            def pull(f):
+                st, _r = http("POST", f"{base(f)}/api/v1/federation/sync/trigger", {"cascade": False}, headers=hdr(toks[f["name"]]), timeout=30)
+                _log(f"federate: [{f['name']}] card sync asked for: HTTP {st}")
             for f in (me, peer):
-                if not wait(f"{f['name']} /fx/rates", lambda f=f: rates(f), 30, 10):
+                if not wait(f"{f['name']} /fx/rates (its first read of the peer's card, then the rates; up to {RATES_WAIT_TRIES * RATES_WAIT_SLEEP // 60} minutes)",
+                            rates_wait_fn(lambda f=f: rates(f), lambda f=f: pull(f)), RATES_WAIT_TRIES, RATES_WAIT_SLEEP):
                     raise SystemExit(f"federate: {f['name']} never answered /fx/rates available:true")
         else:
             _log("federate: FX pool not armed (a router DID is missing on one side) — the pair federates without FX")

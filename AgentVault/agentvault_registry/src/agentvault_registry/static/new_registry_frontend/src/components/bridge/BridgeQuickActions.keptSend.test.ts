@@ -82,6 +82,25 @@ describe("the quick send's key when an answer is lost", () => {
     expect(keysAsked()).toEqual(['key-1', 'key-1'])
   })
 
+  it("V0688 87-FU: an answer with the registry's own sentence shows it beside the outcome, and the key still stays", async () => {
+    const SAID = 'The ledger of the receiving network could not be read: nothing was moved.'
+    h.smartSend = vi.fn().mockRejectedValueOnce(answered(503, SAID)).mockResolvedValueOnce(again())
+    const w = await bar()
+    const said = await press(w)
+    expect(said).toContain('may have gone through')
+    expect(said, "the registry's sentence stands beside it").toContain(SAID)
+    await press(w)
+    expect(keysAsked(), 'the classification is the same: the key stays').toEqual(['key-1', 'key-1'])
+  })
+
+  it('V0688 87-FU: an answer with no sentence of its own adds nothing', async () => {
+    h.smartSend = vi.fn().mockRejectedValueOnce(lost())
+    const w = await bar()
+    const said = await press(w)
+    expect(said).toContain('may have gone through')
+    expect(said.trim().endsWith('never pays twice.')).toBe(true)
+  })
+
   it('control: a first answer names its reference and does not say it was given again', async () => {
     h.smartSend = vi.fn().mockResolvedValueOnce(first())
     const w = await bar()

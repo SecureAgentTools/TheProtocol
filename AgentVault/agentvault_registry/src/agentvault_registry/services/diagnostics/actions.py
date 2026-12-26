@@ -54,7 +54,7 @@ def _result(
 # ─── individual actions ─────────────────────────────────────────────────
 
 
-async def nginx_reload(target: dict, probe, dry_run: bool, actor: Optional[str]) -> ActionResult:
+async def nginx_reload(target: dict, probe, dry_run: bool, actor: Optional[int]) -> ActionResult:
     container = target.get("containers", {}).get("nginx_federation")
     # §MCPTEST30 (V0562): this registry itself (an operator registry lists itself as "operator") is never acted on here
     if target.get("role") != "operator" or target.get("self"):
@@ -119,7 +119,7 @@ async def nginx_reload(target: dict, probe, dry_run: bool, actor: Optional[str])
     )
 
 
-async def teg_restart(target: dict, probe, dry_run: bool, actor: Optional[str]) -> ActionResult:
+async def teg_restart(target: dict, probe, dry_run: bool, actor: Optional[int]) -> ActionResult:
     """Restart this frame's own operator's TEG through the operator lifecycle's one rule, restart_cloud_service: the
     frame runner when OPERATOR_LIFECYCLE_VIA=runner, the registry's own compose restart otherwise (the operator page's
     restart). §F6 group 4 (2026-09-27): it used `docker restart` on the container and then joined it to Frame A's
@@ -203,7 +203,7 @@ async def run_action(
     target: dict,
     probe,
     dry_run: bool,
-    actor: Optional[str],
+    actor: Optional[int],
 ) -> ActionResult:
     """Run a registered action, emit audit event, return ActionResult."""
     entry = _ACTIONS.get(action_id)
@@ -234,7 +234,7 @@ async def run_action(
         status=result.status,
         dry_run=dry_run,
         summary=result.summary,
-        actor_email=actor,
+        actor_developer_id=actor,
     )
     logger.info(
         f"[diag-action] {action_id}@{target['operator_id']} "

@@ -57,10 +57,10 @@ describe('the proxy overview', () => {
     expect(w.find('[data-testid=px-plugin-action-attestation]').exists()).toBe(true)
   })
 
-  it('shows the nine recipes, each with its blueprint, its commands and its spec', () => {
+  it('shows the ten recipes, each with its blueprint, its commands and its spec', () => {
     const w = mountIt()
-    const blueprintOf: Record<string, string> = { foundry_line: 'foundry' }   // a recipe folder not named for its blueprint
-    for (const id of ['bazaar', 'dynamo', 'foundry_line', 'hansa', 'keystone', 'lyceum', 'meridian', 'scrivener', 'trunk']) {
+    const blueprintOf: Record<string, string> = { foundry_line: 'foundry', press_cell: 'foundry' }   // a recipe folder not named for its blueprint; the press cell is a second recipe of the foundry line
+    for (const id of ['bazaar', 'dynamo', 'foundry_line', 'hansa', 'keystone', 'lyceum', 'meridian', 'press_cell', 'scrivener', 'trunk']) {
       expect(w.find(`[data-testid=px-recipe-${id}]`).exists(), id).toBe(true)
       expect(JSON.parse(w.find(`[data-testid=px-recipe-bp-${id}]`).attributes('data-to')!)).toEqual({ name: 'blueprint-detail', params: { id: blueprintOf[id] ?? id } })
       expect(w.find(`[data-testid=px-recipe-cmds-${id}]`).text()).toMatch(/^tp-proxy validate/)

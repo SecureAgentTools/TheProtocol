@@ -54,7 +54,7 @@ def _call(monkeypatch, tmp_path, secret, made):
 
     monkeypatch.setattr(B.zipfile, "ZipFile", spy)
     agent = SimpleNamespace(did=DID, creator_developer_id=7, client_id="agent-own-client",
-                            hashed_client_secret=hash_password(SECRET))
+                            hashed_client_secret=hash_password(SECRET), secret_off_at=None)
     card = SimpleNamespace(name="Bundle Agent", card_data={"name": "Bundle Agent", "did": DID})
     req = B.BundleRequest(agent_did=DID, client_id="agent-own-client", client_secret=secret, template_type="minimal")
     return asyncio.run(B.download_bundle(req, current_developer=SimpleNamespace(id=7), db=_Db(agent, card)))

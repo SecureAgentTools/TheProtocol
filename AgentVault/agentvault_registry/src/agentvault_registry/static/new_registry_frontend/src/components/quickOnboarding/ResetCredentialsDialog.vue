@@ -36,7 +36,7 @@
         <form v-if="phase !== 'done'" class="qo-dlg__body" novalidate @submit.prevent="submit">
           <div :id="`${uid}-desc`" class="qo-dlg__effect">
             <p>{{ t('quickOnboarding.reset.effect1', 'A reset issues a new client ID and a new client secret. The current pair stops working at once: every program that signs in as this agent needs the new one.') }}</p>
-            <p>{{ t('quickOnboarding.reset.effect2', 'Sessions it already opened run until they expire. Nothing else about the agent changes: its DID, its card and its balance stay as they are.') }}</p>
+            <p>{{ t('quickOnboarding.reset.effect2', 'Sessions it already opened end as well: each program signs in again with the new pair. Nothing else about the agent changes: its DID, its card and its balance stay as they are.') }}</p>
             <p>{{ t('quickOnboarding.reset.effect3', 'The registry allows three reset attempts an hour from one address.') }}</p>
           </div>
           <div class="qo-dlg__field">

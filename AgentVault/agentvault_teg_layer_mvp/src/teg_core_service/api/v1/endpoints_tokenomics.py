@@ -39,6 +39,7 @@ from ...api.auth import get_current_agent
 from ...core.config import get_settings
 from ...core.error_handling import TEGException, ErrorCode
 from ...database.db_session import get_db
+from ...database.row_locks import lock_profile, releases_locks
 from ...database.models import AgentTEGProfile, TEGTransaction, TransactionStatus
 # from ...database.crud import AgentCRUD  # Not needed for this implementation
 from pydantic import BaseModel, Field
@@ -238,6 +239,7 @@ async def get_locked_balance(
         403: {"description": "Forbidden - Invalid service token"},
     }
 )
+@releases_locks
 async def lock_tokens(
     http_request: Request,
     request: TokenLockRequest,
@@ -277,7 +279,7 @@ async def lock_tokens(
         )
     
     # Get agent from database
-    agent = db.query(AgentTEGProfile).filter(AgentTEGProfile.agent_id == request.agent_did).first()
+    agent = lock_profile(db, request.agent_did)   # the balance checked and changed is the one under the row's lock
     if not agent:
         # W2 guard (2026-05-05): refuse cross-frame profile creation.
         from ...database.home_frame_resolver import check_home_or_raise
@@ -292,7 +294,7 @@ async def lock_tokens(
         )
         db.add(agent)
         db.commit()
-        db.refresh(agent)
+        agent = lock_profile(db, request.agent_did)
     
     # Check sufficient available balance
     if agent.token_balance < request.amount:
@@ -367,6 +369,7 @@ async def lock_tokens(
         403: {"description": "Forbidden - Invalid service token"},
     }
 )
+@releases_locks
 async def unlock_tokens(
     http_request: Request,
     request: TokenUnlockRequest,
@@ -406,7 +409,7 @@ async def unlock_tokens(
         )
     
     # Get agent from database
-    agent = db.query(AgentTEGProfile).filter(AgentTEGProfile.agent_id == request.agent_did).first()
+    agent = lock_profile(db, request.agent_did)
     if not agent:
         raise HTTPException(
             status_code=HTTP_404_NOT_FOUND,

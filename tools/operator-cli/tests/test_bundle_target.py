@@ -79,3 +79,18 @@ def test_dry_run_makes_no_call(stack, tmp_path, argv):
     r = CliRunner().invoke(app, ["--config", str(env), "--dry-run", "bundle", *argv, "--api-key", "avreg_x"])
     assert r.exit_code == 0, r.output
     assert "DRY-RUN" in r.output and "127.0.0.1:8750" in r.output and asked == []
+
+
+def test_a_restore_shows_a_new_agents_secret_and_says_which_agent_keeps_its_own(stack, tmp_path, monkeypatch):
+    """V0688: an agent that was replaced (--conflict overwrite) comes without a secret."""
+    env, _ = stack
+    tpb = tmp_path / "x.tpb"
+    tpb.write_bytes(b"x")
+    monkeypatch.setattr(bundle, "_cmd_restore", lambda *a, **k: {"success": True, "warnings": [], "errors": [], "produced_agents": [
+        {"did": "did:theprotocol:new", "client_id": "agent_1", "client_secret": "its-secret", "replaced": False},
+        {"did": "did:theprotocol:kept", "client_id": "agent_2", "client_secret": None, "replaced": True}]})
+    r = CliRunner().invoke(app, ["--config", str(env), "bundle", "restore", str(tpb), "--conflict", "overwrite", "--api-key", "avreg_x"])
+    assert r.exit_code == 0, r.output
+    new, kept = r.output.split("did:theprotocol:kept")
+    assert "its-secret" in new and "shown ONCE" in new
+    assert "unchanged, the agent keeps its credentials" in kept and "None" not in kept and "shown ONCE" not in kept

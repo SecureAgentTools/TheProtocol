@@ -108,7 +108,7 @@ async def _b_pulls(b, payload, monkeypatch):
             assert url == "https://a.example:8443/api/v1/federation/registry-cards", url
             return _Resp()
     monkeypatch.setattr(fs, "AsyncSessionLocal", b)
-    monkeypatch.setattr(fs.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(fs.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: _Client(**cfg))
     monkeypatch.setattr(fs.svid_client, "get_client_cert_config", lambda **kw: {"verify": False})
     async with b() as s:
         parents = (await s.execute(select(models.PeerRegistry).where(models.PeerRegistry.name == "a"))).scalars().all()

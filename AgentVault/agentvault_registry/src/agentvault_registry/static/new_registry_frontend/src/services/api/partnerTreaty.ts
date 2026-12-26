@@ -124,6 +124,8 @@ export interface Treaty {
   /** V0687 87-TG: the Guild orders awarded between the two networks and not paid yet, by whose board they stand on: `here`, ours with a worker over
    *  there; `there`, theirs with a worker here (null: that side could not be read) */
   guild_work?: { here: number | null; there: number | null } | null
+  /** V0688 87-TC: contracts of this registry with a provider over there, and the rooms kept here for theirs (one for each milestone) */
+  contract_work?: { here: number | null; there: number | null } | null
 }
 
 export interface PartnersStatus {

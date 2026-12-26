@@ -19,6 +19,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests import _peer_reader_fakes as fakes
 from agentvault_registry.core import mtls_auth, parent_lane
 
 LANE = "https://eu.theprotocol.cloud:8443"
@@ -134,6 +135,7 @@ def test_the_aliases_exist_with_the_guard_on_every_one():
         "/api/v1/federation/ironhand/register-agent-proxy": (["POST"], True),
         "/api/v1/federation/ironhand/mint-agent-proxy": (["POST"], True),
         "/api/v1/federation/ironhand/delete-agent-proxy": (["POST"], True),
+        "/api/v1/federation/ironhand/sign-agent-proxy": (["POST"], True),       # 87-HK: on this lane alone, no console twin
     }, seen
     assert cloud_operators.federation_router.routes[0].endpoint is cloud_operators.cloud_operator_self_restart
 
@@ -184,7 +186,13 @@ def _route(monkeypatch, module, lane_answer, client_attr="AsyncClient"):
         kw.pop("verify", None)
         kw.pop("transport", None)
         return real(*a, transport=(httpx.MockTransport(handler)), **kw)
-    monkeypatch.setattr(module.httpx, client_attr, factory)
+    if client_attr == "Client" and hasattr(module, "peer_reader"):
+        # the sync proxy call is one bounded request on a thread of its own: the reader over the fake connection layer
+        monkeypatch.setattr(module.peer_reader, "peer_request_sync", fakes.sync_stand_in(handler))
+    elif hasattr(module, "peer_reader"):
+        monkeypatch.setattr(module.peer_reader, "client", fakes.stand_in(handler))
+    else:
+        monkeypatch.setattr(module.httpx, client_attr, factory)
     return calls
 
 
@@ -240,6 +248,9 @@ def test_the_ironhand_proxy_takes_the_lane_and_falls_back_the_same_way(monkeypat
     calls = _route(monkeypatch, agent_spire, (404, NOT_FOUND), client_attr="Client")
     agent_spire._proxy_post("delete-agent-proxy", {"agent_did": "did:theprotocol:x"})
     assert calls[-1] == "https://console.example.invalid/api/v1/admin/ironhand/delete-agent-proxy", calls
+    calls = _route(monkeypatch, agent_spire, agent_spire.httpx.ConnectError("refused"), client_attr="Client")
+    agent_spire._proxy_post("mint-agent-proxy", {"agent_did": "did:theprotocol:x"})
+    assert calls == [LANE + "/api/v1/federation/ironhand/mint-agent-proxy", "https://console.example.invalid/api/v1/admin/ironhand/mint-agent-proxy"]
 
 
 # ── how long an answer stands (agentvault2-56, 2026-10-22) ─────────────────────────────────────────────────────────

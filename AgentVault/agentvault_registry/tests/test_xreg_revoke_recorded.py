@@ -23,6 +23,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from agentvault_registry.core import peer_reader
 from agentvault_registry import security
 from agentvault_registry.database import get_db
 from agentvault_registry.routers import agent_delegation_api as deleg
@@ -100,6 +101,7 @@ def route(monkeypatch):
     monkeypatch.setattr(guild, "_fed_client_config", lambda target: ({}, {}))
     monkeypatch.setattr(guild, "_self_public_url", lambda: "https://eu.example.invalid")
     monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _Client(**kw))
 
     app = FastAPI()
     app.include_router(deleg.router)

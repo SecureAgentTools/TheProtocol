@@ -151,6 +151,23 @@ async def _unpark(value: str) -> None:
         pass
 
 
+def host_of(address: Optional[str]) -> str:
+    """The host an address names, as a whole: lower case, without port, path or a trailing dot; "" for a value that names none."""
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit(str(address or "").strip()).hostname or ""
+    except ValueError:
+        return ""
+    return host.rstrip(".").lower()
+
+
+def same_host(a: Optional[str], b: Optional[str]) -> bool:
+    """Do two addresses name one host, the whole of it? The first part of a host alone never decides (V0688 87-TC, rule 1): `eu.partner.example`
+    and `eu.theprotocol.cloud` both begin with `eu`, and they are two networks."""
+    host = host_of(a)
+    return bool(host) and host == host_of(b)
+
+
 def service_svid_trust_domain(value: Optional[str]) -> Optional[str]:
     """`spiffe://<trust domain>/service/<anything>` -> the trust domain, lowercased. Else None.
 
@@ -397,7 +414,7 @@ async def _resolve_peer_name(db: AsyncSession, value: Optional[str], *, licence_
     #   spiffe://frame-c.theprotocol.cloud/operator/op-doha/registry               (an operator's identity)
     #   spiffe://frame-b.theprotocol.cloud/service/registry-frame-b                (a service named after its registry)
     #   spiffe://theprotocol.cloud/service/registry-did:theprotocol:cloud:op-doha  (an operator's licence)
-    #   https://op-doha.op.theprotocol.cloud                                       (an address: the first label of its host)
+    #   https://op-doha.op.theprotocol.cloud                                       (an address: its first label names the row, its whole host must be the row's)
     # Every candidate is checked against peer_registries before it is returned: this widens what we can RECOGNISE, never what we
     # will trust. V0687: an identity names a registry of its own trust domain, so its name is looked for among the peers of that
     # trust domain and nowhere else (registry_in_identity); a row without one on record answers to no identity here.
@@ -432,11 +449,14 @@ async def _resolve_peer_name(db: AsyncSession, value: Optional[str], *, licence_
                              f"{row[1] or 'none on record'})")
                 break
     else:
+        # V0688 87-TC, rule 1: an address counts as a whole. Its first label names a registry only when the host of the address is the host
+        # that row has on record, so `https://eu.partner.example` (a frame of another network) is never this network's `eu`. What this
+        # branch still reads is an address that differs from the row's in its port or its path.
         m = re.search(r"https?://([A-Za-z0-9-]+)\.", v)
         if m:
             row = (await db.execute(text(
-                "SELECT name FROM peer_registries WHERE LOWER(name) = LOWER(:c) " + _ACTIVE_FIRST + " LIMIT 1"), {"c": m.group(1)})).first()
-            if row:
+                "SELECT name, base_url FROM peer_registries WHERE LOWER(name) = LOWER(:c) " + _ACTIVE_FIRST + " LIMIT 1"), {"c": m.group(1)})).first()
+            if row and same_host(v, row[1]):
                 return row[0]
     # §XFRAMETD 2026-09-10 — THE FRAME'S OWN SERVICE SVID, which every branch above is blind to.
     # A frame dials its peer carrying `spiffe://<td>/service/registry` (or `…/registry-a`), and
@@ -716,11 +736,11 @@ async def pending_mirrors(db: AsyncSession, limit: int = 100) -> List[dict]:
     why this is a worker over an outbox rather than a hook inside `audit()`.
     """
     rows = (await db.execute(text("""
-        SELECT c.id AS cid, c.mirrored_seq, MAX(e.seq) AS max_seq
+        SELECT c.id AS cid, c.mirrored_seq, MAX(e.seq) AS max_seq, c.counterparty_home_registry AS home
         FROM contracts c
         JOIN contract_events e ON e.contract_id = c.id
         WHERE c.counterparty_home_registry IS NOT NULL
-        GROUP BY c.id, c.mirrored_seq
+        GROUP BY c.id, c.mirrored_seq, c.counterparty_home_registry
         HAVING MAX(e.seq) > c.mirrored_seq
         ORDER BY MAX(e.seq) DESC
         LIMIT :l

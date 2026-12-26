@@ -37,7 +37,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import identifiers, models, schemas, security
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
-from agentvault_registry.services import act_words
+from agentvault_registry.core.typed_refusal import TypedRefusal
+from agentvault_registry.services import act_words, agent_own_key
 from agentvault_registry.services.coordinated_suspension import (
     SOURCE_DEVELOPER,
     SOURCE_OWNER,
@@ -112,19 +113,16 @@ async def _emit_admin_action(
 ) -> None:
     """Emit audit event to EventStore. Never raises.
 
-    V0687 87-EV: an act that came with typed words names the audit log's row of them (`audit_id`, act_words.keep) and who
-    acted by the account's id alone."""
+    V0687 87-EV: an act that came with typed words names the audit log's row of them (`audit_id`, act_words.keep).
+    V0688 87-FU2: who acted is the account's id alone, whatever the act (never an address: an event is stored for good)."""
     try:
         emitter = get_event_emitter()
         payload = {
             "actor_developer_id": actor.id,
-            "actor_email": actor.email,
             "target_agent_did": agent_did,
         }
         if data:
             payload.update(data)
-            if data.get(act_words.AUDIT_ID):
-                payload.pop("actor_email", None)
         await emitter.emit(
             event_type=event_type,
             aggregate_id=f"agent:{agent_did}",
@@ -716,6 +714,9 @@ async def transfer_ownership(
     admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
 ) -> schemas.AgentAdminActionResponse:
     agent = await _load_agent(db, agent_did)
+    if identifiers.is_kept_account(agent.did):                  # V0688 88-LN
+        raise HTTPException(409, "This is an account the registry keeps itself, for an organization, a listing or the exchange: "
+                                 "it belongs to what it was made for and is given to nobody.")
 
     new_dev_result = await db.execute(
         select(models.Developer).where(models.Developer.id == body.new_creator_developer_id)
@@ -741,10 +742,16 @@ async def transfer_ownership(
         .where(models.AgentCard.agent_did == agent_did)
         .values(developer_id=new_dev.id)
     )
+    # V0688 88-LN: the agent starts at the new owner as a new agent; what the old owner held over it ends in the same act
+    from agentvault_registry.services import owner_change
+    ended = await owner_change.end_what_the_old_owner_holds(db, agent, new_developer_id=new_dev.id)
     audit_id = act_words.keep(db, action="agent.owner_changed", actor=act_words.administrator(admin), target_type="agent",
                               target_id=agent_did, words={"reason": body.reason}, severity="warning",
-                              old_creator_developer_id=old_dev_id, new_creator_developer_id=new_dev.id)
+                              old_creator_developer_id=old_dev_id, new_creator_developer_id=new_dev.id,
+                              secret_replaced=ended["secret"], permits_ended=ended["permits"], grants_ended=ended["grants"],
+                              left_organization=ended["organization"])
     await db.commit()
+    await owner_change.tell_both_owners(db, agent_did, old_dev_id, new_dev.id)
     logger.warning(
         f"[AdminAgents] Agent {agent_did} OWNERSHIP transferred from developer {old_dev_id} "
         f"to {new_dev.id} by admin {admin.id}: {body.reason}"
@@ -765,7 +772,10 @@ async def transfer_ownership(
         did=agent_did,
         action="transfer_ownership",
         status="transferred",
-        message=f"Agent {agent_did} reassigned from developer {old_dev_id} to {new_dev.id} ({new_dev.email})",
+        message=f"Agent {agent_did} reassigned from developer {old_dev_id} to {new_dev.id} ({new_dev.email}). "
+                f"It starts there with a new secret that nobody knows: the new owner resets it. "
+                f"Ended with the old owner: {ended['permits']} permit(s), {ended['grants']} grant(s)"
+                f"{', its organization' if ended['organization'] else ''}.",
     )
 
 
@@ -790,6 +800,11 @@ async def rotate_credentials(
     no_sign_in = identifiers.no_sign_in(agent)
     if no_sign_in:
         raise HTTPException(409, f"Cannot rotate credentials: {no_sign_in}.")
+    await db.refresh(agent, with_for_update=True)
+    if agent.secret_off_at is not None:
+        raise TypedRefusal(409, "The owner of this agent has switched its client secret off: the agent signs in with its own key. A "
+                                "new secret would switch it on again, and only the owner does that, by resetting the agent's "
+                                "credentials.", "client_secret_off")
 
     new_secret = secrets.token_urlsafe(32)
     agent.hashed_client_secret = security.hash_password(new_secret)
@@ -844,7 +859,7 @@ async def force_mtls_enrol(
         raise HTTPException(500, "IRONHAND enrolment service unavailable")
 
     try:
-        spiffe_id = register_agent_spire_entry(agent_did)
+        spiffe_id = await agent_own_key.identity(db, agent_did, register_agent_spire_entry)
     except RuntimeError as e:
         logger.error(f"[AdminAgents] force-mtls-enrol SPIRE failed for {agent_did}: {e}")
         raise HTTPException(500, f"SPIRE registration failed: {str(e)[:200]}")

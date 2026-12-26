@@ -89,7 +89,8 @@ async def before(db: AsyncSession, value: Optional[str]) -> Optional[str]:
         return await contract_xframe._resolve_frame_licence(db, value, licence.trust_domain)
 
     names = []
-    m = re.search(r"/operator/([A-Za-z0-9._-]+)/", v)
+    # V0688 88-WA: "operator" is the first path step of the identity (spiffe://<td>/operator/<op>/...), never any "/operator/" inside a longer path
+    m = re.match(r"^spiffe://[^/]+/operator/([A-Za-z0-9._-]+)(?:/|$)", v, re.IGNORECASE)
     if m:
         names.append(m.group(1))
     m = re.search(r"/service/registry-(.+)$", v)

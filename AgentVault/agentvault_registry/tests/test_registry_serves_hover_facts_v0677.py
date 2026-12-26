@@ -212,9 +212,11 @@ class _Client:
     (302, [], {"status": 302, "body": None, "error": "the frame answered 302"}),
 ])
 async def test_one_get_with_no_redirects_and_a_size_cap(monkeypatch, status, chunks, want):
-    monkeypatch.setattr(fd.httpx, "AsyncClient", _Client(_Resp(status, chunks)))
+    fake = _Client(_Resp(status, chunks))
+    monkeypatch.setattr(fd.peer_reader, "client", lambda site, *, cls, mode, **kw: fake(**kw))
     assert await fd.fetch_document("https://sandbox-r.theprotocol.cloud/.well-known/federation-licence.json") == want
-    assert _Client.seen.get("follow_redirects") is False and _Client.seen.get("timeout") == fd.TIMEOUT_S
+    # the reader never follows a redirect: it takes no follow_redirects at all
+    assert not _Client.seen.get("follow_redirects") and _Client.seen.get("timeout") == fd.TIMEOUT_S
 
 
 def test_the_route_is_mounted_public():

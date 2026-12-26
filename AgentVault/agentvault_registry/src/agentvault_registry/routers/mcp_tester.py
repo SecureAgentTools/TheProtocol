@@ -34,6 +34,7 @@ import aiohttp
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, Request
 from fastapi.responses import StreamingResponse
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from urllib.parse import quote, urlparse
 import jwt  # PyJWT (§DEPS: python-jose is gone)
@@ -48,6 +49,9 @@ from agentvault_registry.database import get_db
 from agentvault_registry.es_ssl_helper import get_es_ssl_context
 
 logger = logging.getLogger(__name__)
+
+# 87-ES2: the event types this module reads from a PEER's copy in the event store (`/events/foreign`); see background_tasks/saga_timeout_checker.py.
+READS_FROM_PEERS = ("CrossFrameTransferSettled",)   # _es_count_foreign: the receiver's settle, counted on the sender's store
 
 # ---------------------------------------------------------------------------
 # Prometheus instrumentation (2026-05-26 strict-mode roll)
@@ -556,6 +560,8 @@ _SUPPORTED_FLOWS = {
     # a label never states it.
     "flow_mcp_lifecycle_complete":                     "MCP Tester — sandbox-A",
     "flow_federation_suite_complete":                  "Federation Suite (multi-registry)",
+    # V0687 87-TS: the federation suite between two networks that hold a treaty; one page, counts first
+    "flow_treaty_suite_complete":                      "Treaty Suite (two networks)",
     # §MCPTEST30 (V0637): the two keys keep the names of operators retired in September (the history is filed under
     # them); the labels name the operator that answers, by its frame (each run records its own name: operator_slug)
     "flow_mcp_lifecycle_cloudop_sandboxalpha_complete": "Cloud-op MCP: the operator under Sandbox Alpha",
@@ -570,6 +576,7 @@ _SUPPORTED_FLOWS = {
 _FLOW_NEEDS = {
     "flow_mcp_lifecycle_complete":                      "sandbox",
     "flow_federation_suite_complete":                   "sandbox-pair",
+    "flow_treaty_suite_complete":                       "treaty-pair",
     "flow_mcp_lifecycle_cloudop_sandboxalpha_complete": "sandbox-frame",
     "flow_mcp_lifecycle_cloudop_sandboxdelta_complete": "sandbox-frame",
     "flow_regulator_frame_complete":                    "regulator",
@@ -3524,8 +3531,9 @@ async def _resolve_admin_from_header(
     then wrote the admin JWT into the container log on every stream open. The console now reads these
     streams with a fetch-based reader that sends the header (`services/sse.ts`). The query parameter is
     still declared on the routes so a stale caller gets this sentence instead of a bare "missing token".
-    The minimal slice of `verify_access_token_required` stays duplicated here on purpose: this auth path
-    is obvious and self-contained."""
+    The token is judged as the REST routes judge a developer login, through their helpers: a developer ACCESS token
+    (security.access_token_subject) with the account's current token_version, of an account that is not deleted,
+    suspended or anonymized. A database that cannot answer is a 503, not a bad token."""
     if access_token:
         raise HTTPException(status_code=401, detail=SSE_QUERY_TOKEN_REFUSED)
     token = ""
@@ -3536,12 +3544,19 @@ async def _resolve_admin_from_header(
         raise HTTPException(status_code=401, detail="missing token")
     try:
         payload = jwt.decode(token, security.SECRET_KEY, algorithms=[security.ALGORITHM])
-        dev_id = int(payload.get("sub", 0))
-    except (JWTError, ValueError, TypeError):
+    except JWTError:
         raise HTTPException(status_code=401, detail="invalid token")
-    if not dev_id:
+    dev_id = security.access_token_subject(payload)
+    if dev_id is None:
         raise HTTPException(status_code=401, detail="invalid token")
-    dev = await developer_crud.get_developer_by_id(db, dev_id)
+    try:
+        if not await security.token_version_current(db, dev_id, payload.get("tv")):
+            raise HTTPException(status_code=401, detail="invalid token")
+        dev = await developer_crud.get_developer_by_id_strict(db, dev_id)
+    except SQLAlchemyError as e:
+        raise security._credential_store_unavailable(e) from e
+    if dev is not None:
+        security.refuse_closed_account(dev)
     if not dev or not security.admin_credential(dev):   # §POCKETPAIR: a scoped key is not admin
         raise HTTPException(status_code=403, detail="admin required")
     return dev

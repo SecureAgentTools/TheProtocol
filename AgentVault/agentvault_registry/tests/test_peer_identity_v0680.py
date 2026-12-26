@@ -58,7 +58,7 @@ def _id(r):
 @pytest.mark.parametrize("twin", ["ACTIVE", "INACTIVE"])
 def test_a_slug_named_frame_row_and_its_card_named_twin_are_one_peer(twin):
     rows = gallery(twin)
-    assert pid.is_frame_twin(rows[3]) and not pid.is_frame_twin(rows[0]) and not pid.is_frame_twin(rows[4])
+    assert pid.is_frame_twin(rows[3], rows) and not pid.is_frame_twin(rows[0], rows) and not pid.is_frame_twin(rows[4], rows)
     assert _id(pid.canonical_among(rows, rows[3])) == 1
     assert pid.same_peer_among(rows, "sbx-alpha", "Sandbox Alpha") and pid.same_peer_among(rows, "SANDBOX ALPHA", "sbx-alpha")
     assert not pid.same_peer_among(rows, "sbx-alpha", "Sandbox Beta")
@@ -95,7 +95,7 @@ def test_a_different_trust_domain_under_the_same_name_is_not_matched():
     assert _id(pid.peer_for_source_among(rows, f"spiffe://{X_TD}/registry/sandbox-alpha")) == 7
     assert pid.peer_for_source_among(rows, f"spiffe://{A_TD}/registry/rogue") is None
     assert not pid.same_peer_among(rows, "sbx-alpha", "Elsewhere")
-    assert not pid.is_frame_twin(rows[-1])
+    assert not pid.is_frame_twin(rows[-1], rows)
     # nothing of another trust domain is reached by the trust domain's name: a twin elsewhere is not Alpha's
     assert pid.peer_named_among(rows, A_TD, "elsewhere") is None
 
@@ -143,3 +143,30 @@ def test_the_readers_and_the_fanout_ask_this_module():
         assert "_pid_currency_map(db)" in inspect.getsource(fn)
     assert "_peer_ccy_map = await _pid_currency_map(db)" in inspect.getsource(agent_cards)
     assert "_peer_ccy_map.get(_org.lower())" in inspect.getsource(agent_cards)
+
+
+def test_a_row_whose_own_card_calls_it_the_frame_is_not_the_frame_and_the_frames_own_row_decides_who_its_twin_is():
+    """The twin is what the frame's own row says it is (its name, its signed card's registry name). A registry that publishes a card calling itself the
+    trust domain's frame, under a name the frame does not answer to, is itself: it does not stand for the frame, and it is not one with it."""
+    rows = gallery()
+    liar = row(9, "liarop", "discovered", A_TD, frame_card("liarop", A_TD, "SBXA"))        # an operator of the trust domain that claims to be the frame
+    rows = rows + [liar]
+    assert not pid.is_frame_twin(liar, rows)
+    assert _id(pid.canonical_among(rows, liar)) == 9                                       # the old rule made this row the frame row
+    assert not pid.same_peer_among(rows, "sbx-alpha", "liarop")
+    assert _id(pid.canonical_among(rows, rows[3])) == 1                                   # the real twin, by the name the frame's own card bears
+    # the card the twin itself caches is nobody's word: the same twin with an operator's card, or with none, is the frame's twin all the same
+    for card in (operator_card("Sandbox Alpha", A_TD, "SBXA"), None):
+        twin = row(5, "Sandbox Alpha", "discovered", A_TD, card)
+        assert pid.is_frame_twin(twin, [rows[0], rows[1], twin]) and _id(pid.canonical_among([rows[0], rows[1], twin], twin)) == 1
+
+
+def test_no_twin_without_one_active_frame_row_that_answers_to_its_name():
+    twin = row(5, "Sandbox Alpha", "discovered", A_TD, frame_card("Sandbox Alpha", A_TD, "SBXA"))
+    assert not pid.is_frame_twin(twin, [twin])                                              # no frame row: the twin stands for nobody
+    frame = row(1, "sbx-alpha", "frame", A_TD, frame_card("Sandbox Alpha", A_TD, "SBXA"))
+    assert pid.is_frame_twin(twin, [frame, twin])
+    assert not pid.is_frame_twin(twin, [row(1, "sbx-alpha", "frame", A_TD, frame_card("Sandbox Alpha", A_TD, "SBXA"), status="INACTIVE"), twin])
+    assert not pid.is_frame_twin(twin, [frame, row(2, "other-frame", "direct_peer", A_TD, frame_card("Other", A_TD, "O")), twin])   # two frames: never guessed
+    assert not pid.is_frame_twin(twin, [row(1, "sbx-alpha", "frame", A_TD, frame_card("Another Name", A_TD, "SBXA")), twin])        # the frame answers to another name
+

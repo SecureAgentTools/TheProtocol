@@ -13,6 +13,10 @@ error instead of answered empty.
                              two-phase transfers one account sent in a window under a named memo, with their rows; the
                              answer names this TEG's fee collector and each cap the read reached
   POST /forensics/journal    per account: its balance before a window and its journal rows inside it, oldest first
+  POST /forensics/arrived    (V0688) what other TEGs' transfers have credited here: the completed receiving rows, by transfer id, or
+                             by receiver (and sender and memo) in a window; the registry pays out and emits events only from these;
+                             (F8) or by receiver in a window for named references, each with the senders it may come from: the
+                             completed receiving rows and the completed local transfers whose memo is, or ends in, the reference
 """
 import logging
 from datetime import datetime, timedelta, timezone
@@ -128,6 +132,87 @@ class RowsRequest(BaseModel):
     def _something(self):
         if not self.transaction_ids and not self.attached_messages and not self.sent_with_memo:
             raise ValueError("name at least one transaction id, attached message or sender with a memo")
+        return self
+
+
+ARRIVED_LIMIT = 100
+ARRIVED_COLUMNS = ("c.transfer_id, c.source_agent_id, c.source_teg_id, c.target_agent_id, c.amount, c.memo, c.initiated_at, c.completed_at, "
+                   "t.amount AS credited, t.fee_amount AS fee")
+# the receiving rows of two-phase and asynchronous transfers (role 'target') that completed, with the credit they booked when it is on the row
+ARRIVED_FROM = ("FROM cross_teg_transfers c LEFT JOIN teg_transactions t ON t.transaction_id = c.credit_transaction_id "
+                "WHERE c.role = 'target' AND lower(CAST(c.status AS text)) = 'completed' ")
+
+
+REFERENCES_LIMIT = 10
+SENDERS_PER_REFERENCE = 4
+
+
+class Reference(BaseModel):
+    """One deposit reference and the accounts a deposit for it may come from. A row counts only when its memo is the reference, or ends
+    in a space and the reference (a route's leg names itself first: `fxroute:<route>:egress agdep:<order>`), and its sender is one of
+    these."""
+    ref: str = Field(..., min_length=1, max_length=256)
+    senders: List[str] = Field(..., min_length=1, max_length=SENDERS_PER_REFERENCE)
+
+    @field_validator("senders")
+    @classmethod
+    def _senders(cls, v: List[str]) -> List[str]:
+        if any(not isinstance(x, str) or not 3 <= len(x) <= 255 for x in v):
+            raise ValueError("a sender is 3 to 255 characters")
+        return list(dict.fromkeys(v))
+
+
+class ArrivedRequest(BaseModel):
+    """What arrived here: the completed receiving rows named by `transfer_ids`, or those to `receiver` in a window (narrowed by `sender` and
+    `memos`). The window runs through the receiver-and-time index (idx_cross_teg_target). (F8) Or, for `references`, what arrived at
+    `receiver` in the window under each reference from the senders named for it: the receiving rows and the local transfers (the
+    sender, the memo and the pair are filtered in the query, so a sender nobody named cannot fill the cap)."""
+    transfer_ids: List[str] = Field(default_factory=list, max_length=50)
+    receiver: Optional[str] = Field(default=None, min_length=3, max_length=255)
+    sender: Optional[str] = Field(default=None, min_length=3, max_length=255)
+    memos: List[str] = Field(default_factory=list, max_length=10)
+    references: List[Reference] = Field(default_factory=list, max_length=REFERENCES_LIMIT)
+    rows: bool = Field(default=False, description="with references: also list the rows, one page of at most ARRIVED_LIMIT in transfer id "
+                                                  "order (`truncated` says there are more after it); without it only the total per "
+                                                  "reference, which has no cap")
+    after: str = Field(default="", max_length=36, description="with rows: the page starts after this transfer id")
+    since: Optional[datetime] = None
+    until: Optional[datetime] = None
+
+    @field_validator("transfer_ids")
+    @classmethod
+    def _ids(cls, v: List[str]) -> List[str]:
+        if any(not isinstance(x, str) or not 1 <= len(x) <= 36 for x in v):
+            raise ValueError("a transfer id is 1 to 36 characters")
+        return list(dict.fromkeys(v))
+
+    @field_validator("memos")
+    @classmethod
+    def _memos(cls, v: List[str]) -> List[str]:
+        if any(not isinstance(x, str) or not 1 <= len(x) <= 500 for x in v):
+            raise ValueError("a memo is 1 to 500 characters")
+        return list(dict.fromkeys(v))
+
+    @model_validator(mode="after")
+    def _what(self):
+        if not self.transfer_ids and not self.receiver:
+            raise ValueError("name transfer ids or a receiver")
+        if (self.rows or self.after) and not self.references:
+            raise ValueError("rows and after belong to a read by references")
+        if self.after and not self.rows:
+            raise ValueError("after belongs to a read of rows")
+        if self.references:
+            if self.transfer_ids or self.sender or self.memos:
+                raise ValueError("references are read alone: no transfer ids, sender or memos with them")
+        if self.receiver:
+            if self.since is None:
+                raise ValueError("a receiver is read inside a window: name since")
+            self.since = _utc(self.since)
+            self.until = _utc(self.until) if self.until is not None else datetime.now(timezone.utc)
+            if self.since >= self.until:
+                raise ValueError("since must be before until")
+            if self.until - self.since > MAX_SPAN:
+                raise ValueError(f"a window spans at most {MAX_SPAN.days} days")
         return self
 
 
@@ -258,6 +343,111 @@ def forensic_rows(req: RowsRequest, is_admin: Annotated[bool, Security(verify_ad
     return {"rows": found, "missing_ids": [i for i in req.transaction_ids if i not in rows], "fee_collector": fee_collector,
             **({"messages_truncated": messages_truncated} if req.attached_messages else {}),
             **({"sent": sent, "sent_truncated": truncated} if req.sent_with_memo else {}),
+            "read_at": datetime.now(timezone.utc).isoformat()}
+
+
+# (F8) a reference and its sender as pairs, filtered in the query: a memo that is the reference or ends in a space and the reference
+# (right(), not LIKE: "_" is a wildcard there)
+_PAIR_MATCH = ("EXISTS (SELECT 1 FROM unnest(CAST(:rrefs AS text[]), CAST(:rsnd AS text[])) AS p(ref, snd) "
+               "WHERE {sender} = p.snd AND ({memo} = p.ref OR right({memo}, length(p.ref) + 1) = ' ' || p.ref)) ")
+ARRIVED_BY_REFERENCE_SQL = (f"SELECT {ARRIVED_COLUMNS} {ARRIVED_FROM}AND c.target_agent_id = :r AND c.initiated_at >= :a AND c.initiated_at <= :b "
+                            "AND " + _PAIR_MATCH.format(sender="c.source_agent_id", memo="c.memo") +
+                            "AND c.transfer_id COLLATE \"C\" > :after ORDER BY c.transfer_id COLLATE \"C\" LIMIT :n")
+# the local transfers to the receiver (an FX route's egress to an account of its own registry is a plain transfer, not a two-phase row)
+LOCAL_COLUMNS = "transaction_id, sender_agent_id, receiver_agent_id, amount, fee_amount, attached_message, timestamp"
+LOCAL_BY_REFERENCE_SQL = (f"SELECT {LOCAL_COLUMNS} FROM teg_transactions WHERE transaction_type = 'transfer' "
+                          "AND lower(CAST(status AS text)) = 'completed' AND receiver_agent_id = :r AND timestamp >= :a AND timestamp <= :b "
+                          "AND " +
+                          _PAIR_MATCH.format(sender="sender_agent_id", memo="attached_message") +
+                          "AND transaction_id COLLATE \"C\" > :after ORDER BY transaction_id COLLATE \"C\" LIMIT :n")
+
+
+# (F8) what arrived under each reference as a TOTAL, in the query: the distinct completed transfers (both sources) from the senders named for
+# that reference, counted and summed. It has no row cap, so a reference that many small sends name answers like any other, and it never
+# makes another reference's answer wait or fail. A receiving row that names no credit leg counts 0 (the reader sees the same in the rows).
+_PAIR_JOIN = ("JOIN unnest(CAST(:rrefs AS text[]), CAST(:rsnd AS text[])) AS p(ref, snd) ON {sender} = p.snd "
+              "AND ({memo} = p.ref OR right({memo}, length(p.ref) + 1) = ' ' || p.ref) ")
+ARRIVED_TOTALS_SQL = (
+    "SELECT d.ref, count(*) AS n, COALESCE(sum(d.credited), 0) AS total FROM ("
+    "SELECT DISTINCT ON (h.ref, h.tid) h.ref, h.tid, h.credited FROM ("
+    "SELECT p.ref AS ref, c.transfer_id AS tid, COALESCE(t.amount, 0) AS credited "
+    "FROM cross_teg_transfers c LEFT JOIN teg_transactions t ON t.transaction_id = c.credit_transaction_id "
+    + _PAIR_JOIN.format(sender="c.source_agent_id", memo="c.memo") +
+    "WHERE c.role = 'target' AND lower(CAST(c.status AS text)) = 'completed' AND c.target_agent_id = :r "
+    "AND c.initiated_at >= :a AND c.initiated_at <= :b "
+    "UNION ALL "
+    "SELECT p.ref AS ref, l.transaction_id AS tid, l.amount AS credited FROM teg_transactions l "
+    + _PAIR_JOIN.format(sender="l.sender_agent_id", memo="l.attached_message") +
+    "WHERE l.transaction_type = 'transfer' AND lower(CAST(l.status AS text)) = 'completed' AND l.receiver_agent_id = :r "
+    "AND l.timestamp >= :a AND l.timestamp <= :b"
+    ") h ORDER BY h.ref, h.tid) d GROUP BY d.ref")
+
+
+def _local_arrived_row(r: Any) -> Dict[str, Any]:
+    # the receiver is credited the whole amount; the fee of a local transfer is charged to the sender on top of it
+    return {"kind": "local", "transfer_id": r.transaction_id, "sender": r.sender_agent_id, "source_teg_id": None,
+            "receiver": r.receiver_agent_id, "amount": _amount(r.amount), "credited": _amount(r.amount), "fee": _amount(r.fee_amount),
+            "memo": r.attached_message, "initiated_at": _when(r.timestamp), "completed_at": _when(r.timestamp)}
+
+
+def _arrived_row(r: Any) -> Dict[str, Any]:
+    return {"kind": "cross", "transfer_id": r.transfer_id, "sender": r.source_agent_id, "source_teg_id": r.source_teg_id, "receiver": r.target_agent_id,
+            "amount": _amount(r.amount), "credited": _amount(r.credited), "fee": _amount(r.fee), "memo": r.memo,
+            "initiated_at": _when(r.initiated_at), "completed_at": _when(r.completed_at)}
+
+
+@router.post("/forensics/arrived")
+def forensic_arrived(req: ArrivedRequest, is_admin: Annotated[bool, Security(verify_admin_token)],
+                           db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """The transfers other TEGs completed into this one, as this TEG's own rows hold them: by transfer id, or by receiver in a window
+    (narrowed by sender and memo), oldest first, at most ARRIVED_LIMIT, the cap named. A transfer with no completed row here is
+    simply not listed: it did not arrive (yet), whatever its sender says."""
+    _begin_read_only(db)
+    try:
+        rows: Dict[str, Any] = {}
+        truncated = False
+        totals: List[Dict[str, Any]] = []
+        if req.transfer_ids:
+            for r in db.execute(text(f"SELECT {ARRIVED_COLUMNS} {ARRIVED_FROM}AND c.transfer_id = ANY(:ids)"),
+                                {"ids": req.transfer_ids}).fetchall():
+                rows[r.transfer_id] = _arrived_row(r)
+        if req.references:
+            pairs = [(x.ref, snd) for x in req.references for snd in x.senders]
+            bind = {"r": req.receiver, "a": req.since, "b": req.until, "rrefs": [p[0] for p in pairs], "rsnd": [p[1] for p in pairs],
+                    "n": ARRIVED_LIMIT + 1}
+            tot = {r.ref: (int(r.n), r.total) for r in db.execute(text(ARRIVED_TOTALS_SQL),
+                                                                    {k: v for k, v in bind.items() if k != "n"}).fetchall()}
+            totals = [{"ref": x.ref, "count": tot.get(x.ref, (0, 0))[0], "credited_total": _amount(tot.get(x.ref, (0, 0))[1])}
+                      for x in req.references]
+            if req.rows:
+                bind["after"] = req.after
+                for sql, row in ((ARRIVED_BY_REFERENCE_SQL, _arrived_row), (LOCAL_BY_REFERENCE_SQL, _local_arrived_row)):
+                    for r in db.execute(text(sql), bind).fetchall():
+                        out = row(r)
+                        rows.setdefault(out["transfer_id"], out)
+                # one page: the first ARRIVED_LIMIT of both kinds together in transfer id order, which is the order each query
+                # reads in (each took its own first ARRIVED_LIMIT + 1), so the next page starts after the last id of this one
+                page = sorted(rows.values(), key=lambda a: a["transfer_id"])
+                truncated = len(page) > ARRIVED_LIMIT
+                rows = {a["transfer_id"]: a for a in page[:ARRIVED_LIMIT]}
+        elif req.receiver:
+            got = db.execute(text(
+                f"SELECT {ARRIVED_COLUMNS} {ARRIVED_FROM}AND c.target_agent_id = :r AND c.initiated_at >= :a AND c.initiated_at <= :b "
+                "AND (CAST(:s AS text) IS NULL OR c.source_agent_id = CAST(:s AS text)) "
+                "AND (cardinality(CAST(:m AS text[])) = 0 OR c.memo = ANY(CAST(:m AS text[]))) "
+                "ORDER BY c.initiated_at, c.transfer_id LIMIT :n"),
+                {"r": req.receiver, "a": req.since, "b": req.until, "s": req.sender, "m": req.memos, "n": ARRIVED_LIMIT + 1}).fetchall()
+            truncated = len(got) > ARRIVED_LIMIT
+            for r in got[:ARRIVED_LIMIT]:
+                rows.setdefault(r.transfer_id, _arrived_row(r))
+    except Exception as e:  # noqa: BLE001
+        first = (str(e).splitlines() or [""])[0][:200]
+        logger.warning(f"[forensics] an arrived read did not finish: {type(e).__name__}: {first}")
+        raise HTTPException(status_code=503, detail="the arrivals could not be read in time")
+    finally:
+        db.rollback()
+    return {"arrived": list(rows.values()), "truncated": truncated, "limit": ARRIVED_LIMIT,
+            **({"references": totals, "paged": True} if req.references else {}),
             "read_at": datetime.now(timezone.utc).isoformat()}
 
 

@@ -2,8 +2,8 @@
  "version": 2,
  "source": "agentvault_registry/core/auth_tiers.py (the FastAPI dependency tree, registration order)",
  "counts": {
-  "a": 212,
-  "e": 127,
+  "a": 213,
+  "e": 128,
   "d": 11
  },
  "routes": [
@@ -959,6 +959,11 @@
   ],
   [
    "POST",
+   "/api/v1/agent/own-key",
+   "a"
+  ],
+  [
+   "POST",
    "/api/v1/funding/request",
    "a"
   ],
@@ -1206,6 +1211,11 @@
    "POST",
    "/api/v1/guild/cross-registry/proxy",
    "a"
+  ],
+  [
+   "GET",
+   "/api/v1/guild/cross-registry/mine",
+   "e"
   ],
   [
    "POST",

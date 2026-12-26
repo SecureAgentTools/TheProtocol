@@ -17,6 +17,7 @@ from ...core.jwt_auth import jwt_service
 from ...core.secure_config import get_settings
 from ...database.db_session import get_db
 from ...database.crud import AgentCRUD
+from ...database.home_frame_resolver import is_system_account
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,24 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int = 900  # 15 minutes
+
+
+# V0688 88-LN: the ledger answers for its own names itself. The registry refuses to ask in the name of one (identifiers.is_no_agents_name),
+# and this route no longer relies on that: it gives no token for an account of the ledger (fee collector, treasury, mint, escrow, the
+# teg:system: family) nor, unless the exchange JWT says it comes from the wallet's own door (claim `wallet_door`), for a developer's
+# wallet (did:theprotocol:..._at_...). Both would let a token for a name that is no agent's open the ledger's own moves.
+def _is_wallet_name(agent_id: str) -> bool:
+    name = (agent_id or "").strip().lower()
+    return name.startswith("did:theprotocol:") and "_at_" in name
+
+
+def _refuse_own_name(agent_id: str, wallet_door: bool) -> None:
+    if is_system_account(agent_id):
+        logger.warning(f"[TEG-AUTH] token refused: {agent_id!r} is an account of the ledger")
+        raise HTTPException(status_code=403, detail="token_refused: this name is an account of the ledger, not an agent")
+    if _is_wallet_name(agent_id) and not wallet_door:
+        logger.warning(f"[TEG-AUTH] token refused: {agent_id!r} is a developer's wallet and the exchange did not come from its door")
+        raise HTTPException(status_code=403, detail="token_refused: this name is a developer's wallet; its own door asks for it")
 
 
 def _validate_registry_jwt(registry_jwt: str, claimed_agent_id: str) -> str:
@@ -96,6 +115,7 @@ def _validate_registry_jwt(registry_jwt: str, claimed_agent_id: str) -> str:
         logger.error(f"Agent ID mismatch: request claims '{claimed_agent_id}', JWT contains '{jwt_agent_id}'")
         raise HTTPException(status_code=401, detail="Agent ID in request does not match registry JWT")
 
+    _refuse_own_name(str(jwt_agent_id), payload.get("wallet_door") is True)
     logger.info(f"Registry JWT validated successfully for agent: {jwt_agent_id}")
     return str(jwt_agent_id)
 

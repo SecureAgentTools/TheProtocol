@@ -94,6 +94,7 @@ def operator(monkeypatch):
             return SimpleNamespace(status_code=200, json=lambda: body)
 
     monkeypatch.setattr(T.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(T.peer_reader, "client", lambda site, **_k: _Client())
     return state
 
 

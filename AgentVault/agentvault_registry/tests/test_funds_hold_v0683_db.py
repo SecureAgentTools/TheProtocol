@@ -502,7 +502,7 @@ async def test_a_peers_slash_request_on_a_held_defendant_waits_for_an_administra
     async def nothing(*a, **k):
         return None
 
-    async def tell_origin(settlement, confirmation, how):
+    async def tell_origin(settlement, confirmation, how, db=None):
         told.append((settlement.id, settlement.status))
         return True, "test"
 
@@ -557,7 +557,7 @@ async def test_a_hold_that_lands_after_a_peers_request_was_checked_still_takes_n
     async def nothing(*a, **k):
         return None
 
-    async def tell_origin(settlement, confirmation, how):
+    async def tell_origin(settlement, confirmation, how, db=None):
         return True, "test"
 
     real_gate = funds_hold.slash_gate
@@ -1521,7 +1521,7 @@ def _origin(w, monkeypatch):
     from agentvault_registry.routers import federation_disputes as fd
     w.told = []
 
-    async def tell_origin(settlement, confirmation, how):
+    async def tell_origin(settlement, confirmation, how, db=None):
         w.told.append((settlement.id, settlement.status))
         return True, "test"
 

@@ -28,6 +28,28 @@
       <p v-if="verdict">{{ verdict }}</p>
     </section>
 
+    <!-- V0688 88-TD part 2: the provider's door onto a contract held on another network (the Bridge's own, components/contracts/ReplicaContractDoor):
+         accept an offer, deliver a milestone, cancel; each is relayed to the registry that holds the contract, and the contract is read again after it -->
+    <!-- V0688 88-TD part 1: when the contract is the mirror of a Guild order this registry's agent bid on at another registry, the hand-in is the order's
+         own (relayed through this registry), not the contract's. Exactly one bid must fit; two fit: no hand-in, and each order is named by its own page. -->
+    <section v-if="replicaDoorOpen && relayedMatch" class="wdp-sec" data-testid="wdp-relayed">
+      <h3 class="wdp-k">{{ t('guildDesk.detail.yourSide', 'Your side') }}</h3>
+      <RelayedHandIn :row="relayedMatch" :acting-did="actingDid" @done="readAgain" />
+    </section>
+    <section v-else-if="replicaDoorOpen && relayedSeveral.length" class="wdp-sec" data-testid="wdp-relayed-several">
+      <h3 class="wdp-k">{{ t('guildDesk.detail.yourSide', 'Your side') }}</h3>
+      <p class="wdp-mute">{{ t('guild.relayed.several', 'More than one of your bids fits this contract. Open the order you mean to hand in its work:') }}</p>
+      <ul class="wdp-list">
+        <li v-for="r in relayedSeveral" :key="r.order_id"><RouterLink :to="orderPagePath(r.order_id)" :data-testid="`wdp-relayed-open-${r.order_id}`">{{ r.title || r.order_id }}</RouterLink></li>
+      </ul>
+    </section>
+    <section v-else-if="replicaDoorOpen" class="wdp-sec" data-testid="wdp-replica" data-tour="wdp-replica">
+      <h3 class="wdp-k">{{ t('guildDesk.detail.yourSide', 'Your side') }}</h3>
+      <ReplicaContractDoor :contract="contract as any" @acted="readAgain" />
+    </section>
+    <p v-else-if="replicaActAs" class="wdp-mute" data-testid="wdp-act-as-provider">
+      {{ tp('guildDesk.detail.actAsProvider', 'Act as {name} to accept or deliver it.', { name: replicaActAs }) }}</p>
+
     <p v-if="orderError" class="wdp-error" role="alert" data-testid="wdp-order-error">{{ orderError }}</p>
     <p v-if="contractError" class="wdp-error" role="alert" data-testid="wdp-contract-error">{{ contractError }}</p>
     <p v-if="loading" class="wdp-mute" role="status">{{ t('guildDesk.detail.reading', 'Reading the work') }}</p>
@@ -98,13 +120,16 @@ import { useI18n } from '@/composables/useI18n'
 import { guildApi } from '@/services/api/guild'
 import { contractsV2Api, type ContractV2 } from '@/services/api/contractsV2'
 import type { WorkItem, WorkParty } from '@/services/api/workItems'
-import { orderSections, type OrderSections } from '@/services/guildOrderPage'
-import { eventWord, humanize } from '@/services/guild/orderView'
+import { orderPagePath, orderSections, type OrderSections } from '@/services/guildOrderPage'
+import { contractEventWord, eventWord } from '@/services/guild/orderView'
 import { disputeIdOf } from '@/services/guild/disputeOf'
 import { partyWords } from '@/services/workDesk/desk'
 import { MILESTONE_REJECT_MAX, milestoneDoors, milestoneRejectReady } from '@/services/workDesk/milestoneDoors'
 import { fmt } from '@/services/cockpit/num'
 import { useAuthStore } from '@/stores/auth'
+import ReplicaContractDoor from '@/components/contracts/ReplicaContractDoor.vue'
+import RelayedHandIn from '@/components/guild/RelayedHandIn.vue'
+import { matchesForReplica, type RelayedWork } from '@/services/guild/relayedWork'
 
 const props = defineProps<{ item: WorkItem }>()
 const { t, tp } = useI18n()
@@ -153,7 +178,7 @@ function nameOf(did: string | null | undefined): string {
 function words(p: WorkParty | null): string[] {
   const w = partyWords(p)
   if (!p) return ['']
-  return [w.named ? w.name : t('guildDesk.party.unnamed', 'an agent with no name'), w.firm, w.home].filter(Boolean)
+  return [w.named ? w.name : w.elsewhere ? t('guildDesk.party.unnamedElsewhere', 'an agent') : t('guildDesk.party.unnamed', 'an agent with no name'), w.firm, w.home].filter(Boolean)
 }
 const day = (iso: string | null | undefined) => (iso ? String(iso).slice(0, 10) : '')
 
@@ -212,7 +237,7 @@ const milestoneWord = (s: string) => (MILESTONE[s] ? MILESTONE[s]() : s)
 const timeline = computed(() => {
   const out: Array<{ source: 'order' | 'contract'; at: string; actor: string | null; word: string; n: number }> = []
   for (const e of sections.value?.history || []) out.push({ source: 'order', at: String(e.at || ''), actor: e.actor || null, word: eventWord(e.type, t), n: out.length })
-  for (const e of contract.value?.events || []) out.push({ source: 'contract', at: String(e.created_at || ''), actor: e.actor_did || null, word: humanize(String(e.event_type || '')) || t('guild.ev.unknown', 'Event'), n: out.length })
+  for (const e of contract.value?.events || []) out.push({ source: 'contract', at: String(e.created_at || ''), actor: e.actor_did || null, word: contractEventWord(String(e.event_type || ''), t), n: out.length })
   const time = (s: string) => { const n = Date.parse(s); return Number.isNaN(n) ? Number.POSITIVE_INFINITY : n }
   return out.sort((a, b) => time(a.at) - time(b.at) || a.n - b.n)
 })
@@ -245,6 +270,28 @@ async function act(seq: number, step: () => Promise<unknown>) {
 const release = (seq: number) => act(seq, () => contractsV2Api.releaseMilestone(props.item.contract_id as string, seq))
 const reject = (seq: number) => act(seq, () => contractsV2Api.rejectMilestone(props.item.contract_id as string, seq, (reasons[seq] || '').trim()))
 
+// V0688 88-TD part 2: a replica is this registry's signed copy of a contract another registry holds. Its provider acts through the Bridge's door, as the acting agent:
+// an open offer names no one yet (the acting agent binds), accepted work names the provider, who must be the agent acting.
+const providerSide = computed(() => !!contract.value?.replica && (props.item.my_role === 'provider' || props.item.my_role === 'both'))
+const providerNamed = computed(() => (contract.value as any)?.provider_did || null)
+const replicaDoorOpen = computed(() => providerSide.value && (!providerNamed.value || providerNamed.value === actingDid.value))
+const replicaActAs = computed(() => (providerSide.value && !replicaDoorOpen.value ? nameOf(providerNamed.value) : ''))
+// V0688 88-TD part 1: this registry's own record of the bids it relayed for the caller's agents, read once the contract is known to be a mirror held elsewhere
+const relayedRows = ref<RelayedWork[]>([])
+watch(() => (providerSide.value ? (contract.value as any)?.id || '' : ''), (cid) => {
+  relayedRows.value = []
+  if (!cid) return
+  const mine = seq
+  void guildApi.relayedWork().then((r) => { if (mine === seq) relayedRows.value = r.orders || [] }).catch(() => { /* none: the contract's own door stays */ })
+}, { immediate: true })
+const relayedMatches = computed(() => (providerSide.value ? matchesForReplica(relayedRows.value, contract.value as any) : []))
+const relayedMatch = computed(() => (relayedMatches.value.length === 1 ? relayedMatches.value[0] : null))
+const relayedSeveral = computed(() => (relayedMatches.value.length > 1 ? relayedMatches.value : []))
+async function readAgain() {
+  const cid = props.item.contract_id
+  if (!cid) return
+  try { contract.value = await contractsV2Api.get(cid) } catch { /* the door shows the home's own answer; the next read of the drawer says what it holds */ }
+}
 const disputeId = computed(() => (props.item.dispute?.id != null ? String(props.item.dispute.id)
   : orderRaw.value ? disputeIdOf(orderRaw.value.events || [], orderRaw.value.order) : null))
 </script>

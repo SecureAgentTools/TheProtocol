@@ -36,6 +36,7 @@ from sqlalchemy import and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
+from agentvault_registry.core import peer_reader
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ async def send_revoke(db: AsyncSession, credential_id: str, delegate_registry: s
                 "error": f"{type(e).__name__}: {str(e)[:200]}"}
     try:
         cfg, fed_headers = _fed_client_config(target)
-        async with _httpx.AsyncClient(**cfg) as client:
+        async with peer_reader.client("xreg_revoke_send", cls="A1", mode="row", **cfg) as client:
             r = await client.post(f"{target}{REVOKE_PATH}",
                                   json={"credential_id": credential_id, "issuer_registry": _self_public_url()},
                                   headers=fed_headers)

@@ -27,3 +27,17 @@ def test_a_5xx_still_falls_to_the_keyword_classes():
 def test_the_reconciliation_warning_is_still_settlement():
     assert _categorise("Settlement 63761626 exhausted 3 retry attempts. Awaiting EventStore evidence or manual "
                        "resolution.") == "settlement"
+
+
+# V0688 87-FU: a reactor's connection lines are a category of their own, never a settlement's failure
+
+def test_a_reactors_closed_connection_is_not_a_failed_settlement():
+    assert _categorise("[Reactor:CrossFrameSettled] WS CLOSED") == "reactor_link"
+    assert _categorise("[Reactor:CrossFrameSettled] WS ERROR") == "reactor_link"
+    assert _categorise("[Reactor:CrossFrameSettled] WS error: Cannot connect to host x:1 ssl:default [escrow gone]") == "reactor_link"
+
+
+def test_a_real_settlement_failure_still_counts_as_one():
+    assert _categorise("[Reactor:CrossFrameSettled] Handler error: settlement 7 could not be written") == "settlement"
+    assert _categorise("Settlement 63761626 exhausted 3 retry attempts.") == "settlement"
+    assert _categorise("[Reactor:CrossFrameSettled] Missing transfer_id in payload") == "settlement"

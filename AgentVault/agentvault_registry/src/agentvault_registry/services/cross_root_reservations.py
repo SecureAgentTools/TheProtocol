@@ -601,6 +601,54 @@ async def _swap_letters() -> None:
                 swap_stage="credit", dest_teg_id=teg_id, dest_registry_id=registry_id, cross_root=stamp, began=began)
 
 
+CLOSE_HELD_AFTER_SECONDS = int(os.getenv("CROSS_ROOT_CLOSE_HELD_AFTER_SECONDS", "600"))   # a held swap is read again once it is this old
+CLOSE_HELD_AGAIN_SECONDS = 600     # and one that could not be decided is not read again for this long, so the others are not kept waiting
+CLOSE_HELD_BATCH = 5               # held swaps one pass reads (each is read twice, on three ledgers)
+_close_tried: Dict[str, float] = {}
+
+
+async def _close_held_swaps() -> Dict[str, int]:
+    """V0688 87-TC part 2: a payment to another network whose swap got no answer is asked again, leg by leg under the leg's own key, by the ledger's
+    pass, as an administrator asks it (services/fx_held_close.close_held: each leg is read on its TEG and in this frame's store, twice, the credit on
+    the ledger of that network by its reservation, and nothing is closed on a read that could not be made). A swap whose legs all say nothing moved
+    is closed with nothing owed; one whose lock moved and whose credit did not is handed to the keeper, which sends its own refund leg; one whose
+    credit moved is the delivery's, and that ledger's answer ends its row as paid (_apply). Every other answer leaves the letter held, and it is read
+    again later. Only swaps into a frame of a partner root, and only once they are CLOSE_HELD_AFTER_SECONDS old. Nothing here moves a unit on its own:
+    the close writes the letter, and the keeper and the acts' reconciliation do the rest, as after an administrator's close. Never raises."""
+    import time
+    from ..models import FxRouteDeadLetter as D
+    from . import fx_held_close as held
+    out = {"read": 0, "closed": 0, "handed": 0, "waits": 0}
+    now = time.monotonic()
+    for key in [k for k, at in _close_tried.items() if now - at > CLOSE_HELD_AGAIN_SECONDS]:
+        _close_tried.pop(key, None)
+    try:
+        async with _session() as db:
+            ids = (await db.execute(select(D.id).where(
+                D.phase == held.HELD_PHASE, D.status == "pending", D.claimed_by.is_(None), D.cross_root.is_not(None),
+                D.created_at < utc_now() - _dt.timedelta(seconds=CLOSE_HELD_AFTER_SECONDS)).order_by(D.created_at).limit(PAGE_ROWS))).scalars().all()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[cross-root] the held swaps could not be read: %s", type(exc).__name__)
+        return out
+    for letter in [i for i in ids if i not in _close_tried][:CLOSE_HELD_BATCH]:
+        _close_tried[letter] = now
+        out["read"] += 1
+        try:
+            async with _session() as db:
+                said = await held.close_held(db, letter, actor="the pass of the ledgers",
+                                             reason="read again by the pass, leg by leg under the swap's own keys, on the ledgers' own evidence")
+            out["closed" if said["outcome"] == "nothing_owed" else "handed"] += 1
+        except held.CloseRefused as refused:
+            out["waits"] += 1
+            logger.info("[cross-root] held swap %s stays held: %s", letter, str(refused.sentence)[:300])
+        except Exception as exc:  # noqa: BLE001 - one letter never costs the others
+            out["waits"] += 1
+            logger.warning("[cross-root] held swap %s could not be read: %s: %s", letter, type(exc).__name__, str(exc)[:160])
+    if out["closed"] or out["handed"]:
+        logger.warning("[cross-root] held swaps read again: %d closed with nothing owed, %d handed to the keeper, %d still held", out["closed"], out["handed"], out["waits"])
+    return out
+
+
 async def give_up(db: Any, act: str, reference: str, why: str) -> None:
     """End the open reservation of a payment nobody will ask for, in the caller's transaction. One a swap ran under stays: what became of that
     swap decides."""
@@ -778,11 +826,14 @@ async def ledger_pass(*, whole: bool = True) -> Dict[str, Any]:
             logger.warning("[cross-root] the pass for %s failed: %s: %s", frame, type(exc).__name__, str(exc)[:160])
             return {"error": type(exc).__name__}
     frames = sorted(held)
-    return dict(zip(frames, await asyncio.gather(*map(_one, frames))))
+    told = dict(zip(frames, await asyncio.gather(*map(_one, frames))))
+    if whole:   # after the word of those ledgers, which ends what it can: only the swaps still held are read one by one
+        await _close_held_swaps()
+    return told
 
 
 # the acts whose payouts go through a reservation in this build: the ones this registry tells its ledger it serves (acts_on)
-PAID_ACTS: Tuple[str, ...] = (treaty_acts.A2A, treaty_acts.GUILD)
+PAID_ACTS: Tuple[str, ...] = (treaty_acts.A2A, treaty_acts.GUILD, treaty_acts.CONTRACTS)
 
 
 def acts_on() -> List[str]:
@@ -1129,6 +1180,12 @@ async def count_open_guild(db: Any, frames: Collection[str]) -> int:
     return await count_open(db, frames, treaty_acts.GUILD)
 
 
+async def count_open_contracts(db: Any, frames: Collection[str]) -> int:
+    """treaty_acts.OPEN_ITEM_COUNTERS' counter for contracts: the milestones of agreed contracts whose payout is promised (one reservation each), on
+    either side."""
+    return await count_open(db, frames, treaty_acts.CONTRACTS)
+
+
 def inbound_for_page(entry: Any, *, currency: str, window_hours: Any) -> Optional[Dict[str, Any]]:
     """What one frame may take out of THIS frame's reserve, for the partners page: its entry of the own ledger's GET /fx/peers. None when that
     ledger names no cap for it, or keeps no reservations yet. `open` is None when they could not be read (`error` says why). Pure."""
@@ -1184,4 +1241,4 @@ __all__ = ["ASKED", "OPEN", "ENDED", "PAID", "PAID_ACTS", "acts_on", "margin_pct
            "partner_frame_of", "may_start_refusal", "Promise", "reserve", "open_in", "end", "newest", "paying_from", "assert_served", "treaty_of",
            "past_the_end", "payable", "pay", "free", "came_back", "note_refusal", "settling", "give_up", "Sent", "sent", "take_back", "model",
            "aware", "iso", "utc_now", "why_of", "ledger_pass", "credit_of_swap", "end_frames", "give_back_before_sever", "own_ledger_peers", "count_theirs",
-           "count_open", "count_open_a2a", "count_open_guild", "inbound_for_page", "outbound_for_page", "TransferCommitment"]
+           "count_open", "count_open_a2a", "count_open_guild", "count_open_contracts", "inbound_for_page", "outbound_for_page", "TransferCommitment"]

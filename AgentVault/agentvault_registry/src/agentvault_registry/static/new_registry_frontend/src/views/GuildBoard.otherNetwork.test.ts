@@ -59,11 +59,26 @@ describe('the board and another network', () => {
     expect(w.text()).toContain('2PC cross-registry rail')                        // a registry of this network, as before
   })
 
+  it('a bid on their order sends the order\'s title with it, for this registry\'s own record of the bid (V0688 88-TD)', async () => {
+    h.guild.networkBoard = vi.fn(async () => ({ orders: [THEIR_ORDER], total: 1, peers_polled: 1 }))
+    h.guild.crossRegistryAct = vi.fn(async () => ({ bid_id: 3 }))
+    const { w, press } = await board()
+    await press('gld-tab-network')
+    await press(`gld-open-${THEIR_ORDER.id}`)
+    await w.get('.gld-act-bid input[type="number"]').setValue(THEIR_ORDER.bounty - 1)
+    await w.get('.gld-act-bid .gld-btn-primary').trigger('click'); await flushPromises()
+    expect(h.guild.crossRegistryAct).toHaveBeenCalledTimes(1)
+    const sent = h.guild.crossRegistryAct.mock.calls[0][0]
+    expect(sent.action).toBe('bid')
+    expect(sent.order_id).toBe(THEIR_ORDER.id)
+    expect(sent.order_title).toBe(THEIR_ORDER.title)
+  })
+
   it('a card names the network of its worker, and nobody else\'s', async () => {
     h.guild.board = vi.fn(async (status: string) => ({ orders: status === 'awarded' ? [BOARD_ROW, { ...BOARD_ROW, id: 'gwo_home', worker_home_root: null }] : [], total: 0, names: {} }))
     const { w, press } = await board()
     await press('gld-tab-awarded')
-    expect(w.findAll('[data-testid="gld-card-worker"]').map((c) => c.text())).toEqual([`an agent with no name, ${THERE}`, 'an agent with no name'])
+    expect(w.findAll('[data-testid="gld-card-worker"]').map((c) => c.text())).toEqual([`an agent, ${THERE}`, 'an agent with no name'])
   })
 
   it('a credential of work done there names the network', async () => {

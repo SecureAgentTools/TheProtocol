@@ -140,7 +140,7 @@ def _fresh_globals(monkeypatch):
         monkeypatch.setattr(ma, "_DRAINING_CHECKED_AT", {})
 
 
-def test_a_refresh_loads_the_check_times_and_a_failed_one_lets_them_age(monkeypatch, sync_600):
+def test_a_refresh_loads_the_check_times_and_a_failed_one_lets_them_age(monkeypatch, sync_600, caplog):
     _fresh_globals(monkeypatch)
     at = dt.datetime.now(UTC) - dt.timedelta(seconds=10)
 
@@ -154,7 +154,9 @@ def test_a_refresh_loads_the_check_times_and_a_failed_one_lets_them_age(monkeypa
     assert ma.active_partner_domains() == frozenset({PARTNER_TD})
     assert ma.partner_binding_active()
     _run(ma.refresh_peer_trust_domains(fetch=broken, force=True))
-    assert "database unreachable" in ma._PEER_TRUST_LAST_ERROR
+    # V0688 87-FU: the public verdicts route shows this, so it is the error's type; the words are in the log
+    assert ma._PEER_TRUST_LAST_ERROR == "RuntimeError" and "database unreachable" not in ma._PEER_TRUST_LAST_ERROR
+    assert any("database unreachable" in r.getMessage() for r in caplog.records), "the words went to the log"
     assert ma._PARTNER_CHECKED_AT == {PARTNER_TD: at}, "a failed read keeps the last check times"
     assert ma._PARTNER_BINDING_DOMAINS == frozenset({PARTNER_TD}), "and the partners it held"
     assert ma.active_partner_domains(now=at + dt.timedelta(seconds=60)) == frozenset({PARTNER_TD})

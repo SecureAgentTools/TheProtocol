@@ -49,7 +49,8 @@ import { useCurrency } from '@/composables/useCurrency'
 import { liveOld } from '@/services/ledgerNames'
 import SovereignRegistryCard from '@/components/SovereignRegistryCard.vue'
 import RegistryHoverCard from '@/components/RegistryHoverCard.vue'
-import { expiringCache, registryHoverData, registryPlacement } from '@/services/registryCard/registryNode'
+import { expiringCache, ownNodePlacement, registryHoverData } from '@/services/registryCard/registryNode'
+import { fetchTreatyNetworks, type TreatyNode } from '@/services/registryCard/treatyNetworks'
 import { distinctPeers, fanOut, kmPerPixelAt, resolvePeerPosition } from '@/services/registryCard/globePlacement'
 import { registryCardView } from '@/services/api/registryCardView'
 import AgentDetailModal from '@/components/AgentDetailModal.vue'
@@ -168,6 +169,8 @@ interface WorldRegistry {
   // --- END RC v0.3 ---
   /** V0677 77-KA: the card declares no position; the globe placed it where it can be seen (services/registryCard/registryNode) */
   placedForDisplay?: boolean
+  /** V0688 G1/G2: set on the registries of a treaty network (never on this registry's own network) */
+  network?: { name: string, treaty: boolean } | null
 }
 
 interface ArcData {
@@ -395,6 +398,8 @@ const hoveredRegistryData = computed(() => {
   const r = hoveredRegistry.value
   if (!r) return null
   // V0685 85-LA3: only a state the fleet probe measured is passed as measured, with its time; a demo override (__awHealthDemo) is not a probe
+  // V0688 G2: a treaty network's registry has no card of this registry's fetching and no probe: what the answer says, and that it was not measured
+  if (r.network?.treaty) return registryHoverData(r as any)
   const site = siteHealthMap.get(r.id)
   return registryHoverData(r as any, regCardCache.get(r.name), site || null, site ? siteProbedAtMs : null)
 })
@@ -614,6 +619,7 @@ function enableGlobeInteraction() {
 function disableGlobeInteraction() {
   if (!props.embedded || !viewerContainer.value) return
   globeInteractive.value = false
+  showTreatyNetworks.value = false      // V0688 G1: nothing the visitor chose here outlives the interaction
   viewerContainer.value.style.pointerEvents = 'none'
   autoRotate.value = true
   nextTick(() => exploreHintEl.value?.focus({ preventScroll: true }))
@@ -636,6 +642,13 @@ let handler: ScreenSpaceEventHandler | null = null
 // Entity tracking (plain Maps — never reactive)
 const agentEntities = new Map<string, Entity>()
 const registryEntities = new Map<string, Entity>()
+// V0688 G1: the registries of the partner networks this registry holds an active treaty with (the registry's own answer). They are drawn only while
+// the switch is on, as marks of their own, and never join worldRegistries (the list every filter, arc and agent count reads). The switch is off each
+// time the page opens and is kept nowhere: no cookie, no local or session storage.
+const treatyNodes = ref<TreatyNode[]>([])
+const showTreatyNetworks = ref(false)
+const treatyEntities = new Map<string, Entity>()
+const TREATY_OUTLINE = '#ffe9a8'
 const arcEntities = new Map<string, { polyline: Entity; startTime: number; duration: number; allPositions: Cartesian3[]; arcColor: Color; arcColorEnd: Color | null; toLat: number; toLng: number; landed: boolean }>()
 
 // AW-3 (2026-06-12): impact ripples — an expanding, fading ground ring where an
@@ -1590,6 +1603,11 @@ function setupInteraction() {
           // front of an open door.
           if (selectedAgent.value.did) showAgentModal.value = true
         }
+      } else if (type === 'treatyRegistry') {
+        // V0688 G1: a treaty network's registry has no card window here (this registry holds no signed card of it): the globe flies to it
+        const reg = props.registryData?.getValue(v.clock.currentTime) as WorldRegistry
+        selectedAgent.value = null
+        if (reg && !cockpitOn.value) flyToCoords(reg.lat, reg.lng)
       } else if (type === 'registry' || type === 'registryHalo' || type === 'registryPillar') {
         const reg = props.registryData?.getValue(v.clock.currentTime) as WorldRegistry
         // GC2-7 cockpit: registry click = retarget the Bridge, not a card modal.
@@ -1638,7 +1656,7 @@ function setupInteraction() {
       if (type === 'agent' || type === 'agentFlare') {
         hoveredAgent.value = props.agentData?.getValue(v.clock.currentTime) as WorldAgent
         hoveredRegistry.value = null
-      } else if (type === 'registry' || type === 'registryHalo' || type === 'registryPillar') {
+      } else if (type === 'registry' || type === 'registryHalo' || type === 'registryPillar' || type === 'treatyRegistry') {
         hoveredRegistry.value = props.registryData?.getValue(v.clock.currentTime) as WorldRegistry
         hoveredAgent.value = null
       } else {
@@ -2256,6 +2274,28 @@ function haloSprite(hex: string): string {
   return url
 }
 
+// V0688 G1: a treaty network's registry is a diamond (a ring on this registry's own network), the outline always warm white, the fill the registry's own mark
+function diamondSprite(fillHex: string): string {
+  const key = `diamond:${fillHex}`
+  const hit = _spriteCache.get(key)
+  if (hit) return hit
+  const size = 64
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const ctx = canvas.getContext('2d')!
+  const c = size / 2, r = size * 0.36
+  ctx.beginPath()
+  ctx.moveTo(c, c - r); ctx.lineTo(c + r, c); ctx.lineTo(c, c + r); ctx.lineTo(c - r, c); ctx.closePath()
+  ctx.fillStyle = hexToRgba(fillHex, 0.55)
+  ctx.fill()
+  ctx.lineWidth = 4
+  ctx.strokeStyle = TREATY_OUTLINE
+  ctx.stroke()
+  const url = canvas.toDataURL('image/png')
+  _spriteCache.set(key, url)
+  return url
+}
+
 // AGENTWORLD-CINEMA: glow-dot sprite (hot core + colored falloff) for agent
 // markers. Cached per color; static billboards keep 5000 agents cheap.
 function agentDotSprite(hex: string): string {
@@ -2611,9 +2651,38 @@ function buildRegistryEntities() {
     // The 'registryPillar' picking branches remain harmless dead paths.
   }
   layoutRegistryGlyphs(true)
+  buildTreatyEntities()
   // Refresh the persistent Frame-A↔Frame-B wrapped-token bridge arc any time
   // the registry set changes, so it stays aligned with the latest positions.
   renderWrappedBridgeArc()
+}
+
+// V0688 G1: the treaty networks' registries, drawn while the switch is on (and only then): a diamond each, in the registry's own orb colour
+function buildTreatyEntities() {
+  const v = viewer.value
+  if (!v) return
+  treatyEntities.forEach(e => v.entities.remove(e))
+  treatyEntities.clear()
+  if (!showTreatyNetworks.value) { v.scene.requestRender(); return }
+  for (const node of treatyNodes.value) {
+    const fill = typeof node.visual?.orbColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(node.visual.orbColor) ? node.visual.orbColor : TREATY_OUTLINE
+    const reg: WorldRegistry = {
+      id: node.id, name: node.name, displayName: node.displayName, lat: node.lat, lng: node.lng, agentCount: 0, status: node.status,
+      hopDepth: -1, frame: 'A', publicUrl: node.publicUrl, visual: node.visual as any, trustDomain: node.trustDomain,
+      network: node.network,
+    } as WorldRegistry
+    const entity = v.entities.add({
+      position: Cartesian3.fromDegrees(reg.lng, reg.lat, 0),
+      billboard: {
+        image: diamondSprite(fill),
+        width: 30, height: 30,
+        scaleByDistance: new NearFarScalar(1e6, 1.5, 5e7, 0.6),
+      },
+      properties: { entityType: 'treatyRegistry', registryData: reg } as any,
+    })
+    treatyEntities.set(reg.id, entity)
+  }
+  v.scene.requestRender()
 }
 
 // V0680 80-GL: registries whose glyphs would fall within a few pixels of each other at the camera's current height (Nila 8 km from
@@ -3516,7 +3585,7 @@ async function loadData() {
   loadError.value = null
   try {
     const host = window.location.hostname
-    const [devRes, cardsRes, infoRes, esRes, locRes, operatorRes, trustedRes] = await Promise.all([
+    const [devRes, cardsRes, infoRes, esRes, locRes, trustedRes] = await Promise.all([
       props.embedded ? Promise.resolve({ data: [] }) : apiClient.get('/developers/me/agents').catch(() => ({ data: [] })),
       apiClient.get('/agent-cards/', { params: { include_federated: true, limit: 200 } }).catch(() => ({ data: { items: [] } })),
       apiClient.get('/federation/info').catch(() => ({ data: { registry_name: 'Registry A' } })),
@@ -3525,7 +3594,6 @@ async function loadData() {
         : Promise.resolve({ data: { agents: [] } })
       ).then(r => (r as any).data ?? r).catch(() => ({ agents: [] })),
       apiClient.get('/agents/locations/').catch(() => ({ data: { locations: [] } })),
-      apiClient.get('/agents/locations/operator').catch(() => ({ data: { lat: null, lng: null, label: null } })),
       // Backend BFS: all federated registries (server-side, cached 5min, no timeout issues)
       apiClient.get('/agents/locations/trusted-registries').catch(() => ({ data: { registries: [] } })),
     ])
@@ -3544,25 +3612,19 @@ async function loadData() {
       if (loc.did && loc.lat != null && loc.lng != null) realCoords[loc.did] = { lat: loc.lat, lng: loc.lng }
     }
 
-    const opData = (operatorRes as any)?.data || operatorRes || {}
-    const operatorLat = opData.lat
-    const operatorLng = opData.lng
-
     const localName: string = infoRes.data?.registry_name || 'Registry A'
     const regs: WorldRegistry[] = []
-    const lcFallback = (operatorLat != null && operatorLng != null)
-      ? { lat: operatorLat, lng: operatorLng }
-      : getRegistryCoords(localName)
-    // V0677 77-KA: this registry stands where its own card declares its operator; an administrator's location is a fallback, marked
-    const ownCard = props.embedded ? null : await registryCardView.fetchCard(null).catch(() => null)
+    // V0677 77-KA / V0688 G4: this registry stands where its own card declares its operator, on every page (its card is public, the landing page's globe
+    // reads it too); an administrator's location is never asked for, and the known city of its name is a fallback that is marked as placed for display
+    const ownCard = await registryCardView.fetchCard(null).catch(() => null)
     if (ownCard) regCardCache.set(localName, ownCard)
-    const lp = registryPlacement({ card: ownCard }, lcFallback)
+    const lp = ownNodePlacement(ownCard, getRegistryCoords(localName))
     const lc = { lat: lp.lat, lng: lp.lng }
     const isLocalDev = ['localhost', '127.0.0.1'].includes(host)
     const localPublicUrl = isLocalDev ? `http://${host}:8000` : window.location.origin
     const localInfo = infoRes.data || {}
     regs.push({
-      id: '__local__', name: localName, lat: lc.lat, lng: lc.lng, placedForDisplay: !lp.declared, agentCount: 0, status: 'active',
+      id: '__local__', name: localName, lat: lc.lat, lng: lc.lng, placedForDisplay: lp.placedForDisplay, agentCount: 0, status: 'active',
       hopDepth: 0,
       frame: frameOfDomain(localPublicUrl, localName),
       publicUrl: localPublicUrl,
@@ -3723,7 +3785,7 @@ async function loadData() {
       }
       regs.push({
         id: `trusted-${trName.toLowerCase().replace(/\s+/g, '-')}`,
-        name: trName, lat: coords.lat, lng: coords.lng,
+        name: trName, lat: coords.lat, lng: coords.lng, placedForDisplay: !hasServerCoords,
         agentCount: 0, status: 'active', hopDepth: tr.hop || 2,
         frame: frameOfDomain(pub || tr.url || '', trName),
         publicUrl: pub,
@@ -3734,47 +3796,8 @@ async function loadData() {
     }
 
     worldRegistries.value = regs
-
-    // Resolve operator locations for backend-seeded registries (non-blocking)
-    const defaultCoords = getRegistryCoords('__nonexistent__')
-    const needsLocation = regs.filter(r =>
-      r.id.startsWith('trusted-') && r.publicUrl &&
-      r.lat === defaultCoords.lat && r.lng === defaultCoords.lng
-    )
-    // Skip the trusted-registry coord resolution in embedded mode — fallback
-    // coords from getRegistryCoords() are good enough for the demo globe.
-    if (needsLocation.length > 0 && !props.embedded) {
-      Promise.allSettled(needsLocation.map(async (reg) => {
-        try {
-          const resp = await fetch(`${reg.publicUrl}/api/v1/agents/locations/operator`, {
-            signal: AbortSignal.timeout(4000),
-            cache: 'no-store',
-          })
-          if (resp.ok) {
-            const data = await resp.json()
-            if (data.lat != null && data.lng != null) {
-              reg.lat = data.lat
-              reg.lng = data.lng
-            }
-          }
-        } catch { /* use default coords */ }
-      })).then(() => {
-        buildRegistryEntities()
-        // 2026-05-05 audit Tier 2: build regById Map once, lookup is O(1).
-        // Was O(agents × registries) = ~500M cmps at 500k × 1k.
-        const regByIdResolve = new Map(regs.map(r => [r.id, r]))
-        for (const agent of worldAgents.value) {
-          const reg = regByIdResolve.get(agent.registryId)
-          if (reg && reg.id.startsWith('trusted-')) {
-            const nc = orbitalCoords(agent.did, reg.lat, reg.lng)
-            agent.lat = nc.lat
-            agent.lng = nc.lng
-          }
-        }
-        // Force full rebuild — agent positions resolved, diff would keep stale.
-        buildAgentEntities(true)
-      })
-    }
+    // V0688 G1: the treaty networks (a public, cached read); any failure reads as none and the switch then does not appear
+    void fetchTreatyNetworks().then((nodes) => { treatyNodes.value = nodes; buildTreatyEntities() })
 
     // Client-side BFS still runs as supplement (discovers edges for arc rendering, deduped)
     discoverTopology(federationStore.registries, localName, 6).then(() => {
@@ -4781,6 +4804,7 @@ watch(showNightLights, (on) => {
   v.scene.requestRender()
 })
 watch(showRegistryHalos, () => buildRegistryEntities())
+watch(showTreatyNetworks, () => buildTreatyEntities())
 watch(showEliteFlares, () => buildAgentEntities())
 watch(showGraticule, () => buildGraticule())
 watch(showBloom, (on) => {
@@ -4837,6 +4861,11 @@ watch(visualQuality, (q) => applyQualityPreset(q))
     <button v-if="embedded && globeInteractive" ref="exploreCloseEl" type="button" class="aw-explore-close" data-testid="aw-explore-close" @click="disableGlobeInteraction">
       <span aria-hidden="true">✕</span> Resume auto-rotate
     </button>
+    <!-- V0688 G1: the landing page's globe, the same switch and the same legend line while the visitor explores (off again when the visitor resumes auto-rotate) -->
+    <div v-if="embedded && globeInteractive && treatyNodes.length" class="aw-treaty-embedded" data-testid="aw-treaty-embedded">
+      <label class="aw-toggle" data-testid="aw-treaty-switch" :title="tr('globeTreaty.switchTitle', 'Show the registries of the partner networks this registry holds an active treaty with. Off by default and not remembered.')"><input type="checkbox" v-model="showTreatyNetworks" /><span class="aw-toggle-label">{{ tr('globeTreaty.switch', 'Treaty networks') }}</span></label>
+      <div v-if="showTreatyNetworks" class="aw-legend-row" data-testid="aw-treaty-legend"><span class="aw-treaty-key"></span>{{ tr('globeTreaty.legend', 'Treaty network: a registry of a partner network this registry holds an active treaty with') }}</div>
+    </div>
 
     <!-- ═══ HOVER TOOLTIP ═══════════════════════════════════════════════ -->
     <Teleport to="body">
@@ -4929,6 +4958,8 @@ watch(visualQuality, (q) => applyQualityPreset(q))
         <label class="aw-toggle"><input type="checkbox" v-model="autoRotate" /><span class="aw-toggle-label">Auto-rotate</span></label>
         <label class="aw-toggle"><input type="checkbox" v-model="showArcs" /><span class="aw-toggle-label">Signal arcs</span></label>
         <label class="aw-toggle"><input type="checkbox" v-model="showAtmosphere" /><span class="aw-toggle-label">Atmosphere</span></label>
+        <!-- V0688 G1: off each time the page opens, stored nowhere; present only while this registry holds an active treaty with a partner network -->
+        <label v-if="treatyNodes.length" class="aw-toggle" data-testid="aw-treaty-switch" :title="tr('globeTreaty.switchTitle', 'Show the registries of the partner networks this registry holds an active treaty with. Off by default and not remembered.')"><input type="checkbox" v-model="showTreatyNetworks" /><span class="aw-toggle-label">{{ tr('globeTreaty.switch', 'Treaty networks') }}</span></label>
         <button @click="toggleDemoMode" :class="['aw-demo-btn', demoMode && 'active']">{{ demoMode ? '⚡ DEMO ON' : '⚡ DEMO' }}</button>
       </div>
 
@@ -5033,6 +5064,7 @@ watch(visualQuality, (q) => applyQualityPreset(q))
         <div class="aw-legend-row"><span class="aw-dot aw-pulse" style="background:#ff5252;box-shadow:0 0 7px #ff5252aa"></span>Down — red pulse</div>
         <div class="aw-legend-row"><span class="aw-dot aw-heat-chip"></span>Brighter halo = busier (60s heat)</div>
         <div class="aw-legend-row aw-legend-note">Health tint needs an admin session; others see neutral halos</div>
+        <div v-if="showTreatyNetworks && treatyNodes.length" class="aw-legend-row" data-testid="aw-treaty-legend"><span class="aw-treaty-key"></span>{{ tr('globeTreaty.legend', 'Treaty network: a registry of a partner network this registry holds an active treaty with') }}</div>
       </div>
       </template>
     </div>
@@ -5284,6 +5316,14 @@ watch(visualQuality, (q) => applyQualityPreset(q))
 .aw-legend { font-size: 0.66rem; }
 .aw-legend-title { font-size: 0.58rem; letter-spacing: 0.10em; color: rgba(var(--nc-primary-rgb),0.45); margin-bottom: 4px; }
 .aw-legend-row { display: flex; align-items: center; gap: 7px; color: rgba(255,255,255,0.4); margin-bottom: 3px; }
+/* V0688 G1: the treaty network's mark: a diamond outline in warm white (this registry's own network is drawn as discs and rings) */
+.aw-treaty-key { display: inline-block; width: 9px; height: 9px; flex-shrink: 0; transform: rotate(45deg); border: 2px solid #ffe9a8; background: rgba(255,233,168,0.35); }
+.aw-treaty-embedded {
+  position: absolute; top: 118px; right: 16px; z-index: 25; max-width: 260px;
+  padding: 8px 12px; border-radius: 12px; font-size: 0.7rem;
+  background: rgba(0,0,0,0.6); backdrop-filter: blur(8px);
+  border: 1px solid rgba(var(--nc-primary-rgb),0.2); color: rgba(255,255,255,0.75);
+}
 .aw-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
 .aw-ring { display: inline-block; width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0;
   border: 2px solid #ffc400; background: transparent; box-shadow: 0 0 6px #ffc40066, inset 0 0 4px #ffc40044; }

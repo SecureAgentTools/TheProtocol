@@ -7,7 +7,7 @@ frame-up calls this script BEFORE it renders the frame, so the runner's socket g
 rendered (the registry joins that group to reach the socket) and so the policy names the edge the host really has.
 
 What it does, in order, and nothing else:
-  1. checks the export root carries what the runner needs (its own two files, its unit, the driver, the teardown and
+  1. checks the export root carries what the runner needs (its own three files, its unit, the driver, the teardown and
      the compose template) — an incomplete export is refused before anything is written;
   2. creates the socket group when it is absent (the runner chowns its sockets to it at start and fails without it);
   3. writes the policy /etc/theprotocol/frame-runner.json (the previous one backed up beside it): the image allowlist
@@ -54,7 +54,7 @@ POSTURES = ("production", "sandbox")
 IMAGE_KEYS = (("registry", "registry"), ("teg", "teg-layer"), ("event_store", "event-store"),
               ("auditor", "auditor"), ("directory", "directory"))
 # what the runner needs from the export root, by the names its Config defaults use
-EXPORT_FILES = ("tools/frame-runner/frame_runner.py", "tools/frame-runner/frame_dns.py",
+EXPORT_FILES = ("tools/frame-runner/frame_runner.py", "tools/frame-runner/frame_dns.py", "tools/frame-runner/agent_certificate.py",
                 "tools/frame-runner/theprotocol-frame-runner.service", "scripts/hetzner_demo/standup_driver.py",
                 "scripts/hetzner_demo/teardown_hetzner_frame.sh", "scripts/hetzner_demo/pinned_agentvault.py",
                 "templates/frame-test/docker-compose.frame-test.yml.tmpl")

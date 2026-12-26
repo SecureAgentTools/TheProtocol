@@ -96,6 +96,9 @@ class AccountDeletionWorker:
                 try:
                     from agentvault_registry.routers.account_deletion import _deletion_waits_for_holds
                     await _deletion_waits_for_holds(db, dev_id, "account_deletion_worker")
+                    # V0688 88-LN: and while the person owns an organization (one handed to them during the cooling-off)
+                    from agentvault_registry.routers.account_deletion import _deletion_waits_for_organizations
+                    await _deletion_waits_for_organizations(db, dev_id)
                 except HTTPException as held:
                     logger.warning("[AccountDeletionWorker] dev_id=%s waits (%s): %s", dev_id, held.status_code,
                                    "funds of its agents are held" if held.status_code == 423 else held.detail)

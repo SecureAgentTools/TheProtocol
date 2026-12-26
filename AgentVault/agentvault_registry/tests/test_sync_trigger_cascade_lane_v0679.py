@@ -84,6 +84,7 @@ def lane(monkeypatch):
             dials.append({"method": method, "url": url, "json": json, "headers": dict(self.cfg.get("headers") or {})})
             return httpx.Response(200, json={"status": "completed"})
     monkeypatch.setattr(xp.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(xp.peer_reader, "client", lambda site, *, cls, mode, **cfg: _Client(**cfg))
     monkeypatch.setattr(fs, "_last_trigger_ts", 0)
     return SimpleNamespace(fs=fs, dials=dials)
 

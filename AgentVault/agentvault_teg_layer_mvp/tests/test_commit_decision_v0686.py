@@ -3,7 +3,8 @@
 The registry reads a transfer that gave no clear answer from this TEG's own record (POST /admin/forensics/rows, `sent_with_memo`). An ended
 transfer without a debit moved nothing only when nobody was told to commit it: the far TEG may have credited the recipient otherwise.
 
-  kept first   the decision is written before the far TEG or the debit is asked for; when it cannot be written, nothing is committed
+  kept first   the decision is written, together with the debit (V0688 88-OS), before the far TEG is asked; when it cannot be
+               written, nothing is committed
   only once    a transfer that was ended while the far TEG prepared (the sweep returned its funds) is not committed any more
   it stays     a transfer that broke off while both sides committed keeps its decision when the sweep or an error ends its record
   told         the read by memo says `commit_decided` for every state of a record, a record of an earlier release included, and `confirmed`
@@ -99,11 +100,16 @@ def test_a_transfer_that_went_through_was_decided():
 
 
 def test_a_transfer_that_broke_off_while_both_sides_committed_keeps_its_decision():
-    with Stand() as s:
-        legs.PROTOCOL._complete_transfer = _fails
-        res = s.send("cd-broke")
-        assert res.status_code == 400 and "Partial commit" in res.text, (res.status_code, res.text[:200])
-        assert asked("commit") == [("commit", "cd-broke")], "the far TEG credited the recipient"
+    """A record as a release before V0688 88-OS could leave it: decided, the debit not written. The sweep ends it and keeps the word."""
+    with Stand():
+        now = datetime.now(timezone.utc)
+        db = legs.SessionLocal()
+        db.add(CrossTEGTransfer(transfer_id="cd-broke", correlation_id="x", source_teg_id=legs.r.settings.teg_id,
+                                source_registry_id="registry-eu", source_agent_id=legs.SENDER, target_teg_id=FAR,
+                                target_registry_id="registry-x", target_agent_id="did:far", amount=Decimal("10"), status=S.COMMITTED,
+                                role="source", phase="commit", memo="memo-cd-broke", expires_at=now - timedelta(minutes=1)))
+        db.commit()
+        db.close()
         assert record("cd-broke") == ("committed", True, False, [])
         assert sweep("cd-broke")["resumed"] == 1
         assert record("cd-broke") == ("failed", True, False, []), "the far TEG may have credited it: that is still told"
@@ -175,7 +181,7 @@ def test_an_error_after_the_decision_does_not_hide_it():
     with Stand() as s:
         legs.COORD._commit_all_participants = _fails
         assert s.send("cd-error").status_code == 400
-        assert record("cd-error")[1:] == (True, False, [])
+        assert record("cd-error") == ("completed", True, False, ["cd-error"]), "the debit is written with the decision"
 
 
 def test_the_read_says_for_every_record_whether_anyone_was_told_to_commit():

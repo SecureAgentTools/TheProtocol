@@ -1,11 +1,12 @@
 {
-  "total": 312,
+  "total": 309,
   "perFile": {
     "src/components/AgentDetailModal.vue": 2,
     "src/components/GalacticMapCanvas.vue": 7,
     "src/components/UniverseCanvas.vue": 2,
     "src/components/admin/CanaryIronhandModal.vue": 3,
     "src/components/admin/WorkerTasksPanel.vue": 1,
+    "src/components/bridge/BridgeWorkView.vue": 2,
     "src/components/bundles/BundleCard.vue": 5,
     "src/components/command/BalanceReconcileModal.vue": 1,
     "src/components/common/FlareBadge.vue": 2,
@@ -31,7 +32,7 @@
     "src/views/AdminTreasury.vue": 1,
     "src/views/AgentProfile.vue": 1,
     "src/views/AgentWorldCesium.vue": 12,
-    "src/views/ApiKeys.vue": 6,
+    "src/views/ApiKeys.vue": 1,
     "src/views/BecomeABacker.vue": 4,
     "src/views/BundlesView.vue": 5,
     "src/views/CommunityView.vue": 1,

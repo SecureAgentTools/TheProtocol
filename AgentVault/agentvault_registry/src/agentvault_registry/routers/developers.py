@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 # Local imports (will be needed later)
 from agentvault_registry import identifiers, schemas, models, security
+from agentvault_registry.identifiers import is_kept_account
 from agentvault_registry.database import get_db
 from agentvault_registry.crud import developer as developer_crud
 from agentvault_registry.config import settings
@@ -31,7 +32,7 @@ import asyncio
 
 # TEG integration imports - moved to module level for proper initialization
 from .teg_integration import (
-    get_teg_token_for_agent, 
+    get_teg_token_for_agent, TOKEN_FOR_BALANCE,
     prepare_teg_headers, 
     TEG_API_BASE_URL, 
     TEG_API_V1_PREFIX
@@ -1123,7 +1124,7 @@ async def get_agent_balance(
     developer token.
     """
     # Import the TEG integration functions
-    from .teg_integration import get_teg_token_for_agent, prepare_teg_headers, TEG_API_BASE_URL, TEG_API_V1_PREFIX
+    from .teg_integration import get_teg_token_for_agent, prepare_teg_headers, TEG_API_BASE_URL, TEG_API_V1_PREFIX, TOKEN_FOR_BALANCE
     
     # Verify agent belongs to current developer
     stmt = select(models.Agent).where(
@@ -1139,7 +1140,7 @@ async def get_agent_balance(
     
     try:
         # Get proper TEG JWT token using the teg_integration module
-        teg_token = await get_teg_token_for_agent(agent.id, agent_did)
+        teg_token = await get_teg_token_for_agent(agent.id, agent_did, purpose=TOKEN_FOR_BALANCE)
         
         # Prepare headers based on token type (JWT, Service, or Admin Impersonate)
         headers = prepare_teg_headers(teg_token)
@@ -1219,7 +1220,7 @@ async def get_agent_balances_batch(
     balances = {}
     
     # Import the TEG integration functions
-    from .teg_integration import get_teg_token_for_agent, prepare_teg_headers, TEG_API_BASE_URL, TEG_API_V1_PREFIX
+    from .teg_integration import get_teg_token_for_agent, prepare_teg_headers, TEG_API_BASE_URL, TEG_API_V1_PREFIX, TOKEN_FOR_BALANCE
     
     # Helper function to fetch a single agent's balance
     async def fetch_single_balance(client: httpx.AsyncClient, did: str, agent: models.Agent) -> tuple[str, dict]:
@@ -1234,7 +1235,7 @@ async def get_agent_balances_batch(
                 }
             
             # Get proper TEG JWT token using the teg_integration module
-            teg_token = await get_teg_token_for_agent(agent.id, did)
+            teg_token = await get_teg_token_for_agent(agent.id, did, purpose=TOKEN_FOR_BALANCE)
             
             # Prepare headers based on token type (JWT, Service, or Admin Impersonate)
             headers = prepare_teg_headers(teg_token)
@@ -1515,7 +1516,10 @@ async def delete_developer_agent(
     )
     result = await db.execute(stmt)
     agent = result.scalar_one_or_none()
-    
+    # V0688 88-LN: an account the registry keeps for an organization is not its maker's to delete: the same answer as for an agent that is not theirs
+    if agent is not None and is_kept_account(agent.did):
+        agent = None
+
     if not agent:
         logger.warning(f"Agent {agent_did} not found or not owned by developer {current_developer.id}")
         raise HTTPException(

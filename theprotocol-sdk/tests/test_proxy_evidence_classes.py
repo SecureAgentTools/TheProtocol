@@ -356,6 +356,20 @@ async def test_a_line_that_cannot_be_written_holds_the_rest_of_the_round_and_wai
     p.close()
 
 
+async def test_two_rounds_at_the_same_time_write_every_waiting_line_once(tmp_path):
+    p = _proxy(tmp_path, F.FakeRegistry(), _doc(tmp_path, evidence={"sink": "export", "record": ALL}))
+    await p.start()
+    try:
+        for n in range(6):
+            p._evidence("breaker", {"mapping": "m", "state": "stopped", "why": f"line {n}"})
+        await asyncio.gather(p.evidence_flush(), p.evidence_flush(), p.evidence_flush())
+        assert [e["data"]["why"] for e in _lines(tmp_path) if e["event_type"] == "proxy.breaker"] == [f"line {n}" for n in range(6)]
+        assert not p._evidence_queue and _verify(tmp_path) == []
+    finally:
+        await p.stop()
+    p.close()
+
+
 async def test_with_hold_work_off_the_proxy_says_degraded_and_still_sends(tmp_path, monkeypatch):
     from theprotocol.proxy.evidence import EvidenceSink
     from theprotocol.proxy.service import health

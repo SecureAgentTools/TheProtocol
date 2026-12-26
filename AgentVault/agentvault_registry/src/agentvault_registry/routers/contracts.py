@@ -529,6 +529,7 @@ async def approve_contract_completion(
     if c["client_did"] != current_agent.did:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the client can approve completion")
+    approver = current_agent.did      # once, here: a release across a treaty rolls the session back on its way, and the agent read in it is expired by then
     cs.refuse_mirrored(c)
     if body and body.payment_token:
         logger.info("[CONTRACT-ADAPTER] %s: payment_token supplied — ignored (escrow release is "
@@ -561,12 +562,12 @@ async def approve_contract_completion(
             "UPDATE contract_milestones SET status='releasing' WHERE contract_id=:c AND seq=1 "
             "AND status='submitted'"), {"c": c["id"]})
         if getattr(res, "rowcount", 0) > 0:
-            claim = await cs.claim_release(db, c["id"], 1, current_agent.did)
+            claim = await cs.claim_release(db, c["id"], 1, approver)
         await db.commit()
         m1 = await _m1(db, c["id"])
     if m1["status"] == "releasing":
         try:
-            await cs.drive_release(db, c, m1, actor_did=current_agent.did,
+            await cs.drive_release(db, c, m1, actor_did=approver,
                                    auth_header=auth_header, claim=claim)
         except escrow_rail.EscrowError as e:
             from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
@@ -577,7 +578,7 @@ async def approve_contract_completion(
                             detail=f"Contract not in correct status for approval "
                                    f"(work not submitted yet?)")
     out = await cs.load_contract(db, c["id"])
-    await _emit_legacy("ContractCompleted", out, approved_by=current_agent.did)
+    await _emit_legacy("ContractCompleted", out, approved_by=approver)
     _fire_contract_webhook("contract.completed", out)
     return _to_response(out, await _m1(db, out["id"]))
 

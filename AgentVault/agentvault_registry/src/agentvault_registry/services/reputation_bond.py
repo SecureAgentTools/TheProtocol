@@ -1094,10 +1094,17 @@ def _refusal_unknown(did: str, site: str) -> str:
     )
 
 
+def _named_registry() -> str:
+    """88-TD part 4: ` (<name>)` for the sentence that says which registry holds a bond, and nothing when the frame has no real
+    name (`registry_display_name()` ends in the placeholder "registry", which is not a name and is never printed as one)."""
+    name = (registry_display_name() or "").strip()
+    return f" ({name})" if name and name.lower() != "registry" else ""
+
+
 def _refusal(did: str, site: str, required: Decimal) -> str:
     return (
         f"{did} holds no reputation bond. Providing services here ({site}) requires a bond of "
-        f"{required} {frame_currency()} held in escrow by this registry. Deposit it from the agent's own "
+        f"{required} {frame_currency()} held in escrow by this registry{_named_registry()}. Deposit it from the agent's own "
         f"balance (POST /api/v1/agents/reputation-bond/deposit) or fund it from your wallet agent "
         f"(POST /api/v1/developers/me/agents/{did}/reputation-bond)."
     )

@@ -624,3 +624,13 @@ def test_an_agent_whose_did_is_stored_with_capitals_reads_as_enrolled(host):
     _rule(host, rid, "on")
     run(cs.require_room_mtls(host, _conv(host, rid), agent))           # enrolled: no refusal
     assert run(rooms.local_vouching(host, agent)) == {"enrolled": True, "revoked_at": None}
+
+
+# V0688 88-WA: this test drives a door with an identity no peer row stands for (or with a stand-in database); the home rule has its own tests
+# (test_agent_home_88wa.py, test_agent_home_88wa_db.py, test_agent_home_routes_88wa.py), so here it only counts.
+import pytest as _pytest_88wa  # noqa: E402
+
+
+@_pytest_88wa.fixture(autouse=True)
+def _home_rule_in_shadow_88wa(monkeypatch):
+    monkeypatch.setenv("AGENT_HOME_MODE", "shadow")

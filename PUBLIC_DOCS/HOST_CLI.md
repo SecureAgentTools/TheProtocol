@@ -228,7 +228,7 @@ run stops after `registry-health`.
 | `xff-appended-element` | that the registry logs the address the proxy appends to `X-Forwarded-For`, not the one the caller wrote |
 | `supply-delta` | the event store's supply audit: delta 0 and status OK |
 | `auditor-verdict` | the independent auditor's verdict for this frame (`TP_AUDITOR_URL`, default `http://127.0.0.1:8045`: point it at your frame's auditor) |
-| `replication` | cross-frame peers and foreign events in the ledger (none: standalone, or not yet federated) |
+| `replication` | cross-frame peers and foreign events in the ledger (none: standalone, or not yet federated; the foreign events are those the store copied, so under `CROSS_FRAME_COPY_MODE=read` fewer than the peer wrote) |
 | `scrape-targets` | that Prometheus scrapes the frame's registry, TEG and event store (`TP_PROMETHEUS_URL`, default `http://127.0.0.1:9090`) |
 | `status-history` | that the public status page has a metrics job and known days for every own component |
 | `bundle-roots` | how many trust roots the registry's SVID bundle holds (the watcher's first poll comes 30 minutes after boot; earlier reads say `not-measured`) |
@@ -254,13 +254,13 @@ bundle quota <developer-id>        # an admin's key
 ```
 
 The defaults: `create` makes a private, signed snapshot with CI/CD pipelines included; `download` writes
-`./bundle.tpb`; `restore` renames on conflict and copies, and prints each restored agent's `client_secret` once.
+`./bundle.tpb`; `restore` renames on conflict and copies, and prints each new agent's `client_secret` once.
 A restored agent is a new agent of yours with a DID of your registry, and the answer's warnings name the old and the new
 one. An agent of yours that stands there already keeps its DID when you restore it with `--conflict overwrite`: what the
-bundle carries of its card, capabilities, endpoints, tags and pipelines takes the place of what stands there, it gets a new
-`client_secret`, and everything else your registry holds about it stays as it is. An agent that is suspended or deleted is
-not replaced. The mode
-is always `copy`.
+bundle carries of its card, capabilities, endpoints, tags and pipelines takes the place of what stands there, and
+everything else your registry holds about it stays as it is. It keeps its credentials too: a new `client_secret` comes from a
+reset of its credentials, not from a bundle. An agent that is suspended or deleted is not replaced. The mode is always
+`copy`.
 `bundle verify` runs offline: it checks the file's structure (a `manifest.json`, a `README.md`, at least one agent
 file), prints the signature's header and, for a signed bundle, checks that the manifest and the agent files are the
 ones the signature covers, so a file changed after signing fails. It does not check the signature itself, which

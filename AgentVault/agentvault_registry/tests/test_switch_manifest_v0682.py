@@ -47,7 +47,7 @@ ENV_ONLY = frozenset({
     "REGISTRY_ENVIRONMENT", "REGULATOR_ROLE_ENABLED", "REGULATOR_CLAIM_SIGNING_ENABLED", "COMMANDER_AI_BRIDGE_OWNER_ID",
     "SANDBOX_A_INTERNAL_URL", "SANDBOX_B_INTERNAL_URL", "SANDBOX_ES_INTERNAL_URL", "MCP_TESTER_TEST_GENESIS",
     "AUDIT_GRANTS_MODE", "CHAT_APPROVAL_PRESENCE",
-    "TREATY_A2A_MODE", "TREATY_AUDIT_GRANTS_MODE", "TREATY_GUILD_MODE",
+    "TREATY_A2A_MODE", "TREATY_AUDIT_GRANTS_MODE", "TREATY_CONTRACTS_MODE", "TREATY_GUILD_MODE",
 })
 EDGE_RULE = re.compile(r"(_MTLS_REQUIRED|_LICEN[CS]E_MODE)$")    # every such switch is env-only, whatever its name
 
@@ -288,11 +288,11 @@ def test_the_env_only_list(m):
 
 
 def test_the_acts_under_a_treaty_are_named_as_their_reader_takes_them(m):
-    """V0687 87-EV: one switch per act that a treaty with another network can open (services/treaty_acts). Contracts have no act there yet:
-    their name is a plain setting until they do."""
+    """V0687 87-EV: one switch per act that a treaty with another network can open (services/treaty_acts). V0688 87-TC: contracts are one of
+    them now, and need the cross-frame contracts of one network (CONTRACTS_XFRAME_MODE) to be enforced."""
     by, acts = sm.by_name(m), treaty_acts
     named = {act for act, name in acts.SWITCH_ENV.items() if name in by}
-    assert named == set(acts.ACTS) - {acts.CONTRACTS} and acts.SWITCH_ENV[acts.CONTRACTS] in m["config"]
+    assert named == set(acts.ACTS) and acts.SWITCH_ENV[acts.CONTRACTS] not in m["config"]
     for act in named:
         entry = by[acts.SWITCH_ENV[act]]
         assert (entry["type"], tuple(entry["values"]), entry["other"], entry["default"]) == ("mode", acts.MODES, acts.OFF, acts.OFF)
@@ -300,6 +300,7 @@ def test_the_acts_under_a_treaty_are_named_as_their_reader_takes_them(m):
             said, shown, warnings = switch_tree.interpret(entry, word, "default" if word is None else "set", m["parsers"])
             assert said == state and shown in acts.MODES and bool(warnings) == (word == "enforce"), (act, word)
     assert (by["TREATY_GUILD_MODE"]["depends_on"], by["TREATY_AUDIT_GRANTS_MODE"]["depends_on"]) == (["GUILD_ENABLED=on"], ["AUDIT_GRANTS_MODE=on"])
+    assert by["TREATY_CONTRACTS_MODE"]["depends_on"] == ["CONTRACTS_XFRAME_MODE=enforce"]
 
 
 def test_the_database_switches_name_columns_that_exist(m):

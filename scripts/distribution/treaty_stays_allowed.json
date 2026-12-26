@@ -1,0 +1,42 @@
+[
+ {
+  "db": "registry",
+  "table": "security_audit_logs",
+  "reason": "every treaty act and every refusal on this registry is audited, and an audit row names the other network's trust domain or agent that made the call"
+ },
+ {
+  "db": "registry",
+  "table": "a2a_payment_authorizations",
+  "reason": "a payment authorized to an agent of the other network is stored on the payer's registry with the payee's DID and registry named (86-TX)"
+ },
+ {
+  "db": "registry",
+  "table": "audit_grants",
+  "reason": "a grant to an auditor of the other network is stored on the granting registry with the grantee's registry and identity named (86-AG)"
+ },
+ {
+  "db": "registry",
+  "table": "cross_root_reservations",
+  "reason": "the reservation of a payment across the treaty is kept on both registries with the other network's trust domain named (86-TX)"
+ },
+ {
+  "db": "registry",
+  "table": "swarm_flows",
+  "reason": "the projection of a payment both sides took part in, the same facts as its events."
+ },
+ {
+  "db": "ledger",
+  "table": "fx_peer_moves",
+  "reason": "the ledger records each value that crossed to or from a peer ledger with the peer's trust domain as the counterparty"
+ },
+ {
+  "db": "ledger",
+  "table": "fx_reservations",
+  "reason": "the ledger holds the reservation of a cross-network payment with the peer's trust domain until the payment settles or is released"
+ },
+ {
+  "db": "store",
+  "table": "events",
+  "reason": "the event store records the events of a cross-network payment, which name the peer's trust domain, and nothing is ever deleted from it"
+ }
+]

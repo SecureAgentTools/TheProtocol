@@ -13,8 +13,9 @@
 
 Rows go to a `.part` file. A file is CLOSED on rotation (rows_per_file) and on stop: the part is fsynced and RENAMED, so a
 closed file is whole or absent, and the folder's manifest.json is rewritten atomically: {"files": [{"name", "rows",
-"sha256"}], "rows": n}. A closed file is then uploaded over SFTP when configured; an upload that fails is tried again at the
-next closing and at the next start (the file is kept here either way). A csv file begins with its header line.
+"sha256"}], "rows": n}. A closed file is then uploaded over SFTP when configured, beside the event loop (_copies); an upload
+that fails is tried again at the next closing and at the next start (the file is kept here either way). A csv file begins with
+its header line.
 
 Exactly once. The proxy's state keeps, per key, the byte offset after its line, and where the open file stands (its number,
 rows and offset). A key seen again writes nothing. At start the open part is cut back to the recorded offset: a crash
@@ -28,15 +29,18 @@ is a spreadsheet's to read, not this file's to change; the load is the next syst
 """
 from __future__ import annotations
 
+import asyncio
 import csv
 import hashlib
 import io
 import json
 import os
 import re
+import threading
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
+from .. import _copies
 from ..plugins import Event, Outcome, PluginError, Refused, Retry, Sink
 from ._json import dumps as _dumps
 
@@ -44,6 +48,7 @@ FORMATS = ("csv", "jsonl")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
 _COLUMN = re.compile(r"^[A-Za-z_][A-Za-z0-9_ .$-]{0,127}$")
 _PART = ".part"
+_UPLOAD = "file_out's sftp upload"
 
 
 def _cell(v: Any) -> str:
@@ -130,6 +135,7 @@ class FileOutSink(Sink):
         self._cur: Dict[str, Any] = {"n": 1, "rows": 0, "offset": 0}
         self._closed: List[Dict[str, Any]] = []
         self._ready = False
+        self._uploading, self._copies = asyncio.Lock(), _copies.Copies()
 
     # ── names ─────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -150,7 +156,7 @@ class FileOutSink(Sink):
         self._ready = True
         self.dir.mkdir(parents=True, exist_ok=True)
         if self.config.get("sftp"):
-            self._paramiko()                          # a missing driver is said now, not at the first closing
+            _copies.paramiko_for(_UPLOAD)             # a missing driver is said now, not at the first closing
         self._cur = dict(await self.ctx.state.get("cur") or self._cur)
         self._closed = list(await self.ctx.state.get("closed") or [])
         n, rows, offset = int(self._cur["n"]), int(self._cur["rows"]), int(self._cur["offset"])
@@ -243,60 +249,38 @@ class FileOutSink(Sink):
 
     # ── the upload ────────────────────────────────────────────────────────────────────────────────────────────
 
-    @staticmethod
-    def _paramiko() -> Any:
-        try:
-            import paramiko
-        except ImportError:
-            raise PluginError("file_out's sftp upload needs paramiko (pip install 'theprotocol-sdk[proxy-sftp]')") from None
-        return paramiko
-
     async def _upload_pending(self, quiet: bool = False) -> None:
         cfg = self.config.get("sftp")
         if not cfg or self.ctx.dry_run:
             return
-        done = set(await self.ctx.state.get("uploaded") or [])
-        todo = [c["name"] for c in self._closed if c["name"] not in done]
-        if not todo:
-            return
-        try:
-            self._put(cfg, todo)
-        except PluginError:
-            raise
-        except Exception as e:  # noqa: BLE001 - the files are kept here; the next closing tries again
-            if quiet:
-                self.ctx.logger.warning("file_out: the sftp upload of %s failed (%s); it is tried again at the next closing",
-                                        ", ".join(todo), type(e).__name__)
+        async with self._uploading:
+            done = set(await self.ctx.state.get("uploaded") or [])
+            todo = [c["name"] for c in self._closed if c["name"] not in done]
+            if not todo:
                 return
-            raise Retry(f"file_out: the sftp upload failed: {type(e).__name__}") from None
-        await self.ctx.state.set("uploaded", sorted(done | set(todo)))
+            there: List[str] = []
+            try:
+                await self._copies.make(self._upload(cfg, todo, there))
+            except PluginError:
+                raise
+            except Exception as e:  # noqa: BLE001 - the files are kept here; the next closing tries again
+                if not quiet:
+                    raise Retry(f"file_out: the sftp upload failed: {type(e).__name__}") from None
+                self.ctx.logger.warning("file_out: the sftp upload of %s failed (%s); it is tried again at the next closing",
+                                        ", ".join(n for n in todo if n not in there), type(e).__name__)
+            finally:
+                if there:                             # whatever ended the upload: the next system may have taken these already
+                    await self.ctx.state.set("uploaded", sorted(done | set(there)))
 
-    def _put(self, cfg: Mapping[str, Any], names: List[str]) -> None:
-        paramiko = self._paramiko()
-        client = paramiko.SSHClient()
-        if cfg.get("known_hosts"):
-            client.load_host_keys(str(cfg["known_hosts"]))
-        else:
-            client.load_system_host_keys()
-        client.set_missing_host_key_policy(paramiko.RejectPolicy())     # an unknown host key is refused, never added blind
-        kw: Dict[str, Any] = {"hostname": cfg["host"], "port": int(cfg.get("port") or 22), "username": cfg["user"]}
-        if cfg.get("key"):
-            text = self.ctx.secret(cfg["key"])
-            for cls in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
-                try:
-                    kw["pkey"] = cls.from_private_key(io.StringIO(text))
-                    break
-                except Exception:  # noqa: BLE001 - the next key type
-                    continue
-            else:
-                raise PluginError("file_out: the sftp key is not a private key paramiko reads (Ed25519, ECDSA, RSA)")
-        if cfg.get("password"):
-            kw["password"] = self.ctx.secret(cfg["password"])
-        client.connect(**kw)
-        try:
-            sftp = client.open_sftp()
-            remote = str(cfg["path"]).rstrip("/")
-            for name in names:
-                sftp.put(str(self.dir / name), f"{remote}/{name}")
-        finally:
-            client.close()
+    def _upload(self, cfg: Mapping[str, Any], names: List[str], there: List[str]) -> Callable[[threading.Event], None]:
+        """The upload of these files, one after the other; each one that has arrived is added to `there`."""
+        login = {"host": cfg["host"], "port": cfg.get("port"), "username": cfg["user"], "known_hosts": cfg.get("known_hosts"),
+                 "key": self.ctx.secret(cfg["key"]) if cfg.get("key") else None,
+                 "password": self.ctx.secret(cfg["password"]) if cfg.get("password") else None}
+
+        def copy(off: threading.Event) -> None:
+            with _copies.sftp(_UPLOAD, str(cfg["path"]), off, **login) as put:
+                for name in names:
+                    put({name: self.dir / name})
+                    there.append(name)
+        return copy

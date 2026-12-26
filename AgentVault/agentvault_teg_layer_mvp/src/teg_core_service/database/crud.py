@@ -29,6 +29,7 @@ from .models import (
     DisputeStatus, FlagSeverity, FlagStatus, BootstrapToken,
     Stake, Delegation, StakingRewardDistribution
 )
+from .row_locks import lock_profile, lock_profiles, locking
 from .home_frame_resolver import (
     AgentNotHomeError,
     check_home_or_raise as _check_home_or_raise,
@@ -164,7 +165,8 @@ class AgentCRUD:
         new_balance: Decimal
     ) -> AgentTEGProfile:
         """Update agent's token balance"""
-        agent = AgentCRUD.get_or_create(db, agent_id)
+        AgentCRUD.get_or_create(db, agent_id)
+        agent = lock_profile(db, agent_id)
         agent.token_balance = new_balance
         # Keep audited_balance in sync
         agent.audited_balance = new_balance
@@ -794,10 +796,7 @@ class TransferService:
             if fee_collector_address is not None:
                 _lock_ids.add(fee_collector_address)
             ids_sorted = sorted(_lock_ids)
-            locked_profiles = db.query(AgentTEGProfile).filter(
-                AgentTEGProfile.agent_id.in_(ids_sorted)
-            ).order_by(AgentTEGProfile.agent_id).with_for_update().all()
-            profile_by_id = {p.agent_id: p for p in locked_profiles}
+            profile_by_id = lock_profiles(db, ids_sorted)
             sender = profile_by_id.get(sender_id)
             receiver = profile_by_id.get(receiver_id)
 
@@ -962,7 +961,8 @@ class TransferService:
         
         try:
             # Update receiver balance
-            receiver = AgentCRUD.get_or_create(db, receiver_id)
+            AgentCRUD.get_or_create(db, receiver_id)
+            receiver = lock_profile(db, receiver_id)
             # §B (2026-05-30): tag this mutation as a genuine MINT so the L1 journal records
             # entry_type='mint' (same transaction → the AFTER trigger reads the GUC), the L2
             # outbox emits kind='mint', and the ES projection books it into tokens_issued — not
@@ -1728,9 +1728,12 @@ class StakingCRUD:
             ValueError: If agent has insufficient balance
         """
         # Get agent and validate balance
-        agent = AgentCRUD.get_or_create(db, agent_id)
+        AgentCRUD.get_or_create(db, agent_id)
+        agent = lock_profile(db, agent_id)
         if agent.token_balance < amount:
-            raise ValueError(f"Insufficient balance. Available: {agent.token_balance}, Requested: {amount}")
+            why = f"Insufficient balance. Available: {agent.token_balance}, Requested: {amount}"
+            db.rollback()
+            raise ValueError(why)
         
         # Deduct from agent's balance
         agent.token_balance -= amount
@@ -1776,22 +1779,26 @@ class StakingCRUD:
             ValueError: If stake not found or doesn't belong to agent
         """
         # Get stake and validate ownership
-        stake = db.query(Stake).filter(
+        stake = locking(db, db.query(Stake).filter(
             Stake.stake_id == stake_id
-        ).first()
+        )).first()
         
         if not stake:
+            db.rollback()
             raise ValueError(f"Lock position {stake_id} not found")
         if stake.agent_id != agent_id:
+            db.rollback()
             raise ValueError(f"Lock position {stake_id} does not belong to agent {agent_id}")
         if not stake.is_active:
+            db.rollback()
             raise ValueError(f"Lock position {stake_id} is already unlocked")
         
         # Calculate any pending rewards
         pending_rewards = StakingCRUD.calculate_pending_rewards(db, stake_id)
         
         # Return staked amount plus rewards to agent
-        agent = AgentCRUD.get_or_create(db, agent_id)
+        AgentCRUD.get_or_create(db, agent_id)
+        agent = lock_profile(db, agent_id)
         total_return = stake.amount + pending_rewards
         agent.token_balance += total_return
         # Keep audited_balance in sync (unstaking is legitimate)
@@ -1905,6 +1912,9 @@ class StakingCRUD:
         reward_cycle_id = str(uuid4())
         
         # Distribute proportionally
+        for stake in active_stakes:
+            AgentCRUD.get_or_create(db, stake.agent_id)
+        profiles = lock_profiles(db, [stake.agent_id for stake in active_stakes])
         stakers_rewarded = 0
         total_distributed = Decimal("0")
         
@@ -1915,7 +1925,7 @@ class StakingCRUD:
             
             if reward_amount > Decimal("0"):
                 # Credit reward to agent's balance
-                agent = AgentCRUD.get_or_create(db, stake.agent_id)
+                agent = profiles[stake.agent_id]
                 agent.token_balance += reward_amount
                 # Keep audited_balance in sync (staking reward is legitimate)
                 agent.audited_balance = agent.token_balance

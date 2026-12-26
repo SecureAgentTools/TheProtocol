@@ -151,8 +151,6 @@ _CASES = {
     "teg_client": ("agentvault_registry.teg_client", None, {}, "get_httpx_verify", False),
     "opa_client": ("agentvault_registry.opa_client", "async", {"_client": None, "_client_stamp": ()},
                    "get_httpx_verify", False),
-    "reactor_helpers": ("agentvault_registry.background_tasks.reactor_helpers", lambda m: m._get_session(),
-                        {"_shared_session": None, "_shared_session_stamp": ()}, "get_es_ssl_context", True),
     "federation_blocklist": ("agentvault_registry.routers.federation_blocklist", lambda m: m._get_session(),
                              {"_shared_session": None, "_shared_session_stamp": ()}, "get_es_ssl_context", True),
 }

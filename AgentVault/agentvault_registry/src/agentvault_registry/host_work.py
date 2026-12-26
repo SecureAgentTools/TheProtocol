@@ -634,7 +634,18 @@ def push_env_values(safe: str, domain: str, reg_port: int) -> Dict[str, str]:
         "PUSH_APP_BASE_URL": f"https://{domain}",
         "OPERATOR_PUSH_PORT": str(operator_push_port(reg_port)),
         "OPERATOR_NTFY_IMAGE": NTFY_IMAGE,
+        # V0688 87-FU: the console's notification list. With the default (off) nothing is written into the feed and the bell stays empty.
+        "NOTIFY_V2_MODE": "on",
     }
+
+
+def two_factor_env_values() -> Dict[str, str]:
+    """V0688 87-FU: a Fernet key of this operator's own for the authenticator secrets at rest (routers/auth_2fa.py reads
+    TWO_FACTOR_ENCRYPTION_KEY; unset, a secret is stored as it is). Generated here, on the host, written once and fill-only (a key
+    already in the file wins), mode 600, never printed. A secret once stored under it is unreadable without it: the file is in the
+    backup, and a rollback of the image keeps the line."""
+    import base64
+    return {"TWO_FACTOR_ENCRYPTION_KEY": base64.urlsafe_b64encode(os.urandom(32)).decode()}
 
 
 def append_push_env(env_path: str, safe: str, domain: str, reg_port: int, notes: List[str],
@@ -815,6 +826,7 @@ def _write_operator_env(spec: Dict[str, Any], stack_dir: str, safe: str, notes: 
                 continue
             fh.write(f"{key}={value}\n")
     os.chmod(env_path, 0o600)
+    _fill_env(env_path, two_factor_env_values(), "V0688 87-FU: the operator's own key for second-factor secrets", "two-factor", notes)
     if os.path.exists(os.path.join(stack_dir, OPA_OVERRIDE)):
         # §OPA: the override is in this stack (only _opa_steps puts it there), so its values go with it
         append_opa_env(env_path, safe, notes)

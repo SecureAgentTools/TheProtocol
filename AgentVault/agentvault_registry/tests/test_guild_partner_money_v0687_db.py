@@ -1292,7 +1292,7 @@ async def test_what_an_administrator_can_not_end(guild_world, monkeypatch):
     assert (await g.end_held(w, done, "paid", status=409))["detail"] == (
         f"The room kept for Guild order {done} stands, so it is decided as always: its poster accepts or rejects the work.")
     assert "is awarded: only delivered work" in (await g.end_held(w, awarded, "returned", status=409))["detail"]
-    assert (await g.end_held(w, done, "returned", act="contracts", status=404))["detail"] == "No work of the kind 'contracts' is held here"
+    assert (await g.end_held(w, done, "returned", act="services", status=404))["detail"] == "No work of the kind 'services' is held here"
     assert (await g.end_held(w, done, "burnt", status=422)) and (await g.end_held(w, done, "returned", reason="  a ", status=422))
     await g.severed_here(w)
     w.own.readable = False

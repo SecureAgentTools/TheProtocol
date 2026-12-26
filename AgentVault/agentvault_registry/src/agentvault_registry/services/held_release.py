@@ -21,6 +21,7 @@ from typing import Any, Dict, FrozenSet, List, Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import contract_cross_root as _cx
 from . import contract_settlement as cs
 from . import escrow, held_ending
 from .held_ending import NOT_PAID, PAID, QUIET_MINUTES, SHOWN_AFTER_MINUTES, UNCHECKED  # noqa: F401 (named here since V0686)
@@ -92,6 +93,12 @@ class Release(held_ending.Held):
             cs.refuse(at.no_release())
         told = await _read(self.db, self.cid, self.seq)
         self.milestone = await cs.load_milestone(self.db, self.cid, self.seq)
+        if _cx.crossing(at.row) and not self.milestone.get("payout_transfer_id"):
+            # V0688 87-TC: its payment is a swap out of the room kept for it, which leaves no stage and no way back to read here. `not_paid` would
+            # open a milestone whose room was paid, and a refund would then pay the same units twice. The registry finishes it from the room's record.
+            cs.refuse(f"The payment of milestone {self.seq} of contract {self.cid} goes out of the room kept for it on the other network's ledger: "
+                      f"it is not ended here. The registry finishes it from that room's own record, and while the ledgers have not said what "
+                      f"became of it, it waits.")
         return told
 
     async def look_up(self, told: Told) -> Found:
@@ -184,6 +191,7 @@ async def waiting(db: AsyncSession) -> List[Dict[str, Any]]:
     rows = (await db.execute(text(f"""
         SELECT c.id, c.title, c.client_did, c.provider_did, c.currency, w.what, w.seq, w.held, w.since,
                NULLIF(TRIM(c.counterparty_home_registry), '') IS NOT NULL AS away,
+               c.cross_root IS NOT NULL AND m.payout_transfer_id IS NULL AS record_ends,
                CASE w.what WHEN 'release' THEN m.amount WHEN 'accept' THEN c.total_amount
                     ELSE (SELECT COALESCE(SUM(o.amount), 0) FROM contract_milestones o WHERE o.contract_id = c.id
                             AND o.status NOT IN ('released', 'cancelled', 'releasing')) END AS amount
@@ -198,4 +206,6 @@ async def waiting(db: AsyncSession) -> List[Dict[str, Any]]:
         WHERE w.held OR w.since < now() - make_interval(mins => :shown)
         ORDER BY w.since, w.id, w.seq
     """), {"stuck": cs.stuck_minutes(), "shown": SHOWN_AFTER_MINUTES})).mappings().all()
-    return [{**dict(r), "endings": ([PAID, NOT_PAID] if r["away"] else [PAID]) if r["what"] == "release" and r["held"] else []} for r in rows]
+    # `record_ends`: a payment across a treaty that is not tied to its milestone is finished by the room's record, never by an administrator (Release.read)
+    return [{**dict(r), "endings": ([PAID, NOT_PAID] if r["away"] else [PAID]) if r["what"] == "release" and r["held"] and not r["record_ends"] else []}
+            for r in rows]

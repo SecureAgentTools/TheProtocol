@@ -17,7 +17,9 @@ from sqlalchemy import select, and_, text
 from ...database import get_db
 from ...database.models import AgentTEGProfile, TEGTransaction, TransactionType, TransactionStatus, CrossTEGTransfer, CrossTEGTransferStatus
 from ...database.crud import SystemConfigCRUD, AgentCRUD
+from ...database.row_locks import for_update, lock_profiles
 from ..cross_teg_security import cross_teg_security_monitor
+from .coordination_store import DebitShort
 from .messages import (
     CrossTEGTransferRequest,
     CrossTEGTransferResponse,
@@ -287,13 +289,7 @@ class CrossTEGTransferProtocol:
                 session.flush()
 
                 _lock_ids = sorted({request.recipient_agent_id, fee_collector_address})
-                _locked = session.execute(
-                    select(AgentTEGProfile)
-                    .where(AgentTEGProfile.agent_id.in_(_lock_ids))
-                    .order_by(AgentTEGProfile.agent_id)
-                    .with_for_update()
-                ).scalars().all()
-                _by_id = {p.agent_id: p for p in _locked}
+                _by_id = lock_profiles(session, _lock_ids)
                 profile = _by_id[request.recipient_agent_id]
                 fee_collector_profile = _by_id[fee_collector_address]
 
@@ -332,13 +328,20 @@ class CrossTEGTransferProtocol:
                 )
                 session.add(transaction)
 
-                # Track cross-TEG transfer (merge to handle existing row from prepare phase)
+                # Track cross-TEG transfer (merge to handle existing row from prepare phase). The merge overwrites every column it is
+                # given, so what the prepare row already held (the account the units came from, the memo) is carried over, not reset.
+                prior = session.query(CrossTEGTransfer).filter(CrossTEGTransfer.transfer_id == request.transfer_id).first()
+                kept_source = next((v for v in (request.source_agent_id, getattr(prior, "source_agent_id", None))
+                                    if v and v != "unknown"), "unknown")
+                kept_registry = getattr(prior, "source_registry_id", None) or "unknown"
+                kept_memo = (request.memo or getattr(prior, "memo", None) or None)
                 cross_teg_record = CrossTEGTransfer(
                     transfer_id=request.transfer_id,
                     correlation_id=request.correlation_id,
                     source_teg_id=request.source_teg_id,
-                    source_registry_id="unknown",  # Will be in token claims
-                    source_agent_id="unknown",
+                    source_registry_id=kept_registry,
+                    source_agent_id=kept_source,
+                    memo=(kept_memo[:500] if kept_memo else None),
                     target_teg_id=self.teg_id,
                     target_registry_id="unknown",
                     target_agent_id=request.recipient_agent_id,
@@ -410,12 +413,10 @@ class CrossTEGTransferProtocol:
                 # marker — NO migration. FOR UPDATE on the coordination row serializes
                 # concurrent cross-worker retries; we lock the coordination row BEFORE the
                 # profile row to match _compensate_transfer's lock order (deadlock-safe).
-                xfer = session.execute(
-                    select(CrossTEGTransfer).where(
+                xfer = for_update(session, select(CrossTEGTransfer).where(
                         CrossTEGTransfer.transfer_id == transfer_id,
                         CrossTEGTransfer.role == "source",
-                    ).with_for_update()
-                ).scalar_one_or_none()
+                )).scalar_one_or_none()
                 if xfer is not None and xfer.lock_transaction_id is not None:
                     logger.info(
                         f"[_lock_funds] {transfer_id} already locked "
@@ -428,11 +429,9 @@ class CrossTEGTransferProtocol:
                     )
 
                 # Get agent profile
-                result = session.execute(
-                    select(AgentTEGProfile).where(
+                result = for_update(session, select(AgentTEGProfile).where(
                         AgentTEGProfile.agent_id == agent_id
-                    ).with_for_update()  # Lock the row
-                )
+                ))
                 profile = result.scalar_one_or_none()
                 
                 if not profile:
@@ -520,46 +519,8 @@ class CrossTEGTransferProtocol:
             if _prior is not None:
                 logger.info(f"[COMPLETE] idempotent skip — debit for {request.transfer_id} already recorded")
                 return
-            # Get agent profile
-            result = session.execute(
-                select(AgentTEGProfile).where(
-                    AgentTEGProfile.agent_id == request.source_agent_id
-                ).with_for_update()
-            )
-            profile = result.scalar_one()
-            
-            # §pass77 Phase B: tag the release leg (token debit + lock release).
-            session.execute(text(
-                "SELECT set_config('teg.entry_type','cross_teg_escrow_release',true),"
-                " set_config('teg.entry_ref',:r,true)"
-            ), {"r": str(request.transfer_id)})
-            # Debit the amount and unlock. §V0045 F1 floor-guard on the lock release
-            # (the token debit itself is unchanged): never underflow locked_balance.
-            profile.token_balance -= request.amount
-            _cur_locked = Decimal(str(profile.locked_balance or 0))
-            if _cur_locked - request.amount < 0:
-                logger.warning(
-                    f"[LOCKED-FLOOR] complete {request.transfer_id}: releasing {request.amount} "
-                    f"would underflow locked_balance {_cur_locked} for {request.source_agent_id} "
-                    f"— clamped to 0 (double-release guard)."
-                )
-                profile.locked_balance = Decimal("0")
-            else:
-                profile.locked_balance = _cur_locked - request.amount
-            # Keep audited_balance in sync (cross-TEG debit is legitimate)
-            profile.audited_balance = profile.token_balance
-            
-            # Record the debit transaction
-            debit_transaction = TEGTransaction(
-                transaction_id=request.transfer_id,  # §PlanB-②: align leg id with ES TokensTransferred.data.transaction_id
-                sender_agent_id=request.source_agent_id,
-                receiver_agent_id=request.target_agent_id,  # OWL-BRIDGE R4: target agent on remote TEG
-                amount=request.amount,
-                transaction_type=TransactionType.CROSS_TEG_SEND.value,
-                status=TransactionStatus.COMPLETED
-            )
-            session.add(debit_transaction)
-            
+            debit_transaction = self.book_debit(session, request)
+
             # Update cross-TEG transfer record
             cross_teg_record = CrossTEGTransfer(
                 transfer_id=request.transfer_id,
@@ -591,6 +552,48 @@ class CrossTEGTransferProtocol:
         self.transfer_locks.pop(request.transfer_id, None)
         self.active_transfers.pop(request.transfer_id, None)
     
+    def book_debit(self, session, move) -> TEGTransaction:
+        """The payer's debit and the release of its lock, written into `session`; the caller commits. `move` names the
+        transfer: transfer_id, source_agent_id, target_agent_id, amount. DebitShort when the payer no longer has the
+        amount: the lock is no reservation, so another transfer may have spent it since the lock was set (V0688 88-OS).
+        The balance is read under the row's lock."""
+        profile = for_update(session, select(AgentTEGProfile).where(
+            AgentTEGProfile.agent_id == move.source_agent_id)).scalar_one()
+        if profile.token_balance < move.amount:
+            raise DebitShort(f"Insufficient balance. Available: {profile.token_balance}, Required: {move.amount}")
+
+        # §pass77 Phase B: tag the release leg (token debit + lock release).
+        session.execute(text(
+            "SELECT set_config('teg.entry_type','cross_teg_escrow_release',true),"
+            " set_config('teg.entry_ref',:r,true)"
+        ), {"r": str(move.transfer_id)})
+        # Debit the amount and unlock. §V0045 F1 floor-guard on the lock release
+        # (the token debit itself is unchanged): never underflow locked_balance.
+        profile.token_balance -= move.amount
+        _cur_locked = Decimal(str(profile.locked_balance or 0))
+        if _cur_locked - move.amount < 0:
+            logger.warning(
+                f"[LOCKED-FLOOR] complete {move.transfer_id}: releasing {move.amount} "
+                f"would underflow locked_balance {_cur_locked} for {move.source_agent_id} "
+                f"— clamped to 0 (double-release guard)."
+            )
+            profile.locked_balance = Decimal("0")
+        else:
+            profile.locked_balance = _cur_locked - move.amount
+        # Keep audited_balance in sync (cross-TEG debit is legitimate)
+        profile.audited_balance = profile.token_balance
+
+        debit_transaction = TEGTransaction(
+            transaction_id=move.transfer_id,  # §PlanB-②: align leg id with ES TokensTransferred.data.transaction_id
+            sender_agent_id=move.source_agent_id,
+            receiver_agent_id=move.target_agent_id,  # OWL-BRIDGE R4: target agent on remote TEG
+            amount=move.amount,
+            transaction_type=TransactionType.CROSS_TEG_SEND.value,
+            status=TransactionStatus.COMPLETED
+        )
+        session.add(debit_transaction)
+        return debit_transaction
+
     async def _compensate_transfer(
         self,
         transfer_id: str,
@@ -627,11 +630,9 @@ class CrossTEGTransferProtocol:
         try:
             with self._get_session() as session:
                 # §pass48 F1 — idempotency check.
-                pre_check = session.execute(
-                    select(CrossTEGTransfer).where(
+                pre_check = for_update(session, select(CrossTEGTransfer).where(
                         CrossTEGTransfer.transfer_id == transfer_id
-                    ).with_for_update()
-                )
+                ))
                 pre_row = pre_check.scalar_one_or_none()
                 if pre_row is not None:
                     status_val = pre_row.status.value if hasattr(pre_row.status, "value") else str(pre_row.status)
@@ -660,11 +661,9 @@ class CrossTEGTransferProtocol:
                         return
 
                 # Get agent profile
-                result = session.execute(
-                    select(AgentTEGProfile).where(
+                result = for_update(session, select(AgentTEGProfile).where(
                         AgentTEGProfile.agent_id == agent_id
-                    ).with_for_update()
-                )
+                ))
                 profile = result.scalar_one()
 
                 # §pass77 Phase B: tag the compensation (lock release on abort/timeout).

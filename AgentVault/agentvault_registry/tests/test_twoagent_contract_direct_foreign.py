@@ -117,3 +117,16 @@ def test_the_switched_off_reason_is_unchanged(monkeypatch):
     finally:
         loop.close()
     assert home is None and "switched off" in reason
+
+
+@pytest.fixture(autouse=True)
+def _the_provider_is_of_this_network(monkeypatch):
+    """V0688 87-TC: these tests stand in for the database and drive the doors with providers of this network, which the question of
+    services/contract_cross_root (is this agent homed on a frame of a partner root?) answers 'no' for; that question has its own tests
+    (test_contract_cross_root_offer_v0688_tc.py)."""
+    from agentvault_registry.services import contract_cross_root as cx
+
+    async def nobody(*args, **kwargs):
+        return None
+    for name in ("admit_offer", "refuse_other_doors", "not_open_with"):
+        monkeypatch.setattr(cx, name, nobody)

@@ -14,11 +14,14 @@ client_secret (it is generated but never disclosed).
 """
 
 import asyncio
+import datetime
 import logging
 import secrets
 import uuid
+from dataclasses import dataclass
 from typing import Optional, Dict, Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -31,6 +34,20 @@ from ..identifiers import is_no_agents_name
 logger = logging.getLogger(__name__)
 
 
+NOT_A_WBA_NAME = ("This registration takes an agent with a did:wba name. An agent of this network has its DID from its own registry: "
+                  "create it there, and it is known here through the federation.")
+
+
+@dataclass(frozen=True)
+class KeptKey:
+    """V0688 ANP-KEY: what a registration proved, kept on the row: the key (a JWK), the DID URL of its verification method, the SHA-256 of the
+    DID document it was read from and when it was read (services/anp_registration)."""
+    jwk: Dict[str, str]
+    key_id: str
+    doc_sha256: str
+    read_at: datetime.datetime
+
+
 def not_enrolled(did: str, key_checked: bool) -> Optional[str]:
     """Why a name is not enrolled, in words for the caller, or None.
 
@@ -38,8 +55,7 @@ def not_enrolled(did: str, key_checked: bool) -> Optional[str]:
     own key, and no other. A name of another method belongs to somebody this registry already has a way for: its own agents are made by the
     onboarding, an agent of another registry comes with the federation."""
     if not isinstance(did, str) or not did.startswith("did:wba:") or is_no_agents_name(did):
-        return ("This registration takes an agent with a did:wba name. An agent of this network has its DID from its own registry: "
-                "create it there, and it is known here through the federation.")
+        return NOT_A_WBA_NAME
     if key_checked is not True:
         return "This registry cannot check the key of a new did:wba name yet, so it enrolls none."
     return None
@@ -89,6 +105,7 @@ async def auto_enroll_foreign_agent(
     capabilities: Optional[list] = None,
     *,
     key_checked: bool = False,
+    kept_key: Optional[KeptKey] = None,
 ) -> Agent:
     """
     Auto-enroll a foreign agent identified by DID.
@@ -105,7 +122,8 @@ async def auto_enroll_foreign_agent(
         name: Optional human-friendly name (defaults to DID-derived name)
         description: Optional description
         capabilities: Optional list of capabilities for the agent card
-        key_checked: Whether the caller proved the name with its own key (DIDWbaIdentity.key_checked)
+        key_checked: Whether the caller proved the name with its own key (services/anp_registration)
+        kept_key: the key that proof used, kept on the row (public_key_jwk is the registry's own signing key and stays empty)
 
     Returns:
         The created Agent ORM instance.
@@ -140,8 +158,18 @@ async def auto_enroll_foreign_agent(
         public_key_jwk=public_key_jwk,
         status="active",
     )
+    if kept_key is not None:
+        agent.anp_key_jwk = kept_key.jwk
+        agent.anp_key_id = kept_key.key_id
+        agent.anp_doc_sha256 = kept_key.doc_sha256
+        agent.anp_doc_read_at = kept_key.read_at
     db.add(agent)
-    await db.flush()  # Get agent.id without committing yet
+    try:
+        await db.flush()  # Get agent.id without committing yet
+    except IntegrityError:
+        # a second registration of the same name won the unique name between the check above and here
+        await db.rollback()
+        raise ValueError(f"Agent with DID {did} already exists") from None
 
     # 2. Create minimal AgentCard
     card_data: Dict[str, Any] = {
@@ -167,8 +195,12 @@ async def auto_enroll_foreign_agent(
     )
     db.add(agent_card)
 
-    # Commit both together
-    await db.commit()
+    # Commit both together. A card that holds this name already (the cards table has its own unique name) fails here, after the row was flushed.
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise ValueError(f"A card for DID {did} already exists") from None
     await db.refresh(agent)
     await db.refresh(agent_card)
 
@@ -192,7 +224,8 @@ async def auto_enroll_foreign_agent(
                 "auto_enrolled": True,
                 "agent_card_id": str(agent_card.id),
                 "agent_card_name": agent_name,
-                "has_public_key": public_key_jwk is not None,
+                "has_public_key": public_key_jwk is not None or kept_key is not None,
+                **({"anp_key_id": kept_key.key_id, "anp_doc_sha256": kept_key.doc_sha256} if kept_key is not None else {}),
             },
             idempotency_key=f"agent_auto_enrolled:{did}",
         )

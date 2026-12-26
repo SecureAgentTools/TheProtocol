@@ -32,6 +32,7 @@ from agentvault_registry import security
 from agentvault_registry.core import federation_auth
 from agentvault_registry.database import get_db
 from agentvault_registry.routers import teg_integration as ti
+from tests._fx_hop_gate import open_gate
 from agentvault_registry.services import federation_license_gate as flg
 
 TEG = pathlib.Path(ti.__file__)
@@ -139,6 +140,7 @@ def legs(monkeypatch):
 def gateway_env(monkeypatch):
     monkeypatch.setenv("FX_ROUTE_ENABLED", "true")
     monkeypatch.setenv("FX_ROUTER_DID", ROUTER_DID)
+    open_gate(monkeypatch, ti, PAYER.did, "teg-layer-amsterdam")                  # V0688 88-LN: the hop's ledger gate, tested in test_arrival_gates_v0688_db.py
     monkeypatch.setattr(ti, "_local_frame_currency", lambda: "ECU")
 
 

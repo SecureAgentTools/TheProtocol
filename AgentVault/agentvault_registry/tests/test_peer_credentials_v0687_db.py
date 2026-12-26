@@ -28,7 +28,7 @@ from sqlalchemy import func, select, text  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 from agentvault_registry import database, models  # noqa: E402
-from agentvault_registry.core import mtls_auth  # noqa: E402
+from agentvault_registry.core import mtls_auth, peer_reader  # noqa: E402
 from agentvault_registry.identity import svid_client  # noqa: E402
 from agentvault_registry.routers import teg_integration as ti  # noqa: E402
 from agentvault_registry.services import exchange_passport as xp  # noqa: E402
@@ -137,6 +137,7 @@ async def net(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     wire = Wire()
     monkeypatch.setattr(httpx, "AsyncClient", _httpx_client(wire))
+    monkeypatch.setattr(peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, total_seconds=None, **kw: httpx.AsyncClient(**kw))
     monkeypatch.setattr(ti, "_teg_http_client", None)
     monkeypatch.setattr(svid_client, "get_client_cert_config", lambda *a, **k: {"cert": "svid", "verify": "bundle"})
     monkeypatch.setattr(svid_client, "get_spiffe_id", lambda: PAIR["x-federation-spiffe-id"])
@@ -404,7 +405,6 @@ async def test_chat_is_not_carried_to_a_partner_registry(net):
 
 async def test_a_freeze_is_told_to_the_registries_of_this_network(net, monkeypatch):
     from agentvault_registry.background_tasks import reactor_helpers as rh
-    monkeypatch.setattr(rh, "_get_session", lambda: _Session(net.wire))
     for tell in (rh.block_agent_on_remote_frames, rh.unblock_agent_on_remote_frames):
         net.wire.fresh({"status": "ok"})
         said = await tell("did:theprotocol:registry.our.test:frozen", reason="a reason")
@@ -757,7 +757,6 @@ async def test_a_canary_is_dispatched_and_refilled_in_this_network_alone(net, mo
 async def test_a_federated_registrys_policy_is_read_by_the_row_behind_its_address(net, monkeypatch):
     from agentvault_registry.background_tasks import reactor_registry_federated as rr
     await _plain(net)
-    monkeypatch.setattr(rr.aiohttp, "ClientSession", lambda **_: _Session(net.wire, cert=None))
     net.wire.fresh({"policy_hash": "b" * 64})
     reactor = rr.RegistryFederatedReactor.__new__(rr.RegistryFederatedReactor)
     for name, carried in ((SISTER, [(HOSTS[SISTER], PAIR)]), (PARTNER, [])):

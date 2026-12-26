@@ -538,6 +538,78 @@ describe('Guild work under the treaty (87-TG)', () => {
   })
 })
 
+// V0688 87-TC: contracts under the treaty: one sentence per switch state, the contracts and the rooms under way on both sides, what becomes of them at
+// the treaty's end, and a reservation of a milestone.
+describe('contracts under the treaty (87-TC)', () => {
+  const contracts = (mode: string, work: any, tr: Record<string, unknown> = {}, frame: Record<string, unknown> = {}) =>
+    view(rich(frame, { acts: acts({ contracts: mode }), contract_work: work, ...tr }))
+  const tid = (w: any, id: string) => w.find(`[data-testid="${id}"]`)
+
+  it.each([
+    ['on', 'On: while that network\'s switch is on too, an agent here can offer a contract to an agent there, and that agent can accept it. '
+      + 'The accept keeps room on the provider\'s ledger for every milestone at once, and each milestone is paid from its own room.'],
+    ['closing', 'Closing: no new contract is offered or accepted. Work already accepted is handed in and paid.'],
+    ['off', 'Off: no contract is offered to that network or accepted from it, and nothing is asked of it. Work already accepted waits: it is neither handed in nor paid.'],
+  ])('says what the switch means: %s', async (mode, sentence) => {
+    const w = await contracts(mode, { here: 0, there: 0 })
+    expect(tid(w, 'ptn-contracts-sentence').text()).toBe(sentence)
+    expect(tid(w, 'ptn-contracts-sentence').attributes('data-mode')).toBe(mode)
+    expect(w.findAll('[data-testid="ptn-contracts-sentence"]')).toHaveLength(1)                 // the contracts' row alone carries it
+    expect(tid(w, 'ptn-guild-sentence').exists()).toBe(false)                                   // and the Guild's row carries its own, not this one
+  })
+
+  it('counts the contracts here and the rooms there, says when a side could not be read, and draws a real 0', async () => {
+    const w = await contracts('on', { here: 2, there: 5 })
+    expect([tid(w, 'ptn-contracts-here').text(), tid(w, 'ptn-contracts-there').text()]).toEqual(['2', '5'])
+    const unread = await contracts('on', { here: 0, there: null })
+    expect([tid(unread, 'ptn-contracts-here').text(), tid(unread, 'ptn-contracts-there').text()]).toEqual(['0', 'could not be read'])
+  })
+
+  it('says what becomes of the work at the treaty\'s end while there is any, or when that is not known', async () => {
+    for (const work of [{ here: 1, there: 0 }, { here: 0, there: 1 }, { here: null, there: 0 }, { here: 0, there: null }]) {
+      const said = tid(await contracts('off', work), 'ptn-contracts-end')
+      expect(said.text(), JSON.stringify(work)).toContain('go back to its client by themselves')
+      expect(said.text()).toContain('under Ruler\'s queue on the Disputes page')
+    }
+    expect(tid(await contracts('on', { here: 0, there: 0 }), 'ptn-contracts-end').exists()).toBe(false)
+    const severed = async (work: any) => tid(await contracts('on', work, { treaty: 'severed' }), 'ptn-contracts-end').exists()
+    expect([await severed({ here: 1, there: 0 }), await severed({ here: 0, there: null })]).toEqual([true, false])
+  })
+
+  it('an answer without the counts (an older registry) draws none of it', async () => {
+    const w = await view(rich({}, { acts: acts({ contracts: 'on' }) }))
+    for (const id of ['ptn-contracts-sentence', 'ptn-contracts-here', 'ptn-contracts-there', 'ptn-contracts-end']) expect(tid(w, id).exists(), id).toBe(false)
+  })
+
+  it('the Guild and the contracts keep each their own counts', async () => {
+    const w = await view(rich({}, { acts: acts({ guild: 'on', contracts: 'on' }), guild_work: { here: 7, there: 8 }, contract_work: { here: 2, there: 3 } }))
+    expect([tid(w, 'ptn-guild-here').text(), tid(w, 'ptn-guild-there').text(), tid(w, 'ptn-contracts-here').text(), tid(w, 'ptn-contracts-there').text()])
+      .toEqual(['7', '8', '2', '3'])
+  })
+
+  it('a milestone reservation names its milestone and says when it ends; a payment\'s and an order\'s do neither', async () => {
+    const ref = 'ctr_0123456789abcdef01234567:m2'
+    const w = await contracts('on', { here: 1, there: 1 }, {}, { outbound: outboundOf({ reservations: [reservation({ act: 'contracts', reference: ref, ends_at: null })] }) })
+    const row = tid(w, 'ptn-rsv-milestone')
+    expect([row.element.tagName, row.text()]).toEqual(['SPAN', ref])
+    expect(row.element.parentElement!.textContent).toContain('Contract milestone')
+    expect(tid(w, 'ptn-rsv-contract-end').text()).toContain('ends when it is paid, or when its units go back to the client')
+    expect(tid(w, 'ptn-rsv-guild-end').exists()).toBe(false)
+    const pay = await view(rich())
+    expect(tid(pay, 'ptn-rsv-milestone').exists()).toBe(false)
+    expect(tid(pay, 'ptn-rsv-contract-end').exists()).toBe(false)
+    const theirs = await view(rich({ inbound: inboundOf({ open: [{ id: 'crr_in3', act: 'contracts', payee_did: 'did:x', amount: '5', since: null }] }) }))
+    expect(tid(theirs, 'ptn-rsv-contract-end').exists()).toBe(true)
+  })
+
+  it('names the queue as its tab is named, in every language', () => {
+    for (const l of ['en', 'de', 'es', 'fr', 'ja', 'ko', 'pt', 'ru', 'zh']) {
+      const read = (x: string) => JSON.parse(fs.readFileSync(path.resolve(__dirname, `../i18n/locales/${x}.json`), 'utf8'))
+      expect(read(l).adminPartners.contractsEnd, l).toContain(read(l).disputesView?.v2?.queueTab ?? read('en').disputesView?.v2?.queueTab ?? "Ruler's queue")
+    }
+  })
+})
+
 describe('the phone layout (86-TP)', () => {
   const css = fs.readFileSync(path.resolve(__dirname, './AdminPartners.vue'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
   const rule = (sel: string, from = 0) => {
@@ -592,9 +664,13 @@ describe('the new words, in all nine languages (86-TP)', () => {
 
   it('in German the treaty is "Abkommen" and never "Vertrag", which already means contract on that page', () => {
     const de = block('de')
-    // the contracts act is the one place the word belongs: it names the contract, not the treaty
-    for (const [k, v] of Object.entries(de)) if (k !== 'actContracts') expect(v, `de.${k}`).not.toMatch(/Vertrag|Verträge/)
+    // the contracts act is the one place the word belongs: it names the contract, not the treaty; since 87-TC the texts about the contracts under
+    // the treaty carry it too, each for the contract and never for the treaty, which they still call "Abkommen"
+    const OF_CONTRACTS = new Set(['actContracts', 'contractsHere', 'contractsThere', 'contractsOn', 'contractsClosing', 'contractsOff', 'contractsEnd', 'rsvMilestone', 'rsvContractEnd'])
+    for (const [k, v] of Object.entries(de)) if (!OF_CONTRACTS.has(k)) expect(v, `de.${k}`).not.toMatch(/Vertrag|Verträge/)
     expect(de.actContracts).toBe('Verträge')
+    expect(de.contractsEnd).toContain('Wenn das Abkommen endet')
+    for (const k of OF_CONTRACTS) expect(de[k], `de.${k}`).not.toMatch(/Vertrag(?:s)? zwischen|Vertrag endet|Verträge enden/)
     expect(de.windDownRule).toContain('Abkommen')
     expect(de.actsTitle).toBe('Vorgänge unter diesem Abkommen')
   })

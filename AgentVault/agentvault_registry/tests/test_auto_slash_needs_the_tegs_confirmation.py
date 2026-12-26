@@ -117,7 +117,8 @@ def _wire(monkeypatch, teg):
     import agentvault_registry.services.federation_license_gate as flg
     monkeypatch.setattr(iv, "validate_webhook_url", lambda url, **kw: url)   # D6-760 added resolve=
     monkeypatch.setattr(flg, "resolve_peer_operator_did", _no_operator)
-    monkeypatch.setattr(fd.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)     # the TEG moves (services/slash_order) dial through httpx itself
+    monkeypatch.setattr(fd.peer_reader, "client", lambda site, *, cls, mode, **kw: _Client(**kw))
     monkeypatch.setattr(fd, "get_event_emitter", lambda: emitter)
     return posted, emitter
 

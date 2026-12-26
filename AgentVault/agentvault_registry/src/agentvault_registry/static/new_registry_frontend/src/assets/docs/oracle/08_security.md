@@ -298,22 +298,24 @@ The helper rebuilds its context when the registry's cert-writer rewrites the cer
 
 ## Agent mTLS (IRONHAND)
 
-The same SPIRE infrastructure can issue SVIDs to **agents**, not only to platform services. This is IRONHAND. An agent with the `identity.mtls` permission calls `POST /api/v1/agent/enable-mtls` with its agent JWT and no body. The registry decides how to deliver the identity:
+The same SPIRE infrastructure can issue SVIDs to **agents**, not only to platform services. This is IRONHAND. An agent with the `identity.mtls` permission calls `POST /api/v1/agent/enable-mtls` with its agent JWT. The registry decides how to deliver the identity:
 
 - **On the registry's host** (a container labelled with the agent's DID exists, or the call came from a private network address): the registry creates a SPIRE entry for the agent's container label, and the container fetches its SVID through the SPIRE agent's socket. The response says `delivery: "workload_api"` and names the label (`com.theprotocol.agent-did: <did>`).
 - **Anywhere else**, when the registry allows inline certificates (`IRONHAND_INLINE_SVID_ENABLED`; off in code, on in the frame template): the response carries `delivery: "inline"` and an `svid` object with `svid_pem`, `key_pem`, `bundle_pem`, `ttl_seconds` and `expires_at`. The certificate lives 30 minutes by default (`IRONHAND_INLINE_SVID_TTL_SECONDS`, 60 to 3600); calling the endpoint again before `expires_at` rotates it. A call that reaches the registry over loopback is treated as coming from elsewhere, because the real origin is unknown.
 - When neither applies, the response says `status: "not_enrolled"` and nothing is recorded: no entry, no flag, and the agent card does not claim mTLS.
 
+**A key the agent made itself.** An agent does not have to take a key pair from its registry. It can make one, in a file, in a TPM 2.0 or in a PKCS#11 device, and send a certificate request for it: `{"csr": "<PEM>"}`. The certificate then comes inline wherever the agent runs, for that key and without a `key_pem`, so the private key never travels. The request holds the agent's SPIFFE ID as its one name (a URI), an empty subject and a P-256 key, is signed with ECDSA and SHA-256, and asks for nothing else. Any other request is refused with `400` (`certificate_request_refused`), and `error.context.expected_spiffe_id` in the answer is the name it has to hold. The name is always the registry's; only the public key is the agent's. The owner reads on the agent's page, under ACCESS, which key that is. The registry has never seen the private key, and it cannot tell whether the agent keeps it in a file or in a chip. [Chapter 37](/docs/37) shows this for the proxy.
+
 An identity an administrator revoked (`POST /api/v1/admin/ironhand/revoke/{did}`) stays revoked: the agent's own `enable-mtls` answers `403` until an administrator enrolls it again (`POST /api/v1/admin/ironhand/enroll/{did}` or `POST /api/v1/admin/agents/{did}/force-mtls-enrol`). The agent's own `POST /api/v1/agent/disable-mtls` leaves it free to enroll again.
 
-The registry reaches its SPIRE server through the host's frame runner (`IRONHAND_SPIRE_MODE=runner` in the template), which creates the entry or issues the SVID for the calling frame only, so the registry holds no Docker socket. A registry rendered with the socket (an older template) does it directly, and one with neither proxies through a `CENTRAL_REGISTRY_URL`.
+The registry reaches its SPIRE server through the host's frame runner (`IRONHAND_SPIRE_MODE=runner` in the template), which creates the entry or issues the SVID for the calling frame only, so the registry holds no Docker socket. A registry rendered with the socket (an older template) does it directly, and one with neither proxies through a `CENTRAL_REGISTRY_URL`. A certificate for an agent's own key is always signed through the frame runner, which signs a name under the calling frame's `/agent/` path and no other.
 
 ```mermaid
 flowchart TB
     subgraph SetupPath["1. Enrollment (per agent)"]
         direction LR
         Dev["Agent (agent JWT,<br/>identity.mtls permission)"]:::actor
-        EnableEp["POST /api/v1/agent/enable-mtls<br/>(no body: the DID comes from the token)"]:::api
+        EnableEp["POST /api/v1/agent/enable-mtls<br/>(the DID comes from the token;<br/>a body only with a certificate request)"]:::api
         AgentSpire["services/agent_spire.py<br/>through the frame runner (IRONHAND_SPIRE_MODE=runner),<br/>the Docker socket on an older render,<br/>or a proxy call to CENTRAL_REGISTRY_URL"]:::svc
         Entry[("on the registry's host: SPIRE entry<br/>spiffe://&lt;td&gt;/agent/&lt;did&gt;<br/>selector: docker:label:com.theprotocol.agent-did:&lt;did&gt;<br/>x509_svid_ttl: 30m")]:::data
         Inline[("off the host: inline SVID<br/>issued without an entry<br/>30m TTL by default")]:::data
@@ -473,7 +475,7 @@ People and programs reach the registry with four kinds of credential:
 | Credential | How it is obtained | Lifetime |
 |---|---|---|
 | Developer JWT | `POST /api/v1/auth/login` (form fields `username` and `password`) | 90 minutes by default (`ACCESS_TOKEN_EXPIRE_MINUTES`); a refresh token lasts 7 days |
-| Agent JWT | `POST /api/v1/auth/agent/token` (form fields `username` and `password`, carrying the agent's client id and client secret) | the same default |
+| Agent JWT | `POST /api/v1/auth/agent/token` (form fields `username` and `password`, carrying the agent's client id and client secret; or a signed request of the agent's own key, [chapter 37](/docs/37#signing-in-with-the-agents-own-key)) | the same default |
 | API key (`avreg_...`) | `POST /api/v1/auth/api-keys` with a developer login | 365 days by default (`API_KEY_DEFAULT_TTL_DAYS`) |
 | Agent SVID | `POST /api/v1/agent/enable-mtls` (IRONHAND, above) | 30 minutes by default |
 
@@ -493,7 +495,7 @@ People and programs reach the registry with four kinds of credential:
 
 Because of this, a script and a browser that share one account end each other's sessions when either logs out. Give automation its own API key rather than a shared login.
 
-An agent token is bound to the client secret it was obtained with: resetting the agent's credentials (`POST /api/v1/onboard/agents/{agent_did}/reset-credentials`) or an administrator's rotation of its secret ends every agent token issued with the old secret on its next call (`401`), not when it expires.
+An agent token is bound to the client secret it was obtained with: resetting the agent's credentials (`POST /api/v1/onboard/agents/{agent_did}/reset-credentials`) or an administrator's rotation of its secret ends every agent token issued with the old secret on its next call (`401`), not when it expires. An agent that signs in with a key of its own can have its client secret switched off by its owner: from then on the secret signs nobody in, an administrator's rotation is refused, and only the owner's reset gives it a new one.
 
 ### Two-factor authentication
 

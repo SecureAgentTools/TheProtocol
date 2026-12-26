@@ -8,6 +8,7 @@ identity:
   agent_did: env:AGENT_DID
   client_id: env:CLIENT_ID
   client_secret: env:CLIENT_SECRET
+  # sign_in: key and private_key: file:/run/secrets/agent.pem = the agent signs in with a key of its own, also in a chip (README)
   mtls: {enabled: false, dir: /data/certs}
 state: /data/proxy-state.db
 sources:

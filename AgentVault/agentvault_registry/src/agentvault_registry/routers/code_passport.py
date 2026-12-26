@@ -23,6 +23,7 @@ from agentvault_registry.core.federation_auth import require_peer_registry_ident
 from agentvault_registry.routers.utils import get_current_agent
 from agentvault_registry.security import get_current_developer
 from agentvault_registry.services import code_passport
+from agentvault_registry.services.agent_home_routes import asks_agent_home
 
 router = APIRouter(tags=["Code passport"])
 
@@ -81,6 +82,7 @@ async def federation_standing(body: Dict[str, Any] = Body(...), peer_spiffe: str
 
 
 @router.post("/api/v1/federation/code-passport/{act}", summary="A peer registry relays its developer's act with their signed card")
+@asks_agent_home("dev_card", via="helper", through=("services.code_passport:accept",))   # asks the function for the card's agent
 async def federation_act(act: str, body: Dict[str, Any] = Body(...), peer_spiffe: str = Depends(require_peer_registry_identity),
                          db=Depends(database.get_db)):
     return _answer(await code_passport.accept(db, peer_spiffe, act, body))

@@ -3,7 +3,7 @@ import { useBallotUnit } from '@/composables/useBallotUnit'
 const { figure: ballotFigure } = useBallotUnit()   // V0669 T2: a ballot's votes in the unit of the proposal
 import { appLocale } from '@/services/appLocale'
 import Icon from '@/components/Icon.vue'
-import { ref, computed, onMounted, onErrorCaptured, watch } from 'vue'
+import { ref, computed, onMounted, onErrorCaptured, watch, nextTick } from 'vue'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 dayjs.extend(relativeTime)
@@ -20,6 +20,7 @@ import AgentLineageTree from '@/components/agent/AgentLineageTree.vue'
 // capability tokens were all editable there and read-only here, for the same
 // agent, on the same account.
 import AgentAccessPanel from '@/components/agent/AgentAccessPanel.vue'
+import AgentOwnKey from '@/components/agent/AgentOwnKey.vue'
 import { refusalText } from '@/components/agent/accessRefusal'
 import { isWalletAgent, walletHowItWorks } from '@/services/walletAgent'
 import { refusalMessage } from '@/services/api/refusal'
@@ -89,10 +90,25 @@ const isWalletCard = computed(() => isWalletAgent(agent.value))
 const bondState = ref<ReputationBlock | null>(null)
 const bondBusy = ref(false)
 const bondError = ref('')
-const walletAgentForBond = computed(() => {
-  const mine = useAgentStore().agents || []
-  return mine.find((a: any) => isWalletAgent(a) && a.did !== agentDid.value) || null
+// 88-TD part 4: the registry bonds an agent from ANY agent the developer owns, the agent itself included (POST
+// /developers/me/agents/{did}/reputation-bond, `funder_did`). The page offered only another agent tagged `wallet`, so an
+// agent that held the units itself had no door. The sources: the agent's own balance when it covers the bond, a wallet
+// agent as before (offered whatever the list knows of its balance: the registry refuses a short one in its own sentence),
+// and any other agent of the developer that holds the amount.
+const bondNeed = computed<number | null>(() => {
+  const n = Number(bondState.value?.bond?.required_amount)
+  return Number.isFinite(n) && n > 0 ? n : null
 })
+const ownBalance = computed<number>(() => Number(agent.value?.liquid_balance || 0))
+const ownCanBond = computed(() => bondNeed.value != null && ownBalance.value >= bondNeed.value)
+const bondSources = computed(() => {
+  const need = bondNeed.value
+  const rows = ((useAgentStore().agents || []) as any[]).filter(a => a?.did && a.did !== agentDid.value)
+  const out = rows.map(a => ({ did: String(a.did), name: String(a.name || a.did), wallet: isWalletAgent(a), balance: Number(a.liquid_balance ?? NaN) }))
+  return out.filter(s => s.wallet || (need != null && Number.isFinite(s.balance) && s.balance >= need))
+    .sort((x, y) => Number(y.wallet) - Number(x.wallet))
+})
+const bondHasSource = computed(() => ownCanBond.value || bondSources.value.length > 0)
 function bondStatusLabel(status: string | null | undefined): string {
   const k = status || 'none'
   const map: Record<string, [string, string]> = {
@@ -151,12 +167,20 @@ async function loadBond() {
   const did = agentDid.value
   if (!did) return
   try { bondState.value = await reputationBondApi.getAgentReputation(did) } catch { bondState.value = null; bondFailed.value = true }
+  void showBondBlock()
 }
-async function bondFromWallet() {
-  const did = agentDid.value, w = walletAgentForBond.value
-  if (!did || !w) return
+/** 88-TD part 4: the line under a refused accept at the Bridge door links here with ?bond=1, so the block that places the bond is in view. */
+async function showBondBlock() {
+  if (route.query.bond !== '1') return
+  await nextTick()
+  bondBlock.value?.scrollIntoView?.({ block: 'center' })
+}
+const bondBlock = ref<HTMLElement | null>(null)
+async function bondFrom(funderDid: string) {
+  const did = agentDid.value
+  if (!did || !funderDid) return
   bondBusy.value = true; bondError.value = ''
-  try { await reputationBondApi.bondFromWallet(did, w.did); await loadBond() }
+  try { await reputationBondApi.bondFromWallet(did, funderDid); await loadBond() }
   catch (e: any) { bondError.value = refusalMessage(e, 'Bond failed') }
   finally { bondBusy.value = false }
 }
@@ -222,6 +246,20 @@ const physicalCardParams = computed(() => physicalParams((agent.value as any)?.c
 const computeCardParams = computed(() => computeParams((agent.value as any)?.card_data))
 // §REPBOND — declared BELOW the ref it watches (§HIRECOHERE's TDZ class): the bond loads once the DID is known.
 watch(agentDid, (d) => { if (d) void loadBond() }, { immediate: true })
+// 88-TD part 4: the funders of the bond are read from the store's list of the developer's agents, and this page does not fill that list on its own (the
+// read, with every balance, is the slow one: loadAgent keeps it for last). A page opened by its address, as the line under a refused accept at the Bridge
+// door does, has none, and said that no agent held the amount. When the block needs a funder (the owner looks at an agent with no bond whose own balance
+// does not cover it) and the list knows no other agent, the list is asked for, once for each agent.
+let fundersAskedFor = ''
+async function loadFunders() {
+  const did = agentDid.value
+  if (!did || fundersAskedFor === did || !isListingOwner.value || bondNeed.value == null || ownCanBond.value) return
+  const store = useAgentStore() as any
+  if ((store.agents || []).some((x: any) => x?.did && x.did !== did)) return
+  fundersAskedFor = did
+  try { await store.fetchMyAgents?.(undefined, { limit: 500 }) } catch { /* no funder is then listed; the registry refuses a short one in its own sentence */ }
+}
+watch([bondNeed, isListingOwner, ownCanBond, agentDid], () => { void loadFunders() }, { immediate: true })
 const agentEndpoint = computed<string>(() => {
   const cd: any = (agent.value as any)?.card_data || {}
   return cd.url || cd.endpoint || (agent.value as any)?.agent_host || ''
@@ -585,8 +623,11 @@ function tabLabel(tab: Tab): string { const [k, f] = TAB_LABELS[tab]; return t(k
 
 // Belt-and-suspenders: if a non-owner is ever parked on 'lineage' (stale state,
 // deep link), fall back to overview so they never trip the 403 path.
+// V0688 87-KS: a notice about the agent's key links here with ?tab=access, and the tab opens as soon as the page knows
+// that this person may see it.
 watch(canSeeAuthz, (ok) => {
   if (!ok && activeTab.value === 'access') activeTab.value = 'card'
+  if (ok && route.query.tab === 'access') activeTab.value = 'access'
 }, { immediate: true })
 
 // ── Helpers ───────────────────────────────────────────────────────────────
@@ -1003,7 +1044,7 @@ onMounted(async () => {
           <!-- §REPBOND (2026-09-05) — SKIN IN THE GAME: the bond this registry holds in escrow,
                its maturity, the paid volume and the locked units. Owner doors: bond from a wallet
                agent, or (while the registry allows it) the treasury's demonstration backstop. -->
-          <div v-if="agentDid" class="ov-section ov-section--spaced" data-testid="agd-bond" :data-bond-status="bondState?.bond?.status || 'unknown'">
+          <div v-if="agentDid" ref="bondBlock" class="ov-section ov-section--spaced" data-testid="agd-bond" :data-bond-status="bondState?.bond?.status || 'unknown'">
             <div class="ov-section-label">{{ t('agentDetails.bond.label', 'SKIN IN THE GAME') }}</div>
             <div v-if="bondState" class="ov-bond">
               <div class="ov-bond-head">
@@ -1037,14 +1078,21 @@ onMounted(async () => {
                 <span v-if="bondState.staked">{{ t('agentDetails.bond.staked', 'Locked') }}: <strong>{{ bondState.staked }}</strong></span>
               </div>
               <div v-if="bondState.bond.status === 'none' && bondState.mode && bondState.mode !== 'off'" class="ov-bond-actions">
-                <button v-if="walletAgentForBond" type="button" class="ov-btn" :disabled="bondBusy" data-testid="agd-bond-wallet" @click="bondFromWallet">
-                  {{ tp('agentDetails.bond.fromWallet', 'Bond from {name}', { name: walletAgentForBond.name || 'wallet' }) }}
+                <template v-if="isListingOwner && bondNeed != null">
+                  <button type="button" class="ov-btn" :disabled="bondBusy || !ownCanBond" data-testid="agd-bond-own" @click="bondFrom(agentDid)">
+                    {{ t('agentDetails.bond.fromOwn', 'Bond from its own balance') }}
+                  </button>
+                  <span v-if="!ownCanBond" class="ov-bond-meta" data-testid="agd-bond-own-short">{{ tp('agentDetails.bond.ownShort', 'holds {have} of {need} {ccy}', { have: formatAVT(ownBalance), need: bondState.bond.required_amount || '', ccy: bondState.bond.currency || '' }) }}</span>
+                </template>
+                <button v-for="s in bondSources" :key="s.did" type="button" class="ov-btn" :disabled="bondBusy"
+                        :data-testid="s.wallet ? 'agd-bond-wallet' : 'agd-bond-from'" @click="bondFrom(s.did)">
+                  {{ tp('agentDetails.bond.fromWallet', 'Bond from {name}', { name: s.name }) }}
                 </button>
                 <button v-if="bondState.treasury_backstop" type="button" class="ov-btn ov-btn--ghost" :disabled="bondBusy" data-testid="agd-bond-backstop" @click="bondBackstop">
                   {{ t('agentDetails.bond.backstop', 'Demonstration: bond from the treasury') }}
                 </button>
                 <p v-if="bondState.treasury_backstop" class="ov-listing-note">{{ t('agentDetails.bond.backstopNote', 'A demonstration mechanism: the treasury underwrites the bond for now. It is planned that the bond comes out of your genesis grant or your income; a backstopped bond pays nothing back on release.') }}</p>
-                <p v-if="!walletAgentForBond && !bondState.treasury_backstop" class="ov-listing-note">{{ t('agentDetails.bond.needWallet', 'Create a wallet agent that holds the amount, then bond from it here.') }}</p>
+                <p v-if="isListingOwner && bondNeed != null && !bondHasSource && !bondState.treasury_backstop" class="ov-listing-note" data-testid="agd-bond-short">{{ tp('agentDetails.bond.noSource', 'No agent of yours holds the {need} {ccy} this bond asks for. Move the units to this agent (it holds {have}), or bond it from an agent that holds them.', { need: bondState.bond.required_amount || '', ccy: bondState.bond.currency || '', have: formatAVT(ownBalance) }) }}</p>
                 <p v-if="bondError" class="ov-listing-note ov-bond-error" data-testid="agd-bond-error">{{ bondError }}</p>
               </div>
             </div>
@@ -1277,6 +1325,9 @@ onMounted(async () => {
             </router-link>
             <p class="ov-cred-note">{{ t('agentDetails.rotateNote', 'Rotation asks for your password and shows the new secret once. The old one stops working immediately.') }}</p>
           </div>
+
+          <!-- V0688 87-HK: only the owner is told (the route answers anyone else 404) -->
+          <AgentOwnKey v-if="isListingOwner" :agent-did="agent.did" :agent-name="agentName" />
 
           <!-- §AGENTCOCKPIT T2.1 — ACCESS, EDITABLE. This view imported the authz
                API and called exactly one method (.get), so an owner could read

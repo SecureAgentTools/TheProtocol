@@ -296,7 +296,10 @@ def _frame_fee_numbers(environ=None) -> Dict[str, Any]:
 
 def fee_limits(environ=None) -> FeeLimits:
     """What this registry's fee is held to (see the block above). Reads the environment, never the database, never
-    raises: a registry that cannot say is held to the network's limits."""
+    raises. An operator is held to the network's limits (to its own numbers where its environment states them); a
+    frame is held to them while `is_federated_frame` reads true: FEDERATION_ENABLED unset, or true/1/yes/on. Any other
+    value, `false` and a misspelling alike, reads as standalone and holds nothing (KIND_NONE): the card publishes the
+    same predicate, so the two agree, and a typo there frees the frame from the limits."""
     env = os.environ if environ is None else environ
     locked = {p: v for p, v in LOCKED_PARAMS.items() if p.startswith(FEE_PREFIX)}
     bounded = {p: dict(b) for p, b in BOUNDED_PARAMS.items() if p.startswith(FEE_PREFIX)}

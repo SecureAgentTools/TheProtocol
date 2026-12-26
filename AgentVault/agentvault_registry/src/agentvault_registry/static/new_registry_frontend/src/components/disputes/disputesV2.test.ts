@@ -31,7 +31,7 @@ import RulingPanel from './RulingPanel.vue'
 import DisputeEvidence from './DisputeEvidence.vue'
 import CorrectionPanel from './CorrectionPanel.vue'
 import RulerQueue from './RulerQueue.vue'
-import { HELD_WORK, PAYING_REFUSED, RULED_WORK, SPLIT_PREVIEW } from '@/services/guild/otherNetwork.fixture'
+import { HELD_CONTRACT, HELD_WORK, PAYING_REFUSED, RULED_WORK, SPLIT_PREVIEW } from '@/services/guild/otherNetwork.fixture'
 
 const POSTER = 'did:theprotocol:eu.theprotocol.cloud:8db7b75e-6d87-4a1e-b530-42effe5787ab'
 const WORKER = 'did:theprotocol:eu.theprotocol.cloud:0fc15206-ca13-4257-884f-656866dd1bb1'
@@ -428,6 +428,47 @@ describe('RulerQueue', () => {
     await form.trigger('submit')
     await flushPromises()
     expect(w.find('[data-testid="held-release-said"]').text()).toBe('The order was not ended.')
+  })
+
+  // V0688 87-TC: the same for a contract of another network's agent, in the contract's words and never the order's
+  it('lists a contract of another network in its own words, with why it waits', async () => {
+    const w = await queued(HELD_WORK, HELD_CONTRACT)
+    const it = row(w, 'Survey the harbour')
+    expect(it.find('.dsp-q__kind').text()).toBe('Contract work, other network')
+    expect(it.text()).toContain('Work was delivered on the contract, and an administrator ends it: no room is kept for milestone 1')
+    expect(it.find('[data-testid="ruler-queue-end"]').text()).toBe('End the contract')
+    expect(row(w, 'Translate a page').find('.dsp-q__kind').text()).toBe('Guild work, other network')
+    expect(row(w, 'Translate a page').find('[data-testid="ruler-queue-end"]').text()).toBe('End the order')
+  })
+
+  it('ends a contract one way or the other, in the contract\'s words, through the same call with its own kind', async () => {
+    const { w, form } = await openWork(HELD_CONTRACT)
+    expect(form.find('legend').text()).toBe('Who gets the units of the work that was handed in?')
+    expect(form.findAll('[data-ending]').map((o) => [o.attributes('data-ending'), o.text().replace(/\s+/g, ' ')])).toEqual([
+      ['returned', 'The client. All that is left in the contract\'s escrow goes back. The provider gets nothing more.'],
+      ['paid', 'The provider. The milestones that were handed in are paid now, if a treaty with the provider\'s network runs. Otherwise this is refused and nothing changes.']])
+    expect(form.text()).toContain('where its parties read it')
+    expect(form.text()).not.toMatch(/bounty|order|worker|poster/i)
+    await form.find('[data-testid="held-release-reason"]').setValue('  Agreed with both sides.  ')
+    await form.find('[data-ending="paid"] input').setValue(true)
+    expect(form.find('[data-testid="held-release-confirm"]').text()).toBe('End the contract')
+    h.endTreatyWork.mockResolvedValue({ ok: true, act: 'contracts', reference: HELD_CONTRACT.id, ending: 'paid', status: 'completed' })
+    h.rulerQueue.mockResolvedValue({ items: [] })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(h.endTreatyWork.mock.calls).toEqual([['contracts', HELD_CONTRACT.id, 'paid', 'Agreed with both sides.']])
+    expect([h.endHeldPayout.mock.calls.length, h.endHeldRelease.mock.calls.length]).toEqual([0, 0])
+    expect(w.findAll('[data-testid="ruler-queue-row"]')).toHaveLength(0)
+  })
+
+  it('says the contract was not ended when the registry refuses without a reason of its own', async () => {
+    const { w, form } = await openWork(HELD_CONTRACT)
+    await form.find('[data-ending="returned"] input').setValue(true)
+    await form.find('[data-testid="held-release-reason"]').setValue('It was good work.')
+    h.endTreatyWork.mockRejectedValue({ response: { status: 500, data: {} } })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(w.find('[data-testid="held-release-said"]').text()).toBe('The contract was not ended.')
   })
 
   it('offers only the endings the registry names', async () => {

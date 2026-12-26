@@ -58,6 +58,19 @@ const IDENTITY = {
   properties: { agent_did: { type: 'string' }, mtls: { type: 'object', additionalProperties: false, properties: { dir: { type: 'string' }, enabled: { type: 'boolean' } } } },
 }
 describe('a connector\'s settings, pass 2', () => {
+  it('a credential is always in view, unless the form is told to fold it; one that is required or set stays', async () => {
+    const schema = { type: 'object', required: ['a'], properties: { a: { type: 'string' }, bearer: { type: 'string', 'x-secret': true }, password: { type: 'string' } } }
+    const there = (w: any) => ['bearer', 'password'].filter((k) => w.find(`[data-testid=ppf-x-${k}]`).exists())
+    const form = (more: any = {}, config = {}) => mount(ProxyPartForm, { props: { schema, config, prefix: 'x', ...more } })
+    expect(there(form())).toEqual(['bearer', 'password'])
+    expect(there(form({ folds: ['bearer'] }))).toEqual(['password'])
+    expect(there(form({ folds: ['bearer', 'password'] }, { bearer: 'env:B' }))).toEqual(['bearer'])
+    const w = form({ folds: ['bearer', 'password'] })
+    expect(there(w)).toEqual([])
+    await w.setProps({ schema: { ...schema, required: ['a', 'password'] } })
+    expect(there(w)).toEqual(['password'])
+  })
+
   it('a label in words with the key beside it, small', () => {
     const w = mount(ProxyPartForm, { props: { schema: IDENTITY, config: {}, prefix: 'identity' } })
     const label = w.find('label[for=ppf-identity-agent_did]')
@@ -78,6 +91,21 @@ describe('a connector\'s settings, pass 2', () => {
     await w.find('[data-testid=ppf-identity-mtls-dir]').setValue('')
     await w.find('[data-testid=ppf-identity-mtls-enabled]').setValue(false)
     expect('mtls' in config).toBe(false)
+  })
+
+  it('the switch turned off over settings that stay says so: enabled: false, and on again they are there', async () => {
+    const config: Record<string, any> = {}
+    const w = mount(ProxyPartForm, { props: { schema: IDENTITY, config, prefix: 'identity' } })
+    await w.find('[data-testid=ppf-identity-more]').trigger('click')
+    const turn = (on: boolean) => w.find('[data-testid=ppf-identity-mtls-enabled]').setValue(on)
+    await turn(true)
+    await w.find('[data-testid=ppf-identity-mtls-dir]').setValue('/certs')
+    await turn(false)
+    expect(config.mtls).toEqual({ enabled: false, dir: '/certs' })
+    expect(w.find('[data-testid=ppf-identity-mtls-dir]').exists()).toBe(false)
+    await turn(true)
+    expect(config.mtls).toEqual({ enabled: true, dir: '/certs' })
+    expect((w.find('[data-testid=ppf-identity-mtls-dir]').element as HTMLInputElement).value).toBe('/certs')
   })
 
   it('a list of text is one item a line', async () => {

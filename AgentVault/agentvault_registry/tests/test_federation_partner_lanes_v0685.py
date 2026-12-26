@@ -10,6 +10,7 @@ RED on the base: the route list, the partner domains, the card's network reader 
 exist there, and every reader takes a partner row for a member."""
 import asyncio
 import datetime as dt
+import socket
 import types
 
 import httpx
@@ -17,9 +18,10 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import HTTPException
 
-from agentvault_registry.core import federation_auth, mtls_auth
+from agentvault_registry.core import federation_auth, mtls_auth, peer_reader
 from agentvault_registry.core.licence_identity import FRAME_LICENCE_PREFIX
 from agentvault_registry.services import federation_licence as fl
+from tests import _peer_reader_fakes as fakes
 
 GTD = "genesis.example.org"     # this network's genesis
 OTD = "frame-o.example.org"     # a frame of this network
@@ -446,15 +448,17 @@ def federation(monkeypatch):
     crawled = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        # the guarded client (a registry a peer lists, V0688 87-FU2) connects to the address its name resolved to and keeps the name in Host
+        host = (request.headers.get("host") or request.url.host).rsplit(":", 1)[0]
         if request.url.path == "/api/v1/federation/peers/":
-            crawled.append(request.url.host)
-            if request.url.host == "frame-x.example.invalid":
+            crawled.append(host)
+            if host == "frame-x.example.invalid":
                 return httpx.Response(200, json={"items": [
-                    {"name": "far-z", "base_url": "https://far-z.example.invalid"},
+                    {"name": "far-z", "base_url": "https://far-z.example.com"},
                     {"name": "pframe-again", "base_url": f"https://{BFTD}:8443"},
                     {"name": "pframe-by-domain", "base_url": "https://elsewhere.example.invalid", "trust_domain": BFTD},
                     {"name": "typed", "base_url": "https://typed.example.invalid", "peer_type": "partner"}]})
-            if request.url.host == BFTD:
+            if host == BFTD:
                 return httpx.Response(200, json={"items": [{"name": "partners-partner", "base_url": "https://c.example.com"}]})
             return httpx.Response(200, json={"items": []})
         return httpx.Response(404)
@@ -469,10 +473,18 @@ def federation(monkeypatch):
     async def _no_redis():
         return None
     monkeypatch.setattr(httpx, "AsyncClient", _Mock)
+    monkeypatch.setattr(peer_reader, "client", fakes.stand_in(handler))
     monkeypatch.setattr(es_ssl_helper, "get_httpx_verify", lambda: True)
     monkeypatch.setattr(leader, "get_redis", _no_redis)
     monkeypatch.setattr(al, "_get_host_public_ip", lambda: "")
     monkeypatch.setattr(al, "_trusted_cache", {})
+    names = {"far-z.example.com": "93.184.216.34", "c.example.com": "93.184.216.35"}
+
+    def getaddrinfo(host, port, *a, **k):
+        if host not in names:
+            raise socket.gaierror(socket.EAI_NONAME, "no such host")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (names[host], port))]
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     return crawled
 
 
@@ -483,7 +495,7 @@ def test_the_trusted_walk_lists_a_partner_row_and_never_walks_through_it(federat
         async def execute(self, stmt):
             return _Result(DIRECT)
     names = {r["name"] for r in _run(al._run_bfs_and_union(_Db()))}
-    assert BFTD not in federation and "frame-x.example.invalid" in federation and "far-z.example.invalid" in federation
+    assert BFTD not in federation and "frame-x.example.invalid" in federation and "far-z.example.com" in federation
     assert "pframe" in names and "far-z" in names
     assert not names & NOT_WALKED
 
@@ -522,7 +534,7 @@ def test_the_topology_shows_a_partner_row_and_never_walks_through_it(federation,
     assert r.status_code == 200, r.text[:300]
     regs = {x.get("domain"): x for x in r.json()["registries"]}
     assert BFTD not in federation and "frame-x.example.invalid" in federation
-    assert regs[BFTD]["hopDepth"] == 1 and "far-z.example.invalid" in regs           # shown; the walk goes on elsewhere
+    assert regs[BFTD]["hopDepth"] == 1 and "far-z.example.com" in regs           # shown; the walk goes on elsewhere
     assert not {x.get("name") for x in regs.values()} & NOT_WALKED
     assert not {"c.example.com", "elsewhere.example.invalid", "typed.example.invalid"} & set(regs)
 

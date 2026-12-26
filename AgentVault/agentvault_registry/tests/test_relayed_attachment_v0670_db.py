@@ -158,6 +158,7 @@ async def two(monkeypatch, tmp_path):
     monkeypatch.setattr(fed, "federation_enabled", lambda: True)
     monkeypatch.setattr(fed, "federation_target", _target)
     monkeypatch.setattr(fed, "peer_client", _client)
+    monkeypatch.setattr(fed, "peer_file_client", _client)
     monkeypatch.setattr(fed, "caller_is", _caller_is)
     monkeypatch.setattr(fed, "assert_peer_allowed", _nothing)
     monkeypatch.setattr(fed, "fed_rate_ok", _yes)

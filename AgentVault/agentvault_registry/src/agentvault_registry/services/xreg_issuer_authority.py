@@ -35,6 +35,8 @@ from typing import Any, Dict, Iterable, Optional, Set, Tuple
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agentvault_registry.core import peer_reader
+
 logger = logging.getLogger(__name__)
 
 ROUTE = "/api/v1/federation/ironkey/issuer-authority"
@@ -233,7 +235,7 @@ async def _ask_issuer_home(db: AsyncSession, host_registry: str, issuer_did: str
     # mTLS is the credential here. This registry's internal secret means nothing to a peer frame, so it is not sent.
     headers = {k: v for k, v in headers.items() if k.lower() != "x-federation-secret"}
     try:
-        async with httpx.AsyncClient(**cfg) as client:
+        async with peer_reader.client("xreg_issuer_confirm", cls="A1", mode="row", **cfg) as client:
             resp = await client.get(f"{target}{ROUTE}", headers=headers,
                                     params={"issuer_did": issuer_did, "credential_id": credential_id})
     except Exception as e:  # noqa: BLE001 — every transport failure is the same answer: not confirmed

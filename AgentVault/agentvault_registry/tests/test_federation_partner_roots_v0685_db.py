@@ -549,7 +549,7 @@ async def rail(genesis, monkeypatch):
     calls = SimpleNamespace(imported=[], licences=[], stores=[], callbacks=[], order=[])
 
     class _Mgr:
-        async def fetch_remote_bundle(self, url, td):
+        async def fetch_remote_bundle(self, url, td, **kw):
             return STUB_PEM, "application/x-pem-file", None
 
         async def add_peer_bundle(self, td, body, format_hint=None):
@@ -1168,7 +1168,7 @@ async def test_the_outbound_invitation_of_a_genesis_presents_its_own_certificate
         async def post(self, url, json=None, **kw):
             sent.append(json)
             return _Resp()
-    monkeypatch.setattr(route.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(route.peer_reader, "client", lambda site, *, cls, mode, **kw: _Client(**kw))
     r = await _call(_app(genesis.mk, route), "POST", "/api/v1/admin/federation/frame-invitations/outbound",
                     json={"target_registry_url": f"https://{BFTD}", "contact_email": "ops@example.org"})
     assert r.status_code == 201, r.text
@@ -1337,7 +1337,7 @@ async def test_the_card_fan_out_ingests_no_card_of_a_partner_root_and_every_othe
         async def get(self, url, **kw):
             return _Resp()
     monkeypatch.setattr(fs, "AsyncSessionLocal", mk)
-    monkeypatch.setattr(fs.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(fs.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: _Client(**cfg))
     monkeypatch.setattr(fs.svid_client, "get_client_cert_config", lambda **kw: {"verify": False})
     async with mk() as db:
         parent = (await db.execute(select(models.PeerRegistry).where(models.PeerRegistry.name == "Frame Two"))).scalar_one()

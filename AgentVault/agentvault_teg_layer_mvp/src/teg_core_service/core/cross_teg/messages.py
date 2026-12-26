@@ -141,7 +141,10 @@ class TransferAcceptRequest(BaseModel):
     amount: Decimal
     recipient_agent_id: str
     authorization_token: str
-    
+    # what the source side said about the transfer, kept on the receiving row (the route memo and the account the units came from)
+    source_agent_id: Optional[str] = None
+    memo: Optional[str] = None
+
     class Config:
         json_encoders = {
             Decimal: str

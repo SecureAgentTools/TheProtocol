@@ -147,7 +147,6 @@ async def rotate_signing_key(
                     "new_rotation_seq": new_seq,
                     "old_kid_expires_at": grace_until.isoformat() if current_max > 0 else None,
                     "rotated_by_developer_id": current_admin.id,
-                    "rotated_by_email": current_admin.email,
                     "grace_days": _GRACE_DAYS,
                 },
             )

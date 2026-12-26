@@ -49,6 +49,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agentvault_registry.services import contract_cross_root as _cx
 from agentvault_registry.services import escrow
 from agentvault_registry.services.escrow_end import Book, Leg, pay_legs, stopped, travel_waits, why_stopped
 
@@ -111,10 +112,12 @@ def stuck_minutes() -> int:
 # The releases under way, each with the number its claim wrote, and whether it is HELD: it stopped without a proof of what
 # moved, or it went to another registry in a request that has ended, with no transfer recorded for it. Nothing finishes a held
 # release by itself. The lock, the reaper and the administrators' queue read this one rule.
+# V0688 87-TC: a release to a provider on a network across a treaty is held only when it stopped without a proof (an event says so), never by its age:
+# its payment is a swap out of the room kept for it, and the room's own record says whether it was made, so the reaper finishes it.
 RELEASING = """
     SELECT m.contract_id, m.seq, last.created_at AS since,
            COALESCE(last.event_type IN ('release_failed', 'release_held')
-                    OR (NULLIF(TRIM(c.counterparty_home_registry), '') IS NOT NULL AND m.payout_transfer_id IS NULL
+                    OR (NULLIF(TRIM(c.counterparty_home_registry), '') IS NOT NULL AND c.cross_root IS NULL AND m.payout_transfer_id IS NULL
                         AND last.created_at < now() - make_interval(mins => :stuck)), false) AS held
     FROM contract_milestones m
     JOIN contracts c ON c.id = m.contract_id AND c.origin_surface <> 'guild'
@@ -205,8 +208,8 @@ def sent_on(cid: str, seq: int, claim: Optional[int]) -> SentOn:
 def redrive_refusal(c: dict, m: dict) -> Optional[str]:
     """Why a release that is already under way may not be driven again; None when it may. One to another registry leaves once,
     with the call that claimed it; what is left of it after its transfer was recorded are legs on this registry."""
-    if provider_home(c) is None or m.get("payout_transfer_id"):
-        return None
+    if provider_home(c) is None or m.get("payout_transfer_id") or _cx.crossing(c):
+        return None     # a payment across a treaty is made once whatever calls: the record of its room answers (contract_cross_root.made)
     return (f"The release of milestone {m['seq']} of contract {c['id']} is already under way to the provider's registry and is not sent a "
             f"second time. If it does not end, an administrator settles it.")
 
@@ -498,7 +501,33 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
     fee, legs = await compute_release_legs(db, c, m)
     legs = [leg for leg in legs if leg[2] not in (settled or ())]
     payee = c.get("payee_did") or c["provider_did"]
-    if provider_home(c) is not None and legs:
+    crossed: dict = {}
+    if _cx.crossing(c) and legs:
+        # V0688 87-TC: a provider on a frame of a partner root is paid straight out of the escrow, from the room kept for this milestone at the
+        # accept, under the claim that is written. The client's own wallet is not on the way; the legs of this registry follow as always.
+        pay_amt = sum((a for d, a, _n in legs if d == payee), Decimal("0"))
+        paid = None
+        try:
+            if pay_amt > 0 and not m.get("payout_transfer_id"):
+                paid = await _cx.pay_milestone(db, c, m, amount=pay_amt, claim=claim, actor_did=None if actor_did == "reaper" else actor_did)
+                from .payout_ties import tie_milestone
+                await tie_milestone(db, cid, seq, paid.swap_id)
+                await db.commit()
+            elif pay_amt > 0:
+                paid = await _cx.made(db, cid, seq)
+        except _cx.Refused as e:
+            await _release_stopped(db, cid, seq, actor_did, claim=claim, amount=pay_amt, error=e.why, compensated=True, transfer="not_sent")
+            raise escrow.EscrowError(e.code, f"Nothing was paid, and milestone {seq} of contract {cid} is as it was before: {e.why}.") from e
+        except _cx.NotKnown as e:
+            await db.rollback()
+            await _release_stopped(db, cid, seq, actor_did, claim=claim, amount=pay_amt, error=why_stopped(e), compensated=False, transfer="unknown",
+                                   outcome_unknown=True, outcome=str(e.swap_id)[:120])
+            raise escrow.EscrowError(502, f"{e}; milestone {seq} is held for admin review") from e
+        if paid is not None:
+            crossed = {"cross_root": _cx.stamp_of(c), "reservation_id": paid.reservation_id, "fx_route_id": paid.swap_id,
+                       "fx_transaction_id": paid.transaction_id}
+        legs = [(d, a, n) for d, a, n in legs if d != payee]
+    elif provider_home(c) is not None and legs:
         remote = [(d, a, n) for d, a, n in legs if d == payee]
         local = [(d, a, n) for d, a, n in legs if d != payee]   # template-royalty leg stays local
         stage_amt = sum((a for _d, a, _n in remote), Decimal("0"))
@@ -625,7 +654,7 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
         q = await next_seq(db, cid)
         await audit(db, cid, q, "milestone_released", actor_did,
                     {"seq": seq, "fee": str(fee), "legs": [[d, str(a), n] for d, a, n in legs],
-                     "completed": completed, "driver": actor_did or "unknown", **({"settled": sorted(settled)} if settled else {})})
+                     "completed": completed, "driver": actor_did or "unknown", **({"settled": sorted(settled)} if settled else {}), **crossed})
     await db.commit()
 
     # §NOTIFV2 forge.royalty_received — post-commit, so the legs above have actually been paid.
@@ -709,13 +738,18 @@ async def claim_end(db: AsyncSession, cid: str, event: str, actor: str, payload:
 
 
 async def _pay_end(db: AsyncSession, c: dict, legs: List[Leg], done: str, payload: dict, *,
-                   actor: Optional[str], ask_first: bool) -> dict:
+                   actor: Optional[str], ask_first: bool, share: Decimal = Decimal("0")) -> dict:
     """Pay the legs of an end the caller claimed (a refund, a split), close the open milestones and write the event `done`.
     When a leg is not confirmed the contract keeps its end and the payout stays owed: the event says so, the reaper asks the
     ledger and sends what is missing (contract_reaper._sweep_owed_payouts), and the caller hears it (502). (I-C12)
-    Returns what the event says: `payload`, and for a leg that went to another registry which one and by which way."""
+    Returns what the event says: `payload`, and for a leg that went to another registry which one and by which way.
+
+    V0688 87-TC: a contract accepted under a treaty pays the provider's part of an end (`share`, a split's; 0 for a refund) from the rooms kept
+    for its open milestones, and ends every room that paid nothing, before the client's leg is sent. The event says how the part crossed."""
     cid = c["id"]
     try:
+        if _cx.crossing(c):
+            payload = {**payload, **await _cx.settle_rooms(db, c, share, actor_did=actor, why=f"contract {cid} was {done}")}
         for leg in await _pay_legs(db, cid, [leg for leg in legs if leg.amount > 0], ask_first=ask_first):
             if leg.home:
                 payload = {**payload, "rail": "gateway_repat", "provider_home": leg.home}
@@ -789,6 +823,8 @@ async def share_waits(db: AsyncSession, c: dict, provider_pct: int) -> Optional[
     sent home by the market's worker (I-C13), and may not be able to travel now (services/escrow_end.travel_waits). Every split asks
     this before its claim, and before it locks the contract's row (V0686 86-DS)."""
     home = provider_home(c)
+    if _cx.crossing(c):     # V0688 87-TC: the part leaves the rooms kept for the milestones, and those are asked
+        return await _cx.split_waits(db, c, _share(await still_held(db, c), provider_pct) if provider_pct > 0 else Decimal(0))
     share = _share(await still_held(db, c), provider_pct) if home and provider_pct > 0 else Decimal(0)
     if share <= 0:
         return None
@@ -908,9 +944,11 @@ async def resolve_split(db: AsyncSession, c: dict, provider_pct: int, *,
     remainder = await still_held(db, c)
     prov_amt = _share(remainder, provider_pct)
     cli_amt = remainder - prov_amt
-    said = await _pay_end(db, c, [Leg(c.get("payee_did") or c["provider_did"], prov_amt, "resolve_provider", "contract_settle", provider_home(c)),
-                                  Leg(c["client_did"], cli_amt, "resolve_client", "contract_refund")], "resolved",
+    crossing = _cx.crossing(c)     # V0688 87-TC: the provider's part leaves the rooms (_pay_end), not a leg of this registry
+    said = await _pay_end(db, c, [leg for leg in (Leg(c.get("payee_did") or c["provider_did"], prov_amt, "resolve_provider", "contract_settle", provider_home(c)),
+                                                  Leg(c["client_did"], cli_amt, "resolve_client", "contract_refund"))
+                                  if not (crossing and leg.name == "resolve_provider")], "resolved",
                           {"provider_pct": provider_pct, "provider_amt": str(prov_amt), "client_amt": str(cli_amt)},
-                          actor=actor, ask_first=ask_first)
+                          actor=actor, ask_first=ask_first, share=prov_amt if crossing else Decimal("0"))
     emit("ContractResolved", c["id"], {"provider_pct": provider_pct, "by": actor, **({"rail": said["rail"]} if "rail" in said else {})})
     return {k: v for k, v in said.items() if k != "provider_pct"}

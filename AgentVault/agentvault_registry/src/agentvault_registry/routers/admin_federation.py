@@ -160,7 +160,7 @@ async def reject_peer_registry(
 @router.post("/{peer_id}/deactivate", response_model=schemas.PeerRegistryRead)
 async def deactivate_peer_registry(
     peer_id: int,
-    reason: Optional[str] = None,
+    reason: Optional[str] = Query(None, max_length=64),   # V0688 87-FU: the row's column holds 64; a longer one was cut or refused after the audit row was kept
     db: AsyncSession = Depends(get_db),
     current_admin: models.Developer = Security(security.require_admin_flag("admin_federation"))
 ) -> schemas.PeerRegistryRead:

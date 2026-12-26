@@ -30,6 +30,13 @@ WORDS = "words"
 BY = "by"
 _CHUNK = 500
 
+# V0688 87-FU2: an act with no typed words names the account that acted by the account's id alone, in a field of its own
+# (core/actor_fields.ACTOR_FIELD), and an administrator's page shows that account in `by`, as it does for a row of the log. The id
+# is an account of the registry that WROTE the event, and an operator writes into its parent's store, so a page takes it for an
+# account of THIS registry only when the event names this registry as its writer. Any other event is shown with the id and its
+# writer (`developer 7 of cloud-op-x@frame.example`), never with the address of an account here that has the same number.
+from ..core.actor_fields import ACTOR_FIELD, WRITER, own_writer_id  # noqa: E402,F401  (ACTOR_FIELD stays importable from here)
+
 
 def administrator(developer: Any) -> Tuple[str, str]:
     """The actor of an administrator's act, as the audit log names one: the account's id, never its address."""
@@ -118,10 +125,24 @@ async def rows(db: Any, ids: Iterable[Any]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
+def _writer(event: Any) -> str:
+    """The registry an event names as its writer ('' when it names none: an event of before V0688, or of another type)."""
+    data = event.get("data") if isinstance(event, dict) else None
+    named = data.get(WRITER) if isinstance(data, dict) else None
+    return named.strip() if isinstance(named, str) else ""
+
+
+def _of_another_registry(event: Any) -> bool:
+    """Whether the event names a registry other than this one as its writer: its account ids and its audit rows are that
+    registry's, and nothing here may be read by them."""
+    writer = _writer(event)
+    return bool(writer) and writer != own_writer_id()
+
+
 def _named(event: Any) -> Optional[str]:
     data = event.get("data") if isinstance(event, dict) else None
     named = data.get(AUDIT_ID) if isinstance(data, dict) else None
-    return str(named) if named else None
+    return str(named) if named and not _of_another_registry(event) else None
 
 
 async def _addresses(db: Any, ids: Iterable[str]) -> Dict[str, str]:
@@ -137,6 +158,27 @@ async def _addresses(db: Any, ids: Iterable[str]) -> Dict[str, str]:
     return {str(i): email for i, email in got if email}
 
 
+def _actor(event: Any) -> Optional[Tuple[str, str]]:
+    """(the id of the account an event names as the one that acted, by its own field: ACTOR_FIELD; the registry the event names as
+    its writer, '' for none) when no row of this registry's log names the act; None for every other event and for one the bridge
+    brought. The id is an account of this registry only when the writer is this registry (`_own_act`)."""
+    if not isinstance(event, dict) or _named(event):
+        return None
+    data = event.get("data")
+    if not isinstance(data, dict) or data.get("_foreign_frame_id") or event.get("source_operator_id"):
+        return None
+    field = ACTOR_FIELD.get(str(event.get("event_type")))
+    named = data.get(field) if field else None
+    if isinstance(named, bool) or not isinstance(named, (int, str)) or not str(named).isdigit():
+        return None
+    return str(named), _writer(event)
+
+
+def _own_act(who: Tuple[str, str]) -> bool:
+    """Whether the writer of an event is this registry, so that the id is one of its accounts."""
+    return bool(who[1]) and who[1] == own_writer_id()
+
+
 def _concerns(row: Dict[str, Any], own: Iterable[str], person: Any) -> bool:
     """Whether an act is about, or by, one of these agents, or about this person's own account."""
     if row["target_type"] == "developer" and person is not None and row["target_id"] == str(person):
@@ -149,7 +191,8 @@ def _concerns(row: Dict[str, Any], own: Iterable[str], person: Any) -> bool:
 async def beside(events: List[Dict[str, Any]], *, own: Optional[Iterable[str]] = None, person: Any = None,
                  db: Any = None) -> List[Dict[str, Any]]:
     """For an ADMINISTRATOR's page: the same events, and beside each one that names a row of this registry's audit log
-    `words` (what was typed, under the event's own names) and `by` (who acted: an administrator's address, another actor's id).
+    `words` (what was typed, under the event's own names) and `by` (who acted: an administrator's address, another actor's id;
+    for an act with no typed words, the account the event names by its id: ACTOR_FIELD).
     With `own` (a person's agents) it is that person's page, `person` their account's id: only acts about or by one of those
     agents, or about that account, get their words, and nobody's address is shown.
 
@@ -158,18 +201,21 @@ async def beside(events: List[Dict[str, Any]], *, own: Optional[Iterable[str]] =
     events = list(events or [])
     own = None if own is None else {str(did) for did in own}
     named = {i for i in map(_named, events) if i}
-    if not named:
+    acting = [] if own is not None else [w for w in map(_actor, events) if w]
+    acted = {w[0] for w in acting if _own_act(w)}
+    if not named and not acting:
         return events
     try:
         if db is None:
             from ..database import get_db_context
             async with get_db_context() as session:
                 return await beside(events, own=own, person=person, db=session)
-        kept = await rows(db, named)
+        kept = await rows(db, named) if named else {}
         if own is not None:
             return [{**e, WORDS: kept[i][WORDS]} if (i := _named(e) or "") in kept and _concerns(kept[i], own, person) else e
                     for e in events]
-        people = await _addresses(db, [r["actor_id"] for r in kept.values() if r["actor_type"] == "admin" and r["actor_id"]])
+        people = await _addresses(db, [r["actor_id"] for r in kept.values() if r["actor_type"] == "admin" and r["actor_id"]]
+                                  + sorted(acted))
     except Exception as exc:  # noqa: BLE001 - the events are shown without their words
         logger.warning("[act-words] the words of %d event(s) could not be read: %s", len(named), type(exc).__name__)
         return events
@@ -177,13 +223,22 @@ async def beside(events: List[Dict[str, Any]], *, own: Optional[Iterable[str]] =
     for e in events:
         row = kept.get(_named(e) or "")
         if row is None:
-            out.append(e)
+            who = _actor(e) if own is None else None
+            out.append({**e, BY: _by(who, people)} if who else e)
             continue
         who = row["actor_id"]
         if row["actor_type"] == "admin" and who:
             who = people.get(who) or f"developer {who}"
         out.append({**e, WORDS: row[WORDS], BY: who})
     return out
+
+
+def _by(who: Tuple[str, str], people: Dict[str, str]) -> str:
+    """The account an event names by its id: its address when this registry wrote the event and still holds the account,
+    else the id (with the registry that wrote it, when the event says)."""
+    if _own_act(who):
+        return people.get(who[0]) or f"developer {who[0]}"
+    return f"developer {who[0]} of {who[1]}" if who[1] else f"developer {who[0]}"
 
 
 def _is(row: Dict[str, Any], act: str, about: Any) -> bool:
@@ -204,6 +259,8 @@ async def told(data: Dict[str, Any], *, act: str, about: Any, actor_as: Optional
     of before V0687 names no row: it carries its words itself and answers as it did. Never raises: what else the reactor does
     for the act does not wait for the log."""
     data = dict(data or {})
+    if _of_another_registry({"data": data}):      # an operator's act, written into this store: its row and its accounts are its own
+        return data, False
     named = data.get(AUDIT_ID)
     if not named:
         return data, True

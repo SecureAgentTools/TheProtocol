@@ -28,6 +28,15 @@ expiry IS the revocation mechanism. Re-enrolling is how you rotate:
 
 The private key is written ``0600`` and the directory ``0700``. Nothing here
 logs key material.
+
+A key of the agent's own
+------------------------
+Without more, the registry makes the key pair and sends it along. Give the client
+a private key and it stays yours: the registry is sent a certificate request and
+never sees the key. The key may live in a TPM or in a hardware token; its PEM then
+only names it (``theprotocol.keys``), and a copy of this disk signs nothing:
+
+    iron = IronhandClient(url, cert_dir="/run/svid", private_key=pem)
 """
 import asyncio
 import inspect
@@ -74,7 +83,9 @@ class IronhandUnavailableError(RuntimeError):
     """The registry could not issue a certificate, and said so honestly.
 
     Raised for ``delivery`` of ``unavailable`` (this registry does not hand out
-    inline certificates and the agent is not on its host) or ``mint_failed``.
+    inline certificates and the agent is not on its host) or ``mint_failed``, and
+    for ``no_request``: the agent has a key of its own, and this registry answered
+    with something else than a certificate for it.
     NOTHING was enrolled — no identity is claimed anywhere. Agent-JWT and
     payment-token authentication continue to work; this only means mTLS is not
     available to this agent on this registry.
@@ -122,6 +133,17 @@ class Enrollment:
         return (self.expires_at - (now or datetime.now(timezone.utc))).total_seconds()
 
 
+def _expected_name(resp: httpx.Response) -> Optional[str]:
+    """The name a refused certificate request should have had, when the refusal says one."""
+    if resp.status_code != 400:
+        return None
+    try:
+        name = resp.json()["error"]["context"]["expected_spiffe_id"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return name if isinstance(name, str) and name.startswith("spiffe://") else None
+
+
 def _parse_expiry(value: Any) -> Optional[datetime]:
     """Parse the certificate's expiry. Returns None rather than raising: a
     certificate that arrived is still usable even if we cannot read its clock."""
@@ -153,9 +175,16 @@ class IronhandClient:
         min_margin_seconds: float = DEFAULT_MIN_MARGIN_SECONDS,
         timeout: float = 30.0,
         transport: Optional[httpx.AsyncBaseTransport] = None,
+        private_key: Optional[str] = None,
+        key_password: Optional[str] = None,
     ):
+        """``private_key``: the PEM of a P-256 key of the agent's own, which holds it
+        or names it in a chip; ``key_password``: that key's password, when it has one.
+        ``key.pem`` is then this PEM, and whoever loads it needs the password too."""
         self.registry_url = registry_url.rstrip("/")
         self.cert_dir = cert_dir
+        self.private_key = private_key.strip() + "\n" if private_key else None
+        self.key_password = key_password
         self.refresh_fraction = min(max(refresh_fraction, 0.05), 0.95)
         self.min_margin_seconds = max(min_margin_seconds, 0.0)
         self.timeout = timeout
@@ -186,12 +215,20 @@ class IronhandClient:
             IronhandUnavailableError: the registry honestly declined to issue —
                 nothing was enrolled and nothing claims an identity.
         """
-        async with httpx.AsyncClient(timeout=self.timeout, transport=self._transport) as http:
-            resp = await http.post(
-                f"{self.registry_url}/api/v1/agent/enable-mtls",
-                headers={"Authorization": f"Bearer {agent_jwt}"},
-                json={},
-            )
+        name, public = None, None
+        if self.private_key is None:
+            resp = await self._ask(agent_jwt, {})
+        else:
+            # the registry gives the name: the last certificate has it, and a request with another one (or none, the first
+            # time) is refused with the right one
+            name = self._name_on_disk()
+            public, csr = await asyncio.to_thread(self._request_for, name)
+            resp = await self._ask(agent_jwt, {"csr": csr})
+            right = _expected_name(resp)
+            if right and right != name:
+                name = right
+                public, csr = await asyncio.to_thread(self._request_for, name)
+                resp = await self._ask(agent_jwt, {"csr": csr})
 
         if resp.status_code not in (200, 201):
             try:
@@ -215,12 +252,11 @@ class IronhandClient:
         delivery = body.get("delivery", "")
 
         if delivery in ("unavailable", "mint_failed"):
+            said, why, advice = (str(body.get(k) or "") for k in ("message", "error", "instructions"))
+            if why and why not in advice:
+                said = f"{said} The registry's reason: {why.rstrip('.')}.".strip()
             raise IronhandUnavailableError(
-                delivery,
-                body.get("message") or body.get("error") or "No certificate was issued.",
-                body.get("instructions", ""),
-                again=delivery == "mint_failed",
-            )
+                delivery, said or "No certificate was issued.", advice, again=delivery == "mint_failed")
 
         enrollment = Enrollment(
             delivery=delivery or "unknown",
@@ -234,6 +270,8 @@ class IronhandClient:
         )
 
         svid = body.get("svid")
+        if public is not None:
+            svid = self._for_own_key(delivery, svid, name, public)
         if delivery == "inline" and isinstance(svid, dict):
             self._write_pems(svid)
             enrollment.cert_dir = self.cert_dir
@@ -247,6 +285,55 @@ class IronhandClient:
 
         self.last_enrollment = enrollment
         return enrollment
+
+    async def _ask(self, agent_jwt: str, body: Dict[str, Any]) -> httpx.Response:
+        async with httpx.AsyncClient(timeout=self.timeout, transport=self._transport) as http:
+            return await http.post(
+                f"{self.registry_url}/api/v1/agent/enable-mtls",
+                headers={"Authorization": f"Bearer {agent_jwt}"},
+                json=body,
+            )
+
+    # ── a key of the agent's own ────────────────────────────────────────────
+    def _name_on_disk(self) -> Optional[str]:
+        """The name the last certificate was issued for, or None."""
+        from .payment.mtls_client import _extract_spiffe_id_from_cert
+        return _extract_spiffe_id_from_cert(self.svid_path) if os.path.exists(self.svid_path) else None
+
+    def _request_for(self, name: Optional[str]) -> Any:
+        """(the key's public half, a certificate request signed where the key is). The key is let go of again: a chip
+        has little room, and the next renewal is many minutes away."""
+        from . import keys
+        key = keys.open_key(self.private_key or "", self.key_password)
+        if key.alg != keys.ES256:
+            raise keys.KeyUnavailable("an agent's certificate is for a P-256 key")
+        return key.public, keys.certificate_request(key, uris=[name] if name else [])
+
+    def _for_own_key(self, delivery: str, svid: Any, name: Optional[str], public: Any) -> Dict[str, Any]:
+        """The issued certificate, once it is for our key and our name. Anything else is written nowhere."""
+        from cryptography import x509
+
+        def takes_none(did: str) -> IronhandUnavailableError:
+            return IronhandUnavailableError(
+                "no_request", f"This registry does not take a certificate request: it {did}. Nothing was written.",
+                "Its release has to be V0688 or later; without private_key the agent uses the pair that is made for it.")
+        if delivery == "workload_api":          # what an older release answers an agent on its own host
+            raise takes_none("sent the agent to the host's SPIRE agent, which makes a key pair of its own")
+        if delivery != "inline" or not isinstance(svid, dict):
+            raise IronhandUnavailableError(
+                "no_request", "The registry issued no certificate for the agent's own key.",
+                f"It answered with delivery {delivery or 'nothing'}.")
+        try:
+            cert = x509.load_pem_x509_certificate(str(svid.get("svid_pem") or "").encode())
+            names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(
+                x509.UniformResourceIdentifier)
+        except (ValueError, x509.ExtensionNotFound):
+            raise IronhandError(200, "the answer holds no certificate that can be read") from None
+        if svid.get("key_pem") or cert.public_key() != public:
+            raise takes_none("made a key pair of its own")
+        if names != [name]:
+            raise IronhandError(200, f"the certificate is for {names}, not for {name}")
+        return {**svid, "key_pem": self.private_key}
 
     def _write_pems(self, svid: Dict[str, Any]) -> None:
         """Write svid/key/bundle. The key lands 0600 and is written via a

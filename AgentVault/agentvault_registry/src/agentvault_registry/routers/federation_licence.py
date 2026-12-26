@@ -31,6 +31,7 @@ V0685 85-B1 (partner roots):
                                                      bundle: the issuer binding is put on here and on the TEG first
   POST /api/v1/admin/treaty/held/{act}/{reference}   V0687 87-TG (admin_enforcement): end delivered work that nobody can pay
                                                      since the treaty it ran under ended: its units go back, or it is paid
+                                                     (V0688 87-TC: Guild orders and contracts)
 V0673 73-R2 (a regulator frame serves the authority's binding of it; REGULATOR_ROLE_ENABLED for the writes):
   GET    /.well-known/theprotocol-regulator.json      the stored binding, byte for byte (404 when none is stored)
   PUT    /api/v1/admin/federation/regulator-binding   store it: refused unless it binds THIS frame's trust domain and licence key
@@ -439,7 +440,10 @@ async def partners_status(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
 
     V0687 87-TG: per root `guild_work`, the Guild orders awarded between the two networks that are not over yet: `here`, orders of this registry
     with a worker over there (also after the treaty's end), `there`, orders of that network's registries with a worker here, as far as room is
-    kept for them on this frame's ledger. Null where it could not be read."""
+    kept for them on this frame's ledger. Null where it could not be read.
+
+    V0688 87-TC: per root `contract_work`, the same for contracts: `here`, contracts of this registry whose provider is over there and that are not
+    over yet; `there`, the rooms that network's registries keep on this frame's ledger for their contracts (one for each milestone)."""
     import time as _time
     from agentvault_registry.core.frame_currency import frame_currency
     from agentvault_registry.services import cross_root_reservations as crr
@@ -511,6 +515,17 @@ async def partners_status(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
                 work["there"] = crr.count_theirs(usage, frames, _ta.GUILD)
         except Exception as exc:  # noqa: BLE001 - a page never fails on one read
             logger.warning("[partners] the Guild work with %s could not be counted: %s", td, type(exc).__name__)
+        # V0688 87-TC: and the contracts, the same way: `here` counts this registry's contracts with a provider over there, `there` the rooms that
+        # network's registries keep on this frame's ledger for their contracts with a provider here (one room for each milestone)
+        from agentvault_registry.services import contract_cross_root as _cx
+        entry["contract_work"] = cwork = {"here": None, "there": None}
+        try:
+            async with db.begin_nested():
+                cwork["here"] = await _cx.count_here(db, td)
+            if isinstance(fx, dict) and not fx.get("error"):
+                cwork["there"] = crr.count_theirs(usage, frames, _ta.CONTRACTS)
+        except Exception as exc:  # noqa: BLE001 - a page never fails on one read
+            logger.warning("[partners] the contracts with %s could not be counted: %s", td, type(exc).__name__)
         opt_ins.append(entry)
     return {"roots": roots, "root_unreadable": (why if root_cert is None else None),
             "opt_ins": opt_ins, "fx_window_hours": fx.get("window_hours") if isinstance(fx, dict) else None,
@@ -656,8 +671,8 @@ async def partner_withdraw(body: WithdrawBody, db: AsyncSession = Depends(get_db
 
 @router.post("/api/v1/admin/treaty/held/{act}/{reference}",
              summary="End delivered work of another network's agent that its parties can not decide any more: the units go back, or the worker is paid (admin)")
-async def end_treaty_held(body: TreatyHeldBody, act: str = Path(..., max_length=32, description="The kind of work: `guild`."),
-                          reference: str = Path(..., max_length=64, description="Which one: the id of the Guild order."),
+async def end_treaty_held(body: TreatyHeldBody, act: str = Path(..., max_length=32, description="The kind of work: `guild` or `contracts`."),
+                          reference: str = Path(..., max_length=64, description="Which one: the id of the Guild order, or of the contract."),
                           current: models.Developer = Security(security.require_admin_flag("admin_enforcement")),  # as the queue that offers it
                           db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     """
@@ -672,6 +687,11 @@ async def end_treaty_held(body: TreatyHeldBody, act: str = Path(..., max_length=
 
     A dispute that was ruled on while nobody knew what became of its payment, and whose payment never arrived, is ended here too. The ruling
     stands and counts once: `paid` pays it again as it was ruled, out of the room that was kept or, once that is gone, out of new room.
+
+    A contract (`contracts`) is ended in the same two ways, and the milestones that were not handed in have already gone back to the client by
+    themselves. `returned`: everything the contract still holds goes back to the client, and a dispute record on it is dismissed. `paid`: every
+    milestone that was handed in is paid its provider's part, one at a time, from new room kept for it. A disputed contract can only go back:
+    its payout is a ruling, which needs a treaty that runs.
     """
     from agentvault_registry.services import treaty_held
     from agentvault_registry.services.admin_audit import log_admin_action

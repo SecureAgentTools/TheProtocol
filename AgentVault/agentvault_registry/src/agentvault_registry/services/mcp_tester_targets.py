@@ -60,6 +60,8 @@ class Target:
     sandbox_why: str = ""
     regulator: bool = False
     regulator_why: str = ""
+    treaty: bool = False                    # V0687 87-TS: its network holds an active treaty with a root this console names as a test root
+    treaty_why: str = ""
     reachable: bool = True
     operators: List[str] = field(default_factory=list)
 
@@ -128,6 +130,12 @@ def regulator_proof(card: Dict[str, Any], config: Optional[Dict[str, Any]]) -> T
     return True, "its licence carries the regulator role and it holds it"
 
 
+def treaty_proof(card: Dict[str, Any], roots: Iterable[str]) -> Tuple[bool, str]:
+    """V0687 87-TS: (holds an active treaty with a test root, why), read from the registry's own card (the treaty suite's own rule)."""
+    from ..api_tests.federation_suite.treaty import relation as treaty_relation
+    return treaty_relation.treaty_with_test_root(card, [fl.normalize_trust_domain(r) or r for r in roots])
+
+
 def _kind(card: Dict[str, Any], hinted: Optional[str]) -> str:
     """The card's signed tier first (the federation view's rule), then what the candidate list said."""
     return role_of(str(((card.get("identity") or {}).get("tier")) or "")) or (hinted if hinted in ("frame", "operator") else "unknown")
@@ -143,10 +151,11 @@ def classify(entry: Dict[str, Any], card: Optional[Dict[str, Any]], config: Opti
                kind=_kind(card or {}, entry.get("role")), source=str(entry.get("source") or "peer"), parent=entry.get("parent"))
     if card is None:
         t.reachable = False
-        t.sandbox_why = t.regulator_why = unreachable_why or "its card could not be read"
+        t.sandbox_why = t.regulator_why = t.treaty_why = unreachable_why or "its card could not be read"
         return t
     t.sandbox, t.sandbox_why = sandbox_proof(card, roots)
     t.regulator, t.regulator_why = regulator_proof(card, config)
+    t.treaty, t.treaty_why = treaty_proof(card, roots)
     return t
 
 
@@ -169,6 +178,7 @@ NEEDS_SENTENCE = {
     "sandbox-frame": "a frame proven sandbox (the suite reaches the frame's operators from it)",
     "sandbox-pair": "a sandbox frame with a second sandbox frame beside it",
     "regulator": "a sandbox frame that is a regulator frame (its licence carries the regulator role, and it holds the role)",
+    "treaty-pair": "a sandbox frame whose network holds an active treaty with a network whose root this console names as a test root",
 }
 
 
@@ -181,7 +191,7 @@ def fits(needs: str, target: Target, everyone: Iterable[Target]) -> Tuple[bool, 
         return False, f"{label} is not proven sandbox: {target.sandbox_why}"
     if needs == "sandbox":
         return True, ""
-    if needs in ("sandbox-frame", "sandbox-pair", "regulator") and target.kind != "frame":
+    if needs in ("sandbox-frame", "sandbox-pair", "regulator", "treaty-pair") and target.kind != "frame":
         kind = {"operator": "a cloud operator"}.get(target.kind, f"of an unknown kind ({target.kind})")
         return False, f"{label} is {kind}; this suite runs on a frame"
     if needs == "sandbox-frame":
@@ -189,6 +199,10 @@ def fits(needs: str, target: Target, everyone: Iterable[Target]) -> Tuple[bool, 
     if needs == "sandbox-pair":
         if not any(t.key != target.key and t.kind == "frame" and t.sandbox for t in everyone):
             return False, f"no second sandbox frame is listed beside {label}"
+        return True, ""
+    if needs == "treaty-pair":
+        if not target.treaty:
+            return False, f"{label} has no treaty with a test root: {target.treaty_why}"
         return True, ""
     if needs == "regulator":
         if not target.regulator:

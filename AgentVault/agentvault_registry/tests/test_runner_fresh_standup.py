@@ -9,7 +9,9 @@ and the console's operator pages (15_frame_federation, 21_ai_operations_brief) n
 """
 from __future__ import annotations
 
+import logging
 import pathlib
+import re
 
 from agentvault_registry.routers import agent_mtls
 from agentvault_registry.routers.agent_mtls import _runner_unavailable_detail
@@ -18,12 +20,17 @@ DOCS = (pathlib.Path(__file__).resolve().parents[1] / "src" / "agentvault_regist
         "new_registry_frontend" / "src" / "assets" / "docs" / "operator")
 
 
-def test_the_503_sentence_says_the_runner_comes_with_a_fresh_standup():
-    s = _runner_unavailable_detail(RuntimeError("connection refused"))
+def test_the_503_sentence_says_the_runner_comes_with_a_fresh_standup(caplog):
+    with caplog.at_level(logging.ERROR):
+        s = _runner_unavailable_detail(RuntimeError("no frame runner operator socket at /run/frame/operator.sock"))
     for words in ("frame-up.py --with-runner", "fresh standup", "frame-down, then frame-up.py --with-runner",
-                  "the frame's accounts and agents go with the old one", "agent JWTs meanwhile",
-                  "connection refused"):
+                  "the frame's accounts and agents go with the old one", "agent JWTs meanwhile"):
         assert words in s, words
+    # what the runner said (a path of the host among it) is not told to the agent: an id is, and the log holds the text under it
+    assert "/run/frame" not in s and "operator.sock" not in s
+    m = re.search(r"\(the runner gave no usable answer \(error id ([0-9a-f]{12})\)\)", s)
+    assert m, s
+    assert any(m.group(1) in r.getMessage() and "/run/frame/operator.sock" in (r.getMessage() + (r.exc_text or "")) for r in caplog.records), caplog.text
 
 
 def test_both_operator_pages_name_the_runner_and_the_fresh_standup():

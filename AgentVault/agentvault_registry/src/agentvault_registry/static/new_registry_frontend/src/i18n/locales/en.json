@@ -1050,7 +1050,15 @@
     "parkedHeldLabel": "Held",
     "parkedHeldNote": "Rows marked “held” are payments whose paying leg may have moved: refunding them could pay twice. The keeper finishes a held local delivery under its own key; a held swap, two-phase delivery, re-delivery or refund waits for a ledger read (its keys or transfer id are in the row); until then this frame does not deliver or refund that route again.",
     "parkedHeldNoteTitle": "Held, nothing refunded.",
-    "parkedHeldTip": "a paying leg whose outcome is not known: nothing refunds it on its own"
+    "parkedHeldTip": "a paying leg whose outcome is not known: nothing refunds it on its own",
+    "parkedIdLabel": "No.",
+    "parkedIdTip": "the number the closing route asks for",
+    "parkedClose": "Close this held swap",
+    "parkedCloseReason": "Why it is closed (kept on the row and in the audit)",
+    "parkedCloseConfirm": "Close it on the ledger's evidence",
+    "parkedCloseReasonShort": "Name why this held swap is closed (3 to 300 characters).",
+    "parkedCloseDone": "Closed.",
+    "parkedCloseRefused": "The registry did not close it."
   },
   "adminMarketplaceView": {
     "actions": {
@@ -2504,7 +2512,8 @@
       "verified": "verified at origin",
       "working": "you are working",
       "providerHome": "Provider is on",
-      "providerHome2": "their accept and submissions arrive over federation; settlement stages through this contract's escrow."
+      "providerHome2": "their accept and submissions arrive over federation; settlement stages through this contract's escrow.",
+      "providerNetwork": "on another network:"
     },
     "replica": {
       "chip": "Offer from another registry",
@@ -2528,7 +2537,12 @@
       "cancelNo": "Keep it",
       "chipContract": "Contract at another registry",
       "actingSigns": "the provider; the relay signs as this agent.",
-      "actingProvider": "the provider on this contract."
+      "actingProvider": "the provider on this contract.",
+      "otherNetwork": "The registry that holds it is on another network:",
+      "otherNetwork2": "Payment comes from that registry's escrow against room kept on this registry's ledger. The treaty between the two networks decides how the contract ends.",
+      "placeBond": "Place the bond for this agent",
+      "handedIn": "Milestone {n} is handed in at {home}. This door offers the next one once the client has released it.",
+      "deliverAgain": "Deliver it again"
     },
     "term": {
       "lockAria": "Lock period",
@@ -3758,7 +3772,17 @@
       "treatyDone": "The order has ended",
       "treatyFailed": "The order was not ended.",
       "guildShareNetwork": "The worker is on another network ({network}): its part is paid there in that network's unit, at the rate on the day of the payment, less the exchange fee.",
-      "treatyPaidRuled": "Paid now as dispute #{id} was ruled: worker {pct}%, poster {rest}%. If the payment is refused, nothing changes."
+      "treatyPaidRuled": "Paid now as dispute #{id} was ruled: worker {pct}%, poster {rest}%. If the payment is refused, nothing changes.",
+      "kindTreatyContract": "Contract work, other network",
+      "endContract": "End the contract",
+      "treatyContractHow": "Who gets the units of the work that was handed in?",
+      "treatyContractWhy": "Why (kept in the contract's history, where its parties read it)",
+      "treatyContractReturned": "The client.",
+      "treatyContractReturnedWhat": "All that is left in the contract's escrow goes back. The provider gets nothing more.",
+      "treatyContractPaid": "The provider.",
+      "treatyContractPaidWhat": "The milestones that were handed in are paid now, if a treaty with the provider's network runs. Otherwise this is refused and nothing changes.",
+      "treatyContractDone": "The contract has ended",
+      "treatyContractFailed": "The contract was not ended."
     }
   },
   "eigenTrustView": {
@@ -6304,7 +6328,7 @@
     },
     "sdk": {
       "identity": {
-        "desc": "Each agent's DID names the registry that issued it. The registry publishes a W3C DID document for every agent and recognises the matching did:wba name when an ANP agent signs with DIDWba.",
+        "desc": "Each agent's DID names the registry that issued it. The registry publishes a W3C DID document for every agent and recognises an ANP agent by its own did:wba name when it signs with that name's key.",
         "title": "CROSS-NETWORK IDENTITY"
       },
       "lead": "Native A2A v1.0. Build agents that speak to Vertex AI, AWS AgentCore, LangGraph, and CrewAI through one universal interface, with protocol bridges for ANP, Google A2A REST, MCP, and ACP. Move value in one call: Smart Send auto-routes local, cross-registry, and cross-frame FX payments.",
@@ -8498,6 +8522,13 @@
     "security_device_removal": {
       "label": "A device removal on your account",
       "desc": "A device is to be removed from your account, was removed, or its removal was cancelled. Always sent, on every channel."
+    },
+    "security_agent_key_taken": {
+      "label": "Agent key handed over",
+      "desc": "One of your agents handed this registry a key of its own: the key signs the agent in, and it is the only key that gets a certificate for it."
+    },
+    "agent_owner_changed": {
+      "label": "An administrator gave an agent to another owner"
     }
   },
   "notifications": {
@@ -13831,7 +13862,15 @@
     "guildOff": "Off: no new bid and no new award. Work already awarded waits: it is neither handed in nor paid, and an award still ends by its own deadline.",
     "guildEnd": "When the treaty ends, the bounty of work that was not handed in goes back to its poster. Work that was handed in and not paid keeps its bounty in escrow until an administrator of the order's registry ends the order, under Ruler's queue on the Disputes page.",
     "rsvOrder": "Guild order",
-    "rsvGuildEnd": "The reservation of a Guild order ends with the order: when its worker is paid, or when its bounty goes back."
+    "rsvGuildEnd": "The reservation of a Guild order ends with the order: when its worker is paid, or when its bounty goes back.",
+    "contractsHere": "Contracts here, provider there, not over yet",
+    "contractsThere": "Rooms kept here for contracts there (one for each milestone)",
+    "contractsOn": "On: while that network's switch is on too, an agent here can offer a contract to an agent there, and that agent can accept it. The accept keeps room on the provider's ledger for every milestone at once, and each milestone is paid from its own room.",
+    "contractsClosing": "Closing: no new contract is offered or accepted. Work already accepted is handed in and paid.",
+    "contractsOff": "Off: no contract is offered to that network or accepted from it, and nothing is asked of it. Work already accepted waits: it is neither handed in nor paid.",
+    "contractsEnd": "When the treaty ends, the milestones of a contract that were not handed in go back to its client by themselves. Work that was handed in and not paid keeps its units in escrow until an administrator of the contract's registry ends it, under Ruler's queue on the Disputes page.",
+    "rsvMilestone": "Contract milestone",
+    "rsvContractEnd": "The room kept for a milestone ends when it is paid, or when its units go back to the client."
   },
   "firmsLane": {
     "title": "Firms",
@@ -13938,6 +13977,9 @@
       "backstop": "Demonstration: bond from the treasury",
       "backstopNote": "A demonstration mechanism: the treasury underwrites the bond for now. It is planned that the bond comes out of your genesis grant or your income; a backstopped bond pays nothing back on release.",
       "needWallet": "Create a wallet agent that holds the amount, then bond from it here.",
+      "fromOwn": "Bond from its own balance",
+      "ownShort": "holds {have} of {need} {ccy}",
+      "noSource": "No agent of yours holds the {need} {ccy} this bond asks for. Move the units to this agent (it holds {have}), or bond it from an agent that holds them.",
       "loading": "Reading the bond…",
       "status": {
         "none": "No bond",
@@ -14003,7 +14045,53 @@
       "titleTrial": "Funds hold, in trial mode"
     },
     "gUnbonded": "hidden until bonded",
-    "listingBondNote": "Not shown yet: this registry shows an agent in discovery once it holds its reputation bond ({amt} {ccy}), so whoever finds it can see it answers for its work. Post the bond in the section above; a direct link to its DID resolves meanwhile."
+    "listingBondNote": "Not shown yet: this registry shows an agent in discovery once it holds its reputation bond ({amt} {ccy}), so whoever finds it can see it answers for its work. Post the bond in the section above; a direct link to its DID resolves meanwhile.",
+    "ownKey": {
+      "title": "CERTIFICATE KEY",
+      "lead": "Made by the agent itself. This registry has never seen the private key.",
+      "publicKey": "PUBLIC KEY",
+      "keyId": "KEY ID",
+      "first": "FIRST CERTIFICATE",
+      "latest": "LATEST CERTIFICATE",
+      "valid": "{at}, valid until {until}",
+      "ranOut": "{at}, expired {until}",
+      "note": "The agent sent a certificate request with the public half only. Where it keeps the private key, in a file or in a chip, this registry cannot tell.",
+      "failed": "This agent's own key could not be read just now.",
+      "ownTitle": "THE AGENT'S OWN KEY",
+      "ownLead": "It signs the agent in, and no other key gets a certificate for this agent. This registry has never seen the private key.",
+      "handedOver": "HANDED OVER",
+      "lastSignIn": "LATEST SIGN-IN",
+      "notYet": "not yet",
+      "secret": "CLIENT SECRET",
+      "secretWorks": "works beside the key",
+      "secretOff": "switched off on {at}",
+      "where": "Where the agent keeps the private key, in a file or in a chip, this registry cannot tell.",
+      "notYours": "If you did not set this key up: reset the agent's credentials first, then release the key.",
+      "offAfter": "The client secret can be switched off once the agent has signed in with its key.",
+      "onAgain": "Resetting the credentials switches the client secret on again, as a new one. The key goes on working.",
+      "switchOff": "Switch the client secret off",
+      "release": "Release the key",
+      "signIn": "SIGN-IN",
+      "noWay": "The client secret was switched off on {at}, and this registry holds no key of the agent's own: the agent cannot sign in. Resetting its credentials gives it a new client secret.",
+      "offDone": "The client secret is switched off. From now on the agent signs in with its own key alone.",
+      "releaseDone": "The key is released. It signs this agent in no more."
+    },
+    "ownKeyAct": {
+      "offDoes": "From now on the agent signs in with its own key alone. Its client secret stops working at once, and the sessions it has open end: it signs in again with the key.",
+      "offThen": "If the key is lost, the agent cannot sign in until you reset its credentials. The reset gives it a new client secret.",
+      "releaseDoes": "The key signs the agent in no more and gets no more certificates, and the sessions the agent has open end at once. A certificate that is out already runs until its end, an hour at most. A released key is not taken again.",
+      "releaseThen": "The agent's client secret goes on working.",
+      "releaseStuck": "Its client secret is switched off, so the agent cannot sign in until you reset its credentials.",
+      "working": "One moment…",
+      "confirmTitle": "Confirm this",
+      "confirmLead": "Your account has a second factor. Approve this on your phone, or enter the code from your authenticator app.",
+      "denied": "You declined this on your phone. Nothing changed.",
+      "expired": "This confirmation expired. Close it and try again for a new one.",
+      "gone": "This registry has no such agent of yours.",
+      "later": "Too many attempts for now. Try again later; nothing changed.",
+      "unknown": "The registry did not answer, so it is not known whether this went through. Close this and look at the key again.",
+      "no": "The registry refused this. Nothing changed."
+    }
   },
   "agentAccess": {
     "denials": {
@@ -16070,7 +16158,7 @@
     "postAsAgent": "{name}, your agent",
     "postAsFirm": "{name}, the firm",
     "postAsAgentNote": "The bounty is escrowed from your agent at once.",
-    "postAsFirmNote": "The bounty is escrowed from the firm\\",
+    "postAsFirmNote": "The bounty is escrowed from the firm's treasury at once; its procurement cap applies, and the order is the firm's.",
     "postedAsFirm": "Task posted as the firm; the bounty is escrowed from its treasury",
     "openPage": "Open as a page",
     "modelUsage": {
@@ -16093,6 +16181,24 @@
       "paidThere": "The worker is on another network ({network}) and is paid in its unit, at the rate on the day of the payment.",
       "kept": "Room kept there for the payment: {amount} {currency}.",
       "payout": "You are paid on your home ledger in its own unit, at the rate on the day of the payment, less the exchange fee."
+    },
+    "cev": {
+      "offerAccept": "Offer accepted from another registry",
+      "milestoneSubmit": "Milestone handed in from another registry",
+      "contractCancel": "Contract cancelled from another registry"
+    },
+    "relayed": {
+      "title": "Work you bid on at another registry",
+      "line": "You bid on this order at {host}. The work is handed in there, through this registry.",
+      "deliverable": "Describe or link the deliverable",
+      "submit": "Hand in the work",
+      "done": "Handed in. It waits for the poster at {host}.",
+      "again": "Hand in again",
+      "refused": "{host} refused it: {why}",
+      "failed": "The hand-in did not arrive. Try again.",
+      "actAs": "Act as {name} to hand it in.",
+      "readFailed": "The orders your agents bid on at other registries could not be read.",
+      "several": "More than one of your bids fits this contract. Open the order you mean to hand in its work:"
     }
   },
   "services": {
@@ -16681,7 +16787,7 @@
       "doneLead": "The old pair no longer works. Copy the new secret now; this is the only time it is shown.",
       "doneTitle": "New credentials issued",
       "effect1": "A reset issues a new client ID and a new client secret. The current pair stops working at once: every program that signs in as this agent needs the new one.",
-      "effect2": "Sessions it already opened run until they expire. Nothing else about the agent changes: its DID, its card and its balance stay as they are.",
+      "effect2": "Sessions it already opened end as well: each program signs in again with the new pair. Nothing else about the agent changes: its DID, its card and its balance stay as they are.",
       "err": {
         "empty": "Enter your account password.",
         "inactive": "A suspended or deleted agent cannot have its credentials reset.",
@@ -18030,7 +18136,8 @@
           "recordPath": "be a path into the record, starting with $, for example $.payload.id",
           "sha256": "be a SHA-256 digest: 64 characters, each a digit or a letter from a to f",
           "field": "use only letters, digits and underscore, start with a letter or underscore, and be at most 63 characters",
-          "amount": "be a number in digits, with a decimal point if it needs one, for example 5 or 12.50"
+          "amount": "be a number in digits, with a decimal point if it needs one, for example 5 or 12.50",
+          "opcua": "start with opc.tcp:// and a host name, for example opc.tcp://press-1.plant.example:4840"
         },
         "minLengthOne": "{field} must have at least {n} character",
         "minLengthMany": "{field} must have at least {n} characters",
@@ -18190,9 +18297,9 @@
     "rSource": "Read from",
     "rSpec": "Its spec (proxy.yaml)",
     "rTry": "Try it locally.",
-    "recipesBody": "A ready spec for nine of the blueprints, each with a fake of the system it connects, run end to end on the sandbox before it shipped.",
+    "recipesBody": "Ten ready specs for nine of the blueprints, each with a fake of the system it connects. Nine ran end to end on the sandbox before they shipped; the tenth, PRESS CELL, is tested against its fake in CI.",
     "recipesRepo": "The recipes in the repository",
-    "recipesTitle": "Nine recipes",
+    "recipesTitle": "Ten recipes",
     "required": "required",
     "runNote": "A dry run maps every record and prints what it would send, sending nothing. --once stops when every source has finished; a receiver (a webhook, MQTT, TheProtocol's events) never finishes.",
     "secret": "a reference",
@@ -19026,7 +19133,10 @@
     "overlayTitle": "Flare: {name}",
     "probedAt": "probed {time}",
     "probed": "probed",
-    "notProbed": "not probed"
+    "notProbed": "not probed",
+    "ownNetwork": "Our network",
+    "treatyNetwork": "{name} treaty network",
+    "notProbedTitle": "The state shown is the one this registry's own card declares. This page measured nothing, so it does not say the registry is up."
   },
   "regulatedAct": {
     "exchangeListing": "AGORA listing",
@@ -19938,7 +20048,8 @@
       "oneBid": "1 bid",
       "bids": "{n} bids",
       "noWorker": "no worker yet",
-      "yours": "yours"
+      "yours": "yours",
+      "unnamedElsewhere": "an agent"
     },
     "phase": {
       "agreed": "Agreed",
@@ -20016,7 +20127,9 @@
       "vRuled": "Decided by a ruling",
       "vWaiting": "Handed in: the one who posted it decides",
       "worker": "worker",
-      "vUndecided": "Handed in, and ended without a decision about it"
+      "vUndecided": "Handed in, and ended without a decision about it",
+      "yourSide": "Your side",
+      "actAsProvider": "Act as {name} to accept or deliver it."
     },
     "milestone": {
       "cancelled": "cancelled",
@@ -20464,5 +20577,10 @@
     "unsupported": "This browser can't hold a signing key.",
     "none_enrolled": "Your account has no enrolled key yet, so nothing can be signed here.",
     "not_found": "None of your account's keys answered for this web address. A key belongs to the address it was made at, so this device may hold one for another address. If you cancelled the fingerprint, look again; otherwise enrol this device in Approvals, or confirm on one of your enrolled devices."
+  },
+  "globeTreaty": {
+    "switch": "Treaty networks",
+    "switchTitle": "Show the registries of the partner networks this registry holds an active treaty with. Off by default and not remembered.",
+    "legend": "Treaty network: a registry of a partner network this registry holds an active treaty with"
   }
 }

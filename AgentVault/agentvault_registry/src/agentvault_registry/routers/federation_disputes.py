@@ -12,7 +12,6 @@ Endpoints:
 
 import logging
 import uuid
-import httpx
 from ..es_ssl_helper import get_httpx_verify  # noqa: F401 (V0658 (k): the TEG moves are services/slash_order's now)
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -31,6 +30,7 @@ from agentvault_registry.config import settings
 from agentvault_registry.identity import svid_client
 from agentvault_registry import security
 from agentvault_registry.core.federation_auth import get_federation_identity
+from agentvault_registry.core import peer_reader   # V0688 87-FU2: the bounded reader of a peer's answer
 from agentvault_registry.core import settlement_origin as _origin   # V0660 (k): the end states of a settlement
 # D6-060 (2026-10-25): a slash or a settlement message names the unit of the registry that writes it (the defendant's home
 # slashes in its own unit, the origin pays the complainant in its own), never a literal AVT: EU and ASIA settle in ECU and ACU.
@@ -162,13 +162,10 @@ def closable(s) -> bool:
 
 # --- The addresses a slash route names are its caller's own ---
 
-def _norm_addr(url) -> str:
-    return (url or "").strip().rstrip("/").lower()
-
-
 def _is_under(url, base) -> bool:
-    u, b = _norm_addr(url), _norm_addr(base)
-    return bool(b) and (u == b or u.startswith(b + "/"))
+    """Whether `url` names the registry at `base` (or a path under its own): scheme, host and port equal, the path by
+    segments (core/peer_reader.under_peer_base), never a prefix of the string."""
+    return peer_reader.under_peer_base(url, base)
 
 
 def _bind_slash_request_to_caller(request: "SlashRequest", presenter: str, origin_peer) -> None:
@@ -338,13 +335,15 @@ async def receive_slash_request(
             detail=f"Invalid callback URL: {e}"
         )
     # Verify callback_url is under a registered peer's base URL
+    # V0688 87-FU2: of the rows an administrator set; a row a crawl wrote holds another registry's word for its address
+    from ..core.peer_credentials import admin_set
     peer_urls_result = await db.execute(
-        select(PeerRegistry.base_url).where(PeerRegistry.status == "ACTIVE")
+        select(PeerRegistry.base_url).where(PeerRegistry.status == "ACTIVE", admin_set(PeerRegistry))
     )
     known_peer_urls = [row[0].rstrip("/") for row in peer_urls_result.all()]
-    # V0653 (am) item 9: under a peer's base URL with a '/' boundary (_is_under, as the slash routes check their caller's
-    # own addresses): a bare prefix let https://peer.example.evil.test/... pass for the peer https://peer.example
-    if not any(_is_under(request.callback_url, p) for p in known_peer_urls):
+    # Under a peer's base URL by parsed scheme, host and port (peer_reader.under_peer_base, as the slash routes check their
+    # caller's own addresses): a bare prefix let https://peer.example.evil.test/... pass for the peer https://peer.example
+    if not peer_reader.bound_to_any(request.callback_url, known_peer_urls):
         logger.warning(
             f"Callback URL {request.callback_url} does not match any known peer. "
             f"Known peers: {known_peer_urls}"
@@ -682,7 +681,10 @@ async def receive_slash_request(
             logger.warning("mTLS certs not available for callback — will attempt anyway")
     
     try:
-        async with httpx.AsyncClient(**callback_client_config) as client:
+        # V0688 87-FU2: the callback lies under an ACTIVE peer's base URL (checked above), so the address is a peer row's
+        # (a peer may sit on our own network) and only the answer is bounded
+        async with peer_reader.client("slash_confirmation_callback", cls="A1", mode="row",
+                                      **callback_client_config) as client:
             resp = await client.post(
                 request.callback_url,
                 json=confirmation,
@@ -1156,7 +1158,7 @@ def _serialize_settlement(s: CrossRegistrySettlement, steps: Any = None) -> Dict
 
 # --- OWL25 Phase 3: Admin Approve/Reject Pending Settlements ---
 
-async def _tell_origin(settlement: CrossRegistrySettlement, payload: Dict[str, Any], what: str) -> Tuple[bool, str]:
+async def _tell_origin(settlement: CrossRegistrySettlement, payload: Dict[str, Any], what: str, db: AsyncSession) -> Tuple[bool, str]:
     """§MCPTEST30 (V0639, agentvault2-aa): calls the origin's slash confirmation back and says whether it was taken.
 
     Only a 2xx is delivered. The reject route answered "Origin registry notified." whatever happened, and a refusal
@@ -1164,13 +1166,27 @@ async def _tell_origin(settlement: CrossRegistrySettlement, payload: Dict[str, A
     saga timeout. Returns (delivered, what happened, in a few words); never raises."""
     if not settlement.callback_url:
         return False, "the settlement names no callback address"
+    try:
+        from ..core.peer_credentials import admin_set
+        bases = [row[0] for row in (await db.execute(
+            select(PeerRegistry.base_url).where(PeerRegistry.status == "ACTIVE", admin_set(PeerRegistry)))).all()]
+    except Exception as e:  # noqa: BLE001 (the peers could not be read: nothing is dialled)
+        logger.warning(f"{what} callback not sent: the active peers could not be read: {type(e).__name__}")
+        return False, "the active peers could not be read"
+    # the address was taken from a request, so it is bound again to an ACTIVE peer's row when it is dialled: the peer may be
+    # gone, or its address changed, since the request came in
+    if not peer_reader.bound_to_any(settlement.callback_url, bases):
+        logger.warning(f"{what} callback not sent: its address is under no active peer's base URL")
+        return False, "its address is under no active peer's base URL"
     config: Dict[str, Any] = {'timeout': 15.0}
     if settlement.callback_url.startswith('https://'):
         cert_config = svid_client.get_client_cert_config()
         if cert_config:
             config.update(cert_config)
     try:
-        async with httpx.AsyncClient(**config) as client:
+        # V0688 87-FU2: the callback is under an ACTIVE peer's base URL (checked above), so the address is a peer row's
+        # (a peer may sit on our own network) and only the answer is bounded
+        async with peer_reader.client("slash_callback_decision", cls="A1", mode="row", **config) as client:
             resp = await client.post(settlement.callback_url, json=payload, headers={"Content-Type": "application/json"})
     except Exception as e:  # noqa: BLE001 (an unreachable origin is an answer here, never a 500)
         logger.warning(f"{what} callback failed: {e}")
@@ -1366,7 +1382,7 @@ async def _approve_settlement(settlement_id: str, body: SettlementApproveBody | 
     }
     if reduction_record is not None:
         confirmation["attestation_reduction"] = reduction_record   # V0685 85-SR: an older origin ignores it
-    told, how = await _tell_origin(settlement, confirmation, "Approval")
+    told, how = await _tell_origin(settlement, confirmation, "Approval", db)
 
     return {
         "settlement_id": settlement_id,
@@ -1473,7 +1489,7 @@ async def _reject_settlement(settlement_id: str, body: SettlementApproveBody | N
         "slash_tx_id": "",
         "error_message": "Slash request rejected by receiving registry admin"
     }
-    told, how = await _tell_origin(settlement, rejection, "Rejection")
+    told, how = await _tell_origin(settlement, rejection, "Rejection", db)
 
     return {
         "settlement_id": settlement_id,
@@ -1720,7 +1736,7 @@ async def update_peer_slash_config(
                 "auto_slash_daily_cap_before": str(old_cap) if old_cap is not None else None,
                 "auto_slash_daily_cap_after": (str(peer.auto_slash_daily_cap)
                                                if getattr(peer, "auto_slash_daily_cap", None) is not None else None),
-                "updated_by_email": current_admin.email,
+                "updated_by_developer_id": current_admin.id,
             },
             idempotency_key=f"peerslash-{peer.id}-{update_ref}",  # §BATCH7: one per update (above)
         )

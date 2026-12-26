@@ -30,6 +30,7 @@ class ContractMirroredReactor(EventStoreReactor):
     event_type = "ContractMirrored"
     leader_key = "reactor_contract_mirrored"
     name = "XFrame:ContractMirrored"
+    reads_foreign = True  # 87-ES2: a contract mirrored from its home registry is stored here as a signature-verified replica
 
     async def handle_event(self, event_data: dict) -> None:
         from agentvault_registry.database import AsyncSessionLocal

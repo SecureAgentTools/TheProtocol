@@ -122,6 +122,42 @@ def credential_home_url() -> "str | None":
     return f"{p.scheme}://{p.netloc}" if p.scheme in ("http", "https") and p.netloc else None
 
 
+def own_addresses(path: str = "") -> "list[str]":
+    """V0688 87-KS: the addresses this registry's own settings name it by, each with `path` behind it: the console's
+    (``PUBLIC_UI_URL`` without its ``/ui``), ``settings.BASE_URL`` and ``PUBLIC_URL``, in this order and each once, written one way
+    (lower-case scheme and host, no default port). A loopback address counts only where there is no other: a registry on a
+    person's own machine.
+
+    For a request that is signed for one registry (services/agent_sign_in). Never read from the request itself: what a caller
+    wrote into its Host header says nothing about who this registry is."""
+    import ipaddress
+    import os as _os
+    from urllib.parse import urlsplit
+
+    from agentvault_registry.config import settings as _settings
+
+    ui = (_os.getenv("PUBLIC_UI_URL", "") or "").strip().rstrip("/")
+    named: "dict[str, bool]" = {}
+    for raw in (ui[:-3] if ui.endswith("/ui") else ui, str(getattr(_settings, "BASE_URL", "") or ""),
+                _os.getenv("PUBLIC_URL", "") or ""):
+        try:
+            p = urlsplit(raw.strip())
+            host, port = (p.hostname or "").lower(), p.port
+        except ValueError:
+            continue
+        if p.scheme not in ("http", "https") or not host:
+            continue
+        try:
+            address = ipaddress.ip_address(host)
+            loopback, host = address.is_loopback, f"[{host}]" if address.version == 6 else host
+        except ValueError:
+            loopback = host == "localhost" or host.endswith(".localhost")
+        at = "" if port in (None, 80 if p.scheme == "http" else 443) else f":{port}"
+        named.setdefault(f"{p.scheme}://{host}{at}{p.path.rstrip('/')}", loopback)
+    outside = [a for a, loopback in named.items() if not loopback]
+    return [a + path for a in (outside or named)]
+
+
 def spa_url(route: str) -> str:
     """A link into the SPA for ``route`` (e.g. ``email-verification?status=success``): ABSOLUTE only
     when ``PUBLIC_UI_URL`` names the console (registry-a → the apex, which serves the app at ``/``);

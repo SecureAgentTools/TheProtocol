@@ -3295,6 +3295,9 @@ def _generate_env_file(path: str, safe_name: str):
         f.write(f"API_KEY_SECRET={_s.token_hex(32)}\n")
         f.write(f"TEG_ADMIN_API_KEY={_s.token_hex(32)}\n")
         f.write(f"TEG_TOKEN_SIGNING_KEY={_s.token_hex(32)}\n")
+        # V0688 87-FU: a key of the operator's own for second-factor secrets at rest (the frame template sets one; operators never did)
+        import base64 as _b64
+        f.write(f"TWO_FACTOR_ENCRYPTION_KEY={_b64.urlsafe_b64encode(os.urandom(32)).decode()}\n")
         # §RELEASECHANNEL (2026-09-21): a new operator hears about stable releases and hotfixes on the signed channel
         # (its admin schedules the rollout; `tp update` applies it). The check is a plain GET; false opts out.
         f.write("RELEASE_CHANNEL_CHECK_ENABLED=true\n")

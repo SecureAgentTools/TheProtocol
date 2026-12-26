@@ -17,8 +17,9 @@ def _idem(prefix: str, target: str, key: str) -> str:
     return f"{prefix}-{target}-{key}-{int(time.time() * 1000)}"
 
 
-def emit_probe(target: str, check_id: str, status: str, summary: str, actor_email: str | None = None) -> None:
-    """Fire-and-forget audit emission for a single probe execution."""
+def emit_probe(target: str, check_id: str, status: str, summary: str, actor_developer_id: int | None = None) -> None:
+    """Fire-and-forget audit emission for a single probe execution. Who ran it is the administrator's account id (V0688
+    87-FU2: never an address, an event is stored for good)."""
     try:
         emitter = get_event_emitter()
         data: dict[str, Any] = {
@@ -27,8 +28,8 @@ def emit_probe(target: str, check_id: str, status: str, summary: str, actor_emai
             "status": status,
             "summary": summary,
         }
-        if actor_email:
-            data["actor"] = actor_email
+        if actor_developer_id is not None:
+            data["actor_developer_id"] = actor_developer_id
         emitter.emit_background(
             event_type="CommandCenterProbe",
             aggregate_id=target,
@@ -40,8 +41,8 @@ def emit_probe(target: str, check_id: str, status: str, summary: str, actor_emai
         logger.debug(f"[diag-audit] probe emit skipped: {e}")
 
 
-def emit_action(target: str, action_id: str, status: str, dry_run: bool, summary: str, actor_email: str | None = None) -> None:
-    """Fire-and-forget audit emission for a remediation action invocation."""
+def emit_action(target: str, action_id: str, status: str, dry_run: bool, summary: str, actor_developer_id: int | None = None) -> None:
+    """Fire-and-forget audit emission for a remediation action invocation. Who ran it is the administrator's account id."""
     try:
         emitter = get_event_emitter()
         data: dict[str, Any] = {
@@ -51,8 +52,8 @@ def emit_action(target: str, action_id: str, status: str, dry_run: bool, summary
             "dry_run": dry_run,
             "summary": summary,
         }
-        if actor_email:
-            data["actor"] = actor_email
+        if actor_developer_id is not None:
+            data["actor_developer_id"] = actor_developer_id
         emitter.emit_background(
             event_type="CommandCenterAction",
             aggregate_id=target,

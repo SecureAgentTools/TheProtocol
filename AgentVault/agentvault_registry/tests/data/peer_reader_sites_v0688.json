@@ -1,0 +1,606 @@
+{
+ "federation_peer_document": {
+  "file": "background_tasks/federation_sync.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's document, the path named by the caller"
+ },
+ "federation_agent_cards_page": {
+  "file": "background_tasks/federation_sync.py",
+  "cls": "D2",
+  "mode": "row",
+  "page": "agent_cards_page",
+  "reads": "a page of agent cards and the sync watermark"
+ },
+ "federation_registry_card": {
+  "file": "background_tasks/federation_sync.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's registry card"
+ },
+ "federation_registry_jwks": {
+  "file": "background_tasks/federation_sync.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's key set (registry card path)"
+ },
+ "federation_stock_card": {
+  "file": "background_tasks/federation_sync.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's stock card"
+ },
+ "federation_stock_jwks": {
+  "file": "background_tasks/federation_sync.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's key set (stock card path)"
+ },
+ "federation_registry_cards_fanout": {
+  "file": "background_tasks/federation_sync.py",
+  "cls": "D2",
+  "mode": "row",
+  "page": "registry_cards",
+  "reads": "the registry cards a parent carries"
+ },
+ "federation_manifest": {
+  "file": "background_tasks/federation_manifest_sync.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's public registry config"
+ },
+ "compliance_poller": {
+  "file": "background_tasks/compliance_poller.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's policy compliance document"
+ },
+ "federation_agent_cards_query": {
+  "file": "federation_helper.py",
+  "cls": "D2",
+  "mode": "row",
+  "page": "agent_cards_query",
+  "reads": "agent cards by query"
+ },
+ "teg_balance_sync_notice": {
+  "file": "routers/teg_integration.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the receiver balance notice to the target registry"
+ },
+ "fx_gateway_rates": {
+  "file": "routers/teg_integration.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "the parent frame's public FX rates, for the quote's spot",
+  "row_also": "the address is FX_RATE_PROXY_URL when this registry's settings carry one, else the public origin of the gateway's ACTIVE peer row: a row's address is dialled here too, so the site stays in mode row (a configured host that is also a crawl row's host is decided as the crawl row's)"
+ },
+ "fx_rate_proxy": {
+  "file": "routers/teg_integration.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "the parent frame's public FX rate, proxied",
+  "row_also": "the address is FX_RATE_PROXY_URL when this registry's settings carry one, else the public origin of the gateway's ACTIVE peer row: a row's address is dialled here too, so the site stays in mode row (a configured host that is also a crawl row's host is decided as the crawl row's)"
+ },
+ "fx_rates_proxy": {
+  "file": "routers/teg_integration.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "the parent frame's public FX rates, proxied",
+  "row_also": "the address is FX_RATE_PROXY_URL when this registry's settings carry one, else the public origin of the gateway's ACTIVE peer row: a row's address is dialled here too, so the site stays in mode row (a configured host that is also a crawl row's host is decided as the crawl row's)"
+ },
+ "fiat_mainframe_checkout": {
+  "file": "routers/fiat_onramp.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the mainframe's answer to a routed checkout",
+  "row_exempt": "parent: the mainframe this operator was provisioned under: the address is MAINFRAME_PROXY_URL or CENTRAL_REGISTRY_URL in this registry's own settings, never a peer row"
+ },
+ "fiat_operator_callback": {
+  "file": "routers/fiat_onramp.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the operator's answer to a routed settlement callback"
+ },
+ "guild_notice": {
+  "file": "routers/guild.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "a notice sent to an order's home registry"
+ },
+ "guild_stake_notice": {
+  "file": "routers/guild.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the stake release or slash sent to the bidder's home"
+ },
+ "guild_peer_pubkey": {
+  "file": "routers/guild.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a home registry's credential key"
+ },
+ "guild_work_credential": {
+  "file": "routers/guild.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the work credential sent to the worker's home"
+ },
+ "guild_order_read": {
+  "file": "routers/guild.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "one order of a host registry, read before a staked bid"
+ },
+ "guild_cross_registry_action": {
+  "file": "routers/guild.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "a bid or a submit relayed to the host registry"
+ },
+ "guild_network_board": {
+  "file": "routers/guild.py",
+  "cls": "D2",
+  "mode": "row",
+  "page": "guild_board",
+  "reads": "each peer's open board"
+ },
+ "exchange_federation_tickers": {
+  "file": "routers/exchange.py",
+  "cls": "D2",
+  "mode": "row",
+  "page": "venue_listings",
+  "reads": "each venue's listings, sparklines and trades"
+ },
+ "chat_federation_leg": {
+  "file": "services/chat_federation.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "a chat leg's answer: a delivery, a state, a rule read, a relayed event, a join"
+ },
+ "chat_federation_file": {
+  "file": "services/chat_federation.py",
+  "cls": "F1",
+  "mode": "row",
+  "page": null,
+  "reads": "a chat attachment's bytes, fetched from its home or the room's host"
+ },
+ "ironhand_proxy_lane": {
+  "file": "services/agent_spire.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the parent frame's IRONHAND proxy over the federation lane",
+  "row_exempt": "parent: the parent frame this registry was provisioned under: its host is named by this registry's own settings (CENTRAL_REGISTRY_URL, MAINFRAME_PROXY_URL, MAINFRAME_PUBLIC_URL, MAIL_RELAY_PARENT_URL); a peer row at most supplies the port of its federation lane"
+ },
+ "ironhand_proxy_console": {
+  "file": "services/agent_spire.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the parent frame's IRONHAND proxy over the console path",
+  "row_exempt": "parent: the parent frame this registry was provisioned under: its host is named by this registry's own settings (CENTRAL_REGISTRY_URL, MAINFRAME_PROXY_URL, MAINFRAME_PUBLIC_URL, MAIL_RELAY_PARENT_URL); a peer row at most supplies the port of its federation lane"
+ },
+ "delegation_live_status": {
+  "file": "routers/agent_delegation_api.py",
+  "cls": "D2",
+  "mode": "row",
+  "page": "delegations_for_issuer",
+  "reads": "the live credentials a peer holds for one issuer"
+ },
+ "delegation_credential_ship": {
+  "file": "routers/agent_delegation_api.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the delegation credential shipped to the delegate's home"
+ },
+ "ironhand_probe_remote": {
+  "file": "routers/agent_mtls.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the probe a remote registry fires on this one's behalf"
+ },
+ "consul_policy_compliance": {
+  "file": "routers/consul_admin.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's policy-compliance answer, for the admin view"
+ },
+ "xreg_issuer_confirm": {
+  "file": "services/xreg_issuer_authority.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the issuer home's confirmation of a delegation credential"
+ },
+ "xreg_revoke_send": {
+  "file": "services/xreg_revoke_delivery.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "a revoke sent to the delegate's home"
+ },
+ "federation_crawl": {
+  "file": "routers/agent_locations.py",
+  "cls": "D2",
+  "mode": "row",
+  "page": "federation_listings",
+  "reads": "a peer's trusted-registries and topology maps, health and policy documents"
+ },
+ "federation_crawl_far": {
+  "file": "routers/agent_locations.py",
+  "cls": "D2",
+  "mode": "guarded",
+  "page": "federation_listings",
+  "reads": "the same maps, asked of a registry a peer's answer lists (hop 2 and beyond) and of a row a crawl wrote"
+ },
+ "ballot_peer_jwks": {
+  "file": "services/federation_ballot.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's key set, to verify a ballot"
+ },
+ "passport_read": {
+  "file": "services/exchange_passport.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a GET through the exchange passport: a card, a digest, a list",
+  "row_also": "the address is the per-origin map EXCHANGE_PASSPORT_URL_MAP when it names the home, else the ACTIVE peer row's base_url: a row's address is dialled here too, so the site stays in mode row"
+ },
+ "passport_command": {
+  "file": "services/exchange_passport.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "a command through the exchange passport: a contract command, a certificate, a statement",
+  "row_also": "the address is the per-origin map EXCHANGE_PASSPORT_URL_MAP when it names the home, else the ACTIVE peer row's base_url: a row's address is dialled here too, so the site stays in mode row"
+ },
+ "passport_home_jwks": {
+  "file": "services/exchange_passport.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "an agent's home registry's key set",
+  "row_also": "the address is the per-origin map EXCHANGE_PASSPORT_URL_MAP when it names the home, else the ACTIVE peer row's base_url: a row's address is dialled here too, so the site stays in mode row"
+ },
+ "frame_document": {
+  "file": "routers/frame_documents.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a verified frame's public document (its licence, its certificates, its licences)"
+ },
+ "operator_portal_parent_lane": {
+  "file": "routers/operator_portal_actions.py",
+  "cls": "D1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the parent's answer to an operator's restart or logs, over the federation lane",
+  "row_exempt": "parent: the parent frame this registry was provisioned under: its host is named by this registry's own settings (CENTRAL_REGISTRY_URL, MAINFRAME_PROXY_URL, MAINFRAME_PUBLIC_URL, MAIL_RELAY_PARENT_URL); a peer row at most supplies the port of its federation lane"
+ },
+ "operator_portal_parent_console": {
+  "file": "routers/operator_portal_actions.py",
+  "cls": "D1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the same over the console path",
+  "row_exempt": "parent: the parent frame this registry was provisioned under: its host is named by this registry's own settings (CENTRAL_REGISTRY_URL, MAINFRAME_PROXY_URL, MAINFRAME_PUBLIC_URL, MAIL_RELAY_PARENT_URL); a peer row at most supplies the port of its federation lane"
+ },
+ "dispute_slash_request": {
+  "file": "crud/crud_disputes.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the answer to a slash request sent to the defendant's home"
+ },
+ "settlement_slash_retry": {
+  "file": "tasks/settlement_reconciliation.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the answer to a slash request sent again"
+ },
+ "mail_relay_parent": {
+  "file": "email_utils.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the parent's answer to a mail relay",
+  "row_exempt": "parent: the parent frame this registry was provisioned under: its host is named by this registry's own settings (CENTRAL_REGISTRY_URL, MAINFRAME_PROXY_URL, MAINFRAME_PUBLIC_URL, MAIL_RELAY_PARENT_URL); a peer row at most supplies the port of its federation lane"
+ },
+ "directory_parent_relay": {
+  "file": "routers/public_directory.py",
+  "cls": "D2",
+  "mode": "operator",
+  "page": "directory_page",
+  "reads": "the parent frame's Directory read, relayed to a console",
+  "row_exempt": "parent: the parent frame this registry was provisioned under: its host is named by this registry's own settings (CENTRAL_REGISTRY_URL, MAINFRAME_PROXY_URL, MAINFRAME_PUBLIC_URL, MAIL_RELAY_PARENT_URL); a peer row at most supplies the port of its federation lane"
+ },
+ "directory_index_graphql": {
+  "file": "routers/public_directory.py",
+  "cls": "D2",
+  "mode": "operator",
+  "page": "directory_page",
+  "reads": "the federated index's GraphQL answer, relayed",
+  "row_exempt": "configured: the federated index's address, set in this registry's own settings (DIRECTORY_MTLS_URL)"
+ },
+ "directory_index_health": {
+  "file": "routers/public_directory.py",
+  "cls": "D1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the federated index's health",
+  "row_exempt": "configured: the federated index's address, set in this registry's own settings (DIRECTORY_MTLS_URL)"
+ },
+ "fresh_network_frame": {
+  "file": "routers/public_fresh_network.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a fresh frame's card, supply seal and bond config"
+ },
+ "directory_ping": {
+  "file": "services/directory_ping.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the index's answer to a card-changed ping",
+  "row_exempt": "configured: the federated index's address, set in this registry's own settings (DIRECTORY_MTLS_URL)"
+ },
+ "directory_index_registries": {
+  "file": "services/directory_registries.py",
+  "cls": "D2",
+  "mode": "operator",
+  "page": "registry_cards",
+  "reads": "the registries the index knows, each with its stored signed card",
+  "row_exempt": "configured: the federated index's address, set in this registry's own settings (DIRECTORY_MTLS_URLS)"
+ },
+ "directory_push": {
+  "file": "background_tasks/directory_push.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the Directory's answer to a card-epoch push",
+  "row_exempt": "configured: the federated index's address, set in this registry's own settings (DIRECTORY_MTLS_URL)"
+ },
+ "eventstore_stats_peer": {
+  "file": "main.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer frame's public event store statistics"
+ },
+ "canary_admin_login": {
+  "file": "background_tasks/canary_rebalancer.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "an operator's or frame's admin login answer, for the canary refill",
+  "row_exempt": "configured: the canary home's login address, built from this registry's own settings (FRAME_B_ADMIN_URL, CANARY_HOME_HOST) or a canary's own record"
+ },
+ "canary_balance": {
+  "file": "background_tasks/canary_rebalancer.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "a canary's balance at its home",
+  "row_exempt": "configured: the registry_url a canary's own record carries (the canary fleet is set up by an administrator), never a peer row"
+ },
+ "canary_fund_frame_b": {
+  "file": "background_tasks/canary_rebalancer.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the answer to a fund-agent call at frame B",
+  "row_exempt": "configured: the frame B address in this registry's own settings (FRAME_B_URL, FRAME_B_ADMIN_URL)"
+ },
+ "canary_fund_operator": {
+  "file": "background_tasks/canary_rebalancer.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the answer to a fund-agent call at an operator",
+  "row_exempt": "configured: the canary home host in this registry's own settings (CANARY_HOME_HOST)"
+ },
+ "canary_remote_sender": {
+  "file": "background_tasks/canary_rebalancer.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a remote home's active canary senders, balances and refills"
+ },
+ "canary_agent_token": {
+  "file": "background_tasks/canary_runner.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "a canary agent's token at its home",
+  "row_exempt": "configured: the registry_url a canary's own record carries (the canary fleet is set up by an administrator), never a peer row"
+ },
+ "canary_fire_mtls": {
+  "file": "background_tasks/canary_runner.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the answer to a canary fire over the mTLS address",
+  "row_exempt": "configured: the sender's registry_url as this registry's own settings map it (CANARY_MTLS_URL_MAP), never a peer row"
+ },
+ "canary_fire_bearer": {
+  "file": "background_tasks/canary_runner.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the answer to a canary fire over the bearer address",
+  "row_exempt": "configured: the sender's registry_url a canary's own record carries, never a peer row"
+ },
+ "canary_dispatch_remote": {
+  "file": "background_tasks/canary_runner.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the answer to a remote canary dispatch over the federation lane"
+ },
+ "fiat_mainframe_status": {
+  "file": "background_tasks/fiat_routed_local_reconciler.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the mainframe's answer for a routed fiat purchase",
+  "row_exempt": "parent: the mainframe this operator was provisioned under: the address is MAINFRAME_PROXY_URL or CENTRAL_REGISTRY_URL in this registry's own settings, never a peer row"
+ },
+ "fx_router_keeper_peer": {
+  "file": "background_tasks/fx_router_keeper.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's parked FX routes and the answers to their recovery calls"
+ },
+ "fleet_health_probe": {
+  "file": "routers/admin_command.py",
+  "cls": "D1",
+  "mode": "operator",
+  "page": null,
+  "reads": "a peer's health, for the fleet status",
+  "row_exempt": "configured: the registries this operator names in its own settings (COMMAND_RELAY_URL_MAP); a peer row only supplies a name to look up in that map"
+ },
+ "mail_fleet_probe": {
+  "file": "routers/admin_mail_fleet.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a node's registration config, for the mail posture"
+ },
+ "reactor_federation_admin": {
+  "file": "background_tasks/reactor_helpers.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's answer to a block, unblock or rename told over the shared-secret lane"
+ },
+ "reactor_federation_admin_mtls": {
+  "file": "background_tasks/reactor_helpers.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's answer to a block, unblock or rename told over the mTLS lane"
+ },
+ "registry_policy_hash": {
+  "file": "background_tasks/reactor_registry_federated.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "a newly federated registry's policy hash"
+ },
+ "peer_url_self_heal_probe": {
+  "file": "background_tasks/reactor_peer_url_self_heal.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "the status of a peer row's agent-cards page on a candidate port (only the status is read)"
+ },
+ "slash_confirmation_callback": {
+  "file": "routers/federation_disputes.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the answer to a slash confirmation posted to the callback under an ACTIVE peer's base URL (the status)"
+ },
+ "slash_callback_decision": {
+  "file": "routers/federation_disputes.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the answer to an approve or reject callback posted to the settlement's callback under an ACTIVE peer's base URL (the status)"
+ },
+ "peer_probe": {
+  "file": "routers/federation_topology.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "the status and the first 200 characters of a peer row's /health or base URL; a redirect is an answer, not followed"
+ },
+ "frame_trust_bundle": {
+  "file": "services/frame_trust_manager.py",
+  "cls": "D1",
+  "mode": "operator",
+  "page": null,
+  "reads": "a frame's trust bundle and the probe of its endpoint; the outbound guard sits on top of this client in _dial_checked",
+  "row_exempt": "guarded_above: the outbound guard decides in the caller (_dial_checked) before this client is used"
+ },
+ "oauth_peer_jwks": {
+  "file": "services/oauth_peer_verify.py",
+  "cls": "D1",
+  "mode": "guarded",
+  "page": null,
+  "reads": "the JWKS document of an OAuth federation trust entry an administrator set"
+ },
+ "registry_logo": {
+  "file": "services/registry_logos.py",
+  "cls": "S1",
+  "mode": "row",
+  "page": null,
+  "reads": "a peer's icon over the federation channel (the module's own icon cap bites first)"
+ },
+ "frame_invitation_create": {
+  "file": "routers/frame_invitations.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the invitation id a target a federation administrator typed answers to an outbound frame invitation (this route is theirs alone: the admin lane, dialled as named)",
+  "row_exempt": "typed: an address a federation administrator typed, on a route that is theirs alone"
+ },
+ "frame_finalize_callback": {
+  "file": "routers/frame_invitations.py",
+  "cls": "A1",
+  "mode": "guarded",
+  "page": null,
+  "reads": "the answer of the initiator's finalize endpoint, on the address its invitation declared (mtls leg, then public leg), through the outbound guard for an invitation admitted as an outside or same-host one"
+ },
+ "frame_finalize_callback_admin": {
+  "file": "routers/frame_invitations.py",
+  "cls": "A1",
+  "mode": "operator",
+  "page": null,
+  "reads": "the same answer for an invitation a federation administrator sent (the admin lane: an internal address is dialled as named)",
+  "row_exempt": "typed: an address a federation administrator typed, on a route that is theirs alone"
+ },
+ "showcase_relay": {
+  "file": "main.py",
+  "cls": "A1",
+  "mode": "guarded",
+  "page": null,
+  "reads": "the answer of the hosting frame's public showcase rail, when this deployment names one (SHOWCASE_RELAY_URL)"
+ },
+ "crawl_reach": {
+  "file": "core/crawl_reach.py",
+  "cls": "D1",
+  "mode": "row",
+  "page": null,
+  "reads": "a node's public registry config, once, before the card fan-out writes a row for it"
+ }
+}

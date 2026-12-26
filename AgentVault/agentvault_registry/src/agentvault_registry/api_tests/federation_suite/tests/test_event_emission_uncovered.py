@@ -296,6 +296,57 @@ async def _emitted_types() -> Set[str]:
     return {r["event"] for r in await census_async()}
 
 
+# V0688 87-FU point 25. The census above reads `event_type=` keywords and the first argument of an `emit` call. It cannot see a type that is
+# named in the argument of a decorator (`@audited("OrganizationUpdated")`, 17 Organization types), a type assigned to a local name one step
+# before the emit (`PeerRegistryReactivated`), or a type the TEG writes (`LedgerBalanceChanged`, `ExchangeOrphanExrefLegSwept`). So 22 types
+# (measured on sbx-alpha's ledger, 2026-12-23) read as "in the ledger, nothing emits it" against a ceiling of 12, and the row was red every night and hid the one thing it
+# exists to find: a real orphan. `core.event_catalog.ALL_EMITTED` is what an AST walk of the registry's and the TEG's source finds, helper
+# chains and assigned names included, and tests/test_emission_policy_catalog.py pins it to the source both ways in CI. This check counts the
+# census AND that catalog as "emitted".
+#
+# What is left are types that nothing emits and that the ledger keeps as history. Each is named here with its reason; a type is added to this
+# list only with a reason someone can check, and the check below refuses an entry the code emits again.
+_RETIRED_IN_HISTORY: Dict[str, str] = {
+    "AgentHeartbeat": "its emitter left with 77-HB2 (core/event_catalog.py names it: \"AgentHeartbeat left with 77-HB2; its row stays as history\")",
+    "BalanceCorrected": "no emitter: the reactor that consumes it (background_tasks/reactor_balance_corrected.py, \"Today's emitter: NONE\") ships ahead "
+                        "of an admin correction endpoint; the rows in a sandbox ledger are the reactor tests' own synthetic emit",
+}
+
+# The ceiling of unexplained orphans. It was 12 (measured 2026-09-04) and the census left 22 on sbx-alpha's ledger on 2026-12-23; with the
+# catalog and the named list nothing is left, so a type in the ledger that nothing emits and nobody has named is red.
+_ORPHAN_CEILING = 0
+
+
+def _catalog_emits() -> Set[str]:
+    """The types the registry's and the TEG's source emit, from the pinned catalog. Unreadable is not "none": it raises."""
+    try:
+        from agentvault_registry.core import event_catalog
+        found = set(event_catalog.ALL_EMITTED)
+    except Exception as e:  # noqa: BLE001 - said, never passed on silence
+        raise PreconditionUnmet(f"core.event_catalog cannot be read here ({e.__class__.__name__}): nothing was measured")
+    if not found:
+        raise PreconditionUnmet("core.event_catalog.ALL_EMITTED is empty here: nothing was measured")
+    return found
+
+
+def _split_orphans(observed: Set[str], census: Set[str], catalog: Set[str],
+                   retired: Dict[str, str]) -> Dict[str, Any]:
+    """Pure: which types in the ledger nothing emits, which of those are named, and which named ones are emitted after all.
+
+    `unexplained` is what the ceiling counts. `named` is the retired types found in the ledger, with their reasons.
+    `stale` is a retired name that the census or the catalog now finds an emitter for: the list has lied, and that fails too.
+    """
+    emitted = set(census) | set(catalog)
+    orphans = sorted(set(observed) - emitted)
+    return {
+        "orphans": orphans,
+        "unexplained": [t for t in orphans if t not in retired],
+        "named": {t: retired[t] for t in orphans if t in retired},
+        "stale": sorted(t for t in retired if t in emitted),
+        "emitted": emitted,
+    }
+
+
 def _mcp_expected() -> Set[str]:
     """The tool→event map the MCP lifecycle sweep verifies.
 
@@ -593,11 +644,23 @@ async def test_observed_event_types_have_an_emit_site(
     other than this registry (the TEG, the EventStore itself, a retired service)
     is a writer nobody here can account for.
 
-    Reported rather than failed on its own: history legitimately outlives code,
-    and a frame restored from a backup will carry types the current build no
-    longer emits. What fails is the population GROWING past what was measured —
-    the same ratchet discipline as the rest of this file.
+    History legitimately outlives code, and a frame restored from a backup will
+    carry types the current build no longer emits: those are NAMED, with a reason,
+    in `_RETIRED_IN_HISTORY`. What fails is a type that nothing emits and nobody
+    has named (the ceiling is 0), and a named type that the code emits again.
+    "Emits" is the census and `core.event_catalog.ALL_EMITTED`, which sees what
+    the census cannot (`@audited` arguments, a name assigned one step before the
+    emit, the TEG's own types; see `_RETIRED_IN_HISTORY`'s comment).
     """
+    return await _orphan_check(rig)
+
+
+def _orphans_ok(got: Dict[str, Any]) -> bool:
+    """The verdict of one `_split_orphans` result: nothing unexplained past the ceiling, and no retired name that is emitted."""
+    return len(got["unexplained"]) <= _ORPHAN_CEILING and not got["stale"]
+
+
+async def _orphan_check(rig: FederationTestRig) -> AssertionResult:
     counts = await _stats_counts(rig)
     if counts is None:
         raise PreconditionUnmet("EventStore projection stats UNREADABLE — nothing was measured")
@@ -606,18 +669,19 @@ async def test_observed_event_types_have_an_emit_site(
         # pass, not an absence of measurement.
         return _done(True, "the ledger holds no growing population of types nothing emits",
                      {"types_in_the_ledger": 0, "note": "fresh frame — no events yet"})
-    emitted = await _emitted_types()
+    census = await _emitted_types()
+    catalog = _catalog_emits()
     observed = {t for t, c in counts.items() if c}
-    orphans = sorted(observed - emitted)
+    got = _split_orphans(observed, census, catalog, _RETIRED_IN_HISTORY)
     state = {
         "types_in_the_ledger": len(observed),
-        "types_emitted_by_code": len(emitted),
-        "in_ledger_with_no_emit_site": len(orphans),
-        "examples": orphans[:25],
+        "types_emitted_by_code": len(got["emitted"]),
+        "in_ledger_with_no_emit_site": len(got["unexplained"]),
+        "examples": got["unexplained"][:25],
+        "named_as_retired_in_the_ledger": got["named"],
+        "named_but_emitted_after_all": got["stale"],
     }
-    # Ceiling measured 2026-09-04 on this tier, after the census was widened.
-    return _done(len(orphans) <= 12,
-                 "the ledger holds no growing population of types nothing emits", state)
+    return _done(_orphans_ok(got), "the ledger holds no type that nothing emits and nobody has named, and no retired name is emitted", state)
 
 
 # ─── the 30 that fire but nothing verifies ─────────────────────────────────

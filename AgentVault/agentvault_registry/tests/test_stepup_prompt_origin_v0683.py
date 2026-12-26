@@ -51,8 +51,8 @@ CONSOLE = SRC / "static" / "new_registry_frontend" / "src"
 # Every action type a step-up rail mints a prompt for, written out (the code's own set is checked against it below).
 STEP_UP_TYPES = ("chat.approval", "device_add", "device_register", "device_key_remove", "device_removal.cancel",
                  "device_keys.recovery", "funds_hold.place", "funds_hold.renew", "funds_hold.release",
-                 "funds_hold.escalate", "agent.reset_credentials", "governance.vote", "commons.ballot",
-                 "cockpit.ceiling_raise")
+                 "funds_hold.escalate", "agent.reset_credentials", "agent.secret_off", "agent.release_own_key",
+                 "governance.vote", "commons.ballot", "cockpit.ceiling_raise")
 # Every permission a mandate's scope can carry, and the console's self-test of the phone (views/CockpitCard.vue).
 MANDATE_VERBS = ("contracts.engage", "disputes.file", "a2a.pay", "reputation.signal", "teg.transfer", "teg.transfer_xreg",
                  "teg.system_transfer", "enforcement.act", "disputes.rule", "federation.manage", "cicd.deploy",

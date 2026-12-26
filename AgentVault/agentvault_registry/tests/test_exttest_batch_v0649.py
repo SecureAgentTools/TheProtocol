@@ -40,6 +40,14 @@ def _fresh_agent():
                                  spiffe_id=None, mtls_revoked_at=None, mtls_enrolled_at=None)
 
 
+class _NoKeys:
+    """The agent has no key of its own (services/agent_own_key), which is all that is asked before the certificate."""
+
+    async def execute(self, *_a):
+        import types
+        return types.SimpleNamespace(first=lambda: None)
+
+
 def test_a_frame_without_its_runner_answers_503_naming_the_fix(monkeypatch):
     """§EXTTEST run 2 (2026-10-31): enable-mtls on a kit frame stood up without --with-runner answered a bare 500
     ("SPIRE registration failed: no frame runner operator socket at ..."). It is a known state of the frame: 503, and the
@@ -56,9 +64,10 @@ def test_a_frame_without_its_runner_answers_503_naming_the_fix(monkeypatch):
     monkeypatch.setattr(agent_mtls, "_parent_fingerprint_for_self", lambda: "f" * 40)
     monkeypatch.setattr(agent_mtls, "register_agent_spire_entry", no_runner)
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(agent_mtls.enable_mtls(request=None, current_agent=_fresh_agent(), db=None))
+        asyncio.run(agent_mtls.enable_mtls(request=None, current_agent=_fresh_agent(), db=_NoKeys()))
     assert exc.value.status_code == 503
-    assert "--with-runner" in exc.value.detail and "no frame runner operator socket" in exc.value.detail
+    assert "--with-runner" in exc.value.detail and "(error id " in exc.value.detail      # the fix is named, and the runner's own words are in the log under an id
+    assert "no frame runner operator socket" not in exc.value.detail and "frame-runner.sock" not in exc.value.detail
 
 
 def test_an_external_enrollment_without_the_runner_says_why(monkeypatch):
@@ -73,9 +82,10 @@ def test_an_external_enrollment_without_the_runner_says_why(monkeypatch):
     monkeypatch.setattr(agent_mtls, "_detect_deployment", lambda request, did: ("external", "public_network_source"))
     monkeypatch.setattr(agent_mtls, "_inline_svid_enabled", lambda: True)
     monkeypatch.setattr(agent_mtls, "mint_agent_svid", no_runner)
-    out = asyncio.run(agent_mtls.enable_mtls(request=None, current_agent=_fresh_agent(), db=None))
+    out = asyncio.run(agent_mtls.enable_mtls(request=None, current_agent=_fresh_agent(), db=_NoKeys()))
     assert out["status"] == "not_enrolled" and out["delivery"] == "mint_failed"
     assert "--with-runner" in out["instructions"]
+    assert "frame-runner.sock" not in out["instructions"] and "frame-runner.sock" not in str(out.get("error"))
 
 
 def test_initialize_answers_the_version_the_client_asked_for_when_supported():

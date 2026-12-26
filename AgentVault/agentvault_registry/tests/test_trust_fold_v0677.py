@@ -637,3 +637,13 @@ def test_a_mixed_rows_local_trust_ends_on_the_writer_a_fresh_computation_ends_on
     residual = (row["satisfactory"] - sum(s.c.satisfactory for s in held), row["unsatisfactory"] - sum(s.c.unsatisfactory for s in held))
     sat, unsat = residual[0] + sum(s.c.satisfactory for s in kept), residual[1] + sum(s.c.unsatisfactory for s in kept)
     assert tr._mixed_local_trust(row, held, kept, sat, unsat) == want, case
+
+
+# V0688 88-WA: this test drives a door with an identity no peer row stands for (or with a stand-in database); the home rule has its own tests
+# (test_agent_home_88wa.py, test_agent_home_88wa_db.py, test_agent_home_routes_88wa.py), so here it only counts.
+import pytest as _pytest_88wa  # noqa: E402
+
+
+@_pytest_88wa.fixture(autouse=True)
+def _home_rule_in_shadow_88wa(monkeypatch):
+    monkeypatch.setenv("AGENT_HOME_MODE", "shadow")

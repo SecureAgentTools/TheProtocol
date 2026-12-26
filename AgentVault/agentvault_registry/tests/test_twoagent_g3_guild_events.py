@@ -304,3 +304,13 @@ async def test_control_the_host_itself_can_release_a_stake(g, monkeypatch):
                                                             host_registry="https://asia.theprotocol.cloud"),
                                          db=db, peer_spiffe_id=ASIA_SVID)
     assert out["action"] == "release" and db.wrote("UPDATE guild_remote_stakes")
+
+
+# V0688 88-WA: this test drives a door with an identity no peer row stands for (or with a stand-in database); the home rule has its own tests
+# (test_agent_home_88wa.py, test_agent_home_88wa_db.py, test_agent_home_routes_88wa.py), so here it only counts.
+import pytest as _pytest_88wa  # noqa: E402
+
+
+@_pytest_88wa.fixture(autouse=True)
+def _home_rule_in_shadow_88wa(monkeypatch):
+    monkeypatch.setenv("AGENT_HOME_MODE", "shadow")

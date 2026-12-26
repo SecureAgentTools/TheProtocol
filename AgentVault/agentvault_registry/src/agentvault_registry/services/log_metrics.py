@@ -72,8 +72,21 @@ def _http_refusal(low: str) -> bool:
     return i != -1 and low[i + 2:i + 3] == "4" and low[i + 3:i + 5].isdigit()
 
 
+def _reactor_link(low: str) -> bool:
+    """V0688 87-FU: a reactor's own line about its event connection, `[Reactor:<label>] WS CLOSED` / `WS ERROR` / `WS error: <why>`. The label is the
+    reactor's name, so a reactor named for a settlement carried the word, and the connections of six registries ending in one second after a
+    certificate renewal counted as failed settlements (SettlementFailureRate pending, 2026-12-19). Nothing moved or failed: the reactor connected
+    again within seconds. Such a line has a category of its own; a line about a settlement's own failure still reads as one."""
+    if not low.startswith("[reactor:"):
+        return False
+    i = low.find("] ")
+    return i != -1 and (low[i + 2:].startswith("ws closed") or low[i + 2:].startswith("ws error"))
+
+
 def _categorise(msg: str) -> str:
     low = msg.lower()
+    if _reactor_link(low):
+        return "reactor_link"
     # §MCPTEST30 (V0640): a refused request is the route's word whatever its path says. "HTTP exception on GET
     # /agents/fedsuite-repbond-settlepayer-8162f104: 404 - Not Found" was counted as settlement ("settle" comes before
     # http_expected) and fired SettlementFailureRate with the sandbox's federation suite agents (2026-10-24); a 5xx

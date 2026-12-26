@@ -47,6 +47,7 @@ from ..es_ssl_helper import get_httpx_verify
 from sqlalchemy import select
 
 from .. import models
+from ..core import peer_reader
 from ..database import get_db_context
 from ._worker_base import BackgroundWorker
 from .leader import get_redis, try_acquire_leadership
@@ -299,7 +300,7 @@ async def _get_admin_jwt(cache_key: str, login_url: str, email: str, password: s
         "timeout": CANARY_REBALANCER_HTTP_TIMEOUT_SEC,
         "verify": (get_httpx_verify() if verify_tls else False),
     }
-    async with httpx.AsyncClient(**transport_args) as client:
+    async with peer_reader.client("canary_admin_login", cls="A1", mode="operator", **transport_args) as client:
         # §FEDSYNCTRUTH-2 (2026-09-03): the body is a FORM and MUST be URL-encoded — the old f-string
         # sent `+` as a space and `%`/`=`/`&` raw, so every operator whose admin password carried one
         # of them answered 401 forever (op-doha, op-newyork, op-riyadh, op-washington; measured).
@@ -330,7 +331,8 @@ async def _check_balance(canary: "models.CanaryAgent") -> Optional[Decimal]:
         logger.warning(f"[CanaryRebalancer] mint agent JWT for {canary.agent_did} failed: {e}")
         return None
     try:
-        async with httpx.AsyncClient(timeout=CANARY_REBALANCER_HTTP_TIMEOUT_SEC, verify=get_httpx_verify()) as client:
+        async with peer_reader.client("canary_balance", cls="A1", mode="operator", timeout=CANARY_REBALANCER_HTTP_TIMEOUT_SEC,
+                                      verify=get_httpx_verify()) as client:
             r = await client.get(
                 f"{canary.registry_url}/api/v1/teg/balance",
                 headers={"Authorization": f"Bearer {jwt}"},
@@ -426,7 +428,8 @@ async def _refund_agent(canary: "models.CanaryAgent", home: str) -> bool:
         )
         if not token:
             return False
-        async with httpx.AsyncClient(timeout=CANARY_REBALANCER_HTTP_TIMEOUT_SEC, verify=get_httpx_verify()) as client:
+        async with peer_reader.client("canary_fund_frame_b", cls="A1", mode="operator", timeout=CANARY_REBALANCER_HTTP_TIMEOUT_SEC,
+                                      verify=get_httpx_verify()) as client:
             r = await client.post(
                 f"{FRAME_B_ADMIN_URL}/api/v1/teg/treasury/fund-agent",
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
@@ -458,7 +461,8 @@ async def _refund_agent(canary: "models.CanaryAgent", home: str) -> bool:
         )
         if not token:
             return False
-        async with httpx.AsyncClient(timeout=CANARY_REBALANCER_HTTP_TIMEOUT_SEC, verify=get_httpx_verify()) as client:
+        async with peer_reader.client("canary_fund_operator", cls="A1", mode="operator", timeout=CANARY_REBALANCER_HTTP_TIMEOUT_SEC,
+                                      verify=get_httpx_verify()) as client:
             r = await client.post(
                 f"{base}/api/v1/teg/treasury/fund-agent",
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
@@ -488,7 +492,7 @@ _REMOTE_SENDERS_ENABLED = os.environ.get("CANARY_REBALANCER_REMOTE_SENDERS", "tr
 
 def _remote_client(**kw) -> httpx.AsyncClient:
     """One indirection so a test can hand the leg a MockTransport client."""
-    return httpx.AsyncClient(**kw)
+    return peer_reader.client("canary_remote_sender", cls="D1", mode="row", **kw)
 
 
 def _remote_home_creds(home_registry: str) -> Optional[Dict[str, Any]]:

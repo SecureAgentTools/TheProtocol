@@ -279,6 +279,7 @@ the sandbox loop on this page.
   frames up. It doesn't say the change is right. Review is still review.
 - **What each suite covers:** the lifecycle sweep covers the MCP tools one frame serves. The federation suite covers what
   crosses between two frames and their operators. A change to federation needs the pair.
+- **Between two networks that hold a treaty:** the treaty suite runs the checks across the treaty and says, for each, what the treaty should do with it: it works across the border, it is refused, it exists on one network only, or it reads a registry's own words. It is offered only where this console's registry holds an active treaty with a network this console names as a test network, and never on a production frame. Its report puts the counts first (works, refused as expected, one network, failed, not measured), then every failure with what was expected and what came. A check that could not be measured is never counted as passed, and the run ends with exit code 0 only when nothing failed and nothing is unmeasured.
 - **What it can't verify:** a change to the instruments themselves (`frame-test.py`, `frame-contribute.py`,
   `frame-review.py`, `kit_provenance.py`, the MCP tester's router). A change to the suite is verified by its control
   run (step 3b): the new tests fail on the release and pass on your change.

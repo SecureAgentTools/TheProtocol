@@ -140,8 +140,10 @@ export const contractsV2Api = {
     const { data } = await apiClient.post('/contracts/v2', body, await agentAuth())
     return data as ContractV2
   },
-  async accept(cid: string) {
-    const { data } = await apiClient.post(`/contracts/v2/${cid}/accept`, {}, await agentAuth())
+  /** `config.expectedStatuses`: statuses the caller draws as an answer itself (88-TD part 4: the provider's 403 for want of a
+   *  reputation bond), so the client's global handler raises no "Access Denied" notice beside it. */
+  async accept(cid: string, config: { expectedStatuses?: number[] } = {}) {
+    const { data } = await apiClient.post(`/contracts/v2/${cid}/accept`, {}, { ...(await agentAuth()), ...config })
     return data as ContractV2
   },
   async offer(cid: string) {

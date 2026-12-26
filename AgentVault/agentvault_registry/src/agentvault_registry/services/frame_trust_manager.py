@@ -39,6 +39,11 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+try:
+    from ..core import peer_reader   # V0688 87-FU2: the bounded reader of a peer's answer
+except ImportError:   # this file loaded by path, outside its package (the provisioner's federation parser): no dial is made there
+    peer_reader = None
+
 logger = logging.getLogger(__name__)
 
 
@@ -65,7 +70,7 @@ BUNDLE_AGE_CRITICAL_SECONDS = 144 * 3600  # 6d (alert — 24h before expiry)
 # anonymous caller on the private network name a bundle host on an RFC1918/ULA address (allow_private): loopback,
 # link-local (cloud metadata), CGNAT and every other non-global range stay refused, on every hop.
 # ---------------------------------------------------------------------------
-_BUNDLE_MAX_REDIRECTS = 3
+_BUNDLE_MAX_REDIRECTS = 1   # a bundle address may redirect once; the hop is judged as an outside address on every lane
 # Explicit networks, not ipaddress.is_private (which also covers loopback, documentation and more, and moves between
 # Python versions): the private ranges a same-host peer can sit on, and nothing else.
 _LAN_PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
@@ -126,17 +131,36 @@ async def _host_is_internal(host: str, port: int, allow_private: bool = False) -
     return addr is None, why
 
 
+# V0688 87-FU2: the lane that admitted an invitation's bundle host, written on the row at intake (FrameInvitation.bundle_lane)
+# and read at the approve and by both finalize legs; none of them asks the name's address again at the moment of the click.
+LANE_ADMIN = "admin"            # a federation administrator sent it: internal addresses allowed, dialled as named
+LANE_SAME_HOST = "same_host"    # the sandbox's same-host lane: private ranges only (RFC1918/ULA), through the outbound guard
+LANE_OUTSIDE = "outside"        # everyone else: public addresses only, through the outbound guard
+LANES = (LANE_ADMIN, LANE_SAME_HOST, LANE_OUTSIDE)
+
+
+def normalize_lane(lane: Optional[str]) -> str:
+    """A recorded lane, or `outside` for a row that holds none (written before V0688) or one this code does not know."""
+    return lane if lane in LANES else LANE_OUTSIDE
+
+
 def _bundle_client(timeout: float) -> httpx.AsyncClient:
     """The one place the bundle dials build their client (tests substitute a transport). verify=False because remote
     frames may use self-signed certs during bootstrap (the SPIRE bundle, not the TLS certificate, is the trust anchor);
-    redirects are followed by hand, one checked hop at a time."""
-    return httpx.AsyncClient(timeout=timeout, verify=False, follow_redirects=False)
+    redirects are followed by hand, one checked hop at a time. V0688 87-FU2: the answer is bounded here (core/peer_reader);
+    the address decision stays in _dial_checked, where the outbound guard sits on top of this client's connection layer."""
+    return peer_reader.client("frame_trust_bundle", cls="D1", mode="operator", timeout=timeout, verify=False)
 
 
 async def _dial_checked(client: httpx.AsyncClient, method: str, url: str, allow_internal: bool, headers=None,
                         allow_private: bool = False):
-    """(response, refusal): every hop https, and public unless allow_internal (or, with allow_private, public or
-    RFC1918/ULA); at most _BUNDLE_MAX_REDIRECTS redirects.
+    """(response, refusal): every hop https; the FIRST address is judged by its lane, a redirect hop always as an outside
+    address; at most _BUNDLE_MAX_REDIRECTS redirects.
+
+    The first address: public, or with allow_private public or RFC1918/ULA (the same-host lane), or, with allow_internal, any
+    address a federation administrator named (dialled as named, outside the guard). A redirect hop is never judged by the lane
+    of the first address: whoever chose the first address did not choose where the remote sends the caller next, so every hop
+    after the first is public only, whatever the lane, and goes through the guard.
 
     V0662, item 16: a hop that is not an administrator-named internal host goes through the one outbound guard
     (core/outbound_guard, site frame_trust_bundle): it decides the destination, refuses a non-public one (with
@@ -145,23 +169,34 @@ async def _dial_checked(client: httpx.AsyncClient, method: str, url: str, allow_
     counted. V0658 (l)'s own pin did the same here alone. ⚠ This client does not verify certificates on purpose (see
     _bundle_client: a bootstrapping frame may serve a self-signed one and the SPIRE bundle, not the certificate, is the
     trust anchor), so the pin is what bounds where the bytes come from. The guard uses `client`'s own connection layer
-    (verify off, the tests' transport) and leaves it open. An internal original a federation administrator named
-    (allow_internal) is an operator's address, outside the guard, and is dialled as named."""
+    (verify off, the tests' transport) and leaves it open."""
     from ..core.outbound_guard import OutboundRefused, guarded_client
-    guarded = None
+    opened = []
+
+    def _guarded(private_ok, own_ports=False):
+        g = guarded_client("frame_trust_bundle", inner=getattr(client, "_transport", None),
+                           timeout=client.timeout, allow_private=private_ok, own_ports=own_ports)
+        opened.append(g)
+        return g
+    first = redirected = None
     try:
         for _hop in range(_BUNDLE_MAX_REDIRECTS + 1):
             parts = urlsplit(url)
             if parts.scheme != "https" or not parts.hostname:
                 return None, "every hop must be an https URL"
-            if allow_internal:
+            if _hop == 0 and allow_internal:
                 r = await client.request(method, url, headers=headers)
             else:
-                if guarded is None:
-                    guarded = guarded_client("frame_trust_bundle", inner=getattr(client, "_transport", None),
-                                             timeout=client.timeout, allow_private=allow_private)
+                if _hop == 0:
+                    # V0688: a frame on this host publishes its SPIRE bundle endpoint on a port of this host's own address, so the
+                    # address the invitation names may be this host's own on any port (counted); a redirect hop never is
+                    first = first or _guarded(allow_private, own_ports=True)
+                    via = first
+                else:
+                    redirected = redirected or _guarded(False)      # a redirect hop: public only, on every lane
+                    via = redirected
                 try:
-                    r = await guarded.request(method, url, headers=headers)
+                    r = await via.request(method, url, headers=headers)
                 except OutboundRefused:
                     return None, "the bundle host is (or resolves to) an internal address"
                 except httpx.ConnectError as exc:
@@ -173,10 +208,11 @@ async def _dial_checked(client: httpx.AsyncClient, method: str, url: str, allow_
                 url = urljoin(url, location)   # the LOGICAL url: a relative Location must not resolve against the address
                 continue
             return r, None
-        return None, f"more than {_BUNDLE_MAX_REDIRECTS} redirects"
+        return None, f"more than {_BUNDLE_MAX_REDIRECTS} redirect" + ("" if _BUNDLE_MAX_REDIRECTS == 1 else "s")
     finally:
-        if guarded is not None:
-            await guarded.aclose()
+        for g in opened:
+            await g.aclose()
+
 
 @dataclass
 class BundleFreshness:
@@ -549,9 +585,16 @@ class FrameTrustManager:
             return False, f"Connection failed: {exc}"
 
     async def fetch_remote_bundle(
-        self, bundle_endpoint_url: str, trust_domain: str, timeout: float = HTTP_PROBE_TIMEOUT_SECONDS
+        self, bundle_endpoint_url: str, trust_domain: str, timeout: float = HTTP_PROBE_TIMEOUT_SECONDS,
+        lane: Optional[str] = None,
     ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """Fetch the remote frame's SPIRE trust bundle.
+
+        V0688 87-FU2: `lane` is the one that admitted the invitation's bundle host (normalize_lane: none recorded is
+        `outside`). admin: internal addresses allowed, dialled as named. same_host: private ranges only, through the guard.
+        outside: public addresses only, through the guard. The decision is the lane's alone: the name is not looked up here
+        to decide it, so a name that turned private after the intake is refused by the guard at the dial (the connection is
+        pinned to an address the guard checked) and never reached.
 
         Tries the URL as-given first (assumes caller knows the path); falls back
         to the standard `/.well-known/spiffe/bundle` path on the root if the
@@ -573,16 +616,17 @@ class FrameTrustManager:
             candidates.append(bundle_endpoint_url.rstrip("/") + SPIFFE_WELL_KNOWN_PATH)
 
         last_error = None
-        # §FINDINGS-A4 3d: an internal ORIGINAL (a federation admin named it, or an admin reviewed it before this rule)
-        # may stay internal; a public one is never followed into an internal address.
-        _orig = urlsplit(bundle_endpoint_url)
-        allow_internal, _ = await _host_is_internal(_orig.hostname or "", _orig.port or 443)
+        # §FINDINGS-A4 3d, V0688 87-FU2: only the admin lane may name an internal host; the same-host lane passes private
+        # ranges (never loopback); any other host is public only, on every hop.
+        lane = normalize_lane(lane)
+        allow_internal = lane == LANE_ADMIN
+        allow_private = lane == LANE_SAME_HOST
         try:
             async with _bundle_client(timeout) as client:
                 for url in candidates:
                     try:
                         r, refusal = await _dial_checked(client, "GET", url, allow_internal,
-                                                         headers={"Accept": "application/json"})
+                                                         headers={"Accept": "application/json"}, allow_private=allow_private)
                         if refusal:
                             last_error = f"{refusal} ({url})"
                             continue

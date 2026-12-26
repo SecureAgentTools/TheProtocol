@@ -468,10 +468,9 @@ async def join_by_address(db: AsyncSession, actor: cs.Actor, address: str) -> Di
     vouching = await local_vouching(db, actor)           # Batch B P4: a room that asks for agent mTLS reads it; others ignore it
     if vouching is not None:
         body["member_mtls"] = vouching
-    import httpx
     try:
-        async with httpx.AsyncClient(**kwargs) as c:
-            r = await c.post(f"{target.rstrip('/')}/api/v1/federation/chat/rooms/join", headers=headers, json=body)
+        # V0688 87-FU2: the host is an allowed peer's (assert_peer_allowed), and the chat legs' client reads its answer bounded (A1)
+        r = await fed.peer_client(target, kwargs).post(f"{target.rstrip('/')}/api/v1/federation/chat/rooms/join", headers=headers, json=body)
     except Exception as e:  # noqa: BLE001
         raise cs.ChatError(502, f"the room's host registry could not be reached ({type(e).__name__}); you did not join")
     if r.status_code != 200:

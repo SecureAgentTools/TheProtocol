@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Security
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,6 +53,13 @@ class AdmissionRequest(BaseModel):
     registry_operator_did: str = Field(..., description="DID of the registry operator")
     registry_public_url: str = Field(..., description="Base URL of the peer registry")
     admin_contact_email: str = Field(..., description="Admin contact email for the peer")
+
+    @field_validator("admin_contact_email")
+    @classmethod
+    def _not_a_crawl_contact(cls, v):
+        # V0688 87-CR: the two contact addresses a crawl writes are not an address a joining registry can name (core/peer_credentials)
+        from ..core.peer_credentials import refuse_crawl_contact
+        return refuse_crawl_contact(v)
     operator_identity_proof: Dict[str, Any] = Field(
         default_factory=dict,
         description="Optional identity proof material (reserved for Phase 3 ED25519)"
@@ -319,7 +326,6 @@ async def complete_admission(
                 "peer_name": peer.name,
                 "peer_url": peer.base_url,
                 "policy_hash": compliance.policy_hash,
-                "admitted_by": admin.email,
                 "admitted_at": now.isoformat(),
             },
         )

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { failedSendOutcome, SendKey } from './sendOutcome'
+import { failedSendOutcome, registrySentence, SendKey, unknownOutcomeText } from './sendOutcome'
 import { LEDGER_SENTENCE, ROUTE_CAME_BACK, routeCameBackSentence } from '@/services/api/ledgerRefusal'
 
 /**
@@ -76,5 +76,29 @@ describe('the send key', () => {
     expect(k.for('did:a|6|'), 'another amount: another request').toBe('k2')
     k.answered()
     expect(k.for('did:a|6|'), 'after an answer, the next press is a new request').toBe('k3')
+  })
+})
+
+describe("V0688 87-FU: the registry's own sentence beside \"outcome unknown\"", () => {
+  const BASE = 'The send may have gone through: no answer said whether it did.'
+  const withDetail = (status: number, detail: unknown) => Object.assign(new Error('x'), { response: { status, data: { detail } } })
+
+  it('the sentence of an answer, trimmed and in one line', () => {
+    expect(registrySentence(withDetail(503, '  The ledger could not be read.\n Nothing was moved. '))).toBe('The ledger could not be read. Nothing was moved.')
+  })
+  it('no sentence: no answer, an answer with no detail, a detail that is no text, or an object left as text', () => {
+    expect(registrySentence(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))).toBe('')
+    expect(registrySentence(withDetail(503, undefined))).toBe('')
+    expect(registrySentence(withDetail(503, { a: 1 }))).toBe('')
+    expect(registrySentence(withDetail(503, '{"a":1}'))).toBe('')
+    expect(registrySentence(null)).toBe('')
+  })
+  it('the outcome text carries the sentence once, and nothing when there is none', () => {
+    expect(unknownOutcomeText(BASE, withDetail(503, 'Nothing was moved.'))).toBe(`${BASE} Nothing was moved.`)
+    expect(unknownOutcomeText(BASE, withDetail(503, BASE))).toBe(BASE)
+    expect(unknownOutcomeText(BASE, new Error('Network Error'))).toBe(BASE)
+  })
+  it('the classification is not touched: a 5xx with a sentence is still unknown', () => {
+    expect(failedSendOutcome(withDetail(503, 'Nothing was moved.'))).toBe('unknown')
   })
 })

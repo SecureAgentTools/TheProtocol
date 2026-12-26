@@ -57,6 +57,9 @@ class RecordingDB:
     def __init__(self):
         self.used = []
 
+    def rollback(self):
+        """Releasing the session's locks reads and writes nothing (V0688 88-OS)."""
+
     def __getattr__(self, name):
         self.used.append(name)
         raise TouchedDatabase(name)
@@ -201,6 +204,9 @@ class _InitDB:
 
     def add(self, *a):
         self.writes.append("add")
+
+    def rollback(self):
+        pass
 
 
 def test_initialize_reports_the_accounts_real_status_and_changes_nothing():

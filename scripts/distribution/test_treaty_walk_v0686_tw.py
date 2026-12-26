@@ -19,7 +19,9 @@ tw = importlib.util.module_from_spec(SPEC)
 sys.modules["treaty_walk"] = tw
 SPEC.loader.exec_module(tw)
 
-STEP_IDS = ["P0", "A0", "A1", "A2", "A3", "A4", "A5", "A8", "G1", "G2", "G3", "G4", "G5", "A6", "A6b", "G6", "A7a", "G6b", "A7", "G7", "G7b"]
+# the whole walk: what needs the treaty active, then the wind-down, then the end (V0687 87-GW: with the Guild's steps W0 to W16 among them)
+STEP_IDS = ["P0", "A0", "A1", "A2", "A3", "A4", "A5", "A8", "G1", "G2", "G3", "G4", "G5", "W0", "W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8",
+            "W9", "A6", "A6b", "G6", "W10", "A7a", "G6b", "A7", "G7", "G7b", "W11", "W12", "W13", "W14", "W15", "W16"]
 
 
 class Clock:
@@ -261,7 +263,9 @@ def test_every_route_the_real_rig_asks_is_a_documented_api_route():
     rig = src[src.index("class HttpRig"):src.index("# ── recorded answers")]
     routes = set(re.findall(r'["\'](/(?:api/v1|health)[^"\'{?]*)', rig))
     allowed_prefixes = ("/api/v1/auth/", "/api/v1/onboard/", "/api/v1/teg/", "/api/v1/a2a-payment/", "/api/v1/audit-grants", "/api/v1/audit-passport/",
-                        "/api/v1/admin/federation/partners", "/api/v1/developers/me/agents/", "/api/v1/notifications", "/api/v1/projections/supply-audit", "/api/v1/public/registry-config", "/health")
+                        "/api/v1/admin/federation/partners", "/api/v1/developers/me/agents/", "/api/v1/notifications", "/api/v1/projections/supply-audit", "/api/v1/public/registry-config", "/health",
+                        "/api/v1/guild/orders", "/api/v1/guild/network-board", "/api/v1/guild/cross-registry/proxy", "/api/v1/guild/my-credentials",
+                        "/api/v1/admin/guild/orders/", "/api/v1/admin/treaty/held/guild/", "/api/v1/admin/disputes/queue")
     assert routes and all(r.startswith(allowed_prefixes) for r in routes), sorted(r for r in routes if not r.startswith(allowed_prefixes))
 
 
@@ -754,7 +758,7 @@ def test_a_stop_after_the_first_withdrawal_says_plainly_that_the_treaty_is_left_
 def test_the_command_line_against_recorded_answers(capsys, tmp_path):
     rep = tmp_path / "report.md"
     assert tw.main(["--recorded", "--report", str(rep)]) == 0
-    assert "summary: PASS 21, FAIL 0, NOT MEASURED 0, not run 0" in capsys.readouterr().out
+    assert "summary: PASS 38, FAIL 0, NOT MEASURED 0, not run 0\n" in capsys.readouterr().out
     text = rep.read_text()
     assert "expected:" in text and "got:" in text and "undone:" in text
 
@@ -782,14 +786,15 @@ def test_a_gate_waits_for_an_ordinary_payment_before_the_wind_down_tokens_are_as
     assert any("waited" in l and "an ordinary payment at A is authorized again" in l for l in lines)       # the seconds are printed, not only kept
 
 
-def test_the_gate_gives_up_after_the_window_and_the_walk_withdraws_nothing():
-    w, rig, _ = walk(rig=tw.ModelRig(restart_lag=1000), stop_on_fail=True)
+@pytest.mark.parametrize("acts,first", [(("a2a", "audit_grants"), "A6"), (tw.ACTS, "W9")])
+def test_the_gate_gives_up_after_the_window_and_the_walk_withdraws_nothing(acts, first):
+    w, rig, _ = walk(rig=tw.ModelRig(restart_lag=1000), stop_on_fail=True, acts=acts)
     gate = [x for x in w.waits if x["label"].startswith("an ordinary payment at A is authorized again")]
     assert len(gate) == 1 and not gate[0]["ok"] and gate[0]["limit"] == 240.0 and 230 <= gate[0]["seconds"] <= 250
     r = {x["id"]: x for x in w.results}
-    assert r["A6"]["verdict"] == tw.NOT_MEASURED and "B has NOT withdrawn" in r["A6"]["note"]
+    assert r[first]["verdict"] == tw.NOT_MEASURED and "B has NOT withdrawn" in r[first]["note"]
     assert rig.opted[rig.B] and rig.treaty == "active"                    # nothing irreversible was done to the treaty
-    assert w.stopped and w.stopped.startswith("A6")
+    assert w.stopped and w.stopped.startswith(first)
 
 
 def test_the_probe_token_of_the_gate_is_released_at_once_and_not_kept_for_the_undoing():

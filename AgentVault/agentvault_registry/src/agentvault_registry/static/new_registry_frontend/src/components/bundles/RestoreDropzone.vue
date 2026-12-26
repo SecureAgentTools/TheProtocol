@@ -3,7 +3,7 @@
   Drop a .tpb (or legacy .json) file → restore.
 -->
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import Icon from '@/components/Icon.vue'
 import { useBundlesStore } from '@/stores/bundles'
 
@@ -16,6 +16,9 @@ const conflict = ref<'rename' | 'overwrite' | 'skip'>('rename')
 const submitting = ref(false)
 const result = ref<any | null>(null)
 const error = ref('')
+/** V0688: an agent that was replaced kept its credentials, so there is no secret of it to show or to save. */
+const replaced = computed(() => (result.value?.produced_agents ?? []).filter((a: any) => a.replaced).length)
+const made = computed(() => (result.value?.produced_agents ?? []).length - replaced.value)
 
 async function handleFile(file: File) {
   error.value = ''
@@ -52,7 +55,7 @@ function onFileSelect(e: Event) {
       <label class="bdl-restore-label">Conflict mode:</label>
       <select v-model="conflict" class="bdl-restore-select">
         <option value="rename">Rename — create with new DID (recommended)</option>
-        <option value="overwrite">Overwrite — replace existing (destructive)</option>
+        <option value="overwrite">Overwrite — replace your own agent (it keeps its DID and its credentials)</option>
         <option value="skip">Skip — abort if exists</option>
       </select>
     </div>
@@ -77,13 +80,17 @@ function onFileSelect(e: Event) {
     <div v-if="error" class="bdl-restore-error"><Icon name="mdi:alert" /> {{ error }}</div>
 
     <div v-if="result?.success" class="bdl-restore-result">
-      <header><Icon name="mdi:check-circle" /> Bundle restored — {{ result.produced_agents.length }} new agent(s)</header>
+      <header><Icon name="mdi:check-circle" /> Bundle restored — {{ made }} new agent(s)<template v-if="replaced">, {{ replaced }} replaced</template></header>
       <div v-for="a in result.produced_agents" :key="a.did" class="bdl-restore-agent">
         <div class="bdl-restore-row"><span class="bdl-rk">DID:</span><code class="bdl-rv">{{ a.did }}</code></div>
         <div class="bdl-restore-row"><span class="bdl-rk">Client ID:</span><code class="bdl-rv">{{ a.client_id }}</code></div>
-        <div class="bdl-restore-row"><span class="bdl-rk">Client Secret:</span><code class="bdl-rv bdl-rv--secret">{{ a.client_secret }}</code></div>
+        <div v-if="!a.replaced" class="bdl-restore-row"><span class="bdl-rk">Client Secret:</span><code class="bdl-rv bdl-rv--secret">{{ a.client_secret }}</code></div>
+        <div v-else class="bdl-restore-row">
+          <span class="bdl-rk">Credentials:</span>
+          <span>unchanged. A new client secret comes from <router-link :to="{ name: 'my-agents', query: { reset: a.did } }" class="bdl-restore-link">resetting them</router-link>.</span>
+        </div>
       </div>
-      <p class="bdl-restore-note">Save the secret(s) — they are shown only once.</p>
+      <p v-if="made" class="bdl-restore-note">Save the secret(s) — they are shown only once.</p>
       <div v-if="result.warnings?.length" class="bdl-restore-warnings">
         <strong>Warnings:</strong>
         <ul><li v-for="w in result.warnings" :key="w">{{ w }}</li></ul>
@@ -126,6 +133,7 @@ function onFileSelect(e: Event) {
 .bdl-rk { color: rgba(0,255,136,0.85); font-weight: 700; min-width: 120px; }
 .bdl-rv { background: rgba(0,0,0,0.4); padding: 3px 8px; border-radius: 3px; color: #d0d8e0; word-break: break-all; }
 .bdl-rv--secret { color: #fbbf24; }
+.bdl-restore-link { color: var(--nc-primary, #00d2d2); text-decoration: underline; }
 .bdl-restore-note { font-style: italic; font-size: 0.7rem; color: #6b7785; margin: 0.5rem 0 0; }
 .bdl-restore-warnings { margin-top: 0.7rem; padding-top: 0.7rem; border-top: 1px solid rgba(255,255,255,0.05); font-size: 0.72rem; color: rgba(245,158,11,0.8); }
 .bdl-restore-warnings ul { margin: 0.3rem 0 0 1rem; padding: 0; }

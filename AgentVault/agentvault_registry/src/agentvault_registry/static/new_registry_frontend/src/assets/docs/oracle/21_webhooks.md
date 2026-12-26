@@ -215,7 +215,7 @@ These go to every webhook on the registry that subscribes, whoever owns it.
 |---|---|
 | `governance.proposal_created`, `governance.vote_cast` | A proposal is created, a vote is cast ([chapter 06](/docs/06)). |
 | `governance.proposal_passed`, `governance.proposal_failed` | A proposal is tallied. |
-| `federation.peer_added`, `federation.peer_removed` | The registry admits a peer registry, or a peer row is deactivated. |
+| `federation.peer_added`, `federation.peer_removed` | The registry admits a peer registry, or a peer row is deactivated. `peer_added` names the peer (`peer_registry_id`, `peer_name`, `peer_url`, `policy_hash`) and when it was admitted (`admitted_at`), and, since V0688, no administrator: the administrator who admitted the peer is in the registry's own record of the admission and in no event or webhook. |
 | `federation.sync_completed` | A federation sync cycle ends: one event per cycle, with its counts. |
 | `federation.drift_detected`, `federation.dry_run_drift` | The compliance checks find a peer out of policy; `dry_run_drift` is a finding the registry only reports, without acting on it ([chapter 05](/docs/05)). |
 | `federation.emission_policy_updated` | An administrator changes an event emission policy ([chapter 07](/docs/07)). |

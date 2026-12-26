@@ -9,10 +9,12 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from agentvault_registry.background_tasks import reactor_helpers
 from agentvault_registry.core.peer_credentials import PeerAddress
+from tests import _peer_reader_fakes as fakes
 
 
 class _FakePeer:
@@ -188,27 +190,15 @@ async def test_post_federation_admin_uses_svid_client_spiffe_id(monkeypatch):
     sent_headers = {}
     sent_url = None
 
-    class FakeResp:
-        status = 200
-        async def text(self):
-            return ""
-        async def json(self):
-            return {"status": "blocked", "blocklist_size": 1}
-        async def __aenter__(self):
-            return self
-        async def __aexit__(self, *a):
-            return False
-
-    fake_session = MagicMock()
-    def post(url, headers=None, json=None):
+    def handler(request: httpx.Request) -> httpx.Response:
         nonlocal sent_url
-        sent_url = url
-        sent_headers.update(headers or {})
-        return FakeResp()
-    fake_session.post = post
+        sent_url = str(request.url)
+        sent_headers.update(request.headers)
+        return httpx.Response(200, json={"status": "blocked", "blocklist_size": 1})
 
+    # the post is read through the bounded reader (class A1): the real reader over a fake connection layer
     with patch("agentvault_registry.identity.svid_client.svid_client", fake_svid), \
-         patch.object(reactor_helpers, "_get_session", return_value=fake_session):
+         patch.object(reactor_helpers.peer_reader, "client", fakes.stand_in(handler)):
         result = await reactor_helpers._post_federation_admin(
             PeerAddress("http://peer:8000", _FakePeer(1, "Peer", "http://peer:8000")),
             "/api/v1/federation/admin/agents/did/block",
@@ -218,6 +208,6 @@ async def test_post_federation_admin_uses_svid_client_spiffe_id(monkeypatch):
         )
 
     assert result == {"status": "blocked", "blocklist_size": 1}
-    assert sent_headers["X-Federation-Secret"] == "secret-xyz"
-    assert sent_headers["X-Federation-SPIFFE-ID"] == "spiffe://sandbox-a.test/registry"
+    assert sent_headers["x-federation-secret"] == "secret-xyz"
+    assert sent_headers["x-federation-spiffe-id"] == "spiffe://sandbox-a.test/registry"
     assert sent_url == "http://peer:8000/api/v1/federation/admin/agents/did/block"

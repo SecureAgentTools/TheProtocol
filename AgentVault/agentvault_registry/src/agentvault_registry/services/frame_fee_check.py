@@ -10,8 +10,9 @@ the charge and this approve all ask.
 The card is read from the host the invitation names for its federation lane, over https on the public port, with no
 credential, no redirect and a size cap. It counts only when its own signature verifies (services/registry_card_verify:
 the same verifier the directory uses) against the key set of that host. A card that cannot be read or verified is not a
-refusal here ("could not verify" is not "invalid"): the answer says the check was not made and why, and the frame's card
-is judged again by every pull afterwards (the compliance monitor). A card that verifies and declares a number outside
+refusal here ("could not verify" is not "invalid"): the answer says the check was not made and why. Nothing compares the
+frame's fees with the limits again after the approve: the compliance monitor records the first policy hash it sees and
+flags a later change of that hash, which is a different question. A card that verifies and declares a number outside
 the limits is refused, with the setting, the allowed number and whose limit it is.
 
 Note for readers of the card: `fees.intra_registry` and `policy.declared_params` are not among the card's signed paths
@@ -20,6 +21,7 @@ untouched in transit; the fetch itself is over TLS from the frame's own host.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
@@ -27,6 +29,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from ..core import outbound_guard
 from ..core.base_network_params import KIND_NONE, fee_limits
 from .federation_policy_validator import fee_limit_problems
 from .registry_card_verify import verify_registry_card
@@ -37,6 +40,8 @@ CARD_PATH = "/.well-known/registry-card.json"
 JWKS_PATH = "/.well-known/registry-jwks.json"
 MAX_BYTES = 1_000_000
 TIMEOUT_SECONDS = 8.0
+TOTAL_SECONDS = 12.0       # V0688 87-FU: both documents together; the 8 s above is each phase of a request
+SITE = "frame_fee_check"
 
 
 def declared_fee_docs(card: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
@@ -69,12 +74,21 @@ def card_fee_problems(card: Dict[str, Any], limits=None) -> List[str]:
 
 
 async def _get_json(client: httpx.AsyncClient, url: str) -> Any:
-    resp = await client.get(url, headers={"Accept": "application/json"})
-    if resp.status_code != 200:
-        raise ValueError(f"{url} answered HTTP {resp.status_code}")
-    if len(resp.content or b"") > MAX_BYTES:
-        raise ValueError(f"{url} answered more than {MAX_BYTES} bytes")
-    return json.loads(resp.content.decode("utf-8"))
+    """One document, read as it arrives and counted: the read stops at MAX_BYTES (V0688 87-FU: the cap was applied after the whole body, gunzipped, was
+    already in memory)."""
+    async with client.stream("GET", url, headers={"Accept": "application/json"}) as resp:
+        if resp.status_code != 200:
+            raise ValueError(f"{url} answered HTTP {resp.status_code}")
+        buf = bytearray()
+        async for chunk in resp.aiter_bytes():
+            buf += chunk
+            if len(buf) > MAX_BYTES:
+                raise ValueError(f"{url} answered more than {MAX_BYTES} bytes")
+    return json.loads(bytes(buf).decode("utf-8"))
+
+
+async def _both(http: httpx.AsyncClient, base: str) -> Tuple[Any, Any]:
+    return await _get_json(http, base + CARD_PATH), await _get_json(http, base + JWKS_PATH)
 
 
 async def joining_frame_fee_check(federation_endpoint_url: str, *, client: Optional[httpx.AsyncClient] = None
@@ -89,10 +103,14 @@ async def joining_frame_fee_check(federation_endpoint_url: str, *, client: Optio
         return [], "the invitation names no host for the frame"
     base = f"https://{host}"
     own = client is None
-    http = client or httpx.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False)
+    # V0688 87-FU: the host comes from the invitation, which anyone may create: the guarded client decides every address it dials (the guard counts its
+    # refusals under this site), and one limit covers both documents together, not a time per phase of each
+    http = client or outbound_guard.guarded_client(SITE, timeout=TIMEOUT_SECONDS)
     try:
-        card = await _get_json(http, base + CARD_PATH)
-        jwks = await _get_json(http, base + JWKS_PATH)
+        card, jwks = await asyncio.wait_for(_both(http, base), timeout=TOTAL_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning("[frame_fee_check] the card of %s was not read within %g s", host, TOTAL_SECONDS)
+        return [], f"the frame's card was not read (TimeoutError: no answer within {TOTAL_SECONDS:g} s in all)"
     except Exception as e:  # noqa: BLE001 - a frame that cannot show its card is not refused for it
         logger.warning("[frame_fee_check] the card of %s was not read: %s", host, e)
         return [], f"the frame's card was not read ({type(e).__name__}: {e})"

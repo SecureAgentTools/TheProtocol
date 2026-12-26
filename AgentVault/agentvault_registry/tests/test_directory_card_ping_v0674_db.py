@@ -225,7 +225,7 @@ def test_the_ping_goes_to_the_index_s_ping_path_and_the_answer_is_read_back(monk
         if "index-a" in str(request.url):
             return httpx.Response(403, json={"detail": "this ping is not signed by Sandbox Beta's card key (signature invalid)"})
         return httpx.Response(202, json={"scheduled": True, "registry": "Sandbox Beta"})
-    monkeypatch.setattr(public_directory, "_client_kwargs", lambda url: {"transport": httpx.MockTransport(handler)})
+    monkeypatch.setattr(public_directory, "_client_kwargs", lambda url: {"inner": httpx.MockTransport(handler)})
     env = {"ping": {"kind": dp.KIND}, "signature": {"kid": "k", "value": "v"}}
     assert asyncio.run(dp.post_ping(IDX_A + "/", env)) == (403, "this ping is not signed by Sandbox Beta's card key (signature invalid)")
     assert asyncio.run(dp.post_ping(IDX_B, env)) == (202, {"scheduled": True, "registry": "Sandbox Beta"})
@@ -238,7 +238,7 @@ def test_an_unreachable_index_is_named_not_raised(monkeypatch):
 
     def handler(request):
         raise httpx.ConnectError("refused")
-    monkeypatch.setattr(public_directory, "_client_kwargs", lambda url: {"transport": httpx.MockTransport(handler)})
+    monkeypatch.setattr(public_directory, "_client_kwargs", lambda url: {"inner": httpx.MockTransport(handler)})
     assert asyncio.run(dp.post_ping(IDX_A, {"ping": {}, "signature": {}})) == (None, "unreachable: ConnectError")
 
 

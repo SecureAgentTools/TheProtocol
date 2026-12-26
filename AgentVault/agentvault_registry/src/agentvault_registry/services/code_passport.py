@@ -413,6 +413,10 @@ async def accept(db: Any, peer_spiffe: str, act: str, body: Dict[str, Any]) -> T
         await verify_devcard_envelope(db, p["agent_did"], env, home_hint=home)
     except PassportError as e:
         return _out((403, "card_signature", f"the card does not verify against {home}'s published keys: {getattr(e, 'detail', e)}"))
+    from . import agent_home
+    unhomed = await agent_home.refusal_for(db, peer_spiffe, p["agent_did"], route="code-passport-act")   # V0688 88-WA: the card's agent is the presenter's
+    if unhomed:
+        return _out(unhomed)
     c = await _contributor(db, bound, p)
     await apply_standing(db, c, p["standing"], cause=f"card_{p['standing']}")
     await db.commit()

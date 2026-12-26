@@ -60,6 +60,7 @@ def _wire_http(monkeypatch, outcome):
                         lambda t: ({"timeout": 15.0, "cert": ("svid.pem", "svid.key")},
                                    {"X-Federation-Secret": "s", "X-Federation-SPIFFE-ID": "spiffe://x/service/registry"}))
     monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(guild.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: _Client(**cfg))
     return seen
 
 

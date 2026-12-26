@@ -492,7 +492,10 @@ class ForceUnstakeService:
                     "reason": treasury_reason,
                     **named,
                 },
-                idempotency_key=f"force_unstake:{action_ref}:{agent_did}"
+                # V0688 87-FU: a release an administrator makes by hand has no action or slash of its own, so its event is keyed by the
+                # release (`key`); keyed by the administrator and the agent alone, a second release of the same pair sent no event
+                idempotency_key=(f"force_unstake:{action_ref}:{agent_did}" if (enforcement_action_id or slash_ref)
+                                 else f"force_unstake:{key}:{agent_did}")
             )
         except Exception as e:
             # Event emission failure is non-fatal — DB transaction already committed

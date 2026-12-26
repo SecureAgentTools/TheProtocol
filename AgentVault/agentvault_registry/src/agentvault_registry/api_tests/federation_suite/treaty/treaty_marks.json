@@ -1,0 +1,902 @@
+{
+ "schema": "theprotocol.treaty_suite.marks/v1",
+ "about": "87-TS: for every check of the federation suite that uses both sides, what it means between two networks that have a treaty. own: reads what a registry says about itself; works: the act is open under a treaty; refused: the act is not open (a row of the refused table measures it); one_network: it asks something that only exists inside one network; not_measured: could not be measured here, named with the reason.",
+ "marks": {
+  "a2a_payment/a2a_payment_endpoint_routing_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "admin_dashboard/admin_dashboard_envelope_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "admin_event_search/admin_broadcasts_overview_envelope": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "admin_funding/admin_funding_all_history_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "admin_funding/admin_funding_compliance_overview": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "admin_funding/admin_funding_pending_queue_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "admin_health_modes/admin_health_simple_envelope": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "agent_card_lifecycle/agent_health_status_readable_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "agent_card_lifecycle/agent_locations_trusted_registries_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "attestation_subsystem/attestation_analytics_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "attestation_subsystem/attestation_health_endpoint_returns_status": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "broken_machine_overlay/flare_celebration_seen_at_field_present": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "broken_machine_overlay/registry_card_endpoints_block_exposes_federation_endpoints": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "bundle_marketplace/featured_bundles_published_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "bundle_marketplace/pipeline_templates_catalog_published": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "bundle_subsystem/agent_builder_templates_listed": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "bundle_subsystem/agent_templates_catalog_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "bundle_subsystem/featured_bundles_listed_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "chat_federation/chat_changes_archive_and_close": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_changes_edit_and_take_back": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_changes_reactions_and_pins": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_g1_a_developer_is_one_principal_to_a_peer": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_g1_block_is_silent_on_both_legs": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_g1_owner_join_asks_consent_then_shows": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_g1_round_trip_a_reply_accepts_the_knock": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_lane_parameter_is_validated_and_echoed": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "chat_federation/chat_latency_cross_frame_under_traffic": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_rooms_a_request_waits_for_the_owner": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_rooms_an_outsider_joins_posts_is_muted_and_removed": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_rooms_mtls_rule_a_lapse_is_refused_and_the_rule_off_restores_the_held_seat": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_rooms_mtls_rule_seats_an_agent_with_an_identity_and_holds_one_without": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/chat_threads_do_not_leak_across_frames": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cloud_op_self_introspection/cloud_op_self_logs_per_cloudop": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "cloud_op_self_introspection/operator_lifecycle_per_cloudop_self_view": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "cloud_op_self_introspection/operator_portal_self_status_per_cloudop": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "contracts_xframe/contract_rail_the_legacy_peer_routes_are_retired_and_the_tools_act_as_the_caller": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "contracts_xframe/xframe_contract_the_provider_acts_as_itself_and_hears_the_release": {
+   "mark": "refused",
+   "reason": "the act is switched off at the treaty (TREATY_CONTRACTS_MODE off): its first step, the offer to an agent of the other network, is refused and the answer names that network (87-TC); with the act on that offer crosses and the check runs against a real counterpart"
+  },
+  "cross_frame_balance/eventstore_ingests_a_driven_event_on_both_frames": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_frame_balance/fee_collector_non_negative_both_frames": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_frame_balance/treasury_supply_invariant_both_frames": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_frame_economic_flows/bridge_aggregate_readable_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_frame_economic_flows/cross_cloud_op_transfer_alpha_to_delta": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "cross_frame_economic_flows/cross_cloud_op_transfer_delta_to_alpha": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "cross_frame_economic_flows/federation_sync_peers_visible_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_frame_economic_flows/fee_collector_balance_readable_post_transfers": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_frame_economic_flows/sandbox_cloud_op_peer_registries_full_set": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "cross_frame_economic_flows/treasury_aggregate_balance_present_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_frame_money/cross_frame_transfer_moves_money_across_frames_and_is_evented": {
+   "mark": "one_network",
+   "reason": "the other network's agent cards and mirrors do not arrive here: there is no card pull across roots",
+   "doors": [
+    "registry GET /api/v1/federation/agent-cards",
+    "registry GET /api/v1/federation/registry-cards"
+   ]
+  },
+  "cross_frame_value_movement/event_store_balances_populated_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_frame_value_movement/event_store_recent_returns_event_stream": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_frame_value_movement/event_store_stats_liveness_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_frame_value_movement/event_store_stats_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_registry_events/broadcast_overview_aggregate_readable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_registry_events/broadcast_propagation_cross_frame_mainframes": {
+   "mark": "one_network",
+   "reason": "the event store holds no cross-frame peer for the other root",
+   "doors": [
+    "store GET /api/v1/admin/cross-frame-peers",
+    "store GET /api/v1/events/foreign"
+   ]
+  },
+  "cross_registry_events/event_emission_policies_readable_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_registry_events/federation_drift_scan_status_consistent": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "cross_registry_events/federation_local_events_readable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "developer_quota/admin_developers_listing_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "developer_quota/auth_registration_config_published": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "developer_signing/my_developer_profile_envelope": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "developer_signing/my_signing_keys_inventory_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "developer_signing/well_known_dev_jwks_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "discovery_cards/card_read_states_the_bond_its_home_holds_and_never_an_owners_claim": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "discovery_public_surface/agent_cards_listing_paginated_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "discovery_public_surface/agent_templates_catalog_published": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "discovery_public_surface/downloads_manifest_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "discovery_public_surface/public_registry_config_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "disputes_xframe/xframe_settlement_the_home_approves_and_the_origin_pays": {
+   "mark": "not_measured",
+   "reason": "its approve path slashes the run's own throwaway and moves units, so it runs only on a target that is torn down after its run (MCP_TESTER_EPHEMERAL_TARGET=true, the nightly pair); the standing treaty network is not one. Measurable only on an ephemeral pair, which is a pair of one network."
+  },
+  "disputes_xframe/xframe_settlement_the_home_rejects_and_nothing_moves": {
+   "mark": "refused",
+   "reason": "the act is switched off at the treaty (TREATY_CONTRACTS_MODE off): its first step, the offer to an agent of the other network, is refused and the answer names that network (87-TC); with the act on that offer crosses and the check runs against a real counterpart"
+  },
+  "distributed_economic_state/bridge_aggregate_readable_per_frame_distributed_state": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "distributed_economic_state/event_store_balances_match_circulating": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "distributed_economic_state/fee_collector_info_visible_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "distributed_economic_state/network_stats_per_frame_distinct": {
+   "mark": "not_measured",
+   "reason": "reads all four registries of the pair (two frames and their two operators) and requires the other network's operator, so it cannot start; what it reads is also true of each frame alone. Measurable on the two frames if the check is split so that the operator half is optional."
+  },
+  "distributed_economic_state/supply_audit_consistent_across_admins": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "distributed_economic_state/supply_invariant_holds_on_all_eventstores": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "distributed_economic_state/treasury_aggregate_readable_on_both_mainframes": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "eigentrust_propagation/reputation_rankings_listed_per_mainframe": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "email_pipeline/email_templates_inventory_non_empty": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "enforcement_policy/enforcement_policy_active_with_version": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "enforcement_propagation/enforcement_agent_status_endpoint_reachable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "enforcement_propagation/enforcement_pending_readable_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "enforcement_propagation/enforcement_policy_readable_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "enforcement_propagation/ironhand_identities_readable_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "event_emission_policy/emission_policies_inventory_size": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "eventstore_observability/eventstore_recent_events_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_admin_lifecycle/admin_dashboard_reachable_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_admin_lifecycle/cloud_op_listing_per_mainframe": {
+   "mark": "one_network",
+   "reason": "asks for the other frame as a listed, licensed peer of one network (peer table, licence list, card cache, operator list, event store peer): a partner is not a peer of the network",
+   "doors": [
+    "registry GET /api/v1/federation/peers",
+    "store GET /api/v1/admin/federation-operators"
+   ]
+  },
+  "federation_admin_lifecycle/federation_self_health_check_returns_ok": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_caller_binding/federation_caller_speaks_only_for_itself": {
+   "mark": "not_measured",
+   "reason": "reads a registry's database by docker exec, and the console holds no Docker socket (a frame shaped like production). Measurable from the host: the stack side of 87-TS can run it with docker exec on both registries."
+  },
+  "federation_caller_binding/teg_admin_is_scoped_for_a_peer_frame": {
+   "mark": "not_measured",
+   "reason": "runs python inside the other network's registry container by docker exec, and the console holds no Docker socket. Measurable from the host, like federation_caller_speaks_only_for_itself."
+  },
+  "federation_discovery/agent_locations_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_discovery/agent_locations_trusted_registries_populated": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_discovery/federation_health_check_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_discovery/federation_network_stats_present_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_discovery/federation_policy_compliance_read_by_a_peer": {
+   "mark": "one_network",
+   "reason": "the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry GET /api/v1/federation/policy-compliance"
+   ]
+  },
+  "federation_discovery/federation_registry_cards_endpoint_reachable_per_frame": {
+   "mark": "one_network",
+   "reason": "the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry GET /api/v1/federation/registry-cards"
+   ]
+  },
+  "federation_discovery/federation_sync_status_read_by_a_peer": {
+   "mark": "one_network",
+   "reason": "the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry GET /api/v1/federation/sync-status"
+   ]
+  },
+  "federation_governance/federation_compliance_enforcement_mode_consistent": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_governance/federation_compliance_events_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_governance/federation_peers_listed_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_handshake/cloud_op_sees_parent_mainframe_as_peer": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "federation_handshake/event_store_cross_frame_peers_active": {
+   "mark": "one_network",
+   "reason": "asks for the other frame as a listed, licensed peer of one network (peer table, licence list, card cache, operator list, event store peer): a partner is not a peer of the network",
+   "doors": [
+    "store GET /api/v1/admin/cross-frame-peers"
+   ]
+  },
+  "federation_handshake/event_store_federation_operators_populated": {
+   "mark": "one_network",
+   "reason": "asks for the other frame as a listed, licensed peer of one network (peer table, licence list, card cache, operator list, event store peer): a partner is not a peer of the network",
+   "doors": [
+    "store GET /api/v1/admin/federation-operators"
+   ]
+  },
+  "federation_handshake/federation_compliance_overview_clean": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_handshake/federation_info_present_on_all_registries": {
+   "mark": "not_measured",
+   "reason": "reads all four registries of the pair (two frames and their two operators) and requires the other network's operator, so it cannot start; what it reads is also true of each frame alone. Measurable on the two frames if the check is split so that the operator half is optional."
+  },
+  "federation_handshake/federation_topology_overview_readable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_handshake/registry_card_wellknown_consistent_across_sandbox": {
+   "mark": "not_measured",
+   "reason": "reads all four registries of the pair (two frames and their two operators) and requires the other network's operator, so it cannot start; what it reads is also true of each frame alone. Measurable on the two frames if the check is split so that the operator half is optional."
+  },
+  "federation_licence_certificates/fedlicence_card_signs_its_licence_leaves": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_licence_certificates/fedlicence_genesis_list_verifies_under_its_root_key": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_licence_certificates/fedlicence_issue_refuses_a_frame_licence_it_cannot_grant": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_licence_certificates/fedlicence_peer_accepts_the_genesis_list": {
+   "mark": "one_network",
+   "reason": "asks for the other frame as a listed, licensed peer of one network (peer table, licence list, card cache, operator list, event store peer): a partner is not a peer of the network",
+   "doors": [
+    "registry GET /api/v1/federation/licence/mine",
+    "registry GET /api/v1/federation/peers"
+   ]
+  },
+  "federation_licence_certificates/fedlicence_peer_envelope_carries_our_verdict": {
+   "mark": "one_network",
+   "reason": "the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry GET /api/v1/federation/licence/mine",
+    "registry GET /api/v1/federation/licence/verdicts"
+   ]
+  },
+  "federation_licence_certificates/fedlicence_public_lookup_refuses_an_unknown_hash": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_license_lifecycle/federation_compliance_enforcement_mode_readable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_license_lifecycle/federation_compliance_overview_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_license_lifecycle/federation_licenses_listed_per_mainframe": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_lifecycle/cloud_op_my_federation_registrations_readable": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "federation_lifecycle/cloud_op_self_lifecycle_readable": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "federation_lifecycle/cloud_op_self_status_readable": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "federation_lifecycle/federation_license_drifts_readable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_lifecycle/federation_license_listed_on_mainframes": {
+   "mark": "one_network",
+   "reason": "asks for the other frame as a listed, licensed peer of one network (peer table, licence list, card cache, operator list, event store peer): a partner is not a peer of the network",
+   "doors": [
+    "registry GET /api/v1/federation/licence/mine",
+    "store GET /api/v1/admin/federation-operators"
+   ]
+  },
+  "federation_lifecycle/operator_lifecycle_overview_readable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "federation_mechanisms/enforcement_state_reaches_the_peer_mirror_within_one_sync_and_lifts": {
+   "mark": "one_network",
+   "reason": "the other network's agent cards and mirrors do not arrive here: there is no card pull across roots",
+   "doors": [
+    "registry GET /api/v1/federation/agent-cards",
+    "registry GET /api/v1/federation/registry-cards"
+   ]
+  },
+  "federation_mechanisms/federation_elevation_reaches_the_peer_floor": {
+   "mark": "one_network",
+   "reason": "federal ballots are a matter of one network's peers voting",
+   "doors": [
+    "registry POST /api/v1/federation/governance/ballots",
+    "registry GET /api/v1/federation/governance/open",
+    "store POST /api/v1/federation-governance/propose",
+    "store POST /api/v1/federation-governance/proposals/treatysuite0/ballots"
+   ]
+  },
+  "federation_mechanisms/governance_policy_change_applies_at_home_and_the_peer_reads_the_new_hash": {
+   "mark": "one_network",
+   "reason": "asks for the other frame as a listed, licensed peer of one network (peer table, licence list, card cache, operator list, event store peer): a partner is not a peer of the network",
+   "doors": [
+    "registry GET /api/v1/federation/policy-compliance",
+    "ledger GET /api/v1/governance/policies/active"
+   ]
+  },
+  "federation_mechanisms/peer_trust_counters_move_on_both_sides_after_one_settlement": {
+   "mark": "one_network",
+   "reason": "the other network's agent cards and mirrors do not arrive here: there is no card pull across roots",
+   "doors": [
+    "registry GET /api/v1/federation/agent-cards",
+    "registry GET /api/v1/federation/registry-cards"
+   ]
+  },
+  "federation_mechanisms/unlisting_reaches_the_peer_mirror_within_one_sync_and_relists": {
+   "mark": "one_network",
+   "reason": "the other network's agent cards and mirrors do not arrive here: there is no card pull across roots",
+   "doors": [
+    "registry GET /api/v1/federation/agent-cards",
+    "registry GET /api/v1/federation/registry-cards"
+   ]
+  },
+  "federation_pull_sync/discover_agents_lists_federated_agents": {
+   "mark": "not_measured",
+   "reason": "reads all four registries of the pair (two frames and their two operators) and requires the other network's operator, so it cannot start; what it reads is also true of each frame alone. Measurable on the two frames if the check is split so that the operator half is optional."
+  },
+  "federation_pull_sync/federation_agent_cards_endpoint_reachable": {
+   "mark": "one_network",
+   "reason": "the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry GET /api/v1/federation/agent-cards"
+   ]
+  },
+  "federation_pull_sync/federation_registries_listed_from_cloudop": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "fee_collector_accumulation/eventstore_balances_lists_agents": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "fee_collector_accumulation/fee_collector_balance_field_present": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "fee_collector_accumulation/treasury_aggregate_supply_audit_delta_zero": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "fiat_onramp_public/fiat_tiers_published_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "flare_subsystem/achievement_catalog_includes_flare_unlocks": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "flare_subsystem/admin_fiat_flares_lists_grants": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "flare_subsystem/agent_flare_lookup_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "flare_subsystem/developer_flare_endpoint_returns_full_state": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "flare_subsystem/developer_flare_tier_present_per_mainframe": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "fx_route_settlement/fx_route_parked_funds_have_a_resolver": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "governance_proposal_cycle/governance_proposals_listed_with_all_filter": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "guild_federation/guild_network_board_polls_peers": {
+   "mark": "refused",
+   "reason": "asks each side's Guild board how many registries it polled and wants at least one on both: a one-frame partner network polls none while the Guild act is off (and exactly the partner's frame while it is on), so the check cannot pass as it is; the row guild/board_polls_peers reads the same count on both sides against what the Guild act says"
+  },
+  "guild_federation/guild_network_board_surfaces_remote_orders_with_origin_currency": {
+   "mark": "refused",
+   "reason": "Guild work across networks is off (TREATY_GUILD_MODE off): the board shows no remote order"
+  },
+  "guild_federation/guild_order_status_is_a_closed_vocabulary": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "identity_fabric/federation_health_check_clean": {
+   "mark": "not_measured",
+   "reason": "reads all four registries of the pair (two frames and their two operators) and requires the other network's operator, so it cannot start; what it reads is also true of each frame alone. Measurable on the two frames if the check is split so that the operator half is optional."
+  },
+  "identity_fabric/federation_local_events_present": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "identity_fabric/frames_spire_status_alive": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "identity_fabric/registry_card_admin_matches_wellknown": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "identity_fabric/spire_jwks_published_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "ironkey_authz/ironkey_catalog_agrees_across_mainframes": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "ironkey_xreg/ironkey_xreg_delegation_gate_matches_flag": {
+   "mark": "one_network",
+   "reason": "the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry POST /api/v1/federation/ironkey/delegation-credential",
+    "registry POST /api/v1/federation/ironkey/delegation-revoke",
+    "registry GET /api/v1/federation/ironkey/delegations-for-issuer"
+   ]
+  },
+  "ironkey_xreg/ironkey_xreg_delegation_lands_and_is_exercisable": {
+   "mark": "one_network",
+   "reason": "the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry POST /api/v1/federation/ironkey/delegation-credential",
+    "registry POST /api/v1/federation/ironkey/delegation-revoke",
+    "registry GET /api/v1/federation/ironkey/delegations-for-issuer"
+   ]
+  },
+  "ironkey_xreg/ironkey_xreg_grant_follows_its_issuer_home": {
+   "mark": "one_network",
+   "reason": "the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry POST /api/v1/federation/ironkey/delegation-credential",
+    "registry POST /api/v1/federation/ironkey/delegation-revoke",
+    "registry GET /api/v1/federation/ironkey/delegations-for-issuer"
+   ]
+  },
+  "ironkey_xreg/ironkey_xreg_issue_is_evented": {
+   "mark": "one_network",
+   "reason": "the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry POST /api/v1/federation/ironkey/delegation-credential",
+    "registry POST /api/v1/federation/ironkey/delegation-revoke",
+    "registry GET /api/v1/federation/ironkey/delegations-for-issuer"
+   ]
+  },
+  "multi_hop_routing/cloud_op_peer_count_meets_multi_hop_minimum": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "multi_hop_routing/cross_teg_sweeper_status_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "network_health/network_health_aggregate_envelope": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "network_health/stack_health_lists_core_services": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "operator_lifecycle/frame_invitations_inventory_per_mainframe": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "org_commission/org_agent_door_hires_a_remote_firm_and_pays_it": {
+   "mark": "not_measured",
+   "reason": "hires a remote firm across registries (a Guild act); its precondition, a bonded firm agent on Sandbox Alpha within two minutes, was not met in the first look, so nothing was read of the border itself. With the Guild's partner act off the right answer is a refusal (the guild row); with it on (87-TG on the sandbox) this check could run as it is."
+  },
+  "organizations/my_developer_teg_summary_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "organizations/my_notification_prefs_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "organizations/my_organizations_listing_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "public_showcase/community_announcements_endpoint_reachable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "public_showcase/public_showcase_agents_listed": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "quarantine_subsystem/quarantined_registries_inventory": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "reactor_propagation/supply_auditor_worker_status": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "registry_card_pull_sync/all_registries_serve_v03_envelope": {
+   "mark": "not_measured",
+   "reason": "reads all four registries of the pair (two frames and their two operators) and requires the other network's operator, so it cannot start; what it reads is also true of each frame alone. Measurable on the two frames if the check is split so that the operator half is optional."
+  },
+  "registry_card_pull_sync/sovereign_mainframe_tier_correct_per_registry": {
+   "mark": "not_measured",
+   "reason": "reads all four registries of the pair (two frames and their two operators) and requires the other network's operator, so it cannot start; what it reads is also true of each frame alone. Measurable on the two frames if the check is split so that the operator half is optional."
+  },
+  "registry_card_visual/peer_registry_card_cache_populated": {
+   "mark": "one_network",
+   "reason": "asks for the other frame as a listed, licensed peer of one network (peer table, licence list, card cache, operator list, event store peer): a partner is not a peer of the network",
+   "doors": [
+    "registry GET /api/v1/federation/registry-cards",
+    "registry GET /api/v1/federation/agent-cards"
+   ]
+  },
+  "registry_card_visual/wellknown_registry_card_has_signature": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "registry_card_visual/wellknown_registry_card_visual_present": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "reputation_and_trust/dev_trust_graph_readable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "reputation_and_trust/eigentrust_computation_status_readable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "reputation_and_trust/federation_peer_subsystem_populated_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "reputation_and_trust/teg_reputation_rankings_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "sandbox_topology_invariants/every_registry_exposes_jwks": {
+   "mark": "not_measured",
+   "reason": "reads all four registries of the pair (two frames and their two operators) and requires the other network's operator, so it cannot start; what it reads is also true of each frame alone. Measurable on the two frames if the check is split so that the operator half is optional."
+  },
+  "sandbox_topology_invariants/every_sandbox_registry_card_reports_tier": {
+   "mark": "not_measured",
+   "reason": "reads all four registries of the pair (two frames and their two operators) and requires the other network's operator, so it cannot start; what it reads is also true of each frame alone. Measurable on the two frames if the check is split so that the operator half is optional."
+  },
+  "sandbox_topology_invariants/mainframes_report_sovereign_tier": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "smoke/smoke_admin_bridge_reachable_on_each_registry": {
+   "mark": "not_measured",
+   "reason": "reads all four registries of the pair (two frames and their two operators) and requires the other network's operator, so it cannot start; what it reads is also true of each frame alone. Measurable on the two frames if the check is split so that the operator half is optional."
+  },
+  "smoke/smoke_all_registries_reachable": {
+   "mark": "not_measured",
+   "reason": "reads all four registries of the pair (two frames and their two operators) and requires the other network's operator, so it cannot start; what it reads is also true of each frame alone. Measurable on the two frames if the check is split so that the operator half is optional."
+  },
+  "sovereign_mainframe_invariants/sandbox_cloud_ops_have_sandbox_tier": {
+   "mark": "not_measured",
+   "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."
+  },
+  "staking_and_dispute/federation_dispute_settlements_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "staking_and_dispute/staking_apy_rates_published": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "staking_and_dispute/staking_distribution_stats_queryable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "staking_and_dispute/staking_global_stats_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "staking_and_dispute/teg_policies_compliance_dashboard": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "staking_distribution/staking_apy_rates_summary_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "staking_distribution/staking_apy_tiers_published": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "staking_distribution/staking_distributions_listed_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "staking_distribution/staking_global_stats_distribution_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "supply_audit_invariant/supply_audit_per_registry_health": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "tutorial_onboarding/oauth_federation_status_published": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "tutorial_onboarding/tutorial_health_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "value_events/value_events_cross_registry_transfer_is_evented": {
+   "mark": "works",
+   "reason": "the plain payment between agents of two networks, the treaty's own money part (85-B2): one hop through the receiving frame's currency booth, evented, both ledgers 0.0"
+  },
+  "webhook_attestation_health/attestation_health_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "webhook_attestation_health/attestation_signing_pubkey_present": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "webhook_attestation_health/supported_webhook_events_listed": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "webhook_attestation_health/webhook_aggregate_status_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "webhook_subscription/developer_webhooks_listing_reachable": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "webhook_subscription/supported_webhook_events_catalog_per_frame": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  },
+  "webhooks/webhook_agent_lifecycle_events_reach_the_owner": {
+   "mark": "own",
+   "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
+  }
+ }
+}

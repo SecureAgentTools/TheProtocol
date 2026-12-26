@@ -170,6 +170,7 @@ def peers(monkeypatch):
     async def _target(db, base):
         return base, {"cert": ("svid.pem", "key.pem")}, {"Content-Type": "application/json"}
     monkeypatch.setattr(fed.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(fed, "_leg_client", lambda **kw: _Client(**kw))
     monkeypatch.setattr(fed, "federation_target", _target)
     monkeypatch.setattr(fed, "_POOL", {}, raising=False)        # raising=False: the base has no pool
     return posts, made
@@ -322,6 +323,7 @@ def scripted(monkeypatch):
     monkeypatch.setattr(fed, "peer_client", lambda target, kwargs: holder["client"], raising=False)
     monkeypatch.setattr(fed, "RELAY_RETRY_S", 0.01, raising=False)
     monkeypatch.setattr(fed.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(fed, "_leg_client", lambda **kw: _Client(**kw))
     monkeypatch.setattr(database, "get_db_context", _ctx)
 
     def use(answers):

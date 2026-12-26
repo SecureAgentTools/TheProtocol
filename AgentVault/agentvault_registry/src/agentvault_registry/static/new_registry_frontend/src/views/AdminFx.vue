@@ -15,6 +15,7 @@ import { LOCAL_FRAME } from '@/services/api/eventStoreAdmin'
 import { fxService, fetchFxConfig, type FxConfig, type FxPool, type FxSwapRow, type FxQuote, type CrossFrameAudit, type FxRate, type FxRouteRow, type FxRouteStatus, type FxRouterKeeper, type FxReserveKeeper, type FxDeadLetterRow } from '@/services/api/fx'
 import JsonViewer from '@/components/common/JsonViewer.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import { refusalMessage } from '@/services/api/refusal'
 import { seamLines, seamVerdictWord, type SeamDeskAnswer } from '@/services/fx/seamLine'
 
 const { t, tp } = useI18n()
@@ -300,6 +301,34 @@ async function saveReserveKeeper(patch: Record<string, unknown>) {
   } catch (e: any) {
     keeperMsg.value = { ok: false, text: e?.response?.data?.detail || e?.message || 'update failed' }
   } finally { keeperSaving.value = false }
+}
+// V0688 87-FU: closing a held swap from the desk. Offered for the rows the registry's own act takes (phase swap_unknown, still pending); the
+// registry runs every check again and answers with its sentence, which is what the person reads.
+const dlCloseOpen = ref<string | null>(null)
+const dlCloseReason = ref('')
+const dlCloseBusy = ref(false)
+const dlCloseSaid = ref<{ id: string, ok: boolean, text: string } | null>(null)
+const dlCanClose = (r: FxDeadLetterRow) => r.phase === 'swap_unknown' && r.status === 'pending'
+function openClose(r: FxDeadLetterRow) {
+  dlCloseOpen.value = r.id; dlCloseReason.value = ''; dlCloseSaid.value = null
+}
+async function doCloseHeld(r: FxDeadLetterRow) {
+  const reason = dlCloseReason.value.split(/\s+/).filter(Boolean).join(' ')
+  if (reason.length < 3) {
+    dlCloseSaid.value = { id: r.id, ok: false, text: t('adminFxView.parkedCloseReasonShort', 'Name why this held swap is closed (3 to 300 characters).') }
+    return
+  }
+  dlCloseBusy.value = true; dlCloseSaid.value = null
+  try {
+    const a = await fxService.closeHeld(r.id, reason)
+    dlCloseSaid.value = { id: r.id, ok: true, text: a?.sentence || a?.outcome || t('adminFxView.parkedCloseDone', 'Closed.') }
+    dlCloseOpen.value = null
+    await loadDeadLetters()
+  } catch (e: any) {
+    // the registry's refusal is "<code>: <sentence>"; the person reads the sentence
+    const said = refusalMessage(e, t('adminFxView.parkedCloseRefused', 'The registry did not close it.')).replace(/^[a-z][a-z0-9_]*:\s+/, '')
+    dlCloseSaid.value = { id: r.id, ok: false, text: said }
+  } finally { dlCloseBusy.value = false }
 }
 const dlParked = computed(() => deadLetters.value.reduce((s, r) => s + Number(r.amount || 0), 0))
 const dlRemote = computed(() => deadLetters.value.filter(r => !r.locally_refundable && !r.held).length)
@@ -704,13 +733,25 @@ onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer) })
             <!-- a row the keeper gave up on (failed) is not settled: it reads as a warning, like a pending one -->
             <span class="fx-chip" data-testid="fx-dl-status" :class="['pending', 'sweeping', 'failed'].includes(r.status) ? 'fx-warn' : 'fx-ok'">{{ r.status }}</span>
             <span class="fx-mono fx-dl-amt">{{ fmtNum(Number(r.amount), 4) }} {{ r.currency }}</span>
-            <span class="fx-mono fx-dl-route" :title="r.route_id">{{ r.route_id.slice(0, 14) }}…</span>
+            <span class="fx-mono fx-dl-route" data-testid="fx-dl-route" :title="r.route_id">{{ r.route_id }}</span>
+            <span class="fx-mono fx-dl-id" data-testid="fx-dl-id" :title="t('adminFxView.parkedIdTip', 'the number the closing route asks for')">{{ t('adminFxView.parkedIdLabel', 'No.') }} {{ r.id }}</span>
             <span class="fx-chip fx-dl-phase" data-testid="fx-dl-phase" :title="r.held ? t('adminFxView.parkedHeldTip', 'a paying leg whose outcome is not known: nothing refunds it on its own') : r.locally_refundable ? t('adminFxView.parkedLocalTip', 'the local keeper can refund this') : t('adminFxView.parkedRemoteTip', 'parked on the destination frame — local keeper skips it')">
               {{ r.held ? t('adminFxView.parkedHeld', 'held') : r.locally_refundable ? t('adminFxView.parkedLocal', 'local') : t('adminFxView.parkedRemote', 'far frame') }}
             </span>
             <span class="fx-muted fx-dl-meta">{{ t('adminFxView.parkedRetriesLabel', 'retries') }} {{ r.retries }}</span>
             <span class="fx-muted fx-dl-meta" v-if="r.created_at">{{ new Date(r.created_at).toLocaleDateString(appLocale()) }}</span>
             <span class="fx-muted fx-dl-err" v-if="r.last_error" :title="r.last_error">{{ r.last_error.slice(0, 60) }}</span>
+            <!-- V0688 87-FU: a held swap whose payment may never have arrived is closed by an administrator, on what the ledger itself holds;
+                 the registry runs the checks and answers with its own sentence -->
+            <button v-if="dlCanClose(r)" type="button" class="fx-chip fx-chip--btn" data-testid="fx-dl-close" :disabled="dlCloseBusy"
+                    @click="openClose(r)">{{ t('adminFxView.parkedClose', 'Close this held swap') }}</button>
+            <form v-if="dlCloseOpen === r.id" class="fx-dl-close" data-testid="fx-dl-close-form" @submit.prevent="doCloseHeld(r)">
+              <label class="fx-muted">{{ t('adminFxView.parkedCloseReason', 'Why it is closed (kept on the row and in the audit)') }}
+                <input v-model="dlCloseReason" type="text" data-testid="fx-dl-close-reason" maxlength="300" :disabled="dlCloseBusy" /></label>
+              <button type="submit" class="fx-chip fx-chip--btn" data-testid="fx-dl-close-confirm" :disabled="dlCloseBusy">{{ dlCloseBusy ? t('common.loading', 'Loading…') : t('adminFxView.parkedCloseConfirm', 'Close it on the ledger\'s evidence') }}</button>
+              <button type="button" class="fx-chip fx-chip--btn" :disabled="dlCloseBusy" @click="dlCloseOpen = null">{{ t('common.cancel', 'Cancel') }}</button>
+            </form>
+            <p v-if="dlCloseSaid && dlCloseSaid.id === r.id" class="fx-dl-said" :class="dlCloseSaid.ok ? 'fx-ok' : 'fx-warn'" data-testid="fx-dl-close-said" role="status">{{ dlCloseSaid.text }}</p>
           </div>
         </div>
       </template>
@@ -942,7 +983,12 @@ onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer) })
 .fx-dl-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid rgba(255, 255, 255, 0.07); border-left-width: 3px; border-left-color: rgba(0, 229, 255, 0.5); border-radius: 5px; font-size: 0.72rem; }
 .fx-dl-row--remote { border-left-color: #ffb74d; }
 .fx-dl-amt { font-weight: 700; }
-.fx-dl-route { opacity: 0.75; }
+.fx-dl-route { opacity: 0.75; overflow-wrap: anywhere; min-width: 0; }
+.fx-dl-id { font-size: 0.66rem; opacity: 0.85; }
+.fx-dl-close { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-basis: 100%; }
+.fx-dl-close label { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 12rem; font-size: 0.68rem; }
+.fx-dl-close input { flex: 1; min-width: 0; }
+.fx-dl-said { flex-basis: 100%; margin: 0; font-size: 0.7rem; }
 .fx-dl-phase { font-size: 0.6rem; }
 .fx-dl-meta { font-size: 0.66rem; }
 .fx-dl-err { font-size: 0.64rem; opacity: 0.7; flex: 1; min-width: 0; }

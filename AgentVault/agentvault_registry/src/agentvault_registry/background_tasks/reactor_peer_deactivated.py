@@ -36,6 +36,7 @@ class PeerRegistryDeactivatedReactor(EventStoreReactor):
     event_type = "PeerRegistryDeactivated"
     leader_key = "reactor_peer_deactivated"
     name = "PeerRegistryDeactivated"
+    reads_foreign = True  # 87-ES2: a peer that deactivated this frame is removed as a partner on this frame's TEG (by TEG id)
 
     async def handle_event(self, event_data: dict) -> None:
         teg_id = event_data.get("teg_id")

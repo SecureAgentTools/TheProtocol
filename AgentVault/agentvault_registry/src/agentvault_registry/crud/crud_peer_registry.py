@@ -402,6 +402,7 @@ async def update_peer_registry_details(
         Updated PeerRegistry instance
     """
     update_dict = update_data.model_dump(exclude_unset=True)
+    update_dict.pop("confirm", None)   # V0688 87-CR: an act, not a column (confirm_crawl_written_peer)
     
     # Handle discovery_auth_info separately if present
     if "discovery_auth_info" in update_dict and update_dict["discovery_auth_info"] is not None:
@@ -416,6 +417,47 @@ async def update_peer_registry_details(
     
     await db.commit()
     await db.refresh(db_peer)
+    return db_peer
+
+
+class PeerNotCrawlWritten(Exception):
+    """The row was set by an administrator: there is nothing to confirm."""
+
+
+async def confirm_crawl_written_peer(
+    db: AsyncSession,
+    db_peer: models.PeerRegistry,
+    admin: models.Developer,
+) -> models.PeerRegistry:
+    """V0688 87-CR: a federation administrator confirms a peer row a crawl wrote.
+
+    A crawl (the topology walk, the registry card fan-out) writes a row from another registry's answer, with a contact address that says so
+    (core/peer_credentials.crawl_written). Such a row is dialled only through the outbound guard or this host's own address, and a flow that
+    needs a lane the public address does not serve waits for this act. The row takes the acting administrator's contact address (so it is
+    an administrator's row from now on: it gets the network headers, seeds the topology walk, is bound to the slash callbacks, and the walk
+    never retypes it); a row typed `discovered` becomes `direct_peer`, any other type stays. `discovered_at` is kept, and so is the owner.
+    Raises PeerNotCrawlWritten for a row an administrator set."""
+    from ..core import crawl_rows
+    from ..core.peer_credentials import contact_of_request, crawl_written, is_crawl_contact
+    if not crawl_written(db_peer):
+        raise PeerNotCrawlWritten(db_peer.id)
+    prior = (db_peer.peer_type or "", db_peer.admin_contact_email or "")
+    db_peer.admin_contact_email = contact_of_request(admin.email)
+    if (db_peer.peer_type or "").strip().lower() == "discovered":
+        db_peer.peer_type = "direct_peer"
+    # The act is a row of the audit log, in the transaction that changes the row: neither exists without the other (services/act_words). It names the
+    # row, its host, who confirmed it and what it was before (a type and a code, never an address someone typed).
+    from urllib.parse import urlsplit
+    from ..services import act_words
+    audit_id = act_words.keep(
+        db, action="federation_peer.confirmed", actor=act_words.administrator(admin), target_type="peer_registry", target_id=db_peer.id,
+        words={}, severity="warning", peer_name=db_peer.name, host=(urlsplit(str(db_peer.base_url or "")).hostname or ""),
+        type_before=prior[0], type_after=db_peer.peer_type,
+        contact_before="crawl" if is_crawl_contact(prior[1]) else "administrator")
+    await db.commit()
+    await db.refresh(db_peer)
+    await crawl_rows.announce()
+    logger.info("[peer-confirm] peer=%s confirmed by developer=%s (type %s -> %s) audit=%s", db_peer.id, admin.id, prior[0], db_peer.peer_type, audit_id)
     return db_peer
 
 
@@ -1114,6 +1156,14 @@ async def upsert_agent_cards_from_peer(
         "created" if a new card was created, "updated" if existing was updated
     """
     
+    # V0688 88-WA (F10): the family the presenter speaks for, and the DID the card carries. The presenter's own row says its trust domain; a
+    # presenter named by the legacy template (a row without one) says none, and the rule then asks nothing of it.
+    from ..services import agent_home as _home
+    _presenter_td = (peer_trust_domain or "").strip().lower() or (
+        "" if "/ns/agentvault/sa/registry-" in str(peer_svid or "") else _home.source_trust_domain(peer_svid))
+    _cd_for_did = agent_card.get('card_data') if isinstance(agent_card.get('card_data'), dict) else {}
+    _card_did = _cd_for_did.get('did') or agent_card.get('agent_did')
+
     # Extract card ID
     card_id = agent_card.get('id')
     if isinstance(card_id, str):
@@ -1372,6 +1422,7 @@ async def upsert_agent_cards_from_peer(
         # federation_metadata. Only cards that were CREATED by federation sync
         # (i.e., synced copies) should be updatable by peers.
         existing_fed_meta = (existing_card.card_data or {}).get('federation_metadata', {})
+        _card_did = _card_did or getattr(existing_card, 'agent_did', None)   # V0688 88-WA: an envelope without a DID is the card we hold
         is_native_card = not existing_fed_meta.get('source_registry') and not existing_fed_meta.get('first_synced_from')
         
         if is_native_card:
@@ -1409,6 +1460,19 @@ async def upsert_agent_cards_from_peer(
         # here: a second copy would be one fact computed twice, and this copy is the one that
         # cannot run for a card the peer refuses to ingest.
 
+        # V0688 88-WA (F10): the row was picked by the card's id, so the DID the origin rules judge is the DID that row holds. An envelope that carries
+        # another DID under this id is not a copy of this card: in enforce it is not written (counted), in shadow it is counted and logged and the
+        # store goes as before. The stored DID is the one every later question asks about.
+        _stored_did = getattr(existing_card, 'agent_did', None) or (existing_card.card_data or {}).get('did')
+        if _stored_did and _card_did and _stored_did != _card_did:
+            _home.count_origin(_home.ORIGIN_DID_DIFFERS)
+            logger.warning("[AGENT-HOME] card %s from %s: the DID it carries differs from the DID this card holds (%s)", card_uuid, peer_svid,
+                           "not written" if _home.mode() == _home.ENFORCE else "shadow, stored as before")
+            if _home.mode() == _home.ENFORCE:
+                note_ingest_skip(card_uuid, peer_svid, "did_differs")
+                return "skipped"
+        _card_did = _stored_did or _card_did
+
         # Update existing SYNCED card if the peer's version is newer
         peer_updated_at = _parse_datetime(agent_card.get('updated_at'))
         
@@ -1424,7 +1488,18 @@ async def upsert_agent_cards_from_peer(
         # the home touched the card again (measured: a lifted suspension stuck for good on three nodes). A copy the
         # caller received from the card's home (`from_origin`) therefore replaces ours whenever it differs; the
         # idempotency gate below still makes an identical copy a no-op, so a quiet mesh stays quiet.
-        _newer = bool(from_origin) or bool(peer_updated_at and peer_updated_at > existing_card.updated_at)
+        # V0688 88-WA (F10): `from_origin` is the card's own word (`origin_registry_name` names the presenter). It replaces our copy whatever the
+        # clocks say only when the presenter is of the family that owns the DID (the DID's issuer, else the family our copy recorded); a registry
+        # outside it saying "I am the origin" is one more relay. Counted in shadow, applied in enforce; the facts that only take away keep
+        # their own doors, which still read the word as it came.
+        _believe_origin_word = bool(from_origin)
+        if from_origin and not _home.presenter_is_the_family(_card_did, _presenter_td, existing_fed_meta) and _home.recorded_origin_domain(existing_fed_meta):
+            _home.count_origin(_home.ORIGIN_CONTENT_DEMOTED)
+            logger.warning("[AGENT-HOME] card %s: %s says it is the origin, its trust domain is not the family of %s: %s", card_uuid, peer_svid, _card_did,
+                           "not believed" if _home.mode() == _home.ENFORCE else "shadow, believed as before")
+            if _home.mode() == _home.ENFORCE:
+                _believe_origin_word = False
+        _newer = bool(_believe_origin_word) or bool(peer_updated_at and peer_updated_at > existing_card.updated_at)
         if has_new_fields or _newer:
             if _newer:
                 # a newer copy replaces ours, as it always has
@@ -1493,6 +1568,16 @@ async def upsert_agent_cards_from_peer(
             # their agents there (measured on op-berlin: the filter cannot see the home's truth).
             # The shadow developer now tracks the home's flag on every sync; the home touches the
             # developer's native cards when the flag flips so this update actually arrives.
+            # V0688 88-WA (F10): what origin does the copy we are about to store record? The incoming block replaced ours as a whole; the rule
+            # keeps the origin keys we hold, unless the DID's own family presents the copy and ours names another family.
+            _origin_keys, _origin_why = ({}, "")
+            if isinstance(updated_card_data, dict):
+                _origin_keys, _origin_why = _home.settle_update_origin(
+                    _card_did, _presenter_td, peer_svid, existing_fed_meta, updated_card_data.get('federation_metadata'))
+            if _origin_why:
+                _home.count_origin(_origin_why)
+                logger.warning("[AGENT-HOME] card %s from %s: %s (%s)", card_uuid, peer_svid, _origin_why,
+                               "applied" if _home.mode() == _home.ENFORCE else "shadow, the incoming origin is stored as before")
             _shadow_dev = None
             _dv_changed = False
             # §ECHO: only a NEWER copy speaks for the home's developer flag; an older one would flip it back
@@ -1507,6 +1592,7 @@ async def upsert_agent_cards_from_peer(
                 and _in_description == existing_card.description
                 and _in_active == existing_card.is_active
                 and not _dv_changed
+                and not (_origin_why == _home.ORIGIN_CORRECTED and _home.mode() == _home.ENFORCE)
             ):
                 note_ingest_skip(card_uuid, peer_svid, "unchanged")
                 return "unchanged"
@@ -1523,6 +1609,13 @@ async def upsert_agent_cards_from_peer(
             # Preserve federation metadata on synced cards
             if 'federation_metadata' not in existing_card.card_data:
                 existing_card.card_data['federation_metadata'] = {}
+            if _origin_keys and _home.mode() == _home.ENFORCE:   # V0688 88-WA (F10): the recorded origin is not the incoming block's
+                _fm_out = existing_card.card_data['federation_metadata']
+                for _ok in _home.ORIGIN_KEYS:
+                    if _ok in _origin_keys:
+                        _fm_out[_ok] = _origin_keys[_ok]
+                    else:
+                        _fm_out.pop(_ok, None)   # we recorded none: the line below records the presenter, never the sender's word
             
             # Preserve the original source_registry and first_synced_from
             existing_card.card_data['federation_metadata']['last_synced_from'] = peer_svid
@@ -1551,6 +1644,18 @@ async def upsert_agent_cards_from_peer(
             _lp.count("refused_insert")
             note_ingest_skip(card_uuid, peer_svid, "tombstone_insert_refused")
             return "skipped"
+
+        # V0688 88-WA (F10): a card this registry does not hold yet is stored only for a DID of the presenter's own family, or relayed with a claim in
+        # the DID's own family (a DID without an issuer: only from the presenter itself), and never under a claim that names no registry. In shadow
+        # the same answer is counted and logged and the card is stored as before.
+        _ov = _home.first_card_origin(_card_did, _presenter_td, agent_card.get('source_registry'))
+        _home.count_origin(("first_card_ok_" + _ov.why) if _ov.ok else ("first_card_refused_" + _ov.why))
+        if not _ov.ok:
+            logger.warning("[AGENT-HOME] first card %s for %s from %s: %s (%s)", card_uuid, _card_did, peer_svid, _ov.why,
+                           "refused" if _home.mode() == _home.ENFORCE else "shadow, stored as before")
+            if _home.mode() == _home.ENFORCE:
+                note_ingest_skip(card_uuid, peer_svid, "origin_" + _ov.why)
+                return "skipped"
 
         # Create new card
         # A MIRROR ALWAYS BELONGS TO THIS PEER'S SHADOW ACCOUNT — never to a local one.
@@ -1599,6 +1704,8 @@ async def upsert_agent_cards_from_peer(
             card_data['federation_metadata'] = {}
         
         card_data['federation_metadata']['source_registry'] = agent_card.get('source_registry', peer_svid)
+        if _home.mode() == _home.ENFORCE:   # V0688 88-WA (F10): the origin recorded is the claim in the DID's family, else the presenter
+            card_data['federation_metadata']['source_registry'] = _ov.claim or peer_svid
         card_data['federation_metadata']['first_synced_from'] = peer_svid
         card_data['federation_metadata']['first_sync_timestamp'] = datetime.now(timezone.utc).isoformat()
         

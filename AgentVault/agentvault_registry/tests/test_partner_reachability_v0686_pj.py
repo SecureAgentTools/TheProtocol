@@ -233,7 +233,7 @@ def card_read(monkeypatch):
 
     async def _record(db, peer_id, *, ok, error=None):
         recorded.append((peer_id, ok, error))
-    monkeypatch.setattr(fs.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(fs.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: _Client(**cfg))
     monkeypatch.setattr(fs, "AsyncSessionLocal", _Session)
     monkeypatch.setattr(crud_peer_registry, "upsert_registry_card_from_peer", _upsert)
     monkeypatch.setattr(teg_integration, "_to_registry_dialable_url", lambda u: u)

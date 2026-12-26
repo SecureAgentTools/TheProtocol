@@ -23,7 +23,7 @@ from .messages import (
     TransferStatusUpdate
 )
 from .protocol import CrossTEGTransferProtocol, TransferState
-from .coordination_store import EXPIRED_IN_COMMIT, CoordinationStore
+from .coordination_store import EXPIRED_IN_COMMIT, CoordinationStore, DebitHeld, DebitShort
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 # through this frame's nginx-federation. A fixed placeholder keeps every receiver working (a pre-V0452 receiver slices
 # `authorization[7:]` and stores the result unread) and no longer hands a peer a credential.
 PEER_BEARER_PLACEHOLDER = "mtls-authenticated"
+# V0688 88-OS: the answer when the debit was not written. It begins as the registry knows a clean abort.
+DEBIT_NOT_WRITTEN = "Failed to lock funds: the debit was not written, nothing was committed"
 
 # §MONEY-R31 — Prometheus (lazy, best-effort; mirrors core/balance_outbox.py).
 # A PARTIAL COMMIT is the most serious state this module can reach: some participants
@@ -258,35 +260,35 @@ class DistributedTransactionCoordinator:
                     request, "Target TEG rejected transfer", "REMOTE_PREPARE_FAILED"
                 )
             
-            # Phase 2: Decision. V0686 86-DS: kept in the database before anyone is told to commit, or nothing is committed. An ended
-            # record without it says that nobody was told, and whoever reads it returns or sends the funds again on that word.
+            # Phase 2: the decision and the payer's debit, in one step of the database (V0688 88-OS; V0686 86-DS: kept before
+            # anyone is told to commit). A debit that cannot be written ends the transfer with nothing moved: the lock is no
+            # reservation, so the funds may have been spent since it was set.
             logger.info(f"All participants prepared for transfer {coordination_id}")
-            if not self.store.decide_commit(coordination_id):
-                await self._abort_coordination(coordination_id, "The decision to commit was not kept")
-                return self._create_failure_response(
-                    request, "The decision to commit was not kept: nothing was committed", "DECISION_NOT_KEPT"
-                )
+            try:
+                async with await self.protocol._acquire_agent_lock(request.source_agent_id):
+                    decided = self.store.decide_commit(
+                        coordination_id, lambda session: self.protocol.book_debit(session, request))
+            except DebitShort as short:
+                await self._abort_coordination(coordination_id, "The debit was refused: the funds are not there any more")
+                return self._create_failure_response(request, str(short), "INSUFFICIENT_BALANCE")
+            except DebitHeld:
+                await self._abort_coordination(coordination_id, "The debit was refused: the funds are held")
+                return self._create_failure_response(request, DEBIT_NOT_WRITTEN, "FUNDS_HELD")
+            if decided is False:
+                await self._abort_coordination(coordination_id, "The debit was not written")
+                return self._create_failure_response(request, DEBIT_NOT_WRITTEN, "DECISION_NOT_KEPT")
             self.active_coordinations[coordination_id]["decision"] = "commit"
             self.active_coordinations[coordination_id]["phase"] = TransferPhase.COMMIT
-
+            self.protocol.transfer_locks.pop(coordination_id, None)
+            if decided is None:
+                self._note_partial_commit(coordination_id, "whether its debit was written is not known")
+                return self._create_failure_response(
+                    request, "Partial commit - manual intervention required", "PARTIAL_COMMIT")
+            
             # Phase 3: Commit
             commit_success = await self._commit_all_participants(coordination_id)
             if not commit_success:
-                # §MONEY-R31: some participants committed and others did not. This is not a
-                # failure the caller can retry away — the money is already inconsistent across
-                # TEGs. Surface it on a counter an alert can watch; the log line alone was
-                # invisible to every instrument.
-                if CROSS_TEG_PARTIAL_COMMIT_TOTAL is not None:
-                    try:
-                        CROSS_TEG_PARTIAL_COMMIT_TOTAL.labels(teg_id=str(self.teg_id)).inc()
-                    except Exception:  # noqa: BLE001 — never let telemetry mask the money state
-                        logger.exception("[CROSS-TEG] partial-commit counter failed")
-                logger.critical(
-                    "[CROSS-TEG] PARTIAL COMMIT for transfer %s — some participants committed, "
-                    "others did not; balances are inconsistent across TEGs and this needs a human. "
-                    "Reconcile from cross_teg_transfers and the participants' journals.",
-                    coordination_id,
-                )
+                self._note_partial_commit(coordination_id, "some participants committed, others did not")
                 return self._create_failure_response(
                     request, "Partial commit - manual intervention required", "PARTIAL_COMMIT"
                 )
@@ -408,46 +410,29 @@ class DistributedTransactionCoordinator:
             logger.error(f"Remote prepare failed for TEG {request.target_teg_id}: {str(e)}")
             return False
     
+    def _note_partial_commit(self, coordination_id: str, what: str) -> None:
+        """§MONEY-R31: a move that may stand on one side only. This is not a failure the caller can retry away, so it is
+        counted where an alert can watch it, and written as critical: a log line alone was invisible to every instrument."""
+        if CROSS_TEG_PARTIAL_COMMIT_TOTAL is not None:
+            try:
+                CROSS_TEG_PARTIAL_COMMIT_TOTAL.labels(teg_id=str(self.teg_id)).inc()
+            except Exception:  # noqa: BLE001 (never let telemetry mask the money state)
+                logger.exception("[CROSS-TEG] partial-commit counter failed")
+        logger.critical(
+            "[CROSS-TEG] PARTIAL COMMIT for transfer %s: %s; balances may be inconsistent across TEGs and this needs a "
+            "human. Reconcile from cross_teg_transfers and the participants' journals.",
+            coordination_id, what,
+        )
+
     async def _commit_all_participants(self, coordination_id: str) -> bool:
-        """Send commit request to all participants."""
-        coordination = self.active_coordinations[coordination_id]
-        request = coordination["request"]
-        
-        commit_tasks = []
-        
-        # Commit local
-        commit_tasks.append(self._commit_local(request))
-        
-        # Commit remote
-        commit_tasks.append(self._commit_remote(request))
-        
-        # Wait for all commits with timeout
-        timeout = self.phase_timeouts[TransferPhase.COMMIT]
+        """Ask the paid TEG to commit. This TEG's own part, the debit, is written with the decision (V0688 88-OS), so a
+        credit without a debit cannot happen."""
+        request = self.active_coordinations[coordination_id]["request"]
         try:
-            results = await asyncio.wait_for(
-                asyncio.gather(*commit_tasks, return_exceptions=True),
-                timeout=timeout.total_seconds()
-            )
-            
-            # Check if all commits succeeded
-            for i, result in enumerate(results):
-                if isinstance(result, Exception) or result is False:
-                    logger.error(f"Commit failed for participant {i}: {result}")
-                    return False
-            
-            return True
-            
+            return await asyncio.wait_for(
+                self._commit_remote(request), timeout=self.phase_timeouts[TransferPhase.COMMIT].total_seconds())
         except asyncio.TimeoutError:
             logger.error(f"Commit phase timeout for {coordination_id}")
-            return False
-    
-    async def _commit_local(self, request: CrossTEGTransferRequest) -> bool:
-        """Commit local changes (complete the transfer)."""
-        try:
-            await self.protocol._complete_transfer(request)
-            return True
-        except Exception as e:
-            logger.error(f"Local commit failed: {str(e)}")
             return False
     
     async def _commit_remote(self, request: CrossTEGTransferRequest) -> bool:

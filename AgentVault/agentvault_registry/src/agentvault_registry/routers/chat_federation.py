@@ -31,7 +31,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..core.federation_auth import require_peer_registry_identity
 from ..database import get_db
 from ..models import Conversation, ConversationParticipant
+from ..services import agent_home as _home
 from ..services import chat_federation as fed
+from ..services.agent_home_routes import asks_agent_home
 from ..services import chat_service as cs
 
 logger = logging.getLogger(__name__)
@@ -76,6 +78,7 @@ async def mtls_peer_identity(request: Request) -> Optional[str]:
 
 # the client certificate alone, so the description names the scheme itself (no licence-header dependency here gives it one)
 @router.get("/rooms/{room_ref}/files/{attachment_id}", openapi_extra={"security": [{"mTLSPeer": []}]})
+@asks_agent_home("room_ref", via="helper", through=("services.chat_room_files:serve_to_copy",))   # the caller is bound by chat_room_files.bind_caller, which is the function's own binder
 async def room_file_for_copy(
     room_ref: str,
     attachment_id: str,
@@ -194,6 +197,7 @@ class RelayEvent(BaseModel):
 
 
 @router.post("/relay-event")
+@asks_agent_home("actor_key")
 async def relay_event(
     req: RelayEvent,
     peer: str = Depends(require_peer_registry_identity),
@@ -205,6 +209,7 @@ async def relay_event(
     if not fed.federation_enabled():
         raise HTTPException(status_code=501, detail="cross-registry chat is not enabled on this registry")
     from ..services import chat_fed_events as fev
+    await _home.require_key(db, peer, req.actor_key, route="chat-relay-event")   # V0688 88-WA: an agent's change is relayed by its home (or its frame)
     try:
         out = await fev.host_apply_relayed(db, req.model_dump(exclude_none=True), peer)
     except cs.ChatError as e:
@@ -269,6 +274,7 @@ class StateChange(BaseModel):
 
 
 @router.post("/state")
+@asks_agent_home("participant_key", "household_of")
 async def state_change(
     req: StateChange,
     peer: str = Depends(require_peer_registry_identity),
@@ -285,6 +291,8 @@ async def state_change(
     """
     if not fed.federation_enabled():
         raise HTTPException(status_code=501, detail="cross-registry chat is not enabled on this registry")
+    await _home.require_key(db, peer, req.participant_key, route="chat-state")   # V0688 88-WA
+    await _home.require_key(db, peer, req.household_of, route="chat-state")
     try:
         return await fed.apply_remote_state(db, req.conversation_ref, req.participant_key, req.state, peer,
                                             household_of=req.household_of,
@@ -306,6 +314,7 @@ class RoomJoin(BaseModel):
 
 
 @router.post("/rooms/join")
+@asks_agent_home("participant_key")
 async def room_join(
     req: RoomJoin,
     peer: str = Depends(require_peer_registry_identity),
@@ -323,6 +332,7 @@ async def room_join(
     if not fed.federation_enabled():
         raise HTTPException(status_code=501, detail="cross-registry chat is not enabled on this registry")
     from agentvault_registry.services import chat_rooms as rooms
+    await _home.require_key(db, peer, req.participant_key, route="chat-join")   # V0688 88-WA: an agent joins through its home (or its frame)
     try:
         return await rooms.seat_remote(db, req.room_ref, req.participant_key, req.participant_display, peer,
                                        member_mtls=req.member_mtls, identity=req.participant_identity)
@@ -347,6 +357,7 @@ class RelaySend(BaseModel):
 
 
 @router.post("/relay-send", status_code=201)
+@asks_agent_home("sender_key")
 async def relay_send(
     req: RelaySend,
     peer: str = Depends(require_peer_registry_identity),
@@ -404,6 +415,9 @@ async def relay_send(
                             detail=f"'{req.sender_key}' is not a participant in that thread")
     if part.state == "left":
         raise HTTPException(status_code=409, detail="that participant has left the thread")
+    # V0688 88-WA: an agent's line comes from its home (or its frame); the seat this registry stored is the record of the home, the key is only the word
+    _seat = fed.parse_remote_key(part.remote_key or "")
+    await _home.require_key(db, peer, req.sender_key, route="chat-relay-send", recorded=[_seat[1]] if _seat else [])
     # V0659 (f): in a room, the host's own gates (seated and active, not muted, not banned) before any seq is taken
     from agentvault_registry.services import chat_rooms as rooms
     try:

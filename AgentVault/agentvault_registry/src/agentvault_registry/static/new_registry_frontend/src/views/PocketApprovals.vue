@@ -112,12 +112,6 @@
                      :own-device-ref="ownDeviceRef" :own-device-code="ownDeviceCode" :approvers="approvers" :removals="removals"
                      :empty-text="t('pocket.approvals.emptyHere', 'Nothing waits here. This page covers confirmations and permits.')"
                      @count="n => challengeCount = n" />
-      <!-- V0687 87-FP2: the tab bar counts what waits on a decision anywhere; this page holds confirmations and permits -->
-      <p v-if="needsYouWaiting" class="pa-needs-door" data-testid="pa-needs-door">
-        {{ tp('pocket.approvals.needsYouWaiting', 'Needs you counts {n} waiting in all.', { n: needsYouWaiting }) }}
-        <a href="#/pocket/needs-you" data-testid="pa-needs-door-link">{{ t('pocket.approvals.openNeedsYou', 'Open Needs you') }}</a>
-      </p>
-
       <p v-if="confirmMsg" class="pa-confirm-msg">{{ confirmMsg }}</p>
     </section>
 
@@ -130,6 +124,14 @@
         {{ sweeping ? (sweepProgress || 'Freezing…') : 'EMERGENCY — freeze all agents' }}
       </button>
     </section>
+
+    <!-- V0687 87-FP2: the tab bar counts what waits on a decision anywhere; this page holds confirmations and permits.
+         V0688 87-FU: the line stands UNDER the Emergency control, never above it: in a long language, or on a narrow phone, it wraps to two
+         lines, and above the button it pushed the button under the tab bar at first view -->
+    <p v-if="needsYouWaiting" class="pa-needs-door pa-needs-door-after" data-testid="pa-needs-door">
+      {{ tp('pocket.approvals.needsYouWaiting', 'Needs you counts {n} waiting in all.', { n: needsYouWaiting }) }}
+      <a href="#/pocket/needs-you" data-testid="pa-needs-door-link">{{ t('pocket.approvals.openNeedsYou', 'Open Needs you') }}</a>
+    </p>
 
     <!-- nothing selected → guided empty state -->
     <div v-if="!selectedDid" class="pa-hero">

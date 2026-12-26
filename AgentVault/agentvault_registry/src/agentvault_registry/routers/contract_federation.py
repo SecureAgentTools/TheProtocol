@@ -21,7 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.core.federation_auth import require_peer_registry_identity
 from agentvault_registry.database import get_db
+from agentvault_registry.services import contract_cross_root as _cx
 from agentvault_registry.services import contract_xframe as xf
+from agentvault_registry.services import agent_home as _home
+from agentvault_registry.services.agent_home_routes import asks_agent_home
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/federation", tags=["contract-federation"])
@@ -83,14 +86,21 @@ async def contract_digest(
     # read the signed digest of a contract between this frame and ANOTHER one (parties, amount, title) given its id;
     # `contracts-for-peer` already scoped its rows by the caller and this route did not. The only callers are the
     # counterparty's reconciler and its post-relay refresh, both on the counterparty's own registry.
-    caller = None
-    for cand in (peer_spiffe, (peer_spiffe or "").rstrip("/")):
-        caller = await xf.resolve_peer_name(db, cand, licence_ok=True)      # the contract mirror's read (77-XP)
-        if caller:
-            break
-    if not caller or caller != await xf.resolve_peer_name(db, row["counterparty_home_registry"], licence_ok=True):
-        logger.warning("[XFRAME] contract-digest: caller %r is not the counterparty of %s", peer_spiffe, cid)
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Unknown contract")
+    partner = await _cx.partner_caller(db, peer_spiffe)      # V0688 87-TC: a frame of a partner root asks about the contract that names it
+    if partner is not None:
+        # its own agents' contracts only, as the list answers: the host decides, and the provider is homed on that frame
+        if not (_cx.addressed_to(partner, row["counterparty_home_registry"]) and _cx.frame_of(row["provider_did"]) == partner.trust_domain):
+            logger.warning("[XFRAME] contract-digest: caller %r is not the counterparty of %s", peer_spiffe, cid)
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Unknown contract")
+    else:
+        caller = None
+        for cand in (peer_spiffe, (peer_spiffe or "").rstrip("/")):
+            caller = await xf.resolve_peer_name(db, cand, licence_ok=True)      # the contract mirror's read (77-XP)
+            if caller:
+                break
+        if not caller or caller != await xf.resolve_peer_name(db, row["counterparty_home_registry"], licence_ok=True):
+            logger.warning("[XFRAME] contract-digest: caller %r is not the counterparty of %s", peer_spiffe, cid)
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Unknown contract")
 
     seq = (await db.execute(text(
         "SELECT COALESCE(MAX(seq), 0) FROM contract_events WHERE contract_id = :c"
@@ -119,8 +129,9 @@ async def contracts_for_peer(
     _require_enabled()
 
     # Resolve the CALLER to a peer name; never trust a name supplied in the request.
-    caller = None
-    for cand in (peer_spiffe, (peer_spiffe or "").rstrip("/")):
+    partner = await _cx.partner_caller(db, peer_spiffe)      # V0688 87-TC: the frame of a partner root that a contract names as its provider's home
+    caller = partner.name if partner is not None else None
+    for cand in (() if partner is not None else (peer_spiffe, (peer_spiffe or "").rstrip("/"))):
         caller = await xf.resolve_peer_name(db, cand, licence_ok=True)      # the contract mirror's bootstrap pull (77-XP)
         if caller:
             break
@@ -140,7 +151,10 @@ async def contracts_for_peer(
 
     out = []
     for row in rows:
-        if await xf.resolve_peer_name(db, row["counterparty_home_registry"], licence_ok=True) != caller:
+        if partner is not None:     # its own agents' contracts only: the host decides, and the provider is homed on that frame
+            if not (_cx.addressed_to(partner, row["counterparty_home_registry"]) and _cx.frame_of(row["provider_did"]) == partner.trust_domain):
+                continue
+        elif await xf.resolve_peer_name(db, row["counterparty_home_registry"], licence_ok=True) != caller:
             continue
         seq = (await db.execute(text(
             "SELECT COALESCE(MAX(seq), 0) FROM contract_events WHERE contract_id = :c"
@@ -163,6 +177,7 @@ class ContractCommand(BaseModel):
 
 
 @router.post("/contract-command", summary="Relay a contract action from a peer (peer registries only)")
+@asks_agent_home("actor_did")
 async def contract_command(
     body: ContractCommand,
     peer_spiffe: str = Depends(require_peer_registry_identity),
@@ -209,17 +224,31 @@ async def contract_command(
     if body.actor_did != row["provider_did"]:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             detail="Only the provider's actions are relayed; the client acts on this registry directly")
-    caller = None
-    for cand in (peer_spiffe, (peer_spiffe or "").rstrip("/")):
-        caller = await xf.resolve_peer_name(db, cand)
-        if caller:
-            break
-    provider_home = await xf.resolve_peer_name(db, row["counterparty_home_registry"])
-    if not caller or caller != provider_home:
-        logger.warning("[XFRAME] relay rejected: caller %r is not the provider's registry %r for %s",
-                       caller, provider_home, body.cid)
-        raise HTTPException(status.HTTP_403_FORBIDDEN,
-                            detail="Only the provider's own registry may relay its actions on this contract")
+    # V0688 87-TC: a frame of a partner root speaks for its own agents and for nobody else, and only for the provider's three acts (RELAYABLE).
+    # What a request says about that registry's address is not read: the contract's own provider home names the frame.
+    partner = await _cx.partner_caller(db, peer_spiffe)
+    if partner is not None:
+        _cx.speaks_for(partner, body.actor_did)
+        if not _cx.addressed_to(partner, row["counterparty_home_registry"]):
+            logger.warning("[XFRAME] relay rejected: partner caller %r is not the provider's registry %r for %s",
+                           peer_spiffe, row["counterparty_home_registry"], body.cid)
+            raise HTTPException(status.HTTP_403_FORBIDDEN,
+                                detail="Only the provider's own registry may relay its actions on this contract")
+        _cx.refuse_new_accept(body.action)
+    else:
+        caller = None
+        for cand in (peer_spiffe, (peer_spiffe or "").rstrip("/")):
+            caller = await xf.resolve_peer_name(db, cand)
+            if caller:
+                break
+        provider_home = await xf.resolve_peer_name(db, row["counterparty_home_registry"])
+        if not caller or caller != provider_home:
+            logger.warning("[XFRAME] relay rejected: caller %r is not the provider's registry %r for %s",
+                           caller, provider_home, body.cid)
+            raise HTTPException(status.HTTP_403_FORBIDDEN,
+                                detail="Only the provider's own registry may relay its actions on this contract")
+        # V0688 88-WA: the names above are two registries compared; the provider itself is asked of the one function, by the home this contract records
+        await _home.require(db, peer_spiffe, row["provider_did"], route="contract-command", recorded=[row["counterparty_home_registry"]])
     from agentvault_registry.services import contract_settlement as cs
     cs.refuse_mirrored(row)   # in every mode, before the trail is written
 
@@ -234,7 +263,7 @@ async def contract_command(
     seq = await cs.next_seq(db, body.cid)
     audit_payload = {
         "relay_key": key, "action": body.action, "actor_did": body.actor_did,
-        "peer_spiffe": peer_spiffe, "mode": xf.mode(),
+        "peer_spiffe": peer_spiffe, "mode": xf.mode(), **({"partner_frame": partner.trust_domain} if partner is not None else {}),
         "payload": body.payload or {},
     }
 
@@ -257,7 +286,10 @@ async def contract_command(
     p = body.payload or {}
     try:
         if body.action == "offer.accept":
-            await _rb.gate(db, body.actor_did, site="contract_accept")
+            if partner is not None:     # its home bond is not read here: a bond is slashed by the network that holds it, and the room stands for it
+                _rb.cross_root_escrow("contract_accept")
+            else:
+                await _rb.gate(db, body.actor_did, site="contract_accept")
             await _ep.gate(db, body.actor_did, site="contract_accept")
             c = await ctr.accept_as(db, body.cid, body.actor_did)
             result = {"status": c["status"], "escrowed": bool(c.get("escrow_ref"))}

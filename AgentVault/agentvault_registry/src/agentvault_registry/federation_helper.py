@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import httpx
 
 from agentvault_registry import models
+from agentvault_registry.core import peer_reader
 from agentvault_registry.core.peer_credentials import SECRET, PeerAddress, peer_headers
 from agentvault_registry.identity import svid_client
 
@@ -140,7 +141,8 @@ async def query_peer_registry(
 
         logger.info(f"[FEDERATION QUERY] GET {endpoint_url} params={params}")
 
-        async with httpx.AsyncClient(**client_config) as client:
+        async with peer_reader.client("federation_agent_cards_query", cls="D2", mode="row", page="agent_cards_query",
+                                      items=limit, **client_config) as client:
             response = await client.get(endpoint_url, params=params)
 
             logger.info(f"[FEDERATION QUERY] Response: {response.status_code} from {peer.name}")

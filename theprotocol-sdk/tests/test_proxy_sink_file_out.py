@@ -183,8 +183,21 @@ async def test_a_dry_run_writes_nothing_not_even_the_folder(tmp_path):
 class _FakeSftp:
     uploads = []
 
-    def put(self, local, remote):
-        _FakeSftp.uploads.append((remote, open(local, "rb").read()))
+    def get_channel(self):
+        return None
+
+    def remove(self, name):
+        raise FileNotFoundError(name)
+
+    def putfo(self, f, name):
+        self.sent = (name, f.read())
+
+    def posix_rename(self, old, new):
+        assert self.sent[0] == old
+        _FakeSftp.uploads.append((new, self.sent[1]))
+
+    def rename(self, old, new):
+        raise FileNotFoundError(old)
 
 
 def _fake_paramiko(monkeypatch):
@@ -244,4 +257,4 @@ def test_a_literal_sftp_password_is_refused_at_load(tmp_path):
         "path": str(tmp_path / "o"), "format": "jsonl", "sftp": {"host": "h", "user": "u", "password": "written-out", "path": "/in"}}}})
     with pytest.raises(SpecError) as e:
         parse(doc, base=tmp_path)
-    assert "sinks.out.config.sftp.password" in e.value.problems
+    assert "sinks.out.config.sftp.password: a credential is written out: give it as env:NAME or file:/path" in e.value.problems

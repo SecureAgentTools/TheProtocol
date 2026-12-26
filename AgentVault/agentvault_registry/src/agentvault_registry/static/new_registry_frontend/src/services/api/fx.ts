@@ -472,6 +472,11 @@ class FxService {
   async updateReserveKeeper(patch: Partial<FxReserveKeeperConfig>): Promise<FxReserveKeeper> {
     return (await apiClient.put('/teg/fx/reserve-keeper', patch)).data
   }
+  /** V0688 87-FU: an administrator closes a held swap (phase swap_unknown) on what the ledger itself holds: the same act, with the same checks
+   *  the registry runs, as the API's `close-held`. Resolves with the registry's sentence; a refusal reaches the caller with its own sentence. */
+  async closeHeld(id: string, reason: string): Promise<{ id: string, outcome: string, sentence: string, evidence?: unknown }> {
+    return (await apiClient.post(`/teg/fx/dead-letters/${encodeURIComponent(id)}/close-held`, { reason })).data
+  }
   async deadLetters(status: string = 'pending', limit = 50): Promise<FxDeadLetterRow[]> {
     // §FESUITE (2026-10-04): this answered [] for every failure, and the page read [] as "No parked routes — nothing is
     // waiting on recovery." Only a 404 (a registry without the route) is the server's own "none"; any other failure

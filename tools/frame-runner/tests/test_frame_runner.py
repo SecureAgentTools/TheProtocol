@@ -616,6 +616,15 @@ def test_an_unknown_phase_is_refused_not_defaulted_to_the_biggest_thing(opsock):
     assert r["ok"] is False and "is not one of" in r.get("refused", ""), r
 
 
+# The one-shot's argv takes the docker socket's group id from the socket itself (the runner refuses when the socket is not there). A job
+# container has no socket, so these tests are skipped there, the same way the ones that start a real container are (LOUD SKIP: the property is
+# UNTESTED in that place, and measured on every host that has the socket, the production host included).
+needs_the_docker_socket = pytest.mark.skipif(
+    not os.path.exists("/var/run/docker.sock"),
+    reason="LOUD SKIP: no docker socket, so the one-shot's argv cannot be built here (it takes the socket's group id); the property is UNTESTED")
+
+
+@needs_the_docker_socket
 def test_the_success_path_stages_its_spec_and_launches_the_right_container(opsock, monkeypatch):
     """The path every other test here skips. It caught a real bug the refusal tests could not: the op created
     the job dir and launch created it again. It also pins the container's SHAPE, which is the security-relevant
@@ -1724,6 +1733,7 @@ def test_finish_marks_links_pending_then_done_and_only_after_a_succeeded_provisi
 # a 0600 root spec in a 0700 root dir, and the registry image runs as its own user (agentvault, uid 1000). Every test here
 # FAKED the launch, which is how it survived. The last test below starts a REAL container from the real registry image.
 
+@needs_the_docker_socket
 def test_the_oneshot_runs_as_the_image_user_with_the_socket_group_and_gid_0(opsock):
     cfg, _ = opsock
     runner = fr.Runner(cfg)
@@ -1906,6 +1916,7 @@ def _frame_world(tmp_path, *, env=None, mounts=None, spire_wd=None):
     return {"name": "juice", "stack_dir": sd}, fake_run, ca_src, tpl_src
 
 
+@needs_the_docker_socket
 def test_RED_the_oneshot_carries_the_frames_spire_target_ca_and_templates_and_nothing_else(opsock, tmp_path, monkeypatch):
     cfg, _ = opsock
     runner = fr.Runner(cfg)
@@ -2048,6 +2059,7 @@ def _provision_stubs(runner, monkeypatch, launched):
     monkeypatch.setattr(runner, "launch", fake_launch)
 
 
+@needs_the_docker_socket
 def test_RED_the_oneshot_gets_the_hosts_compose_plugin_read_only(opsock, tmp_path, monkeypatch):
     cfg, rig_tmp = opsock
     runner = fr.Runner(cfg)
@@ -2202,6 +2214,7 @@ def test_RED_a_spec_value_the_frame_does_not_carry_cannot_be_verified_and_is_ref
     assert "spire_server_address" in str(e.value) and not launched, e.value
 
 
+@needs_the_docker_socket
 def test_a_v0386_bundle_spec_matching_the_frame_is_launched_port_as_an_integer_included(opsock, monkeypatch):
     """The control: the four keys are not unknown to this runner, and 8515 the integer equals "8515" the env value."""
     cfg, tmp_path = opsock

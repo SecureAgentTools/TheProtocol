@@ -142,13 +142,44 @@ elif enrollment.delivery == "workload_api":   # co-located with the registry
 
 The private key is written `0600` into a `0700` directory, via a temp file and rename so a reader never sees it half-written. A registry that cannot issue a certificate says so and raises `IronhandUnavailableError` rather than leaving you believing you have an identity: nothing is enrolled in that case, and agent-JWT plus payment-token auth continue to work. Enrollment needs the `identity.mtls` permission, which rides the `client` and `service-provider` roles.
 
+Without more, the registry makes the key pair and sends it along. Give the client a P-256 key of your own and the registry
+never sees it: it is sent a certificate request instead (a registry from V0688 on). `theprotocol.keys` makes such a key in a
+TPM 2.0 or in a hardware token, where it stays:
+
+```python
+from theprotocol import keys
+
+pem = keys.make(keys.TPM2)       # made in the TPM, and never leaves it: `pem` only names the key
+iron = IronhandClient("https://api.theprotocol.cloud", cert_dir="/run/svid", private_key=pem)
+```
+
+### Signing in with the agent's own key
+
+The same key can sign the agent in (a registry from V0688 on), and its owner can then switch the client secret off. The agent
+hands the key over once, with its client secret; from then on it is the agent's one key, for the sign-in and for its certificate:
+
+```python
+from theprotocol import keys, own_key
+
+key, registry = keys.open_key(pem), "https://eu.theprotocol.cloud"       # the registry's own address: what is signed is for it alone
+httpx.post(registry + own_key.HAND_OVER, headers={"Authorization": f"Bearer {token}"},
+           json={"proof": own_key.proof(key, registry=registry, agent=did), "client_secret": secret})
+r = httpx.post(registry + own_key.SIGN_IN, data=own_key.sign_in(key, registry=registry, agent=did))     # RFC 7523
+token = r.json()["access_token"]
+```
+
+Where the box's clock may be wrong, `own_key.registry_time(r)` reads the registry's time from its refusal, and `at=` signs for
+that time. The proxy does all of this by itself (`identity.sign_in: key`, `tp-proxy register-key`); `proxy/README.md` says what
+to do when the chip is broken.
+
 ## TheProtocol Proxy
 
 A small process beside a legacy system (an ERP, a scale, a meter, a terminal operating system) that gives it an agent
 identity on TheProtocol and translates in both directions, from one spec file: sources read the system, mappings turn
 its records into actions on TheProtocol (an attestation, a task, a payment under a mandate), and sinks deliver
 TheProtocol's events back. A durable outbox and exactly-once keys mean a record is sent once however often it is read,
-`--dry-run` sends nothing, and refused records wait in the dead letters for `tp-proxy replay`.
+`--dry-run` sends nothing, and refused records wait in the dead letters for `tp-proxy replay`. Its private keys can live in
+the box's TPM 2.0 or in a hardware token.
 
 ```bash
 pip install "theprotocol-sdk[proxy]"
@@ -160,6 +191,24 @@ Connectors are plugins on a published interface (`theprotocol.proxy.plugins`) wi
 (`theprotocol.proxy.testing`). The image, the compose example and the full guide are in `proxy/`.
 
 ## Changelog
+
+**0.14.0** (V0688)
+- `opcua`, a proxy source and a proxy sink for a machine that speaks OPC UA (`pip install 'theprotocol-sdk[proxy-opcua]'`, which brings asyncua 1.1.8 or later: version 1 runs on Python 3.10, version 2 needs 3.11; the library is imported only when a recipe names `opcua`, and without it the message says how to install it). It is no control loop and no safety function. The source reads the nodes a recipe names by subscription (a sampling interval and a dead band per node), keeps the server's time and ours, and writes a gap into the stream, in its place, when the connection is lost, the server restarts, the subscription is lost, a server queue overflows or the proxy itself was stopped. The connection is signed and encrypted only (Basic256Sha256, Aes128_Sha256_RsaOaep or Aes256_Sha256_RsaPss), with a client certificate, our key a handle that signs and decrypts and is never text (it may be in a TPM or in a token, see below; `theprotocol.proxy.opcua.keys.register_key_provider` is the seam for a provider of your own), the server's certificate pinned, and a user name and password or the client certificate: no policy `None`, no outdated policy, no anonymous session, no "accept any certificate", and no setting lifts any of it. Nothing of a safety controller and no motion set point is ever read or written (a deny list by name, namespace, OPC UA Safety types and parents that a site can only add to). The sink writes one node, or calls one method, the park request the recipe names, on the control lane (never queued, the newest wins, an age limit), and nothing else. (87-OU)
+- The recipe PRESS CELL (`proxy/recipes/press_cell`): a stamping press, a lot as a milestone's evidence, the energy counter as a summary, the operator's badge as a marked personal field, gaps in the signed evidence, a park request to one node, and a fake press (an OPC UA server process) to try it against.
+- A proxy plugin class may define `check_config(cfg)` to say more about its config than its schema can; the spec check asks it and names each problem with its path.
+- A key in a chip. A proxy's private keys can live in a TPM 2.0 or in a hardware token (PKCS#11): the agent's own key, the key that signs the evidence, and the key of an MQTT or OPC UA connection. `tp-proxy keygen PATH --in tpm2` (or `--in pkcs11`) makes it there; the file PATH only names it, and goes wherever a spec names a key. `keys` in a spec says where the box's chips are, and `tp-proxy csr` writes a certificate request, or an OPC UA certificate the key signs itself. It takes Debian 13 and its package `tpm2-openssl` or `pkcs11-provider` (the proxy's image has both; Ubuntu 24.04 does for a TPM). In Python: `theprotocol.keys`. (87-HK)
+- An agent's certificate for a key of its own, in a file or in a chip: `identity.private_key` in a spec with `mtls: {enabled: true}`, `IronhandClient(private_key=...)` in Python. The registry is sent a certificate request and never sees the key; it has to be V0688 or later, and an older one is named.
+- An agent signs in with that key instead of its client secret (RFC 7523): `identity.sign_in: key` in a spec, once `tp-proxy register-key` has handed the key over to the registry, and `theprotocol.own_key` in Python. Its owner can then switch the client secret off, and a spec that signs in with the key needs no `client_id` and `client_secret`. A box whose clock is wrong signs for the time the registry names. (87-KS)
+- The evidence's mirror may lag where the recipe says so (`mirror: {allow_lag: true}`): a line counts once it is in the folder on the box, the work goes on while the mirror is away, and the status says how many lines it is behind. Every line is in the folder on the box before anything is copied, also with the default (a mirror that must have every line), so a stop loses none. (87-KS)
+- A proxy with `mtls` signs in again for the renewal of its certificate when the registry has ended its token (its agent's credentials were reset, or its key was released). Before, only a refused call of another kind made it do so, so one that had nothing to send waited for the token's own end.
+- `IronhandUnavailableError` carries the registry's reason beside its advice, so a log says why there was no certificate.
+- A proxy with `identity.mtls` starts while its registry cannot be reached or cannot issue a certificate just now, as one without it does, and asks again each minute. Since 0.8.0 it ended with an error instead.
+- Evidence signed in a chip is ECDSA P-256. The manifest names its algorithm (`alg`), an anchor does when it is not Ed25519, and a signature whose algorithm does not fit the key is refused. Exports and anchors made before verify as they did.
+- A copy to another place, the evidence's mirror (SFTP or S3) or `file_out`'s upload (SFTP), is made beside the event loop, and each of its steps has 20 seconds: the connection, the login, every answer of the server. Before, the whole proxy waited for it (the mirror since 0.8.0, `file_out` since 0.9.0), its status report and a request to park included, and over SFTP some of these waits had no end. Deliveries still go out one after another, so the ones behind it wait for it. Over SFTP a file goes up as `<name>.part` and gets its name once it is whole, so a copy that broke off leaves no half file under that name; an account that may write and not rename gets it under its name at once, as before. After an outage over midnight the mirror also gets the days it missed, and a file of `file_out` that has arrived is not sent again when a later one fails. The `sftp` source, too, has a limit for a server that takes the login and never opens the session (none since 0.8.0).
+- A line of the evidence reads the day it goes into; the days that are over are read once after a start. Before, every line read the whole export.
+- `tp-proxy run` writes its log for a recipe without an identity; since 0.9.0 every line of it was lost.
+- A spec with a credential written out is refused with the reason beside the place; `tp-proxy validate` named only the place.
+- The action `milestone_evidence` (since 0.8.0, also used by the FOUNDRY LINE and KEYSTONE recipes) asks again, instead of refusing, when the registry says 409 "Milestones release in order" for a milestone that is still pending while an earlier one is not delivered yet: the earlier one is on its way, so the later one follows it. A milestone that is delivered, released or rejected, or of a contract that has ended, stays a refusal.
 
 **0.13.2** (V0687)
 

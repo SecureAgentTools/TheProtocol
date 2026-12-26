@@ -137,7 +137,7 @@ async def pull(w, monkeypatch, answer, parent_name):
         async def get(self, url, **kw):
             return _Resp()
     monkeypatch.setattr(fs, "AsyncSessionLocal", w.mk)
-    monkeypatch.setattr(fs.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(fs.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: _Client(**cfg))
     async with w.mk() as db:
         parent = (await db.execute(select(models.PeerRegistry).where(models.PeerRegistry.name == parent_name))).scalar_one()
     await fs.FederationSyncWorker()._pull_registry_cards_via_fanout([parent], f"spiffe://{OWN_TD}/registry/sandbox-g")

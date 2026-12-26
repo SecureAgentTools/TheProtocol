@@ -57,6 +57,7 @@ const ACRONYMS: Record<string, string> = {
   did: 'DID', id: 'ID', ids: 'IDs', url: 'URL', uri: 'URI', api: 'API', tls: 'TLS', mtls: 'mTLS', ssl: 'SSL', sftp: 'SFTP',
   mqtt: 'MQTT', smtp: 'SMTP', qos: 'QoS', csv: 'CSV', json: 'JSON', jsonl: 'JSONL', xml: 'XML', sql: 'SQL', ca: 'CA', pem: 'PEM',
   http: 'HTTP', https: 'HTTPS', ttl: 'TTL', ip: 'IP', s3: 'S3', erp: 'ERP', dms: 'DMS', utc: 'UTC',
+  pkcs11: 'PKCS#11', tpm2: 'TPM 2.0', tcti: 'TCTI', pin: 'PIN',
 }
 const WORDS: Record<string, string> = { dir: 'folder', s: '(seconds)', ms: '(milliseconds)' }
 /** A config key as words: underscores read as spaces, acronyms as one writes them, a trailing _s as (seconds). */
@@ -193,13 +194,40 @@ export function problemTarget(problem: string): { where: string; what: string; t
   return { where, what, target: null }
 }
 
+/** What the agent signs in with, as the recipe has to name it: its own key, or its client id and client secret (V0688 87-KS). */
+export const signsInWith = (identity: Json): string[] => (identity?.sign_in === 'key' ? ['private_key'] : ['client_id', 'client_secret'])
+
+/** spec.py _identity_problems: what the agent signs in with has to be named, and a key has to be used for something. */
+function identityProblems(doc: Json): string[] {
+  const i = doc.identity
+  if (!i) return []
+  const out: string[] = []
+  const missing = signsInWith(i).filter((k) => !i[k])
+  if (i.sign_in === 'key') {
+    if (missing.length) out.push('spec.identity.private_key: the agent signs in with its own key (sign_in: key), so name that key here')
+    let host = ''
+    try { host = new URL(String(doc.registry || '')).hostname } catch { /* no address */ }
+    if (!host) out.push("spec.registry: what the agent's own key signs is for one registry, by its address: name it (https://...)")
+  } else {
+    out.push(...missing.map((k) => `spec.identity.${k}: the agent signs in with its client id and client secret: name both, or a key of its own (sign_in: key and private_key)`))
+    if (i.private_key && !('sign_in' in i) && !('enabled' in (i.mtls || {}))) {
+      out.push('spec.identity.private_key: nothing uses this key: say sign_in: key to sign in with it, or mtls: {enabled: true} for a certificate')
+    }
+  }
+  if (i.key_password && !i.private_key) out.push("spec.identity.key_password: the password of the agent's own key, and there is no private_key")
+  return out
+}
+
 export function checkSpec(doc: Json): string[] { return checkSpecDetailed(doc).map((d) => d.raw) }
 
 /** checkSpec's problems, each with its words (V0665): the list the builder shows. */
 export function checkSpecDetailed(doc: Json): ProblemDetail[] {
   const core = schemaDetails(doc, CORE_SCHEMA, 'spec')
   if (core.length) return core                       // as parse(): the rest is read only from a spec the core schema takes
-  const problems: ProblemDetail[] = literalSecrets(doc.identity || {}, ['client_secret'], 'identity.').map((p) => plain(`${p}: ${SECRET_RULE}`))
+  const problems: ProblemDetail[] = [
+    ...literalSecrets(doc.identity || {}, ['client_secret'], 'identity.'), ...literalSecrets(doc.keys || {}, ['pkcs11.pin'], 'keys.'),
+  ].map((p) => plain(`${p}: ${SECRET_RULE}`))
+  problems.push(...identityProblems(doc).map(plain))
   const needs = [
     ...Object.entries(doc.actions || {}).map(([n, s]: [string, Json]) => `actions.${n} (${s?.type})`),
     ...Object.entries(doc.sources || {}).filter(([, s]: [string, Json]) => TP_SOURCES.has(s?.type)).map(([n, s]: [string, Json]) => `sources.${n} (${s?.type})`),
@@ -281,7 +309,7 @@ export function addMapping(doc: Json, from: string, to: string): Json {
   return m
 }
 
-const ORDER = ['version', 'name', 'registry', 'identity', 'state', 'sources', 'actions', 'sinks', 'mappings', 'retry', 'breaker', 'service']
+const ORDER = ['version', 'name', 'registry', 'identity', 'keys', 'state', 'sources', 'actions', 'sinks', 'mappings', 'retry', 'breaker', 'service']
 
 /** proxy.yaml as `tp-proxy` reads it: the spec's own key order, credentials by reference. */
 export function toProxyYaml(doc: Json): string {
@@ -329,8 +357,9 @@ export function composeSnippet(doc: Json): string {
   ].join('\n')
 }
 
-export function runCommands(_doc: Json): string[] {
-  return ['tp-proxy validate proxy.yaml', 'tp-proxy run proxy.yaml --dry-run', 'tp-proxy run proxy.yaml']
+export function runCommands(doc: Json): string[] {
+  const byKey = doc.identity?.sign_in === 'key' ? ['tp-proxy register-key proxy.yaml    # once: the registry takes the key, with the client secret'] : []
+  return ['tp-proxy validate proxy.yaml', ...byKey, 'tp-proxy run proxy.yaml --dry-run', 'tp-proxy run proxy.yaml']
 }
 
 export interface PreviewOut { taken: boolean; fields?: Record<string, Json>; refused?: string }

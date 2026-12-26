@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import httpx
 
 from agentvault_registry.routers import federation_topology as ft
+from tests import _peer_reader_fakes as fakes
 
 
 class _Result:
@@ -32,12 +33,7 @@ class _Db:
 
 
 def _run(base_url, handler, monkeypatch):
-    real = httpx.AsyncClient
-
-    def _client(*a, **k):
-        k.pop("verify", None)
-        return real(transport=httpx.MockTransport(handler), **k)
-    monkeypatch.setattr(ft.httpx, "AsyncClient", _client)
+    monkeypatch.setattr(ft.peer_reader, "client", fakes.stand_in(handler))    # V0688 87-FU2: the probe reads through the bounded reader
     peer = SimpleNamespace(id=7, base_url=base_url)
     return asyncio.run(ft.peer_probe(peer_id=7, db=_Db(peer)))
 

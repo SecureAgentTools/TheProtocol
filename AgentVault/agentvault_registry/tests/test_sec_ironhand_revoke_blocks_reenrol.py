@@ -46,16 +46,22 @@ class _Res:
     def scalar_one_or_none(self):
         return self._one
 
+    def first(self):
+        return None                 # agent_own_keys: no key of its own to end
+
 
 class _Db:
     def __init__(self, agent):
         self.agent, self.commits = agent, 0
 
-    async def execute(self, _stmt):
+    async def execute(self, _stmt, _params=None):
         return _Res(self.agent)
 
     async def commit(self):
         self.commits += 1
+
+    async def refresh(self, agent, _names):
+        assert agent is self.agent
 
 
 @pytest.fixture

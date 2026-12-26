@@ -8,6 +8,10 @@
       client_id: env:CLIENT_ID
       client_secret: env:CLIENT_SECRET        # a reference, never the secret itself
       mtls: {enabled: false, dir: ./certs}
+      # sign_in: key and private_key: file:agent.pem, instead of the two: the agent signs in with a key of its own
+    keys:                                      # where this box's chips are; only for keys that live in one
+      tpm2: {tcti: "device:/dev/tpmrm0"}
+      pkcs11: {module: /usr/lib/softhsm/libsofthsm2.so, pin: env:TOKEN_PIN}
     state: ./proxy-state.db                    # the durable outbox (SQLite, WAL)
     sources:
       gate: {type: webhook, config: {listen: "0.0.0.0:8711", path: /in/gate, id_field: event_id, secret: env:GATE_HMAC}}
@@ -28,6 +32,14 @@ KEY=value line of a dotenv file such as the Agent Forge starter's .env.secret; t
 it "x-secret", and every key whose name says it holds one (secret, password, token, api key, private key). A literal
 value there is refused at load, naming its path. The spec is checked against the core's schema and each plugin's config
 against the plugin's own config_schema.
+
+V0687 87-HK: a private key (the agent's own, an MQTT or OPC UA client's, the evidence's) is always a reference to its PEM.
+That PEM holds the key, or it names a key in a TPM 2.0 or a hardware token, which signs there and never leaves it:
+`tp-proxy keygen --in tpm2` (or pkcs11) writes one. `keys` says once, for all of them, where the chips are.
+
+V0688 87-KS: `identity.private_key` is the agent's own key (P-256), in one place for both of its uses. `sign_in: key` signs the
+agent in with it, once `tp-proxy register-key` has handed it over to the registry; client_id and client_secret are then not
+needed. With `mtls: {enabled: true}` the agent's certificate is for this key.
 
 V0683 83-PH: a record-lane mapping may name `key`, a path into the record whose value names the thing the mapping
 delivers (an order finished, say, that many state messages show): the exactly-once key is then made from that value
@@ -52,6 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from ..own_key import address
 from .plugins import PluginError, load
 
 SPEC_VERSION = 1
@@ -91,15 +104,30 @@ CORE_SCHEMA: Dict[str, Any] = {
         "registry": {"type": "string", "pattern": "^https?://"},
         "identity": {
             "type": "object", "additionalProperties": False,
-            "required": ["agent_did", "client_id", "client_secret"],
+            "required": ["agent_did"],         # and what it signs in with: _identity_problems
             "properties": {
                 "agent_did": {"type": "string"},
                 "client_id": {"type": "string"},
                 "client_secret": {"type": "string", "x-secret": True},
+                "sign_in": {"enum": ["secret", "key"], "description":
+                            "What signs the agent in: its client id and client secret (secret, also when this is left out), or its "
+                            "own key (key), once tp-proxy register-key has handed that over to the registry."},
+                "private_key": {"type": "string", "x-secret": True, "description":
+                                "The agent's own P-256 key, by reference: its PEM file, or the file tp-proxy keygen wrote for a key "
+                                "in a chip. It signs the agent in (sign_in: key), and with mtls the agent's certificate is for it. "
+                                "The registry never sees it. Left out, the registry makes a key for the certificate."},
+                "key_password": {"type": "string", "x-secret": True, "description": "That key's password, if it has one."},
                 "mtls": {"type": "object", "additionalProperties": False,
                          "properties": {"enabled": {"type": "boolean"}, "dir": {"type": "string"}}},
             },
         },
+        # V0687 87-HK: this box's chips, for every key of the spec whose PEM names one (see theprotocol.keys). A TPM is found
+        # without tcti where the system has one; a token always needs its maker's PKCS#11 library
+        "keys": {"type": "object", "additionalProperties": False, "properties": {
+            "tpm2": {"type": "object", "additionalProperties": False, "required": ["tcti"],
+                     "properties": {"tcti": {"type": "string", "minLength": 1}}},
+            "pkcs11": {"type": "object", "additionalProperties": False, "required": ["module"],
+                       "properties": {"module": {"type": "string", "pattern": "^/"}, "pin": {"type": "string", "x-secret": True}}}}},
         "state": {"type": "string"},
         "sources": {"type": "object", "propertyNames": {"pattern": NAME}, "additionalProperties": _PLUGIN_SECTION},
         "actions": {"type": "object", "propertyNames": {"pattern": NAME}, "additionalProperties": _PLUGIN_SECTION},
@@ -219,7 +247,7 @@ def resolve(ref: str, *, base: Optional[Path] = None, environ: Optional[Mapping[
     line of a dotenv file; V0678 78-TV: the file's own form decides). An error names the reference's parts, never a value."""
     m = REF.match((ref or "").strip())
     if not m:
-        raise SpecError([f"{ref!r} is not a reference (env:NAME or file:/path)"])
+        raise SpecError(["not a reference (env:NAME or file:/path)"])
     kind, what = m.group(1), m.group(2).strip()
     env = os.environ if environ is None else environ
     if kind == "env":
@@ -324,6 +352,13 @@ def literal_secrets(doc: Any, *, declared: Tuple[str, ...] = (), prefix: str = "
     return sorted(set(out))
 
 
+SECRET_RULE = "a credential is written out: give it as env:NAME or file:/path"      # the console's words too (its spec builder)
+
+
+def _written_out(doc: Any, *, declared: Tuple[str, ...] = (), prefix: str = "") -> List[str]:
+    return [f"{path}: {SECRET_RULE}" for path in literal_secrets(doc, declared=declared, prefix=prefix)]
+
+
 def _validate(instance: Any, schema: Mapping[str, Any], where: str) -> List[str]:
     try:
         import jsonschema
@@ -333,7 +368,9 @@ def _validate(instance: Any, schema: Mapping[str, Any], where: str) -> List[str]
     out = []
     for err in sorted(validator.iter_errors(instance), key=lambda e: list(e.absolute_path)):
         path = ".".join(str(p) for p in err.absolute_path)
-        out.append(f"{where}{('.' + path) if path else ''}: {err.message}")
+        secret = isinstance(err.schema, Mapping) and err.schema.get("x-secret")     # the message would show the value (a PIN: 1234)
+        out.append(f"{where}{('.' + path) if path else ''}: "
+                   + ("a secret is written as a reference (env:NAME or file:/path)" if secret else err.message))
     return out
 
 
@@ -402,6 +439,7 @@ class Spec:
     outbox: Dict[str, Any] = field(default_factory=dict)   # V0683 83-PH: the prune of done rows
     evidence: Dict[str, Any] = field(default_factory=dict)  # V0683 83-PH: {sink, record, hold_work}
     sha256: Optional[str] = None   # V0683 83-PH: the spec file's SHA-256 (of its canonical JSON when not read from a file)
+    keys: Dict[str, Any] = field(default_factory=dict)      # V0687 87-HK: where this box's chips are
 
     def secret(self, ref: str) -> str:
         return resolve(ref, base=self.base)
@@ -409,6 +447,15 @@ class Spec:
     def value(self, v: Any) -> Any:
         """A spec value as the proxy uses it: a reference resolved, anything else as written."""
         return self.secret(v) if is_ref(v) else v
+
+    def use_keys(self) -> None:
+        """Tell theprotocol.keys where this box's chips are: before the first key in one is used."""
+        if not self.keys:
+            return
+        from .. import keys
+        token = self.keys.get("pkcs11") or {}
+        keys.configure(tpm2_tcti=(self.keys.get("tpm2") or {}).get("tcti"), pkcs11_module=token.get("module"),
+                       pkcs11_pin=self.value(token.get("pin")))
 
     @property
     def state_path(self) -> str:
@@ -431,6 +478,7 @@ class Spec:
             elif is_ref(node):
                 refs.append(node)
         walk(self.identity)
+        walk(self.keys)
         for group in (self.sources, self.actions, self.sinks):
             for p in group.values():
                 walk(p.config)
@@ -482,12 +530,38 @@ def _park_problems(doc: Mapping[str, Any], check_plugins: bool) -> List[str]:
     return out
 
 
+def _identity_problems(doc: Mapping[str, Any]) -> List[str]:
+    """V0688 87-KS: what the agent signs in with has to be named, and a key has to be used for something."""
+    i = doc.get("identity")
+    if not i:
+        return []
+    out, key = [], i.get("private_key")
+    if i.get("sign_in") == "key":
+        if not key:
+            out.append("spec.identity.private_key: the agent signs in with its own key (sign_in: key), so name that key here")
+        try:
+            address(str(doc.get("registry") or ""))
+        except ValueError:
+            out.append("spec.registry: what the agent's own key signs is for one registry, by its address: name it (https://...)")
+    else:
+        out += [f"spec.identity.{name}: the agent signs in with its client id and client secret: name both, or a key of its own "
+                f"(sign_in: key and private_key)" for name in ("client_id", "client_secret") if not i.get(name)]
+        if key and "sign_in" not in i and "enabled" not in (i.get("mtls") or {}):
+            out.append("spec.identity.private_key: nothing uses this key: say sign_in: key to sign in with it, or mtls: {enabled: "
+                       "true} for a certificate")
+    if i.get("key_password") and not key:
+        out.append("spec.identity.key_password: the password of the agent's own key, and there is no private_key")
+    return out
+
+
 def parse(doc: Any, *, base: Optional[Path] = None, check_plugins: bool = True) -> Spec:
     """A spec document (already read) to a Spec, or SpecError naming every problem."""
     problems = _validate(doc, CORE_SCHEMA, "spec")
     if problems:
         raise SpecError(problems)
-    problems.extend(literal_secrets(doc.get("identity") or {}, declared=("client_secret",), prefix="identity."))
+    problems.extend(_written_out(doc.get("identity") or {}, declared=("client_secret",), prefix="identity."))
+    problems.extend(_written_out(doc.get("keys") or {}, declared=("pkcs11.pin",), prefix="keys."))
+    problems.extend(_identity_problems(doc))
     needs = [f"actions.{n} ({sec.get('type')})" for n, sec in (doc.get("actions") or {}).items()]
     needs += [f"sources.{n} ({sec.get('type')})" for n, sec in (doc.get("sources") or {}).items()
               if sec.get("type") in TP_SOURCES or sec.get("type") == "a2a"]
@@ -532,11 +606,17 @@ def parse(doc: Any, *, base: Optional[Path] = None, check_plugins: bool = True) 
                     problems.append(f"{where}.type: {e}")
                     cls = None
                 if cls is not None:
-                    problems.extend(_validate(cfg, cls.config_schema, f"{where}.config"))
-                    problems.extend(literal_secrets(cfg, declared=tuple(_secret_paths(cls.config_schema)),
-                                                    prefix=f"{where}.config."))
+                    shape = _validate(cfg, cls.config_schema, f"{where}.config")
+                    problems.extend(shape)
+                    # 87-OU: a plugin with rules a schema cannot say (the OPC UA policies, the deny list) says them here, in
+                    # the spec check, so a recipe that breaks one never starts; only asked once the shape is right
+                    check = getattr(cls, "check_config", None)
+                    if callable(check) and not shape:
+                        problems.extend(f"{where}.config: {why}" for why in check(cfg))
+                    problems.extend(_written_out(cfg, declared=tuple(_secret_paths(cls.config_schema)),
+                                                 prefix=f"{where}.config."))
             else:
-                problems.extend(literal_secrets(cfg, prefix=f"{where}.config."))
+                problems.extend(_written_out(cfg, prefix=f"{where}.config."))
             groups[kind][name] = PluginSpec(kind, name, sec["type"], cfg, (sec.get("limits") or {}).get("per_minute"))
     for both in sorted(set(groups["action"]) & set(groups["sink"])):
         problems.append(f"sinks.{both}: an action is called {both!r} too (actions and sinks share one namespace)")
@@ -599,7 +679,7 @@ def parse(doc: Any, *, base: Optional[Path] = None, check_plugins: bool = True) 
                 state=doc.get("state") or f"{doc['name']}.proxy.db", sources=groups["source"],
                 actions=groups["action"], sinks=groups["sink"], mappings=mappings, retry=dict(doc.get("retry") or {}),
                 breaker=dict(doc.get("breaker") or {}), service=dict(doc.get("service") or {}), base=base,
-                outbox=dict(doc.get("outbox") or {}), evidence=dict(doc.get("evidence") or {}),
+                outbox=dict(doc.get("outbox") or {}), evidence=dict(doc.get("evidence") or {}), keys=dict(doc.get("keys") or {}),
                 sha256=hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), default=str)
                                       .encode("utf-8")).hexdigest())
 

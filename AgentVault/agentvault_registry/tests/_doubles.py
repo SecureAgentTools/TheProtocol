@@ -14,6 +14,23 @@ from typing import Any, Dict, List, Optional
 from agentvault_registry.event_emitter import EventEmitter
 
 
+class BackgroundEmitter:
+    """The synchronous emit_background of the real EventEmitter, as a double: every call is bound against the real signature (a call the real
+    one would refuse raises HERE) and what arrived is in `received`, each record with the real parameters' names (event_type, aggregate_id, data,
+    idempotency_key, ...). StrictEmitter above stands in for the awaited emit* methods; code that fires and forgets calls this one."""
+
+    def __init__(self) -> None:
+        self.received: List[Dict[str, Any]] = []
+
+    def emit_background(self, *args: Any, **kwargs: Any) -> None:
+        bound = inspect.signature(EventEmitter.emit_background).bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        self.received.append({k: v for k, v in bound.arguments.items() if k != "self"})
+
+    def of_type(self, event_type: str) -> List[Dict[str, Any]]:
+        return [r for r in self.received if r["event_type"] == event_type]
+
+
 class StrictEmitter:
     def __init__(self) -> None:
         self.received: List[Dict[str, Any]] = []

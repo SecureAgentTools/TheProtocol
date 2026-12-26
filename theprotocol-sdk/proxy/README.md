@@ -34,7 +34,8 @@ One file per proxy (`proxy.yaml`; see `proxy.example.yaml`): its sources, mappin
 is never written in it. Where the spec holds a credential it takes a reference: `env:NAME`, `file:/path` or
 `file:/path#KEY` (one key of the file: a JSON object's key, or one line of a dotenv file such as the starter's `.env.secret`;
 the file's own form decides). A literal secret is refused at load,
-with its path.
+with its path. A private key can also stay in the box's TPM or in a hardware token: see "A key in a chip". Instead of
+its client secret the agent can use a key of its own: see "Signing in with the agent's own key".
 
 ## What the core guarantees
 
@@ -78,6 +79,12 @@ with its path.
   free, 16 by default), every mapping waits, `/health` says `degraded` with `evidence.down`, and
   `tp_proxy_evidence_ok` reads 0. The sources are still read, and a park request still goes; the work goes out again
   once a check passes (`evidence.hold_work: false` reports without holding).
+- **A mirror that may lag.** Every line is in the evidence's folder on the box, and under its signature, before anything is
+  copied, also while the mirror is away, so a stop loses none. By default a line counts as delivered once the mirror has
+  it too, and a mirror that cannot be written holds the work like a folder that cannot. With
+  `mirror: {..., allow_lag: true}` on the evidence sink a line counts once it is on the box: a failed copy is logged and
+  tried again at every check and every line, `hold_work` looks at the folder on the box alone, and `/health`
+  (`evidence.mirror`) and `tp_proxy_evidence_mirror_behind` say how many lines the mirror is behind and since when it has been away.
 - **Work only to the certified model.** A mapping names `dispatch: {weights_sha256, reported: {source, path}}`: a row
   goes only once the source's newest record reports those weights at `path` (the vda5050 source reports
   `hashes.weights`); otherwise the row goes to the dead letters and a `dispatch_refused` line to the evidence. A
@@ -92,6 +99,122 @@ docker compose exec proxy tp-proxy status
 
 The image is built for amd64 and arm64 from `theprotocol-sdk/`:
 `docker buildx build --platform linux/amd64,linux/arm64 -f proxy/Dockerfile -t theprotocol-proxy:dev .`
+
+## Signing in with the agent's own key
+
+An agent signs in with its client id and its client secret, and so does everyone who has a copy of the two. An agent
+that has a key of its own (P-256) can sign in with that instead: for each sign-in the key signs a short request, for
+this agent's registry alone, good for two minutes and used once. The key itself is never sent. Once this has worked,
+the agent's owner can switch the client secret off. It takes a registry from V0688 on.
+
+```
+tp-proxy keygen /run/secrets/agent.pem --in tpm2                      # 1. the key, in a chip (next section), or in a file:
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out /run/secrets/agent.pem
+tp-proxy register-key proxy.yaml                                      # 3. the registry takes it, with the client secret
+```
+
+```yaml
+identity:                                   # 2. name the key beside the credentials of today
+  agent_did: env:AGENT_DID
+  client_id: env:CLIENT_ID                  # 5. these two go, once the owner has switched the secret off
+  client_secret: env:CLIENT_SECRET
+  sign_in: key
+  private_key: "file:/run/secrets/agent.pem"
+```
+
+1. Make the key. A file needs mode 600 and the proxy's user as its owner; `key_password` names its password, if it has
+   one.
+2. Name it in the spec and say `sign_in: key`.
+3. `tp-proxy register-key` hands the key over and signs in with it once. The registry takes a key with the agent's
+   client secret only: the key signs the agent in from then on, so a token that somebody else got hold of for a while
+   must not be enough for that. The owner gets a notice and sees the key's id on the agent's page, under Access.
+4. Start the proxy again. `/health` says `"sign_in": "key"` under `identity`. From now on the proxy does not use the
+   client secret, also when the registry refuses the key: it says why.
+5. The owner switches the client secret off on the agent's page, under Access. Then take `client_id` and
+   `client_secret` out of the spec and delete the file that holds them (with `compose.yaml`, `.env.secret` in
+   `env_file` as well).
+
+- **What it protects.** With the key in a chip and the secret off, a copy of the box's disk signs nobody in. A key in
+  a file has to be guarded as the secret was: what is gained there is that it is never sent.
+- **One key for both.** While the registry holds this key, it is the only one that gets a certificate for the agent
+  (`mtls: {enabled: true}`). Releasing it ends both.
+- **The registry's address.** The key signs for `registry` as the spec writes it. A registry that answers at several
+  names takes the ones its own settings name; the refusal says the right one, and the spec is where to correct it.
+- **The box's clock.** A registry refuses a request whose time is not its own and says its time; the proxy then signs
+  for that time. The clock still has to be put right: `/health` shows by how much it is off.
+- **The chip, or the box, is broken.** The key is gone with it, and only the agent's owner can help: on the agent's
+  page they release the key and reset the credentials. On the repaired box make a new key, hand it over with the new
+  client id and secret, start the proxy, switch the secret off again, and delete its file:
+  ```
+  tp-proxy register-key proxy.yaml --client-id ID --client-secret file:/run/secrets/new_secret
+  ```
+- **A key the owner does not know** means that somebody has the agent's client secret: reset the credentials first,
+  then release the key.
+- **Other programs that sign in as this agent** with its client secret stop when it is switched off.
+
+## A key in a chip
+
+A proxy's private keys can live in the box's TPM 2.0 or in a hardware token (PKCS#11) instead of in files: the agent's
+own key, the key that signs the evidence, and the key of an MQTT or OPC UA connection. Such a key is made in the chip,
+is used there, and never comes out. The spec names a PEM file as always; the file then only says which key it is
+(`TSS2 PRIVATE KEY`, `PKCS#11 PROVIDER URI`), and beside another chip it opens nothing.
+
+```
+tp-proxy keygen /run/secrets/agent.pem --in tpm2                      # P-256, made in the TPM
+tp-proxy keygen /run/secrets/opcua.pem --in tpm2 --rsa 2048           # RSA, which OPC UA asks for; a TPM takes a while
+tp-proxy keygen /run/secrets/evidence.pem --in pkcs11 --token box --label evidence \
+    --module /usr/lib/vendor/pkcs11.so --pin file:/run/secrets/pin    # in a token (--existing: one its own tool made)
+tp-proxy keygen /run/secrets/mqtt.pem --in tpm2
+tp-proxy csr /run/secrets/mqtt.pem --name press-7 > press-7.csr       # for whoever signs the site's certificates
+tp-proxy csr /run/secrets/opcua.pem --name press-7 --uri urn:plant:press-7 --self-signed 365 > opcua.pem.crt
+```
+
+```yaml
+keys:                                       # where this box's chips are; keys in files need none of this
+  tpm2: {tcti: "device:/dev/tpmrm0"}        # only where the system does not find its TPM by itself
+  pkcs11: {module: /usr/lib/vendor/pkcs11.so, pin: "file:/run/secrets/pin"}
+identity:
+  private_key: "file:/run/secrets/agent.pem"
+  sign_in: key                              # it signs the agent in
+  mtls: {enabled: true, dir: /data/certs}   # and its certificate is for it
+```
+
+- **What it needs.** Debian 13 with its package `tpm2-openssl` (a TPM) or `pkcs11-provider` (a token); the proxy's image
+  has both. Ubuntu 24.04 does for a TPM, not for a token. The proxy's user needs the TPM's device (usually the group
+  `tss`), and a token needs its maker's PKCS#11 library. In a container both are handed in: `compose.yaml` shows the
+  TPM's two lines. `csr` and `keygen` take the same settings as options, or from a spec with `--spec`.
+- **The agent's own key** signs it in (the section before this one) and is what its certificate is for; a spec that
+  says one of the two uses it for that one. For the certificate the registry is sent a request and never sees the key.
+  It takes a registry from V0688 on; with an older one the proxy says so at its start and writes nothing. Without
+  `private_key` the registry makes a key pair for the certificate, as before.
+- **The evidence.** A key in a chip signs with ECDSA P-256, a key in a file with Ed25519 as before; the manifest and the
+  anchors name it (`alg: ES256`), and anchors signed by a chip take a registry from V0688 on. The manifest is signed after
+  every line, and the proxy logs at its start how long its chip takes for one. While the chip does not sign, the line is
+  kept, `/health` says `degraded`, and with `evidence` in the spec no new work goes out until it signs again.
+- **OPC UA.** The key signs and decrypts with what the connection's policy asks for, and the start tries both. A key of
+  `tp-proxy keygen --rsa` allows all of it. One made by another tool has to allow PKCS#1 v1.5 signatures and OAEP with
+  SHA-1 (`Basic256Sha256`, `Aes128_Sha256_RsaOaep`), or PSS signatures and OAEP with SHA-256 (`Aes256_Sha256_RsaPss`).
+- **How many keys of a TPM at a time.** The TLS connections of one proxy (the registry, an MQTT source, an MQTT sink) hold
+  two keys of a TPM at a time, and a third is refused with that reason. They hold three when the keys are made under a key
+  that is kept in the TPM (`keygen --parent 0x81000001`); `tpm2_createprimary -C o -g sha256 -G ecc -c primary.ctx` and
+  `tpm2_evictcontrol -C o -c primary.ctx 0x81000001` keep one there. The evidence's and OPC UA's keys do not count, and a
+  token has no such limit.
+- **Passwords and PINs** are references, like every secret, and never logged. A token's PIN is tried once per process, and
+  not at all when the token says that one more wrong one locks it. A TPM counts the wrong passwords of every program on
+  the box, and at its limit refuses every key for a while, those without a password too: the proxy leaves the last try
+  unused, says so, and goes on by itself when the TPM has forgotten one.
+- **When the chip is gone.** Out and back in: the evidence and OPC UA open their key again, the TLS connections need a
+  start of the proxy. Lost for good: the key is lost with it, because there is no copy. Make a new one. For the agent's own
+  key the section before this one says what its owner does; the registry pins a new evidence key after the owner has
+  retired the old one (see below).
+- **What it does not protect.** The agent's client secret is a password, not a key: whoever copies the file that holds it
+  gets the agent's token without the chip, until the agent signs in with its own key and its owner has switched the secret
+  off. Where the secret has to stay, on a box with systemd, the TPM can seal it:
+  `systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs= --name=client_secret client_secret /etc/tp-proxy/client_secret.cred`,
+  `LoadCredentialEncrypted=client_secret:/etc/tp-proxy/client_secret.cred` in the service's unit, and
+  `client_secret: file:/run/credentials/tp-proxy.service/client_secret` in the spec; then delete the plain file. An SFTP
+  login takes a key in a file. And nothing the proxy sends proves that a key is in a chip: the registry knows that it
+  never saw the key, and no more.
 
 ## Connectors
 
@@ -198,7 +321,7 @@ circuit approximately and returning counts that look like a result.
 ## Evidence, checked offline
 
 ```
-tp-proxy keygen /run/secrets/evidence.pem       # the export's signing key; prints its public key
+tp-proxy keygen /run/secrets/evidence.pem       # the export's signing key; prints its public key (--in: in a chip)
 tp-proxy verify /data/evidence --key <public key> --webhook-secret env:TP_WEBHOOK_SECRET
 ```
 

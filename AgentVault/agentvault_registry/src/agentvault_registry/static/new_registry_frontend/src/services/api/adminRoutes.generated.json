@@ -643,6 +643,7 @@
     ["POST", "/api/v1/federation/ironhand/register-agent-proxy", []],
     ["POST", "/api/v1/federation/ironhand/mint-agent-proxy", []],
     ["POST", "/api/v1/federation/ironhand/delete-agent-proxy", []],
+    ["POST", "/api/v1/federation/ironhand/sign-agent-proxy", []],
     ["GET", "/api/v1/admin/diagnostics/targets", ["platform"]],
     ["GET", "/api/v1/admin/diagnostics/checks", ["platform"]],
     ["POST", "/api/v1/admin/diagnostics/run", ["platform"]],

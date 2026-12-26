@@ -12,6 +12,7 @@ from starlette.status import HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND
 from ...api.auth import verify_admin_key
 from ...core.supply_guard import refuse_nonzero_opening_balance  # §MONEY-R35
 from ...database.db_session import get_db
+from ...database.row_locks import lock_profile, releases_locks
 from ...database.crud import AgentCRUD, TransferService, DisputeCRUD, SystemConfigCRUD, PolicyCRUD
 from ...database.models import AgentTEGProfile, TEGTransaction
 from .schemas import (
@@ -117,6 +118,7 @@ async def burn_tokens(
         403: {"model": ErrorResponse, "description": "Forbidden"},
     }
 )
+@releases_locks
 async def bulk_initialize_agents(
     request: BulkInitializeRequest,
     is_admin: Annotated[bool, Security(verify_admin_key)],
@@ -142,7 +144,8 @@ async def bulk_initialize_agents(
     for agent_id in agent_ids:
         try:
             # Create or get agent
-            agent = AgentCRUD.get_or_create(db, agent_id)
+            AgentCRUD.get_or_create(db, agent_id)
+            agent = lock_profile(db, agent_id)
             
             # Set initial values if new
             if agent.token_balance == 0:
@@ -152,7 +155,9 @@ async def bulk_initialize_agents(
                 db.commit()
                 successful += 1
             else:
-                # Already initialized
+                # Already initialized: nothing to write, the row is free before the next one
+                db.rollback()
+                agent = db.get(AgentTEGProfile, agent_id)
                 successful += 1
             
             results.append({

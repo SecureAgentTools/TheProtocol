@@ -207,6 +207,7 @@ class BalanceSyncReactor(EventStoreReactor):
     event_type = "TokensTransferred"
     leader_key = "es_balance_sync"  # preserved from pre-migration to keep the same Redis lock
     name = "BalanceSync"
+    reads_foreign = True  # 87-ES2: with the TEG balance outbox off a peer's transfer is the only event naming a local receiver; adds no type to the list
 
     async def handle_event(self, event_data: dict) -> None:
         await _sync_all((event_data.get("from", ""), event_data.get("to", "")))

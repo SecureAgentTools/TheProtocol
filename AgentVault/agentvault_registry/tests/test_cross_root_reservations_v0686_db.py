@@ -814,10 +814,10 @@ async def test_a_winding_treaty_does_not_sever_early_while_a_promise_is_open_in_
     w.own.peers = [{"trust_domain": BFTD.upper(), "cap": "100", "used": "0", "open": [one, *[{**one, "act": "guild"}] * 2, {**one, "act": "contracts"}]},
                    {"trust_domain": "another.example.com", "cap": "100", "used": "0", "open": [one]}]
     out = await _step(w, now=_settled_in(60))
-    assert out[BTD]["open_items"] == {"a2a": 1, "guild": 2}, "what that frame holds here counts, by act and of this root only"
+    assert out[BTD]["open_items"] == {"a2a": 1, "guild": 2, "contracts": 1}, "what that frame holds here counts, by act and of this root only"
     w.own.peers = [{"trust_domain": BFTD, "cap": "100", "used": "0", "open": None, "error": "the table could not be read"}]
     out = await _step(w, now=_settled_in(60))
-    assert out[BTD]["open_items"] == {"a2a": None, "guild": None} and out[BTD]["state"] == fl.TREATY_DRAINING, "an unread count never ends it early"
+    assert out[BTD]["open_items"] == {"a2a": None, "guild": None, "contracts": None} and out[BTD]["state"] == fl.TREATY_DRAINING, "an unread count never ends it early"
     w.own.peers = [{"trust_domain": BFTD, "cap": "100", "used": "0"}]   # a ledger that keeps no reservations yet
     out = await _step(w, now=_settled_in(60))
     assert out[BTD]["to"] == fl.TREATY_SEVERED and "no open act item" in out[BTD]["why"], out
@@ -828,7 +828,7 @@ async def test_an_own_ledger_that_cannot_be_read_holds_the_early_sever_off_and_t
     _t, tid = await _given(w)
     await _withdraw(w)
     w.own.script_path, w.own.script = "/api/v1/admin/fx/peers", [w.own.say(503, {"message": "busy"}) for _ in range(12)]
-    assert (await _step(w, now=_settled_in(60)))[BTD]["open_items"] == {"a2a": None, "guild": None}
+    assert (await _step(w, now=_settled_in(60)))[BTD]["open_items"] == {"a2a": None, "guild": None, "contracts": None}
     out = await _step(w, now=_now() + dt.timedelta(days=30))
     assert out[BTD]["to"] == fl.TREATY_SEVERED and (await _row(w, tid)).state == "ended", "the sunset ends everything"
 

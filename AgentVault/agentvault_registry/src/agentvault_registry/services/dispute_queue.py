@@ -100,12 +100,14 @@ async def queue(db: AsyncSession) -> Dict[str, Any]:
                       "at_stake": {"amount": str(w["amount"]), "currency": w["currency"], "what": "the contract's escrow"},
                       "opened_at": _iso(w["since"])})
     for w in guild:
+        is_contract = w.get("act") == "contracts"      # V0688 87-TC: a contract of another network's agent that an administrator ends
         items.append({"kind": "held", "id": w["id"], "dispute_id": None, "title": w["title"], "complainant_did": w["poster_did"],
-                      "defendant_did": w["worker_did"], "guild_order_id": w["id"], "endings": w["endings"], "treaty_act": w.get("act"), "reason": None,
-                      "reason_text": GUILD_WAITS[(w["what"], w["state"])] + (f": {w['why']}" if w.get("why") else ""),
+                      "defendant_did": w["worker_did"], "guild_order_id": None if is_contract else w["id"],
+                      **({"contract_ref": w["id"]} if is_contract else {}), "endings": w["endings"], "treaty_act": w.get("act"), "reason": None,
+                      "reason_text": (CONTRACT_TREATY_WAIT if is_contract else GUILD_WAITS[(w["what"], w["state"])]) + (f": {w['why']}" if w.get("why") else ""),
                       # V0687 87-TG: the ruling that is paid again as it was made
                       "ruled": {"dispute_id": w["ruled"].record, "worker_share": str(w["ruled"].share)} if w.get("ruled") else None,
-                      "at_stake": {"amount": str(w["amount"]), "currency": w["currency"], "what": "the order's escrow"},
+                      "at_stake": {"amount": str(w["amount"]), "currency": w["currency"], "what": "the contract's escrow" if is_contract else "the order's escrow"},
                       "opened_at": _iso(w["since"])})
     names = await names_for(db, [x for i in items for x in (i.get("complainant_did"), i.get("defendant_did")) if x])
     for i in items:
@@ -132,6 +134,9 @@ GUILD_WAITS = {("split", True): "The order is split, and the ledger shows anothe
                ("payout", REPLAY): "The organization's agent has just sent the payout on again",
                ("payout", RETURN): "The organization's agent has just begun to return the payout",
                ("treaty", None): "The work was delivered, and an administrator ends the order"}
+
+
+CONTRACT_TREATY_WAIT = "Work was delivered on the contract, and an administrator ends it"
 
 
 class QueueRefused(ValueError):

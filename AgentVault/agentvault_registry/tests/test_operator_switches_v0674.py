@@ -42,6 +42,11 @@ PRODUCTION_SET = {   # what the V0673 production roll's helpers apply (sync_env,
     "FEDERATION_BALLOT_MODE": "on", "COMMONS_ENABLED": "true", "COMMONS_MAX_BUDGET": "100",
     "CAPABILITY_CIRCUIT_BREAKER_ENABLED": "true", "WORKFLOW_TEMPLATES_ENABLED": "true",
     "CODE_CHANGES_GOVERNING_REGISTRY": "EU", "COCKPIT_DESK_ENABLED": "true",
+    # V0688 87-FU: the twelve functions the four production operators got with V0687's roll (the trial on the sandbox operators first),
+    # now in the list so a new operator is born with them (tests/test_operator_functions_v0688.py names each and its order)
+    "CHAT_SESSION_INVITES_ENABLED": "true", "DECLARED_LINKS_ENABLED": "true", "WORK_ITEMS_ENABLED": "true", "AUDIT_GRANTS_MODE": "on",
+    "GUILD_ACCEPTANCE_MODE": "on", "TRACK_RECORD_SPLIT_MODE": "on", "TRUST_FOLD_MODE": "on", "GUILD_MINTS_CONTRACTS": "true",
+    "ORG_AGENT_COMMISSION_ENABLED": "true", "ORG_WORKFLOWS_ENABLED": "true", "ORG_DOOR_PERMITS_ENABLED": "true", "CHAT_APPROVAL_PLANS": "on",
 }
 
 

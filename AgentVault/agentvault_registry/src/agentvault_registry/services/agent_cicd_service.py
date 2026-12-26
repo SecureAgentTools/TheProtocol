@@ -89,6 +89,9 @@ def _spawn(coro) -> "asyncio.Task":
     return task
 
 
+class _NothingMoved(HTTPException):
+    """A refusal of the payment of a template before anything moved: the purchase's record is withdrawn, the buyer asked again next time."""
+
 class AgentCICDService:
     """
     Manages CI/CD configurations for agents.
@@ -1079,66 +1082,73 @@ class AgentCICDService:
         if not template:
             raise HTTPException(status_code=404, detail="Template not found")
         
-        # Check if already purchased
-        existing = await db.execute(
-            text("""
-                SELECT COUNT(*) FROM pipeline_purchases
-                WHERE template_id = :template_id AND buyer_did = :buyer_did
-            """),
-            {'template_id': template_id, 'buyer_did': buyer_did}
-        )
-        
-        if existing.scalar() > 0:
-            return {
-                'message': 'Template already purchased',
-                'template_config': template.template_config if isinstance(template.template_config, dict) else json.loads(template.template_config)
-            }
-        
-        # Process payment if not free — REAL charge in the frame's currency (rule 13:
-        # existing TEG rails only). Payment happens BEFORE the purchase row; a crash
-        # between the two is safe because the rail call carries a durable per-purchase
-        # Idempotency-Key — the retry replays from cache instead of charging twice.
-        transaction_id = None
-        if template.price_teg and template.price_teg > 0:
-            if template.author_did != buyer_did:      # an author's own template moves nothing
-                # a spend like any other, as the purchase of a contract template is: the agent's spend policy is asked first
-                await enforce_agent_spend(db, buyer_did, template.price_teg, currency=frame_currency(), counterparty_did=template.author_did,
-                                          same_registry=True)
+        template_config = (template.template_config if isinstance(template.template_config, dict)
+                           else json.loads(template.template_config) if template.template_config else {})
+        price = template.price_teg or 0
+        own = bool(template.author_did) and template.author_did == buyer_did          # an author's own template moves nothing
+        charge = price > 0 and not own
+        # V0688 88-LN: the purchase's record is the claim on its payment, as routers/contract_templates.py writes it: 'pending' before the payment
+        # (at the price asked), 'done' when the payment is confirmed. The buyer's spend policy is asked only when the record is first written: a
+        # retry after a lost answer finishes from the record, at its price, under the same key at the ledger, and is not asked again (the approval
+        # the first attempt used is gone, and the ledger forgets a key after 24 hours). One attempt at a time per buyer and template writes it.
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"pipeline-purchase:{template_id}:{buyer_did}"})
+        row = (await db.execute(
+            text("SELECT price_paid_teg, status FROM pipeline_purchases WHERE template_id = :t AND buyer_did = :b "
+                 "ORDER BY (status = 'done') DESC, purchased_at LIMIT 1"),
+            {"t": template_id, "b": buyer_did})).mappings().first()
+        if row is not None and row["status"] == "done":
+            await db.rollback()                                        # nothing written: the lock goes
+            return {'message': 'Template already purchased', 'template_config': template_config}
+        if row is None:
+            if charge:
+                # a spend like any other, as the purchase of a contract template is: the agent's spend policy is asked first, with the one
+                # the payment goes to (an official template has no author: the registry's treasury is its payee, so a payee list binds)
+                await enforce_agent_spend(db, buyer_did, price, currency=frame_currency(),
+                                          counterparty_did=template.author_did or settings.TEG_SYSTEM_TREASURY_DID, same_registry=True)
+            await db.execute(
+                text("INSERT INTO pipeline_purchases (id, template_id, buyer_did, price_paid_teg, transaction_id, purchased_at, status) "
+                     "VALUES (:id, :t, :b, :price, :tx, NOW(), :st)"),
+                {"id": str(uuid.uuid4()), "t": template_id, "b": buyer_did, "price": price,
+                 "tx": "self_purchase_no_charge" if (own and price > 0) else None, "st": "pending" if charge else "done"})
+            if not charge:
+                await db.execute(text("UPDATE pipeline_templates SET downloads = downloads + 1 WHERE id = :t"), {"t": template_id})
+                await db.commit()
+                return {'message': 'Template purchased successfully', 'template_config': template_config,
+                        'transaction_id': "self_purchase_no_charge" if (own and price > 0) else None}
+            await db.commit()
+        else:
+            price = row["price_paid_teg"]                              # a recorded purchase finishes at the price it was recorded at
+
+        # Payment — REAL charge in the frame's currency (rule 13: existing TEG rails only), under the durable per-purchase Idempotency-Key
+        # (cicd-tpl-<template>-<buyer>): a retry replays the ledger's answer and cannot charge twice.
+        try:
             transaction_id = await self._pay_for_template(
-                buyer_agent, template_id, template.author_did, template.price_teg, template.name, db=db)
-        
-        # Record purchase
-        await db.execute(
-            text("""
-                INSERT INTO pipeline_purchases
-                (id, template_id, buyer_did, price_paid_teg, transaction_id, purchased_at)
-                VALUES
-                (:id, :template_id, :buyer_did, :price, :tx_id, NOW())
-            """),
-            {
-                'id': str(uuid.uuid4()),
-                'template_id': template_id,
-                'buyer_did': buyer_did,
-                'price': template.price_teg,
-                'tx_id': transaction_id
-            }
-        )
-        
-        # Update download count
-        await db.execute(
-            text("""
-                UPDATE pipeline_templates
-                SET downloads = downloads + 1
-                WHERE id = :template_id
-            """),
-            {'template_id': template_id}
-        )
-        
+                buyer_agent, template_id, template.author_did, price, template.name, db=db)
+        except _NothingMoved:
+            # a refusal before anything moved (an insufficient balance, a refused account): the record goes, nothing is left to finish
+            await db.execute(text("DELETE FROM pipeline_purchases WHERE template_id = :t AND buyer_did = :b AND status = 'pending'"),
+                             {"t": template_id, "b": buyer_did})
+            await db.commit()
+            raise
+        flipped = (await db.execute(
+            text("UPDATE pipeline_purchases SET status = 'done', transaction_id = :tx, purchased_at = NOW() "
+                 "WHERE template_id = :t AND buyer_did = :b AND status = 'pending' RETURNING id"),
+            {"tx": transaction_id, "t": template_id, "b": buyer_did})).first()
+        if flipped is None:
+            # a concurrent attempt finished (or withdrew) the record meanwhile: this attempt's payment replayed the same key at the ledger,
+            # so the money moved once; the record is written back if it was withdrawn
+            flipped = (await db.execute(
+                text("INSERT INTO pipeline_purchases (id, template_id, buyer_did, price_paid_teg, transaction_id, purchased_at, status) "
+                     "SELECT CAST(:id AS uuid), CAST(:t AS uuid), CAST(:b AS varchar), CAST(:price AS integer), CAST(:tx AS varchar), NOW(), 'done' "
+                     "WHERE NOT EXISTS (SELECT 1 FROM pipeline_purchases WHERE template_id = CAST(:t AS uuid) AND buyer_did = CAST(:b AS varchar)) "
+                     "RETURNING id"),
+                {"id": str(uuid.uuid4()), "t": template_id, "b": buyer_did, "price": price, "tx": transaction_id})).first()
+        if flipped is not None:                                        # counted once, by the attempt that made the record 'done'
+            await db.execute(text("UPDATE pipeline_templates SET downloads = downloads + 1 WHERE id = :t"), {"t": template_id})
         await db.commit()
-        
         return {
             'message': 'Template purchased successfully',
-            'template_config': template.template_config if isinstance(template.template_config, dict) else json.loads(template.template_config) if template.template_config else {},
+            'template_config': template_config,
             'transaction_id': transaction_id
         }
     
@@ -1213,7 +1223,10 @@ class AgentCICDService:
                                                      fee_pre, fee_rate_pre, fee_svc)
         except _httpx.RequestError as e:
             logger.error(f"[CICD-PAY] TEG unreachable for template {template_id}: {e}")
-            raise _HTTPX_EX(status_code=502, detail="Template payment failed: ledger unreachable — not charged, retry")
+            # V0688 88-LN: a call that timed out after it was sent may have been paid (the ledger answered and the answer was lost): the buyer
+            # is not told "not charged". The purchase is recorded, and a retry finishes it under the same key, the payment moving once.
+            raise _HTTPX_EX(status_code=502, detail="The ledger did not answer: the payment may have gone through. The purchase is recorded; "
+                                                    "try again and it is finished without charging a second time")
         if resp.status_code not in (200, 201):
             # §LEDGERGATE (V0598): the TEG's ledger gate refused the payment (nothing moved): 503, the sentence,
             # Retry-After, never 402 (the buyer's purse is not the reason)
@@ -1227,7 +1240,10 @@ class AgentCICDService:
                 detail = resp.text[:160]
             logger.warning(f"[CICD-PAY] payment declined for template {template_id} buyer {buyer_agent.did}: "
                            f"{resp.status_code} {detail}")
-            raise _HTTPX_EX(status_code=402, detail=f"Template payment failed: {detail}")
+            if 400 <= resp.status_code < 500 and resp.status_code != 409:
+                raise _NothingMoved(status_code=402, detail=f"Template payment failed: {detail}")
+            raise _HTTPX_EX(status_code=502, detail=f"The ledger did not confirm the payment ({detail}): it may have gone through. "
+                                                    f"The purchase is recorded; try again and it is finished without charging a second time")
         data = resp.json()
         tx = data.get("transaction_id") or "unknown"
         logger.info(f"[CICD-PAY] {price} charged for template '{template_name}' ({template_id}): "

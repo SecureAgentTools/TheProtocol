@@ -22,7 +22,7 @@ from typing import Any, Dict
 import httpx
 
 from agentvault_registry.background_tasks.leader import get_redis, run_with_leadership
-from agentvault_registry.core import federation_view as fv
+from agentvault_registry.core import federation_view as fv, peer_reader
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,8 @@ async def run_cycle() -> Dict[str, int]:
         peers = await fv.active_peer_entries(db, redis)
     counts = {"peers": len(peers), "ok": 0, "kept": 0, "empty": 0}
     sem = asyncio.Semaphore(max(1, CONCURRENCY))
-    async with httpx.AsyncClient(timeout=TIMEOUT, headers={"Accept": "application/json"}) as client:
+    async with peer_reader.client("federation_manifest", cls="D1", mode="row", timeout=TIMEOUT,
+                                  headers={"Accept": "application/json"}) as client:
         async def one(e):
             async with sem:
                 res = await _read_one(client, e)

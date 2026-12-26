@@ -62,6 +62,15 @@ def test_a_record_pointing_here_is_quiet_either_way(monkeypatch):
         assert _dns_lines(problems) == [] and _dns_lines(notes) == []
 
 
+def test_a_host_without_curl_is_told_what_will_not_work(monkeypatch):
+    """87-HK: the frame runner asks SPIRE through the host's curl, for an agent's certificate request alone."""
+    for there in (True, False):
+        _quiet_host(monkeypatch, answers=["203.0.113.10"])
+        monkeypatch.setattr(fd.shutil, "which", lambda tool: "/usr/bin/" + tool if there or tool != "curl" else None)
+        problems, notes = fd.checks(_args("internal"))
+        assert not [p for p in problems if "curl" in p] and len([n for n in notes if "`curl`" in n]) == (not there)
+
+
 def test_the_compose_version_is_held_to_the_minimum_its_message_names():
     """CB-076: the check compared the major version only, so docker compose 2.20 passed a check that asks for 2.24."""
     for ok in ("2.24.0", "2.24", "v2.29.7", "2.40.3\n", "3.0.0"):

@@ -24,6 +24,8 @@ from typing import Optional
 import docker
 import httpx
 
+from agentvault_registry.core import peer_reader
+
 logger = logging.getLogger(__name__)
 
 # --- Constants (shared with operator_provisioner.py) ---
@@ -372,21 +374,31 @@ def _proxy_post(name: str, body: dict) -> httpx.Response:
     predates the alias. EU's and ASIA's public console vhosts clear every federation credential (the licence too), so on
     that path an operator's agent could enrol nowhere on production. A lane that was reached is never retried."""
     from agentvault_registry.core import parent_lane
-    origin = parent_lane.cached_origin()
-    verify = parent_lane.client_verify(origin) if origin else None
-    if origin and verify is not None:
-        try:
-            with httpx.Client(timeout=20.0, verify=verify) as client:
-                resp = client.post(f"{origin}/api/v1/federation/ironhand/{name}", json=body, headers=_proxy_headers())
+    try:
+        resp = _lane_post(name, body)
+        if resp is not None:
             if not parent_lane.route_missing(resp.status_code, resp.text):
                 return resp
             logger.info("[IRONHAND] the parent serves no federation alias for %s yet: the console path", name)
-        except httpx.ConnectError as e:
-            logger.warning("[IRONHAND] the parent's federation lane cannot be dialled (%s): the console path",
-                           type(e).__name__)
-    with httpx.Client(timeout=20.0) as client:
-        return client.post(f"{_central_registry_url()}/api/v1/admin/ironhand/{name}", json=body,
-                           headers=_proxy_headers())
+    except httpx.ConnectError as e:
+        logger.warning("[IRONHAND] the parent's federation lane cannot be dialled (%s): the console path",
+                       type(e).__name__)
+    return peer_reader.peer_request_sync(
+        "POST", f"{_central_registry_url()}/api/v1/admin/ironhand/{name}", site="ironhand_proxy_console", cls="A1",
+        mode="operator", timeout=20.0, json=body, headers=_proxy_headers())
+
+
+def _lane_post(name: str, body: dict) -> Optional[httpx.Response]:
+    """The same call on the parent's federation lane and nowhere else. None when there is no lane from here: the parent's
+    federation address is not known, or this node holds no SVID to present there."""
+    from agentvault_registry.core import parent_lane
+    origin = parent_lane.cached_origin()
+    verify = parent_lane.client_verify(origin) if origin else None
+    if not origin or verify is None:
+        return None
+    return peer_reader.peer_request_sync(
+        "POST", f"{origin}/api/v1/federation/ironhand/{name}", site="ironhand_proxy_lane", cls="A1", mode="operator",
+        timeout=20.0, verify=verify, json=body, headers=_proxy_headers())
 
 
 def sanitize_did_for_spiffe(did: str) -> str:
@@ -666,6 +678,65 @@ def mint_agent_svid(
     if mode == "runner":
         return _mint_via_runner(agent_did, ttl_seconds, trust_domain=trust_domain, dns_sans=dns_sans)
     return _mint_via_proxy(agent_did, ttl_seconds, trust_domain=trust_domain, dns_sans=dns_sans)
+
+
+def sign_agent_request(agent_did: str, csr: object, ttl_seconds: int = 1800) -> dict:
+    """V0688 87-HK: a certificate for a key the agent made itself. `csr` is its certificate request (PEM); the answer is
+    mint_agent_svid's without `key_pem`, because this registry never has that key.
+
+    A request that is not the one for this agent raises services/agent_certificate.RequestRefused (400, with the name it
+    should have had) before anything is asked of SPIRE. A frame signs through its frame runner, in local mode too: the
+    spire-server command line makes a key pair of its own and takes no request. An operator asks the frame that has the SPIRE
+    server, as for a mint. What comes back is read again here, whichever way it came."""
+    from datetime import datetime, timezone
+    from agentvault_registry.services import agent_certificate, spire_ops_client
+    spiffe_id = _build_spiffe_id(agent_did)
+    public, pem = agent_certificate.read(csr, spiffe_id)
+    if ironhand_mode() == "proxy":
+        answer = _sign_via_proxy(agent_did, pem, ttl_seconds)
+    else:
+        answer = spire_ops_client.x509_sign(spiffe_id=spiffe_id, ttl=ttl_seconds, csr=pem)
+    ends = agent_certificate.issued(answer["svid_pem"], spiffe_id, public, ttl_seconds).not_valid_after_utc
+    own_key = agent_certificate.describe(public)
+    if "BEGIN CERTIFICATE" not in str(answer.get("bundle_pem") or ""):
+        raise RuntimeError("the certificate came back without the trust bundle it is checked against")
+    remaining = (ends - datetime.now(timezone.utc)).total_seconds()
+    logger.info(f"[IRONHAND] Certificate for the agent's own key {own_key['key_id']}: {spiffe_id} ttl={ttl_seconds}s "
+                f"expires={ends.isoformat()}")
+    return {
+        "spiffe_id": spiffe_id,
+        "svid_pem": answer["svid_pem"],
+        "bundle_pem": answer["bundle_pem"],
+        "ttl_seconds": int(ttl_seconds),
+        "expires_at": ends.isoformat(),
+        "ttl_capped_by_ca": remaining < int(ttl_seconds) - 60,
+        "own_key": own_key,
+    }
+
+
+def _sign_via_proxy(agent_did: str, csr: str, ttl_seconds: int) -> dict:
+    """The frame that owns the SPIRE server has it signed: sign-agent-proxy, which a frame serves on its federation lane alone,
+    so no console is asked. One from before that route answers 404, which is said as what it is: nobody there makes a key
+    pair instead."""
+    try:
+        resp = _lane_post("sign-agent-proxy", {"agent_did": agent_did, "ttl_seconds": int(ttl_seconds), "csr": csr})
+    except httpx.RequestError as e:
+        raise RuntimeError(f"the frame that owns the SPIRE server cannot be reached: {type(e).__name__}") from e
+    if resp is None:
+        raise RuntimeError("this registry has no way yet to the frame that owns the SPIRE server: it needs that frame's "
+                           "federation address, from its active peer, and a certificate of its own")
+    if resp.status_code in (404, 405):
+        raise RuntimeError(f"the frame that owns the SPIRE server does not serve this ({resp.status_code}): its release has to "
+                           "be V0688 or later")
+    if resp.status_code != 200:
+        try:
+            said = resp.json().get("detail")
+        except (ValueError, AttributeError):
+            said = None
+        raise RuntimeError(f"the frame that owns the SPIRE server had no certificate signed ({resp.status_code}): "
+                           f"{str(said or resp.text)[:200]}")
+    data = resp.json()
+    return {"svid_pem": data.get("svid_pem") or "", "bundle_pem": data.get("bundle_pem") or ""}
 
 
 def _register_local(

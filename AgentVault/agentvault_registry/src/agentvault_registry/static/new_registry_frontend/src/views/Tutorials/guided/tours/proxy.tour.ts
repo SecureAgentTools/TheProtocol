@@ -46,8 +46,8 @@ export const proxyTour: GuidedTour = {
     },
     {
       id: 'recipes', title: 'Ready specs', anchor: 'proxy-recipes', placement: 'top',
-      body: 'Nine recipes: a ready spec for nine of the blueprints, each with a stand-in for the system ' +
-        'it connects, run end to end on the sandbox before it shipped.',
+      body: 'Ten recipes: a ready spec for each of nine of the blueprints and a second for the foundry, each with a stand-in for the system ' +
+        'it connects. Nine ran end to end on the sandbox before they shipped; the tenth, the press cell, is tested against its stand-in in CI.',
     },
     {
       id: 'spec', title: 'Build a spec', anchor: 'proxy-spec', placement: 'right', route: '/proxy/new',

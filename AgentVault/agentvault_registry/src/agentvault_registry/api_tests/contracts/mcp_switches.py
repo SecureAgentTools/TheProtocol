@@ -75,6 +75,12 @@ CODE_DISTRIBUTIONS_OFF_PROPOSE = replace(CODE_DISTRIBUTIONS_OFF, also=((403, ("C
 # serves (mcp/tool_switches.py), so a walk meets them only there; a call by name on a target that reports it off is held to the 403
 GUILD_ACCEPTANCE_OFF = Switch("guild_acceptance_mode", "off", ("agreed tests are switched off",), 403,
                               "inline: acceptance.require_acceptance_served")
+# V0688 87-FU point 26: the simulation's balance check starts a host container through the docker socket; a registry that holds none refuses 503 with
+# this sentence (routers/admin_simulation.BALANCE_CHECK_NO_SOCKET, before its cache and before any docker call). The state is read from the ADMIN simulation
+# status (`balance_check`: "no_docker_socket" there, "served" where the socket is held; with the console off the status is refused and nothing is switched, as
+# before); it is not in the public registry-config and a run takes it from no other place (ADMIN_READS, with_admin_reads)
+SIM_BALANCE_CHECK_NO_SOCKET = Switch("simulation_balance_check", "no_docker_socket", ("holds no docker socket",), 503,
+                                     "inline: admin_simulation.get_simulation_agents")
 # V0651 (p): the token bridge is retired: its five tools left the catalogs and every /api/v1/bridge/*
 # route answers 410 whatever TOKEN_BRIDGE_ENABLED says, so the switch row that read its 404 went with it
 
@@ -100,19 +106,40 @@ SWITCHED_TOOLS: Dict[str, Switch] = {
         "getCodeDistribution", "listOrganizationCodeDistributions", "voteCodeDistributionChange")},
     "theprotocol_proposeCodeDistributionChange": CODE_DISTRIBUTIONS_OFF_PROPOSE,
     **{f"theprotocol_{n}": GUILD_ACCEPTANCE_OFF for n in ("agreeAcceptanceTest", "fileAcceptanceVerdict", "getAcceptanceTest")},
+    "theprotocol_getAdminSimulationAgents": SIM_BALANCE_CHECK_NO_SOCKET,
 }
 
 # the route dependencies the request survey reports as SWITCHED, with the config key each one follows
 DEPENDENCY_KEYS: Dict[str, str] = {"require_staking_enabled": "staking_enabled",
                                    "require_staking_rewards_enabled": "staking_rewards_enabled"}
 
+# the switch keys a target states only to an admin: (key, route, field of its answer). Read by the lifecycle flow with its admin token, merged in by with_admin_reads
+ADMIN_READS: Tuple[Tuple[str, str, str], ...] = (
+    ("simulation_balance_check", "/api/v1/admin/simulation/status", "balance_check"),
+)
+ADMIN_ONLY_KEYS: Tuple[str, ...] = tuple(k for k, _p, _f in ADMIN_READS)
+
 KEYS: Tuple[str, ...] = ("staking_enabled", "staking_rewards_enabled", "agora_distributions_enabled",
                          "governance_weight_mode", "governance_presence_mode", "commons_enabled",
                          "token_bridge_enabled", "workflow_templates_enabled",
-                         "code_distributions_enabled", "guild_acceptance_mode")
+                         "code_distributions_enabled", "guild_acceptance_mode", "simulation_balance_check")
 
 _TARGET: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar("mcp_tester_target_switches",
                                                                                      default=None)
+
+
+def with_admin_reads(config: Any, answers: Dict[str, Any]) -> Any:
+    """The target's public configuration plus the switch keys only an admin read states. `answers` maps an ADMIN_READS route to its parsed answer (None when it
+    was not read). An admin-only key a public answer carries is dropped (a run takes it from the admin read or not at all); a configuration that was not read
+    stays unread (a run that read no configuration switches nothing); a route that was not read leaves its key out (never guessed)."""
+    if not isinstance(config, dict):
+        return config
+    merged = {k: v for k, v in config.items() if k not in ADMIN_ONLY_KEYS}
+    for key, route, field in ADMIN_READS:
+        ans = answers.get(route)
+        if isinstance(ans, dict) and isinstance(ans.get(field), str):
+            merged[key] = ans[field]
+    return merged
 
 
 def read_switches(config: Any) -> Dict[str, Any]:

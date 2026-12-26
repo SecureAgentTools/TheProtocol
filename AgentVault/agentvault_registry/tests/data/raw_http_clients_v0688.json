@@ -1,0 +1,692 @@
+{
+ "api_tests/base.py": {
+  "APITestBase._populate_dynamic_ids": "tester",
+  "APITestBase.test_endpoint": "tester"
+ },
+ "api_tests/categories/flow_bundle_lifecycle/test_flow_bundle_lifecycle.py": {
+  "TestFlowBundleLifecycle.test_bundle_lifecycle_flow": "tester"
+ },
+ "api_tests/categories/flow_fiat_quote_roundtrip/test_flow_fiat_quote_roundtrip.py": {
+  "TestFlowFiatQuoteRoundtrip.test_quote_roundtrip_flow": "tester"
+ },
+ "api_tests/categories/flow_idempotency_key_dedup/test_flow_idempotency_key_dedup.py": {
+  "TestFlowIdempotencyKeyDedup.test_idempotency_key_dedup_flow": "tester"
+ },
+ "api_tests/categories/flow_jws_rotation/test_flow_jws_rotation.py": {
+  "TestFlowJwsRotation.test_jws_rotation_flow": "tester"
+ },
+ "api_tests/categories/flow_regulator_frame/test_flow_regulator_frame.py": {
+  "TestFlowRegulatorFrame.test_regulator_frame_flow": "tester"
+ },
+ "api_tests/contracts/earned_ad_federation.py": {
+  "_card_of": "tester"
+ },
+ "api_tests/core/catalog_sync.py": {
+  "_fetch_openapi": "tester"
+ },
+ "api_tests/enhanced_base.py": {
+  "EnhancedAPITestBase.test_endpoint": "tester"
+ },
+ "api_tests/es_event_verifier.py": {
+  "verify_events": "tester"
+ },
+ "api_tests/federation/test_a2a_payment.py": {
+  "test_authorize_token": "tester",
+  "test_es_a2a_events": "tester",
+  "test_list_tokens": "tester",
+  "test_release_unused": "tester",
+  "test_settle_payment": "tester",
+  "test_verify_token": "tester"
+ },
+ "api_tests/federation/test_disputes.py": {
+  "test_admin_approval_large": "tester",
+  "test_admin_rejection": "tester",
+  "test_auto_slash_small": "tester",
+  "test_configure_autoslash": "tester",
+  "test_eventstore_dispute_events": "tester",
+  "test_settlement_listing": "tester"
+ },
+ "api_tests/federation/test_governance.py": {
+  "test_create_local_proposal": "tester",
+  "test_eventstore_governance_events": "tester",
+  "test_list_proposals": "tester",
+  "test_tally_proposal": "tester",
+  "test_vote_on_proposal": "tester",
+  "test_voting_power": "tester"
+ },
+ "api_tests/federation/test_supply_integrity.py": {
+  "test_all_balances_snapshot": "tester",
+  "test_balance_teg_vs_es": "tester",
+  "test_event_type_coverage": "tester",
+  "test_eventstore_health": "tester",
+  "test_supply_audit": "tester",
+  "test_transaction_history": "tester"
+ },
+ "api_tests/federation/test_sync.py": {
+  "test_bfs_topology": "tester",
+  "test_direct_sync": "tester",
+  "test_echo_prevention": "tester",
+  "test_eventstore_agent_events": "tester",
+  "test_multihop_relay": "tester",
+  "test_peer_health": "tester"
+ },
+ "api_tests/federation/test_transfers.py": {
+  "test_balance_consistency": "tester",
+  "test_direct_transfer_to_alpha": "tester",
+  "test_direct_transfer_to_beta": "tester",
+  "test_fee_calculation": "tester",
+  "test_idempotency": "tester",
+  "test_insufficient_balance": "tester",
+  "test_multihop_transfer_to_gamma": "tester"
+ },
+ "api_tests/federation_suite/tests/test_discovery_index_feed.py": {
+  "test_feed_public_no_session._get": "tester",
+  "test_ranked_page_public_and_partitions._anon": "tester",
+  "test_registry_card_served_signed_and_timed.predicate._read": "tester"
+ },
+ "api_tests/fixtures/financial.py": {
+  "funded_counterparty": "tester",
+  "funded_primary": "tester"
+ },
+ "api_tests/fixtures/tokens.py": {
+  "admin_token": "tester",
+  "counterparty": "tester",
+  "counterparty_token": "tester",
+  "primary_agent": "tester",
+  "primary_agent_token": "tester"
+ },
+ "api_tests/http_road.py": {
+  "_manifest_doc": "tester"
+ },
+ "background_tasks/auto_tally.py": {
+  "AutoTallyWorker._federation_cycle": "own_service"
+ },
+ "background_tasks/balance_reconciliation_guard.py": {
+  "BalanceReconciliationGuard._es_balance_map": "own_service",
+  "BalanceReconciliationGuard._reconcile_cycle": "own_service",
+  "BalanceReconciliationGuard._resync": "own_service"
+ },
+ "background_tasks/bridge_expiry.py": {
+  "_expire_stale_bridges": "own_service"
+ },
+ "background_tasks/eventstore_balance_sync.py": {
+  "_sync_agent_from_teg": "own_service"
+ },
+ "background_tasks/federation_sync.py": {
+  "FederationSyncWorker._sync_trust_to_eventstore": "own_service"
+ },
+ "background_tasks/fiat_routed_local_reconciler.py": {
+  "FiatRoutedLocalReconciler._reconcile_one": "own_service"
+ },
+ "background_tasks/forensic_scanner.py": {
+  "ForensicScanner._cycle_once": "own_service"
+ },
+ "background_tasks/push_notify.py": {
+  "_send_ntfy": "own_service"
+ },
+ "background_tasks/reactor_base.py": {
+  "EventStoreReactor._do_polling_backstop_cycle": "own_service",
+  "EventStoreReactor._ws_loop": "own_service"
+ },
+ "background_tasks/reactor_cross_frame_initiated.py": {
+  "CrossFrameInitiatedReactor.handle_event": "own_service",
+  "_CreditAsyncBulkProxy._flush": "own_service"
+ },
+ "background_tasks/reactor_cross_frame_refunded.py": {
+  "CrossFrameRefundedReactor.handle_event": "own_service"
+ },
+ "background_tasks/reactor_poller.py": {
+  "SharedPoller.run_cycle": "own_service"
+ },
+ "background_tasks/release_channel_checker.py": {
+  "fetch_document": "bounded_stream"
+ },
+ "background_tasks/revocation_drill.py": {
+  "_check_endpoint_reflects_revocation": "own_service"
+ },
+ "background_tasks/saga_timeout_checker.py": {
+  "_find_settled_transfer_ids": "own_service",
+  "_refund_one_cross_frame_row": "own_service"
+ },
+ "background_tasks/showcase_visitor_sweeper.py": {
+  "_cycle": "own_service"
+ },
+ "background_tasks/supply_auditor.py": {
+  "SupplyAuditor._audit_cycle": "own_service",
+  "SupplyAuditor._get_event_store_total": "own_service",
+  "SupplyAuditor._get_event_store_total_for_dids": "own_service",
+  "SupplyAuditor._sync_balances_from_teg": "own_service",
+  "SupplyAuditor._trigger_eventstore_lockdown": "own_service"
+ },
+ "background_tasks/swarm_scanner.py": {
+  "fetch_page": "own_service"
+ },
+ "background_tasks/velocity_snapshot.py": {
+  "VelocitySnapshotWorker._query_event_store_transfers": "own_service"
+ },
+ "core/spire_mtls_client.py": {
+  "SPIREMTLSClient.get_async_client": "own_service"
+ },
+ "crud/crud_disputes.py": {
+  "_process_local_compensation": "own_service"
+ },
+ "event_emitter.py": {
+  "EventEmitter.__aenter__": "own_service",
+  "EventEmitter._ensure_session": "own_service",
+  "EventEmitter._refresh_ssl_if_needed": "own_service"
+ },
+ "main.py": {
+  "create_app._fx_pair_rate": "own_service",
+  "create_app._showcase_funder_jwt": "own_service",
+  "create_app.public_eventstore_stats": "own_service",
+  "create_app.public_supply_invariant": "own_service",
+  "create_app.showcase_agent_address": "own_service",
+  "create_app.showcase_call": "own_service",
+  "create_app.showcase_session": "own_service",
+  "create_app.stack_health._probe": "own_service"
+ },
+ "mcp/auth_bridge.py": {
+  "mcp_http_client": "own_service"
+ },
+ "mcp/oauth.py": {
+  "authorize_post": "own_service"
+ },
+ "mcp/resources.py": {
+  "read_resource": "own_service"
+ },
+ "mcp/tools_admin.py": {
+  "_admin_get": "tester",
+  "_admin_post": "tester",
+  "_admin_put": "tester",
+  "_forensics_call": "tester",
+  "_funds_hold_call": "tester",
+  "admin_download_operator_bundle": "tester",
+  "admin_grafana_query": "tester",
+  "admin_prom_query": "tester",
+  "admin_query_event_store": "tester",
+  "admin_request": "tester",
+  "delete_admin_agent": "tester",
+  "delete_federation_license": "tester",
+  "delete_oauth_federation_trust": "tester",
+  "delete_spire_orphan": "tester",
+  "get_developer_token": "tester",
+  "get_prometheus_metrics": "tester",
+  "patch_developer_quota": "tester",
+  "preview_admin_email": "tester",
+  "retract_broadcast": "tester",
+  "revoke_invite_code": "tester",
+  "set_event_emission_policy": "tester",
+  "soft_delete_developer": "tester",
+  "support_close_ticket": "tester",
+  "support_list_tickets": "tester",
+  "support_reply_ticket": "tester",
+  "trigger_projection_snapshot": "tester",
+  "update_broadcast": "tester",
+  "update_developer_admin_flags": "tester",
+  "update_dispute_ruling": "tester",
+  "update_enforcement_policy": "tester",
+  "upload_registry_card_icon": "tester"
+ },
+ "opa_client.py": {
+  "get_client": "own_service"
+ },
+ "routers/a2a_payment.py": {
+  "_get_settle_client": "own_service"
+ },
+ "routers/admin_agents.py": {
+  "_signal_data_for_agents": "own_service",
+  "get_agent_detail": "own_service"
+ },
+ "routers/admin_api_test.py": {
+  "_delegate": "tester",
+  "_ensure_enforcement_target": "tester",
+  "_ensure_event_transaction": "tester",
+  "_ensure_invitation": "tester",
+  "_ensure_sweep_developer": "tester",
+  "_fixture_peer_for": "tester",
+  "_get_target_openapi": "tester",
+  "_multipart_row": "tester",
+  "_my_chat_handle": "tester",
+  "_org_room_conversation_id": "tester",
+  "_regrant_after_revoke": "tester",
+  "_rejoin_after_leave": "tester",
+  "_reregister_after_delete": "tester",
+  "_resolve_body_markers": "tester",
+  "_retire_fixture_peer": "tester",
+  "_setup_admin_federation_phase_e": "tester",
+  "_setup_admin_phase_e": "tester",
+  "_setup_agent_delegation": "tester",
+  "_setup_enforcement_agent": "tester",
+  "_setup_federation_disputes": "tester",
+  "_setup_frame_invitations": "tester",
+  "_setup_funding_requests": "tester",
+  "_setup_governance": "tester",
+  "_setup_operators_admin": "tester",
+  "_setup_organizations": "tester",
+  "_setup_ourchat_chat": "tester",
+  "_setup_reputation": "tester",
+  "_setup_staking": "tester",
+  "_setup_support": "tester",
+  "_setup_teg": "tester",
+  "_support_conversation_id": "tester",
+  "_sweep_challenge": "tester",
+  "_sweep_credentials_answer": "tester",
+  "_sweep_delegation_grant_id": "tester",
+  "_sweep_device_id": "tester",
+  "_sweep_mandate": "tester",
+  "_sweep_schedule_id": "tester",
+  "_template_purchase_row": "tester",
+  "_two_factor_row": "tester",
+  "get_sandbox_tokens": "tester",
+  "mcp_tool_catalog": "tester",
+  "replace_path_placeholders": "tester",
+  "reset_sandbox": "tester",
+  "run_all_tests": "tester",
+  "self_reset": "tester",
+  "test_category": "tester",
+  "test_endpoint": "tester",
+  "test_mcp_tool": "tester"
+ },
+ "routers/admin_canary.py": {
+  "_supply_delta": "own_service"
+ },
+ "routers/admin_command.py": {
+  "auditor_latest": "own_service"
+ },
+ "routers/admin_developers.py": {
+  "get_developer_activity": "own_service"
+ },
+ "routers/admin_diagnostics.py": {
+  "probe_history": "own_service"
+ },
+ "routers/admin_health.py": {
+  "authenticated_health_check": "own_service",
+  "comprehensive_health_check": "own_service",
+  "distribute_from_fee_collector": "own_service",
+  "forensics_scan": "own_service",
+  "forensics_search": "own_service",
+  "forensics_trace": "own_service",
+  "get_degradation_coverage": "own_service",
+  "get_events_by_aggregate": "own_service",
+  "get_events_search": "own_service",
+  "get_eventstore_balances": "own_service",
+  "get_eventstore_stats": "own_service",
+  "get_fee_collector_info": "own_service",
+  "get_prometheus_metrics": "own_service",
+  "get_reward_funding_policy": "own_service",
+  "get_system_activity": "own_service",
+  "get_treasury_aggregate": "own_service",
+  "health_check_with_agent_auth": "own_service",
+  "put_reward_funding_policy": "own_service",
+  "take_projection_snapshot": "own_service",
+  "test_endpoint": "own_service"
+ },
+ "routers/admin_opa.py": {
+  "_opa_get": "own_service",
+  "opa_simulate": "own_service"
+ },
+ "routers/admin_simulation.py": {
+  "_build_url_map": "admin_probe",
+  "_fetch_agent_balance": "admin_probe",
+  "get_federation_topology": "admin_probe",
+  "get_supply_audit": "own_service",
+  "mint_frame_b": "own_service",
+  "mint_frame_c": "own_service"
+ },
+ "routers/admin_tutorial.py": {
+  "_run_step": "own_service",
+  "tutorial_sandbox_health": "sandbox_tutorial"
+ },
+ "routers/agent_card_drift_admin.py": {
+  "get_drift_diff": "own_service",
+  "list_drift_state": "own_service"
+ },
+ "routers/agent_card_pullsync_admin.py": {
+  "_build_status": "own_service",
+  "events_endpoint": "own_service"
+ },
+ "routers/agent_cicd.py": {
+  "_relay_call": "agent_endpoint"
+ },
+ "routers/agent_health_admin.py": {
+  "_build_status": "own_service"
+ },
+ "routers/agent_mtls.py": {
+  "_fire_probe_core": "own_service"
+ },
+ "routers/assistant.py": {
+  "assistant_ask": "third_party"
+ },
+ "routers/auth.py": {
+  "initialize_teg_account": "own_service"
+ },
+ "routers/auth_secure.py": {
+  "initialize_teg_account": "own_service"
+ },
+ "routers/balance_reconcile.py": {
+  "balance_reconcile_es_balances": "own_service",
+  "balance_reconcile_local": "own_service"
+ },
+ "routers/canary_ironhand_admin.py": {
+  "_build_status": "own_service"
+ },
+ "routers/canary_judge_admin.py": {
+  "_build_status": "own_service"
+ },
+ "routers/canary_rebalancer_admin.py": {
+  "_build_status": "own_service",
+  "events_endpoint": "own_service"
+ },
+ "routers/chat.py": {
+  "_get_buy_client": "own_service"
+ },
+ "routers/cloud_operators.py": {
+  "list_cloud_operators": "admin_probe",
+  "provision_cloud": "own_service"
+ },
+ "routers/collusion_admin.py": {
+  "_build_status": "own_service"
+ },
+ "routers/consul_admin.py": {
+  "list_drifts": "own_service",
+  "list_events": "own_service"
+ },
+ "routers/cross_teg_sweeper_admin.py": {
+  "_build_status": "own_service",
+  "events_endpoint": "own_service"
+ },
+ "routers/developers.py": {
+  "get_agent_balance": "own_service",
+  "get_agent_balances_batch": "own_service",
+  "get_developer_activity_events": "own_service"
+ },
+ "routers/federation_blocklist.py": {
+  "_get_session": "own_service",
+  "_proxy_to_local_teg": "own_service"
+ },
+ "routers/federation_licenses.py": {
+  "_sync_license_to_eventstore._post": "own_service"
+ },
+ "routers/federation_sync_admin.py": {
+  "_build_status": "own_service"
+ },
+ "routers/federation_topology.py": {
+  "local_registry_events": "own_service",
+  "peer_events": "own_service"
+ },
+ "routers/fiat_onramp.py": {
+  "_operator_settle_routed_purchase": "own_service",
+  "_refund_stripe_payment_intent": "third_party"
+ },
+ "routers/flare_shop.py": {
+  "_charge_buyer": "own_service"
+ },
+ "routers/geocode.py": {
+  "geocode": "third_party"
+ },
+ "routers/governance.py": {
+  "federation_apply": "own_service",
+  "federation_list_proposals": "own_service",
+  "federation_propose": "own_service",
+  "federation_tally": "own_service",
+  "federation_veto": "own_service",
+  "federation_vote": "own_service"
+ },
+ "routers/guild.py": {
+  "_dispute_payout": "own_service",
+  "_verify": "own_service"
+ },
+ "routers/mcp_tester.py": {
+  "_collect_emissions": "tester",
+  "_compute_emission_integrity": "tester",
+  "_compute_emission_integrity._settlement_appeared_on_recheck": "tester",
+  "_emissions_via_target": "tester",
+  "_execute_sweep_background": "tester",
+  "_execute_sweep_background._heartbeat": "tester",
+  "_probe_gateway": "tester",
+  "_tester_targets": "tester",
+  "event_stream_proxy._gen": "tester",
+  "event_stream_proxy_multi._pump": "tester",
+  "peer_es_facts": "tester",
+  "refire_single": "tester"
+ },
+ "routers/onboarding.py": {
+  "create_teg_profile_for_agent": "own_service"
+ },
+ "routers/operator_applications.py": {
+  "_read_es_health": "own_service"
+ },
+ "routers/operator_self_service.py": {
+  "_apply_card_overrides_to_new_op": "own_service",
+  "_fund_new_op_treasury": "own_service"
+ },
+ "routers/org_commission.py": {
+  "end_held_payout.send": "own_service"
+ },
+ "routers/organizations.py": {
+  "get_org_activity_rollup": "own_service",
+  "get_org_audit": "own_service"
+ },
+ "routers/public_badge.py": {
+  "_compute_badge": "own_service"
+ },
+ "routers/public_status.py": {
+  "_fresh_network_services": "admin_probe",
+  "_prom_days": "own_service",
+  "_stack_health": "admin_probe"
+ },
+ "routers/registry_health.py": {
+  "_fetch_teg_treasury_balance": "own_service"
+ },
+ "routers/saga_timeout_admin.py": {
+  "_build_status": "own_service",
+  "events_endpoint": "own_service"
+ },
+ "routers/sandbox_proxy.py": {
+  "_proxy_to_sandbox": "sandbox_tutorial",
+  "proxy_sandbox_es": "own_service"
+ },
+ "routers/speech.py": {
+  "_release": "third_party",
+  "transcribe": "third_party"
+ },
+ "routers/supply_auditor_admin.py": {
+  "_build_status": "own_service",
+  "cross_frame_audit_endpoint": "own_service",
+  "events_endpoint": "own_service",
+  "seam_endpoint": "own_service"
+ },
+ "routers/teg_integration.py": {
+  "_cross_registry_transfer_async": "own_service",
+  "_cross_registry_transfer_run": "own_service",
+  "_fund_agent_from_treasury_internal": "own_service",
+  "_fx_route_local_egress": "own_service",
+  "_get_teg_client": "own_service",
+  "_submit_attestation_run": "own_service",
+  "apply_reputation_signal": "own_service",
+  "claim_rewards_proxy": "own_service",
+  "create_teg_policies_batch": "own_service",
+  "create_teg_policy": "own_service",
+  "cross_teg_balance_sync": "own_service",
+  "cross_teg_treasury_fund": "own_service",
+  "delete_teg_policy": "own_service",
+  "get_agent_reputation": "own_service",
+  "get_apy_tiers_proxy": "own_service",
+  "get_dispute_details": "own_service",
+  "get_fee_configuration": "own_service",
+  "get_pending_rewards_proxy": "own_service",
+  "get_policy_compliance_dashboard": "own_service",
+  "get_reputation_rankings_proxy": "own_service",
+  "get_rewards_history_proxy": "own_service",
+  "get_staking_balance_proxy": "own_service",
+  "get_staking_history_proxy": "own_service",
+  "get_teg_policy": "own_service",
+  "get_teg_token_for_agent": "own_service",
+  "get_transaction_history": "own_service",
+  "get_treasury_balance": "own_service",
+  "list_attestations": "own_service",
+  "list_my_disputes": "own_service",
+  "list_teg_policies": "own_service",
+  "log_dispute": "own_service",
+  "mint_tokens": "own_service",
+  "resolve_dispute_proxy": "own_service",
+  "return_to_treasury": "own_service",
+  "stake_tokens_proxy": "own_service",
+  "transfer_teg_to_system": "own_service",
+  "unstake_tokens_proxy": "own_service",
+  "update_teg_policy": "own_service",
+  "withdraw_dispute": "own_service"
+ },
+ "routers/teg_integration_jwt_svid.py": {
+  "get_mtls_client": "own_service"
+ },
+ "routers/teg_integration_mtls.py": {
+  "get_httpx_client": "own_service"
+ },
+ "routers/teg_integration_oauth.py": {
+  "get_fee_configuration": "own_service",
+  "get_teg_access_token": "own_service",
+  "make_teg_request": "own_service"
+ },
+ "routers/teg_send.py": {
+  "_get_send_client": "own_service"
+ },
+ "routers/teg_transactions.py": {
+  "_es_get": "own_service"
+ },
+ "routers/tutorial_sessions.py": {
+  "_relay_b": "sandbox_tutorial",
+  "_sandbox_post": "sandbox_tutorial"
+ },
+ "sandbox_bootstrap.py": {
+  "_seed_eventstore": "own_service"
+ },
+ "sandbox_canary_bootstrap.py": {
+  "ensure_agent": "tester"
+ },
+ "services/active_alerts.py": {
+  "read_active_alerts": "own_service"
+ },
+ "services/agent_cicd_service.py": {
+  "AgentCICDService._pay_for_template": "own_service",
+  "AgentCICDService._send_webhook": "third_party"
+ },
+ "services/anp_enrollment.py": {
+  "_create_teg_profile": "own_service"
+ },
+ "services/assistant_bridge.py": {
+  "ask": "third_party",
+  "chat_profile_supported": "third_party"
+ },
+ "services/contact_policy.py": {
+  "_teg_transactions": "own_service"
+ },
+ "services/contract_settlement.py": {
+  "drive_release": "own_service"
+ },
+ "services/diagnostics/checks/frame_teg_health.py": {
+  "run": "own_service"
+ },
+ "services/diagnostics/checks/supply_audit.py": {
+  "_read_again": "admin_probe",
+  "run": "own_service"
+ },
+ "services/did_document_fetch.py": {
+  "_read_one": "bounded_stream"
+ },
+ "services/dynamic_apy_engine.py": {
+  "DynamicAPYEngine.get_current_tvl_pct": "own_service"
+ },
+ "services/eigentrust_engine.py": {
+  "_fetch_foreign_reputation": "own_service"
+ },
+ "services/emission_policy_view.py": {
+  "_store_counts": "own_service"
+ },
+ "services/escrow.py": {
+  "escrow_deposit": "own_service"
+ },
+ "services/exchange_passport.py": {
+  "gateway_balance": "own_service"
+ },
+ "services/exchange_service.py": {
+  "ExchangeMover.agent_balance": "own_service",
+  "ExchangeMover.escrow_balance": "own_service",
+  "ExchangeMover.move": "own_service",
+  "repatriate_gateway_credits": "own_service",
+  "repatriate_gateway_credits_aggregated": "own_service",
+  "run_peg_keeper": "own_service"
+ },
+ "services/federation_ballot.py": {
+  "_es": "own_service",
+  "track_records_by_host": "own_service"
+ },
+ "services/fiat_providers/mollie_provider.py": {
+  "MollieProvider.create_checkout": "third_party",
+  "MollieProvider.refund": "third_party",
+  "MollieProvider.retrieve_session": "third_party"
+ },
+ "services/forensic_readers.py": {
+  "FrameReaders.edges": "own_service"
+ },
+ "services/forge_verify.py": {
+  "run_quorum": "agent_endpoint"
+ },
+ "services/frame_data_plane_sync.py": {
+  "_get": "own_service",
+  "_post": "own_service"
+ },
+ "services/fx_held_close.py": {
+  "read_store_leg": "own_service"
+ },
+ "services/local_trust_updater.py": {
+  "backfill_from_event_store": "own_service"
+ },
+ "services/operator_renamer.py": {
+  "_phase0_quiesce": "own_service",
+  "_phase6_restamp_cards": "own_service",
+  "_phase8_unquiesce": "own_service"
+ },
+ "services/pack_report.py": {
+  "_cut_get": "own_service"
+ },
+ "services/phone/redroid_driver.py": {
+  "RedroidPhoneDriver._call": "own_service"
+ },
+ "services/registry_card_builder.py": {
+  "_auditor_block": "own_service",
+  "_fetch_fee_config": "own_service",
+  "_fetch_supply_audit": "own_service"
+ },
+ "services/repo_accounts.py": {
+  "ForgejoClient._call": "third_party"
+ },
+ "services/showcase_visitor.py": {
+  "onboard_visitor": "own_service"
+ },
+ "services/slash_order.py": {
+  "move_to_treasury": "own_service"
+ },
+ "services/teg_stream_proxy.py": {
+  "_get_teg_client": "own_service"
+ },
+ "services/webhook_service.py": {
+  "WebhookService.__aenter__": "webhook_delivery",
+  "WebhookService._post_to_checked_address": "third_party"
+ },
+ "services/workflow_templates.py": {
+  "DbStore.agent_attestations": "own_service"
+ },
+ "tasks/settlement_reconciliation.py": {
+  "find_slash_on_eventstore": "own_service"
+ },
+ "teg_client.py": {
+  "TEGClient._client": "own_service"
+ },
+ "verifier/facts.py": {
+  "_http_json": "third_party"
+ },
+ "routers/exchange.py": {
+  "passport_place_order": "own_service"
+ }
+}

@@ -17,6 +17,7 @@ the route's own call. The limit itself, the table that says 95 s, the two edges 
 too (controls: the partner is still dropped when its check is really old, and the rows are still read once).
 """
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -181,7 +182,8 @@ async def test_a_read_that_fails_keeps_the_last_copy_and_its_checks_go_on_ageing
     t.fail = True
     t.clock += 10
     answered = await t.route()                      # the route never raises: the copy stands, and says why it is old
-    assert answered["last_error"] and "database unreachable" in answered["last_error"]
+    assert answered["last_error"] == "RuntimeError", "the answer is public: the type of the error, never its words (V0688 87-FU)"
+    assert "database unreachable" not in json.dumps(answered)
     assert PARTNER_TD in answered["partner"], "the copy's check is still inside the limit"
     # the copy's checks are judged against the clock now: a registry that can no longer read its rows loses the partner on its own
     later = ma.active_partners_from(ma._LICENCE_STATE_BY_TD, ma._PARTNER_CHECKED_AT,

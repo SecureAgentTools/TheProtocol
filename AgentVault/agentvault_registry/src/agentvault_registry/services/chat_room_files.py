@@ -78,22 +78,10 @@ async def log_fetch(db: AsyncSession, *, conversation_id: Optional[str], attachm
 
 
 async def bind_caller(db: AsyncSession, peer_identity: Optional[str]) -> Tuple[Optional[PeerRegistry], Optional[str]]:
-    """(the one ACTIVE peer row the presented registry identity is, None) or (None, the reason word)."""
-    from ..core.federation_auth import identity_is_peer_row
-    if not peer_identity:
-        return None, "no_identity"
-    rows = (await db.execute(select(PeerRegistry))).scalars().all()
-    bound = [r for r in rows if str(r.status or "").upper() == "ACTIVE" and identity_is_peer_row(peer_identity, r)]
-    if len(bound) != 1:
-        return None, ("unbound" if not bound else "ambiguous")
-    if "/operator/" in peer_identity:
-        from fastapi import HTTPException
-        from ..core.federation_auth import _assert_operator_license_not_revoked
-        try:
-            await _assert_operator_license_not_revoked(peer_identity)
-        except HTTPException:
-            return None, "licence"
-    return bound[0], None
+    """(the one ACTIVE peer row the presented registry identity is, None) or (None, the reason word). V0688 88-WA: the one binder of
+    services/agent_home, so a registry's identity means the same on this route as on every other."""
+    from . import agent_home
+    return await agent_home.bind_caller(db, peer_identity)
 
 
 async def _seats_a_member(db: AsyncSession, conv: Conversation, row: PeerRegistry) -> bool:
@@ -267,7 +255,7 @@ async def _fetch_from_host(db: AsyncSession, host: str, room_ref: str, attachmen
     url = f"{target.rstrip('/')}/api/v1/federation/chat/rooms/{room_ref}/files/{attachment_id}"
     got = bytearray()
     try:
-        async with fed.peer_client(target, kwargs).stream("GET", url, headers=headers) as r:
+        async with fed.peer_file_client(target, kwargs).stream("GET", url, headers=headers) as r:
             if r.status_code != 200:
                 return r.status_code, b""
             async for chunk in r.aiter_bytes():
@@ -276,6 +264,11 @@ async def _fetch_from_host(db: AsyncSession, host: str, room_ref: str, attachmen
                     raise cs.ChatError(413, f"files are limited to {_size_words(max_bytes)} on this registry; this one was not copied here")
     except cs.ChatError:
         raise
+    except fed.peer_reader.PeerAnswerRefused as e:
+        if e.reason == "too_large":      # a file far past the cap is the same answer as one just past it
+            raise cs.ChatError(413, f"files are limited to {_size_words(max_bytes)} on this registry; this one was not copied here")
+        logger.warning("[ROOMFILES] %s from %s not fetched: %s", attachment_id, host, type(e).__name__)
+        raise cs.ChatError(502, "the room's host could not be reached for this file; try again later")
     except Exception as e:  # noqa: BLE001
         logger.warning("[ROOMFILES] %s from %s not fetched: %s", attachment_id, host, type(e).__name__)
         raise cs.ChatError(502, "the room's host could not be reached for this file; try again later")

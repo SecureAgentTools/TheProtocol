@@ -366,18 +366,30 @@ async def create_contract_v2(body: ContractCreateIn, request: Request,
     # old behaviour (the mint decides).
     counterparty_home = None
     if body.provider_did:
-        try:
-            _card, _nm, _src, _src_name = await _load_card(db, body.provider_did)
-        except HTTPException:
-            _src, _src_name = None, None
-            # §TWOAGENT R-16 (2026-09-23): no active card AND no agent here means nobody can ever see this offer, let
-            # alone accept it (measured on the sandbox: a create to such a DID answered 200 `offered`). Refuse it.
-            if not (await db.execute(text("SELECT 1 FROM agents WHERE did = :d"), {"d": body.provider_did})).first():
-                raise HTTPException(
-                    status.HTTP_404_NOT_FOUND,
-                    detail=("No agent with this DID is known on this registry (no card here, and no mirror of one "
-                            "homed elsewhere), so an offer to it could never be seen or accepted. Check the DID: "
-                            "discoverAgents finds the agents this registry knows."))
+        from agentvault_registry.services import contract_cross_root as _cx
+        # V0688 87-TC: an agent homed on a frame of a partner root is offered a contract only under a running treaty, and its home is that
+        # frame's registry; the card of such an agent is never read here (its network's cards are not carried to this one)
+        _partner = await _cx.admit_offer(db, body.provider_did, terms=body.terms, milestones=body.milestones,
+                                         origin_surface="direct", actor_did=agent.did, total=body.total_amount)
+        _src, _src_name = None, None
+        if _partner is not None:
+            counterparty_home = _partner.address
+        else:
+            try:
+                _card, _nm, _src, _src_name = await _load_card(db, body.provider_did)
+            except HTTPException:
+                _src, _src_name = None, None
+                # §TWOAGENT R-16 (2026-09-23): no active card AND no agent here means nobody can ever see this offer, let
+                # alone accept it (measured on the sandbox: a create to such a DID answered 200 `offered`). Refuse it.
+                if not (await db.execute(text("SELECT 1 FROM agents WHERE did = :d"), {"d": body.provider_did})).first():
+                    _other = await _cx.not_open_with(db, body.provider_did)      # V0688 87-TC: the network a DID names, when it is not ours
+                    if _other:
+                        raise HTTPException(status.HTTP_409_CONFLICT, detail=_other)
+                    raise HTTPException(
+                        status.HTTP_404_NOT_FOUND,
+                        detail=("No agent with this DID is known on this registry (no card here, and no mirror of one "
+                                "homed elsewhere), so an offer to it could never be seen or accepted. Check the DID: "
+                                "discoverAgents finds the agents this registry knows."))
         if _src is not None:
             counterparty_home, _reason = await _foreign_contract_home(db, _src, _src_name)
             if not counterparty_home:
@@ -472,18 +484,27 @@ async def accept_as(db: AsyncSession, cid: str, provider_did: str) -> dict:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="This offer names a different provider")
     cs.refuse_mirrored(c)      # V0686 86-MR
     was_open = c["provider_did"] is None
-    # CLAIM offered→agreed FIRST (guarded+committed) — only one accepter wins; money moves after.
-    res = await db.execute(text(
-        "UPDATE contracts SET status='agreed', provider_did=:p, agreed_at=now(), updated_at=now() "
-        "WHERE id=:c AND status='offered' AND (provider_did IS NULL OR provider_did=:p)"),
-        {"c": cid, "p": provider_did})
-    if getattr(res, "rowcount", 0) == 0:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Offer is no longer open")
-    # V0677 77-R1: the related-party answer and its basis on the contract, in the accept's own commit (refuses nothing)
-    from agentvault_registry.services import related_party as _rp
-    await _rp.record_on_contract(db, cid)
-    await cs.audit(db, cid, await cs.next_seq(db, cid), "agreed", provider_did, {"open_offer": was_open})
-    await db.commit()
+    # V0688 87-TC: a provider homed on a frame of a partner root. The room for ALL its milestones is kept on its home ledger before anything is
+    # claimed (that ledger is dialled), and opened in the claim's own transaction: without room there is no contract and nothing is set aside.
+    from agentvault_registry.services import contract_cross_root as _cx
+    crossing = await _cx.provider_frame(db, provider_did)
+    async with _cx.Rooms(db) as rooms:
+        if crossing:
+            await rooms.ask(cid, await _cx.milestone_amounts(db, cid), payee_did=provider_did, actor_did=provider_did,
+                            nothing="Nothing was agreed and nothing was set aside.")
+        # CLAIM offered→agreed FIRST (guarded+committed) — only one accepter wins; money moves after.
+        res = await db.execute(text(
+            "UPDATE contracts SET status='agreed', provider_did=:p, agreed_at=now(), updated_at=now() "
+            "WHERE id=:c AND status='offered' AND (provider_did IS NULL OR provider_did=:p)"),
+            {"c": cid, "p": provider_did})
+        if getattr(res, "rowcount", 0) == 0:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="Offer is no longer open")
+        # V0677 77-R1: the related-party answer and its basis on the contract, in the accept's own commit (refuses nothing)
+        from agentvault_registry.services import related_party as _rp
+        await _rp.record_on_contract(db, cid)
+        kept = await rooms.open(cid)
+        await cs.audit(db, cid, await cs.next_seq(db, cid), "agreed", provider_did, {"open_offer": was_open, **kept})
+        await db.commit()
 
     total = Decimal(str(c["total_amount"]))
     if total > 0:
@@ -495,9 +516,11 @@ async def accept_as(db: AsyncSession, cid: str, provider_did: str) -> dict:
             if not deposit_took_nothing(e):
                 raise await cs.accept_unconfirmed(db, cid, provider_did, e) from e
             # guarded revert: the claim is ours, nobody else could advance past 'agreed'
+            if crossing:       # V0688 87-TC: the rooms kept for its milestones end with the claim, in the transaction that takes it back
+                await _cx.give_back(db, cid, "the client's units were not taken")
             await db.execute(text(
                 "UPDATE contracts SET status='offered', provider_did=CASE WHEN :open THEN NULL "
-                "ELSE provider_did END, agreed_at=NULL, updated_at=now() "
+                "ELSE provider_did END, agreed_at=NULL, cross_root=NULL, updated_at=now() "
                 "WHERE id=:c AND status='agreed' AND escrow_ref IS NULL"),
                 {"c": cid, "open": was_open})
             await cs.audit(db, cid, await cs.next_seq(db, cid), "escrow_failed", provider_did,
@@ -842,6 +865,7 @@ async def my_contracts(role: Optional[str] = None, status_f: Optional[str] = Non
         d["id"] = d.pop("cid")
         d["total_amount"] = str(d["total_amount"]) if d.get("total_amount") is not None else None
         d["replica"] = True
+        d["home_network"] = await _cx_network(db, d.get("home_registry"))      # V0688 87-TC: the network that holds it, when it is another one
         items.append(d)
     return {"items": items}
 
@@ -937,7 +961,7 @@ async def get_contract_v2(cid: str, request: Request = None, actor: dict = Depen
             "stale, last_synced_at, updated_at, payload->'released_milestones' AS released_milestones "
             "FROM contract_replicas WHERE cid = :c"), {"c": cid})).mappings().first()
         out = {k: (str(v) if isinstance(v, Decimal) else v) for k, v in dict(full).items()}
-        out.update({"id": cid, "replica": True,
+        out.update({"id": cid, "replica": True, "home_network": await _cx_network(db, rep["home_registry"]),
                     "note": f"a signed replica; the contract, its milestones and its escrow live on {rep['home_registry']}. "
                             f"Accept, submit and cancel here are carried there."})
         return out
@@ -975,6 +999,7 @@ async def admin_resolve_contract(cid: str, body: ResolveIn,
     _require_enabled()
     if not admin_credential(dev):   # D6-057 (§POCKETPAIR): an admin's scoped key (a paired phone, an MCP OAuth key) is not admin
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Admin only")
+    actor = f"admin:{dev.id}"      # once, here: a split under a treaty rolls the session back on its way, and an administrator read in it is expired by then
     c = await _must_load(db, cid)
     cs.refuse_mirrored(c)
     if c["status"] != "disputed":
@@ -991,15 +1016,15 @@ async def admin_resolve_contract(cid: str, body: ResolveIn,
         "WHERE id=:c AND status='disputed'"), {"c": cid})
     if getattr(claimed, "rowcount", 0) == 0:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="No longer disputed")
-    await cs.claim_end(db, cid, "resolving", f"admin:{dev.id}", {"provider_pct": body.provider_pct})
+    await cs.claim_end(db, cid, "resolving", actor, {"provider_pct": body.provider_pct})
     await db.commit()
     try:
-        out = await cs.resolve_split(db, c, body.provider_pct, actor=f"admin:{dev.id}")
+        out = await cs.resolve_split(db, c, body.provider_pct, actor=actor)
     except escrow.EscrowError as e:      # V0686 86-DS: the split stands and stays owed; the reaper ends it and closes the record
         raise HTTPException(e.status_code, detail=e.message)
     # DDR wiring (2026-07-25): the split settled the money — close the linked dispute with the
     # ruling it implies (reputation folds; NO wallet compensation runs from this path, ever).
-    ddr_ruling = await cs.close_linked_dispute(db, c, body.provider_pct, actor=f"admin:{dev.id}")
+    ddr_ruling = await cs.close_linked_dispute(db, c, body.provider_pct, actor=actor)
     cs.webhook("contract.completed", {**c, "status": "completed"},
                {"resolution": out, "ddr_ruling": ddr_ruling})
     return {"ok": True, "contract_id": cid, "status": "completed",
@@ -1069,6 +1094,8 @@ async def engage_preview(did: str, actor: dict = Depends(get_current_actor_for_r
     see or act on. A stranded offer is worse than a refusal, so the door says so instead.
     """
     _require_enabled()
+    from agentvault_registry.services import contract_cross_root as _cx
+    await _cx.refuse_other_doors(db, did)                           # V0688 87-TC: the card of an agent of another network is not read here
     card, name, src, src_name = await _load_card(db, did)
     is_local = src is None
     eng = card.get("engagement") if isinstance(card.get("engagement"), dict) else None
@@ -1130,6 +1157,8 @@ async def engage_agent(did: str, body: EngageIn, request: Request,
     # row can resolve would strand the offer, so nothing is minted (park law).
     # The preview computes the SAME predicate, so no surface is offered a door
     # this refuses.
+    from agentvault_registry.services import contract_cross_root as _cx
+    await _cx.refuse_other_doors(db, did, actor_did=agent.did)       # V0688 87-TC: an agent of another network is offered a contract by createContract
     _card, _nm, _src, _src_name = await _load_card(db, did)
     xhire_home = None
     if _src is not None:
@@ -1279,6 +1308,8 @@ async def _relay_to_home(db: AsyncSession, rep: dict, actor_did: str, action: st
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             detail=f"Only the provider named on this contract can act on it from here; the client "
                                    f"acts on the registry that holds it ({home}).")
+    from agentvault_registry.services import contract_cross_root as _cx
+    await _cx.refuse_relay(db, home, action)      # V0688 87-TC: a partner network's registry, while its switch does not carry the act
     key = f"xfr-{cid}-{action}" + (f"-{payload['seq']}" if payload and "seq" in payload else "")
     try:
         code, body = await peer_request(db, home, "POST", "/api/v1/federation/contract-command", {
@@ -1318,11 +1349,22 @@ async def _must_load(db: AsyncSession, cid: str) -> dict:
     return c
 
 
+async def _cx_network(db: AsyncSession, home: Optional[str]) -> Optional[str]:
+    """The partner root that a replica's home registry belongs to; None for a registry of this network (and for anything that could not be read)."""
+    from agentvault_registry.services import contract_cross_root as _cx
+    try:
+        return await _cx.network_of_home(db, home)
+    except Exception:  # noqa: BLE001 - a list never fails on a name
+        return None
+
+
 def _contract_out(c: dict) -> dict:
     out = dict(c)
     for k in ("total_amount", "fee_charged", "template_price_paid"):
         if out.get(k) is not None:
             out[k] = str(out[k])
+    from agentvault_registry.services import contract_cross_root as _cx
+    out["provider_home_root"] = _cx.stamp_of(c).get("home_root")      # V0688 87-TC: the other network, named by its root (None: none crosses)
     return out
 
 

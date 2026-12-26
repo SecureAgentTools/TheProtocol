@@ -23,6 +23,7 @@ import asyncio
 import os
 import signal
 import sys
+import threading
 from decimal import Decimal
 
 sys.path.insert(0, "/app")
@@ -32,7 +33,7 @@ os.environ.setdefault("AUDITED_BALANCE_ENABLED", "false")
 os.environ.setdefault("TEG_HOME_FRAME_GUARD_ENABLED", "false")
 
 import httpx
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from src.teg_core_service.database.models import Base, AgentTEGProfile, SystemConfig, TEGTransaction
@@ -189,6 +190,50 @@ def test_a_4xx_on_a_resume_does_not_recredit():
         db.close()
 
 
+def test_two_retries_of_a_reversed_send_at_once_debit_once():
+    """V0688 88-OS: the send's record is read again under its lock, before the treasury's. Both retries had read "reversed"
+    before either took the treasury, and both debited it."""
+    db = reset_db(10)
+    cid = "td-opprovs-0000aaaa-9"
+    try:
+        code, _ = send(db, Peer(400), cid, 1)
+        assert code == 502 and row(db, cid)[0] == "reversed" and treasury(db) == Decimal("10")
+        both, seen = threading.Barrier(2, timeout=20), threading.local()
+
+        def at_the_lock(conn, cursor, statement, parameters, context, executemany):
+            # both have done their first read of the record when either asks for the treasury's row or locks the record
+            if "FOR UPDATE" in statement and not getattr(seen, "met", False):
+                seen.met = True
+                both.wait()
+
+        FACTORY.peer = Peer("ok", "ok")
+        answers = []
+
+        def retry():
+            session = SessionLocal()
+            try:
+                answers.append(send(session, FACTORY.peer, cid, 1))
+            except BaseException as exc:  # noqa: BLE001
+                answers.append(exc)
+            finally:
+                session.close()
+
+        event.listen(engine, "before_cursor_execute", at_the_lock)
+        try:
+            threads = [threading.Thread(target=retry, daemon=True) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+        finally:
+            event.remove(engine, "before_cursor_execute", at_the_lock)
+        assert len(answers) == 2 and [a[0] for a in answers] == [200, 200], answers
+        assert treasury(db) == Decimal("9"), f"one send of 1 left the treasury at {treasury(db)}"
+        assert row(db, cid)[0] == "completed", row(db, cid)
+    finally:
+        db.close()
+
+
 def test_a_completed_id_replayed_with_another_amount_is_refused():
     """2: a replay of a completed id answered "completed" whatever amount it named; nothing of a new amount moved."""
     db = reset_db(10)
@@ -250,6 +295,7 @@ TESTS = [
     test_a_resume_naming_another_partner_is_refused,
     test_a_4xx_on_a_resume_does_not_recredit,
     test_a_completed_id_replayed_with_another_amount_is_refused,
+    test_two_retries_of_a_reversed_send_at_once_debit_once,
     test_control_a_4xx_on_a_first_send_still_reverses,
     test_control_a_completed_replay_returns_its_prior_success,
     test_control_a_new_send_is_still_checked_against_the_balance,

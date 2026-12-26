@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 
+import httpx
 import pytest
 
 import proxy_fake as F
@@ -392,6 +393,96 @@ async def test_with_ironhand_on_the_proxy_enrolls_presents_its_svid_and_renews_i
     finally:
         await p.stop()
         p.close()
+
+
+class _Issuer(F.FakeRegistry):
+    """`answer` is what enable-mtls says, (status, body) or an exception, until it is None; `away`: nothing answers at all."""
+
+    def __init__(self, answer=None, away=False):
+        super().__init__()
+        self.answer, self.away, self.asked = answer, away, 0
+
+    def handle(self, request):
+        if self.away:
+            raise httpx.ConnectError("refused")
+        if request.url.path == "/api/v1/agent/enable-mtls":
+            self.asked += 1
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            if self.answer is not None:
+                return httpx.Response(self.answer[0], json=self.answer[1])
+        return super().handle(request)
+
+
+def _with_a_certificate(tmp_path, reg):
+    doc = F.spec_doc(tmp_path)
+    doc["identity"]["mtls"] = {"enabled": True, "dir": "certs"}
+    return _proxy(tmp_path, reg, doc)
+
+
+async def _then_the_renewal_brings_it(p):
+    p._svid_task.cancel()
+    p._svid_task = p.identity.start_svid_renewal(check_interval=0.01)
+    for _ in range(200):
+        if p.identity.client_cert():
+            break
+        await asyncio.sleep(0.01)
+    assert p.identity.client_cert(), "the renewal asked again and has the certificate"
+
+
+@pytest.mark.parametrize("answer,why", [
+    ((200, {"status": "not_enrolled", "delivery": "mint_failed", "message": "no certificate.", "error": "the runner gave no answer"}),
+     "no certificate. The registry's reason: the runner gave no answer."),
+    ((503, {"detail": "the frame runner did not serve it"}), "the frame runner did not serve it"),
+    ((502, {"detail": "bad gateway"}), "IRONHAND enrollment failed (HTTP 502): bad gateway"),
+    ((429, {"detail": "too many"}), "IRONHAND enrollment failed (HTTP 429): too many"),
+    (httpx.ConnectError("refused"), "the registry could not be reached: ConnectError"),
+    (httpx.ReadTimeout("slow"), "the registry could not be reached: ReadTimeout"),
+], ids=["mint_failed", "503", "502", "429", "unreachable", "timeout"])
+async def test_a_registry_that_issues_no_certificate_just_now_does_not_keep_the_proxy_from_starting(tmp_path, caplog, answer, why):
+    from theprotocol.proxy.plugins import Record
+    reg = _Issuer(answer)
+    p = _with_a_certificate(tmp_path, reg)
+    await p.start()
+    try:
+        assert reg.asked >= 1 and p.identity.client_cert() is None
+        assert [r.proxy["why"] for r in caplog.records if r.getMessage().startswith("no certificate yet")] == [why]
+        await p.ingest("feed", Record(record_id="r1", payload={"id": "r1", "v": 1}))
+        assert await p.dispatch_once() == 1 and len(reg.effects) == 1, "its work goes on meanwhile"
+        reg.answer = None
+        await _then_the_renewal_brings_it(p)
+    finally:
+        await p.stop()
+        p.close()
+
+
+async def test_with_its_registry_away_a_proxy_starts_with_ironhand_on_as_it_does_without(tmp_path):
+    from theprotocol.proxy.plugins import Record
+    reg = _Issuer(away=True)
+    p = _with_a_certificate(tmp_path, reg)
+    await p.start()
+    try:
+        await p.ingest("feed", Record(record_id="r1", payload={"id": "r1", "v": 1}))
+        assert p.outbox.counts()["pending"] == 1 and not reg.asked, "the record is taken in"
+        reg.away = False
+        await _then_the_renewal_brings_it(p)
+    finally:
+        await p.stop()
+        p.close()
+
+
+@pytest.mark.parametrize("answer,said", [
+    ((403, {"detail": "Agent lacks required permission: identity.mtls"}), "identity.mtls"),
+    ((400, {"detail": "The certificate request was refused"}), "was refused"),
+    ((200, {"status": "not_enrolled", "delivery": "unavailable", "message": "Inline delivery is off."}), "Inline delivery is off."),
+])
+async def test_a_settled_refusal_of_the_certificate_stops_the_start(tmp_path, answer, said):
+    from theprotocol.mtls import IronhandError, IronhandUnavailableError
+    p = _with_a_certificate(tmp_path, _Issuer(answer))
+    with pytest.raises((IronhandError, IronhandUnavailableError), match=said):
+        await p.start()
+    await p.stop()
+    p.close()
 
 
 async def test_credentials_the_registry_refuses_stop_the_start_with_its_answer(tmp_path):

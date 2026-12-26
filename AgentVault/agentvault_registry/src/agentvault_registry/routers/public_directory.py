@@ -35,6 +35,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
 from agentvault_registry import database
+from agentvault_registry.core import peer_reader
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/public/directory", tags=["Public"])
@@ -115,7 +116,8 @@ async def _relay(db, method: str, sub: str, body: Optional[bytes] = None) -> Res
         return _named(503, "this registry holds no SVID to present on its parent frame's federation lane")
     url = f"{origin}{PARENT_PATH}{sub}"
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT, verify=verify) as client:
+        async with peer_reader.client("directory_parent_relay", cls="D2", mode="operator", page="directory_page", timeout=_TIMEOUT,
+                                      verify=verify) as client:
             r = await client.request(method, url, content=body,
                                      headers={"Content-Type": "application/json"} if body is not None else None)
     except Exception as e:  # noqa: BLE001
@@ -182,7 +184,8 @@ async def directory_graphql(request: Request, db=Depends(database.get_db)) -> Re
         return Response(content='{"errors":[{"message":"query too large"}]}',
                         status_code=413, media_type="application/json")
     try:
-        async with httpx.AsyncClient(**_client_kwargs(up)) as client:
+        async with peer_reader.client("directory_index_graphql", cls="D2", mode="operator", page="directory_page",
+                                      **_client_kwargs(up)) as client:
             r = await client.post(f"{up}/graphql", content=body,
                                   headers={"Content-Type": "application/json"})
         return Response(content=r.content, status_code=r.status_code,
@@ -205,7 +208,7 @@ async def directory_health(db=Depends(database.get_db)) -> Response:
     if not up:
         return Response(content='{"configured":false}', status_code=200, media_type="application/json")
     try:
-        async with httpx.AsyncClient(**_client_kwargs(up)) as client:
+        async with peer_reader.client("directory_index_health", cls="D1", mode="operator", **_client_kwargs(up)) as client:
             r = await client.get(f"{up}/health")
         return Response(content=r.content, status_code=r.status_code,
                         media_type=r.headers.get("content-type", "application/json"))

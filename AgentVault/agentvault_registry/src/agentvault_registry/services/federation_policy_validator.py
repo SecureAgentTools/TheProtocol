@@ -13,6 +13,7 @@ Date: 2026-03-12
 """
 import hashlib
 import json
+import math
 import logging
 from dataclasses import dataclass, field
 from typing import Any, List, Literal, Optional
@@ -100,6 +101,19 @@ def _canonical_hash(policy_json: dict) -> str:
 # parameter; the fee limits of a registry (core/base_network_params.fee_limits) run the same code over the fee settings,
 # for the policy writes and for the frame-invitation approve. ───────────────
 
+def _finite_number(value: Any) -> Optional[float]:
+    """V0688 87-FU: `value` as a number the limits can compare, or None for what they cannot: a truth value (True is not the locked 1.0), NaN and
+    infinity (every comparison with NaN is false, so it passed a range), and an integer too large for a float (OverflowError was a 500 on every write
+    and a crash in the approve). A numeric string is read as a number, as the bounded check always did. None is a violation wherever a number is asked."""
+    if isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return num if math.isfinite(num) else None
+
+
 def locked_violations(policy_json: dict, locked: dict, *, missing_is_violation: bool = True) -> List[PolicyViolation]:
     """The locked parameters `policy_json` does not hold exactly. A missing one is a violation at admission; a write
     check passes missing_is_violation=False (an unset or null setting is not a refusal there)."""
@@ -121,18 +135,14 @@ def locked_violations(policy_json: dict, locked: dict, *, missing_is_violation: 
             ))
             continue
 
-        # Numeric tolerance for float comparisons
-        if isinstance(required_value, float) and isinstance(submitted_value, (int, float)):
-            if abs(float(submitted_value) - required_value) > 1e-9:
-                violations.append(PolicyViolation(
-                    path=path,
-                    required=required_value,
-                    submitted=submitted_value,
-                    bounds=None,
-                    violation_type="locked_mismatch",
-                    severity=PARAM_SEVERITY.get(path, DriftSeverity.HIGH),
-                ))
-        elif submitted_value != required_value:
+        # Numeric tolerance for float comparisons. V0688 87-FU: only a number is compared to a locked number (a string, a truth value, NaN or a value
+        # too large for a float is a mismatch, as the card it came from said something else), and a truth value never equals a locked number
+        if isinstance(required_value, float):
+            num = _finite_number(submitted_value) if isinstance(submitted_value, (int, float)) else None
+            mismatch = num is None or abs(num - required_value) > 1e-9
+        else:
+            mismatch = submitted_value != required_value or isinstance(submitted_value, bool) != isinstance(required_value, bool)
+        if mismatch:
             violations.append(PolicyViolation(
                 path=path,
                 required=required_value,
@@ -156,9 +166,8 @@ def bounded_violations(policy_json: dict, bounded: dict, warnings: Optional[List
             warnings.append(f"Bounded param '{path}' not present in submitted policy — runtime default applies.")
             continue
 
-        try:
-            val = float(submitted_value)
-        except (TypeError, ValueError):
+        val = _finite_number(submitted_value)
+        if val is None:
             violations.append(PolicyViolation(
                 path=path,
                 required=bounds,
@@ -205,10 +214,16 @@ def fee_limit_violations(doc: dict, limits: Optional[FeeLimits] = None) -> List[
             + bounded_violations(doc, lim.bounded))
 
 
+def _shown(value: Any) -> str:
+    """What was submitted, as a refusal quotes it: cut at 60 characters, so a number of thousands of digits is not echoed back whole."""
+    text = repr(value)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
 def describe_fee_violation(v: PolicyViolation, limits: FeeLimits) -> str:
     """A refusal that names the setting, what is allowed and whose limit it is."""
     if v.violation_type == "locked_mismatch":
-        return (f"'{v.path}' = {v.submitted!r} is locked by {limits.whose} at {v.required!r}: {limits.why}, "
+        return (f"'{v.path}' = {_shown(v.submitted)} is locked by {limits.whose} at {v.required!r}: {limits.why}, "
                 f"so the value cannot be changed here")
     b = v.bounds or {}
     lo, hi = b.get("min"), b.get("max")
@@ -218,7 +233,7 @@ def describe_fee_violation(v: PolicyViolation, limits: FeeLimits) -> str:
         allowed = f"at least {lo!r}"
     else:
         allowed = f"at most {hi!r}"
-    return (f"'{v.path}' = {v.submitted!r} is outside what {limits.whose} allows: {allowed} ({limits.why})")
+    return (f"'{v.path}' = {_shown(v.submitted)} is outside what {limits.whose} allows: {allowed} ({limits.why})")
 
 
 def fee_limit_problems(doc: dict, limits: Optional[FeeLimits] = None) -> List[str]:

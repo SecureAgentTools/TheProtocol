@@ -1,4 +1,4 @@
-"""V0687 87-IM: which names are agents' names, which rows of `agents` sign in, and the DID an imported agent gets.
+"""V0687 87-IM and V0688 87-KS: which names are agents' names, which rows of `agents` sign in, and the DID an imported agent gets.
 
 The rule is identifiers.no_sign_in (with is_no_agents_name and is_registry_account); it is asked by the sign-in, by every request with an
 agent's token, by an owner's session token, and by whatever would give a row new credentials. Here without a Postgres: the rule itself, who
@@ -119,7 +119,8 @@ def test_a_token_is_refused_but_for_an_act_of_the_registrys_own():
         for act in (None, {"sub": "agent:x"}, {"sub": "dev:7"}, {"sub": "org:service:x"}, {"sub": None}, "service:x", {}):
             assert run(security.agent_token_refusal(None, {"act": act}, agent)) == identifiers.no_sign_in(agent), (kind, act)
         own = run(security.agent_token_refusal(None, {"act": {"sub": "service:exchange-gateway"}}, agent))
-        assert (own is None) is (kind in KEPT_HERE), kind
+        # V0688 88-LN: the registry's principal speaks for the rows it is named for; the gateway's act opens the gateway's row and no other kept account
+        assert (own is None) is (kind == "an exchange's gateway"), kind
     assert run(security.agent_token_refusal(None, {}, row(some()))) is None
 
 
@@ -150,8 +151,15 @@ def test_the_ledger_is_never_asked_for_a_token_in_the_name_of_its_own_accounts(m
     for kind, name in NAMES.items():
         if kind in LEDGERS:
             with pytest.raises(HTTPException) as e:
+                run(teg.get_teg_token_for_agent(5, name(), purpose=teg.TOKEN_FOR_REGISTRY_ACT))
+            assert e.value.status_code == 403, kind
+        elif kind in KEPT_HERE:
+            # V0688 88-LN: a kept account gets a ledger token only for a purpose the door names; asked for with none it is refused
+            with pytest.raises(HTTPException) as e:
                 run(teg.get_teg_token_for_agent(5, name()))
             assert e.value.status_code == 403, kind
+            for purpose in (teg.TOKEN_FOR_BALANCE, teg.TOKEN_FOR_REGISTRY_ACT):
+                assert run(teg.get_teg_token_for_agent(5, name(), purpose=purpose)) == "kept from before", (kind, purpose)
         else:
             assert run(teg.get_teg_token_for_agent(5, name())) == "kept from before", kind
 
@@ -167,39 +175,6 @@ def test_the_anp_enrollment_takes_a_did_wba_name_whose_key_was_checked():
                     run(anp.auto_enroll_foreign_agent(None, name(), key_checked=checked))
     with pytest.raises(ValueError, match="cannot check the key"):
         run(anp.auto_enroll_foreign_agent(None, NAMES["a did:wba agent"](), {"kty": "OKP"}))
-
-
-def test_a_header_says_a_key_was_checked_only_when_it_was(monkeypatch):
-    import base64
-    import datetime as dt
-
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    from agentvault_registry.middleware import anp_auth
-    key, at, did = Ed25519PrivateKey.generate(), dt.datetime.now(dt.timezone.utc).isoformat(), NAMES["a did:wba agent"]()
-
-    def b64(raw):
-        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
-    jwk = {"kty": "OKP", "crv": "Ed25519", "x": b64(key.public_key().public_bytes_raw())}
-    header = (f'DIDWba did="{did}", nonce="n", timestamp="{at}", '
-              f'signature="{b64(key.sign(f"did={did}&nonce=n&timestamp={at}".encode()))}"')
-
-    def said(agent):
-        async def found(did, db):
-            return agent
-
-        class Session:
-            async def __aenter__(self):
-                return None
-
-            async def __aexit__(self, *a):
-                return False
-        monkeypatch.setattr(anp_auth, "_lookup_agent_by_did", found)
-        monkeypatch.setattr(anp_auth, "AsyncSessionLocal", Session)
-        return run(anp_auth.get_didwba_identity(SimpleNamespace(headers={"Authorization": header})))
-    assert (said(row(did, public_key_jwk=jwk)).is_new, said(row(did, public_key_jwk=jwk)).key_checked) == (False, True)
-    assert (said(row(did, public_key_jwk=None)).is_new, said(row(did, public_key_jwk=None)).key_checked) == (False, False)
-    assert (said(None).is_new, said(None).key_checked) == (True, False)
 
 
 # ── the agent import, over a database in memory ──────────────────────────────────────────────────────────────────
@@ -246,7 +221,7 @@ def test_an_imported_agent_gets_a_did_of_this_registry(imports, conflict):
     assert imports.dids() == sorted(made)
 
 
-def test_only_ones_own_agent_is_replaced_and_keeps_its_did(imports):
+def test_only_ones_own_agent_is_replaced_and_keeps_its_did_and_its_credentials(imports):
     mine = imports.stands(some())
     others = [imports.stands(some(), owner=8), imports.stands(NAMES["an organization's treasury"]()), imports.stands(NAMES["the ledger's treasury"]()),
               imports.stands(some("did:theprotocol:peer.example:{}"), is_federated_mirror=True)]
@@ -259,7 +234,10 @@ def test_only_ones_own_agent_is_replaced_and_keeps_its_did(imports):
             assert (got.ok, got.did, got.new) == (False, None, None) and did in got.said, (did, conflict)
     assert not imports.take(mine, "skip").ok and imports.dids() == before
     got = imports.take(mine, "overwrite")
-    assert (got.ok, got.did) == (True, mine) and got.new["client_secret"] and imports.dids() == before
+    assert (got.ok, got.did, got.new) == (True, mine, None) and imports.dids() == before
+    assert f"{mine} keeps its credentials" in got.said and f"/api/v1/onboard/agents/{mine}/reset-credentials" in got.said
+    stood = run(imports.db.scalar(models.Agent.__table__.select().with_only_columns(models.Agent.hashed_client_secret).where(models.Agent.did == mine)))
+    assert stood == "h"
     for did in (mine, *others, mirrored):
         got = imports.take(did, "rename")
         assert got.ok and FRESH.fullmatch(got.did), did
@@ -281,7 +259,7 @@ def test_the_check_before_an_import_names_no_did_it_has_not_given(imports):
         got = imports.take(name(), dry_run=True)
         assert got.ok and got.did is got.named is None and "with a DID given by this registry" in got.said, kind
     got = imports.take(mine, "overwrite", dry_run=True)
-    assert (got.ok, got.did, got.named) == (True, None, mine) and imports.dids() == [mine]
+    assert (got.ok, got.did, got.named, got.new) == (True, None, mine, None) and imports.dids() == [mine]
 
 
 def test_a_clone_asks_for_a_new_agent_beside_its_source(imports):

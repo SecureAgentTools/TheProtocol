@@ -171,6 +171,7 @@ class CanaryTokensTransferredReactor(EventStoreReactor):
     event_type = "TokensTransferred"
     leader_key = "reactor_canary_tokens_transferred"
     name = "CanaryValidator-TokensTransferred"
+    reads_foreign = True  # 87-ES2: the canary's own check reads the copy of what it sent across frames
 
     async def handle_event(self, event_data: dict) -> None:
         tid = event_data.get("transaction_id") or event_data.get("transfer_id")
@@ -201,6 +202,7 @@ class CanaryCrossFrameInitiatedReactor(EventStoreReactor):
     event_type = "CrossFrameTransferInitiated"
     leader_key = "reactor_canary_cf_initiated"
     name = "CanaryValidator-CrossFrameInitiated"
+    reads_foreign = True  # 87-ES2: the canary's own check reads the copy of what it sent across frames
 
     async def handle_event(self, event_data: dict) -> None:
         tid = event_data.get("transfer_id") or event_data.get("transaction_id")
@@ -216,6 +218,7 @@ class CanaryCrossFrameSettledReactor(EventStoreReactor):
     event_type = "CrossFrameTransferSettled"
     leader_key = "reactor_canary_cf_settled"
     name = "CanaryValidator-CrossFrameSettled"
+    reads_foreign = True  # 87-ES2: the canary's own check reads the copy of what it sent across frames (cf_settled_remote_seen_iso)
 
     async def handle_event(self, event_data: dict) -> None:
         tid = event_data.get("transfer_id") or event_data.get("transaction_id")
@@ -240,6 +243,7 @@ class CanaryCrossFrameRefundedReactor(EventStoreReactor):
     event_type = "CrossFrameTransferRefunded"
     leader_key = "reactor_canary_cf_refunded"
     name = "CanaryValidator-CrossFrameRefunded"
+    reads_foreign = True  # 87-ES2: the canary's own check reads the copy of what it sent across frames
 
     async def handle_event(self, event_data: dict) -> None:
         tid = event_data.get("transfer_id") or event_data.get("transaction_id")

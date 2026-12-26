@@ -122,7 +122,7 @@ def rail(monkeypatch):
     async def _td(db, **k):
         return "sbx-b.example"
 
-    async def _token(agent_id, did):
+    async def _token(agent_id, did, purpose=None):
         return "teg-token"
 
     async def _teg_url(rid):

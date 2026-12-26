@@ -461,7 +461,7 @@ const counts = computed(() => ({
                       <!-- §XHIREFE — a replica names its HOME first: this row is a
                            courier for a contract living on another registry. -->
                       <span v-if="c.replica" class="bwv-replica-chip" data-testid="work-replica-chip">
-                        <Icon name="mdi:earth" /> {{ c.home_registry }}</span>
+                        <Icon name="mdi:earth" /> {{ c.home_registry }}<template v-if="c.home_network"> · {{ c.home_network }}</template></span>
                       {{ myRole(c) }} · {{ short(c.provider_did === actingDid ? c.client_did : c.provider_did) }}
                       <template v-if="milestoneLine(c)"> · {{ milestoneLine(c) }}</template>
                     </span>
@@ -478,7 +478,10 @@ const counts = computed(() => ({
                       <!-- §XHIREFE client side — the provider lives on another registry -->
                       <p v-if="detail.counterparty_home_registry" class="bwv-home-line" data-testid="work-provider-home">
                         <Icon name="mdi:earth" />
-                        {{ t('bridge.work.providerHome', 'Provider is on') }} <b>{{ detail.counterparty_home_registry }}</b> —
+                        {{ t('bridge.work.providerHome', 'Provider is on') }} <b>{{ detail.counterparty_home_registry }}</b>
+                        <template v-if="detail.provider_home_root">
+                          ({{ t('bridge.work.providerNetwork', 'on another network:') }} <b data-testid="work-provider-network">{{ detail.provider_home_root }}</b>)
+                        </template> —
                         {{ t('bridge.work.providerHome2', 'their accept and submissions arrive over federation; settlement stages through this contract\'s escrow.') }}
                       </p>
                       <div class="bwv-kv"><span>{{ t('bridge.work.created', 'CREATED') }}</span><b>{{ when(detail.created_at) }}</b></div>

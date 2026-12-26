@@ -1,0 +1,245 @@
+# PRESS CELL (the second recipe of FOUNDRY LINE, OPC UA): one stamping press speaks OPC UA to the proxy over a signed and
+# encrypted session. The press's agent works a contract by lots: the press keeps a counter of the LOTS it has finished
+# (Press1.LotsDone), and the counter's first reading of 1 is the contract's first milestone, of 2 its second: that is the
+# milestone's evidence (the lot, the server's time and ours); the milestone paid is the agent's income. Only a reading
+# with status Good counts, and a counter that moved on while the proxy was away still says it with its first reading
+# afterwards. The state, the hash of the program that runs and the parts and energy counters are read as they change and
+# kept in the signed evidence (the counters as one summary a minute, raw values stay on the box). The operator's badge is
+# a field about a person: it is marked, with its purpose, and it goes nowhere but the evidence folder on the box.
+# A lost connection, a restart of the press's server and a lost subscription are written into the evidence as a GAP,
+# never as nothing. While the registry says the machine must come to rest (its agent suspended, a permit naming it
+# revoked), the park loop writes the ONE node the press's integrator named for it, a request to finish the part and
+# stand, fresh each time, until the press reads Parked. It is a request: the press's own controller decides how it comes
+# to rest.
+#
+# THIS IS NO CONTROL LOOP AND NO SAFETY FUNCTION. The press's controllers, its safety controller and its emergency stop run
+# on the press at their own rate and never wait for this. Nothing of a safety controller and no motion set point is ever
+# read or written, whatever a site writes in this file (README.md, "The legacy side").
+#
+# The machine side: fake/fake_machine.py is such a press (an OPC UA server process), fake/make_pki.py makes the two
+# certificates. A production press has its own certificates, a user for the proxy that may read the named nodes and
+# a second one that may write the park node and nothing else (README.md, "What it needs").
+version: 1
+name: press-cell
+registry: https://api.theprotocol.cloud
+identity:
+  agent_did: env:AGENT_DID
+  client_id: env:CLIENT_ID
+  client_secret: env:CLIENT_SECRET
+state: /data/press-state.db
+sources:
+  press:
+    type: opcua
+    config:
+      endpoint: opc.tcp://press1.plant.local:4840/press
+      security:
+        policy: Basic256Sha256                 # or Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss: never "None", never an older policy
+        certificate_file: /etc/tp-proxy/opcua/client.der
+        private_key: file:/etc/tp-proxy/opcua/client_key.pem       # taken as a handle that signs and decrypts, never as text
+        server_certificates: [/etc/tp-proxy/opcua/press.der]       # the press's certificate, pinned (two files while it is replaced)
+      user: {username: tp-reader, password: env:PRESS_READER_PASSWORD}
+      publishing_ms: 500
+      check_every_s: 5
+      # the first gate: a node this list does not name is never read (the deny list is the second, and nothing lifts it)
+      nodes:
+        - {name: state, node: "nsu=urn:plant:press;s=Press1.State", sampling_ms: 250}
+        - {name: parts, node: "nsu=urn:plant:press;s=Press1.Parts", sampling_ms: 250}
+        - {name: lots_done, node: "nsu=urn:plant:press;s=Press1.LotsDone", sampling_ms: 250}
+        - {name: program_hash, node: "nsu=urn:plant:press;s=Press1.ProgramHash", sampling_ms: 1000}
+        - {name: energy_kwh, node: "nsu=urn:plant:press;s=Press1.EnergyKwh", sampling_ms: 1000,
+           deadband: {type: absolute, value: 0.05}}
+        - {name: badge, node: "nsu=urn:plant:press;s=Press1.OperatorBadge", sampling_ms: 1000}
+      # what this site adds to the deny list (regular expressions over a node's id, name, browse name, type and parents)
+      # deny: ["^Cell3\\."]
+  events:
+    type: theprotocol_events
+    config:
+      listen: "0.0.0.0:8714"
+      path: /in/theprotocol
+      secret: env:TP_WEBHOOK_SECRET
+      events: [agent.safe_park_requested]
+actions:
+  deliver:
+    type: milestone_evidence
+    config: {}
+    limits: {per_minute: 60}
+sinks:
+  park:
+    type: opcua
+    config:
+      endpoint: opc.tcp://press1.plant.local:4840/press
+      security:
+        policy: Aes256_Sha256_RsaPss
+        certificate_file: /etc/tp-proxy/opcua/client.der
+        private_key: file:/etc/tp-proxy/opcua/client_key.pem
+        server_certificates: [/etc/tp-proxy/opcua/press.der]
+      user: {username: tp-park, password: env:PRESS_PARK_PASSWORD}
+      # the ONE thing this sink writes: the park request, to the node the press's integrator named for it (or, instead of
+      # `write`, `call: {object, method, args}` for a method). Nothing else is ever written, and no setting says otherwise.
+      park:
+        write: {node: "nsu=urn:plant:press;s=Press1.ParkRequest", value: true}
+      control: {max_age_ms: 2000}
+  evidence:
+    type: evidence
+    config: {dir: /data/evidence, signing_key: file:/etc/tp-proxy/evidence.pem}
+# what the evidence records besides the deliveries mapped to it: every refusal (a node the deny list took out among
+# them), the spec at each start. While the evidence cannot be written no new milestone is delivered; the proxy goes on
+# reading the press, and a park request still goes.
+evidence:
+  sink: evidence
+  record: [delivered, source_refused, registry_refused, dead_letter, control_dropped, breaker, dispatch_refused, spec]
+mappings:
+  # the lots the press has finished: its counter of lots reads 1 for the first milestone and 2 for the second. Each mapping
+  # keys on the counter's node, not on the reading, so a milestone is sent ONCE however often the value is read again (the
+  # same counter stamped anew after a reconnect is no new lot) and a counter that went 0 -> 2 while the proxy was away
+  # still delivers both. Only a reading with status Good counts. The contract's id is the one this machine's agent works:
+  # a NEW contract needs a NEW `version` of both mappings (the version is part of the exactly-once key) and its own id.
+  - name: lot-1-done
+    version: 1
+    from: press
+    to: deliver
+    when:
+      all:
+        - {path: $.payload.kind, equals: value}
+        - {path: $.payload.name, equals: lots_done}
+        - {path: $.payload.status, equals: Good}
+        - {path: $.payload.value, in: [1, 2]}
+    key: $.payload.node
+    fields:
+      contract_id: "replace-with-the-contract-id"
+      seq: 1
+      lots_done: $.payload.value
+      node: $.payload.node
+      source_time: $.payload.source_time
+      server_time: $.payload.server_time
+      received_at: $.payload.received_at
+  - name: lot-2-done
+    version: 1
+    from: press
+    to: deliver
+    when:
+      all:
+        - {path: $.payload.kind, equals: value}
+        - {path: $.payload.name, equals: lots_done}
+        - {path: $.payload.status, equals: Good}
+        - {path: $.payload.value, in: [2]}
+    key: $.payload.node
+    fields:
+      contract_id: "replace-with-the-contract-id"
+      seq: 2
+      lots_done: $.payload.value
+      node: $.payload.node
+      source_time: $.payload.source_time
+      server_time: $.payload.server_time
+      received_at: $.payload.received_at
+  # the press's state, each change, signed into the evidence (a Fault among them)
+  - name: press-state
+    version: 1
+    from: press
+    to: evidence
+    when:
+      all:
+        - {path: $.payload.kind, equals: value}
+        - {path: $.payload.name, equals: state}
+    fields:
+      state: $.payload.value
+      status: $.payload.status
+      source_time: $.payload.source_time
+      server_time: $.payload.server_time
+      received_at: $.payload.received_at
+  # the hash of the program that runs: a change of it is a change of what the press does
+  - name: press-program
+    version: 1
+    from: press
+    to: evidence
+    when:
+      all:
+        - {path: $.payload.kind, equals: value}
+        - {path: $.payload.name, equals: program_hash}
+    fields:
+      program_sha: $.payload.value
+      status: $.payload.status
+      source_time: $.payload.source_time
+      received_at: $.payload.received_at
+  # fast data stays on the box: one summary a minute of the energy counter, and one at once when it moves by a kWh; the raw
+  # values stay in the ring (`tp-proxy ring --summary` proves a window)
+  - name: press-energy
+    version: 1
+    from: press
+    to: evidence
+    when:
+      all:
+        - {path: $.payload.kind, equals: value}
+        - {path: $.payload.name, equals: energy_kwh}
+    summarize:
+      window_s: 60
+      fields:
+        energy_kwh: $.payload.value
+      change: {energy_kwh: 1}
+      ring: {rows: 100000, age_s: 86400}
+    fields: {summary: $.payload.summary}
+  # the parts counter: one summary a minute, and one at once when it moves by a lot (100); the raw values stay in the ring
+  - name: press-parts
+    version: 1
+    from: press
+    to: evidence
+    when:
+      all:
+        - {path: $.payload.kind, equals: value}
+        - {path: $.payload.name, equals: parts}
+    summarize:
+      window_s: 60
+      fields:
+        parts: $.payload.value
+      change: {parts: 100}
+      ring: {rows: 100000, age_s: 86400}
+    fields: {summary: $.payload.summary}
+  # the operator at the press: a field about a person, marked, with the purpose it is kept for; it goes into the evidence
+  # folder on this box and nowhere else
+  - name: press-operator
+    version: 1
+    from: press
+    to: evidence
+    when:
+      all:
+        - {path: $.payload.kind, equals: value}
+        - {path: $.payload.name, equals: badge}
+    fields:
+      badge: $.payload.value
+      at: $.payload.source_time
+    personal:
+      badge: the quality record of a lot names who was at the press, kept on this box for the plant's own audit and sent nowhere
+  # a gap is a gap: what the proxy could not have seen, from when to when (a lost connection, a restart of the press's
+  # server, a lost subscription, an overflow, a stop of the proxy itself)
+  - name: press-gap
+    version: 1
+    from: press
+    to: evidence
+    when: {path: $.payload.kind, equals: gap}
+    fields:
+      reason: $.payload.reason
+      from: $.payload.from
+      to: $.payload.to
+      nodes: {path: $.payload.nodes, as: json}
+retry: {first_s: 2, max_s: 300, attempts: 8}
+service:
+  listen: "127.0.0.1:9109"
+  report_every_s: 30
+  anchors: {sink: evidence, every_s: 3600}
+  park:
+    sink: park
+    topic: park
+    payload: {park_id: "{park_id}"}      # the request's own id: a method's argument; a node write sends the node's value
+    max_age_ms: 2000
+    repeat_s: 30
+    evidence: evidence
+    machine:
+      source: press
+      when:
+        all:
+          - {path: $.payload.kind, equals: value}
+          - {path: $.payload.name, equals: state}
+          - {path: $.payload.status, equals: Good}      # a reading that is not good says nothing: not "parked", not "working"
+      state: {path: $.payload.value, map: {Idle: idle, Running: working, ParkRequested: park_requested, Parked: parked, Fault: idle}}
+      read_at: {path: $.payload.source_time, required: false}
+      fault: {path: $.payload.value, map: {Fault: "true"}, map_default: "false", as: bool}   # a fault holds paid work

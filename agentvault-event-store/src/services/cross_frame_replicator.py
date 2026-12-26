@@ -37,6 +37,7 @@ import os
 import ssl
 import time
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional, Tuple
 
@@ -57,6 +58,8 @@ from ..models.db_models import ForeignEventModel, CrossFramePeerModel
 from .websocket_publisher import connection_manager as _ws_connection_manager
 from .replication_cursor import event_seq, next_cursor
 from .replication_facts import lag_seconds, peer_facts
+from . import foreign_copy as _fc
+from . import copy_points as _copy_points
 
 # Whitelist of event types that cross-frame replication should also
 # publish to the local WS broadcast channel. Narrow by design — broadcasting
@@ -118,6 +121,14 @@ _SHARED_FAILURES_KEY = "eventstore:replication:store_failures"
 _SHARED_STORED_AT_KEY = "eventstore:replication:last_stored_batch_at"
 
 _EPOCH = datetime.fromtimestamp(0, tz=timezone.utc)
+
+# 87-ES2: the copy setting each peer's last recorded copy point carries, as this process knows it ((mode, list digest)), so a turn reads the
+# database for it once and not every 30 seconds; and the notes of effective_copy that were already logged, so each is said once.
+_copy_point_seen: Dict[str, Tuple[str, Optional[str]]] = {}
+_copy_notes_logged: set = set()
+# 87-ES2: after a page that left more to read (a full page, or a window that ended before the peer's settled seq) the next turn waits this long
+# instead of the poll interval. Each request is bounded at the peer (the scan window), so this cannot make it scan more.
+READ_MORE_PAUSE_S = float(os.getenv("CROSS_FRAME_READ_MORE_PAUSE", "0.5"))
 
 
 class ReplicationStoreError(Exception):
@@ -198,7 +209,23 @@ async def replication_peer_facts(db) -> Dict[str, dict]:
     """V0677 77-S2: per peer frame, what its copy reports (services/replication_facts.py). Read-only."""
     peers = (await db.execute(select(CrossFramePeerModel))).scalars().all()
     failures, stored = await _shared_peer_state()
-    return peer_facts(peers, failures, stored, datetime.now(timezone.utc))
+    out = peer_facts(peers, failures, stored, datetime.now(timezone.utc))
+    # 87-ES2: where each peer's copy stops being complete (none: it was copied whole), by which list
+    try:
+        points = await _copy_points.facts(db)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[Replicator] copy points not read: {e}")
+        points = None
+    for fid, facts in out.items():
+        facts["copy"] = {"partial": None} if points is None else points.get(fid, {"partial": False})
+    return out
+
+
+def copy_setting_facts() -> dict:
+    """87-ES2: what this store copies by now: the mode, and under `read` how many types are on the list and their digest. `notes` say why it
+    copies everything although `read` was set (an unknown word, an unreadable list). Read-only: the environment and the list file."""
+    mode, types, notes = _fc.effective_copy()
+    return {"mode": mode, "types_count": len(types) if types else None, "types_sha": _fc.digest(types) if types else None, "notes": notes}
 
 
 # ─── Env-var bootstrap (back-compat) ───────────────────────────────
@@ -253,23 +280,9 @@ async def _seed_peers_from_env():
 
 # ─── Remote fetch ──────────────────────────────────────────────────
 
-async def _fetch_remote_events(
-    url: str,
-    since: Optional[datetime] = None,
-    since_seq: Optional[int] = None,
-    limit: int = 1000,
-) -> List[dict]:
-    """Fetch events from remote EventStore via HTTP GET /events/export.
-
-    2026-05-02 (Round 4): prefers `since_seq` (monotonic INSERT-time cursor) over
-    `since` (timestamp). The legacy timestamp path is vulnerable to a race under
-    Kafka-async persistence — events whose `timestamp` predates a watermark
-    that already advanced get skipped. The seq cursor is set by the DB sequence
-    at commit time, so it's strictly monotonic in commit order.
-
-    Uses mTLS via SPIRE SVIDs when certs are available; falls back to
-    X-Internal-Key (dev / same-network setups) otherwise.
-    """
+def _remote_client_kwargs() -> dict:
+    """The httpx client arguments for a peer's store: mTLS with this store's SVID when it has one (trusting the SPIRE roots and the system
+    roots), else none, and the caller sends X-Internal-Key (`"cert" not in kwargs`). One place for the plain fetch and the filtered one."""
     cert_dir = os.getenv("CERT_DIR", "/certs")
     cert_file = os.path.join(cert_dir, "svid.0.pem")
     key_file = os.path.join(cert_dir, "svid.0.key")
@@ -306,6 +319,27 @@ async def _fetch_remote_events(
                 client_kwargs["verify"] = True
         else:
             client_kwargs["verify"] = True
+    return client_kwargs
+
+
+async def _fetch_remote_events(
+    url: str,
+    since: Optional[datetime] = None,
+    since_seq: Optional[int] = None,
+    limit: int = 1000,
+) -> List[dict]:
+    """Fetch events from remote EventStore via HTTP GET /events/export.
+
+    2026-05-02 (Round 4): prefers `since_seq` (monotonic INSERT-time cursor) over
+    `since` (timestamp). The legacy timestamp path is vulnerable to a race under
+    Kafka-async persistence — events whose `timestamp` predates a watermark
+    that already advanced get skipped. The seq cursor is set by the DB sequence
+    at commit time, so it's strictly monotonic in commit order.
+
+    Uses mTLS via SPIRE SVIDs when certs are available; falls back to
+    X-Internal-Key (dev / same-network setups) otherwise.
+    """
+    client_kwargs = _remote_client_kwargs()
 
     if since_seq is not None:
         params: dict = {"since_seq": since_seq, "limit": limit}
@@ -332,6 +366,65 @@ async def _fetch_remote_events(
     except Exception as e:
         logger.debug(f"[Replicator] Fetch failed from {url}: {e}")
         return []
+
+
+@dataclass
+class FetchedPage:
+    """One filtered fetch's answer (87-ES2). `ok` False: nothing was read (a failed request or an answer that is not a list): the position stays.
+    `applied`: the peer named exactly the filter this store asked for in X-Event-Types-Applied; only then is the page filtered and may
+    `scanned_through` (how far the peer looked, at or below `settled`) move the position past events that were not sent. `refused`: the peer
+    answered 400 (it does not accept the list): the caller copies everything for this turn."""
+    ok: bool = False
+    events: List[dict] = field(default_factory=list)
+    applied: bool = False
+    scanned_through: Optional[int] = None
+    settled: Optional[int] = None
+    refused: bool = False
+    copy_all: bool = False
+
+
+def _header_int(headers, name: str) -> Optional[int]:
+    try:
+        return int(headers.get(name))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _fetch_remote_page(url: str, since_seq: int, types: Tuple[str, ...], limit: int = 1000) -> FetchedPage:
+    """GET /events/export for the events of `types` after `since_seq`, settled (V0686) and bounded to one scan window at the peer (87-ES2).
+
+    A peer that predates the filter ignores `event_types` (and a peer that predates V0686 `settled` too): its answer carries no
+    X-Event-Types-Applied, so `applied` stays False and the caller filters the page itself and moves the position only to the page's highest seq.
+    """
+    client_kwargs = _remote_client_kwargs()
+    params = {"since_seq": since_seq, "limit": limit, "settled": "true", "event_types": ",".join(types)}
+    try:
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            headers = {}
+            if "cert" not in client_kwargs:
+                headers["X-Internal-Key"] = os.getenv("INTERNAL_API_KEY", "")
+            resp = await client.get(f"{url}/api/v1/events/export", params=params, headers=headers)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[Replicator] Filtered fetch failed from {url}: {e}")
+        return FetchedPage()
+    if resp.status_code == 400:
+        logger.warning(f"[Replicator] {url} refuses the list of event types (HTTP 400): copying everything for this turn")
+        return FetchedPage(refused=True)
+    if resp.status_code != 200:
+        logger.warning(f"[Replicator] Export failed from {url}: HTTP {resp.status_code}")
+        return FetchedPage()
+    try:
+        events = resp.json()
+    except ValueError:
+        return FetchedPage()
+    if not isinstance(events, list):
+        return FetchedPage()
+    return FetchedPage(
+        ok=True, events=events,
+        applied=_fc.answer_applied_filter(resp.headers, types),
+        scanned_through=_header_int(resp.headers, _fc.HEADER_SCANNED),
+        settled=_header_int(resp.headers, _fc.HEADER_SETTLED),
+    )
 
 
 async def _publish_foreign_event_to_ws(frame_id: str, event: dict, ts: datetime) -> None:
@@ -542,6 +635,93 @@ async def _store_foreign_events_bulk(frame_id: str, events: list) -> Optional[in
     return len(inserted_ids)
 
 
+# ─── 87-ES2: copying by the list of types ──────────────────────────
+
+async def _copy_setting_for_turn(frame_id: str, position: int) -> Tuple[str, Optional[Tuple[str, ...]]]:
+    """(mode, types) this peer's turn copies by. `read` only when its copy point is on record: a partial copy is never made without the row
+    that says from where it is partial, so a point that cannot be recorded makes this turn copy everything (`all`)."""
+    mode, types, notes = _fc.effective_copy()
+    for note in notes:
+        if note not in _copy_notes_logged:
+            _copy_notes_logged.add(note)
+            logger.error(f"[Replicator:{frame_id}] {note}")
+    seen = (mode, _fc.digest(types) if types else None)
+    if _copy_point_seen.get(frame_id) == seen:
+        return mode, types
+    try:
+        async with async_session_maker() as db:
+            changed = await _copy_points.record_if_changed(db, frame_id, mode, types, position)
+            await db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[Replicator:{frame_id}] copy point not recorded ({e}): copying everything for this turn")
+        return _fc.MODE_ALL, None
+    _copy_point_seen[frame_id] = seen
+    if changed:
+        logger.warning(
+            f"[Replicator:{frame_id}] copy setting now '{mode}'"
+            + (f" with {len(types)} types (digest {seen[1][:12]})" if types else "")
+            + f": events above peer seq {position} are copied by it"
+        )
+    return mode, types
+
+
+async def _read_turn(frame_id: str, row, url: str, last_seq: int, types: Tuple[str, ...]):
+    """One poll turn of a peer copied by `read`: (position, newest, stored_at, failed, more). Separate from the `all` turn on purpose: that one
+    stays exactly as it was."""
+    position, newest, stored_at, failed, more = last_seq, row.last_timestamp, None, False, False
+    page = await _fetch_remote_page(url, last_seq, types)
+    if page.refused:
+        page = FetchedPage(ok=True, events=await _fetch_remote_events(url, since_seq=last_seq), copy_all=True)
+    if not page.ok:
+        return position, newest, stored_at, failed, more
+
+    to_store = page.events if (page.applied or page.copy_all) else _fc.filter_events(page.events, types)[0]
+    stored, new_count = True, 0
+    if to_store:
+        n = await _store_foreign_events_bulk(frame_id, to_store)
+        stored = n is not None
+        if not stored:
+            _store_failures[frame_id] = _store_failures.get(frame_id, 0) + 1
+            logger.warning(
+                f"[Replicator:{frame_id}] {len(to_store)} fetched event(s) could not be stored; "
+                f"the position stays at seq {last_seq} and the page is asked for again"
+            )
+        else:
+            new_count = n
+    new_position = _fc.next_position(last_seq, page.events, stored, page.applied and not page.copy_all, page.scanned_through, page.settled)
+
+    latest_ts = row.last_timestamp or _EPOCH
+    for event in to_store if stored else ():
+        try:
+            ts = datetime.fromisoformat(event.get("timestamp", "").replace("Z", "+00:00"))
+            if ts > latest_ts:
+                latest_ts = ts
+        except (ValueError, AttributeError, TypeError):
+            pass
+    if new_position > last_seq or (stored and latest_ts != (row.last_timestamp or _EPOCH)):
+        async with async_session_maker() as db:
+            await db.execute(
+                update(CrossFramePeerModel)
+                .where(CrossFramePeerModel.frame_id == frame_id)
+                .values(last_seq=new_position, last_timestamp=latest_ts if latest_ts != _EPOCH else row.last_timestamp,
+                        updated_at=datetime.now(timezone.utc))
+            )
+            await db.commit()
+    if new_count > 0 or new_position > last_seq:
+        logger.info(
+            f"[Replicator:{frame_id}] read: stored {new_count} new / {len(page.events)} sent"
+            f"{' (filtered by the peer)' if page.applied else ' (filtered here)'}, position {last_seq} -> {new_position}"
+        )
+    position, failed = new_position, not stored
+    if stored and to_store:
+        stored_at = time.time()
+        _last_stored_batch_at[frame_id] = stored_at
+        if latest_ts != _EPOCH:
+            newest = latest_ts
+    more = stored and (len(page.events) >= 1000 or (page.applied and page.settled is not None and new_position < page.settled))
+    return position, newest, stored_at, failed, more
+
+
 # ─── Per-peer polling task ─────────────────────────────────────────
 
 async def _peer_poll_loop(frame_id: str):
@@ -572,6 +752,15 @@ async def _peer_poll_loop(frame_id: str):
                     return
                 url = row.url
                 last_seq = int(row.last_seq or 0)
+
+            # 87-ES2: `read` copies by the list of types, in a turn of its own; `all` (the default) goes on below exactly as it always did.
+            copy_mode, copy_types = await _copy_setting_for_turn(frame_id, last_seq)
+            if copy_mode == _fc.MODE_READ and copy_types:
+                position, newest, stored_at, failed, more = await _read_turn(frame_id, row, url, last_seq, copy_types)
+                _observe_turn(frame_id, position, newest, stored_at, failed)
+                await _share_turn(frame_id, failed, stored_at)
+                await asyncio.sleep(READ_MORE_PAUSE_S if more else interval)
+                continue
 
             try:
                 events = await _fetch_remote_events(url, since_seq=last_seq)

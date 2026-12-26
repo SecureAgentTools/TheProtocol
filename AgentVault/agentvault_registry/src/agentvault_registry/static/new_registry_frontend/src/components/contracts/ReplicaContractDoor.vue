@@ -33,6 +33,13 @@
       {{ t('bridge.replica.explain2', 'its escrow and every state change happen there. Actions below are relayed over federation.') }}
     </p>
 
+    <!-- V0688 87-TC: a contract held by a registry of another network, named by the network's root -->
+    <p v-if="contract.home_network" class="rcd-line" data-testid="replica-other-network">
+      <Icon name="mdi:swap-horizontal" />
+      {{ t('bridge.replica.otherNetwork', 'The registry that holds it is on another network:') }} <b>{{ contract.home_network }}</b>.
+      {{ t('bridge.replica.otherNetwork2', 'Payment comes from that registry\'s escrow against room kept on this registry\'s ledger. The treaty between the two networks decides how the contract ends.') }}
+    </p>
+
     <p class="rcd-acting" data-testid="replica-acting">
       <Icon name="mdi:account-check" />
       <template v-if="actingDid">
@@ -65,7 +72,14 @@
 
     <!-- work door (accepted work: 'agreed', and 'in_progress' once a delivery was made) -->
     <template v-else-if="door === 'work'">
-      <div class="rcd-actions rcd-submit">
+      <!-- V0688 88-TD part 5 (the walk's F15): a milestone that was relayed stays handed in until the home has paid it; the door does not offer it again -->
+      <div v-if="handedIn !== null" class="rcd-actions" data-testid="replica-handed-in">
+        <span class="rcd-line">{{ tp('bridge.replica.handedIn', 'Milestone {n} is handed in at {home}. This door offers the next one once the client has released it.',
+          { n: handedIn, home: contract.home_registry }) }}</span>
+        <button class="rcd-btn" data-testid="replica-deliver-again" :disabled="!!busy" @click="redeliver = handedIn">
+          {{ t('bridge.replica.deliverAgain', 'Deliver it again') }}</button>
+      </div>
+      <div v-else class="rcd-actions rcd-submit">
         <input v-model="prUrl" class="rcd-input" type="url" data-testid="replica-pr-url"
                :placeholder="t('bridge.replica.prPh', 'Deliverable URL (PR, artifact…)')" />
         <button class="rcd-btn rcd-btn-primary" data-testid="replica-submit"
@@ -106,6 +120,9 @@
       <p class="rcd-dim">{{ t('bridge.replica.mirrorCatchup', 'This mirror refreshes from the home registry on the next replication cycle.') }}</p>
     </div>
     <pre v-if="error" class="rcd-err" data-testid="replica-error">{{ error }}</pre>
+    <p v-if="bondRefusedDid" class="rcd-line" data-testid="replica-bond-line">
+      <RouterLink :to="`/agent/${encodeURIComponent(bondRefusedDid)}?bond=1`">{{ t('bridge.replica.placeBond', 'Place the bond for this agent') }}</RouterLink>
+    </p>
   </div>
 </template>
 
@@ -136,6 +153,10 @@ const confirmCancel = ref(false)
 const door = computed(() => doorFor(props.contract.status, justAccepted.value))
 const paid = computed(() => paidMilestones(props.contract.released_milestones))
 const nextSeq = computed(() => nextDeliverable(props.contract.released_milestones))
+// the milestone this door relayed a delivery for: handed in until the home's release shows in the replica (or the provider says the client rejected it)
+const delivered = ref<number | null>(null)
+const redeliver = ref<number | null>(null)
+const handedIn = computed<number | null>(() => (delivered.value !== null && delivered.value !== redeliver.value && !paid.value.includes(delivered.value) ? delivered.value : null))
 
 function errText(e: any): string {
   const d = e?.response?.data
@@ -154,9 +175,15 @@ async function act(kind: 'accept' | 'submit' | 'cancel', call: () => Promise<any
   } catch (e: any) { error.value = errText(e) } finally { busy.value = '' }
 }
 
-const doAccept = () => act('accept', () => contractsV2Api.accept(String(props.contract.id)))
-const doSubmit = () => act('submit', () => contractsV2Api.submitMilestone(
-  String(props.contract.id), nextSeq.value, { pr_url: prUrl.value.trim() }))
+// 88-TD part 4: a provider whose registry holds no bond for it is refused with a sentence that names the agent; the 403 is an
+// answer (no global "Access Denied" beside it) and the line under the sentence leads to the page where the bond is placed.
+const bondRefusedDid = computed<string | null>(() => /^(did:\S+) holds no reputation bond/.exec(error.value)?.[1] || null)
+const doAccept = () => act('accept', () => contractsV2Api.accept(String(props.contract.id), { expectedStatuses: [403] }))
+const doSubmit = async () => {
+  const n = nextSeq.value
+  await act('submit', () => contractsV2Api.submitMilestone(String(props.contract.id), n, { pr_url: prUrl.value.trim() }))
+  if (!error.value) { delivered.value = n; redeliver.value = null; prUrl.value = '' }
+}
 const doCancel = () => act('cancel', () => contractsV2Api.cancel(String(props.contract.id)))
 </script>
 

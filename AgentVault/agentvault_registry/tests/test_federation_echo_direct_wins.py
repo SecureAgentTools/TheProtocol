@@ -103,12 +103,17 @@ def _plain_ingest(monkeypatch):
     monkeypatch.delenv("FEDERATION_INGEST_FAIL_CLOSED", raising=False)
 
 
+HOME_SVID = "spiffe://sandbox-a.theprotocol.cloud/service/registry"
+RELAY_SVID = "spiffe://sandbox-b.theprotocol.cloud/operator/sbxbetaop/registry"
+
+
 def _upsert(existing, incoming, **kw):
+    # V0688 88-WA: the card's own word "I am the origin" (from_origin) counts only when the presenter is of the family that owns the DID, so the
+    # origin's own copy comes from the origin (sandbox-a) and a relay's from sbx-beta's operator, as in the measured case
     from agentvault_registry.crud import crud_peer_registry as crud
     db = _Session(existing)
-    res = asyncio.run(crud.upsert_agent_cards_from_peer(
-        db=db, peer_svid="spiffe://sandbox-b.theprotocol.cloud/operator/sbxbetaop/registry",
-        agent_card=incoming, peer_trust_domain="sandbox-b.theprotocol.cloud", **kw))
+    svid, td = (HOME_SVID, "sandbox-a.theprotocol.cloud") if kw.get("from_origin") else (RELAY_SVID, "sandbox-b.theprotocol.cloud")
+    res = asyncio.run(crud.upsert_agent_cards_from_peer(db=db, peer_svid=svid, agent_card=incoming, peer_trust_domain=td, **kw))
     existing.commits = db.commits
     return res, existing
 

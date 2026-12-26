@@ -42,6 +42,7 @@ from agentvault_registry.middleware.rate_limiter import shared_limiter as limite
 # names, in the OpenAPI schema) and at /api/v1/exchange (the old names, kept live and hidden from the schema,
 # because a roll mixes versions and cross-frame callers keep the old paths until every frame runs V0419+).
 # §AGORAWORDS Phase 5: a peer venue is read under /api/v1/agora first (core/agora_paths.py)
+from ..core import peer_reader  # noqa: E402
 from ..core.agora_paths import peer_request  # noqa: E402
 
 router = APIRouter(tags=["exchange"])
@@ -1906,7 +1907,8 @@ async def federation_tickers(request: Request, db: AsyncSession = Depends(get_db
     # Bounded pool: venues x their sparkline calls can be ~120 requests in flight
     # on a wide federation, and an unbounded client would happily try all of them.
     limits = httpx.Limits(max_connections=32, max_keepalive_connections=16)
-    async with httpx.AsyncClient(timeout=4.0, verify=True, limits=limits) as c:
+    async with peer_reader.client("exchange_federation_tickers", cls="D2", mode="row", page="venue_listings",
+                                  timeout=4.0, verify=True, limits=limits) as c:
         settled = await asyncio.gather(
             *[_one_venue(c, name, base) for name, base in probes], return_exceptions=True
         )
@@ -2298,6 +2300,9 @@ async def passport_place_order(
     except Exception as e:
         raise HTTPException(status_code=502, detail=internal_detail(e, 'funding send failed', logger))
     if sr.status_code not in (200, 201, 202):
+        if passport.send_definitely_refused(sr.status_code):
+            # The send was refused, so the venue order created above will never be funded: the venue cancels it while it is still funding.
+            await passport.tell_venue_send_refused(db, body.venue_registry, venue["order_id"], current_agent.did, sr.status_code)
         # Insufficient balance (the calling agent can't cover the funding leg) is a
         # client/business condition → surface a clean 402, NOT an alarming 502. The
         # downstream FX/cross-TEG path now returns 402 + "Insufficient balance…" for this.

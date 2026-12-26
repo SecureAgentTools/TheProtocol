@@ -57,6 +57,13 @@ describe('a schema error in the field\'s own words', () => {
       .toEqual(['Mandate must look like lm_ followed by letters or digits'])
   })
 
+  it('87-OU: the OPC UA endpoint of a source and of a sink says what it has to start with', () => {
+    for (const role of ['source', 'sink'] as const) {
+      const words = sayAll(cfg(role, 'opcua'), { endpoint: 'tcp://press-1:4840' }, role, 'opcua')
+      expect(words, role).toContain('Endpoint must start with opc.tcp:// and a host name, for example opc.tcp://press-1.plant.example:4840')
+    }
+  })
+
   it('a refused name in a map (propertyNames) says which name and where', () => {
     const doc = { ...newSpec('x'), actions: { 'bad name': { type: 'payment', config: {} } } }
     const out = sayAll(CORE_SCHEMA, doc)

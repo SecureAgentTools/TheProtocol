@@ -4,10 +4,11 @@
 so agent cards landing between them made one answer carry a `total` and a `facets.total` that disagree: the V0613 round's
 federation suite (discovery_ranked_page_is_public_and_partitions) read facets 6542 against total 6544 while the round's own
 lifecycles created agents, and the 10-13 nightly 6473 against 6472. The facets and the tags now ride the page statement as
-two scalar subqueries over the same `base`; only an empty page, which has no row to carry them, reads them on its own.
+two scalar subqueries over the same `base`. V0688 87-SE: an empty page (past the end, a filter without a hit) answers one row,
+no card, that carries them too, so the card pass runs once and not once more for each of the facets, the tags and the extensions.
 
 Driven through the real route function with a fake session that answers by statement and counts the card statements; the
-controls prove each check can fail (a page row with facets_json is read from the row, an empty page falls back).
+controls prove each check can fail (a page row with facets_json is read from the row, an empty page's row is read the same).
 """
 from __future__ import annotations
 
@@ -42,7 +43,7 @@ class _Res:
 
 
 class _Db:
-    """Answers the peer read, the page statement and the two fallback statements; counts the card statements."""
+    """Answers the peer read and the page statement (an empty page answers its one row, no card); counts the card statements."""
 
     def __init__(self, page_rows):
         self.page_rows = page_rows
@@ -54,15 +55,14 @@ class _Db:
             return _Res([])
         if "full_total" in sql:
             self.card_statements.append(("page", sql))
-            return _Res(self.page_rows)
-        if "GROUPING SETS" in sql:
-            self.card_statements.append(("facets", sql))
-            return _Res([{"origin": None, "count": 7, "live_24h": 1, "paid": 2},
-                         {"origin": "Local", "count": 7, "live_24h": 1, "paid": 2}])
-        if "jsonb_array_elements_text" in sql:
-            self.card_statements.append(("tags", sql))
-            return _Res([{"tag": "fallback-tag", "count": 3}])
+            return _Res(self.page_rows or [EMPTY_PAGE_ROW])
         return _Res([])   # the enrichments (reputation, track record) read nothing here; they never break discovery
+
+
+EMPTY_PAGE_ROW = {"agent_did": None, "full_total": None,
+                   "facets_json": [{"origin": None, "count": 7, "live_24h": 1, "paid": 2},
+                                   {"origin": "Local", "count": 7, "live_24h": 1, "paid": 2}],
+                   "tags_json": [{"tag": "fallback-tag", "count": 3}]}
 
 
 def _row(**over):
@@ -115,10 +115,11 @@ def test_a_jsonb_aggregate_that_arrives_as_text_is_parsed():
     assert out["facets"]["total"] == 3 and out["facets"]["tags"] == [{"name": "t", "count": 1}]
 
 
-def test_an_empty_page_reads_the_facets_and_the_tags_on_its_own():
+def test_an_empty_page_is_one_row_that_carries_the_facets_and_the_tags():
     db = _Db([])
     out = _call(db, offset=1_000_000)
-    assert [k for k, _ in db.card_statements] == ["page", "facets", "tags"]
+    assert [k for k, _ in db.card_statements] == ["page"], "the facets and the tags ride the one row of an empty page: no statement of their own"
+    assert out["items"] == []
     # V0663 recut (gwo_9c2f8be8a69c8fb97fc5c517): a page past the end answers the population, not 0
     assert out["total"] == 7 and out["facets"]["total"] == 7 and out["facets"]["tags"] == [{"name": "fallback-tag", "count": 3}]
 

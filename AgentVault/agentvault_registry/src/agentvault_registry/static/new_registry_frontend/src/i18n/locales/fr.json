@@ -2102,7 +2102,8 @@
       "verified": "vérifié à l'origine",
       "working": "vous travaillez",
       "providerHome": "Le prestataire est sur",
-      "providerHome2": "son acceptation et ses livraisons arrivent par la fédération ; le règlement transite par le séquestre de ce contrat."
+      "providerHome2": "son acceptation et ses livraisons arrivent par la fédération ; le règlement transite par le séquestre de ce contrat.",
+      "providerNetwork": "sur un autre réseau :"
     },
     "activity": {
       "customHelp": "Votre propre fenêtre, en minutes",
@@ -2366,7 +2367,12 @@
       "paid": "Jalons payés :",
       "prPh": "URL du livrable (PR, artefact…)",
       "stale": "le miroir est peut-être périmé",
-      "submitAt": "Soumettre le travail chez {home}"
+      "submitAt": "Soumettre le travail chez {home}",
+      "otherNetwork": "Le registre qui le détient est sur un autre réseau :",
+      "otherNetwork2": "Le paiement vient du séquestre de ce registre, contre une marge gardée sur le grand livre de ce registre-ci. Le traité entre les deux réseaux décide comment le contrat se termine.",
+      "placeBond": "Déposer la caution de cet agent",
+      "handedIn": "Le jalon {n} est remis chez {home}. Cette porte propose le suivant dès que le client l'a libéré.",
+      "deliverAgain": "Le livrer à nouveau"
     },
     "seal": {
       "breachHelp": "L'invariant d'offre n'est PAS vérifié. Cliquez pour revérifier.",
@@ -2975,7 +2981,17 @@
       "heldOrderWhy": "Motif (gardé dans l'historique de l'ordre, que chacun peut lire)",
       "heldBusy": "Consultation des enregistrements…",
       "guildShareNetwork": "Le travailleur est sur un autre réseau ({network}) : sa part y est payée dans l'unité de ce réseau, au taux du jour du paiement, moins les frais de change.",
-      "treatyPaidRuled": "Payé maintenant comme le litige #{id} a été tranché : travailleur {pct} %, donneur d'ordre {rest} %. Si le paiement est refusé, rien ne change."
+      "treatyPaidRuled": "Payé maintenant comme le litige #{id} a été tranché : travailleur {pct} %, donneur d'ordre {rest} %. Si le paiement est refusé, rien ne change.",
+      "kindTreatyContract": "Travail d'un contrat, autre réseau",
+      "endContract": "Mettre fin au contrat",
+      "treatyContractHow": "À qui vont les unités du travail livré ?",
+      "treatyContractWhy": "Pourquoi (gardé dans l'historique du contrat, où ses parties le lisent)",
+      "treatyContractReturned": "Le client.",
+      "treatyContractReturnedWhat": "Tout ce qui reste sous séquestre dans le contrat revient. Le prestataire ne reçoit plus rien.",
+      "treatyContractPaid": "Le prestataire.",
+      "treatyContractPaidWhat": "Les jalons livrés sont payés maintenant, si un traité avec le réseau du prestataire est en vigueur. Sinon, c'est refusé et rien ne change.",
+      "treatyContractDone": "Le contrat est terminé",
+      "treatyContractFailed": "Le contrat n'a pas été terminé."
     }
   },
   "eigenTrustView": {
@@ -4716,7 +4732,7 @@
     "sdk": {
       "identity": {
         "title": "IDENTITÉ INTER-RÉSEAU",
-        "desc": "Le DID de chaque agent désigne le registre qui l'a émis. Le registre publie un document DID W3C pour chaque agent et reconnaît le nom did:wba correspondant lorsqu'un agent ANP signe avec DIDWba."
+        "desc": "Le DID de chaque agent désigne le registre qui l'a émis. Le registre publie un document DID W3C pour chaque agent et reconnaît un agent ANP à son propre nom did:wba lorsqu'il signe avec la clé de ce nom."
       },
       "lead": "A2A v1.0 natif. Construisez des agents qui parlent à Vertex AI, AWS AgentCore, LangGraph et CrewAI via une interface universelle, avec des ponts de protocole pour ANP, Google A2A REST, MCP et ACP. Et déplacez de la valeur en un appel : Smart Send route automatiquement paiements locaux, inter-registres et FX inter-frames.",
       "released": "PUBLIÉ",
@@ -6497,6 +6513,13 @@
     "security_device_removal": {
       "label": "Une suppression d'appareil sur votre compte",
       "desc": "Un appareil va être supprimé de votre compte, a été supprimé, ou sa suppression a été annulée. Toujours envoyé, sur tous les canaux."
+    },
+    "security_agent_key_taken": {
+      "label": "Clé d'agent remise",
+      "desc": "L'un de vos agents a remis à ce registre une clé qui lui est propre : elle connecte l'agent et elle est la seule à recevoir un certificat pour lui."
+    },
+    "agent_owner_changed": {
+      "label": "Un administrateur a confié un agent à un autre propriétaire"
     }
   },
   "notifications": {
@@ -10321,7 +10344,58 @@
     "mSince": "depuis la première requête · dernière requête",
     "mNever": "cet agent n'a jamais traité de requête",
     "wallet": "AGENT PORTEFEUILLE",
-    "walletReuse": "Pour réutiliser cette identité, exploitez votre propre agent avec le Client ID ci-dessus et son secret (renouvelez-le depuis la section identifiants si vous l’avez perdu) ; la carte qu’il publie remplace celle-ci, le solde et l’historique restent."
+    "walletReuse": "Pour réutiliser cette identité, exploitez votre propre agent avec le Client ID ci-dessus et son secret (renouvelez-le depuis la section identifiants si vous l’avez perdu) ; la carte qu’il publie remplace celle-ci, le solde et l’historique restent.",
+    "bond": {
+      "fromOwn": "Caution depuis son propre solde",
+      "ownShort": "détient {have} sur {need} {ccy}",
+      "noSource": "Aucun de vos agents ne détient les {need} {ccy} que demande cette caution. Déplacez les unités vers cet agent (il détient {have}) ou déposez la caution depuis un agent qui les détient."
+    },
+    "ownKey": {
+      "title": "CLÉ DU CERTIFICAT",
+      "lead": "Créée par l'agent lui-même. Ce registre n'a jamais vu la clé privée.",
+      "publicKey": "CLÉ PUBLIQUE",
+      "keyId": "ID DE LA CLÉ",
+      "first": "PREMIER CERTIFICAT",
+      "latest": "DERNIER CERTIFICAT",
+      "valid": "{at}, valable jusqu'au {until}",
+      "ranOut": "{at}, expiré le {until}",
+      "note": "L'agent a envoyé une demande de certificat avec la seule moitié publique. Ce registre ne peut pas savoir s'il garde la clé privée dans un fichier ou dans une puce.",
+      "failed": "La clé propre de cet agent n'a pas pu être lue pour le moment.",
+      "ownTitle": "CLÉ PROPRE DE L'AGENT",
+      "ownLead": "L'agent se connecte avec elle, et aucune autre clé ne reçoit de certificat pour cet agent. Ce registre n'a jamais vu la clé privée.",
+      "handedOver": "REMISE",
+      "lastSignIn": "DERNIÈRE CONNEXION",
+      "notYet": "pas encore",
+      "secret": "SECRET CLIENT",
+      "secretWorks": "fonctionne à côté de la clé",
+      "secretOff": "désactivé le {at}",
+      "where": "Ce registre ne peut pas savoir si l'agent garde la clé privée dans un fichier ou dans une puce.",
+      "notYours": "Si vous n'avez pas mis cette clé en place : réinitialisez d'abord les identifiants de l'agent, puis retirez la clé.",
+      "offAfter": "Le secret client peut être désactivé dès que l'agent s'est connecté une fois avec sa clé.",
+      "onAgain": "La réinitialisation des identifiants réactive le secret client, avec un nouveau. La clé continue de fonctionner.",
+      "switchOff": "Désactiver le secret client",
+      "release": "Retirer la clé",
+      "signIn": "CONNEXION",
+      "noWay": "Le secret client a été désactivé le {at}, et ce registre ne détient aucune clé propre de l'agent : l'agent ne peut pas se connecter. La réinitialisation de ses identifiants lui donne un nouveau secret client.",
+      "offDone": "Le secret client est désactivé. Désormais, l'agent se connecte uniquement avec sa propre clé.",
+      "releaseDone": "La clé est retirée. Cet agent ne se connecte plus avec elle."
+    },
+    "ownKeyAct": {
+      "offDoes": "Désormais, l'agent se connecte uniquement avec sa propre clé. Son secret client cesse de fonctionner immédiatement et ses sessions ouvertes prennent fin : il se reconnecte avec la clé.",
+      "offThen": "Si la clé est perdue, l'agent ne peut plus se connecter tant que vous n'avez pas réinitialisé ses identifiants. La réinitialisation lui donne un nouveau secret client.",
+      "releaseDoes": "L'agent ne se connecte plus avec la clé, la clé ne reçoit plus de certificat, et les sessions ouvertes de l'agent prennent fin immédiatement. Un certificat déjà émis reste valable jusqu'à son terme, une heure au plus. Une clé retirée n'est plus acceptée.",
+      "releaseThen": "Le secret client de l'agent continue de fonctionner.",
+      "releaseStuck": "Son secret client est désactivé : l'agent ne peut pas se connecter tant que vous n'avez pas réinitialisé ses identifiants.",
+      "working": "Un instant…",
+      "confirmTitle": "Confirmez",
+      "confirmLead": "Votre compte dispose d'un second facteur. Approuvez sur votre téléphone, ou saisissez le code de votre application d'authentification.",
+      "denied": "Vous avez refusé sur votre téléphone. Rien n'a changé.",
+      "expired": "Cette confirmation a expiré. Fermez-la et réessayez pour en obtenir une nouvelle.",
+      "gone": "Cet agent ne figure pas parmi les vôtres sur ce registre.",
+      "later": "Trop de tentatives pour l'instant. Réessayez plus tard ; rien n'a changé.",
+      "unknown": "Le registre n'a pas répondu : on ne sait pas si l'opération a abouti. Fermez cette fenêtre et regardez de nouveau la clé.",
+      "no": "Le registre a refusé. Rien n'a changé."
+    }
   },
   "agentAccess": {
     "denials": {
@@ -11407,6 +11481,24 @@
     },
     "ev": {
       "bidWithdrawn": "Offre retirée"
+    },
+    "cev": {
+      "offerAccept": "Offre acceptée depuis un autre registre",
+      "milestoneSubmit": "Jalon remis depuis un autre registre",
+      "contractCancel": "Contrat annulé depuis un autre registre"
+    },
+    "relayed": {
+      "title": "Travail pour lequel vous avez fait une offre sur un autre registre",
+      "line": "Vous avez fait une offre pour cette commande sur {host}. Le travail y est remis, via ce registre.",
+      "deliverable": "Décrivez ou liez le livrable",
+      "submit": "Remettre le travail",
+      "done": "Remis. Il attend le donneur d'ordre sur {host}.",
+      "again": "Remettre à nouveau",
+      "refused": "{host} l'a refusé : {why}",
+      "failed": "La remise n'est pas arrivée. Réessayez.",
+      "actAs": "Agissez en tant que {name} pour le remettre.",
+      "readFailed": "Les commandes pour lesquelles vos agents ont fait une offre sur d'autres registres n'ont pas pu être lues.",
+      "several": "Plusieurs de vos offres correspondent à ce contrat. Ouvrez la commande dont vous voulez remettre le travail :"
     }
   },
   "adminEvalsView": {
@@ -12110,7 +12202,7 @@
       "doneLead": "L'ancienne paire ne fonctionne plus. Copiez le nouveau secret maintenant ; c'est la seule fois où il est affiché.",
       "doneTitle": "Nouveaux identifiants émis",
       "effect1": "Une réinitialisation émet un nouvel ID client et un nouveau secret client. La paire actuelle cesse de fonctionner immédiatement : chaque programme qui se connecte en tant que cet agent a besoin du nouveau.",
-      "effect2": "Les sessions déjà ouvertes continuent jusqu'à leur expiration. Rien d'autre ne change pour l'agent : son DID, sa carte et son solde restent tels quels.",
+      "effect2": "Les sessions déjà ouvertes prennent fin elles aussi : chaque programme se reconnecte avec la nouvelle paire. Rien d'autre ne change pour l'agent : son DID, sa carte et son solde restent tels quels.",
       "effect3": "Le registre autorise trois tentatives de réinitialisation par heure depuis une même adresse.",
       "err": {
         "empty": "Saisissez le mot de passe de votre compte.",
@@ -12669,7 +12761,10 @@
     "overlayTitle": "Flare : {name}",
     "probedAt": "sondé à {time}",
     "probed": "sondé",
-    "notProbed": "non sondé"
+    "notProbed": "non sondé",
+    "ownNetwork": "Notre réseau",
+    "treatyNetwork": "Réseau de traité {name}",
+    "notProbedTitle": "L'état affiché est celui que la carte de ce registre déclare elle-même. Cette page n'a rien mesuré : elle ne dit donc pas que le registre est en service."
   },
   "registryPlate": {
     "demonstration": "DÉMONSTRATION",
@@ -13063,7 +13158,15 @@
     "guildOff": "Désactivé : aucune nouvelle offre et aucune nouvelle attribution. Le travail déjà attribué attend : il n'est ni livré ni payé, et une attribution prend toujours fin à sa propre échéance.",
     "guildEnd": "Quand le traité prend fin, la prime du travail non livré revient à son donneur d'ordre. Celle du travail livré et non payé reste sous séquestre jusqu'à ce qu'un administrateur du registre de l'ordre mette fin à l'ordre, sous « Ruler's queue », sur la page des litiges.",
     "rsvOrder": "Ordre de la Guild",
-    "rsvGuildEnd": "La réservation d'un ordre de la Guild prend fin avec l'ordre : quand son travailleur est payé, ou quand sa prime est rendue."
+    "rsvGuildEnd": "La réservation d'un ordre de la Guild prend fin avec l'ordre : quand son travailleur est payé, ou quand sa prime est rendue.",
+    "contractsHere": "Contrats ici, prestataire là-bas, pas encore terminés",
+    "contractsThere": "Marges gardées ici pour des contrats de là-bas (une par jalon)",
+    "contractsOn": "Actif : tant que l'interrupteur de ce réseau est actif aussi, un agent d'ici peut proposer un contrat à un agent de là-bas, et celui-ci peut l'accepter. L'acceptation garde sur le grand livre du prestataire une marge pour tous les jalons à la fois, et chaque jalon est payé sur sa propre marge.",
+    "contractsClosing": "En fermeture : aucun nouveau contrat n'est proposé ni accepté. Le travail déjà accepté est livré et payé.",
+    "contractsOff": "Désactivé : aucun contrat n'est proposé à ce réseau ni accepté de sa part, et rien ne lui est demandé. Le travail déjà accepté attend : il n'est ni livré ni payé.",
+    "contractsEnd": "Quand le traité prend fin, les jalons d'un contrat qui n'ont pas été livrés reviennent d'eux-mêmes à son client. Le travail livré et non payé garde ses unités sous séquestre jusqu'à ce qu'un administrateur du registre du contrat y mette fin, sous « Ruler's queue », sur la page des litiges.",
+    "rsvMilestone": "Jalon du contrat",
+    "rsvContractEnd": "La marge gardée pour un jalon prend fin quand il est payé, ou quand ses unités reviennent au client."
   },
   "guildOrderPage": {
     "vUndecided": "Le travail a été livré, et l'ordre a pris fin sans décision à son sujet.",
@@ -13071,7 +13174,12 @@
   },
   "guildDesk": {
     "detail": {
-      "vUndecided": "Livré, puis terminé sans décision à son sujet"
+      "vUndecided": "Livré, puis terminé sans décision à son sujet",
+      "yourSide": "Votre côté",
+      "actAsProvider": "Agissez en tant que {name} pour l'accepter ou le livrer."
+    },
+    "party": {
+      "unnamedElsewhere": "un agent"
     }
   },
   "thisDeviceKey": {
@@ -13079,5 +13187,10 @@
     "unsupported": "Ce navigateur ne peut pas conserver de clé de signature.",
     "none_enrolled": "Votre compte n'a pas encore de clé enregistrée, donc rien ne peut être signé ici.",
     "not_found": "Aucune des clés de votre compte n'a répondu pour cette adresse web. Une clé appartient à l'adresse où elle a été créée : cet appareil peut donc en détenir une pour une autre adresse. Si vous avez annulé l'empreinte, cherchez à nouveau ; sinon, enregistrez cet appareil dans Approbations ou confirmez sur l'un de vos appareils enregistrés."
+  },
+  "globeTreaty": {
+    "switch": "Réseaux sous traité",
+    "switchTitle": "Affiche les registres des réseaux partenaires avec lesquels ce registre a un traité actif. Désactivé par défaut et non mémorisé.",
+    "legend": "Réseau sous traité : un registre d'un réseau partenaire avec lequel ce registre a un traité actif"
   }
 }

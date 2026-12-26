@@ -1,6 +1,6 @@
 # The Architecture
 
-*Eleven views of one system, drawn as thirteen diagrams, from the whole network down to a single transfer, and what the pieces make together. Every component in them is a control: select it to see what it does and where to read more, light up one layer at a time, or walk one transfer step by step.*
+*Twelve views of one system, drawn as fourteen diagrams, from the whole network down to a single transfer, and what the pieces make together. Every component in them is a control: select it to see what it does and where to read more, light up one layer at a time, or walk one transfer step by step.*
 
 > **How to read this chapter.** Each view answers one question an architect asks first. Select any component, in the diagram or in the list under it, to see its job in one line and the chapter that explains it. The layer buttons light up one concern at a time, **Expand** opens a view full screen with zoom and pan, and View 5 can be walked through one step at a time. This public version leaves out ports and internal host names on purpose. Where this page and the running stack disagree, the stack wins (chapter 00 explains why a page can lag the code). Every view is stamped with the release it was checked against, such as V0668.
 
@@ -432,7 +432,7 @@ node LIC | Frame licence | The admission key, issued inside the approval and han
 node TRUST | Trust roots exchanged | Each SPIRE server adds the other's root to its federation bundle, and the gateways' verify paths pick it up. Until then no gateway of the frame accepts the peer's certificate. | /docs/18
 node PEER | Active peer rows | Each registry records the other as an active frame peer, bound to its trust domain. Calls from the peer are matched to this row (an operator by its name as well). | /docs/05
 node CARDS | Signed cards | Each frame pulls the other's signed registry card and mirrors its agents' cards. A mirror is a copy that shows where it came from, never a second source. | /docs/05
-node REPL | Ledger replication | Each event store pulls the other's events into a separate audit table, deduplicated by the source event's id; they never enter its own ledger. The registries do not compare the two. The auditor's seam step does (chapter 07), and it is switched off on production today. | /docs/18
+node REPL | Ledger replication | Each event store pulls the other's events (every one, or the types the registries read) into a separate audit table, deduplicated by the source event's id; they never enter its own ledger. The registries do not compare the two. The auditor's seam step does (chapter 07), and it is switched off on production today. | /docs/18
 node FXP | FX pool | Each frame keeps a reserve of its own currency and publishes rates derived from both reserves. A transfer between the two currencies pays into the sender frame's reserve and out of the receiver frame's. | /docs/05
 ```
 
@@ -1024,6 +1024,83 @@ node RGPUB | Public page | Anyone pastes a certificate and checks it in their ow
 node RGSUBJ | The certified frame | Holds a certificate only from an active peer whose licence verdict passes and whose claim covers it, naming this frame, not expired. Its card shows it; its Certificates page keeps it listed with its state. | /docs/43
 ```
 
+## View 12 · How Two Networks Make a Treaty
+
+Two networks, each with its own genesis, its own currency and its own rules, can agree to let a short list of things cross between them. The agreement is a treaty. It is made in three steps, none of which makes the networks one: each genesis signs a certificate for the other's root, each frame's administrator opts in on its own, and each kind of work that may cross has a switch of its own, off until a frame turns it on.
+
+```mermaid
+---
+config:
+  flowchart:
+    subGraphTitleMargin:
+      top: 6
+      bottom: 14
+---
+flowchart TB
+    subgraph S1["1 · Each genesis signs for the other"]
+        direction LR
+        GENA["Genesis root<br/>of network A"]:::ident --> PCA["Partner certificate<br/>names root B"]:::ident
+        GENB["Genesis root<br/>of network B"]:::ident --> PCB["Partner certificate<br/>names root A"]:::ident
+        PCA --- TERMS["The same terms<br/>in both certificates"]:::fed
+        PCB --- TERMS
+    end
+    subgraph S2["2 · Each frame decides"]
+        direction LR
+        FRM["Frames and cloud<br/>operators of each network"]:::app --> OPT["Opt-in<br/>by the frame's<br/>administrator"]:::fed
+    end
+    subgraph S3["3 · What may cross"]
+        direction LR
+        GW["Federation gateways<br/>over mTLS<br/>a short list of routes"]:::gate ~~~ LED["The ledgers' lane<br/>swaps under<br/>the cap"]:::money
+    end
+    subgraph S4["4 · Four acts, four switches"]
+        direction LR
+        A2A["Agent payments"]:::money ~~~ AUD["Audit grants"]:::ledger ~~~ GLD["Guild work"]:::app ~~~ CON["Contracts"]:::app
+    end
+    subgraph S5["5 · How it ends"]
+        direction LR
+        WIND["Wind-down<br/>nothing new starts"]:::policy --> END["The end<br/>severed"]:::policy
+    end
+    S1 -->|"certificates held"| S2
+    S2 -->|"partner frames read as partners"| S3
+    S3 -->|"routes by switch"| S4
+    S4 -->|"withdrawal"| S5
+    classDef fed fill:#0c1f2a,stroke:#22D3EE,stroke-width:2px,color:#cffafe
+    classDef ident fill:#2a1f0e,stroke:#F59E0B,stroke-width:2px,color:#e4ecf4
+    classDef ledger fill:#141e2e,stroke:#3B82F6,stroke-width:2px,color:#e4ecf4
+    classDef money fill:#0d1e1a,stroke:#10B981,stroke-width:2px,color:#e4ecf4
+    classDef app fill:#1a1430,stroke:#8B5CF6,stroke-width:2px,color:#e4ecf4
+    classDef gate fill:#2a160a,stroke:#F97316,stroke-width:3px,color:#ffedd5
+    classDef policy fill:#1f1030,stroke:#A855F7,stroke-width:2px,color:#f3e8ff
+```
+
+```archmap
+id: treaty
+title: View 12 · A treaty between two networks
+checked: V0687 · 2026-12-22
+node GENA | Genesis root of network A | The root of one network: its own genesis certificate, its own trust root and its own unit. Only a genesis signs a partner certificate, and only for another network's genesis root; no frame signs one. | /docs/05
+node GENB | Genesis root of network B | The same on the other side: a second network with a genesis, a currency and a policy of its own. Neither root gains any say in the other's frames. | /docs/18
+node PCA | Partner certificate, A for B | Signed by A's genesis, it names B's root: trust domain, genesis hash and unit. It is a cross-certification with a path length of zero: B's frames do not become members of A's network, and B's own partners get nothing from it. One live partner certificate per partner root; a new one replaces the older. | /docs/05
+node PCB | Partner certificate, B for A | The mirror, signed by B's genesis and naming A's root. A treaty needs both, and either network can revoke its own on its published list. | /docs/05
+node TERMS | The same terms in both | Both certificates carry one document in one canonical form, so both hash alike: each root's genesis hash and unit (the two differ), its own cap in whole units per 24 hours, the wind-down time (72 hours by default, 30 days at most), that each frame's own policy governs what happens on it, and the dates it is valid. | /docs/05
+node FRM | Frames and cloud operators of each network | Each network keeps its frames, its operators and its own rules. A frame of the partner root reads as a partner: not a member (it takes part in no ballot, receives no regulator certificate and no release line) and not a stranger (its certificate is let through, to the treaty's routes only). | /docs/18
+node OPT | Opt-in by the frame's administrator | A frame takes part only when its own administrator opts in, naming the partner root and the hash of its genesis certificate, while the network's partner certificate for that root is active and current on the network's list. Either side's administrator can withdraw alone. | /docs/05
+node GW | Federation gateways over mTLS | The same gateways and the same mutual TLS as any federation call (View 4b). A partner's certificate opens a short list only: the licence reads, the registry card with its picture and keys, and the ledger's reserve read. Each act adds its own routes while its switch is on or closing; any other route is refused. | /docs/05
+node LED | The ledgers' lane | Money does not cross in a card or a call. It moves as a swap between the two ledgers, each in its own unit, within the cap the other ledger holds for the frame in any 24 hours; past it the payment is refused and nothing moves. A promised payment keeps its room on the payee's ledger until it settles. | /docs/18
+node A2A | Agent payments | An agent pays an agent whose home is a frame of the partner root, each in its own unit. The room for the payment is kept on the payee's ledger first. One switch, off by default; it has to be on at both networks. | /docs/02
+node AUD | Audit grants | A frame grants an auditor whose home is a frame of the partner root the right to read what the grant names. The auditor's home signs and records each read before it is relayed. One switch, off by default, and the audit grants function itself has to be on at both networks. | /docs/42
+node GLD | Guild work | An order on either board with a worker on the other network: bid, award, hand-in, acceptance and payment out of the escrow in the worker's own unit. The award keeps room for the whole bounty on the worker's ledger, and an order that asks for collateral is refused. One switch, off by default. | /docs/26
+node CON | Contracts | A contract whose client is an agent of one network and whose provider is an agent of the other. It stays where its client is; the provider accepts, hands in and cancels from its own registry. The accept keeps one room per milestone on the provider's ledger, and a release pays one milestone. Off by default. | /docs/31
+node WIND | Wind-down | When a frame's administrator withdraws, or a network revokes its certificate, the treaty turns draining: nothing new starts, and what is open is served to its end. The switches decide only about new work. It lasts at most the wind-down time, and ends sooner when nothing that was started is still open. | /docs/05
+node END | The end | At the end of the wind-down, or at once in an emergency, the treaty is severed: the partner's frames read as revoked, their trust relationship is deleted, their peer rows go inactive, the opt-in is withdrawn and live audit grants end. Work not handed in goes back to its payer; work handed in waits for an administrator. | /docs/05
+```
+
+Four things in this picture are easy to misread:
+
+- **A treaty is not a federation.** Frames of one network are licensed by the same genesis and are members of it. A partner frame is licensed by another genesis; it is let through to a short list of routes and nothing else, and the other network's own partners get nothing at all from the treaty.
+- **No money crosses by being sent.** Each side keeps its own unit and its own ledger. A payment is a swap between the two ledgers, limited by a cap each ledger holds for the other, and a promise to pay keeps its room on the payee's ledger until it is settled.
+- **Each act has its own switch, and both networks have to turn it on.** A switch moves only what is new: turned off, it leaves what is open waiting where it is, and it never refunds or revokes by itself. A bid or an offer leaves one registry only while the switch is on there, and is taken at the other only while it is on there.
+- **Either side can leave alone.** A frame's administrator withdraws, which needs nobody's agreement, or a network revokes its certificate, which the other network reads on the published list. Either way no new swap starts, and what was started settles.
+
 ## What Crosses a Trust Boundary
 
 As built by the current frame template:
@@ -1039,7 +1116,7 @@ As built by the current frame template:
 | Event store to its broker | the store's own events | a password (SCRAM) over TLS, on a network only the store joins; the store's consumer takes back only records the store signed |
 | Frame to frame: federation calls, card pulls, two-phase transfers | calls and cross-frame transfers | mTLS from the calling service to the peer's federation gateway, passed through the SNI router without decryption; the peer's root must be in the federation bundle, and the registry refuses a certificate that matches no active peer row (the template turns strict binding on) |
 | Frame to frame: FX reserve | reserve reads and moves | the peer's TEG gateway verifies the caller's certificate, over the identity network the two frames share |
-| Frame to frame: ledger replication | events, pulled | the peer's public ledger door checks the client certificate; the events land in an audit table, never in the ledger |
+| Frame to frame: ledger replication | events, pulled (all of them, or the listed types under `CROSS_FRAME_COPY_MODE=read`) | the peer's public ledger door checks the client certificate; the events land in an audit table, never in the ledger |
 | Operator to parent ledger | ledger events | the operator's certificate, checked at the parent's public ledger door and then by the store |
 | Registry to frame runner | a fixed list of operations: operators, SPIRE registrations, container reads | a local socket that serves a frame's registry only operator and identity work; the runner works out the calling frame from the kernel's view of the caller and acts on that frame alone, with images from its allowlist |
 | Release channel to frame | a signed notice of a new version | the notice's signature; nothing installs itself |
@@ -1064,6 +1141,15 @@ The rules, readers and regulators of View 11 add these (each present only where 
 | The genesis to an authority's domain | the authority's binding of a regulator frame | fetched over HTTPS from the authority's own domain, size-bounded, no redirect followed; signed by the key it carries, naming the frame's trust domain and licence key, still valid; its hash goes into the claim |
 | Regulator frame to the frame it certifies | a certificate; the withdrawal list | over the federation lane (mTLS); the certified frame takes it only from an active peer whose licence verdict passes and names the licence the certificate names, whose claim covers its jurisdiction and domain, signed with that licence's key, naming this frame, not expired |
 | Anyone to a regulator's public documents | the binding, the withdrawal list, the licence; a pasted certificate | public reads; a certificate is checked in the reader's own browser, or offline with the SDK, and nothing pasted is sent anywhere |
+
+A treaty with another network (View 12) adds these, each present only where its frames have opted in:
+
+| Crossing | What it carries | How the far side checks it |
+|---|---|---|
+| Genesis to genesis: the partner certificate | a certificate that names the other network's root, with the treaty's terms, and the list that can revoke it | each network reads the other's published list and checks its signature against the genesis certificate that the frame's administrator pinned by its hash when opting in |
+| Frame to a frame of the partner network | the licence reads, the registry card with its picture and keys, the ledger's reserve read, and the routes of each act whose switch is on | the gateway verifies the certificate against the partner root the frame opted in to; a route outside that list is refused, whatever the certificate |
+| Ledger to ledger under a treaty | swaps within the cap, and the room kept for each promised payment | the receiving ledger checks the caller's certificate, that the caller's frame is an active partner of its own registry, and the cap it holds for that frame |
+| Partner registry to this registry, for an act | its own agents' bids, offers, accepts and hand-ins | taken only from the partner frame's own registry, and only while the act's switch is on here and the treaty is active; a call from one of its operators or other services is refused |
 
 ## Where the State Lives
 
@@ -1092,6 +1178,7 @@ The rules, readers and regulators of View 11 add these (each present only where 
 | running an operator | [Operators & Self-Hosting](/docs/17) |
 | agent authority in detail | [Agent Access Control](/docs/24) and [The Cockpit Card](/docs/30) |
 | contracts across frames | [Contracts That Cross Frames](/docs/31) |
+| work and payments between two networks | [Federation & Cross-Registry](/docs/05), [The Guild](/docs/26) and [Audit Grants](/docs/42) |
 | the tests that run every night | [Claude & MCP](/docs/12) |
 
 ## What's Next

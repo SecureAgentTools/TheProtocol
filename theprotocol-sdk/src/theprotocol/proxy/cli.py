@@ -15,6 +15,15 @@
                                          REF: the registry's signature on every delivery too; --anchors FILE or
                                          --anchors-from SPEC: the registry's anchors, every anchored head in the chain)
     tp-proxy keygen PATH                 a new Ed25519 key for the evidence export (PEM, 0600); prints its public key
+    tp-proxy register-key [proxy.yaml]   hand the agent's own key (identity.private_key) over to its registry, with its client
+                                         secret, and sign in with it once; a spec that says sign_in: key then needs no
+                                         secret (--client-id, --client-secret REF: when the spec names none)
+    tp-proxy keygen PATH --in tpm2       a P-256 key made inside this box's TPM 2.0, which never leaves it (--rsa 2048: an
+                                         RSA key, for OPC UA); PATH then only names it, and goes wherever a spec names a key
+    tp-proxy keygen PATH --in pkcs11     the same in a hardware token (--module LIBRARY --pin REF --token T --label L;
+                                         --existing names a key the token's own tool made)
+    tp-proxy csr KEY --name CN           a certificate request for a key, signed where the key is (--uri, --dns); with
+                                         --self-signed DAYS the key's own OPC UA certificate instead
 
 The spec defaults to ./proxy.yaml (or TP_PROXY_SPEC). Exit codes: 0 done, 1 failed, 2 the spec is refused, 3 the
 registry refused the proxy's credentials.
@@ -23,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import re
@@ -33,10 +43,11 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from .. import keys
 from .identity import Identity, IdentityError
 from .outbox import Outbox
 from .plugins import PluginError, load
-from .spec import Spec, SpecError, dotenv_value, read
+from .spec import Spec, SpecError, dotenv_value, is_ref, read, resolve
 
 EXIT_FAILED, EXIT_SPEC, EXIT_CREDENTIALS = 1, 2, 3
 MIGRATE_HINT = "Moving off a system instead of bridging it? tp-proxy migrate --help"
@@ -52,6 +63,14 @@ def _out(doc: Any) -> None:
 
 def _read(path: str, *, plugins: bool = True) -> Spec:
     return read(path, check_plugins=plugins)
+
+
+def _secret(option: str, ref: Optional[str]) -> Optional[str]:
+    """The secret an option names by reference (env:NAME, file:/path), never written out in a command."""
+    try:
+        return resolve(ref, base=Path.cwd()) if ref else None
+    except SpecError as e:
+        raise SpecError([f"{option}: {p}" for p in e.problems]) from None
 
 
 def _outbox(spec: Spec) -> Outbox:
@@ -151,10 +170,8 @@ def _permissions(spec: Spec) -> Dict[str, List[str]]:
 async def onboard(spec: Spec, *, transport: Optional[httpx.AsyncBaseTransport] = None) -> Dict[str, Any]:
     """The registry's answers for this proxy's agent: its token (the credentials), its card, its bond, and what its
     actions need. Raises IdentityError when the registry does not issue the token."""
-    did = str(spec.value(spec.identity["agent_did"]))
-    ident = Identity(spec.registry, did, str(spec.value(spec.identity["client_id"])),
-                     str(spec.value(spec.identity["client_secret"])), transport=transport)
-    token = await ident.token()
+    ident = Identity.of(spec, transport=transport)
+    did, token = ident.agent_did, await ident.token()
     report: Dict[str, Any] = {"credentials": f"the registry at {spec.registry} issued a token for {did}"}
     async with httpx.AsyncClient(transport=transport, timeout=20.0) as http:
         r = await http.get(f"{spec.registry}/api/v1/agent-cards/{did}")
@@ -185,6 +202,27 @@ async def onboard(spec: Spec, *, transport: Optional[httpx.AsyncBaseTransport] =
     return report
 
 
+async def register_key(spec: Spec, *, client_id: Optional[str] = None, client_secret: Optional[str] = None,
+                       transport: Optional[httpx.AsyncBaseTransport] = None) -> Dict[str, Any]:
+    """V0688 87-KS: hand the spec's own key over to the agent's registry and sign in with it once. The registry takes a key with the
+    agent's client secret: the one given, or the spec's. Raises IdentityError when the registry refuses either."""
+    i = spec.identity
+    if not (spec.registry and i.get("private_key")):
+        raise SpecError(["register-key: the spec names no agent with a key of its own (registry, and identity.private_key)"])
+    client_id, client_secret = client_id or spec.value(i.get("client_id")), client_secret or spec.value(i.get("client_secret"))
+    if not (client_id and client_secret):
+        raise SpecError(["register-key: the registry takes a key with the agent's client secret: --client-id and --client-secret, or "
+                         "client_id and client_secret in the spec"])
+    spec.use_keys()
+    who = Identity(spec.registry, spec.value(i["agent_did"]), client_id, client_secret, transport=transport,
+                   private_key=spec.value(i["private_key"]), key_password=spec.value(i.get("key_password")))
+    held = (await who.hand_over())["own_key"]
+    return {"own_key": {"key_id": held["key_id"], "public_key": held["public_key"], "in": who.own_key},
+            "signed_in": f"{who.agent_did} signed in at {spec.registry} with this key",
+            "next": ("" if i.get("sign_in") == "key" else "say sign_in: key in the spec, ") + "start the proxy again; the agent's owner "
+                    "can then switch the client secret off, on the agent's page in the console"}
+
+
 # ── the commands ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def cmd_init(a, transport=None) -> int:
@@ -204,6 +242,18 @@ def cmd_init(a, transport=None) -> int:
     return 0
 
 
+def cmd_register_key(a, transport=None) -> int:
+    spec = _read(_spec_path(a.spec), plugins=False)
+    client_id = _secret("--client-id", a.client_id) if is_ref(a.client_id) else a.client_id
+    try:
+        _out(asyncio.run(register_key(spec, client_id=client_id, client_secret=_secret("--client-secret", a.client_secret),
+                                      transport=transport)))
+    except IdentityError as e:
+        _out({"refused": e.detail})
+        return EXIT_CREDENTIALS
+    return 0
+
+
 def cmd_validate(a) -> int:
     spec = _read(_spec_path(a.spec))
     _out({"valid": True, "name": spec.name, "registry": spec.registry,
@@ -217,6 +267,7 @@ def cmd_validate(a) -> int:
 
 
 def cmd_run(a, transport=None) -> int:
+    from ..mtls import IronhandError, IronhandUnavailableError
     from .logs import setup
     from .runtime import Proxy
     spec = _read(_spec_path(a.spec))
@@ -233,7 +284,7 @@ def cmd_run(a, transport=None) -> int:
     async def main() -> int:
         proxy = Proxy(spec, dry_run=a.dry_run, transport=transport, report=report if a.dry_run else None,
                       service=False if a.no_service else None)
-        setup(secrets=lambda: (*spec.secret_values(), *proxy.identity.secrets()), level=a.log_level)
+        setup(secrets=lambda: (*spec.secret_values(), *(proxy.identity.secrets() if proxy.identity else ())), level=a.log_level)
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -249,6 +300,9 @@ def cmd_run(a, transport=None) -> int:
         except IdentityError as e:
             print(json.dumps({"refused": e.detail}), file=sys.stderr)
             return EXIT_CREDENTIALS
+        except (IronhandError, IronhandUnavailableError) as e:
+            print(f"tp-proxy: the agent has no certificate: {e}", file=sys.stderr)
+            return EXIT_FAILED
         finally:
             await proxy.stop()
             proxy.close()
@@ -382,10 +436,7 @@ async def fetch_anchors(spec: Spec, *, transport: Optional[httpx.AsyncBaseTransp
     (GET /api/v1/agents/me/evidence-anchors). Raises PluginError when the registry does not list them."""
     from .plugins import Refused, Retry
     from .registry import RegistryClient
-    did = str(spec.value(spec.identity["agent_did"]))
-    ident = Identity(spec.registry, did, str(spec.value(spec.identity["client_id"])),
-                     str(spec.value(spec.identity["client_secret"])), transport=transport)
-    client = RegistryClient(ident, transport=transport)
+    client = RegistryClient(Identity.of(spec, transport=transport), transport=transport)
     try:
         r = await client.call("GET", "/api/v1/agents/me/evidence-anchors")
     except (Refused, Retry) as e:
@@ -402,8 +453,7 @@ async def fetch_anchors(spec: Spec, *, transport: Optional[httpx.AsyncBaseTransp
 
 def cmd_verify(a, transport=None) -> int:
     from .evidence import verify
-    from .spec import resolve
-    secret = resolve(a.webhook_secret, base=Path.cwd()) if a.webhook_secret else None
+    secret = _secret("--webhook-secret", a.webhook_secret)
     anchors = None
     if a.anchors and a.anchors_from:
         raise SpecError(["verify: --anchors (a file) or --anchors-from (a spec to read them with), not both"])
@@ -423,9 +473,58 @@ def cmd_verify(a, transport=None) -> int:
     return 0 if not problems else EXIT_FAILED
 
 
+#: the options of keygen that belong to one kind of chip
+_CHIP_OPTIONS = {"tpm2": ("tcti", "parent", "password"), "pkcs11": ("module", "pin", "token", "label", "id", "existing")}
+
+
+def _chips_here(a) -> None:
+    """Where this box's chips are: as a spec's `keys` says (--spec), or as the options do."""
+    if a.spec:
+        _read(a.spec, plugins=False).use_keys()
+    keys.configure(tpm2_tcti=a.tcti, pkcs11_module=a.module, pkcs11_pin=_secret("--pin", a.pin))
+
+
 def cmd_keygen(a) -> int:
-    from .evidence import keygen
-    _out({"written": a.path, "public_key": keygen(a.path)})
+    mine = _CHIP_OPTIONS.get(a.place, ())
+    others = sorted({o for names in _CHIP_OPTIONS.values() for o in names if getattr(a, o) and o not in mine}
+                    | ({o for o in ("rsa", "spec") if getattr(a, o)} if a.place == "file" else set()))
+    if others:
+        raise SpecError([f"keygen: --{o} does not go with a key in {'a file' if a.place == 'file' else a.place}" for o in others])
+    if a.existing and a.rsa:
+        raise SpecError(["keygen: --existing makes no key, so --rsa does not go with it"])
+    if a.place == "file":
+        from .evidence import keygen
+        _out({"written": a.path, "public_key": keygen(a.path)})
+        return 0
+    if a.place == "pkcs11" and not (a.token and a.label):
+        raise SpecError(["keygen: a key in a token needs --token (the token's label) and --label (the key's)"])
+    _chips_here(a)
+
+    def named() -> str:
+        if a.existing:
+            pem = keys.pkcs11_pem(a.token, a.label, a.id)
+            keys.open_key(pem)                          # it is there, and it signs
+            return pem
+        return keys.make(a.place, rsa_bits=a.rsa, password=_secret("--password", a.password), parent=a.parent, token=a.token,
+                         label=a.label, key_id=a.id)
+    key = keys.open_key(keys.write_new(a.path, named), _secret("--password", a.password))
+    _out({"written": a.path, "in": key.kind, "alg": key.alg, "public_key": base64.b64encode(key.public_raw).decode("ascii")})
+    return 0
+
+
+def cmd_csr(a) -> int:
+    _chips_here(a)
+    try:
+        pem = Path(a.key).read_text(encoding="utf-8")
+    except (OSError, ValueError) as e:
+        raise PluginError(f"{a.key}: the key's file cannot be read ({type(e).__name__})") from None
+    key = keys.open_key(pem, _secret("--password", a.password))
+    if a.self_signed is None:
+        sys.stdout.write(keys.certificate_request(key, common_name=a.name, uris=a.uri or [], dns=a.dns or []))
+        return 0
+    if len(a.uri or []) != 1:
+        raise SpecError(["csr: an OPC UA certificate names one --uri, the application URI"])
+    sys.stdout.write(keys.self_signed(key, common_name=a.name, uri=a.uri[0], days=a.self_signed, dns=a.dns or []))
     return 0
 
 
@@ -470,6 +569,13 @@ def cmd_quantum_card(a) -> int:
     return 0
 
 
+def _chip_arguments(s: argparse.ArgumentParser) -> None:
+    s.add_argument("--spec", help="a spec whose `keys` says where this box's chips are, instead of the next three")
+    s.add_argument("--tcti", help="how the TPM is reached (device:/dev/tpmrm0); without it the system's own way")
+    s.add_argument("--module", help="the token's PKCS#11 library (a path)")
+    s.add_argument("--pin", help="the token's PIN (a reference: env:NAME, file:/path)")
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tp-proxy", description="TheProtocol Proxy: a legacy system's agent identity "
                                 "on TheProtocol, translating in both directions.",
@@ -482,6 +588,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--no-check", action="store_true", help="write the spec only, ask the registry nothing")
     s = sub.add_parser("validate", help="check the spec and its plugins")
     s.add_argument("spec", nargs="?")
+    s = sub.add_parser("register-key", help="hand the agent's own key over to its registry and sign in with it once")
+    s.add_argument("spec", nargs="?")
+    s.add_argument("--client-id", help="the agent's client id, when the spec names none (after a reset of its credentials: the new one)")
+    s.add_argument("--client-secret", help="its client secret (a reference: env:NAME, file:/path)")
     s = sub.add_parser("run", help="run the proxy")
     s.add_argument("spec", nargs="?")
     s.add_argument("--dry-run", action="store_true", help="map and print what it would send; send nothing")
@@ -527,8 +637,26 @@ def parser() -> argparse.ArgumentParser:
     _add_migrate(sub)
     s = sub.add_parser("catalog", help="the built-in parts, the spec's schema and the mapping vocabulary (what a builder is made from)")
     s.add_argument("--json", action="store_true", help="print everything as one JSON document")
-    s = sub.add_parser("keygen", help="write a new Ed25519 signing key for the evidence export")
-    s.add_argument("path")
+    s = sub.add_parser("keygen", help="make a private key: for the evidence export in a file, or any key of a spec in a chip")
+    s.add_argument("path", help="the new file (0600): it holds the key, or it names the key in the chip")
+    s.add_argument("--in", dest="place", choices=("file", *_CHIP_OPTIONS), default="file",
+                   help="where the key is made and stays (default: the file)")
+    s.add_argument("--rsa", type=int, choices=keys.RSA_BITS, help="an RSA key, for OPC UA (default: P-256)")
+    s.add_argument("--password", help="tpm2: a password of the key's own (a reference: env:NAME, file:/path)")
+    s.add_argument("--parent", help="tpm2: make it under a key that is kept in the TPM (a handle: 0x81000001)")
+    s.add_argument("--token", help="pkcs11: the token's label")
+    s.add_argument("--label", help="pkcs11: the key's label in the token")
+    s.add_argument("--id", help="pkcs11: the key's id in the token, in hex (when two keys share a label)")
+    s.add_argument("--existing", action="store_true", help="pkcs11: name a key that is in the token already, make none")
+    _chip_arguments(s)
+    s = sub.add_parser("csr", help="a certificate request for a key, signed where the key is (PEM, on stdout)")
+    s.add_argument("key", help="the key's file")
+    s.add_argument("--name", required=True, help="the subject's common name")
+    s.add_argument("--uri", action="append", help="a URI in the certificate (OPC UA: the application URI)")
+    s.add_argument("--dns", action="append", help="a host name in the certificate")
+    s.add_argument("--password", help="the key's own password, when it has one (a reference)")
+    s.add_argument("--self-signed", type=int, metavar="DAYS", help="a certificate for OPC UA instead, signed by the key itself")
+    _chip_arguments(s)
     for name, help_ in (("pause", "stop sending (all mappings, or one)"), ("resume", "send again")):
         s = sub.add_parser(name, help=help_)
         s.add_argument("spec", nargs="?", help="the spec (default ./proxy.yaml)")
@@ -550,6 +678,8 @@ def main(argv: Optional[List[str]] = None, *, transport: Optional[httpx.AsyncBas
                 print(MIGRATE_HINT, file=sys.stderr)
         if a.cmd == "validate":
             return cmd_validate(a)
+        if a.cmd == "register-key":
+            return cmd_register_key(a, transport)
         if a.cmd == "run":
             return cmd_run(a, transport)
         if a.cmd == "status":
@@ -568,6 +698,8 @@ def main(argv: Optional[List[str]] = None, *, transport: Optional[httpx.AsyncBas
             return cmd_verify(a, transport)
         if a.cmd == "keygen":
             return cmd_keygen(a)
+        if a.cmd == "csr":
+            return cmd_csr(a)
         if a.cmd == "quantum-card":
             return cmd_quantum_card(a)
         if a.cmd == "catalog":
@@ -581,7 +713,7 @@ def main(argv: Optional[List[str]] = None, *, transport: Optional[httpx.AsyncBas
     except SpecError as e:
         print(str(e), file=sys.stderr)
         return EXIT_SPEC
-    except PluginError as e:
+    except (PluginError, keys.KeyUnavailable) as e:
         print(f"tp-proxy: {e}", file=sys.stderr)
         return EXIT_FAILED
     return EXIT_FAILED  # pragma: no cover

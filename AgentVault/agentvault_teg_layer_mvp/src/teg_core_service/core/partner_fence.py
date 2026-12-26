@@ -362,11 +362,12 @@ class _ScopeHeaders:
         return default if value is None else value
 
 
-def fenced_route(scope) -> Optional[str]:
-    """Why this request may not run: a certificate this frame's terminator vouched for names a partner root's frame and
-    the route is not one of the FX routes. None otherwise (no partner named, no certificate, one the terminator did
-    not vouch for, or one that cannot be read: the certificate reader decides those)."""
-    if not domains():
+def _fence(scope) -> Optional[Tuple[str, str]]:
+    """(kind, why) of the refusal this request meets before any route runs, or None. `issuer`: the certificate this frame's terminator vouched for is
+    not bound to a CA of the trust domain it names (V0688 87-TC: the same question core/internal_auth's one reader asks, here for every route, so that
+    the two routes that read no certificate themselves, /health and /metrics, cannot be reached with a certificate of a partner root's CA that names this
+    frame's own trust domain). `route`: a partner root's frame on a route that is not one of the FX routes."""
+    if not binding_on():
         return None
     headers = _ScopeHeaders(scope.get("headers"))
     raw = headers.get("x-ssl-client-cert")
@@ -379,18 +380,32 @@ def fenced_route(scope) -> Optional[str]:
         cert = x509.load_pem_x509_certificate(urllib.parse.unquote(raw).encode())
     except Exception:  # noqa: BLE001
         return None
+    uris = spiffe_uris(cert)
+    unbound = issuer_refusal(cert)
+    if unbound:
+        note_issuer_refused(uris[0] if uris else "no SPIFFE ID", unbound)
+        return "issuer", unbound
     method = scope.get("method") or ("GET" if scope.get("type") == "websocket" else "")
     path = scope.get("path") or ""
-    for uri in spiffe_uris(cert):
+    for uri in uris:
         why = route_refusal(uri, method, path)
         if why:
-            return why
+            return "route", why
     return None
+
+
+def fenced_route(scope) -> Optional[str]:
+    """Why this request may not run: a certificate this frame's terminator vouched for is not bound to the root it names, or it names a partner root's
+    frame and the route is not one of the FX routes. None otherwise (no certificate, one the terminator did not vouch for, one that cannot be read:
+    the certificate reader decides those; and no partner named or reported with no hold on a trust domain)."""
+    found = _fence(scope)
+    return found[1] if found else None
 
 
 class PartnerFence:
     """Pure ASGI middleware: a partner root's frame reaches only the FX routes (403 elsewhere, before any route and
-    any other check). Without TEG_FX_PARTNERS it passes every request through untouched."""
+    any other check), and a forwarded certificate that is not bound to a CA of the trust domain it names reaches no route at all
+    (V0688 87-TC). Without TEG_FX_PARTNERS and without a hold on a trust domain it passes every request through untouched."""
 
     def __init__(self, app):
         self.app = app
@@ -399,12 +414,14 @@ class PartnerFence:
         if scope.get("type") not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        why = fenced_route(scope)
-        if not why:
+        found = _fence(scope)
+        if not found:
             await self.app(scope, receive, send)
             return
+        kind, why = found
         method = scope.get("method") or "WEBSOCKET"
-        note_route_refused(why, method, scope.get("path") or "")
+        if kind == "route":                                  # an issuer refusal was counted and logged where it was found
+            note_route_refused(why, method, scope.get("path") or "")
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 1008})
             return

@@ -158,6 +158,38 @@ async def test_a_milestones_evidence_carries_the_records_key_and_a_repeat_is_rec
         await MilestoneEvidenceAction(cfg, ctx).perform({"photos": 3}, key="tpx-5", dry_run=False)
 
 
+async def test_a_milestone_behind_an_earlier_one_that_is_not_delivered_yet_is_asked_for_again():
+    """The registry takes milestones in order (409 "Milestones release in order"): a lot that is still pending while the lot
+    before it is not delivered is "not yet" (a Retry that names the earlier one); every other 409 stays a refusal."""
+    from theprotocol.proxy.actions_builtin import MilestoneEvidenceAction
+    order = lambda: FakeResponse(409, {"detail": "Milestones release in order \u2014 next submittable is 1"})  # noqa: E731
+
+    def contract(first, second, status="in_progress"):
+        return FakeResponse(200, {"status": status, "milestones": [{"seq": 1, "status": first, "deliverable": None},
+                                                                  {"seq": 2, "status": second, "deliverable": None}]})
+
+    async def perform(seq, answers):
+        ctx = FakeContext(answers=answers)
+        return await MilestoneEvidenceAction({"contract_id": "c-41", "seq": seq}, ctx).perform({"n": 1}, key="tpx-5", dry_run=False)
+
+    with pytest.raises(Retry, match="milestone 2 of c-41 waits for milestone 1") as ei:
+        await perform(2, [order(), contract("pending", "pending")])
+    assert ei.value.status == 409
+    for first, second, status in [("released", "released", "in_progress"),      # delivered and paid
+                                  ("pending", "submitted", "in_progress"),      # delivered, by someone else's record
+                                  ("pending", "releasing", "in_progress"),
+                                  ("pending", "rejected", "in_progress"),
+                                  ("submitted", "pending", "in_progress"),      # nothing before it is pending: not an order matter
+                                  ("pending", "pending", "cancelled"),          # the contract ended
+                                  ("pending", "pending", "completed")]:
+        with pytest.raises(Refused, match="HTTP 409"):
+            await perform(2, [order(), contract(first, second, status)])
+    with pytest.raises(Refused, match="HTTP 409"):                               # the lowest pending one is refused for another reason
+        await perform(1, [FakeResponse(409, {"detail": "Contract is disputed"}), contract("pending", "pending")])
+    with pytest.raises(Refused, match="HTTP 409"):                               # the contract cannot be read
+        await perform(2, [order(), FakeResponse(404, {"detail": "Contract not found"})])
+
+
 async def test_a_chat_message_or_card_is_posted_with_the_records_key_as_its_client_ref():
     from theprotocol.proxy.actions_builtin import ChatMessageAction
     cfg = {"conversation_id": "269dd5af-room"}

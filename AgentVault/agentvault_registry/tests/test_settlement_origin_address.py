@@ -158,7 +158,9 @@ async def test_a_retry_the_home_already_holds_is_delivered_once(monkeypatch, cod
     monkeypatch.setenv("CROSS_REGISTRY_SETTLEMENT_DELIVERY", "on")     # V0660 (k): off, a retry sends nothing
     monkeypatch.setenv("BILATERAL_PEER_URL", PUBLIC)
     from agentvault_registry.tasks import settlement_reconciliation as rec
-    monkeypatch.setattr(rec.httpx, "AsyncClient", _client_answering(code, text))
+    _fake = _client_answering(code, text)
+    monkeypatch.setattr(rec.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(rec.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     monkeypatch.setattr(rec.svid_client, "get_client_cert_config", lambda *a, **k: dict(CERT))
     s = _Settlement()
     await rec._retry_slash_request(_Db([_Peer()]), s, 1)
@@ -178,7 +180,9 @@ async def test_the_first_delivery_reads_the_homes_claim_the_same_way(monkeypatch
         async def emit_dispute_compensation_request(self, **kw):
             received.append(kw)
     monkeypatch.setattr(cd, "get_event_emitter", lambda: _Emitter())
-    monkeypatch.setattr(cd.httpx, "AsyncClient", _client_answering(409, DUP))
+    _fake = _client_answering(409, DUP)
+    monkeypatch.setattr(cd.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(cd.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     from agentvault_registry.identity import svid_client
     monkeypatch.setattr(svid_client, "get_client_cert_config", lambda *a, **k: dict(CERT))
 

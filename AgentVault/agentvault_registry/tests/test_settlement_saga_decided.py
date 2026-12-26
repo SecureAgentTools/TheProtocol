@@ -11,6 +11,7 @@ also covers the rows decided before this release. Each test fails on V0647's cod
 """
 from __future__ import annotations
 
+import httpx
 import asyncio
 from decimal import Decimal
 from types import SimpleNamespace
@@ -101,7 +102,8 @@ def _http(monkeypatch, teg_status=200, teg_liquid="5"):
             if "/treasury/receive" in url:
                 return SimpleNamespace(status_code=teg_status, json=lambda: {"new_source_balance": "3"}, text="")
             return SimpleNamespace(status_code=200)
-    monkeypatch.setattr(fd.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)     # the TEG moves (services/slash_order) dial through httpx itself
+    monkeypatch.setattr(fd.peer_reader, "client", lambda site, *, cls, mode, **kw: _Client(**kw))
     monkeypatch.setattr(fd.svid_client, "get_client_cert_config", lambda: None)
     monkeypatch.setattr(fd, "get_httpx_verify", lambda: False)
     monkeypatch.setattr(fd, "settings", SimpleNamespace(TEG_API_BASE_URL="http://teg.test", TEG_ADMIN_API_KEY="k"))

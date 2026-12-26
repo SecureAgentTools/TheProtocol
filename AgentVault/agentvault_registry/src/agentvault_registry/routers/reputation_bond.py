@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import security
 from agentvault_registry.database import get_db
 from agentvault_registry.core.frame_currency import frame_currency
-from agentvault_registry.identifiers import no_sign_in
+from agentvault_registry.identifiers import is_kept_account, no_sign_in
 from agentvault_registry.models import Agent, AgentCard, Developer
 from agentvault_registry.security import get_current_developer
 from agentvault_registry.services import reputation_bond as _rb
@@ -55,10 +55,12 @@ class AdminBackstopIn(BaseModel):
     limit: int = Field(200, ge=1, le=2000)
 
 
-async def _owned_agent(db: AsyncSession, developer: Developer, did: str) -> Agent:
+async def _owned_agent(db: AsyncSession, developer: Developer, did: str, *, kept_ok: bool = False) -> Agent:
+    """The caller's own agent. A kept account (V0688 88-LN) is nobody's to read or release: the maker of one has no right in it,
+    so it is "not in your account"; `kept_ok` lets the deposit door reach its own refusal, which says why."""
     res = await db.execute(select(Agent).where(Agent.did == did))
     agent = res.scalar_one_or_none()
-    if agent is None or agent.creator_developer_id != developer.id:
+    if agent is None or agent.creator_developer_id != developer.id or (is_kept_account(agent.did) and not kept_ok):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"No agent {did} in your account")
     return agent
 
@@ -112,8 +114,8 @@ async def bond_from_wallet(did: str, body: WalletBondIn, db: AsyncSession = Depe
                            developer: Developer = Security(get_current_developer)):
     """Units: funder → treasury through the escrow deposit rail, idempotent reference on
     the row. Both agents must be the caller's; funding an agent from itself is `self`."""
-    agent = await _owned_agent(db, developer, did)
-    funder = await _owned_agent(db, developer, body.funder_did)
+    agent = await _owned_agent(db, developer, did, kept_ok=True)          # a kept account meets the refusal below, with its reason
+    funder = await _owned_agent(db, developer, body.funder_did, kept_ok=True)
     for one in (funder, agent):
         why = no_sign_in(one)
         if why:

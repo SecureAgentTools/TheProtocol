@@ -390,6 +390,7 @@ class AdminBroadcastSentReceived(EventStoreReactor):
     event_type = "AdminBroadcastSent"
     leader_key = "reactor_admin_broadcast_sent"
     name = "AdminBroadcastSentReceived"
+    reads_foreign = True  # 87-ES2: a peer's admin broadcast reaches this frame's admins only as the copy
 
     async def handle_event(self, event_data: dict) -> None:
         content: dict = {}           # the words the copy carries: an edit's that came first, else the Sent's
@@ -416,6 +417,7 @@ class AdminBroadcastEditedReceived(EventStoreReactor):
     event_type = "AdminBroadcastEdited"
     leader_key = "reactor_admin_broadcast_edited"
     name = "AdminBroadcastEditedReceived"
+    reads_foreign = True  # 87-ES2: a peer's admin broadcast reaches this frame's admins only as the copy
 
     async def handle_event(self, event_data: dict) -> None:
         await _apply_edit_to_local(event_data)
@@ -425,6 +427,7 @@ class AdminBroadcastRetractedReceived(EventStoreReactor):
     event_type = "AdminBroadcastRetracted"
     leader_key = "reactor_admin_broadcast_retracted"
     name = "AdminBroadcastRetractedReceived"
+    reads_foreign = True  # 87-ES2: a peer's admin broadcast reaches this frame's admins only as the copy
 
     async def handle_event(self, event_data: dict) -> None:
         await _apply_retract_to_local(event_data)

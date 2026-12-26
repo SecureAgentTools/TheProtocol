@@ -300,6 +300,7 @@ class _PeerTrustObservedReactor(EventStoreReactor):
     ONE class, which is the whole point: the defect this replaces was three DIFFERENT
     implementations at three call sites.
     """
+    reads_foreign = True  # 87-ES2: a settlement between this frame and a peer, as the peer's store holds it, is one observation of that peer's trust (three subclasses inherit this)
 
     # Counters, so "no observations" can be told apart from "ten it could not attribute".
     _counts: Dict[str, int]

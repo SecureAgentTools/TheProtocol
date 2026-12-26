@@ -122,3 +122,25 @@ class CrossFramePeerModel(Base):
     __table_args__ = (
         Index("idx_cross_frame_peer_status", "status"),
     )
+
+
+class CrossFrameCopyPointModel(Base):
+    """87-ES2: where the copy of one peer's events stops being complete, and by which list it is partial from there.
+
+    Appended when this store starts to copy by `read` (or goes back to `all`), and again when the list changes while it reads: one row each
+    time, with the peer's position at that moment (`from_seq`). Nothing updates or deletes a row. A peer with no row has been copied
+    completely, as far as the copy goes. The audit page and the nightly skip check read it (services/copy_points.py).
+    """
+    __tablename__ = "cross_frame_copy_points"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    frame_id = Column(String(255), nullable=False)
+    mode = Column(String(8), nullable=False)  # all | read
+    from_seq = Column(BigInteger, nullable=False)  # the peer's position when this setting began: events above it are copied by it
+    at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    types = Column(JSONB, nullable=True)  # the list under `read`; None under `all`
+    types_sha = Column(String(64), nullable=True)  # services/foreign_copy.digest of the list; None under `all`
+
+    __table_args__ = (
+        Index("idx_cross_frame_copy_points_frame", "frame_id", "id"),
+    )

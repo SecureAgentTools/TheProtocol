@@ -342,10 +342,22 @@ class Agent(Base):
     did: Mapped[str] = mapped_column(String, unique=True, nullable=False)
     client_id: Mapped[str] = mapped_column(String, unique=True, nullable=False)
     hashed_client_secret: Mapped[str] = mapped_column(String, nullable=False)
+    # V0688 87-KS (migration 0327). secret_off_at: since when the owner has the client secret switched off (the stored hash is
+    # then that of a value nobody knows); NULL while it works. credential_epoch: goes up when the owner releases the agent's
+    # own key, which ends the agent's tokens (security.agent_credential_version); NULL as long as none was released.
+    secret_off_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    credential_epoch: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     creator_developer_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("developers.id"), nullable=False
     )
     public_key_jwk: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    # V0688 ANP-KEY: the key a did:wba name proved at its registration (services/anp_enrollment), kept apart from public_key_jwk, which mirrors
+    # the registry's own signing key and is replaced by a signing-key rotation. The id is the verification method's DID URL; the hash and the time
+    # are those of the DID document the key was read from. NULL on every other row.
+    anp_key_jwk: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    anp_key_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    anp_doc_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    anp_doc_read_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(
         String, default="active", nullable=False
     )  # active, suspended, revoked
@@ -4939,6 +4951,9 @@ class FrameInvitation(Base):
     initiator_licence_key: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
     # --- V0685 85-B1 (0316): the initiator root's signed licence list, carried by a partner root's frame ---
     initiator_licence_root_list: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # --- V0688 87-FU2 (0326): the lane that admitted the bundle host at intake: admin | same_host | outside. The approve and
+    # both finalize legs dial by it; NULL (a row written before) is read as outside. ---
+    bundle_lane: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     # --- Timestamps ---
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -5697,6 +5712,7 @@ class FxRouteDeadLetter(Base):
     # §FXSELFHEAL (mig 0145): receiver captured AT PARKING TIME (kills the ES-join fragility);
     # claim-before-sweep CAS fields — the ONLY double-pay guard on a rail with no idempotency.
     receiver_did: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    memo: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)   # F8: the deposit reference (agdep:<order id>) the route carried
     claimed_by: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     claimed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -6495,6 +6511,9 @@ class Contract(Base):
     offer_expires_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     dispute_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     counterparty_home_registry: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    # V0688 87-TC (migration 0331): the treaty a contract was accepted under, {home_root, host_root, treaty, governing_policy}, written by the accept that kept
+    # room for its milestones on the provider's ledger (services/contract_cross_root); NULL on every other contract
+    cross_root: Mapped[Optional[dict]] = mapped_column(PG_JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     agreed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -8840,6 +8859,39 @@ class AgentEvidenceAnchor(Base):
     agent_status: Mapped[str] = mapped_column(String(16), nullable=False)
     sig: Mapped[str] = mapped_column(String(100), nullable=False)
     signed_extra: Mapped[Optional[str]] = mapped_column(Text, nullable=True)   # the machine/park it signed, canonical JSON
+
+
+class AgentOwnKey(Base):
+    """V0688 87-HK and 87-KS (migrations 0326 and 0327): a key an agent made itself (services/agent_own_key). One is in force per
+    agent: the key this registry holds for it (held_at), else the one its latest certificate is for."""
+    __tablename__ = "agent_own_keys"
+    __table_args__ = (
+        sa.UniqueConstraint("agent_did", "key_id", name="uq_agent_own_keys_key"),
+        Index("ux_agent_own_keys_in_force", "agent_did", unique=True, postgresql_where=sa.text("ended_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
+    agent_did: Mapped[str] = mapped_column(String(255), ForeignKey("agents.did", ondelete="CASCADE"), nullable=False)
+    alg: Mapped[str] = mapped_column(String(8), nullable=False)
+    key_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    public_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    first_certificate_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_certificate_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    certificate_until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    held_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    signed_in_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_signed_in_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
+class AgentSignInRequest(Base):
+    """V0688 87-KS (migration 0327): a signed sign-in request that was used (services/agent_sign_in): each counts once."""
+    __tablename__ = "agent_sign_in_requests"
+
+    agent_did: Mapped[str] = mapped_column(String(255), ForeignKey("agents.did", ondelete="CASCADE"), primary_key=True)
+    jti_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    until: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class AgentOwnerFreeze(Base):

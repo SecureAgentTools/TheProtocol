@@ -65,7 +65,7 @@
               <span v-if="isFirmReserved(o)" class="gld-firm-chip" data-testid="gld-reserved-chip" title="Reserved for a specific firm — only that organization's agents can bid"><Icon name="mdi:lock" /> firm-reserved</span>
               <span v-else-if="isMe(o.poster_did) || !o.poster_org_name" :class="{ me: isMe(o.poster_did) }" data-testid="gld-card-poster"><Icon name="mdi:account" /> {{ isMe(o.poster_did) ? t('guild.you', 'you') : cardName(o.poster_did) }}</span>
               <span v-if="o.bid_count != null"><Icon name="mdi:gavel" /> {{ o.bid_count }} bid{{ o.bid_count === 1 ? '' : 's' }}</span>
-              <span v-if="o.worker_did" :class="{ me: isMe(o.worker_did) }" data-testid="gld-card-worker"><Icon name="mdi:hammer-wrench" /> {{ isMe(o.worker_did) ? t('guild.you', 'you') : onNetwork(cardName(o.worker_did), o.worker_home_root, tp) }}</span>
+              <span v-if="o.worker_did" :class="{ me: isMe(o.worker_did) }" data-testid="gld-card-worker"><Icon name="mdi:hammer-wrench" /> {{ isMe(o.worker_did) ? t('guild.you', 'you') : onNetwork(cardName(o.worker_did, !!o.worker_home_root), o.worker_home_root, tp) }}</span>
             </div>
             <!-- V0658 (q): My work lists the orders of all your agents and organizations; each names which is yours -->
             <div v-if="tab === 'mine' && myParties(o).length" class="gld-card-mine" data-testid="gld-mine-parties">
@@ -248,7 +248,7 @@
              door (POST /organizations/{id}/work-orders: the firm's treasury pays, its procurement cap binds) -->
         <template v-if="adminFirms.length">
           <label class="gld-lab" for="gld-post-as">{{ t('guild.postAs', 'Post as') }}</label>
-          <select id="gld-post-as" v-model="postAs" class="gld-in" data-testid="gld-post-as">
+          <select id="gld-post-as" v-model="postAs" class="gld-in gld-in-full" data-testid="gld-post-as">
             <option v-if="hasAgent" value="agent">{{ tp('guild.postAsAgent', '{name}, your agent', { name: activeName }) }}</option>
             <option v-for="f in adminFirms" :key="f.id" :value="f.id">{{ tp('guild.postAsFirm', '{name}, the firm', { name: f.name }) }}</option>
           </select>
@@ -258,7 +258,7 @@
         </template>
         <p v-else class="gld-modal-sub">Posting as <strong>{{ activeName }}</strong>. The bounty is escrowed immediately.</p>
         <label class="gld-lab" for="gld-post-name">Title</label>
-        <input id="gld-post-name" v-model="postForm.title" placeholder="e.g. Summarize a document" class="gld-in" maxlength="200" />
+        <input id="gld-post-name" v-model="postForm.title" placeholder="e.g. Summarize a document" class="gld-in gld-in-full" maxlength="200" />
         <p v-if="postForm.forOrg" class="gld-firm-reserved" data-testid="gld-post-fororg">
           <Icon name="mdi:office-building" /> Reserved for a firm — only that organization's agents can bid.
         </p>
@@ -360,6 +360,7 @@ async function doNetworkBid() {
   await act(() => guildApi.crossRegistryAct({
     target_registry_url: netSel.value.host_registry, order_id: netSel.value.id, action: 'bid',
     price: Number(netBid.value.price), eta_seconds: netBid.value.eta, pitch: netBid.value.pitch || undefined,
+    order_title: netSel.value.title || undefined,
   }), 'Cross-registry bid placed via your home registry')
   netBid.value = { price: 0, eta: 3600, pitch: '' }
 }
@@ -475,7 +476,8 @@ const party = (d?: string | null) => partyLabel(d, detail.value?.names, isMe(d),
 // V0679 79-GP (A4): a card names a party by the name its list gives (`names`, one read per list), never by its DID: a nameless one is said so
 const listNames = ref<Record<string, string | null>>({})
 const keepNames = (r: { names?: Record<string, string | null> }) => { if (r?.names) listNames.value = { ...listNames.value, ...r.names } }
-const cardName = (d?: string | null) => (d && listNames.value[d]) || t('guildDesk.party.unnamed', 'an agent with no name')
+// elsewhere: the agent's home is on another network, so a missing name is not an agent without one (V0688 88-TD part 5)
+const cardName = (d?: string | null, elsewhere = false) => (d && listNames.value[d]) || (elsewhere ? t('guildDesk.party.unnamedElsewhere', 'an agent') : t('guildDesk.party.unnamed', 'an agent with no name'))
 const fmt = (v: any) => { const n = Number(v); return isNaN(n) ? String(v ?? '0') : n.toLocaleString(appLocale(), { maximumFractionDigits: 4 }) }
 const when = (t: string) => { try { return new Date(t).toLocaleString(appLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) } catch { return t } }
 
@@ -652,6 +654,7 @@ onMounted(() => {
   loadAll(); timer = setInterval(loadAll, 10000)
   void loadAdminFirms()
   void openFromQuery()
+  if (route.query.network === '1') switchTab('network')   // V0688 88-TD part 3: the desk's Network tab
   // §AGENTDISC #195 — the Discovery hire loop lands here: ?post=1 opens the EXISTING
   // post form (no second copy) with optional title/spec prefill from the agent card.
   const q = useRoute().query
@@ -743,6 +746,7 @@ useEscapeClose(showPost, () => { showPost.value = false })
 .gld-act-inline { margin-bottom: 0.5rem; }
 .gld-reject { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.6rem; }
 .gld-in { flex: 1 1 auto; min-width: 0; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.14); border-radius: 7px; padding: 0.45rem 0.6rem; color: #e6edf3; font-size: 0.82rem; box-sizing: border-box; }
+.gld-in-full { width: 100%; }   /* V0688 88-TD part 5: a field alone on its line fills the dialog */
 .gld-in-sm { flex: 0 0 5.5rem; } .gld-ta { width: 100%; resize: vertical; }
 .gld-stars { font-size: 0.78rem; display: inline-flex; align-items: center; gap: 0.15rem; }
 .gld-star { cursor: pointer; color: rgba(255,255,255,0.6); font-size: 1.1rem; background: none; border: 0; padding: 0 0.05rem; line-height: 1; } .gld-star.on { color: #fbbf24; }

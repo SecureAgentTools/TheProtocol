@@ -39,7 +39,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status, Security
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,6 +46,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import models, schemas, security
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
+from agentvault_registry.core import peer_reader   # V0688 87-FU2: the bounded reader of a peer's answer
+from agentvault_registry.core.peer_credentials import contact_of_request as _contact_of_request   # V0688 87-CR: a row's contact is never a crawl's
 from agentvault_registry.schemas import (
     FrameInvitationCreate,
     FrameInvitationOutboundCreate,
@@ -59,6 +60,7 @@ from agentvault_registry.schemas import (
     FrameFederationRevoke,
 )
 from agentvault_registry.services.frame_trust_manager import (
+    LANE_ADMIN, LANE_OUTSIDE, LANE_SAME_HOST, normalize_lane,
     FrameTrustManager,
     get_frame_trust_manager,
     _normalize_trust_domain,
@@ -554,6 +556,9 @@ async def create_frame_invitation(
     # V0650 (k): the same-host lane (opt-in, sandbox only, a caller on the private network): an RFC1918/ULA bundle host
     # passes, every other internal range stays refused, and the refusal stays the generic one.
     same_host = (not internal_ok) and _same_host_caller(request)
+    # V0688 87-FU2: the lane that admits this bundle host, written on the row below; the approve and both finalize legs
+    # dial by it and never ask the name's address again at the moment of the click
+    lane = LANE_ADMIN if internal_ok else (LANE_SAME_HOST if same_host else LANE_OUTSIDE)
     probe_kw: Dict[str, Any] = {"allow_internal": internal_ok}
     if same_host:
         probe_kw["allow_private"] = True
@@ -579,6 +584,7 @@ async def create_frame_invitation(
         initiator_description=(payload.description or None),
         initiator_nonce=payload.initiator_nonce.lower(),
         initiator_ip=effective_client_ip(request),
+        bundle_lane=lane,
         status="pending",
     )
     # §FEDLICENCE: what the initiator presented about its licence, kept for the approve (checked there, not here)
@@ -1059,7 +1065,7 @@ async def finalize_frame_invitation(
             name=payload.approver_name.strip()[:255],
             description=FEDERATED_DESCRIPTION,
             base_url=approver_base_url,
-            admin_contact_email=inv.initiator_contact_email or "admin@unknown.invalid",
+            admin_contact_email=_contact_of_request(inv.initiator_contact_email),
             status="ACTIVE",
             discovery_auth_info={},
             peer_type="frame",
@@ -1281,7 +1287,11 @@ async def create_outbound_frame_invitation(
     except Exception as _lic_exc:  # noqa: BLE001 — a licence problem never costs the invitation; it is logged
         logger.warning("[frame_invitations.outbound] licence facts not attached: %s", _lic_exc)
     try:
-        async with httpx.AsyncClient(timeout=_CALLBACK_TIMEOUT_SECONDS, verify=_peer_console_verify()) as client:
+        # V0688 87-FU2: the target is an address a federation administrator typed (this route is theirs alone), the admin lane:
+        # dialled as named, the answer bounded. Guarded, it would refuse a sandbox peer whose public name resolves to a
+        # private address inside the container
+        async with peer_reader.client("frame_invitation_create", cls="A1", mode="operator", timeout=_CALLBACK_TIMEOUT_SECONDS,
+                                      verify=_peer_console_verify()) as client:
             r = await client.post(f"{target}/api/v1/federation/frame-invitations", json=payload)
     except Exception as e:  # noqa: BLE001 — the sentence is the point
         raise HTTPException(status_code=502, detail=internal_detail(e, f"the peer at {target} could not be reached", logger))
@@ -1547,6 +1557,18 @@ async def _issue_frame_license(
         return None, None, str(e)[:200]
 
 
+def _finalize_client(lane: str, client_kwargs: Dict[str, Any]):
+    """The reader's client for one finalize leg, by the lane the invitation was admitted under. admin: an internal address a
+    federation administrator's invitation named is dialled as named (the answer bounded). same_host: through the outbound
+    guard, private ranges allowed (a public name can resolve to a private address inside a sandbox's containers) and never
+    loopback. outside: through the guard, public addresses only."""
+    if lane == LANE_ADMIN:
+        return peer_reader.client("frame_finalize_callback_admin", cls="A1", mode="operator",
+                                  timeout=_CALLBACK_TIMEOUT_SECONDS, **client_kwargs)
+    return peer_reader.client("frame_finalize_callback", cls="A1", mode="guarded", timeout=_CALLBACK_TIMEOUT_SECONDS,
+                              allow_private=(lane == LANE_SAME_HOST), **client_kwargs)
+
+
 async def _post_bilateral_finalize(
     invitation: models.FrameInvitation,
     our_bundle_body: str,
@@ -1570,6 +1592,7 @@ async def _post_bilateral_finalize(
     leg that works BEFORE the initiator has applied the bundle this very call carries.
     """
     legs = _finalize_targets(invitation, verify_bundle_body=our_bundle_body, initiator_bundle_body=initiator_bundle_body)
+    lane = normalize_lane(getattr(invitation, "bundle_lane", None))
 
     body = {
         "approver_trust_domain": _local_trust_domain(),
@@ -1593,7 +1616,11 @@ async def _post_bilateral_finalize(
     last_err = ""
     for leg, finalize_url, client_kwargs in legs:
         try:
-            async with httpx.AsyncClient(timeout=_CALLBACK_TIMEOUT_SECONDS, **client_kwargs) as client:
+            # V0688 87-FU2: the finalize address is the one the initiator's invitation declared (a peer's own word), so it is
+            # dialled by the lane that invitation was admitted under (see _finalize_client) and the answer is bounded; an
+            # over-cap or too-slow answer fails the leg (the error recorded below names the refusal's class, never a word of
+            # the answer) and the next leg is tried
+            async with _finalize_client(lane, client_kwargs) as client:
                 r = await client.post(finalize_url, json=body)
                 if 200 <= r.status_code < 300:
                     logger.info("[frame-invitations] finalize landed via %s leg: %s", leg, finalize_url)
@@ -1763,14 +1790,18 @@ async def approve_frame_invitation(
     mgr: FrameTrustManager = get_frame_trust_manager()
 
     # Step 1 — fetch remote bundle
+    # V0688 87-FU2: by the lane the intake recorded (a row with none is an outside one)
+    bundle_lane = normalize_lane(getattr(inv, "bundle_lane", None))
     bundle_body, content_type, fetch_err = await mgr.fetch_remote_bundle(
-        inv.initiator_bundle_endpoint_url, inv.initiator_trust_domain,
+        inv.initiator_bundle_endpoint_url, inv.initiator_trust_domain, lane=bundle_lane,
     )
     if fetch_err or not bundle_body:
-        raise HTTPException(
-            status_code=502,
-            detail=f"Failed to fetch remote bundle: {fetch_err or 'empty body'}",
-        )
+        _detail = f"Failed to fetch remote bundle: {fetch_err or 'empty body'}"
+        if bundle_lane == LANE_OUTSIDE and "internal address" in (fetch_err or ""):
+            _detail += (" This invitation was admitted as an outside one (a public bundle address; an invitation made before "
+                        "V0688 records no lane and counts as one). To federate with a host on an internal address, send it "
+                        "again as this registry's admin: that replaces this invitation.")
+        raise HTTPException(status_code=502, detail=_detail)
 
     fmt = "pem" if bundle_body.lstrip().startswith("-----BEGIN") else "spiffe"
     set_result = await mgr.add_peer_bundle(inv.initiator_trust_domain, bundle_body, format_hint=fmt)
@@ -1798,7 +1829,7 @@ async def approve_frame_invitation(
             name=inv.initiator_name[:255],
             description=FEDERATED_DESCRIPTION,
             base_url=inv.initiator_federation_endpoint_url.rstrip("/"),
-            admin_contact_email=inv.initiator_contact_email,
+            admin_contact_email=_contact_of_request(inv.initiator_contact_email),
             status="ACTIVE",
             discovery_auth_info={},
             peer_type="frame",

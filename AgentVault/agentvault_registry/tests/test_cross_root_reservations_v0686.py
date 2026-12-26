@@ -96,10 +96,12 @@ def test_the_acts_a_frame_takes_promises_for_are_the_ones_switched_on(monkeypatc
     for mode, named in (("on", ["a2a"]), ("closing", []), ("off", []), ("", []), ("ON", ["a2a"]), ("perhaps", [])):
         monkeypatch.setenv("TREATY_A2A_MODE", mode)
         assert crr.acts_on() == named, mode
-    monkeypatch.setenv("TREATY_CONTRACTS_MODE", "on")
+    monkeypatch.setenv("TREATY_AUDIT_GRANTS_MODE", "on")
     assert crr.acts_on() == [], "an act whose payouts take no reservation in this build is not named"
+    monkeypatch.setenv("TREATY_CONTRACTS_MODE", "on")
+    assert crr.acts_on() == ["contracts"]          # V0688 87-TC: a contract's milestones are paid out of a reservation each
     monkeypatch.setenv("TREATY_GUILD_MODE", "on")
-    assert crr.acts_on() == ["guild"]
+    assert crr.acts_on() == ["guild", "contracts"]
 
 
 def test_the_pages_view_of_this_frames_own_ledger():

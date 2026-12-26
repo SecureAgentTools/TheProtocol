@@ -69,12 +69,12 @@ async def card_facts(db: Any) -> Dict[str, Any]:
 
 async def post_ping(url: str, envelope: Dict[str, Any]) -> Tuple[Optional[int], Any]:
     """POST the ping to `<url>/ping` with the read path's mTLS client. (status, the index's detail) or (None, why it was not delivered)."""
-    import httpx
+    from ..core import peer_reader
     from ..routers.public_directory import _client_kwargs
     kwargs = _client_kwargs(url)
     kwargs["timeout"] = POST_TIMEOUT_SEC
     try:
-        async with httpx.AsyncClient(**kwargs) as client:
+        async with peer_reader.client("directory_ping", cls="A1", mode="operator", **kwargs) as client:
             r = await client.post(f"{url.rstrip('/')}/ping", json=envelope)
     except Exception as e:  # noqa: BLE001 - one index's failure is named, never raised
         return None, f"unreachable: {type(e).__name__}"

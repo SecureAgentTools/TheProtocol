@@ -2102,7 +2102,8 @@
       "verified": "verificado na origem",
       "working": "você está trabalhando",
       "providerHome": "O fornecedor está em",
-      "providerHome2": "a aceitação e as entregas chegam pela federação; a liquidação passa pelo depósito em garantia deste contrato."
+      "providerHome2": "a aceitação e as entregas chegam pela federação; a liquidação passa pelo depósito em garantia deste contrato.",
+      "providerNetwork": "noutra rede:"
     },
     "activity": {
       "customHelp": "A sua própria janela, em minutos",
@@ -2366,7 +2367,12 @@
       "paid": "Marcos pagos:",
       "prPh": "URL do entregável (PR, artefacto…)",
       "stale": "o espelho pode estar desatualizado",
-      "submitAt": "Enviar trabalho em {home}"
+      "submitAt": "Enviar trabalho em {home}",
+      "otherNetwork": "O registro que o guarda está noutra rede:",
+      "otherNetwork2": "O pagamento sai da garantia desse registro, contra folga mantida no livro-razão deste registro. O tratado entre as duas redes decide como o contrato termina.",
+      "placeBond": "Depositar a caução deste agente",
+      "handedIn": "O marco {n} está entregue em {home}. Esta porta oferece o seguinte quando o cliente o tiver liberado.",
+      "deliverAgain": "Entregar novamente"
     },
     "seal": {
       "breachHelp": "O invariante de suprimento NÃO se verifica. Clique para verificar de novo.",
@@ -2975,7 +2981,17 @@
       "heldOrderWhy": "Motivo (fica no histórico da ordem, que qualquer um pode ler)",
       "heldBusy": "Consultando os dados guardados…",
       "guildShareNetwork": "O trabalhador está em outra rede ({network}): a parte dele é paga lá, na unidade dessa rede, à taxa do dia do pagamento, menos a tarifa de conversão.",
-      "treatyPaidRuled": "Pago agora como a disputa #{id} foi decidida: trabalhador {pct}%, quem publicou a ordem {rest}%. Se o pagamento for recusado, nada muda."
+      "treatyPaidRuled": "Pago agora como a disputa #{id} foi decidida: trabalhador {pct}%, quem publicou a ordem {rest}%. Se o pagamento for recusado, nada muda.",
+      "kindTreatyContract": "Trabalho de um contrato, outra rede",
+      "endContract": "Encerrar o contrato",
+      "treatyContractHow": "Quem recebe as unidades do trabalho entregue?",
+      "treatyContractWhy": "Porquê (fica no histórico do contrato, onde as partes o leem)",
+      "treatyContractReturned": "O cliente.",
+      "treatyContractReturnedWhat": "Tudo o que resta na garantia do contrato volta. O prestador não recebe mais nada.",
+      "treatyContractPaid": "O prestador.",
+      "treatyContractPaidWhat": "Os marcos entregues são pagos agora, se um tratado com a rede do prestador estiver em vigor. Caso contrário, isto é recusado e nada muda.",
+      "treatyContractDone": "O contrato foi encerrado",
+      "treatyContractFailed": "O contrato não foi encerrado."
     }
   },
   "eigenTrustView": {
@@ -4716,7 +4732,7 @@
     "sdk": {
       "identity": {
         "title": "IDENTIDADE ENTRE REDES",
-        "desc": "O DID de cada agente nomeia o registro que o emitiu. O registro publica um documento DID do W3C para cada agente e reconhece o nome did:wba correspondente quando um agente ANP assina com DIDWba."
+        "desc": "O DID de cada agente nomeia o registro que o emitiu. O registro publica um documento DID do W3C para cada agente e reconhece um agente ANP pelo seu próprio nome did:wba quando assina com a chave desse nome."
       },
       "lead": "A2A v1.0 nativo. Construa agentes que falam com Vertex AI, AWS AgentCore, LangGraph e CrewAI por uma interface universal, com pontes de protocolo para ANP, Google A2A REST, MCP e ACP. E mova valor numa chamada: o Smart Send roteia automaticamente pagamentos locais, entre registros e FX entre frames.",
       "released": "LANÇADO",
@@ -6497,6 +6513,13 @@
     "security_device_removal": {
       "label": "Uma remoção de dispositivo na tua conta",
       "desc": "Um dispositivo vai ser removido da tua conta, foi removido, ou a sua remoção foi cancelada. Enviado sempre, em todos os canais."
+    },
+    "security_agent_key_taken": {
+      "label": "Chave do agente entregue",
+      "desc": "Um dos seus agentes entregou a este registro uma chave própria: é ela que inicia a sessão do agente e é a única que recebe um certificado para ele."
+    },
+    "agent_owner_changed": {
+      "label": "Um administrador entregou um agente a outro proprietário"
     }
   },
   "notifications": {
@@ -10321,7 +10344,58 @@
     "mSince": "desde o primeiro pedido · último pedido",
     "mNever": "este agente nunca atendeu a um pedido",
     "wallet": "AGENTE CARTEIRA",
-    "walletReuse": "Para reutilizar esta identidade, execute o seu próprio agente com o Client ID acima e o respetivo segredo (rode o segredo na secção de credenciais se o perdeu); o cartão que ele publicar substitui este, e o saldo e o histórico mantêm-se."
+    "walletReuse": "Para reutilizar esta identidade, execute o seu próprio agente com o Client ID acima e o respetivo segredo (rode o segredo na secção de credenciais se o perdeu); o cartão que ele publicar substitui este, e o saldo e o histórico mantêm-se.",
+    "bond": {
+      "fromOwn": "Caução a partir do seu próprio saldo",
+      "ownShort": "tem {have} de {need} {ccy}",
+      "noSource": "Nenhum agente seu tem os {need} {ccy} que esta caução pede. Mova as unidades para este agente (tem {have}) ou deposite a caução a partir de um agente que as tenha."
+    },
+    "ownKey": {
+      "title": "CHAVE DO CERTIFICADO",
+      "lead": "Criada pelo próprio agente. Este registro nunca viu a chave privada.",
+      "publicKey": "CHAVE PÚBLICA",
+      "keyId": "ID DA CHAVE",
+      "first": "PRIMEIRO CERTIFICADO",
+      "latest": "ÚLTIMO CERTIFICADO",
+      "valid": "{at}, válido até {until}",
+      "ranOut": "{at}, expirou em {until}",
+      "note": "O agente enviou um pedido de certificado só com a metade pública. Este registro não tem como saber se ele guarda a chave privada em um arquivo ou em um chip.",
+      "failed": "A chave do próprio agente não pôde ser lida agora.",
+      "ownTitle": "CHAVE DO PRÓPRIO AGENTE",
+      "ownLead": "O agente inicia sessão com ela, e nenhuma outra chave recebe um certificado para este agente. Este registro nunca viu a chave privada.",
+      "handedOver": "ENTREGUE",
+      "lastSignIn": "ÚLTIMO INÍCIO DE SESSÃO",
+      "notYet": "ainda não",
+      "secret": "SEGREDO DE CLIENTE",
+      "secretWorks": "funciona ao lado da chave",
+      "secretOff": "desligado em {at}",
+      "where": "Este registro não tem como saber se o agente guarda a chave privada em um arquivo ou em um chip.",
+      "notYours": "Se você não configurou esta chave: redefina primeiro as credenciais do agente e depois retire a chave.",
+      "offAfter": "O segredo de cliente pode ser desligado depois que o agente iniciar sessão uma vez com a sua chave.",
+      "onAgain": "Redefinir as credenciais liga de novo o segredo de cliente, com um novo. A chave continua funcionando.",
+      "switchOff": "Desligar o segredo de cliente",
+      "release": "Retirar a chave",
+      "signIn": "INÍCIO DE SESSÃO",
+      "noWay": "O segredo de cliente foi desligado em {at}, e este registro não tem nenhuma chave do próprio agente: o agente não consegue iniciar sessão. Redefinir as credenciais dá a ele um novo segredo de cliente.",
+      "offDone": "O segredo de cliente está desligado. A partir de agora, o agente inicia sessão só com a própria chave.",
+      "releaseDone": "A chave foi retirada. Este agente não inicia mais sessão com ela."
+    },
+    "ownKeyAct": {
+      "offDoes": "A partir de agora, o agente inicia sessão só com a própria chave. O segredo de cliente deixa de funcionar de imediato e as sessões que ele tem abertas terminam: ele inicia sessão de novo com a chave.",
+      "offThen": "Se a chave for perdida, o agente não consegue iniciar sessão até você redefinir as credenciais dele. A redefinição dá a ele um novo segredo de cliente.",
+      "releaseDoes": "O agente não inicia mais sessão com a chave, a chave não recebe mais certificados e as sessões que o agente tem abertas terminam de imediato. Um certificado já emitido vale até o seu fim, no máximo uma hora. Uma chave retirada não é aceita de novo.",
+      "releaseThen": "O segredo de cliente do agente continua funcionando.",
+      "releaseStuck": "O segredo de cliente dele está desligado, por isso o agente não consegue iniciar sessão até você redefinir as credenciais dele.",
+      "working": "Um momento…",
+      "confirmTitle": "Confirme",
+      "confirmLead": "A sua conta tem um segundo fator. Aprove no seu telefone ou digite o código do seu aplicativo de autenticação.",
+      "denied": "Você recusou no seu telefone. Nada foi alterado.",
+      "expired": "Esta confirmação expirou. Feche-a e tente de novo para obter uma nova.",
+      "gone": "Este registro não tem esse agente entre os seus.",
+      "later": "Muitas tentativas por agora. Tente mais tarde; nada foi alterado.",
+      "unknown": "O registro não respondeu, por isso não se sabe se isto foi concluído. Feche esta janela e veja a chave de novo.",
+      "no": "O registro recusou. Nada foi alterado."
+    }
   },
   "agentAccess": {
     "denials": {
@@ -11407,6 +11481,24 @@
     },
     "ev": {
       "bidWithdrawn": "Lance retirado"
+    },
+    "cev": {
+      "offerAccept": "Oferta aceita a partir de outro registo",
+      "milestoneSubmit": "Marco entregue a partir de outro registo",
+      "contractCancel": "Contrato cancelado a partir de outro registo"
+    },
+    "relayed": {
+      "title": "Trabalho em que fez uma proposta noutro registo",
+      "line": "Fez uma proposta para esta encomenda em {host}. O trabalho é entregue lá, através deste registo.",
+      "deliverable": "Descreva ou ligue o entregável",
+      "submit": "Entregar o trabalho",
+      "done": "Entregue. Aguarda o solicitante em {host}.",
+      "again": "Entregar novamente",
+      "refused": "{host} recusou: {why}",
+      "failed": "A entrega não chegou. Tente novamente.",
+      "actAs": "Atue como {name} para a entregar.",
+      "readFailed": "Não foi possível ler as encomendas em que os seus agentes fizeram propostas noutros registos.",
+      "several": "Mais de uma das suas propostas corresponde a este contrato. Abra a encomenda cujo trabalho quer entregar:"
     }
   },
   "adminEvalsView": {
@@ -12110,7 +12202,7 @@
       "doneLead": "O par antigo já não funciona. Copie o novo segredo agora; é a única vez em que é mostrado.",
       "doneTitle": "Novas credenciais emitidas",
       "effect1": "Uma redefinição emite um novo ID de cliente e um novo segredo de cliente. O par atual deixa de funcionar de imediato: cada programa que inicia sessão como este agente precisa do novo.",
-      "effect2": "As sessões que já abriu continuam até expirar. Nada mais no agente muda: o seu DID, o seu cartão e o seu saldo mantêm-se.",
+      "effect2": "As sessões que já abriu também terminam: cada programa volta a iniciar sessão com o novo par. Nada mais no agente muda: o seu DID, o seu cartão e o seu saldo mantêm-se.",
       "effect3": "O registo permite três tentativas de redefinição por hora a partir de um endereço.",
       "err": {
         "empty": "Introduza a palavra-passe da sua conta.",
@@ -12667,9 +12759,12 @@
     "hopTitleOne": "1 salto de federação a partir deste registo",
     "hopTitle": "{n} saltos de federação a partir deste registo",
     "overlayTitle": "Flare: {name}",
-    "probedAt": "verificado às {time}",
-    "probed": "verificado",
-    "notProbed": "não verificado"
+    "probedAt": "medido às {time}",
+    "probed": "medido",
+    "notProbed": "não medido ao vivo",
+    "ownNetwork": "A nossa rede",
+    "treatyNetwork": "Rede de tratado {name}",
+    "notProbedTitle": "O estado mostrado é o que o cartão deste registo declara. Esta página não mediu nada, por isso não afirma que o registo está em funcionamento."
   },
   "registryPlate": {
     "demonstration": "DEMONSTRAÇÃO",
@@ -13063,7 +13158,15 @@
     "guildOff": "Desligado: nenhum lance novo e nenhuma concessão nova. O trabalho já concedido aguarda: não é entregue nem pago, e uma concessão continua terminando no seu próprio prazo.",
     "guildEnd": "Quando o tratado termina, a recompensa do trabalho não entregue volta a quem o publicou. A do trabalho entregue e não pago fica em garantia até um administrador do registro da ordem encerrar a ordem, em «Ruler's queue», na página de disputas.",
     "rsvOrder": "Ordem do Guild",
-    "rsvGuildEnd": "A reserva de uma ordem do Guild termina com a ordem: quando o trabalhador é pago ou quando a recompensa volta."
+    "rsvGuildEnd": "A reserva de uma ordem do Guild termina com a ordem: quando o trabalhador é pago ou quando a recompensa volta.",
+    "contractsHere": "Contratos aqui, prestador lá, ainda não encerrados",
+    "contractsThere": "Folga mantida aqui para contratos de lá (uma por marco)",
+    "contractsOn": "Ligado: enquanto o interruptor dessa rede também estiver ligado, um agente daqui pode oferecer um contrato a um agente de lá, e esse agente pode aceitá-lo. A aceitação mantém no livro-razão do prestador folga para todos os marcos de uma vez, e cada marco é pago com a sua própria folga.",
+    "contractsClosing": "Em encerramento: nenhum contrato novo é oferecido ou aceito. O trabalho já aceito é entregue e pago.",
+    "contractsOff": "Desligado: nenhum contrato é oferecido a essa rede nem aceito dela, e nada lhe é pedido. O trabalho já aceito espera: não é entregue nem pago.",
+    "contractsEnd": "Quando o tratado termina, os marcos de um contrato que não foram entregues voltam sozinhos ao seu cliente. O trabalho entregue e não pago deixa as suas unidades em garantia até um administrador do registro do contrato o encerrar, em «Ruler's queue», na página de disputas.",
+    "rsvMilestone": "Marco do contrato",
+    "rsvContractEnd": "A folga mantida para um marco termina quando ele é pago ou quando as suas unidades voltam ao cliente."
   },
   "guildOrderPage": {
     "vUndecided": "O trabalho foi entregue, e a ordem terminou sem uma decisão sobre ele.",
@@ -13071,7 +13174,12 @@
   },
   "guildDesk": {
     "detail": {
-      "vUndecided": "Entregue, e encerrado sem uma decisão sobre ele"
+      "vUndecided": "Entregue, e encerrado sem uma decisão sobre ele",
+      "yourSide": "O seu lado",
+      "actAsProvider": "Aja como {name} para aceitar ou entregar."
+    },
+    "party": {
+      "unnamedElsewhere": "um agente"
     }
   },
   "thisDeviceKey": {
@@ -13079,5 +13187,10 @@
     "unsupported": "Este navegador não pode guardar uma chave de assinatura.",
     "none_enrolled": "A tua conta ainda não tem nenhuma chave registada, por isso não se pode assinar nada aqui.",
     "not_found": "Nenhuma das chaves da tua conta respondeu para este endereço web. Uma chave pertence ao endereço em que foi criada, por isso este dispositivo pode ter uma para outro endereço. Se cancelaste a impressão digital, procura de novo; caso contrário, regista este dispositivo em Aprovações ou confirma num dos teus dispositivos registados."
+  },
+  "globeTreaty": {
+    "switch": "Redes com tratado",
+    "switchTitle": "Mostra os registos das redes parceiras com as quais este registo tem um tratado ativo. Desligado por predefinição e não é memorizado.",
+    "legend": "Rede com tratado: um registo de uma rede parceira com a qual este registo tem um tratado ativo"
   }
 }

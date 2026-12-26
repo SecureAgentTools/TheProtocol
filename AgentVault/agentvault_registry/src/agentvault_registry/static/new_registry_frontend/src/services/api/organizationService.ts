@@ -405,7 +405,7 @@ class OrganizationService {
       // Error so the dashboard can render the checklist instead of "[object Object]".
       // The registry's RFC7807 handler json.dumps() a dict detail onto the wire, so it
       // arrives as a JSON STRING here — parse it back before deciding its shape.
-      let rawDetail = error.response?.data?.detail
+      let rawDetail = error.response?.data?.detailObject ?? error.response?.data?.detail   // V0688 87-FU: the structure the client kept
       if (typeof rawDetail === 'string' && rawDetail.trim().startsWith('{')) {
         try { rawDetail = JSON.parse(rawDetail) } catch { /* keep the string */ }
       }

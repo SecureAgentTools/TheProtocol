@@ -1315,7 +1315,7 @@ function summarizeEvent(ev: ComplianceEvent): string {
     case 'RegistryQuarantined':
       return `${s('peer_name') || 'peer ' + s('peer_registry_id')} · ${s('severity')} · ${s('grace_hours')}h grace`
     case 'RegistryQuarantineLifted':
-      return `${s('peer_name') || 'peer ' + s('peer_registry_id')} · lifted by ${s('lifted_by')}`
+      return `${s('peer_name') || 'peer ' + s('peer_registry_id')} · lifted by ${eventBy(ev, 'lifted_by') || 'the trust policy'}`
     case 'RegistryBlacklisted': {
       const by = eventBy(ev, 'blacklisted_by')
       return `${s('peer_name') || 'peer ' + s('peer_registry_id')}${by ? ` · by ${by}` : ''}`

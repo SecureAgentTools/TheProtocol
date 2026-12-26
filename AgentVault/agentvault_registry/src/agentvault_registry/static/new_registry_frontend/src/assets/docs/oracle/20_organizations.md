@@ -345,6 +345,8 @@ Each move runs as two legs through the market's escrow account and **requires an
 
 The sweep exists so that the refusal can be acted on. Once nothing blocks, the deletion revokes every grant the organization issued, unassigns its agents, marks the organization inactive and answers with `grants_revoked` and `agents_unassigned`.
 
+**When its owner deletes their account.** The deletion waits and answers 409 naming each organization the person owns (its name and slug) until they hand it over or close it, and the organization's own accounts (its treasury, a listing's account, the exchange's account) are never counted among the person's agents, so deleting the account neither drains nor revokes them.
+
 ### Handing an organization to someone else
 
 Ownership moves by a **two-party handshake**, never by a role edit:

@@ -58,6 +58,7 @@ class CrossFrameRefundedReactor(EventStoreReactor):
     event_type = "CrossFrameTransferRefunded"
     leader_key = "reactor_cross_frame_refunded"
     name = "CrossFrameRefunded"
+    reads_foreign = True  # 87-ES2: reverses a credit made here when the sending peer refunded the transfer
     # 2026-05-16: Tighten polling-backstop to 10s for cross-frame reactors.
     # See reactor_cross_frame_initiated.py for full rationale (SLO contract).
     polling_backstop_interval_seconds = int(

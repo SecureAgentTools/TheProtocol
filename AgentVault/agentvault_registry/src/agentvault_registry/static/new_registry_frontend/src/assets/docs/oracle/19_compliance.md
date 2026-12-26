@@ -244,7 +244,8 @@ For AI inside machinery and robots: Regulation (EU) 2026/1744 (the Digital Omnib
 **A reviewer checks.** The anchors' times and the evidence key in force on the machine's card, then the proxy's verify run over the evidence file with the registry's anchors. What the machine collects about interventions in its own software, and the tracing log of point 1.2.1(f), stay the manufacturer's.
 
 - **Live.** Evidence anchors and the key pin: live where the registry's MACHINE_PROXY_MODE is on. It is off unless an operator sets it.
-- **Planned.** Evidence keys held in hardware (a TPM or a PKCS#11 module): planned, not built.
+- **Live.** Evidence keys held in hardware (a TPM 2.0 or a PKCS#11 device): the proxy makes the key there and signs with it, live where the registry's MACHINE_PROXY_MODE is on. Off unless an operator sets it.
+- **Planned.** A chip's own proof that it holds the key: planned, not built. Until then the registry knows the key and not where it is kept.
 
 ### Bounded authority and a machine's own state (Machinery Regulation, point 1.2.1)
 

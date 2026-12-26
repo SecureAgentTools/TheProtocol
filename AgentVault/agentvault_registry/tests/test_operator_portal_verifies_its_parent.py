@@ -16,7 +16,11 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "agentvault_registry" / "rou
 
 def _client_calls(tree: ast.AST):
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) == "AsyncClient":
+        if not isinstance(node, ast.Call):
+            continue
+        name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+        # a raw httpx client, or the one the bounded reader builds (peer_reader.client, which takes verify= as httpx does)
+        if name == "AsyncClient" or (name == "client" and getattr(getattr(node.func, "value", None), "id", "") == "peer_reader"):
             yield node
 
 

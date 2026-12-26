@@ -50,6 +50,7 @@ from agentvault_registry.core.base_network_params import (
     LOCKED_PARAMS,
     PARAM_SEVERITY,
 )
+from agentvault_registry.core import peer_reader
 from agentvault_registry.core.peer_credentials import is_partner
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
@@ -646,7 +647,8 @@ async def _fetch_live_policy(
     # has no admin JWT, so that one 401s. Identical response shape (policy_hash). [2026-05-29]
     url = f"{base_url.rstrip('/')}/api/v1/federation/policy-compliance"
     try:
-        async with httpx.AsyncClient(timeout=timeout_seconds, verify=get_httpx_verify()) as client:
+        async with peer_reader.client("consul_policy_compliance", cls="D1", mode="row", timeout=timeout_seconds,
+                                      verify=get_httpx_verify()) as client:
             resp = await client.get(url)
         if resp.status_code != 200:
             return (None, None, f"HTTP {resp.status_code}")

@@ -38,8 +38,9 @@ def _norm(value) -> str:
 def _read(db, key: str = STORE_KEY, *, keep: bool = False) -> Dict[str, float]:
     """The map kept under `key`; `keep` holds its row until this transaction ends, for a caller that writes it back."""
     from ..database.models import SystemConfig
+    from ..database.row_locks import locking
     asked = db.query(SystemConfig.value).filter(SystemConfig.key == key)
-    raw = (asked.with_for_update() if keep else asked).scalar()
+    raw = (locking(db, asked) if keep else asked).scalar()
     if not raw:
         return {}
     data = json.loads(raw)

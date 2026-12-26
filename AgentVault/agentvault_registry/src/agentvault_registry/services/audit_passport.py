@@ -137,6 +137,11 @@ async def accept_read(db: Any, peer_spiffe: str, body: Dict[str, Any]) -> Tuple[
         await verify_devcard_envelope(db, p["agent_did"], env, home_hint=home)
     except PassportError as e:
         return _out(403, "card_signature", f"the card does not verify against {home}'s published keys: {getattr(e, 'detail', e)}")
+    if str(bound.get("peer_type") or "").lower() != "partner":    # the partner audit lane (86-AG) keeps its own rule: the function names a partner no caller
+        from . import agent_home
+        unhomed = await agent_home.refusal_for(db, peer_spiffe, p["agent_did"], route="audit-read")   # V0688 88-WA: the card's agent is the presenter's
+        if unhomed:
+            return _out(*unhomed)
     if p.get("standing") != "active":
         return _out(403, "home_suspended", f"{home} says this developer is not in good standing: they read nothing here")
     try:

@@ -370,6 +370,9 @@ def test_the_treasury_fund_drain_is_not_asked(world):
         def query(self, *a, **k):
             raise Reached("the treasury-fund leg read its database")
 
+        def rollback(self):
+            pass                          # releasing the session's locks reads and writes nothing (V0688 88-OS)
+
     def _db():
         yield _Db()
 
@@ -409,9 +412,11 @@ def _local_leg(w, route):
     return res
 
 
-def test_an_operator_admitted_to_the_frames_async_legs_must_be_a_partner(world):
-    """The async legs admit this TEG's own trust domain, which holds its operators: one that is no partner is refused
-    before any session opens, and /accept before its body is read."""
+def test_an_operator_admitted_to_the_frames_async_legs_must_be_a_partner(world, monkeypatch):
+    """V0688 88-LN: the async legs admit this TEG's own identities (the frame's service ids); an operator of the frame
+    comes in only where CROSS_TEG_LOCAL_LEG_SOURCES names it, and then it must still be a partner: one that is no partner
+    is refused before any session opens, and /accept before its body is read."""
+    monkeypatch.setenv("CROSS_TEG_LOCAL_LEG_SOURCES", LISBON)
     _as(world, LISBON)
     for route in LOCAL:
         res = _local_leg(world, route)
@@ -421,11 +426,22 @@ def test_an_operator_admitted_to_the_frames_async_legs_must_be_a_partner(world):
     assert world["sessions"].opened == 0
 
 
-def test_the_own_frame_and_a_partner_reach_the_async_legs(world):
-    """Control: the frame's own registry is not a peer; an operator that is a partner passes the rule."""
+def test_an_operator_the_sources_do_not_name_is_refused_as_no_local_caller(world):
+    """V0688 88-LN: without that widening an operator of the frame is no local caller at all: refused on the relation."""
+    _as(world, LISBON)
+    for route in LOCAL:
+        res = _local_leg(world, route)
+        assert res != "reached" and res.status_code == 403 and "cross_teg_local_leg_refused" in res.text, (
+            route, res if res == "reached" else res.text[:200])
+    assert world["sessions"].opened == 0
+
+
+def test_the_own_frame_and_a_partner_reach_the_async_legs(world, monkeypatch):
+    """Control: the frame's own registry is not a peer; an operator the sources name and that is a partner passes the rule."""
     _as(world, FRAME_REGISTRY)
     for route in LOCAL:
         assert _local_leg(world, route) == "reached", route
+    monkeypatch.setenv("CROSS_TEG_LOCAL_LEG_SOURCES", LISBON)
     _add(world, "teg-layer-lisbon", "https://lisbon.op.test:8443")
     _as(world, LISBON)
     assert _local_leg(world, "lock-async") == "reached"

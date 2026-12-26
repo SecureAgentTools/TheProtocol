@@ -699,3 +699,24 @@ async def test_migration_0323_adds_the_columns_twice_without_harm_and_its_downgr
         await db.commit()
         row = (await db.execute(select(models.AuditGrant))).scalar_one()
         assert row.cross_root["governing_policy"] == "host_frame"
+
+
+async def test_the_other_network_withdrawing_alone_opens_no_new_grant_before_the_treaty_cycle_has_run(two, monkeypatch):
+    """V0688 87-FU: this frame's opt-in row still reads active and this network's list says active, but the partner root's own verified list revokes
+    its partner certificate for this network (`ctx.reciprocal`): the treaty is asked to drain, and no grant is opened under it from that moment."""
+    real = fl.partner_roots
+
+    async def _says(db, *, root, now_ts, **kw):
+        out = await real(db, root=root, now_ts=now_ts, **kw)
+        out[BTD].reciprocal = "revoked"
+        return out
+    async with two.mk() as db:
+        aud = await _aud(db)
+        assert await treaty_stamp.for_partner_frame(db, aud) == _stamp(two), "control: without the other network's word the stamp is named"
+        monkeypatch.setattr(fl, "partner_roots", _says)
+        with pytest.raises(treaty_stamp.StampRefusal) as e:
+            await treaty_stamp.for_partner_frame(db, aud)
+        assert "revoked" in e.value.reason and "opens no new act" in e.value.reason
+        with pytest.raises(ag.AuditRefusal) as r:
+            await _issue(db)
+        assert r.value.code == "treaty_unnamed" and "revoked" in str(r.value)

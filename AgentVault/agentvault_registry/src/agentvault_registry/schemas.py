@@ -618,6 +618,14 @@ class PeerRegistryCreate(BaseModel):
     description: Optional[str] = Field(None, max_length=500, description="Description of the peer registry.")
     base_url: str = Field(..., pattern=r"^https?://", description="HTTP(S) base URL of the peer registry.")
     admin_contact_email: EmailStr = Field(..., description="Contact email for the registry administrator.")
+
+    @field_validator("admin_contact_email")
+    @classmethod
+    def _not_a_crawl_contact(cls, v):
+        # V0688 87-CR: the two contact addresses a crawl writes are not an address anyone else can set (core/peer_credentials.refuse_crawl_contact)
+        from .core.peer_credentials import refuse_crawl_contact
+        return refuse_crawl_contact(v)
+
     discovery_auth_info: RegistryAuthInfo = Field(..., description="Authentication info for discovery endpoints.")
 
 class PeerRegistryPublicRead(BaseModel):
@@ -675,8 +683,23 @@ class PeerCardIdentityAccept(BaseModel):
 class PeerRegistryUpdate(BaseModel):
     """Schema for updating peer registry details by the owner."""
     description: Optional[str] = Field(None, max_length=500, description="Description of the peer registry.")
-    admin_contact_email: Optional[EmailStr] = Field(None, description="Contact email for the registry administrator.")
+    admin_contact_email: Optional[EmailStr] = Field(None, description=(
+        "Contact email for the registry administrator. Not for a row the registry's own discovery wrote (answered 409: confirm it instead), not with "
+        "`confirm` (422), and never one of the two addresses discovery writes (bfs-discovered@theprotocol.cloud, admin@local)."))
+
+    @field_validator("admin_contact_email")
+    @classmethod
+    def _not_a_crawl_contact(cls, v):
+        # V0688 87-CR: the two contact addresses a crawl writes are not an address anyone else can set (core/peer_credentials.refuse_crawl_contact)
+        from .core.peer_credentials import refuse_crawl_contact
+        return refuse_crawl_contact(v)
+
     discovery_auth_info: Optional[RegistryAuthInfo] = Field(None, description="Authentication info for discovery endpoints.")
+    confirm: Optional[bool] = Field(None, description=(
+        "true: a federation administrator confirms a peer row a crawl wrote (the topology walk or the registry card fan-out). The row becomes the "
+        "administrator's: its contact address becomes the administrator's own, a row typed `discovered` becomes `direct_peer`, and from then on it "
+        "is dialled like every row an administrator set. An administrator who does not own the row can confirm it and change nothing else. "
+        "Answered 409 for a row an administrator already set."))
 
 class PeerRegistryListResponse(BaseModel):
     """Schema for the response when listing peer registries."""
@@ -1523,7 +1546,11 @@ class AgentBulkSuspendResponse(BaseModel):
 # (The SPIFFE spec allows "spiffe://<trust_domain>/..." but the trust_domain
 # alone is what we store and pass to spire-server CLI.)
 _SPIFFE_TRUST_DOMAIN_RE = r"^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$"
-_HTTPS_URL_RE = r"^https://[a-zA-Z0-9][a-zA-Z0-9.\-]*(:\d+)?(/[^\s]*)?$"
+# V0688 87-CR: every address a frame invitation names is dialled by this registry (the bundle probe, the bundle fetch at approve, the finalize
+# legs, which append a path to the federation address, the EventStore wiring). A `?` or `#` in one would make what follows the host something
+# other than the path that is dialled: a URL ending in `?x=` turns the appended finalize path into a query. Neither is a part of an address
+# that is named here, so neither is accepted in any of them.
+_HTTPS_URL_RE = r"^https://[a-zA-Z0-9][a-zA-Z0-9.\-]*(:\d+)?(/[^\s?#]*)?$"
 _HEX_NONCE_RE = r"^[a-fA-F0-9]{16,64}$"
 
 
@@ -1547,6 +1574,14 @@ class FrameInvitationCreate(BaseModel):
     )
     name: str = Field(..., min_length=1, max_length=255)
     contact_email: str = Field(..., min_length=3, max_length=255)
+
+    @field_validator("contact_email")
+    @classmethod
+    def _not_a_crawl_contact(cls, v):
+        # V0688 87-CR: the two contact addresses a crawl writes are not an address anyone else can set (core/peer_credentials.refuse_crawl_contact)
+        from .core.peer_credentials import refuse_crawl_contact
+        return refuse_crawl_contact(v)
+
     description: Optional[str] = Field(default=None, max_length=2000)
     initiator_nonce: str = Field(..., min_length=16, max_length=64, pattern=_HEX_NONCE_RE)
 
@@ -1562,6 +1597,14 @@ class FrameInvitationOutboundCreate(BaseModel):
     target_registry_url: str = Field(..., min_length=8, max_length=500, pattern=_HTTPS_URL_RE,
                                      description="The peer frame's public registry URL (its console origin).")
     contact_email: str = Field(..., min_length=3, max_length=255)
+
+    @field_validator("contact_email")
+    @classmethod
+    def _not_a_crawl_contact(cls, v):
+        # V0688 87-CR: the two contact addresses a crawl writes are not an address anyone else can set (core/peer_credentials.refuse_crawl_contact)
+        from .core.peer_credentials import refuse_crawl_contact
+        return refuse_crawl_contact(v)
+
     description: Optional[str] = Field(default=None, max_length=2000)
     spire_bundle_imported: bool = Field(
         default=False,

@@ -124,8 +124,9 @@ export const foundry: Blueprint = {
   },
   nonClaims: [
     'FOUNDRY LINE moves authority and money, not motion. No safety function and no real-time control: a park request is advisory, and the emergency stop and the safety-rated stops stay the machine’s own hardware.',
+    'The press cell recipe speaks OPC UA over a signed and encrypted session only, and is tested in CI against a real OPC UA server process, the recipe’s fake press, on both major versions of the library. It reads the nodes the recipe lists and writes one park request. Nothing of a safety controller and no motion set point is ever read or written: a deny list no setting lifts keeps the proxy out of them, and no plant runs it yet.',
     'The vehicle path is walked end to end against the recipe’s fake fleet, which follows VDA 5050 3.0.1. No plant runs it yet: the broker, its access list and the controller’s behaviour are the site’s to prove, and so is what the site’s works council and data protection officer agree to record.',
-    'Not built, and not claimed: a machine’s own hardware key signing its evidence, attestation of the model it runs, and plant transports beyond MQTT such as OPC UA and ROS 2.',
+    'Not built, and not claimed: a machine’s own hardware key signing its evidence, attestation of the model it runs, and plant transports beyond MQTT and OPC UA, such as ROS 2.',
   ],
   mermaid: `flowchart LR
   MES["MES / scheduler"] -.->|"jobs in"| C["mill-cell-12<br/>SPIFFE workload"]
@@ -141,6 +142,7 @@ export const foundry: Blueprint = {
     { system: 'MES and the scheduler', connect: 'Work orders stay in the MES. Cells buy tooling and sell capacity against them with shift-scoped authority.' },
     { system: 'ERP purchasing', connect: 'Consumable purchases settle agent to agent and post back as goods receipts.' },
     { system: 'AGV and AMR fleets', connect: 'The vehicle keeps its VDA 5050 master control and its broker. The proxy sends it the orders the plant’s route allows and reads its state; the raw messages stay on the plant’s box.' },
+    { system: 'Presses and machine tools with an OPC UA server', connect: 'The proxy reads the nodes the recipe names (a state, a parts counter, the hash of the running program, an energy counter) and writes one park request, over a signed and encrypted session with the machine’s certificate pinned. A finished lot, counted by the press itself, is the evidence of a milestone; a gap in the connection is written as a gap.' },
     { system: 'Safety and OT systems', connect: 'Air-gapped and out of scope, stated as design. This layer sends a vehicle no stop command: a park request is advisory and the emergency stop stays the machine’s.' },
   ],
   liveRatio: liveRatioOf(primitives),

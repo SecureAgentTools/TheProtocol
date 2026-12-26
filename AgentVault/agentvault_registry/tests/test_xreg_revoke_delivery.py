@@ -27,6 +27,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from agentvault_registry.core import peer_reader
 from agentvault_registry import security
 from agentvault_registry.database import get_db
 from agentvault_registry.routers import agent_delegation_api as deleg
@@ -189,6 +190,7 @@ def rig(monkeypatch):
     monkeypatch.setattr(guild, "_fed_client_config", lambda target: ({}, {}))
     monkeypatch.setattr(guild, "_self_public_url", lambda: SELF)
     monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _Client(**kw))
 
     app = FastAPI()
     app.include_router(deleg.router)
@@ -485,3 +487,13 @@ def test_the_worker_runs_with_the_registry_and_the_migration_is_next():
     assert 'down_revision = "0193_bootstrap_plain_scrub"' in text
     assert len("0194_delivery_xreg_revoke") <= 32
     assert "xreg_revokes_owed" in text and 'drop_table("xreg_revokes_owed")' in text
+
+
+# V0688 88-WA: this test drives a door with an identity no peer row stands for (or with a stand-in database); the home rule has its own tests
+# (test_agent_home_88wa.py, test_agent_home_88wa_db.py, test_agent_home_routes_88wa.py), so here it only counts.
+import pytest as _pytest_88wa  # noqa: E402
+
+
+@_pytest_88wa.fixture(autouse=True)
+def _home_rule_in_shadow_88wa(monkeypatch):
+    monkeypatch.setenv("AGENT_HOME_MODE", "shadow")

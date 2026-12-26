@@ -397,7 +397,11 @@ class EventEmitter:
                     event_type=event_type, key_form="other"
                 ).inc()
         idem_key = idempotency_key or str(uuid.uuid4())
-        
+        # V0688 87-FU2: an event that names the account that acted by its id names this registry as its writer too (the id is
+        # this registry's account; the store does not return which registry wrote an event)
+        from .core.actor_fields import stamped as _stamped_by_writer
+        data = _stamped_by_writer(event_type, data)
+
         event_payload = {
             "event_type": event_type,
             "aggregate_id": aggregate_id,
@@ -901,30 +905,48 @@ class EventEmitter:
         spiffe_id: str,
         reason: str = "admin_revocation",
         revoked_by: str = "",
+        revoked_by_developer_id: Optional[int] = None,
+        *,
+        enrolled_at: Optional[datetime],
     ) -> bool:
         """Emit an AgentMtlsRevoked event for real-time revocation propagation.
 
         Subscribers (agents, operators) listen for this event to immediately
         block the revoked SPIFFE ID in their local A2AAuthenticator blocklist.
+
+        `enrolled_at`: when the enrollment that ends here began (agents.mtls_enrolled_at). An agent keeps its SPIFFE ID when
+        it enrolls again, and the event store passes an event on once per key: each enrollment has its own, so each end of
+        one is told, and the same end only once.
+
+        V0688 87-FU2: who revoked is the administrator's account id (`revoked_by_developer_id`), never an address: an event
+        is stored for good and is sent to other registries. `revoked_by` is a system's name ("enforcement_policy", a worker's)
+        and is left out when there is none.
         """
+        data = {
+            "spiffe_id": spiffe_id,
+            "agent_did": agent_did,
+            "reason": reason,
+        }
+        if revoked_by:
+            data["revoked_by"] = revoked_by
+        if revoked_by_developer_id is not None:
+            data["revoked_by_developer_id"] = revoked_by_developer_id
         return await self.emit(
             event_type="AgentMtlsRevoked",
             aggregate_id=agent_did,
-            data={
-                "spiffe_id": spiffe_id,
-                "agent_did": agent_did,
-                "reason": reason,
-                "revoked_by": revoked_by,
-            },
-            idempotency_key=f"mtls_revoked:{agent_did}:{spiffe_id}"
+            data=data,
+            idempotency_key=f"mtls_revoked:{agent_did}:{enrolled_at.isoformat() if enrolled_at else spiffe_id}"
         )
 
     async def emit_agent_mtls_enrolled(
         self,
         agent_did: str,
         spiffe_id: str,
+        *,
+        enrolled_at: datetime,
     ) -> bool:
-        """Emit an AgentMtlsEnrolled event (informational)."""
+        """Emit an AgentMtlsEnrolled event (informational): subscribers take the SPIFFE ID off their blocklist. Once for each
+        enrollment, which `enrolled_at` names (emit_agent_mtls_revoked)."""
         return await self.emit(
             event_type="AgentMtlsEnrolled",
             aggregate_id=agent_did,
@@ -932,7 +954,7 @@ class EventEmitter:
                 "spiffe_id": spiffe_id,
                 "agent_did": agent_did,
             },
-            idempotency_key=f"mtls_enrolled:{agent_did}:{spiffe_id}"
+            idempotency_key=f"mtls_enrolled:{agent_did}:{enrolled_at.isoformat()}"
         )
 
     # --- END IRONHAND ---

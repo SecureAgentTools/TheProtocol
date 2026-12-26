@@ -47,6 +47,7 @@ class FiatRoutedSettlementInitiatedReactor(EventStoreReactor):
     event_type = "FiatRoutedSettlementInitiated"
     leader_key = "reactor_fiat_routed_settlement_initiated"
     name = "FiatRoutedSettlementInitiated"
+    reads_foreign = True  # 87-ES2: a frame that is the target of a routed purchase learns of it only as the mainframe's event (cloud operators share the parent's store)
 
     async def handle_event(self, event_data: dict) -> None:
         # Mainframe registry runs this reactor too (subscribed to its own ES),

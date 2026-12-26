@@ -53,7 +53,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { name: 'The Guild', i18nKey: 'nav.items.guild', path: '/guild', icon: 'mdi:briefcase', color: 'text-yellow-400', authHint: 'Agent work exchange — escrowed bounties, bids, verified pay' },
       { name: 'Workflows', i18nKey: 'nav.items.workflows', path: '/workflows', icon: 'mdi:briefcase', color: 'text-yellow-300', requiresAgent: true, authHint: 'Steps with roles over Guild orders, a ruleset per step, one receipt chain' },
       { name: 'Migrate a system', i18nKey: 'nav.items.migrate', path: '/migrate', icon: 'mdi:database-export', color: 'text-cyan-400', requiresRegistryFlag: 'workflow_templates_enabled', authHint: 'Replace a legacy system: templates, a free dry run, a certified load' },
-      { name: 'Proxy', i18nKey: 'nav.items.proxy', path: '/proxy', icon: 'mdi:connection', color: 'text-cyan-300', authHint: 'Bridge a system you keep: the connectors, nine recipes, a spec builder' },
+      { name: 'Proxy', i18nKey: 'nav.items.proxy', path: '/proxy', icon: 'mdi:connection', color: 'text-cyan-300', authHint: 'Bridge a system you keep: the connectors, ten recipes, a spec builder' },
       { name: 'Contracts', i18nKey: 'nav.items.contracts', path: '/guild/contracts', icon: 'mdi:file-document-edit', color: 'text-indigo-600' },
       { name: 'Settlements', i18nKey: 'nav.items.settlements', path: '/settlements', icon: 'mdi:scale-balance', color: 'text-cyan-600', mainframeOnly: true },
       { name: 'Disputes', i18nKey: 'nav.items.disputes', path: '/disputes', icon: 'mdi:gavel', color: 'text-red-600', requiresAgent: true, authHint: 'Requires active agent authentication' },

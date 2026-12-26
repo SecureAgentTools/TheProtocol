@@ -250,7 +250,7 @@ def test_discovery_carries_the_bond():
     assert '"include_unbonded"' in src and '"bonded_only"' in src
     assert 'sort_sql.replace("ORDER BY ", "ORDER BY is_bonded DESC, ", 1)' in src
     assert '"reputation": rep_by_did.get(r["agent_did"])' in src
-    assert "is_bonded, reputation_bond_status, staked_balance, card_data," in src
+    assert "is_bonded, reputation_bond_status, staked_balance," in src       # the page projection carries the bond columns (87-SE: its inner select)
 
 
 def test_bond_state_changes_touch_the_native_card():

@@ -220,3 +220,13 @@ async def test_CONTROL_an_active_word_or_a_room_without_the_rule_leaves_the_seat
     assert r.status_code == 200, r.text
     seat = await _seat(two, GOOD_KEY)
     assert (seat.state, seat.role) == ("active", "member") and asked == []               # unchanged, and no question to its home
+
+
+# V0688 88-WA: this test drives a door with an identity no peer row stands for (or with a stand-in database); the home rule has its own tests
+# (test_agent_home_88wa.py, test_agent_home_88wa_db.py, test_agent_home_routes_88wa.py), so here it only counts.
+import pytest as _pytest_88wa  # noqa: E402
+
+
+@_pytest_88wa.fixture(autouse=True)
+def _home_rule_in_shadow_88wa(monkeypatch):
+    monkeypatch.setenv("AGENT_HOME_MODE", "shadow")

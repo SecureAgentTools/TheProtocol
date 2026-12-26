@@ -114,7 +114,7 @@ async def run_subset(
     if not target_dicts:
         raise HTTPException(status_code=404, detail="no matching targets")
 
-    results = await _execute_matrix(check_ids, target_dicts, force=request.force, actor=current_admin.email)
+    results = await _execute_matrix(check_ids, target_dicts, force=request.force, actor=current_admin.id)
     return {"results": [r.model_dump(mode="json") for r in results], "count": len(results)}
 
 
@@ -127,7 +127,7 @@ async def run_all(
     target = await get_target(db, request.target)
     if not target:
         raise HTTPException(status_code=404, detail=f"target {request.target!r} not found")
-    results = await _execute_matrix(known_check_ids(), [target], force=request.force, actor=current_admin.email)
+    results = await _execute_matrix(known_check_ids(), [target], force=request.force, actor=current_admin.id)
     return {
         "target": request.target,
         "results": [r.model_dump(mode="json") for r in results],
@@ -143,7 +143,7 @@ async def _execute_matrix(
     check_ids: list[str],
     targets: list[dict],
     force: bool,
-    actor: Optional[str],
+    actor: Optional[int],
 ) -> list[CheckResult]:
     probe = get_probe()
     coros = []
@@ -179,7 +179,7 @@ async def _run_one(
     target: dict,
     probe,
     force: bool,
-    actor: Optional[str],
+    actor: Optional[int],
 ) -> CheckResult:
     if not force:
         cached = await cache.get_cached(check_id, target["operator_id"])
@@ -202,7 +202,7 @@ async def _run_one(
         check_id=check_id,
         status=result.status,
         summary=result.summary,
-        actor_email=actor,
+        actor_developer_id=actor,
     )
     return result
 
@@ -290,7 +290,7 @@ async def invoke_action(
         target=target,
         probe=probe,
         dry_run=request.dry_run,
-        actor=current_admin.email,
+        actor=current_admin.id,
     )
 
     # Re-run the triggering check so the UI can immediately reflect outcome.
@@ -303,7 +303,7 @@ async def invoke_action(
             target=target,
             probe=probe,
             force=True,
-            actor=current_admin.email,
+            actor=current_admin.id,
         )
         result.triggered_check = triggered
 

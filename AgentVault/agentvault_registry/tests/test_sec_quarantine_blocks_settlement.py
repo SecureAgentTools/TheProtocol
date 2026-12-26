@@ -19,6 +19,7 @@ import types
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from tests._fx_hop_gate import open_gate
 
 from agentvault_registry import security
 from agentvault_registry.core import federation_auth
@@ -201,6 +202,7 @@ HOP = {"route_id": "6b1c0a58-1111-4b0e-9c3e-1d2a3b4c5d6e", "final_receiver_did":
 def hop_env(monkeypatch):
     monkeypatch.setenv("FX_ROUTE_ENABLED", "true")
     monkeypatch.setenv("FX_ROUTER_DID", ROUTER_DID)
+    open_gate(monkeypatch, ti, HOP["origin_did"], HOP["origin_teg_id"])           # V0688 88-LN: the hop's ledger gate, tested in test_arrival_gates_v0688_db.py
 
 
 def test_a_route_presented_by_a_quarantined_registry_goes_no_further(monkeypatch, reached, hop_env):

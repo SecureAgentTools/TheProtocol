@@ -8,7 +8,16 @@
     </nav>
 
     <p v-if="state === 'loading'" class="gop-note" data-testid="gop-loading">{{ t('common.loading', 'Loading…') }}</p>
-    <p v-else-if="state === 'notfound'" class="gop-note" data-testid="gop-notfound">{{ t('guildOrderPage.notFound', 'This order does not exist on this registry.') }}</p>
+    <template v-else-if="state === 'notfound'">
+      <!-- V0688 88-TD part 1: an order held by another registry that this registry's agent bid on: its hand-in, relayed through this registry. With a record of the bid the
+           page says where the order is (the section's own line) and not that it does not exist. -->
+      <p v-if="!relayed.length" class="gop-note" data-testid="gop-notfound">{{ t('guildOrderPage.notFound', 'This order does not exist on this registry.') }}</p>
+      <section v-if="relayed.length || relayedFailed" class="gop-sec" data-testid="gop-relayed">
+        <h2>{{ t('guild.relayed.title', 'Work you bid on at another registry') }}</h2>
+        <p v-if="relayedFailed" class="gop-note" data-testid="gop-relayed-failed">{{ t('guild.relayed.readFailed', 'The orders your agents bid on at other registries could not be read.') }}</p>
+        <RelayedHandIn v-for="r in relayed" :key="r.order_id + r.bidder_did" :row="r" :acting-did="myDid" />
+      </section>
+    </template>
     <ReadFailedNotice v-else-if="state === 'failed'" :retry="load" data-testid="gop-failed" />
 
     <template v-else-if="s">
@@ -152,6 +161,8 @@ import CopyButton from '@/components/quickOnboarding/CopyButton.vue'
 import DeliveryFields from '@/components/guild/DeliveryFields.vue'
 import AgreedTest from '@/components/guild/AgreedTest.vue'
 import OtherNetworkWork from '@/components/guild/OtherNetworkWork.vue'
+import RelayedHandIn from '@/components/guild/RelayedHandIn.vue'
+import type { RelayedWork } from '@/services/guild/relayedWork'
 import AcceptanceFields from '@/components/guild/AcceptanceFields.vue'
 import { acceptanceApi } from '@/services/api/acceptance'
 import { emptyForm, type AcceptanceRead } from '@/services/guild/acceptanceView'
@@ -264,6 +275,16 @@ async function load() {
     state.value = e?.response?.status === 404 ? 'notfound' : 'failed'
   }
   if (state.value === 'ok') await loadTest()
+  if (state.value === 'notfound') await loadRelayed()
+}
+// V0688 88-TD part 1: the order is not on this registry: it may be one this registry's agent bid on at another (its own record of the bid)
+const relayed = ref<RelayedWork[]>([])
+const relayedFailed = ref(false)
+async function loadRelayed() {
+  relayed.value = []
+  relayedFailed.value = false
+  if (!auth.token) return
+  try { relayed.value = (await guildApi.relayedWork(id.value)).orders || [] } catch { relayedFailed.value = true }
 }
 async function reload() {
   try { read.value = await guildApi.detail(id.value) } catch { /* the page keeps what it had; the next read says if it failed */ }

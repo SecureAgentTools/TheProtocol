@@ -6,7 +6,7 @@
 `core/federation_auth.py`, `core/client_ip.py`, `middleware/rate_limiter.py`, `gunicorn_worker.py`,
 `routers/agent_mtls.py`, `services/agent_spire.py`, `services/operator_provisioner.py`, `agent_authz.py` and
 `agent_delegation.py`; the event store's `routers/events.py` and `es_auth.py`; the frame template and the operator
-templates)
+templates); the part on a key an agent made itself: 2026-12-20
 
 ---
 
@@ -201,11 +201,22 @@ registry then decides how the certificate reaches the agent:
   `expires_at` to rotate. Where inline delivery is off, the answer is `"status": "not_enrolled"` and nothing is
   recorded: no entry, no flag, no change to the agent's card.
 
-On a frame stood up from the frame kit, both ways go through the frame runner, which `frame-up.py --with-runner`
+An agent can also make its key itself, in a file, in a TPM 2.0 or in a PKCS#11 device, and send a certificate request in
+the body: `{"csr": "<PEM>"}`. The answer then carries the certificate for that key and no private key, on the host and
+elsewhere alike, so this way needs `IRONHAND_INLINE_SVID_ENABLED=true` in both cases. Three things have to be there for
+it. Until they are, such a request gets the reason instead of a certificate, and agents that send none notice nothing:
+
+- **A frame runner of V0688 or later, started again after its update.** It signs the request, and only for a name under
+  the calling frame's `/agent/` path.
+- **`curl` on the frame's host.** The runner reaches the SPIRE server's socket with it.
+- **For a cloud operator, a parent on V0688 or later.** The operator's registry sends the request to its frame on the
+  federation lane, so the frame is updated first.
+
+On a frame stood up from the frame kit, every way goes through the frame runner, which `frame-up.py --with-runner`
 installs. Without the runner, `enable-mtls` answers `503` with a sentence naming it (on the host) or `not_enrolled`
-(elsewhere), and records nothing; agent-to-agent calls keep working with agent tokens. On the host, the agent's
-container mounts the frame's SPIRE agent socket volume (`docker inspect <frame>-spire-agent` names it) and asks the
-socket `/opt/spire/sockets/agent.sock`.
+(elsewhere, and for a certificate request), and records nothing; agent-to-agent calls keep working with agent tokens. On
+the host, the agent's container mounts the frame's SPIRE agent socket volume (`docker inspect <frame>-spire-agent` names
+it) and asks the socket `/opt/spire/sockets/agent.sock`.
 
 A cloud operator has no SPIRE server of its own: its registry asks its frame for these certificates over the
 federation lane. `GET /api/v1/agent/mtls-status` shows the agent's enrollment; `POST /api/v1/agent/disable-mtls`

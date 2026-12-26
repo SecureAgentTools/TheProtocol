@@ -155,7 +155,9 @@ def _wire_first_send(monkeypatch, answers=None, sent=None, cert=True):
             return True
     monkeypatch.setattr(cd, "get_event_emitter", lambda: _Emitter())
     monkeypatch.setattr(svid_client, "get_client_cert_config", lambda *a, **k: dict(CERT) if cert else None)
-    monkeypatch.setattr(cd.httpx, "AsyncClient", _no_client() if answers is None else _client(answers, sent))
+    _fake = _no_client() if answers is None else _client(answers, sent)
+    monkeypatch.setattr(cd.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(cd.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     return cd
 
 
@@ -179,7 +181,9 @@ class _Settlement:
 
 def _retry(monkeypatch, settlement, peers, answers=None, sent=None, cert=True):
     from agentvault_registry.tasks import settlement_reconciliation as rec
-    monkeypatch.setattr(rec.httpx, "AsyncClient", _no_client() if answers is None else _client(answers, sent))
+    _fake = _no_client() if answers is None else _client(answers, sent)
+    monkeypatch.setattr(rec.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(rec.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     monkeypatch.setattr(rec.svid_client, "get_client_cert_config", lambda *a, **k: dict(CERT) if cert else None)
     asyncio.run(rec._retry_slash_request(_Db(peers), settlement, 1))
     return settlement
@@ -302,7 +306,9 @@ def test_a_retry_records_the_registry_it_asks_while_the_request_is_open(origin, 
             seen.append(s.defendant_registry_url)
             return _Resp(404 if url.startswith(ALPHA.base_url) else 202)
     from agentvault_registry.tasks import settlement_reconciliation as rec
-    monkeypatch.setattr(rec.httpx, "AsyncClient", _C)
+    _fake = _C
+    monkeypatch.setattr(rec.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(rec.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     monkeypatch.setattr(rec.svid_client, "get_client_cert_config", lambda *a, **k: dict(CERT))
     asyncio.run(rec._retry_slash_request(_Db([ALPHA, OP]), s, 1))
     assert seen == [ALPHA.base_url, OP.base_url] and s.defendant_registry_url == OP.base_url
@@ -698,7 +704,9 @@ def _es(monkeypatch, answer):
             if isinstance(answer, Exception):
                 raise answer
             return _EsResp(*answer)
-    monkeypatch.setattr(rec.httpx, "AsyncClient", _C)
+    _fake = _C
+    monkeypatch.setattr(rec.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(rec.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     monkeypatch.setattr(rec, "settings", SimpleNamespace(EVENT_STORE_URL="http://es.example:8200", EVENT_STORE_API_KEY="k"))
     return rec
 

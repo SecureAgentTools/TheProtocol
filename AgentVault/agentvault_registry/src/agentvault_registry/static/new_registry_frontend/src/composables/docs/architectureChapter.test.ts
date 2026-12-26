@@ -73,7 +73,7 @@ describe('oracle 35, The Architecture', () => {
   it('explains every diagram it draws', () => {
     expect(pairs.map((p) => p.map.id)).toEqual([
       'network', 'frame', 'frame-kit', 'operator', 'federation-setup', 'federation-call', 'transfer', 'identity', 'machines', 'lifecycle',
-      'capabilities', 'change', 'rules-readers-regulators',
+      'capabilities', 'change', 'rules-readers-regulators', 'treaty',
     ])
     const mermaidCount = all.filter((f) => f.lang === 'mermaid').length
     expect(mermaidCount).toBe(pairs.length)
@@ -173,9 +173,9 @@ describe('oracle 35, The Architecture', () => {
     for (const n of m.nodes) expect(walked.has(n.id), `${n.id} is never walked`).toBe(true)
   })
 
-  it('renders as thirteen explorable figures and nothing broken', () => {
+  it('renders as fourteen explorable figures and nothing broken', () => {
     const html = renderDocsMarkdown(chapter, { classPrefix: 'orc', headingAnchors: true })
-    expect(html.match(/<figure class="orc-archfig"/g)).toHaveLength(13)
+    expect(html.match(/<figure class="orc-archfig"/g)).toHaveLength(14)
     expect(html).not.toContain('orc-arch-error')
     expect(html).not.toContain('language-archmap')
   })

@@ -33,7 +33,7 @@ def test_a_derived_extension_names_the_registrys_own_unit(monkeypatch):
 
 _PROBE = (
     "from agentvault_registry.routers import agent_cards as m; "
-    "sqls = (m._SQL_PRICING_EFFECTIVE, m._ONE_CARD_PRICING_SQL, m._DISCOVER_SLIM_CTE); "
+    "sqls = (m._SQL_PRICING_EFFECTIVE, m._ONE_CARD_PRICING_SQL, m._discover_page_sql(m._DISCOVER_SLIM_CTE, (), 'ORDER BY id DESC', '')); "
     "print('|'.join(str(int(token in s)) for s in sqls for token in (\"'ECU'\", \"'AVT'\")))"
 )
 

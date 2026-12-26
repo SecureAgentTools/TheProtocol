@@ -111,6 +111,9 @@ async def update_owned_peer_registry(
     
     Developers can only update peer registries they own.
     Updateable fields: description, admin_contact_email, discovery_auth_info
+
+    `confirm: true` (a federation administrator, the owner or not): confirm a peer row a crawl wrote. An administrator who does not own the row
+    can send nothing else; a row an administrator already set is answered 409.
     
     Requires: Developer JWT authentication
     """
@@ -118,9 +121,31 @@ async def update_owned_peer_registry(
     
     if not db_peer:
         raise HTTPException(status_code=404, detail="Peer registry not found")
-    
+
+    confirming = bool(update_data.confirm)
+    # V0688 87-CR: a crawl row's contact address is what says a crawl wrote it, and only a crawl writes one. A plain update neither sets that address
+    # (schemas refuse it already) nor changes the address of a crawl-written row: that row becomes an administrator's through `confirm`, which
+    # takes the acting administrator's own address, and through nothing else.
+    from ..core.peer_credentials import crawl_written
+    if confirming and "admin_contact_email" in update_data.model_fields_set:
+        raise HTTPException(status_code=422, detail="A confirmation takes the administrator's own contact address: send confirm without admin_contact_email")
+    if "admin_contact_email" in update_data.model_fields_set and crawl_written(db_peer):
+        raise HTTPException(status_code=409, detail=(
+            "This peer row was written by the registry's own discovery: its contact address changes only when an administrator confirms it "
+            "(send confirm: true)"))
+    if confirming:
+        # V0688 87-CR: the one act on this route that is not the owner's: the same administrator check every federation admin route makes
+        from ..security import require_admin_flag
+        await require_admin_flag("admin_federation")(current_developer=current_developer)
+        others = set(update_data.model_dump(exclude_unset=True)) - {"confirm"}
+        if db_peer.owner_developer_id != current_developer.id and others:
+            raise HTTPException(status_code=403, detail="An administrator who does not own this peer registry can only confirm it, not change it")
+        try:
+            await crud_peer_registry.confirm_crawl_written_peer(db, db_peer, current_developer)
+        except crud_peer_registry.PeerNotCrawlWritten:
+            raise HTTPException(status_code=409, detail="This peer row was set by an administrator: there is nothing to confirm")
     # Verify ownership
-    if db_peer.owner_developer_id != current_developer.id:
+    elif db_peer.owner_developer_id != current_developer.id:
         raise HTTPException(status_code=403, detail="You can only update peer registries you own")
     
     # Update the peer registry

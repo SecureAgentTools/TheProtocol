@@ -144,6 +144,7 @@ async def _sweep_once() -> int:
         n += await _sweep_other_networks(db)
         n += await _sweep_stuck_money_states(db)
         n += await _sweep_owed_splits(db)
+        n += await _sweep_owed_refunds(db)
         n += await _sweep_abandoned_submitted(db)
     return n
 
@@ -344,7 +345,17 @@ async def _sweep_stuck_money_states(db) -> int:
             await db.execute(text(
                 "UPDATE guild_work_orders SET status='settled', fee_charged=:f, settled_at=now() "
                 "WHERE id=:o AND status='settling'"), {"f": fee, "o": oid})
-            await _resolve_worker_stake(db, oid, o["worker_did"], o["worker_did"], "release")
+            # V0688 87-TC: the worker's stake may have been sent by the attempt that stopped, days ago: the ledger is asked as for the payout above,
+            # and the order waits, as it does there, while the ledger gives no clear answer
+            try:
+                await _resolve_worker_stake(db, oid, o["worker_did"], o["worker_did"], "release", ask_first=True)
+            except Exception as e:  # noqa: BLE001
+                if getattr(e, "status_code", None) in (403, 404, 422):
+                    raise
+                await db.rollback()
+                (logger.error if isinstance(e, OtherAmount) else logger.warning)(
+                    "[GUILD-REAPER] stuck 'settling' %s waits at the worker's stake: %s: %s", oid, type(e).__name__, getattr(e, "detail", None) or e)
+                continue
             seq = (await db.execute(text("SELECT COALESCE(MAX(seq),0)+1 FROM guild_order_events WHERE order_id=:o"), {"o": oid})).scalar()
             await db.execute(text(
                 "INSERT INTO guild_order_events (order_id, seq, event_type, actor_did, payload) "
@@ -408,6 +419,39 @@ async def _sweep_owed_splits(db) -> int:
         except Exception as e:  # noqa: BLE001 — its event says what stopped it; it stays owed
             logger.error("[GUILD-REAPER] %s: its owed split did not go through: %s", oid, e)
             await db.rollback()
+    return n
+
+
+OWED_REFUND_DAYS = int(os.getenv("GUILD_OWED_REFUND_DAYS", "30"))
+OWED_REFUND_BATCH = 10
+
+
+async def _sweep_owed_refunds(db) -> int:
+    """V0688 87-TC part 2: an order that was cancelled or expired owes its poster the bounty (and every stake that was held) until its `refunded` event is
+    written: the claim comes before the money (routers/guild._cancel, return_order_bounty, the expiry above), so a transfer that failed afterwards left the
+    order `cancelled` with the units still in the escrow, and nobody finished it. The ledger is asked first what it shows under the refund's reference, and
+    only what is missing is sent (routers/guild.finish_owed_refund). Claims of the last GUILD_OWED_REFUND_DAYS days only, quiet for GUILD_STUCK_MONEY_MINUTES:
+    an older one is a decision for an administrator, not for a clock (a refund of an earlier release may have been written under another name). While the
+    ledger cannot be asked nothing is sent."""
+    from agentvault_registry.routers.guild import finish_owed_refund
+    from agentvault_registry.services import guild_settlement as _gs
+    rows = (await db.execute(text(
+        "SELECT o.id FROM guild_work_orders o "
+        "WHERE o.status IN ('cancelled', 'expired') AND o.settled_at IS NOT NULL AND o.settled_at >= now() - (:d * interval '1 day') "
+        "AND EXISTS (SELECT 1 FROM guild_order_events c WHERE c.order_id = o.id AND ("
+        "     (c.event_type = 'cancelled' AND c.payload ->> 'refund' IS NOT NULL) OR (c.event_type = 'expired' AND c.payload ->> 'auto_refund' = 'true'))) "
+        "AND NOT EXISTS (SELECT 1 FROM guild_order_events r WHERE r.order_id = o.id AND r.event_type = 'refunded') "
+        "AND COALESCE((SELECT MAX(e.created_at) FROM guild_order_events e WHERE e.order_id = o.id), o.created_at) <= now() - (:m * interval '1 minute') "
+        f"ORDER BY o.settled_at LIMIT {OWED_REFUND_BATCH}"), {"m": _gs.stuck_minutes(), "d": OWED_REFUND_DAYS})).mappings().all()
+    n = 0
+    for r in rows:
+        try:
+            if await finish_owed_refund(db, r["id"]):
+                logger.warning("[GUILD-REAPER] %s: its owed refund is paid", r["id"])
+                n += 1
+        except Exception as e:  # noqa: BLE001 — it stays owed; the next sweep asks the ledger again
+            await db.rollback()
+            logger.error("[GUILD-REAPER] %s: its owed refund did not go through: %s: %s", r["id"], type(e).__name__, getattr(e, "message", None) or e)
     return n
 
 

@@ -27,6 +27,7 @@ from agentvault_registry import database
 from agentvault_registry.core.federation_auth import require_peer_registry_identity
 from agentvault_registry.security import get_current_agent, get_current_developer
 from agentvault_registry.services import audit_grants as ag
+from agentvault_registry.services.agent_home_routes import asks_agent_home  # V0688 88-WA
 
 router = APIRouter(tags=["Audit grants"])
 
@@ -160,6 +161,7 @@ async def remote_read(body: RemoteReadIn, developer=Depends(get_current_develope
 
 
 @router.post("/api/v1/federation/audit-read", summary="A peer registry relays its developer's read under an audit grant, with their signed card")
+@asks_agent_home("dev_card", via="helper", through=("services.audit_passport:accept_read",))   # asks the function for the card's agent
 async def federation_audit_read(body: Dict[str, Any] = Body(...), peer_spiffe: str = Depends(require_peer_registry_identity),
                                 db=Depends(database.get_db)):
     from agentvault_registry.services import audit_passport

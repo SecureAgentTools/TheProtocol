@@ -165,7 +165,8 @@ async def tell_terms_updated(db) -> int:
                 continue    # the set it came with was announced under the old mark
         if doc == "terms":
             rows = (await db.execute(text(
-                "SELECT id, tos_accepted_version FROM developers WHERE deleted_at IS NULL AND NOT is_suspended"))).all()
+                "SELECT id, tos_accepted_version FROM developers WHERE deleted_at IS NULL AND NOT is_suspended "
+                "AND NOT is_federation_shadow"))).all()      # V0688 87-FU: a placeholder row for a person of another registry cannot sign in here
             devs = [int(d) for d, v in rows if reconsent_required(v, version)]
             title = "The terms change"
             message = (f"Version {version} of the Terms takes effect on {label}. Read what changes; "
@@ -182,7 +183,7 @@ async def tell_terms_updated(db) -> int:
                 models.LegalAcceptance.document == "operators", models.LegalAcceptance.version == version))).all() if d is not None}
             live = {int(d) for (d,) in (await db.execute(select(models.Developer.id).where(
                 models.Developer.id.in_(sorted(bound)), models.Developer.deleted_at.is_(None),
-                models.Developer.is_suspended.is_(False)))).all()}
+                models.Developer.is_suspended.is_(False), models.Developer.is_federation_shadow.is_(False)))).all()}
             devs = sorted(live - accepted)
             title = "The operator terms change"
             message = (f"A new version of the Federation Operator Terms takes effect on {label}. Read what changes; "

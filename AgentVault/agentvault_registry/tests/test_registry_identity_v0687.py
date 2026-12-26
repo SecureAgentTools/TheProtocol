@@ -130,7 +130,21 @@ def lane(monkeypatch):
     app = FastAPI()
     app.include_router(federation_operator_rename.router)
     app.include_router(federation_blocklist.router)
-    app.dependency_overrides[get_db] = lambda: None
+
+    class _NoRows:       # V0688 88-WA: the rename looks its row up before it applies anything; this lane test has no table behind it
+        def scalar_one_or_none(self):
+            return None
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return []
+
+    class _Db:
+        async def execute(self, *a, **k):
+            return _NoRows()
+    app.dependency_overrides[get_db] = lambda: _Db()
 
     async def served(scope, receive, send):
         if scope["type"] == "http" and presented.get("der"):
@@ -179,3 +193,13 @@ def test_an_agent_refused_on_its_certificate_is_tried_on_no_other_lane(lane, mon
         r = lane.post("operators/rename", next(iter(AGENTS)), **{"X-Federation-License": "k", "X-Federation-Secret": SECRET,
                                                                   "X-Federation-SPIFFE-ID": f"spiffe://{TD}/service/registry"})
         assert r.status_code == 403 and "for registries" in r.json()["detail"] and lane.done == []
+
+
+# V0688 88-WA: this test drives a door with an identity no peer row stands for (or with a stand-in database); the home rule has its own tests
+# (test_agent_home_88wa.py, test_agent_home_88wa_db.py, test_agent_home_routes_88wa.py), so here it only counts.
+import pytest as _pytest_88wa  # noqa: E402
+
+
+@_pytest_88wa.fixture(autouse=True)
+def _home_rule_in_shadow_88wa(monkeypatch):
+    monkeypatch.setenv("AGENT_HOME_MODE", "shadow")

@@ -35,6 +35,10 @@ from ..es_ssl_helper import get_httpx_verify
 
 logger = logging.getLogger(__name__)
 
+# 87-ES2: the event types this module reads from a PEER's copy in the event store; see background_tasks/saga_timeout_checker.py. Here the read goes
+# through the store's /projections/cross-frame-reputation, which folds the peers' ReputationChanged events from the copy (the store declares it too).
+READS_FROM_PEERS = ("ReputationChanged",)
+
 # Algorithm constants — match plan (Section 13 deviation log)
 ALPHA = 0.15               # Pre-trust weight (spec=0.10, we use 0.15 for small pool)
 SIMILARITY_THRESHOLD = 0.3 # Cosine similarity below this → sever trust propagation

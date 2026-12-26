@@ -109,7 +109,9 @@ def parent(monkeypatch):
             seen.requests.append((req.method, str(req.url), req.content))
             return seen.answer(req)
         return real(transport=httpx.MockTransport(handler), timeout=kw.get("timeout"))
-    monkeypatch.setattr(pd.httpx, "AsyncClient", client)
+    _fake = client
+    monkeypatch.setattr(pd.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(pd.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     return seen
 
 
@@ -170,7 +172,9 @@ async def test_the_frames_aliases_answer_only_through_its_own_terminator(monkeyp
             asked.append(str(req.url))
             return httpx.Response(200, json=FRAME_INDEX)
         return real(transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(pd.httpx, "AsyncClient", client)
+    _fake = client
+    monkeypatch.setattr(pd.httpx, "AsyncClient", _fake)
+    monkeypatch.setattr(pd.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **kw: _fake(**kw))
     monkeypatch.setattr(pd, "_client_kwargs", lambda url: {})
     r = await _call("POST", "/api/v1/federation/directory/graphql", content="{}")
     assert r.status_code == 401 and asked == []                                   # a public request never reaches it

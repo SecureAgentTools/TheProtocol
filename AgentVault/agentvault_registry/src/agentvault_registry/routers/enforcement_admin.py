@@ -61,7 +61,7 @@ class SlashStakeRequest(BaseModel):
 class RecordOffenseRequest(BaseModel):
     offense_type: str = Field("dispute_lost", description="Type of offense")
     severity: int = Field(1, ge=1, le=4, description="Severity (1–4)")
-    reference: Optional[str] = Field(None, description="Dispute ID or other reference")
+    reference: Optional[str] = Field(None, max_length=200, description="Dispute ID or other reference")   # V0688 87-FU: the record's column holds 200
     disputed_amount: int = Field(0, ge=0)
 
 
@@ -176,6 +176,11 @@ async def record_offense(
 ):
     from agentvault_registry.services.enforcement_engine import get_enforcement_engine
     engine = get_enforcement_engine()
+    # V0688 87-FU: the administrator who recorded it, and what was typed, in the audit log: the engine's commit writes this row with the record
+    # (an agent it does not find answers 404 before that commit, and the row is not written)
+    act_words.keep(db, action="enforcement.offense_recorded", actor=act_words.administrator(admin), target_type="agent", target_id=agent_did,
+                   words={"reference": request.reference}, severity="warning", offense_type=request.offense_type,
+                   disputed_amount=request.disputed_amount)
     action = await engine.evaluate_dispute_outcome(
         db=db,
         defendant_did=agent_did,
@@ -887,6 +892,7 @@ async def lift_registry_quarantine(
             peer_id=peer_id,
             new_policy_hash=request.new_policy_hash,
             admin_email=admin.email,
+            admin_id=admin.id,
         )
     except NotQuarantined as exc:      # §MCPTEST30 (V0638): a federated peer has no quarantine to lift
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))

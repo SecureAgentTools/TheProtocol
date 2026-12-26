@@ -167,7 +167,7 @@ def test_a_literal_bearer_is_refused_at_load(tmp_path):
     doc = F.spec_doc(tmp_path, sinks={"crm": {"type": "rest", "config": {"url": "https://crm.example.org/api", "bearer": "tok-written-out"}}})
     with pytest.raises(SpecError) as e:
         parse(doc, base=tmp_path)
-    assert "sinks.crm.config.bearer" in e.value.problems
+    assert "sinks.crm.config.bearer: a credential is written out: give it as env:NAME or file:/path" in e.value.problems
 
 
 def test_the_url_must_be_http_or_https_with_a_host():

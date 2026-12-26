@@ -204,7 +204,7 @@ def test_a_spec_refuses_a_login_key_written_out_and_takes_a_reference(tmp_path):
             "path": "/outbox"}
     with pytest.raises(SpecError) as e:                 # any value that is not a reference is a key written out
         parse(_spec(tmp_path, {**base, "private_key": "a-login-key-written-into-the-spec"}), base=tmp_path)
-    assert "sources.exports.config.private_key" in e.value.problems
+    assert "sources.exports.config.private_key: a credential is written out: give it as env:NAME or file:/path" in e.value.problems
     spec = parse(_spec(tmp_path, {**base, "private_key": "file:/run/secrets/sftp_key",
                                   "passphrase": "env:SFTP_KEY_PASSPHRASE"}), base=tmp_path)
     assert spec.sources["exports"].type == "sftp"

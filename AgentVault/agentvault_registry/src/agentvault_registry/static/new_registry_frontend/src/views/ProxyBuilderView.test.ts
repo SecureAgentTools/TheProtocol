@@ -74,6 +74,31 @@ describe('the proxy spec builder', () => {
     w.unmount()
   })
 
+  it('asks for what signs the agent in: its client id and secret, or its own key once the recipe says so', async () => {
+    const w = mount(ProxyBuilderView, { global: { stubs }, attachTo: document.body })
+    const asked = () => w.findAll('[data-testid=ppf-identity] .ppf-row').filter((r: any) => r.find('.ppf-tag').exists() && r.text().includes('required'))
+      .map((r: any) => r.find('.ppf-key').text())
+    const there = (k: string) => w.find(`[data-testid=ppf-identity-${k}]`).exists()
+    expect(asked()).toEqual(['agent_did', 'client_id', 'client_secret'])
+    expect([there('private_key'), there('key_password'), there('sign_in')]).toEqual([false, false, false])
+    await w.find('[data-testid=ppf-identity-more]').trigger('click')
+    await w.find('[data-testid=ppf-identity-sign_in]').setValue('key')
+    expect(asked()).toEqual(['agent_did', 'private_key'])
+    const go = w.findAll('[data-testid=pb-problems] button').find((b: any) => b.text().includes('so name that key here'))!
+    Element.prototype.scrollIntoView = vi.fn()
+    await go.trigger('click')
+    expect(document.activeElement?.id).toBe('ppf-identity-private_key')
+    await w.find('[data-testid=ppf-identity-private_key]').setValue('file:/run/secrets/agent.pem')
+    for (const gone of ['client_id', 'client_secret']) await w.find(`[data-testid=ppf-identity-${gone}]`).setValue('')
+    expect(problems(w)).toContain('Valid, but it reads nothing yet')
+    await w.find('[data-testid=ppf-identity-more]').trigger('click')
+    expect([there('private_key'), there('sign_in'), there('client_id'), there('client_secret'), there('key_password')]).toEqual([true, true, false, false, false])
+    expect(w.find('[data-testid=pb-out-text]').text()).not.toContain('client_secret')
+    await w.find('[data-testid=pb-out-run]').trigger('click')
+    expect(w.find('[data-testid=pb-out-text]').text()).toContain('tp-proxy register-key proxy.yaml')
+    w.unmount()
+  })
+
   it('a source\'s required field is named until it is filled', async () => {
     const w = mount(ProxyBuilderView, { global: { stubs } })
     await addPart(w, 'source', 'filedrop', 'sis')

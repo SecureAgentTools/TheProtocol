@@ -113,6 +113,8 @@ def render_metrics(proxy: Any) -> str:
         gauge("tp_proxy_evidence_ok", "1 while the evidence can be written (0: no new work goes out)",
               [((), 0 if ev["down"] else 1)])
         gauge("tp_proxy_evidence_waiting", "Evidence lines waiting to be written", [((), ev["waiting"])])
+        if ev.get("mirror") is not None:
+            gauge("tp_proxy_evidence_mirror_behind", "Evidence lines the mirror lacks (V0688 87-KS)", [((), ev["mirror"]["behind"])])
     park = st.get("park")           # None: no park loop; required None: no reading yet
     if park is not None and park.get("required") is not None:
         gauge("tp_proxy_park_required", "1 while the registry's newest reading says park is required",

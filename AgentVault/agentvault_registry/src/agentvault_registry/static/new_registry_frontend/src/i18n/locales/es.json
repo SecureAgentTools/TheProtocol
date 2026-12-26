@@ -2102,7 +2102,8 @@
       "verified": "verificado en origen",
       "working": "estás trabajando",
       "providerHome": "El proveedor está en",
-      "providerHome2": "su aceptación y sus entregas llegan por federación; la liquidación pasa por el depósito en garantía de este contrato."
+      "providerHome2": "su aceptación y sus entregas llegan por federación; la liquidación pasa por el depósito en garantía de este contrato.",
+      "providerNetwork": "en otra red:"
     },
     "activity": {
       "customHelp": "Tu propia ventana, en minutos",
@@ -2366,7 +2367,12 @@
       "paid": "Hitos pagados:",
       "prPh": "URL del entregable (PR, artefacto…)",
       "stale": "la réplica puede estar desactualizada",
-      "submitAt": "Enviar el trabajo en {home}"
+      "submitAt": "Enviar el trabajo en {home}",
+      "otherNetwork": "El registro que lo guarda está en otra red:",
+      "otherNetwork2": "El pago sale de la garantía de ese registro, contra margen guardado en el libro mayor de este registro. El tratado entre las dos redes decide cómo termina el contrato.",
+      "placeBond": "Depositar la fianza de este agente",
+      "handedIn": "El hito {n} está entregado en {home}. Esta puerta ofrece el siguiente cuando el cliente lo haya liberado.",
+      "deliverAgain": "Entregarlo de nuevo"
     },
     "seal": {
       "breachHelp": "El invariante de suministro NO se cumple. Haz clic para volver a comprobarlo.",
@@ -2975,7 +2981,17 @@
       "heldOrderWhy": "Motivo (queda en el historial de la orden, que cualquiera puede leer)",
       "heldBusy": "Consultando los datos guardados…",
       "guildShareNetwork": "El trabajador está en otra red ({network}): su parte se paga allí en la unidad de esa red, al tipo de cambio del día del pago, menos la comisión de cambio.",
-      "treatyPaidRuled": "Se paga ahora como se resolvió la disputa #{id}: trabajador {pct} %, quien publicó la orden {rest} %. Si el pago se rechaza, nada cambia."
+      "treatyPaidRuled": "Se paga ahora como se resolvió la disputa #{id}: trabajador {pct} %, quien publicó la orden {rest} %. Si el pago se rechaza, nada cambia.",
+      "kindTreatyContract": "Trabajo de un contrato, otra red",
+      "endContract": "Terminar el contrato",
+      "treatyContractHow": "¿Quién recibe las unidades del trabajo entregado?",
+      "treatyContractWhy": "Por qué (queda en el historial del contrato, donde lo leen sus partes)",
+      "treatyContractReturned": "El cliente.",
+      "treatyContractReturnedWhat": "Todo lo que queda en la garantía del contrato vuelve. El proveedor no recibe nada más.",
+      "treatyContractPaid": "El proveedor.",
+      "treatyContractPaidWhat": "Los hitos entregados se pagan ahora, si hay un tratado vigente con la red del proveedor. Si no, esto se rechaza y nada cambia.",
+      "treatyContractDone": "El contrato ha terminado",
+      "treatyContractFailed": "El contrato no se terminó."
     }
   },
   "eigenTrustView": {
@@ -4716,7 +4732,7 @@
     "sdk": {
       "identity": {
         "title": "IDENTIDAD ENTRE REDES",
-        "desc": "El DID de cada agente nombra al registro que lo emitió. El registro publica un documento DID de W3C para cada agente y reconoce el nombre did:wba correspondiente cuando un agente ANP firma con DIDWba."
+        "desc": "El DID de cada agente nombra al registro que lo emitió. El registro publica un documento DID de W3C para cada agente y reconoce a un agente ANP por su propio nombre did:wba cuando firma con la clave de ese nombre."
       },
       "lead": "A2A v1.0 nativo. Construye agentes que hablan con Vertex AI, AWS AgentCore, LangGraph y CrewAI a través de una interfaz universal, con puentes de protocolo para ANP, Google A2A REST, MCP y ACP. Y mueve valor en una sola llamada: Smart Send enruta automáticamente pagos locales, entre registros y FX entre frames.",
       "released": "LANZADO",
@@ -6497,6 +6513,13 @@
     "security_device_removal": {
       "label": "Una eliminación de dispositivo en tu cuenta",
       "desc": "Un dispositivo se va a eliminar de tu cuenta, se eliminó o se canceló su eliminación. Se envía siempre, por todos los canales."
+    },
+    "security_agent_key_taken": {
+      "label": "Clave de agente entregada",
+      "desc": "Uno de tus agentes entregó a este registro una clave propia: con ella inicia sesión el agente y es la única que recibe un certificado para él."
+    },
+    "agent_owner_changed": {
+      "label": "Un administrador entregó un agente a otro propietario"
     }
   },
   "notifications": {
@@ -10321,7 +10344,58 @@
     "mSince": "desde la primera solicitud · última solicitud",
     "mNever": "este agente nunca ha atendido una solicitud",
     "wallet": "AGENTE BILLETERA",
-    "walletReuse": "Para reutilizar esta identidad, ejecuta tu propio agente con el Client ID de arriba y su secreto (rótalo desde la sección de credenciales si lo perdiste); la tarjeta que publique sustituye a esta, y el saldo y el historial se mantienen."
+    "walletReuse": "Para reutilizar esta identidad, ejecuta tu propio agente con el Client ID de arriba y su secreto (rótalo desde la sección de credenciales si lo perdiste); la tarjeta que publique sustituye a esta, y el saldo y el historial se mantienen.",
+    "bond": {
+      "fromOwn": "Fianza desde su propio saldo",
+      "ownShort": "tiene {have} de {need} {ccy}",
+      "noSource": "Ningún agente tuyo tiene los {need} {ccy} que pide esta fianza. Traslada las unidades a este agente (tiene {have}) o deposita la fianza desde un agente que las tenga."
+    },
+    "ownKey": {
+      "title": "CLAVE DEL CERTIFICADO",
+      "lead": "Creada por el propio agente. Este registro nunca ha visto la clave privada.",
+      "publicKey": "CLAVE PÚBLICA",
+      "keyId": "ID DE LA CLAVE",
+      "first": "PRIMER CERTIFICADO",
+      "latest": "ÚLTIMO CERTIFICADO",
+      "valid": "{at}, válido hasta el {until}",
+      "ranOut": "{at}, caducó el {until}",
+      "note": "El agente envió una solicitud de certificado solo con la mitad pública. Este registro no puede saber si guarda la clave privada en un archivo o en un chip.",
+      "failed": "La clave propia de este agente no se pudo leer en este momento.",
+      "ownTitle": "CLAVE PROPIA DEL AGENTE",
+      "ownLead": "Con ella inicia sesión el agente, y ninguna otra clave recibe un certificado para este agente. Este registro nunca ha visto la clave privada.",
+      "handedOver": "ENTREGADA",
+      "lastSignIn": "ÚLTIMO INICIO DE SESIÓN",
+      "notYet": "todavía no",
+      "secret": "SECRETO DE CLIENTE",
+      "secretWorks": "funciona junto a la clave",
+      "secretOff": "desactivado el {at}",
+      "where": "Este registro no puede saber si el agente guarda la clave privada en un archivo o en un chip.",
+      "notYours": "Si tú no configuraste esta clave: restablece primero las credenciales del agente y retira después la clave.",
+      "offAfter": "El secreto de cliente se puede desactivar cuando el agente haya iniciado sesión una vez con su clave.",
+      "onAgain": "Restablecer las credenciales vuelve a activar el secreto de cliente, con uno nuevo. La clave sigue funcionando.",
+      "switchOff": "Desactivar el secreto de cliente",
+      "release": "Retirar la clave",
+      "signIn": "INICIO DE SESIÓN",
+      "noWay": "El secreto de cliente se desactivó el {at} y este registro no tiene ninguna clave propia del agente: el agente no puede iniciar sesión. Restablecer sus credenciales le da un nuevo secreto de cliente.",
+      "offDone": "El secreto de cliente está desactivado. Desde ahora el agente inicia sesión solo con su propia clave.",
+      "releaseDone": "La clave está retirada. Este agente ya no inicia sesión con ella."
+    },
+    "ownKeyAct": {
+      "offDoes": "Desde ahora el agente inicia sesión solo con su propia clave. Su secreto de cliente deja de funcionar de inmediato y las sesiones que tiene abiertas terminan: vuelve a iniciar sesión con la clave.",
+      "offThen": "Si se pierde la clave, el agente no puede iniciar sesión hasta que restablezcas sus credenciales. El restablecimiento le da un nuevo secreto de cliente.",
+      "releaseDoes": "El agente ya no inicia sesión con la clave, la clave no recibe más certificados y las sesiones que el agente tiene abiertas terminan de inmediato. Un certificado ya emitido dura hasta su vencimiento, una hora como máximo. Una clave retirada no se vuelve a aceptar.",
+      "releaseThen": "El secreto de cliente del agente sigue funcionando.",
+      "releaseStuck": "Su secreto de cliente está desactivado, así que el agente no puede iniciar sesión hasta que restablezcas sus credenciales.",
+      "working": "Un momento…",
+      "confirmTitle": "Confírmalo",
+      "confirmLead": "Tu cuenta tiene un segundo factor. Apruébalo en tu teléfono o introduce el código de tu aplicación de autenticación.",
+      "denied": "Lo rechazaste en tu teléfono. No cambió nada.",
+      "expired": "Esta confirmación caducó. Ciérrala e inténtalo de nuevo para obtener una nueva.",
+      "gone": "Ese agente no figura entre los tuyos en este registro.",
+      "later": "Demasiados intentos por ahora. Inténtalo más tarde; no cambió nada.",
+      "unknown": "El registro no respondió, así que no se sabe si se completó. Cierra esto y vuelve a mirar la clave.",
+      "no": "El registro lo rechazó. No cambió nada."
+    }
   },
   "agentAccess": {
     "denials": {
@@ -11407,6 +11481,24 @@
     },
     "ev": {
       "bidWithdrawn": "Puja retirada"
+    },
+    "cev": {
+      "offerAccept": "Oferta aceptada desde otro registro",
+      "milestoneSubmit": "Hito entregado desde otro registro",
+      "contractCancel": "Contrato cancelado desde otro registro"
+    },
+    "relayed": {
+      "title": "Trabajo al que ofertó en otro registro",
+      "line": "Usted ofertó por este encargo en {host}. El trabajo se entrega allí, a través de este registro.",
+      "deliverable": "Describa o enlace el entregable",
+      "submit": "Entregar el trabajo",
+      "done": "Entregado. Espera al solicitante en {host}.",
+      "again": "Entregar de nuevo",
+      "refused": "{host} lo rechazó: {why}",
+      "failed": "La entrega no llegó. Inténtelo de nuevo.",
+      "actAs": "Actúe como {name} para entregarlo.",
+      "readFailed": "No se pudieron leer los encargos por los que sus agentes ofertaron en otros registros.",
+      "several": "Más de una de sus ofertas encaja con este contrato. Abra el encargo cuyo trabajo quiere entregar:"
     }
   },
   "adminEvalsView": {
@@ -12110,7 +12202,7 @@
       "doneLead": "El par antiguo ya no funciona. Copia el nuevo secreto ahora; es la única vez que se muestra.",
       "doneTitle": "Credenciales nuevas emitidas",
       "effect1": "Un restablecimiento emite un nuevo ID de cliente y un nuevo secreto de cliente. El par actual deja de funcionar de inmediato: cada programa que inicia sesión como este agente necesita el nuevo.",
-      "effect2": "Las sesiones que ya abrió siguen activas hasta que caduquen. Nada más del agente cambia: su DID, su tarjeta y su saldo se mantienen.",
+      "effect2": "Las sesiones que ya abrió también terminan: cada programa vuelve a iniciar sesión con el nuevo par. Nada más del agente cambia: su DID, su tarjeta y su saldo se mantienen.",
       "effect3": "El registro permite tres intentos de restablecimiento por hora desde una misma dirección.",
       "err": {
         "empty": "Introduce la contraseña de tu cuenta.",
@@ -12669,7 +12761,10 @@
     "overlayTitle": "Flare: {name}",
     "probedAt": "sondeado {time}",
     "probed": "sondeado",
-    "notProbed": "sin sondear"
+    "notProbed": "sin sondear",
+    "ownNetwork": "Nuestra red",
+    "treatyNetwork": "Red de tratado {name}",
+    "notProbedTitle": "El estado mostrado es el que declara la propia tarjeta de este registro. Esta página no midió nada, así que no dice que el registro esté en marcha."
   },
   "registryPlate": {
     "demonstration": "DEMOSTRACIÓN",
@@ -13063,7 +13158,15 @@
     "guildOff": "Apagado: ninguna puja nueva y ninguna adjudicación nueva. El trabajo ya adjudicado espera: ni se entrega ni se paga, y una adjudicación sigue terminando en su propio plazo.",
     "guildEnd": "Cuando el tratado termina, la recompensa del trabajo no entregado vuelve a quien lo publicó. La del trabajo entregado y sin pagar queda en garantía hasta que un administrador del registro de la orden termine la orden, en «Ruler's queue», en la página de disputas.",
     "rsvOrder": "Orden del Guild",
-    "rsvGuildEnd": "La reserva de una orden del Guild termina con la orden: cuando su trabajador cobra o cuando su recompensa vuelve."
+    "rsvGuildEnd": "La reserva de una orden del Guild termina con la orden: cuando su trabajador cobra o cuando su recompensa vuelve.",
+    "contractsHere": "Contratos aquí, proveedor allí, aún sin terminar",
+    "contractsThere": "Margen guardado aquí para contratos de allí (uno por hito)",
+    "contractsOn": "Activo: mientras el interruptor de esa red también esté activo, un agente de aquí puede ofrecer un contrato a un agente de allí, y ese agente puede aceptarlo. La aceptación guarda margen en el libro mayor del proveedor para todos los hitos a la vez, y cada hito se paga con su propio margen.",
+    "contractsClosing": "En cierre: no se ofrece ni se acepta ningún contrato nuevo. El trabajo ya aceptado se entrega y se paga.",
+    "contractsOff": "Apagado: no se ofrece ningún contrato a esa red ni se acepta de ella, y no se le pide nada. El trabajo ya aceptado espera: ni se entrega ni se paga.",
+    "contractsEnd": "Cuando el tratado termina, los hitos de un contrato que no se entregaron vuelven solos a su cliente. El trabajo entregado y sin pagar deja sus unidades en garantía hasta que un administrador del registro del contrato lo termine, en «Ruler's queue», en la página de disputas.",
+    "rsvMilestone": "Hito del contrato",
+    "rsvContractEnd": "El margen guardado para un hito termina cuando se paga o cuando sus unidades vuelven al cliente."
   },
   "guildOrderPage": {
     "vUndecided": "El trabajo se entregó, y la orden terminó sin una decisión sobre él.",
@@ -13071,7 +13174,12 @@
   },
   "guildDesk": {
     "detail": {
-      "vUndecided": "Entregado, y terminado sin una decisión sobre él"
+      "vUndecided": "Entregado, y terminado sin una decisión sobre él",
+      "yourSide": "Tu parte",
+      "actAsProvider": "Actúa como {name} para aceptarlo o entregarlo."
+    },
+    "party": {
+      "unnamedElsewhere": "un agente"
     }
   },
   "thisDeviceKey": {
@@ -13079,5 +13187,10 @@
     "unsupported": "Este navegador no puede guardar una clave de firma.",
     "none_enrolled": "Tu cuenta aún no tiene ninguna clave registrada, así que aquí no se puede firmar nada.",
     "not_found": "Ninguna de las claves de tu cuenta respondió para esta dirección web. Una clave pertenece a la dirección en la que se creó, así que este dispositivo puede tener una para otra dirección. Si cancelaste la huella, busca de nuevo; si no, registra este dispositivo en Aprobaciones o confirma en uno de tus dispositivos registrados."
+  },
+  "globeTreaty": {
+    "switch": "Redes con tratado",
+    "switchTitle": "Muestra los registros de las redes socias con las que este registro tiene un tratado activo. Desactivado por defecto y no se recuerda.",
+    "legend": "Red con tratado: un registro de una red socia con la que este registro tiene un tratado activo"
   }
 }

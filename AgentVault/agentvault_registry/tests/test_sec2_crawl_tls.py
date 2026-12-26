@@ -26,7 +26,9 @@ from fastapi.testclient import TestClient
 from agentvault_registry import es_ssl_helper
 from agentvault_registry.background_tasks import leader
 from agentvault_registry.database import get_db
+from agentvault_registry.core import peer_reader
 from agentvault_registry.routers import agent_locations
+from tests import _peer_reader_fakes as fakes
 
 PEER = SimpleNamespace(name="frame-x", base_url="https://frame-x.example.invalid:8443", status="ACTIVE",
                        peer_type="frame", cached_registry_card=None)
@@ -80,6 +82,7 @@ def crawl(monkeypatch):
         return None
 
     monkeypatch.setattr(httpx, "AsyncClient", _Recording)
+    monkeypatch.setattr(peer_reader, "client", fakes.stand_in(_handler, made))
     monkeypatch.setattr(es_ssl_helper, "get_httpx_verify", lambda: ctx)
     monkeypatch.setattr(leader, "get_redis", _no_redis)
     monkeypatch.setattr(agent_locations, "_get_host_public_ip", lambda: "")

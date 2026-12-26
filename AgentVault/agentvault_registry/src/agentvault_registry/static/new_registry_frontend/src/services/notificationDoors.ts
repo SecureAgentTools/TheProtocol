@@ -71,6 +71,8 @@ export function doorForNotification(e: NotifDoorInput): NotifDoor | null {
   // Security first — approvals are the phone's home turf.
   if (t === 'security.login_approval') return { path: '/pocket/approve-login' }
   if (t === 'security.spend_approval') return { path: '/pocket/approvals' }
+  // V0688 87-KS: whoever did not set the key up resets the agent's credentials first, and Pocket does that on the agent's sheet
+  if (t === 'security.agent_key_taken') return { path: '/pocket/agents' }
   if (t.startsWith('security.') || t.startsWith('account.')) return { path: '/pocket/approvals' }
 
   // Work record — the WORK modal lanes (A': ?work= opens it on the lane).

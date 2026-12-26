@@ -157,8 +157,9 @@ def hold(db, domains: Iterable[str], *, now=time.time, _tries: int = 0) -> Dict[
     two holds at once both stay. Returns the map kept. Raises on a database error: the caller answers it."""
     from sqlalchemy.exc import IntegrityError
     from ..database.models import SystemConfig
+    from ..database.row_locks import locking
     t = now()
-    row = db.query(SystemConfig).filter(SystemConfig.key == STORE_KEY).with_for_update().first()
+    row = locking(db, db.query(SystemConfig).filter(SystemConfig.key == STORE_KEY)).first()
     kept = _parse(row.value if row is not None else None)
     for item in domains:
         td = _norm(item)

@@ -111,13 +111,16 @@ def frame_row_among(rows: Iterable[Any], trust_domain: Any) -> Optional[Any]:
     return hits[0] if len(hits) == 1 else None
 
 
-def is_frame_twin(row: Any) -> bool:
-    """A row that is neither a frame/direct_peer nor an operator row but caches the frame's OWN signed card under its own trust
-    domain: the fan-out's twin of the frame, active or not."""
+def is_frame_twin(row: Any, rows: Iterable[Any]) -> bool:
+    """A row that is neither a frame/direct_peer nor an operator row, of a trust domain that has ONE active frame row, and whose name that frame
+    row answers to (by its own name, or by the registry name of its own signed card): the fan-out's twin of the frame, active or not. What
+    makes it the frame's twin is what the FRAME's row says, a row an administrator wrote and a card fetched from the frame itself; the card
+    the twin caches is its own word about itself and is never asked (a registry that publishes a card calling itself a frame is not its trust
+    domain's frame)."""
     if _ptype(row) in FRAME_ROW_TYPES + OPERATOR_ROW_TYPES:
         return False
-    card = _own_card(row)
-    return card is not None and card_is_frame(card)
+    frame = frame_row_among(rows, getattr(row, "trust_domain", None))
+    return frame is not None and _answers_to(frame, name_forms(getattr(row, "name", None)))
 
 
 def canonical_among(rows: List[Any], row: Any) -> Optional[Any]:
@@ -125,10 +128,8 @@ def canonical_among(rows: List[Any], row: Any) -> Optional[Any]:
     itself."""
     if row is None:
         return None
-    if is_frame_twin(row):
-        frame = frame_row_among(rows, getattr(row, "trust_domain", None))
-        if frame is not None:
-            return frame
+    if is_frame_twin(row, rows):
+        return frame_row_among(rows, getattr(row, "trust_domain", None))
     return row
 
 

@@ -396,7 +396,7 @@ async def test_a_return_gives_the_held_units_to_the_treasury_and_closes_the_orde
     assert out["status"] == "cancelled" and held.posts == []
     assert held.remits == [(seed.org, seed.agent, Decimal("9.75"), f"guild-{oid}-held-return")]
     assert (await _order_row(maker, oid))[0] == "cancelled"
-    assert [e for e, _a in await _events(maker, oid)] == ["xf_stage_retained", "held_payout_ending", "stage_returned"]
+    assert [e for e, _a in await _events(maker, oid)] == ["xf_stage_retained", "held_payout_ending", "stage_returned", "refunded"]
     # the rest of the bounty (the settle's fee) never left the escrow: the treasury gets it too, all 10, nothing twice
     assert [(d, Decimal(a), ref) for d, a, _o, ref in door.payouts] == [(seed.treasury, Decimal("0.25"), "held_return_rest")]
     assert sum(r[2] for r in held.remits) + sum(Decimal(a) for _d, a, _o, _r in door.payouts) == Decimal(10)
