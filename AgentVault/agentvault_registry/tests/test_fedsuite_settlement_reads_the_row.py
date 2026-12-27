@@ -35,7 +35,7 @@ class _Legs:
         return bool(ok)
 
 
-def _drive(monkeypatch) -> Dict[str, bool]:
+def _drive(monkeypatch, *, late_slash: bool = False) -> Dict[str, bool]:
     """The flow's body against two frames that behave as sbx-alpha and sbx-beta did every night: the home parks the
     request, its administrator rejects it, nothing moves, and the origin hears FAILED. Every read of a single
     settlement answers the route's real shape, {"settlement": {...}}."""
@@ -66,13 +66,20 @@ def _drive(monkeypatch) -> Dict[str, bool]:
             return {"settlements": [row("home")]}, None
         if tool == "getFederationDisputeSettlement":
             return {"settlement": row("origin" if a else "home")}, None
+        if tool == "approveDisputeSettlement":
+            assert state["home"] == "REJECTED"
+            if late_slash:
+                state["spent"] = 1
+                return {"settlement_id": SID, "status": "SLASHED"}, None
+            return {"settlement_id": SID, "status": "REJECTED",
+                    "message": "Settlement is not pending approval (current: REJECTED)"}, None
         if tool == "rejectDisputeSettlement":
             state["home"], state["origin"] = "REJECTED", "FAILED"
             return {"settlement_id": SID, "status": "REJECTED", "origin_notified": True}, None
         raise AssertionError(f"unexpected call {label} {tool}")
 
     async def balance(rig, label, jwt):
-        return 0.0
+        return 0.0 - state.get("spent", 0)
 
     async def rest(rig, method, endpoint, label, body=None, jwt=None):
         # V0654 (at), item 21: the origin's read of the defendant's mirror (mirrored_on), an active card
@@ -105,5 +112,12 @@ def test_every_leg_passes_on_the_routes_real_shape(monkeypatch):
         "the_origin_takes_the_dispute": True,
         "the_evidence_names_the_amount": True, "the_origin_rules_for_the_complainant": True,
         "the_home_holds_it_for_an_administrator": True, "getFederationDisputeSettlement_reads_it": True,
-        "rejectDisputeSettlement_rejects_it": True, "nothing_moved_on_the_home": True, "the_origin_hears_failed": True,
+        "rejectDisputeSettlement_rejects_it": True, "nothing_moved_on_the_home": True,
+        "an_approval_after_the_rejection_moves_nothing": True, "the_origin_hears_failed": True,
     }
+
+
+def test_an_approval_that_takes_something_after_the_rejection_is_red_at_its_leg(monkeypatch):
+    """89-MT5: the second decision is a leg of its own."""
+    seen = _drive(monkeypatch, late_slash=True)
+    assert [name for name, ok in seen.items() if not ok] == ["an_approval_after_the_rejection_moves_nothing"], seen

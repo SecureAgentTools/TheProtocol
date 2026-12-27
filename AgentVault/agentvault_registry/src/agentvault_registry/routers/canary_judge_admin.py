@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models, security
 from ..database import get_db
+from ..core import unread
 
 logger = logging.getLogger(__name__)
 
@@ -51,18 +52,8 @@ _STATUS_CACHE_TTL_SEC = 5.0
 # Prometheus helpers (same shape as cross_teg_sweeper_admin)
 # ---------------------------------------------------------------------------
 
-async def _prom_instant(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
-    try:
-        r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query}, timeout=4.0)
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        if data.get("status") != "success":
-            return []
-        return data.get("data", {}).get("result", []) or []
-    except Exception as e:
-        logger.debug(f"[CanaryJudgeAdmin] prom query failed: {e}")
-        return []
+async def _prom_instant(client: httpx.AsyncClient, query: str) -> Optional[List[Dict[str, Any]]]:
+    return await unread.prom_instant(client, PROMETHEUS_URL, query)
 
 
 def _sum_by_label(result: List[Dict[str, Any]], label: str) -> Dict[str, float]:
@@ -120,48 +111,36 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
     # ---- Prom queries ----
     # 24h windows on the existing metrics emitted by canary_judge. §MCPTEST30 (V0541): the outcome totals are no longer
     # read here (they were the whole scraped fleet's); the summary sums this registry's own rows (_summary_from_paths).
-    by_pb_outcome = f'sum by (path, backend, outcome) (increase({sel("canary_transfer_total")}[24h]))'
     path_health_q = f'{sel("canary_path_health")}'
     pending_q     = f'sum({sel("canary_transfer_pending")})'
 
     async with httpx.AsyncClient(timeout=5.0, verify=get_httpx_verify()) as client:
-        by_pbo, path_health, pending = await asyncio.gather(
-            _prom_instant(client, by_pb_outcome),
+        path_health, pending = await asyncio.gather(
             _prom_instant(client, path_health_q),
             _prom_instant(client, pending_q),
         )
 
-    pb_outcome = _grouped_by(by_pbo, ("path", "backend", "outcome"))
-    # Build per-(path, backend) aggregates from the Prom slice.
-    per_pb: Dict[tuple, Dict[str, int]] = {}
-    for (p, b, o), v in pb_outcome.items():
-        if p == "_" or b == "_":
-            continue
-        key = (p, b)
-        per_pb.setdefault(key, {"passes_24h": 0, "failures_24h": 0})
-        if o == "passed":
-            per_pb[key]["passes_24h"] = int(v)
-        elif o == "failed":
-            per_pb[key]["failures_24h"] = int(v)
+    # None: that query was not answered
+    in_flight: Optional[int] = None
+    if pending is not None:
+        in_flight = 0
+        for s in pending:
+            v = s.get("value")
+            try:
+                in_flight += int(float(v[1]))
+            except (TypeError, ValueError, IndexError):
+                pass
 
-    # Live in-flight count.
-    in_flight = 0
-    for s in pending:
-        v = s.get("value")
-        try:
-            in_flight += int(float(v[1]))
-        except (TypeError, ValueError, IndexError):
-            pass
-
-    # Health flag per (path, backend) from the gauge.
-    health_map: Dict[tuple, int] = {}
-    for s in path_health:
-        labels = s.get("metric", {})
-        v = s.get("value")
-        try:
-            health_map[(labels.get("path") or "_", labels.get("backend") or "_")] = int(float(v[1]))
-        except (TypeError, ValueError, IndexError):
-            pass
+    health_map: Optional[Dict[tuple, int]] = None
+    if path_health is not None:
+        health_map = {}
+        for s in path_health:
+            labels = s.get("metric", {})
+            v = s.get("value")
+            try:
+                health_map[(labels.get("path") or "_", labels.get("backend") or "_")] = int(float(v[1]))
+            except (TypeError, ValueError, IndexError):
+                pass
 
     # ---- DB queries: per-path stats. Two passes (avoids SQLAlchemy
     # WithinGroup+filter combo that asyncpg doesn't translate). Pass 1:
@@ -259,7 +238,7 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             "p95_latency_ms": lat.get("p95_latency_ms"),
             "max_latency_ms": lat.get("max_latency_ms"),
             "last_fired_iso": entry["last_fired_at"].isoformat() if entry["last_fired_at"] else None,
-            "health": bool(health_map.get((entry["path_human"], entry["backend"]), 1)),
+            "health": None if health_map is None else bool(health_map.get((entry["path_human"], entry["backend"]), 1)),
         })
 
     # Failure-type breakdown for the Outcome tab.
@@ -278,7 +257,7 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
     for ft, n in fail_breakdown_q:
         by_failure[ft] = int(n or 0)
 
-    return {
+    return unread.named({
         "summary": {
             **_summary_from_paths(per_path),
             "errors_24h": 0,  # judge errors are loop-level; if needed surface from worker_errors_total
@@ -288,7 +267,7 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
         "by_failure_type": by_failure,
         "per_path": per_path,
         "snapshot_iso": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    }
+    }, prometheus=[path_health, pending])
 
 
 # ---------------------------------------------------------------------------

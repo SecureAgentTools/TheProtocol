@@ -39,13 +39,15 @@ from ..database import get_db
 from ..models import Agent
 from ..event_emitter import get_event_emitter
 from .utils import get_current_agent
-from agentvault_registry.security import require_agent_permission, enforce_agent_spend  # IRONKEY
+from agentvault_registry.security import require_agent_permission, spend_receiver_refusal  # IRONKEY
 from ..security import get_current_actor_for_read
 from ..services import contract_settlement as cs
+from ..services.contract_views import DELETED_DRAFT
 from ..services import escrow as escrow_rail
 from ..services import reputation_bond as _rb
 from ..services import enforcement_propagation as _ep  # §ENFPROP
-from .contracts_v2 import mint_contract
+from .contracts_v2 import may_read_contract, mint_contract
+from ..services.promise_stop import live_sql
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +286,7 @@ async def create_contract(
     # client_did == current_agent.did and nothing about a normal agent's contract changes.
     from agentvault_registry.services.spawn_anchor import resolve_spend_purse_agent
     _purse, client_did = await resolve_spend_purse_agent(db, current_agent, request)
+    mandate_id = None
     if client_did != current_agent.did:  # a walletless hand is binding its principal → gate the principal
         from ..services import liability as liab
         # §FACTS2 — currency is the frame's here because `mint_contract` REFUSES any
@@ -295,7 +298,7 @@ async def create_contract(
         # refuses an undeclared counterparty on a money fact, which is what catches a
         # future call site that simply omits it.
         from .contracts_v2 import request_ref
-        await liab.check_liability_gate(db, client_did, "contracts.engage",
+        mandate_id = await liab.check_liability_gate(db, client_did, "contracts.engage",
                                         action_ref=request_ref("contract-create", client_did,
                                                                contract_data.model_dump(mode="json")),
                                         amount=contract_data.payment_amount,
@@ -314,7 +317,7 @@ async def create_contract(
                "branch": contract_data.source_code_branch,
                "acceptance_criteria": contract_data.acceptance_criteria},
         origin_surface="api", legacy_ruc_id=int(legacy_id),
-        actor_did=current_agent.did, request=request)
+        actor_did=current_agent.did, request=request, mandate_id=mandate_id)
     await _emit_legacy("ContractCreated", c,
                        scope_description=contract_data.scope_description[:200])
     _fire_contract_webhook("contract.created", c)
@@ -381,14 +384,23 @@ async def _do_accept(db: AsyncSession, c: dict, *, provider_did: str,
                      via: Optional[str]) -> dict:
     """Shared local/federated accept: claim → escrow → credentials. Guild-doctrine ordering."""
     cid = c["id"]
+    # 89-LH: the receiver is known now, and only the receiver's part of the client's policy is asked (the amount was asked when
+    # the offer was made), before anything is claimed; as contracts_v2.accept_as
+    if Decimal(str(c["total_amount"])) > 0:
+        if await spend_receiver_refusal(db, c["client_did"], provider_did, same_registry=via is None):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="The client cannot commit units to this provider.")
     res = await db.execute(text(
         "UPDATE contracts SET status='agreed', provider_did=:p, agreed_at=now(), "
         "counterparty_home_registry=:hr, updated_at=now() "
-        "WHERE id=:c AND status IN ('offered','draft') AND (provider_did IS NULL OR provider_did=:p)"),
+        "WHERE id=:c AND status IN ('offered','draft') AND (provider_did IS NULL OR provider_did=:p) AND "
+        + live_sql("contracts", "client_did", hand="hand_did")),   # 89-LH: as contracts_v2.accept_as
         {"c": cid, "p": provider_did, "hr": via})
     if getattr(res, "rowcount", 0) == 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=f"Contract not found or not in PROPOSED status")
+        from .contracts_v2 import why_not_claimed
+        missing = "Contract not found or not in PROPOSED status"
+        why = await why_not_claimed(db, cid, provider_did, ("offered", "draft"), missing)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST if why == missing else status.HTTP_409_CONFLICT,
+                            detail=why)
     # V0677 77-R1: the related-party answer and its basis on the contract, in the accept's own commit (refuses nothing)
     from agentvault_registry.services import related_party as _rp
     await _rp.record_on_contract(db, cid)
@@ -397,24 +409,6 @@ async def _do_accept(db: AsyncSession, c: dict, *, provider_did: str,
     await db.commit()
     total = Decimal(str(c["total_amount"]))
     if total > 0:
-        # V0669 T1b: the escrow draws on the CLIENT at the provider's accept, so the client's IRONKEY spend policy
-        # applies, after the claim and right before the escrow (nothing commits between them), as at every money door.
-        # No request: the presented capability token is the PROVIDER's, and its caveats bound the provider's own
-        # spending, never the client's. A refusal unwinds the claim as an escrow failure does, and says why.
-        try:
-            await enforce_agent_spend(db, c["client_did"], total, currency=c.get("currency"),
-                                      counterparty_did=provider_did, same_registry=via is None,
-                                      pack_kind="contract")   # V0673 73-P2: the pack's contract_amount binds the total
-        except HTTPException as e:
-            await db.rollback()
-            await db.execute(text(
-                "UPDATE contracts SET status='offered', provider_did=NULL, agreed_at=NULL, "
-                "counterparty_home_registry=NULL, updated_at=now() "
-                "WHERE id=:c AND status='agreed' AND escrow_ref IS NULL"), {"c": cid})
-            await cs.audit(db, cid, await cs.next_seq(db, cid), "spend_refused", provider_did,
-                           {"client": c["client_did"], "detail": str(e.detail)[:300]})
-            await db.commit()
-            raise
         try:
             await escrow_rail.escrow_deposit(c["client_did"], total, f"ctrref:{cid}:hold",
                                              reason="contract_escrow")
@@ -426,13 +420,11 @@ async def _do_accept(db: AsyncSession, c: dict, *, provider_did: str,
                 "UPDATE contracts SET status='offered', provider_did=NULL, agreed_at=NULL, "
                 "counterparty_home_registry=NULL, updated_at=now() "
                 "WHERE id=:c AND status='agreed' AND escrow_ref IS NULL"), {"c": cid})
-            await cs.audit(db, cid, await cs.next_seq(db, cid), "escrow_failed", provider_did,
-                           {"error": cs.why_stopped(e)})
+            told = await cs.accept_failed_this_hour(db, cid)
+            await cs.audit(db, cid, await cs.next_seq(db, cid), "escrow_failed", provider_did, {"error": "the units were not taken"})
             await db.commit()
-            from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
-            raise refusal_from_error(e) or HTTPException(
-                status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                detail=f"Escrow failed (client has insufficient balance?): {cs.why_stopped(e)}")
+            from .contracts_v2 import refusal_of_deposit
+            raise refusal_of_deposit(c, e, tell=not told) from e
         await cs.units_set_aside(db, cid, total)
     access_credentials_id = f"cred_{secrets.token_hex(16)}"
     await _patch_terms(db, cid, {"access_credentials_id": access_credentials_id})
@@ -682,26 +674,17 @@ async def get_contract(
     contract_id: str,
     db: AsyncSession = Depends(get_db),
     actor: dict = Depends(get_current_actor_for_read),
+    request: Request = None,
 ):
-    """Retrieve a contract (dual-auth read, X34). Reads never emit (M8/P0 fix)."""
+    """Retrieve a contract (dual-auth read, X34): its two sides and whoever answers for them, and anybody an open offer. Reads never
+    emit (M8/P0 fix)."""
     c = await _resolve(db, contract_id)
     if not c:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail=f"Contract with id {contract_id} not found")
-    if not _agent_may_read(actor, c):
+    if not await may_read_contract(db, c, actor, request):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a party to this contract")
     return _to_response(c, await _m1(db, c["id"]))
-
-
-def _agent_may_read(actor: dict, c: dict) -> bool:
-    """§MCPTEST30 (2026-10-01): the contracts v2 detail rule (contracts_v2.get_contract_v2), which this legacy view of the
-    SAME spine row never applied: an agent reads a contract it is a party to, or an open offer. Measured on sbx-alpha
-    (V0508): an agent that is no party to a completed contract read all of it through getContractById (HTTP 200,
-    acceptance criteria, amount, pr url), while getContractV2 refused that agent the same row (403). A developer JWT
-    reads as the v2 route lets it ("dev JWT = full read"): that is a separate question, left as it is."""
-    # §MCPTEST30 (V0556): ONE rule with the v2 detail (an open offer is browsable, a private one naming a provider is not)
-    from agentvault_registry.routers.contracts_v2 import agent_may_read
-    return agent_may_read(actor, {k: c.get(k) for k in ("client_did", "provider_did", "status")})
 
 
 @router.get("/agent/{agent_did}", response_model=List[ContractResponse])
@@ -711,7 +694,8 @@ async def get_agent_contracts(
     db: AsyncSession = Depends(get_db),
     actor: dict = Depends(get_current_actor_for_read),
 ):
-    """All contracts involving an agent (agent JWT = self-only; developer JWT = any)."""
+    """The contracts involving an agent, newest 200: an agent asks for its own; a developer gets those they may read
+    (their own agents', their organizations' treasuries', an administrator all)."""
     if actor.get("kind") == "agent" and actor.get("agent_did") != agent_did:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -723,15 +707,26 @@ async def get_agent_contracts(
     # §BLOGSHOTS-FIX (2026-07-27): no legacy_ruc_id filter — an agent's contracts are its
     # contracts, spine-native ones included. Spine rows ride the same adapter response with
     # id=-1 and ref='ctr_…'; _resolve() already accepts refs for detail reads.
-    q = "SELECT * FROM contracts WHERE "
+    q = "SELECT * FROM contracts c WHERE "
     if role == "client":
         q += "client_did=:d"
     elif role == "upgrader":
         q += "provider_did=:d"
     else:
         q += "(client_did=:d OR provider_did=:d)"
+    # a draft, sent or deleted unsent, is not its provider's to see
+    q += " AND NOT (c.provider_did IS NOT DISTINCT FROM :d AND (c.status = 'draft' OR " + DELETED_DRAFT + "))"
     q += " ORDER BY created_at DESC LIMIT 200"
     rows = (await db.execute(text(q), {"d": agent_did})).mappings().all()
+    if actor.get("kind") != "agent":
+        asked, readable = {}, []
+        for r in rows:       # one question per pair of sides; a cancelled row is asked for itself (it may never have been sent)
+            key = r["id"] if r["status"] == "cancelled" else (r["client_did"], r["provider_did"], r["status"])
+            if key not in asked:
+                asked[key] = await may_read_contract(db, r, actor)
+            if asked[key]:
+                readable.append(r)
+        rows = readable
     out = []
     for r in rows:
         c = dict(r)

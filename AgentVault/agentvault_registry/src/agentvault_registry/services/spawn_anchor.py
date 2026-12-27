@@ -104,7 +104,7 @@ async def _walk_to_wallet_holder(db: AsyncSession, start_did: Optional[str]) -> 
     return None
 
 
-async def resolve_spend_purse_agent(db: AsyncSession, acting_agent, request) -> Tuple[Any, str]:
+async def resolve_spend_purse_agent(db: AsyncSession, acting_agent, request, record: bool = True) -> Tuple[Any, str]:
     """Resolve the MONEY-LEG funding account for a spend.
 
     Returns ``(purse_agent, purse_did)``. The default — and the result whenever the
@@ -112,6 +112,9 @@ async def resolve_spend_purse_agent(db: AsyncSession, acting_agent, request) -> 
     is ``(acting_agent, acting_agent.did)``: the acting agent funds its own spend exactly
     as today. Only an anchored child presenting its anchored birth token is redirected to
     the wallet-holding ancestor. Fail-CLOSED and never raises.
+
+    `record=False` (89-PF: a caller that only asks WHO pays, ahead of the spend that will itself record the attribution) leaves out the
+    liability evidence row a redirect writes; everything else is the same.
     """
     try:
         if not anchor_enabled():
@@ -142,6 +145,8 @@ async def resolve_spend_purse_agent(db: AsyncSession, acting_agent, request) -> 
         # with zero handler edits. record_hand_action is gated by LIABILITY_MODE + never raises +
         # never poisons this money-leg txn (savepoint-isolated evidence write).
         try:
+            if not record:
+                return purse, purse_did
             _action = getattr(getattr(request, "url", None), "path", None) or "spend"
             from agentvault_registry.services import liability as _liab
             await _liab.record_hand_action(db, principal_did=purse_did, hand_did=acting_agent.did,

@@ -53,6 +53,8 @@ export const PROBE_FAMILIES: readonly ProbeFamily[] = [
   family('achievements', 'Achievements', 'An achievement nobody reached pays nothing: the catalog holds no entry that pays.'),
   family('mcp_protocol', 'MCP protocol', 'The MCP server\'s own protocol answers as the specification says.'),
   family('mcp_tester', 'Tester censuses', 'The tester\'s own censuses: credentials handed out, result shapes, database headroom.'),
+  // 89-MT12: a flow the guard did not start leaves one row `flow: <name>`, not measured, with the reason (flow_guard.ROW_PREFIX)
+  family('flow', 'Flows not started', 'A flow that makes accounts or moves units starts only where the registry states it is a sandbox; each row here names one that did not start, and why.'),
 ]
 
 const BY_ID: ReadonlyMap<string, ProbeFamily> = new Map(PROBE_FAMILIES.map((f) => [f.id, f]))

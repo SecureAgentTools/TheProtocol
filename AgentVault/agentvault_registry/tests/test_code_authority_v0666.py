@@ -134,7 +134,7 @@ def _ungated(app, router):
 
 def test_every_mutating_route_of_the_rail_refuses_on_a_registry_that_does_not_govern(monkeypatch, other_registry):
     monkeypatch.setenv("CODE_DISTRIBUTIONS_ENABLED", "true")          # the line routes answer 404 while their own switch is off: the census must reach them
-    app, route = _app(monkeypatch, lambda db, agent=None: cc.DbStore(db, agent))
+    app, route = _app(monkeypatch, lambda db, agent=None, request=None: cc.DbStore(db, agent))
     muts = _mutating(route.router)
     assert len(muts) >= 13, f"the census found only {len(muts)} mutating routes: it reads the router, so a smaller number means the router changed"
     assert {r.path for r in muts} >= {"/api/v1/code-changes/{cid}/code-distribution-vote", "/api/v1/code-changes/{cid}/code-distribution-veto",
@@ -148,7 +148,7 @@ def _dist_app(monkeypatch):
     from agentvault_registry.routers import code_distributions as route
     from agentvault_registry.security import get_current_developer
 
-    monkeypatch.setattr(cc, "store_for", lambda db, agent=None: cc.DbStore(db, agent))
+    monkeypatch.setattr(cc, "store_for", lambda db, agent=None, request=None: cc.DbStore(db, agent))
     app = FastAPI()
     app.include_router(route.router)
 
@@ -187,20 +187,20 @@ def test_with_their_switch_off_the_organization_lines_answer_not_found_and_write
 
 
 def test_the_census_finds_a_route_added_without_the_gate(monkeypatch, other_registry):
-    app, route = _app(monkeypatch, lambda db, agent=None: cc.DbStore(db, agent))
+    app, route = _app(monkeypatch, lambda db, agent=None, request=None: cc.DbStore(db, agent))
 
     @route.router.post("/api/v1/code-changes/{cid}/rogue")
     async def rogue(cid: str):                          # a new write route that forgot the gate
         return {"ok": True}
     try:
-        app2, route2 = _app(monkeypatch, lambda db, agent=None: cc.DbStore(db, agent))
+        app2, route2 = _app(monkeypatch, lambda db, agent=None, request=None: cc.DbStore(db, agent))
         assert ("POST", "/api/v1/code-changes/{cid}/rogue", 200) in _ungated(app2, route2.router)
     finally:
         route.router.routes[:] = [r for r in route.router.routes if getattr(r, "path", "") != "/api/v1/code-changes/{cid}/rogue"]
 
 
 def test_the_refusal_is_the_one_sentence_with_the_link(monkeypatch, other_registry):
-    app, _ = _app(monkeypatch, lambda db, agent=None: cc.DbStore(db, agent))
+    app, _ = _app(monkeypatch, lambda db, agent=None, request=None: cc.DbStore(db, agent))
     r = _call(app, "POST", "/api/v1/code-changes", BODY)
     assert r.status_code == 403 and r.json() == {"code": "code_change_not_governed_here",
                                                   "detail": "Code changes are governed on eu; open them there: https://eu.theprotocol.cloud"}
@@ -210,7 +210,7 @@ def test_the_refusal_is_the_one_sentence_with_the_link(monkeypatch, other_regist
 
 def test_reads_still_answer_on_a_registry_that_does_not_govern(monkeypatch, other_registry):
     store = FakeStore()
-    app, _ = _app(monkeypatch, lambda db, agent=None: store)
+    app, _ = _app(monkeypatch, lambda db, agent=None, request=None: store)
     assert _call(app, "GET", "/api/v1/code-changes").status_code == 200
     a = _call(app, "GET", "/api/v1/code-changes-authority")
     assert a.status_code == 200 and a.json()["self"] is False and a.json()["sentence"].startswith(SENTENCE_START)
@@ -218,7 +218,7 @@ def test_reads_still_answer_on_a_registry_that_does_not_govern(monkeypatch, othe
 
 def test_the_authority_route_is_not_swallowed_by_the_record_route(monkeypatch, governing_registry):
     store = FakeStore()
-    app, _ = _app(monkeypatch, lambda db, agent=None: store)
+    app, _ = _app(monkeypatch, lambda db, agent=None, request=None: store)
     r = _call(app, "GET", "/api/v1/code-changes-authority")
     assert r.status_code == 200 and r.json()["self"] is True and r.json()["sentence"] is None
 

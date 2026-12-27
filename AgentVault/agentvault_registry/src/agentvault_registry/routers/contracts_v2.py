@@ -22,9 +22,9 @@ import logging
 import os
 import secrets
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Security, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security, status
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,7 +33,7 @@ from agentvault_registry import models
 from agentvault_registry.database import get_db
 from agentvault_registry.security import (
     admin_credential, get_current_agent, get_current_developer, get_current_actor_for_read,
-    require_admin_flag, require_agent_permission, enforce_agent_spend,
+    require_admin_flag, require_agent_permission, RECEIVER_LATER, enforce_agent_spend, spend_receiver_refusal,
 )
 from agentvault_registry.services import escrow
 from agentvault_registry.services import contract_settlement as cs
@@ -41,7 +41,12 @@ from agentvault_registry.services import liability as liab
 from agentvault_registry.services import reputation_bond as _rb
 from agentvault_registry.services import enforcement_propagation as _ep  # §ENFPROP
 from agentvault_registry.services import owner_reads  # V0658 (q): reading follows ownership
+from agentvault_registry.services.promise_stop import CANNOT, live_sql, presented_permit_id, revoked_under
 from agentvault_registry.services import related_party  # 78-CF: a relation is the parties' and an admin's (withhold)
+from agentvault_registry.services import contract_views  # V0689 89-CS: parts, paid, held, turn and the lists
+from agentvault_registry.services import track_record
+from agentvault_registry.services import work_items
+from agentvault_registry.services import payout_outcome as po   # V0689 89-NT: what a lost answer proves
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
 logger = logging.getLogger(__name__)
@@ -112,6 +117,17 @@ def _validate_terms(terms: Optional[dict]) -> Optional[dict]:
     return terms
 
 
+async def _require_readable_there(db: AsyncSession, cid: str) -> None:
+    """V0689 89-CS: a provider on another registry reads an offer from a copy of it. Terms the copy cannot carry could be accepted
+    unread, so such an offer is not sent: 422, and nothing of this transaction stays."""
+    block = await contract_views.agreed_of(db, cid)
+    if block is None or block.get("terms_at_home"):
+        await db.rollback()
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="These terms are too large to reach a provider on another registry, which could then accept what it cannot "
+                                   "read. Shorten them, or attach long documents as links. Nothing was sent.")
+
+
 # ── the shared minting core (used by create / engage / templates.instantiate / RUC adapter) ──
 
 async def mint_contract(
@@ -126,14 +142,17 @@ async def mint_contract(
     fee_bps: Optional[int] = None, legacy_ruc_id: Optional[int] = None,
     counterparty_home_registry: Optional[str] = None,
     actor_did: Optional[str] = None, request: Optional[Request] = None,
+    mandate_id: Optional[str] = None,
     enforce_spend: bool = True,
     milestone_tests: Optional[Dict[int, dict]] = None,
+    room_id: Optional[str] = None,
 ) -> dict:
     """Validate + insert a contract with its milestones (I-C6: Σ == total). NO money moves here —
     escrow fires at accept (I-C4). The IRONKEY spend caveat fires HERE for client-authored offers
     (the client is the actor committing the amount).
     V0677 77-A10: `milestone_tests` ({seq: agreement}, a template's tests: routers/contract_templates.instantiate_template) are
-    recorded on the new contract's milestones before it is committed, so no accept can come before them; a refused one mints nothing."""
+    recorded on the new contract's milestones before it is committed, so no accept can come before them; a refused one mints nothing.
+    V0689 89-OC: `room_id`, the chat its card stands in (checked by the caller, `_card_room`), written with the contract."""
     from agentvault_registry.input_validators import validate_safe_text
     title = validate_safe_text(title, "title")[:200]
     if not title.strip():
@@ -169,8 +188,12 @@ async def mint_contract(
                             detail=f"milestone amounts must sum EXACTLY to total_amount ({msum} != {total})")
 
     if enforce_spend and total > 0:
+        local = (await db.execute(text("SELECT 1 FROM agents WHERE did = :d"), {"d": provider_did})).first() is not None \
+            if provider_did else None
+        # an open offer has no receiver yet and may be taken from another registry: the policy's receiver part is asked at
+        # the accept (accept_as)
         await enforce_agent_spend(db, client_did, total, currency=ccy,
-                                  counterparty_did=provider_did, request=request,
+                                  counterparty_did=provider_did or RECEIVER_LATER, same_registry=local, request=request,
                                   pack_kind="contract")   # V0673 73-P2: the pack's contract_amount binds the total
 
     cid = "ctr_" + secrets.token_hex(12)
@@ -195,15 +218,19 @@ async def mint_contract(
         INSERT INTO contracts (id, legacy_ruc_id, contract_type, origin_surface, origin_ref,
             client_did, provider_did, title, terms, currency, total_amount, fee_bps,
             template_version_id, template_royalty_bps, template_price_paid,
-            status, deadline, offer_expires_at, counterparty_home_registry, updated_at)
+            status, deadline, offer_expires_at, counterparty_home_registry, mandate_id, permit_id, hand_did, updated_at)
         VALUES (:id,:lr,:ct,:os,:orf,:cd,:pd,:t,CAST(:tm AS JSONB),:cy,:ta,:fb,:tv,:tr,:tp,
-                :st,:dl,:oe,:hr, now())
+                :st,:dl,:oe,:hr,:mn,:pm,:hd, now())
     """), {"id": cid, "lr": legacy_ruc_id, "ct": contract_type, "os": origin_surface,
            "orf": origin_ref, "cd": client_did, "pd": provider_did, "t": title,
            "tm": json.dumps(terms) if terms is not None else None, "cy": ccy, "ta": total,
            "fb": _fee_bps() if fee_bps is None else max(0, min(2000, int(fee_bps))),
            "tv": template_version_id, "tr": template_royalty_bps, "tp": template_price_paid,
-           "st": st, "dl": deadline, "oe": offer_expires, "hr": counterparty_home_registry})
+           "st": st, "dl": deadline, "oe": offer_expires, "hr": counterparty_home_registry,
+           "mn": mandate_id, "pm": presented_permit_id(request),
+           "hd": actor_did if actor_did and actor_did != client_did else None})   # 89-LH: a hand that committed for the client
+    if room_id:
+        await db.execute(text("UPDATE contracts SET announce_conversation_id = :r WHERE id = :c"), {"r": room_id, "c": cid})
     for m in norm:
         await db.execute(text("""
             INSERT INTO contract_milestones (id, contract_id, seq, title, terms, amount, due_at)
@@ -214,7 +241,7 @@ async def mint_contract(
                    {"origin": origin_surface, "type": contract_type, "total": str(total),
                     "currency": ccy, "milestones": len(norm), "provider": provider_did})
     if st == "offered":
-        await cs.audit(db, cid, 2, "offered", actor_did or client_did, {})
+        await cs.audit(db, cid, 2, "offered", actor_did or client_did, {"card": 1})      # V0689 89-OC: it gets a card
     for seq, doc in sorted((milestone_tests or {}).items()):
         from agentvault_registry.services import acceptance as _acc
         try:
@@ -222,6 +249,8 @@ async def mint_contract(
         except _acc.AcceptanceRefusal as e:
             await db.rollback()
             raise HTTPException(status_code=e.status_code, detail=f"{e.code}: milestone {seq}: {e.sentence}") from None
+    if st == "offered" and counterparty_home_registry:
+        await _require_readable_there(db, cid)
     await db.commit()
 
     c = await cs.load_contract(db, cid)
@@ -254,6 +283,9 @@ class ContractCreateIn(BaseModel):
     deadline_seconds: Optional[int] = Field(None, ge=60, le=366 * 86400)
     offer_expires_seconds: Optional[int] = Field(None, ge=60, le=366 * 86400)
     draft: bool = False
+    room_id: Optional[str] = Field(None, max_length=36, description="The chat its card is shown in: a room or conversation "
+                                   "you may post in; the offer names its provider, who takes part in it too. Without it "
+                                   "the card stands in your direct chat with the provider, if there is one.")
 
 
 class SubmitIn(BaseModel):
@@ -266,6 +298,20 @@ class ReleaseIn(BaseModel):
 
 class RejectIn(BaseModel):
     reason: Optional[str] = Field(None, max_length=500)
+
+
+class ReasonIn(BaseModel):
+    """An act the other side has to be told the why of."""
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class DisputeIn(BaseModel):
+    """What happened: it becomes the dispute's first evidence."""
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+class CancelIn(BaseModel):
+    reason: Optional[str] = Field(None, max_length=500, description="Why, for the contract's events")
 
 
 class ResolveIn(BaseModel):
@@ -289,6 +335,20 @@ class EngageIn(BaseModel):
     # card into it. DEFAULT OFF (Commander's call): an offer is a decision, and
     # so is the conversation. Nothing else about the offer changes.
     open_thread: bool = False
+    room_id: Optional[str] = Field(None, max_length=36, description="The chat the contract's card is shown in: a room or "
+                                   "conversation you may post in, and the agent engaged takes part in it too.")
+
+
+async def _card_room(db: AsyncSession, room_id: Optional[str], agent, provider: Optional[str]) -> Optional[str]:
+    """V0689 89-OC: the room an offer names for its card, or None; 422 with the reason when the caller may not post there, or when the
+    one the offer names (`provider`) does not take part in that room."""
+    room = (room_id or "").strip() or None
+    if room:
+        from agentvault_registry.services import contract_live_card
+        why = await contract_live_card.room_refusal(db, room, agent.did, getattr(agent, "name", None), provider)
+        if why:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"room_id: {why}")
+    return room
 
 
 # ── lifecycle ────────────────────────────────────────────────────────────────────────────────
@@ -394,12 +454,14 @@ async def create_contract_v2(body: ContractCreateIn, request: Request,
             counterparty_home, _reason = await _foreign_contract_home(db, _src, _src_name)
             if not counterparty_home:
                 raise HTTPException(status.HTTP_409_CONFLICT, detail=_reason)
+    room = await _card_room(db, body.room_id, agent, body.provider_did)
     client_did = await _party_of_record(db, agent, request)
     total = _dec(body.total_amount, "total_amount")
+    mandate_id = None
     if client_did != agent.did:  # a walletless hand is binding its principal: the principal is gated (legacy create)
-        await liab.check_liability_gate(db, client_did, "contracts.engage",
+        mandate_id = await liab.check_liability_gate(db, client_did, "contracts.engage",
                                         action_ref=request_ref("contract-create", client_did,
-                                                               {**body.model_dump(mode="json"),
+                                                               {**body.model_dump(mode="json", exclude={"room_id"}),
                                                                 "total_amount": str(total)}),
                                         amount=total, currency=_FRAME_CCY,   # mint_contract refuses any other
                                         counterparty_did=body.provider_did, acting_hand_did=agent.did,
@@ -412,7 +474,7 @@ async def create_contract_v2(body: ContractCreateIn, request: Request,
         provider_did=body.provider_did, deadline_seconds=body.deadline_seconds,
         offer_expires_seconds=body.offer_expires_seconds, draft=body.draft,
         origin_surface="direct", counterparty_home_registry=counterparty_home,
-        actor_did=agent.did, request=request)
+        actor_did=agent.did, request=request, mandate_id=mandate_id, room_id=room)
     return _contract_out(c)
 
 
@@ -425,12 +487,20 @@ async def offer_contract(cid: str, request: Request = None, agent: models.Agent 
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the client can offer")
     cs.refuse_mirrored(c)      # V0686 86-MR
     ttl = int(os.getenv("CONTRACT_OFFER_TTL_DAYS", "30")) * 86400
+    # 89-LH: publishing is the commitment: asked as at accept, and whoever publishes for the client is the hand the offer keeps
     res = await db.execute(text(
-        "UPDATE contracts SET status='offered', offer_expires_at=now() + make_interval(secs => :t), "
-        "updated_at=now() WHERE id=:c AND status='draft'"), {"c": cid, "t": ttl})
+        "UPDATE contracts SET status='offered', hand_did=:h, offer_expires_at=now() + make_interval(secs => :t), "
+        "updated_at=now() WHERE id=:c AND status='draft' AND " + live_sql("contracts", "client_did")),
+        {"c": cid, "t": ttl, "h": agent.did if agent.did != c["client_did"] else None})
     if getattr(res, "rowcount", 0) == 0:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}, not draft")
-    await cs.audit(db, cid, await cs.next_seq(db, cid), "offered", agent.did, {})
+        if c["status"] != "draft":
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}, not draft")
+        if await revoked_under(db, c.get("mandate_id"), c.get("permit_id")):
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="What this draft was made under was revoked. Make a new one.")
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=CANNOT)
+    await cs.audit(db, cid, await cs.next_seq(db, cid), "offered", agent.did, {"card": 1})
+    if c.get("counterparty_home_registry"):
+        await _require_readable_there(db, cid)
     await db.commit()
     c = await cs.load_contract(db, cid)
     cs.emit("ContractOffered", cid, {"client": c["client_did"], "total": str(c["total_amount"])})
@@ -484,6 +554,12 @@ async def accept_as(db: AsyncSession, cid: str, provider_did: str) -> dict:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="This offer names a different provider")
     cs.refuse_mirrored(c)      # V0686 86-MR
     was_open = c["provider_did"] is None
+    # 89-LH: the receiver is known now: an open offer passed its gate without one, and a policy may have changed since a
+    # named one passed. Asked before anything is claimed; the provider is told no more than that the client cannot.
+    if Decimal(str(c["total_amount"])) > 0:
+        local = (await db.execute(text("SELECT 1 FROM agents WHERE did = :d"), {"d": provider_did})).first() is not None
+        if await spend_receiver_refusal(db, c["client_did"], provider_did, same_registry=local):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail="The client cannot commit units to this provider.")
     # V0688 87-TC: a provider homed on a frame of a partner root. The room for ALL its milestones is kept on its home ledger before anything is
     # claimed (that ledger is dialled), and opened in the claim's own transaction: without room there is no contract and nothing is set aside.
     from agentvault_registry.services import contract_cross_root as _cx
@@ -493,12 +569,14 @@ async def accept_as(db: AsyncSession, cid: str, provider_did: str) -> dict:
             await rooms.ask(cid, await _cx.milestone_amounts(db, cid), payee_did=provider_did, actor_did=provider_did,
                             nothing="Nothing was agreed and nothing was set aside.")
         # CLAIM offered→agreed FIRST (guarded+committed) — only one accepter wins; money moves after.
+        # 89-LH: the same statement asks the client's living row and what the offer was made under: a stop between offer and
+        # accept takes nothing, the offer stays, and the provider is told no more than that the client cannot
         res = await db.execute(text(
             "UPDATE contracts SET status='agreed', provider_did=:p, agreed_at=now(), updated_at=now() "
-            "WHERE id=:c AND status='offered' AND (provider_did IS NULL OR provider_did=:p)"),
-            {"c": cid, "p": provider_did})
+            "WHERE id=:c AND status='offered' AND (provider_did IS NULL OR provider_did=:p) AND "
+            + live_sql("contracts", "client_did", hand="hand_did")), {"c": cid, "p": provider_did})
         if getattr(res, "rowcount", 0) == 0:
-            raise HTTPException(status.HTTP_409_CONFLICT, detail="Offer is no longer open")
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=await why_not_claimed(db, cid, provider_did, ("offered",)))
         # V0677 77-R1: the related-party answer and its basis on the contract, in the accept's own commit (refuses nothing)
         from agentvault_registry.services import related_party as _rp
         await _rp.record_on_contract(db, cid)
@@ -523,14 +601,34 @@ async def accept_as(db: AsyncSession, cid: str, provider_did: str) -> dict:
                 "ELSE provider_did END, agreed_at=NULL, cross_root=NULL, updated_at=now() "
                 "WHERE id=:c AND status='agreed' AND escrow_ref IS NULL"),
                 {"c": cid, "open": was_open})
-            await cs.audit(db, cid, await cs.next_seq(db, cid), "escrow_failed", provider_did,
-                           {"error": cs.why_stopped(e)})
+            told = await cs.accept_failed_this_hour(db, cid)
+            await cs.audit(db, cid, await cs.next_seq(db, cid), "escrow_failed", provider_did, {"error": "the units were not taken"})
             await db.commit()
-            from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
-            raise refusal_from_error(e) or HTTPException(
-                status.HTTP_402_PAYMENT_REQUIRED, detail=f"Escrow failed (client has insufficient balance?): {cs.why_stopped(e)}")
+            raise refusal_of_deposit(c, e, tell=not told) from e
         await cs.units_set_aside(db, cid, total)
     return await cs.announce_accept(db, cid)
+
+
+def refusal_of_deposit(c: dict, e: BaseException, *, tell: bool = True) -> HTTPException:
+    """89-LH: what the provider reads when the client's units are proven not to have been taken. The ledger's reason is the
+    client's own: its owner is told it, the provider only that the client cannot (409 stopped or held, 402 otherwise). The
+    ledger's gate (503, nothing of the client's) is passed on as it came."""
+    from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
+    refusal = refusal_from_error(e)
+    if refusal is not None:
+        return refusal
+    if tell:
+        cs.tell_client_not_set_aside(c, cs.why_stopped(e))
+    stopped = getattr(e, "payer_stopped", False) or getattr(e, "status_code", None) == status.HTTP_423_LOCKED
+    return HTTPException(status.HTTP_409_CONFLICT if stopped else status.HTTP_402_PAYMENT_REQUIRED, detail=CANNOT)
+
+
+async def why_not_claimed(db: AsyncSession, cid: str, provider_did: str, open_states: Tuple[str, ...],
+                          otherwise: str = "Offer is no longer open") -> str:
+    """The claim took nothing: the offer is taken or gone, or it stands and its client cannot commit units now."""
+    row = (await db.execute(text("SELECT status, provider_did FROM contracts WHERE id=:c"), {"c": cid})).first()
+    stands = row is not None and row.status in open_states and row.provider_did in (None, provider_did)
+    return CANNOT if stands else otherwise
 
 
 @router.post("/api/v1/contracts/v2/{cid}/milestones/{seq}/submit",
@@ -686,7 +784,7 @@ async def release_milestone(cid: str, seq: int, body: ReleaseIn, request: Reques
     if getattr(res, "rowcount", 0) == 0:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             detail="Milestone is not submitted (already releasing/released?)")
-    claim = await cs.claim_release(db, cid, seq, agent.did)
+    claim = await cs.claim_release(db, cid, seq, agent.did, stars=body.stars)
     await db.commit()
     m = await cs.load_milestone(db, cid, seq)
     # §XHIRE — a cross-registry provider is paid by staging through the CLIENT
@@ -731,25 +829,137 @@ async def reject_milestone(cid: str, seq: int, body: RejectIn, request: Request 
                    {"seq": seq, "reason": (body.reason or "rejected")[:300], "ddr_dispute": ddr_id})
     await db.commit()
     cs.emit("ContractDisputed", cid, {"seq": seq, "by": agent.did, "ddr_dispute": ddr_id})
-    cs.webhook("contract.disputed", c, {"seq": seq, "ddr_dispute_id": ddr_id})
+    cs.webhook("contract.disputed", {**c, "status": "disputed"}, {"seq": seq, "ddr_dispute_id": ddr_id})
+    return {"ok": True, "contract_id": cid, "status": "disputed", "ddr_dispute_id": ddr_id}
+
+
+# ── refuse and dispute (V0689 89-CS) ─────────────────────────────────────────────────────────
+
+@router.post("/api/v1/contracts/v2/{cid}/refuse", summary="Refuse an offer (the provider it was made to)")
+async def refuse_contract_v2(cid: str, body: ReasonIn, request: Request = None,
+                             agent: models.Agent = Security(require_agent_permission("contracts.engage")),
+                             db: AsyncSession = Depends(get_db)):
+    """
+    The provider a waiting offer names turns it down, with a reason the client reads. Nothing was set aside yet, so nothing moves. The
+    contract ends as `cancelled`, with a `refused` entry in its record. For a contract held on another registry the refusal is carried there.
+    """
+    _require_enabled()
+    party = await _party_of_record(db, agent, request)     # D6-274: a hand refuses for its principal
+    rep = await _replica_row(db, cid)
+    if rep is not None:
+        actor = agent.did if rep.get("provider_did") == agent.did else party
+        return await _relay_to_home(db, rep, actor, "offer.refuse", cid=cid, payload={"reason": body.reason})
+    c = await _must_load(db, cid)
+    actor = agent.did if agent.did == c["provider_did"] else party
+    return await refuse_as(db, cid, actor, body.reason)
+
+
+async def refuse_as(db: AsyncSession, cid: str, actor_did: str, reason: str) -> dict:
+    """The named provider's refusal, applied at the contract's home (the local route and the relay between registries). It ends the
+    contract as `cancelled`, which every release knows, and the record says who refused and why. The public event carries no reason."""
+    c = await _must_load(db, cid)
+    if not c["provider_did"]:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="This offer is open to anybody: there is nothing to refuse. Nothing changed.")
+    if c["provider_did"] != actor_did:
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            detail="Only the provider this offer was made to can refuse it; the client withdraws it with cancel.")
+    cs.refuse_mirrored(c)
+    res = await db.execute(text(
+        "UPDATE contracts SET status='cancelled', cancelled_at=now(), updated_at=now() "
+        "WHERE id=:c AND status='offered' AND provider_did=:p"), {"c": cid, "p": actor_did})
+    if getattr(res, "rowcount", 0) == 0:
+        now_is = (await _must_load(db, cid))["status"]
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {now_is}: only a waiting offer can be refused.")
+    await cs.audit(db, cid, await cs.next_seq(db, cid), "refused", actor_did, {"reason": reason})
+    await db.commit()
+    c = await cs.load_contract(db, cid)
+    cs.emit("ContractCancelled", cid, {"by": actor_did, "phase": "offer", "refused": True})
+    cs.webhook("contract.cancelled", c, {"refused": True, "reason": reason})
+    return {"ok": True, "contract_id": cid, "status": "cancelled"}
+
+
+@router.post("/api/v1/contracts/v2/{cid}/dispute", summary="Open a dispute on a running contract (either side)")
+async def dispute_contract_v2(cid: str, body: DisputeIn, request: Request = None,
+                              agent: models.Agent = Security(require_agent_permission("contracts.engage")),
+                              db: AsyncSession = Depends(get_db)):
+    """
+    Open a dispute without a rejected delivery: the client while the work runs, the provider while a delivery of its own waits for the
+    client. The reason is the first evidence of the record, which the parties and the rulers read. For a contract held on another registry
+    the provider's dispute is carried there, as its refusal is.
+    """
+    _require_enabled()
+    party = await _party_of_record(db, agent, request)     # D6-274: a hand disputes for its principal
+    rep = await _replica_row(db, cid)
+    if rep is not None:
+        if agent.did not in (rep["client_did"], rep["provider_did"]) and party not in (rep["client_did"], rep["provider_did"]):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not a party to this contract")
+        actor = agent.did if rep.get("provider_did") == agent.did else party
+        return await _relay_to_home(db, rep, actor, "contract.dispute", cid=cid, payload={"reason": body.reason})
+    c = await _must_load(db, cid)
+    actor = agent.did if agent.did in (c["client_did"], c["provider_did"]) else party
+    return await dispute_as(db, cid, actor, body.reason)
+
+
+async def dispute_as(db: AsyncSession, cid: str, actor: str, reason: str) -> dict:
+    """A side's dispute, applied at the contract's home (the local route and the relay between registries, which carries the provider's):
+    the client while the work runs, the provider while a delivery of its own waits for the client."""
+    c = await _must_load(db, cid)
+    if actor not in (c["client_did"], c["provider_did"]):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the parties of this contract can open a dispute on it")
+    cs.refuse_mirrored(c)
+    at = await cs.lock_contract(db, cid)      # V0686 86-DS: the contract's row first; read anew under it and claimed in this transaction
+    c = at.row
+    if c["status"] not in ("agreed", "in_progress"):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}: a dispute is opened while the work runs.")
+    cs.refuse(at.no_delivery())
+    if actor == c["provider_did"]:
+        waiting = (await db.execute(text(
+            "SELECT COUNT(*) FROM contract_milestones WHERE contract_id=:c AND status='submitted'"), {"c": cid})).scalar() or 0
+        if not waiting:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail="A provider opens a dispute only while a delivery of its own waits for the client.")
+    claimed = await db.execute(text(
+        "UPDATE contracts SET status='disputed', updated_at=now() WHERE id=:c AND status IN ('agreed','in_progress')"), {"c": cid})
+    if getattr(claimed, "rowcount", 0) == 0:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="The contract changed while the dispute was being opened. Read it again.")
+    await db.commit()
+    other = c["provider_did"] if actor == c["client_did"] else c["client_did"]
+    ddr_id = await _file_ddr(db, actor, other, cid)
+    # the reason stands in the contract's own step, as a rejection's does: it is not lost where the record cannot be filed (the public event
+    # carries none)
+    await cs.audit(db, cid, await cs.next_seq(db, cid), "disputed", actor,
+                   {"via": "dispute", "ddr_dispute": ddr_id, "reason": reason[:300]})
+    await db.commit()
+    if ddr_id is not None:
+        # 87-DR: the words are the record's first evidence, where whoever may read the dispute reads them; the events carry none
+        try:
+            from agentvault_registry.crud import crud_disputes
+            await crud_disputes.add_evidence_to_dispute(
+                db, int(ddr_id), actor,
+                {"type": "statement", "content": reason, "description": "The reason for this dispute"})
+        except Exception as e:  # noqa: BLE001 - the dispute stands without it
+            logger.warning("[CONTRACT] the reason was not added to dispute %s: %s", ddr_id, e)
+    cs.emit("ContractDisputed", cid, {"by": actor, "ddr_dispute": ddr_id})
+    cs.webhook("contract.disputed", {**c, "status": "disputed"}, {"ddr_dispute_id": ddr_id})
     return {"ok": True, "contract_id": cid, "status": "disputed", "ddr_dispute_id": ddr_id}
 
 
 @router.post("/api/v1/contracts/v2/{cid}/cancel", summary="Withdraw / cancel (rules per state)")
 async def cancel_contract_v2(cid: str, request: Request = None, agent: models.Agent = Depends(get_current_agent),
-                             db: AsyncSession = Depends(get_db)):
+                             db: AsyncSession = Depends(get_db), body: Optional[CancelIn] = None):
     _require_enabled()
+    words = ((body.reason if body else None) or "").strip()
     party = await _party_of_record(db, agent, request)   # D6-274: a hand cancels for its principal
     rep = await _replica_row(db, cid)
     if rep is not None:  # §TWOAGENT G2: only the provider can act from here; the client acts at the contract's home
         actor = agent.did if rep.get("provider_did") == agent.did else party
-        return await _relay_to_home(db, rep, actor, "contract.cancel", cid=cid)
+        return await _relay_to_home(db, rep, actor, "contract.cancel", cid=cid, **({"payload": {"reason": words}} if words else {}))
     c = await _must_load(db, cid)
     actor = agent.did if agent.did in (c["client_did"], c["provider_did"]) else party
-    return await cancel_as(db, cid, actor)
+    return await cancel_as(db, cid, actor, **({"reason": words} if words else {}))
 
 
-async def cancel_as(db: AsyncSession, cid: str, actor_did: str) -> dict:
+async def cancel_as(db: AsyncSession, cid: str, actor_did: str, reason: Optional[str] = None) -> dict:
     """Withdraw / cancel under the per-state rules, applied at the contract's home (local route and §TWOAGENT G2 relay)."""
     c = await _must_load(db, cid)
     is_client, is_provider = c["client_did"] == actor_did, c["provider_did"] == actor_did
@@ -759,15 +969,19 @@ async def cancel_as(db: AsyncSession, cid: str, actor_did: str) -> dict:
     if c["status"] in ("draft", "offered"):
         if not is_client:
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the client can withdraw an offer")
+        was = c["status"]
         res = await db.execute(text(
             "UPDATE contracts SET status='cancelled', cancelled_at=now(), updated_at=now() "
-            "WHERE id=:c AND status IN ('draft','offered')"), {"c": cid})
+            "WHERE id=:c AND status=:was"), {"c": cid, "was": was})
         if getattr(res, "rowcount", 0) == 0:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="No longer withdrawable")
-        await cs.audit(db, cid, await cs.next_seq(db, cid), "cancelled", actor_did, {"phase": "offer"})
+        # V0689 89-CS: a draft was never sent: it leaves every list, and nobody else hears of it
+        phase = "draft" if was == "draft" else "offer"
+        await cs.audit(db, cid, await cs.next_seq(db, cid), "cancelled", actor_did, {"phase": phase, **({"reason": reason} if reason else {})})
         await db.commit()
-        cs.emit("ContractCancelled", cid, {"by": actor_did, "phase": "offer"})
-        cs.webhook("contract.cancelled", c)
+        if was != "draft":
+            cs.emit("ContractCancelled", cid, {"by": actor_did, "phase": phase})
+            cs.webhook("contract.cancelled", c)
         return {"ok": True, "contract_id": cid, "status": "cancelled", "refund": "0"}
     at = await cs.lock_contract(db, cid)      # V0686 86-DS: read anew under the lock, and claimed below in the same transaction
     c = at.row
@@ -790,7 +1004,7 @@ async def cancel_as(db: AsyncSession, cid: str, actor_did: str) -> dict:
         "WHERE id=:c AND status IN ('agreed','in_progress')"), {"c": cid})
     if getattr(res, "rowcount", 0) == 0:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="No longer cancellable")
-    await cs.claim_end(db, cid, "cancelling", actor_did)
+    await cs.claim_end(db, cid, "cancelling", actor_did, {"reason": reason} if reason else None)
     await db.commit()
     try:
         refunded = await cs.refund_remainder(db, c, actor=actor_did)
@@ -808,6 +1022,10 @@ async def list_open_offers(limit: int = 20, cursor: Optional[str] = None,
                            contract_type: Optional[str] = None,
                            actor: dict = Depends(get_current_actor_for_read),
                            db: AsyncSession = Depends(get_db)):
+    """
+    The offers open to anybody. Each says who offers (`parties.payer`: name, firm, home and, when there is verified work, `record`) and its
+    `parts`, so a list needs no second call per row. `next_cursor` asks for the next page.
+    """
     _require_enabled()
     limit = max(1, min(100, limit))
     q = ("SELECT * FROM contracts WHERE status='offered' AND provider_did IS NULL")
@@ -820,66 +1038,62 @@ async def list_open_offers(limit: int = 20, cursor: Optional[str] = None,
     rows = (await db.execute(text(q), params)).mappings().all()
     # an open offer names no provider, so it holds no related-party answer yet; one rule all the same (services/related_party.withhold)
     items = [related_party.withhold(_contract_out(dict(r))) for r in rows]
+    # V0689 89-CS: who offers, with what record, and which parts: one set of reads for the page
+    parts = await contract_views.parts_of(db, [it["id"] for it in items])
+    records = await track_record.compact_track_records(db, sorted({it["client_did"] for it in items}))
+    for it, parties in zip(items, await contract_views.parties_of(db, items)):
+        if parties["payer"] is not None:
+            parties["payer"]["record"] = records.get(it["client_did"])
+        it.update({"parties": parties, "parts": parts[it["id"]]})
     return {"items": items, "next_cursor": rows[-1]["id"] if len(rows) == limit else None}
+
+
+_STATE_WORDS = "yours (the contract wants an act of yours), running (open or under way, nothing wanted of you), disputed or ended"
 
 
 @router.get("/api/v1/contracts/v2/mine", summary="My contracts, both roles (agent)")
 async def my_contracts(role: Optional[str] = None, status_f: Optional[str] = None,
+                       state: Annotated[Optional[str], Query(max_length=16, description=_STATE_WORDS)] = None,
+                       q: Annotated[Optional[str], Query(max_length=120, description="Words in the title, the description or the id.")] = None,
+                       cursor: Annotated[Optional[str], Query(max_length=600, description="The next_cursor of the page before.")] = None,
                        limit: int = 50, agent: models.Agent = Depends(get_current_agent),
                        db: AsyncSession = Depends(get_db)):
+    """
+    The contracts on which this agent is the client or the provider (`role` narrows it), newest first: those held here and the replicas of
+    contracts held on another registry (`replica: true`), in one order. Each carries its two `parties` by name, its `parts`, what is `paid`
+    and still `held`, whose `turn` it is, what it `wants` of this agent (answer, check, hand_in, send or null), whether it is `overdue` and,
+    once ended, `ended_as` (paid, decided, cancelled, withdrawn, refused, expired) and `ended_at`; a replica's parts, paid and held are
+    null, they are with the registry that holds it. `figures` counts and sums everything in the four groups (`state`), and `next_cursor`
+    asks for the next page.
+    """
     _require_enabled()
     limit = max(1, min(100, limit))
-    q = "SELECT * FROM contracts WHERE (client_did=:d OR provider_did=:d)"
-    params: Dict[str, Any] = {"d": agent.did}
-    if role == "client":
-        q = "SELECT * FROM contracts WHERE client_did=:d"
-    elif role == "provider":
-        q = "SELECT * FROM contracts WHERE provider_did=:d"
-    if status_f:
-        q += " AND status=:st"; params["st"] = status_f
-    q += " ORDER BY created_at DESC LIMIT :lim"; params["lim"] = limit
-    rows = (await db.execute(text(q), params)).mappings().all()
-    items = [_contract_out(dict(r)) for r in rows]
-    # §XHIRE (2026-08-28) — REPLICAS of cross-frame contracts this agent is a
-    # party to. Without this a provider NEVER SAW an offer another frame minted
-    # to them: the mirror landed in contract_replicas and nothing provider-
-    # facing read the table. Read-only couriers by law (the escrow and every
-    # transition live at home_registry) — each row says so (`replica: true`),
-    # and acting on one goes through the federated relay, never a local write.
-    # §TWOAGENT (V0437): the milestones the home released, from the signed payload (V0434+ homes; NULL otherwise), so
-    # the provider's door can say what has been paid and which milestone a delivery means.
-    rq = ("SELECT cid, home_registry, client_did, provider_did, title, currency, "
-          "total_amount, status, stale, updated_at, payload->'released_milestones' AS released_milestones "
-          "FROM contract_replicas WHERE (client_did=:d OR provider_did=:d)")
-    rparams: Dict[str, Any] = {"d": agent.did}
-    if role == "client":
-        rq = rq.replace("(client_did=:d OR provider_did=:d)", "client_did=:d")
-    elif role == "provider":
-        rq = rq.replace("(client_did=:d OR provider_did=:d)", "provider_did=:d")
-    if status_f:
-        rq += " AND status=:st"; rparams["st"] = status_f
-    rq += " ORDER BY updated_at DESC LIMIT :lim"; rparams["lim"] = limit
-    reps = (await db.execute(text(rq), rparams)).mappings().all()
-    for r in reps:
-        d = dict(r)
-        d["id"] = d.pop("cid")
-        d["total_amount"] = str(d["total_amount"]) if d.get("total_amount") is not None else None
-        d["replica"] = True
-        d["home_network"] = await _cx_network(db, d.get("home_registry"))      # V0688 87-TC: the network that holds it, when it is another one
-        items.append(d)
-    return {"items": items}
+    page = await contract_views.read(
+        db, mine=lambda col: f"{col}=:d", role=role, params={"d": agent.did}, state=state, status_f=status_f, words=q, cursor=cursor,
+        limit=limit, out_row=_contract_out)
+    for it in page["items"]:
+        if it.get("replica"):
+            it["home_network"] = await _cx_network(db, it.get("home_registry"))      # V0688 87-TC: the network that holds it, when it is another one
+    return page
 
 
 @router.get("/api/v1/contracts/v2/owned", summary="The contracts of my agents and of my organizations (developer)")
-async def owned_contracts(status_f: Optional[str] = None, limit: int = 50,
+async def owned_contracts(status_f: Optional[str] = None,
+                          role: Annotated[Optional[str], Query(max_length=16, description="client or provider: the side my parties are on.")] = None,
+                          state: Annotated[Optional[str], Query(max_length=16, description=_STATE_WORDS)] = None,
+                          q: Annotated[Optional[str], Query(max_length=120, description="Words in the title, the description or the id.")] = None,
+                          cursor: Annotated[Optional[str], Query(max_length=600, description="The next_cursor of the page before.")] = None,
+                          limit: int = 50,
                           dev: models.Developer = Depends(get_current_developer),
                           db: AsyncSession = Depends(get_db)):
     """
     The contracts on which an agent you created, or an agent a member brought into an organization you own, is the
-    client or the provider, newest first: those held here, then the replicas of contracts held on another registry
-    (`replica: true`). Each item names those parties in `my_parties` (role, agent, name, and `via`: "agent" for your own agent,
-    "organization" for your organization's). Needs a developer token; acting on a contract still needs the party
-    agent's own token.
+    client or the provider, newest first: those held here and the replicas of contracts held on another registry
+    (`replica: true`), in one order. Each item names those parties in `my_parties` (role, agent, name, and `via`: "agent" for your own agent,
+    "organization" for your organization's) and carries `parties`, `parts`, `paid`, `held`, `turn`, `wants`, `overdue`, `ended_as` and
+    `ended_at` as /contracts/v2/mine does; `figures` counts and sums everything in the four groups (`state`), and `next_cursor` asks for the
+    next page. The row of a contract you may not open (a member's agent in your organization, on its own account) carries no terms and no
+    delivery link. Needs a developer token; acting on a contract still needs the party agent's own token.
 
     \f
     V0658 (q): /contracts/v2/mine answers for ONE agent (the acting one), so its owner saw none of his other agents'
@@ -888,35 +1102,33 @@ async def owned_contracts(status_f: Optional[str] = None, limit: int = 50,
     """
     _require_enabled()
     limit = max(1, min(100, limit))
-    q = "SELECT c.* FROM contracts c WHERE " + owner_reads.owned_by_sql("c.client_did", "c.provider_did")
-    params: Dict[str, Any] = {"dev": dev.id, "lim": limit}
-    if status_f:
-        q += " AND c.status = :st"; params["st"] = status_f
-    q += " ORDER BY c.created_at DESC, c.id DESC LIMIT :lim"
-    items = [_contract_out(dict(r)) for r in (await db.execute(text(q), params)).mappings().all()]
-    rq = ("SELECT r.cid, r.home_registry, r.client_did, r.provider_did, r.title, r.currency, r.total_amount, r.status,"
-          " r.stale, r.updated_at, r.payload->'released_milestones' AS released_milestones"
-          " FROM contract_replicas r WHERE " + owner_reads.owned_by_sql("r.client_did", "r.provider_did"))
-    rparams: Dict[str, Any] = {"dev": dev.id, "lim": limit}
-    if status_f:
-        rq += " AND r.status = :st"; rparams["st"] = status_f
-    rq += " ORDER BY r.updated_at DESC, r.cid DESC LIMIT :lim"
-    for r in (await db.execute(text(rq), rparams)).mappings().all():
-        d = dict(r)
-        d["id"] = d.pop("cid")
-        d["total_amount"] = str(d["total_amount"]) if d.get("total_amount") is not None else None
-        d["replica"] = True
-        items.append(d)
+    # V0689 89-CS: a description is searched only on the rows that show it (_may_see_relation: an admin, or a side the developer created
+    # or whose treasury's organization they own or administer)
+    def shown(column: str) -> str:
+        if admin_credential(dev):
+            return "TRUE"
+        return (f"{column} = ANY(ARRAY(SELECT ag.did FROM agents ag WHERE ag.creator_developer_id = :dev "
+                f"UNION {work_items.MY_TREASURIES}))")
+    page = await contract_views.read(
+        db, mine=owner_reads.owned_by_sql, role=role, params={"dev": dev.id}, state=state, status_f=status_f, words=q, cursor=cursor,
+        limit=limit, out_row=_contract_out, reads=shown)
+    items = page["items"]
+    asked: dict = {}      # one question per pair of sides; a cancelled row is asked for itself (it may never have been sent)
     for it, parties in zip(items, await owner_reads.owned_parties(db, dev.id, items, owner_reads.CONTRACT_ROLES)):
         it["my_parties"] = parties
-    return {"items": items}
+        key = it["id"] if it["status"] == "cancelled" else (it["client_did"], it["provider_did"], it["status"])
+        if key not in asked:
+            asked[key] = await may_read_contract(db, it, {"kind": "developer", "developer": dev})
+        if not asked[key]:
+            _withhold_agreed(it)
+    return page
 
 
 async def _may_see_relation(db: AsyncSession, c: dict, actor: dict, read_party: Optional[str] = None) -> bool:
-    """78-CF (after 77-R2's finding 7): who reads a contract's related-party answer (services/related_party.withhold), its parties as
-    the order read names them (routers/guild._may_see_deliverable): an agent party to it, or a hand acting for one (`read_party`); the
-    developer who created a party; the owner of an organization whose treasury is a party; an admin. A developer reads every contract
-    (agent_may_read), and the answer only where one of these holds."""
+    """The two sides of a contract and whoever answers for them: an agent party to it, or a hand acting for one (`read_party`); the
+    developer who created a party; the owner or an admin member of an organization whose treasury is a party (they award and verify for it,
+    so they read what they judge); an admin. Who reads a contract (may_read_contract), and its related-party answer (78-CF,
+    services/related_party.withhold)."""
     parties = [d for d in (c.get("client_did"), c.get("provider_did")) if d]
     if actor.get("kind") == "agent":
         return actor.get("agent_did") in parties or (read_party is not None and read_party in parties)
@@ -929,21 +1141,39 @@ async def _may_see_relation(db: AsyncSession, c: dict, actor: dict, read_party: 
         return True
     if not parties:
         return False
-    orgs = (await db.execute(text("SELECT id FROM organizations WHERE treasury_agent_did = ANY(:d)"), {"d": parties})).scalars().all()
-    return await owner_reads.owns_an_organization(db, dev.id, orgs)
+    return (await db.execute(text("SELECT 1 FROM (" + work_items.MY_TREASURIES + ") t WHERE t.treasury_agent_did = ANY(:d) LIMIT 1"),
+                             {"dev": dev.id, "d": parties})).first() is not None
 
 
-def agent_may_read(actor: dict, c) -> bool:
-    """Who reads one contract: an agent a party to it, or anyone an OPEN offer (no provider named yet); a developer JWT
-    reads every one. §MCPTEST30 (V0556): the comment on this rule said "open offers are browsable; concluded/private
-    agreements are party-only" while the code let an agent read every OFFERED contract, so a private offer naming
-    another provider (engageAgent's, §XHIRE's) was readable by any agent that had its id. The legacy view
-    (routers/contracts.py) asks this same rule."""
-    if actor.get("kind") != "agent":
+async def may_read_contract(db: AsyncSession, c, actor: dict, request=None) -> bool:
+    """Who reads one contract, for every door: anybody an open offer (no provider named yet), otherwise the two sides and whoever
+    answers for them (_may_see_relation). A draft, sent or deleted unsent, has only the client's side. `c` carries status,
+    client_did and provider_did, and for a contract held here its id."""
+    if c["status"] == "offered" and not c["provider_did"]:
         return True
-    if actor.get("agent_did") in (c["client_did"], c["provider_did"]):
+    if await _never_sent(db, c):
+        c = {**c, "provider_did": None}
+    if await _may_see_relation(db, c, actor):
         return True
-    return c["status"] == "offered" and not c["provider_did"]
+    principal = await _read_party(db, actor, request)      # a hand reads as the principal its birth token acts for (D6-274)
+    return principal is not None and await _may_see_relation(db, c, actor, principal)
+
+
+async def _never_sent(db: AsyncSession, c) -> bool:
+    if c["status"] == "draft":
+        return True
+    if c["status"] != "cancelled" or not c.get("id"):
+        return False
+    return (await db.execute(text("SELECT 1 FROM contracts c WHERE c.id = :c AND " + contract_views.DELETED_DRAFT),
+                             {"c": c["id"]})).first() is not None
+
+
+def _withhold_agreed(row: Dict[str, Any]) -> None:
+    """A list row of a contract its reader may not open says that there is one, not what was agreed or handed in."""
+    row["terms"] = None
+    for part in row.get("parts") or []:
+        part["pr_url"] = None
+    related_party.withhold(row)
 
 
 @router.get("/api/v1/contracts/v2/{cid}", summary="Contract detail + milestones + events")
@@ -953,27 +1183,29 @@ async def get_contract_v2(cid: str, request: Request = None, actor: dict = Depen
     rep = await _replica_row(db, cid)
     if rep is not None:
         # §TWOAGENT G2: the provider's registry holds a signed replica; the milestones and events live at the home.
-        if actor.get("kind") == "agent" and actor.get("agent_did") not in (rep["client_did"], rep["provider_did"]) \
-                and await _read_party(db, actor, request) not in (rep["client_did"], rep["provider_did"]):
+        if not await may_read_contract(db, rep, actor, request):
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not a party to this contract")
         full = (await db.execute(text(
             "SELECT cid, home_registry, client_did, provider_did, title, currency, total_amount, status, seq, "
-            "stale, last_synced_at, updated_at, payload->'released_milestones' AS released_milestones "
-            "FROM contract_replicas WHERE cid = :c"), {"c": cid})).mappings().first()
+            "stale, last_synced_at, updated_at, payload->'released_milestones' AS released_milestones, "
+            f"{contract_views.checked_block('contract_replicas')} AS agreed FROM contract_replicas WHERE cid = :c"),
+            {"c": cid})).mappings().first()
         out = {k: (str(v) if isinstance(v, Decimal) else v) for k, v in dict(full).items()}
+        view = out.pop("agreed", None)      # V0689 89-CX: what the home says was agreed: the same keys as a contract held here
+        out.update(contract_views.of_replica(out, view))
+        out.update(contract_views.detail_of_replica(view))
         out.update({"id": cid, "replica": True, "home_network": await _cx_network(db, rep["home_registry"]),
                     "note": f"a signed replica; the contract, its milestones and its escrow live on {rep['home_registry']}. "
-                            f"Accept, submit and cancel here are carried there."})
+                            f"Accept, refuse, submit and cancel here are carried there."})
+        out["parties"] = (await contract_views.parties_of(db, [out]))[0]
         return out
     c = await _must_load(db, cid)
-    if not agent_may_read(actor, c) \
-            and not agent_may_read({**actor, "agent_did": await _read_party(db, actor, request)}, c):
-        # open offers are browsable; concluded/private agreements are party-only (dev JWT = full read); a hand reads
-        # as the principal its birth token acts for (D6-274)
+    if not await may_read_contract(db, c, actor, request):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not a party to this contract")
     ms = (await db.execute(text(
-        "SELECT seq, title, terms, amount, status, deliverable, due_at, submitted_at, released_at "
-        "FROM contract_milestones WHERE contract_id=:c ORDER BY seq"), {"c": cid})).mappings().all()
+        "SELECT m.seq, m.title, m.terms, m.amount, m.status, m.deliverable, m.due_at, m.submitted_at, m.released_at, "
+        "(m.status = 'releasing' AND m.payout_transfer_id IS NOT NULL) AS paid_out, "      # V0689 89-CP: the units left; the record follows
+        f"{contract_views.ON_HOLD} AS on_hold FROM contract_milestones m WHERE m.contract_id=:c ORDER BY m.seq"), {"c": cid})).mappings().all()
     ev = (await db.execute(text(
         "SELECT seq, event_type, actor_did, payload, created_at FROM contract_events "
         "WHERE contract_id=:c ORDER BY seq"), {"c": cid})).mappings().all()
@@ -986,6 +1218,19 @@ async def get_contract_v2(cid: str, request: Request = None, actor: dict = Depen
             related_party.withhold(out)
     out["milestones"] = [dict(m) for m in ms]
     out["events"] = [dict(e) for e in ev]
+    out.update(await contract_views.money_of(db, cid))     # V0689 89-CS: what is paid and what is still held, not the whole amount
+    out["turn"] = contract_views.turn(c, out["milestones"])
+    out["overdue"] = contract_views.overdue(c)
+    out["parties"] = (await contract_views.parties_of(db, [out]))[0]
+    # V0689 89-CP: what the page of a contract says about each side, and the moment an unfinished contract goes to a dispute
+    from agentvault_registry.services import deadline_grace, track_record
+    sides = (("payer", c["client_did"]), ("provider", c["provider_did"]))
+    records = await track_record.compact_track_records(db, sorted({did for _side, did in sides if did}))
+    for side, did in sides:
+        if out["parties"].get(side) and did in records:
+            out["parties"][side]["record"] = records[did]
+    if c.get("deadline") and c["status"] in ("agreed", "in_progress"):
+        out["dispute_at"] = c["deadline"] + _dt.timedelta(hours=deadline_grace.grace_hours())
     return out
 
 
@@ -1184,10 +1429,12 @@ async def engage_agent(did: str, body: EngageIn, request: Request,
             else:
                 amt = total - acc          # exact re-sum (I-C6)
             ms.append({"title": m.get("title") or f"Milestone {i+1}", "amount": str(amt)})
+    room = await _card_room(db, body.room_id, agent, did)
+    mandate_id = None
     if client_did != agent.did:  # a walletless hand is binding its principal: the principal is gated (as at create)
-        await liab.check_liability_gate(db, client_did, "contracts.engage",
+        mandate_id = await liab.check_liability_gate(db, client_did, "contracts.engage",
                                         action_ref=request_ref("contract-engage", client_did,
-                                                               {**body.model_dump(mode="json"), "provider_did": did,
+                                                               {**body.model_dump(mode="json", exclude={"room_id"}), "provider_did": did,
                                                                 "total_amount": str(total)}),
                                         amount=total, currency=_FRAME_CCY, counterparty_did=did,
                                         counterparty_home_registry=xhire_home,
@@ -1200,7 +1447,7 @@ async def engage_agent(did: str, body: EngageIn, request: Request,
         deadline_seconds=body.deadline_seconds or draft.get("deadline_seconds"),
         origin_surface="discovery", origin_ref=did,
         counterparty_home_registry=xhire_home,   # §XHIRE: None for a local provider
-        actor_did=agent.did, request=request)
+        actor_did=agent.did, request=request, mandate_id=mandate_id, room_id=room)
     if body.open_thread:
         # §DEALTHREADS — the ONE entry point that may open the deal thread
         # (post-commit, best-effort; the offer stands whatever chat does).
@@ -1292,6 +1539,19 @@ async def _replica_row(db: AsyncSession, cid: str) -> Optional[dict]:
     return dict(row) if row else None
 
 
+def _never_left(error: Exception) -> bool:
+    """True when the call to the home was never sent: refused before it was made, or no connection was ever made."""
+    from agentvault_registry.services.exchange_passport import PassportError
+    cause = error.__context__
+    return isinstance(error, PassportError) and (cause is None or po.never_sent(cause))
+
+
+def _not_known(home: str, action: str) -> str:
+    """V0689 89-NT: what a lost answer is called. The act carries one key, so pressing again counts once."""
+    return (f"Not known yet {po.OUTCOME_UNKNOWN}: {home} did not answer, so whether this {action} was carried out there is not known. "
+            f"Press again, it counts once.")
+
+
 async def _relay_to_home(db: AsyncSession, rep: dict, actor_did: str, action: str, *, cid: str,
                          payload: Optional[dict] = None) -> dict:
     """Courier the provider's own action to the contract's home and answer with the home's result. The home
@@ -1315,11 +1575,26 @@ async def _relay_to_home(db: AsyncSession, rep: dict, actor_did: str, action: st
         code, body = await peer_request(db, home, "POST", "/api/v1/federation/contract-command", {
             "cid": cid, "action": action, "actor_did": actor_did, "seq": int(rep.get("seq") or 0),
             "payload": payload or {}, "idempotency_key": key})
-    except Exception as e:  # noqa: BLE001 — PassportError(502) or transport: nothing changed anywhere
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY,
-                            detail=internal_detail(e, f"This contract lives on {home}, which could not be reached to carry this {action}. Nothing changed; try again.", logger))
+    except Exception as e:  # noqa: BLE001
+        # V0689 89-NT: only a call that never left this registry proves that nothing changed; any other may have been carried out there
+        if _never_left(e):
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                                detail=internal_detail(e, f"This contract lives on {home}, which could not be reached to carry this {action}. Nothing changed; try again.", logger))
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=internal_detail(e, _not_known(home, action), logger))
     if code >= 400:
         detail = body.get("detail") if isinstance(body, dict) and body.get("detail") else body
+        if code >= 500 and not po.error_moved_nothing(code, detail):
+            logger.warning("[XFRAME] %s on %s answered %s: whether it was carried out is not known: %.200s", action, home, code, detail)
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=_not_known(home, action))
+        if code == status.HTTP_400_BAD_REQUEST and action == "offer.refuse" and "not relayable" in str(detail):
+            # a home of an older release knows no refusal; its copy of the contract carries no expiry date, so none is named
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail=f"The registry that holds this contract ({home}) cannot take a refusal yet. Nothing changed: "
+                                       f"the offer lapses by itself if it is not accepted.")
+        if code == status.HTTP_400_BAD_REQUEST and action == "contract.dispute" and "not relayable" in str(detail):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail=f"The registry that holds this contract ({home}) cannot take a dispute from here yet. "
+                                       f"Nothing changed.")
         raise HTTPException(code, detail=detail)
     await _refresh_replica(db, home, cid)
     out = {k: v for k, v in (body or {}).items() if k != "ok"}
@@ -1331,11 +1606,9 @@ async def _refresh_replica(db: AsyncSession, home: str, cid: str) -> None:
     """Pull the home's signed envelope right after a relayed action, so this side shows the new state now rather
     than at the reconciler's next pass (which remains the guarantee)."""
     from agentvault_registry.services import contract_xframe as xf
-    from agentvault_registry.services.exchange_passport import peer_request
     try:
-        code, body = await peer_request(db, home, "GET", f"/api/v1/federation/contract-digest?cid={cid}")
-        env = body.get("envelope") if code == 200 and isinstance(body, dict) else None
-        if env and await xf.verify_envelope(db, env):
+        env = await xf.fetch_from_home(db, home, cid)
+        if env:
             await xf.upsert_replica(db, env, verified=True)
             await db.commit()
     except Exception as e:  # noqa: BLE001 — the reconciler heals it; never fail the action on a refresh
@@ -1360,6 +1633,8 @@ async def _cx_network(db: AsyncSession, home: Optional[str]) -> Optional[str]:
 
 def _contract_out(c: dict) -> dict:
     out = dict(c)
+    for k in ("mandate_id", "permit_id", "hand_did"):   # 89-LH: what a promise was made under is not for whoever reads the offer
+        out.pop(k, None)
     for k in ("total_amount", "fee_charged", "template_price_paid"):
         if out.get(k) is not None:
             out[k] = str(out[k])

@@ -8,7 +8,7 @@
 -->
 <template>
   <div class="wd" :class="{ narrow }" data-testid="wd-root">
-    <nav class="wd-tabs" :aria-label="t('guildDesk.tabs.aria', 'The Guild')" data-tour="wd-tabs">
+    <nav ref="tabs" class="wd-tabs" :aria-label="t('guildDesk.tabs.aria', 'The Guild')" data-tour="wd-tabs">
       <template v-for="tb in shownTabs" :key="tb.key">
         <RouterLink :to="tabTo(tb.key)" class="wd-tab" :class="{ on: tab === tb.key }"
           :aria-current="tab === tb.key ? 'page' : undefined" :data-testid="`wd-tab-${tb.key}`">{{ tb.label }}</RouterLink>
@@ -20,17 +20,21 @@
         data-tour="guild-post">{{ t('guildDesk.post', 'Post a task') }}</RouterLink>
     </nav>
     <!-- V0679 79-GP (B1): the desk re-reads while it is on screen; the time of the last read is said, and a re-read that failed says so over the rows -->
-    <p v-if="readAt && !templatesView" class="wd-read" :class="{ stale: !!pollFailed }" data-testid="wd-read-at" role="status">
+    <p v-if="readAt && !onContracts" class="wd-read" :class="{ stale: !!pollFailed }" data-testid="wd-read-at" role="status">
       {{ pollFailed ? tp('guildDesk.read.stale', 'Read {time}; the next read failed: {why}', { time: readAt, why: pollFailed }) : tp('guildDesk.read.at', 'Read {time}', { time: readAt }) }}
     </p>
 
-    <!-- V0677 77-W4: the Contracts tab holds the direct contracts and the templates, each its own address (?view=templates) -->
-    <div v-if="tab === 'contracts'" class="wd-views" role="group" :aria-label="t('guildDesk.views.aria', 'Contracts or templates')">
-      <RouterLink :to="viewTo(null)" class="wd-view" :class="{ on: !templatesView }" data-testid="wd-view-contracts">{{ t('guildDesk.views.contracts', 'Contracts') }}</RouterLink>
-      <RouterLink :to="viewTo('templates')" class="wd-view" :class="{ on: templatesView }" data-testid="wd-view-templates" data-tour="contracts-tab-templates">
-        {{ t('guildDesk.views.templates', 'Templates') }}</RouterLink>
-    </div>
-    <TemplatesTab v-if="templatesView" @minted="onMinted" />
+    <!-- V0689 89-CP: the Contracts tab is the contracts' own pages (components/contracts): the list with its pane, and by address the form of a
+         new one (?view=new), the open offers (?view=offers) and the templates (?view=templates) -->
+    <template v-if="onContracts">
+      <ContractForm v-if="q.view === 'new'" />
+      <OpenOffers v-else-if="q.view === 'offers'" />
+      <template v-else-if="templatesView">
+        <nav><RouterLink :to="viewTo(null)" class="wd-link" data-testid="wd-view-contracts">‹ {{ t('contracts.page.back', 'Contracts') }}</RouterLink></nav>
+        <TemplatesTab @minted="onMinted" />
+      </template>
+      <ContractsDesk v-else />
+    </template>
 
     <div v-else class="wd-body" :class="{ chosen: !!selected || !!itemError }">
       <!-- V0679 79-GP (B2, B3): the filters behind one button at every width, above the work, never a column of their own; each group only where
@@ -130,7 +134,7 @@
                 <i class="wd-shape" :data-phase="it.state.phase" aria-hidden="true"></i>{{ phaseWord(it.state.phase) }}</span>
                 <span v-if="it.dispute" class="wd-mark" :data-testid="`wd-dispute-${it.key}`" :title="t('guildDesk.inDispute', 'In dispute')">▲</span>
                 <span v-if="it.hold?.state === 'held'" class="wd-mark" :title="t('guildDesk.held', 'Held by an organization\'s rule')">■</span></td>
-              <td class="wd-due"><DueCell :iso="it.deadline" :now="now" :data-testid="`wd-due-${it.key}`" /></td>
+              <td class="wd-due"><DueCell :iso="it.deadline" :now="now" :done="DONE_PHASES.includes(it.state.phase)" :data-testid="`wd-due-${it.key}`" /></td>
               <td v-if="served.tests" class="wd-test">{{ it.test ? it.test.state : '' }}</td>
             </tr>
           </tbody>
@@ -139,12 +143,16 @@
       </section>
 
       <aside v-if="selected" class="wd-pane" data-testid="wd-pane" data-tour="wd-pane" :aria-label="t('guildDesk.pane.aria', 'The chosen work')">
+        <!-- V0689 89-CP: a contract among the work shows the contract's own body, as the Contracts tab does -->
+        <ContractPane v-if="selected.kind === 'contract' && selected.contract_id" :key="selected.contract_id" :id="selected.contract_id" />
+        <template v-else>
         <h2>{{ selected.title }}</h2>
         <p class="wd-state" :data-phase="selected.state.phase"><i class="wd-shape" :data-phase="selected.state.phase" aria-hidden="true"></i>{{ phaseWord(selected.state.phase) }}
           <span class="wd-mute">{{ selected.kind === 'order' ? t('guildDesk.kind.order', 'Guild order') : t('guildDesk.kind.contract', 'Contract') }}</span>
-          <span v-if="selected.deadline" class="wd-mute">· <DueCell :iso="selected.deadline" :now="now" /></span></p>
+          <span v-if="selected.deadline" class="wd-mute">· <DueCell :iso="selected.deadline" :now="now" :done="DONE_PHASES.includes(selected.state.phase)" /></span></p>
         <!-- V0677 77-W2b: the detail pane, read through the shared modules (components/workDesk/WorkDetail) -->
         <WorkDetail :item="selected" />
+        </template>
       </aside>
       <p v-else-if="itemError" class="wd-pane wd-error" data-testid="wd-pane-missing">{{ itemError }}</p>
     </div>
@@ -152,15 +160,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
 import { getWorkItem, listWorkItems, type WorkItem } from '@/services/api/workItems'
-import { PHASES, TABS, deadlineWords, filtersFromQuery, isTab, itemRef, kindChipsShown, partyCell, phaseChips, savedFilters, tabQuery, type DeskTab,
+import { DONE_PHASES, PHASES, TABS, deadlineWords, filtersFromQuery, isTab, itemRef, kindChipsShown, partyCell, phaseChips, savedFilters, tabQuery, type DeskTab,
   type PartyCell as PartyCellWords, type SavedFilter } from '@/services/workDesk/desk'
 import { useAuthStore } from '@/stores/auth'
 import WorkDetail from '@/components/workDesk/WorkDetail.vue'
+import ContractPane from '@/components/contracts/ContractPane.vue'
 import TemplatesTab from '@/components/contracts/TemplatesTab.vue'
+import ContractForm from '@/components/contracts/ContractForm.vue'
+import ContractsDesk from '@/components/contracts/ContractsDesk.vue'
+import OpenOffers from '@/components/contracts/OpenOffers.vue'
 import { fmt } from '@/services/cockpit/num'
 
 defineProps<{ narrow?: boolean }>()
@@ -243,7 +255,7 @@ const more = () => { if (nextCursor.value) void load(nextCursor.value) }
 // V0679 79-GP (B1): the re-read. It asks the first page again (the rows the person paged in beyond it are kept, each once), updates the rows in
 // place (each keyed), never shows "Reading", and a re-read that failed keeps the rows and says so: the list is never emptied by a poll.
 async function poll() {
-  if (loading.value || templatesView.value || offSentence.value || error.value) return
+  if (loading.value || onContracts.value || offSentence.value || error.value) return
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
   const mine = seq
   try {
@@ -276,11 +288,12 @@ onUnmounted(() => {
 const shownPhases = computed(() => phaseChips(tab.value, items.value.map((x) => x.state?.phase || ''), phases.value))
 const filterCount = computed(() => FILTER_KEYS.filter((k) => !!q.value[k]).length)
 // V0677 77-W4: the Contracts tab's templates view (the legacy page's TemplatesTab, moved here) reads no work list
-const templatesView = computed(() => tab.value === 'contracts' && q.value.view === 'templates')
+const onContracts = computed(() => tab.value === 'contracts')     // V0689 89-CP: reads no work list either
+const templatesView = computed(() => onContracts.value && q.value.view === 'templates')
 const viewTo = (v: string | null) => ({ name: 'guild-tab', params: { tab: 'contracts' }, query: v ? { view: v } : {} })
 // a template instantiated here opens the new contract's row on the Contracts view
 function onMinted(c: any) { void go(keep({ view: undefined, item: c?.id ? String(c.id) : undefined })) }
-watch(() => [tab.value, JSON.stringify(question.value), templatesView.value], () => { if (!templatesView.value) void load() }, { immediate: true })
+watch(() => [tab.value, JSON.stringify(question.value)], () => { if (!onContracts.value) void load() }, { immediate: true })
 
 // the row the address names: on this page, else read by its id (a contract link, a row further down)
 const ref_ = computed(() => itemRef(q.value))
@@ -302,7 +315,26 @@ const keep = (extra: Record<string, string | undefined>) => {
   return query
 }
 const go = (query: Record<string, string>) => router.replace({ name: route.name as string, params: route.params, query })
-function select(it: WorkItem) { const query = keep({ item: it.key }); delete query.order; void go(query) }
+/* V0689 89-CP: on a phone a press opens the piece of work's own page, on every tab; wider, it opens beside the list */
+const PHONE = 560
+function select(it: WorkItem) {
+  if (typeof window !== 'undefined' && window.innerWidth < PHONE) {
+    if (it.kind === 'contract' && it.contract_id) { void router.push({ name: 'guild-contract', params: { id: it.contract_id } }); return }
+    if (it.kind === 'order' && it.order_id) { void router.push({ name: 'guild-order', params: { id: it.order_id } }); return }
+  }
+  const query = keep({ item: it.key }); delete query.order; void go(query)
+}
+/* the chosen tab comes into the middle of a row that can be pushed */
+const tabs = ref<HTMLElement | null>(null)
+function centreTab() {
+  void nextTick(() => {
+    const row = tabs.value
+    const on = row?.querySelector<HTMLElement>('.wd-tab.on')
+    if (row && on && row.scrollWidth > row.clientWidth) row.scrollLeft = on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2
+  })
+}
+watch(tab, centreTab)
+onMounted(centreTab)
 function toggle(k: string, v: string) { void go(keep({ [k]: q.value[k] === v ? undefined : v })) }
 function togglePhase(p: string) {
   const on = new Set(phases.value)
@@ -348,7 +380,6 @@ const emptyWords = computed(() => EMPTY_WORDS[tab.value]())
 const emptyDoor = computed<{ to: any; label: string } | null>(() => {
   if (tab.value === 'my-work' || tab.value === 'settled') return { to: { name: 'guild' }, label: t('guildDesk.emptyDoor.findWork', 'Find work on the Board') }
   if ((tab.value === 'board' || tab.value === 'my-orders') && signedIn.value) return { to: { name: 'guild', query: { post: '1' } }, label: t('guildDesk.post', 'Post a task') }
-  if (tab.value === 'contracts') return { to: viewTo('templates'), label: t('guildDesk.emptyDoor.templates', 'Start one from a template') }
   return null
 })
 const savedTo = (s: SavedFilter) => (s.tab === 'board' ? { name: 'guild', query: s.query } : { name: 'guild-tab', params: { tab: s.tab }, query: s.query })
@@ -392,11 +423,12 @@ const DUE_WORDS: Record<string, [string, string]> = {
   over_d1: ['guildDesk.due.overD1', '1 day overdue'], over_d: ['guildDesk.due.overD', '{n} days overdue'],
 }
 const DueCell = defineComponent({
-  props: { iso: { type: String as () => string | null, default: null }, now: { type: Number, required: true } },
+  props: { iso: { type: String as () => string | null, default: null }, now: { type: Number, required: true }, done: { type: Boolean, default: false } },
   setup(props) {
     return () => {
       const d = deadlineWords(props.iso, props.now)
       if (!d) return h('span', { class: 'wd-mute' }, '')
+      if (props.done) return h('span', { class: 'wd-mute', title: d.at }, d.at.slice(0, 10))     // V0689 89-CS: ended work is never overdue
       const [key, fallback] = DUE_WORDS[d.kind]
       return h('span', { class: 'wd-dueword', title: d.at, 'data-due': d.mark || '' }, [
         d.mark ? h('i', { class: 'wd-due-shape', 'data-due': d.mark, 'aria-hidden': 'true' }) : null,
@@ -415,10 +447,11 @@ const DueCell = defineComponent({
 .wd-tab { flex: none; padding: 10px 14px; font: 700 11px/1 'IBM Plex Mono', monospace; letter-spacing: .05em; text-transform: uppercase; color: var(--muted);
   text-decoration: none; border-bottom: 2px solid transparent; }
 .wd-tab.on { color: var(--accent); border-bottom-color: var(--accent); }
-.wd-views { display: flex; gap: 6px; margin: -6px 0 12px; }
-.wd-view { padding: 6px 12px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font: 600 11px/1 'IBM Plex Mono', monospace; letter-spacing: .05em;
-  text-transform: uppercase; text-decoration: none; }
-.wd-view.on { color: var(--accent); border-color: var(--accent); }
+/* V0689 89-CP: on a phone the tabs are taller and fade at the edges, so that one sees there are more */
+@media (max-width: 559px) {
+  .wd-tabs { scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 28px), transparent); }
+  .wd-tab { display: inline-flex; align-items: center; min-height: 46px; }
+}
 /* V0679 79-GP (B2): the work takes the width; the pane's column exists only while a row is chosen; the filters are a bar above the work */
 .wd-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px 16px; align-items: start; }
 .wd-body.chosen { grid-template-columns: minmax(0, 1fr) 340px; }

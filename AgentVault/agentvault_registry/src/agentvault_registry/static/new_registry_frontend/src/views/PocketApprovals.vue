@@ -181,7 +181,7 @@
                 <span v-if="t.budget_remaining != null"> · {{ t.budget_remaining }} {{ t.currency }} left</span>
               </div>
             </div>
-            <button v-if="t.status === 'issued' || t.status === 'active'" class="pa-btn pa-btn-sm pa-btn-danger" title="Revoke permit + subtree" @click="askRevokeToken(t)">
+            <button v-if="revocable(t)" class="pa-btn pa-btn-sm pa-btn-danger" title="Revoke permit + subtree" @click="askRevokeToken(t)">
               <Icon name="mdi:trash-can-outline" /> subtree
             </button>
           </li>
@@ -243,7 +243,7 @@
          lists them first and its result says how many it checked. -->
     <ConfirmActionModal
       :show="globalConfirm" title="EMERGENCY — freeze ALL agents?"
-      :message="`This revokes <strong>every live capability permit and delegation grant</strong> on <strong>every agent you own</strong>. Agents keep running but lose ALL delegated authority instantly. Where this registry offers the owner's freeze, each agent is also frozen: its own payments stop too, and lifting it takes your presence. There is no undo.`"
+      :message="`This revokes <strong>every live capability permit and delegation grant</strong> on <strong>every agent you own</strong> and ends the mandates you signed for them. Agents keep running but lose ALL delegated authority instantly. Where this registry offers the owner's freeze, each agent is also frozen: its own payments stop too, and lifting it takes your presence. There is no undo.`"
       tone="danger" :requiredMatch="'REVOKE'" reasonPlaceholder="Type REVOKE to confirm"
       confirmText="Freeze everything" busyText="Freezing…" :busy="sweeping"
       warningTitle="⚠ Irreversible" :warning="'Every agent you own is swept. Re-issue grants and tokens afterwards as needed.'"
@@ -251,7 +251,7 @@
 
     <ConfirmActionModal
       :show="panicConfirm" title="PANIC — revoke ALL authority?"
-      :message="`This revokes <strong>every</strong> live capability permit AND delegation grant on <strong>${escapeHtml(selectedName)}</strong>, and freezes the agent where this registry offers the owner's freeze (lifting it takes your presence). Use it if this agent or a device is compromised. There is no undo.`"
+      :message="`This revokes <strong>every</strong> live capability permit AND delegation grant on <strong>${escapeHtml(selectedName)}</strong>, ends the mandates you signed for it, and freezes the agent where this registry offers the owner's freeze (lifting it takes your presence). Use it if this agent or a device is compromised. There is no undo.`"
       tone="danger" :requiredMatch="'REVOKE'" reasonPlaceholder="Type REVOKE to confirm"
       confirmText="Revoke everything" busyText="Revoking…" :busy="panicking"
       warningTitle="⚠ Irreversible" :warning="`${liveTokenCount} permit(s) + ${grants.filter(g => !g.revoked).length} grant(s) will be revoked.`"
@@ -611,7 +611,11 @@ const phoneSessions = ref<PhoneSession[]>([])
 const phoneKillTarget = ref<PhoneSession | null>(null)
 
 const selectedName = computed(() => agents.value.find((a) => a.did === selectedDid.value)?.name || selectedDid.value)
-const liveTokenCount = computed(() => tokens.value.filter((t) => t.status === 'issued' || t.status === 'active').length)
+// a used-up permit is still revocable: an offer or a payment made under it stays open until the permit is revoked
+const revocable = (t: any) => t.status === 'issued' || t.status === 'active' || t.status === 'exhausted'
+const liveTokenCount = computed(() => tokens.value.filter(revocable).length)
+// a panic revokes one after the other: the permits that can still be used go first
+const liveFirst = (list: any[]) => list.filter(revocable).sort((a, b) => Number(a.status === 'exhausted') - Number(b.status === 'exhausted'))
 
 const short = (s: string) => { try { return new Date(s).toLocaleDateString(appLocale()) } catch { return s } }
 const escapeHtml = (s: string) => (s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string))
@@ -841,6 +845,20 @@ async function ownerFreeze(did: string): Promise<OwnerFreezeOutcome> {
   }
 }
 
+/** The mandates this account signed for an agent end with its freeze. A registry that runs no mandates (404) has none. */
+async function endMandates(did: string): Promise<{ ended: number; failed: number; unreadable: boolean }> {
+  let ended = 0, failed = 0
+  try {
+    const res = await liabilityApi.myMandates({ status: 'signed', agent_did: did })
+    for (const m of (res.mandates || []).filter((x) => x.agent_did === did && x.status === 'signed')) {
+      try { await liabilityApi.revokeMandate(m.id, 'Pocket freeze'); ended++ } catch { failed++ }
+    }
+  } catch (e: any) {
+    if (!e?.notAsked && e?.response?.status !== 404) return { ended, failed, unreadable: true }
+  }
+  return { ended, failed, unreadable: false }
+}
+
 function askPanic() { panicConfirm.value = true; err.value = '' }
 async function doPanic() {
   if (!selectedDid.value) return
@@ -854,7 +872,7 @@ async function doPanic() {
     // §POCKETBRIDGE2 W1.9 — failures are COUNTED and REPORTED. "Panic complete"
     // while tokens stayed live was a false all-clear on the one control that
     // must never lie.
-    const live = tokens.value.filter((t) => t.status === 'issued' || t.status === 'active')
+    const live = liveFirst(tokens.value)
     let total = 0, failed = 0
     for (const t of live) {
       try { const r = await agentDelegationApi.revokeCapability(selectedDid.value, t.id); total += r?.revoked_count ?? 1 } catch { failed++ }
@@ -862,18 +880,21 @@ async function doPanic() {
     const liveGrants = grants.value.filter((x) => !x.revoked)
     let grOk = 0
     for (const g of liveGrants) { try { await agentDelegationApi.revokeGrant(g.id); grOk++ } catch { failed++ } }
+    const mandates = await endMandates(selectedDid.value)
+    failed += mandates.failed + (mandates.unreadable ? 1 : 0)
+    const endedToo = mandates.ended ? ` ${mandates.ended} mandate(s) ended.` : ''
     const frozen = await ownerFreeze(selectedDid.value)
     if (frozen === 'failed') failed++
     if (frozen === 'frozen' || frozen === 'stopped') stoppedOnPage.set(selectedDid.value, frozen)
     panicConfirm.value = false
     const froze = frozen === 'frozen' ? ' The agent is frozen.' : ''
+    await loadForAgent()   // before the result is said: reading again clears the page's error line
     if (failed) {
       err.value = `Panic INCOMPLETE — ${total} permit(s) + ${grOk} grant(s) revoked, but ${failed} step(s) FAILED`
-        + (frozen === 'failed' ? ' (the agent could not be frozen)' : '') + ` and may still be live. Retry panic.`
+        + (frozen === 'failed' ? ' (the agent could not be frozen)' : '') + ` and may still be live. Retry panic.${endedToo}`
     } else {
-      flash(`Panic complete — ${total} capability permit(s) + ${grOk} grant(s) revoked.${froze}`)
+      flash(`Panic complete — ${total} capability permit(s) + ${grOk} grant(s) revoked.${endedToo}${froze}`)
     }
-    await loadForAgent()
   } finally {
     panicking.value = false
   }
@@ -887,7 +908,7 @@ async function doGlobalPanic() {
     if (!okBio) { err.value = 'Biometric confirmation failed — nothing revoked.'; globalConfirm.value = false; return }
   }
   sweeping.value = true; err.value = ''
-  let tok = 0, gr = 0, touched = 0, revokeFails = 0, unreadable = 0, frozen = 0, freezeFails = 0
+  let tok = 0, gr = 0, ended = 0, touched = 0, revokeFails = 0, unreadable = 0, frozen = 0, freezeFails = 0
   let freezeOffered = true
   try {
     // §POCKETBRIDGE2 W1.9 — "freeze ALL agents" must mean ALL: the sweep
@@ -913,17 +934,24 @@ async function doGlobalPanic() {
     for (let i = 0; i < roster.length; i++) {
       const a = roster[i]
       sweepProgress.value = `Sweeping ${i + 1}/${roster.length}…`
+      let unchecked = false, live = false
       try {
         const [g, c] = await Promise.all([
           agentDelegationApi.listGrants(a.did),
           agentDelegationApi.listCapabilities(a.did),
         ])
-        const liveT = (c.tokens || []).filter((t) => t.status === 'issued' || t.status === 'active')
+        const liveT = liveFirst(c.tokens || [])
         const liveG = (g.grants || []).filter((x) => !x.revoked)
-        if (liveT.length || liveG.length) touched++
+        live = liveT.length > 0 || liveG.length > 0
         for (const t of liveT) { try { const r = await agentDelegationApi.revokeCapability(a.did, t.id); tok += r?.revoked_count ?? 1 } catch { revokeFails++ } }
         for (const x of liveG) { try { await agentDelegationApi.revokeGrant(x.id); gr++ } catch { revokeFails++ } }
-      } catch { unreadable++ /* keep sweeping — one broken agent must not stop the freeze, but it IS counted */ }
+      } catch { unchecked = true /* keep sweeping — one broken agent must not stop the freeze, but it IS counted */ }
+      const m = await endMandates(a.did)
+      ended += m.ended
+      revokeFails += m.failed
+      if (m.unreadable) unchecked = true
+      if (live || m.ended || m.failed) touched++
+      if (unchecked) unreadable++
       if (freezeOffered) {
         const f = await ownerFreeze(a.did)
         if (f === 'frozen' || f === 'stopped') stoppedOnPage.set(a.did, f)
@@ -933,19 +961,20 @@ async function doGlobalPanic() {
       }
     }
     globalConfirm.value = false
+    if (selectedDid.value) await loadForAgent()   // before the result is said, for the same reason
     const froze = frozen ? ` ${frozen} agent(s) frozen.` : ''
+    const endedToo = ended ? ` ${ended} mandate(s) ended.` : ''
     if (revokeFails || unreadable || freezeFails) {
       err.value = `Freeze INCOMPLETE — ${tok} permit(s) + ${gr} grant(s) revoked across ${roster.length} agent(s), but `
         + [revokeFails ? `${revokeFails} revocation(s) FAILED` : '', unreadable ? `${unreadable} agent(s) could not be checked` : '',
           freezeFails ? `${freezeFails} agent(s) could not be frozen` : '']
           .filter(Boolean).join(' and ')
-        + `.${froze} Authority may still be live there — retry the freeze.`
+        + `.${endedToo}${froze} Authority may still be live there — retry the freeze.`
     } else {
-      flash((tok + gr
+      flash((tok + gr + ended
         ? `Emergency freeze complete — ${tok} permit(s) + ${gr} grant(s) revoked across ${touched} of ${roster.length} agent(s).`
-        : `Emergency sweep complete — checked ${roster.length} agent(s); nothing was live.`) + froze)
+        : `Emergency sweep complete — checked ${roster.length} agent(s); nothing was live.`) + endedToo + froze)
     }
-    if (selectedDid.value) await loadForAgent()
   } finally {
     sweeping.value = false; sweepProgress.value = ''
   }

@@ -14,7 +14,7 @@ import logging
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Security
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +39,8 @@ class DismissRequest(BaseModel):
 
 
 class QuotaPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 89-AM: a field this route does not know is refused, not dropped
+
     max_bundle_count: Optional[int] = Field(None, ge=0, le=100000)
     max_bundle_total_bytes: Optional[int] = Field(None, ge=0)
     max_individual_bundle_bytes: Optional[int] = Field(None, ge=0)
@@ -269,6 +271,8 @@ async def patch_dev_quota(
     current_admin: Developer = Security(security.require_admin_flag("admin_platform")),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    if await db.get(Developer, developer_id) is None:   # 89-AM: else the insert runs into the foreign key
+        raise HTTPException(status_code=404, detail="Developer not found")
     # UPSERT — if no row yet, insert with provided values + defaults for the rest
     fields = body.model_dump(exclude_unset=True)
     if not fields:

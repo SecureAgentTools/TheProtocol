@@ -159,6 +159,8 @@ export function systemRowText(body: string, card: any):
     case 'mode': return value === 'announce'
       ? mk('modeAnnounce', '{by} set the room to announce-only', { by })
       : mk('modeOpen', '{by} opened the room', { by })
+    // V0689 89-CL: an edit that names somebody new; the line calls them
+    case 'named': return mk('named', '{by} named {target} in an earlier message', { by, target })
     case 'topic': return value
       ? mk('topic', '{by} set the topic: {value}', { by, value })
       : mk('topicClear', '{by} cleared the topic', { by })

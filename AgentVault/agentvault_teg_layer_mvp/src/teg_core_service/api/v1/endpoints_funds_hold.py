@@ -37,7 +37,7 @@ from ...database.crud import SystemConfigCRUD
 from ...database.db_session import get_db
 from ...database.home_frame_resolver import is_system_account
 from ...database.models import TEGFundsHold, TEGFundsHoldBackstop, TEGFundsHoldEscalation
-from ...database.row_locks import locking
+from ...database.row_locks import locking, releases_locks
 
 logger = logging.getLogger(__name__)
 
@@ -264,6 +264,7 @@ async def place_hold(req: PlaceHold, is_admin: Annotated[bool, Security(verify_a
 
 
 @router.post("/funds-holds/{hold_id}/renew", response_model=HoldOut)
+@releases_locks
 async def renew_hold(hold_id: str, req: RenewHold, is_admin: Annotated[bool, Security(verify_admin_token)],
                      db: Session = Depends(get_db)):
     """Give an active hold a later end. Moves nothing."""
@@ -287,6 +288,7 @@ async def renew_hold(hold_id: str, req: RenewHold, is_admin: Annotated[bool, Sec
 
 
 @router.post("/funds-holds/{hold_id}/release", response_model=HoldOut)
+@releases_locks
 async def release_hold(hold_id: str, req: ReleaseHold, is_admin: Annotated[bool, Security(verify_admin_token)],
                        db: Session = Depends(get_db)):
     """End a hold. Answers in every mode, so a hold placed before a rollback to off can still be ended. Moves nothing."""
@@ -305,6 +307,7 @@ async def release_hold(hold_id: str, req: ReleaseHold, is_admin: Annotated[bool,
 
 
 @router.post("/funds-holds/{hold_id}/escalate", response_model=EscalationOut)
+@releases_locks
 async def escalate_hold(hold_id: str, req: EscalateHold, is_admin: Annotated[bool, Security(verify_admin_token)],
                         db: Session = Depends(get_db)):
     """Record an escalation on an active hold: the drain into the treasury (admin/treasury/receive) may then take up to

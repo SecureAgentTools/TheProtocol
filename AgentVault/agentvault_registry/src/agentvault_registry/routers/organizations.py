@@ -2974,8 +2974,9 @@ async def get_org_activity_rollup(
 ):
     """
     What the organization's agents spent, what was refused, what waits for approval and what moved through the
-    treasury over the last `days` (7 by default), in one answer (org admin). Every figure comes from the source its
-    gate reads: spending from `velocity_metrics` (settled volume by the hour; the current hour lags about an hour),
+    treasury over the last `days` (7 by default), in one answer (org admin). Spending is what settled, from
+    `velocity_metrics` (by the hour; the current hour lags about an hour; a policy's daily limit counts what was
+    committed, which can be more). The other figures come from the source their gate reads:
     refusals from `security_audit_logs` (`ironkey.*` denials), approvals from `agent_spend_approvals`, treasury
     flows from the event store (when it cannot be reached, `treasury.flows_available` is false rather than a zero).
     """

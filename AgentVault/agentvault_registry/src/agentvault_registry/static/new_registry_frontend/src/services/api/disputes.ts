@@ -164,10 +164,12 @@ export interface Evidence {
   id: string
   submitted_by: string
   submitted_by_name?: string
-  type: 'text' | 'image' | 'document' | 'link'
+  type: 'text' | 'image' | 'document' | 'link' | 'file'
   content: string
   description?: string
   submitted_at: string
+  /** V0689 89-CP: a file the party attached (89-CS); `available` false: this registry holds it no longer */
+  file?: { name: string; bytes: number; available: boolean }
 }
 
 // OWL-17 FIX-D01: correct schema matching backend POST /api/v1/disputes/
@@ -184,6 +186,8 @@ export interface SubmitEvidenceData {
   content: string
   description?: string
   amount_disputed?: number
+  /** V0689 89-CP: sent as a file instead (the words go along as its description) */
+  file?: File
 }
 
 export interface DisputeStats {
@@ -316,6 +320,22 @@ class DisputesAPI {
       ...(agentDid ? { agent_did: agentDid } : {})
     })
     return this.transformEvidence(response.data)
+  }
+
+  /** POST /api/v1/disputes/{id}/evidence/file (or /as-owner): a file as evidence, under the rules of files in a room (89-CS) */
+  async submitEvidenceFile(disputeId: string, file: File, words: string, asOwner?: { agentDid?: string }): Promise<Evidence> {
+    const form = new FormData()
+    form.append('file', file)
+    if (words) form.append('description', words)
+    if (asOwner?.agentDid) form.append('agent_did', asOwner.agentDid)
+    const response = await apiClient.post(`/disputes/${disputeId}/evidence/file${asOwner ? '/as-owner' : ''}`, form)
+    return this.transformEvidence(response.data)
+  }
+
+  /** The file of one piece of evidence, read with the caller's own sign-in (it is never a public link). */
+  async evidenceFile(disputeId: string, evidenceId: string): Promise<Blob> {
+    const response = await apiClient.get(`/disputes/${disputeId}/evidence/${encodeURIComponent(evidenceId)}/file`, { responseType: 'blob' })
+    return response.data
   }
 
   private evidenceData(data: SubmitEvidenceData): Record<string, any> {
@@ -506,13 +526,14 @@ class DisputesAPI {
   // OWL-17 FIX-D03: extract readable content from evidence_data object
   private transformEvidence(data: any): Evidence {
     const ed = data.evidence_data || {}
+    const stored = ed.stored_file && typeof ed.stored_file === 'object' ? ed.stored_file : null
 
     // Priority: content → description → brief_description → stringify object
     const content: string =
       ed.content
       || ed.description
       || ed.brief_description
-      || (typeof ed === 'object' && Object.keys(ed).length
+      || (stored ? '' : typeof ed === 'object' && Object.keys(ed).length
           ? Object.entries(ed)
               .filter(([k]) => !['type', 'source', 'submitted_via', 'additional_evidence'].includes(k))
               .map(([k, v]) => `${k}: ${v}`)
@@ -526,6 +547,7 @@ class DisputesAPI {
       type: (ed.type || data.type || 'text') as Evidence['type'],
       content,
       description: ed.description || data.description,
+      ...(stored ? { file: { name: String(stored.filename || 'file'), bytes: Number(stored.bytes) || 0, available: stored.available !== false } } : {}),
       submitted_at: data.submitted_at || data.created_at || new Date().toISOString()
     }
   }

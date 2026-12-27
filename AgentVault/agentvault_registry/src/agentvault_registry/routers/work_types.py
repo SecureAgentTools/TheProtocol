@@ -13,14 +13,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
 from agentvault_registry.database import get_db
 from agentvault_registry.routers.acceptance import _SwitchFirstRoute, require_acceptance_served
-from agentvault_registry.security import get_current_agent
+from agentvault_registry.security import get_current_agent, read_presented_permit
 from agentvault_registry.services import acceptance as acc
 from agentvault_registry.services import work_types as wt
 
@@ -68,7 +68,9 @@ async def list_work_types():
 
 
 @router.post("/orders/from-template", summary="Post a Guild order from a work type in one press: its form, bounty, deadline and test")
-async def post_from_template(body: FromTemplateIn, agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db)):
+async def post_from_template(body: FromTemplateIn, agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db),
+                             request: Request = None):
+    await read_presented_permit(db, request, agent.did, "contracts.engage")   # 89-LH: a presented permit is read, never ignored
     """
     Post an open Guild order from a work type: a starter (`work_type`) or a library template's published version (`template_id`,
     `version`). The order takes the work type's title, your answers to its form (written under your spec), its suggested bounty and work
@@ -108,4 +110,4 @@ async def post_from_template(body: FromTemplateIn, agent: models.Agent = Depends
         await db.rollback()
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="the order this work type makes is not one the Guild takes: " + "; ".join(
             f"{'.'.join(str(p) for p in x.get('loc', ()))}: {x.get('msg')}" for x in e.errors())) from None
-    return await _guild._post_order(order, agent, db, acceptance=doc, template=wt.provenance(src, terms))
+    return await _guild._post_order(order, agent, db, acceptance=doc, template=wt.provenance(src, terms), request=request)

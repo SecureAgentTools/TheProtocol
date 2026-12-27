@@ -18,25 +18,27 @@
 
     <!-- Dashboard -->
     <div v-else-if="data" class="wt-section">
+      <UnreadNotice :unread="panelUnread" />
+
       <!-- Stats -->
       <div class="wt-stats-row">
         <div class="wt-stat wt-stat--cyan">
           <span class="wt-stat-label">Worker Tasks</span>
-          <span class="wt-stat-value">{{ data.summary.total }}</span>
+          <span class="wt-stat-value">{{ data.summary.total ?? '—' }}</span>
         </div>
         <div class="wt-stat wt-stat--ok">
           <span class="wt-stat-label">With Leader</span>
-          <span class="wt-stat-value">{{ data.summary.with_leader }}</span>
+          <span class="wt-stat-value">{{ data.summary.with_leader ?? '—' }}</span>
           <span class="wt-stat-sub">running cluster-wide</span>
         </div>
-        <div class="wt-stat" :class="data.summary.no_leader > 0 ? 'wt-stat--warn' : 'wt-stat--muted'">
+        <div class="wt-stat" :class="(data.summary.no_leader ?? 0) > 0 ? 'wt-stat--warn' : 'wt-stat--muted'">
           <span class="wt-stat-label">No Leader</span>
-          <span class="wt-stat-value">{{ data.summary.no_leader }}</span>
-          <span v-if="data.summary.no_leader > 0" class="wt-stat-sub">paused or disabled</span>
+          <span class="wt-stat-value">{{ data.summary.no_leader ?? '—' }}</span>
+          <span v-if="(data.summary.no_leader ?? 0) > 0" class="wt-stat-sub">paused or disabled</span>
         </div>
         <div class="wt-stat wt-stat--cyan">
           <span class="wt-stat-label">Categories</span>
-          <span class="wt-stat-value">{{ uniqueCategories.length }}</span>
+          <span class="wt-stat-value">{{ data.workers ? uniqueCategories.length : '—' }}</span>
         </div>
       </div>
 
@@ -224,7 +226,7 @@
             </div>
             <div class="wt-card-row">
               <span class="wt-card-key">Disbursed 24h</span>
-              <span class="wt-card-val">{{ rebalancerStatus ? (formatAvt(rebalancerStatus.summary.avt_disbursed_24h) + ' ' + localCurrency).trim() : '—' }}</span>
+              <span class="wt-card-val">{{ rebalancerStatus?.summary.avt_disbursed_24h != null ? (formatAvt(rebalancerStatus.summary.avt_disbursed_24h) + ' ' + localCurrency).trim() : '—' }}</span>
             </div>
             <div class="wt-card-row">
               <span class="wt-card-key">Under floor</span>
@@ -237,7 +239,7 @@
               <span class="wt-card-key">Errors 24h</span>
               <span
                 class="wt-card-val"
-                :class="(rebalancerStatus?.summary.errors_24h ?? 0) > 0 ? 'wt-text-error' : 'wt-text-ok'"
+                :class="figureClass(rebalancerStatus?.summary.errors_24h, 'wt-text-error')"
               >{{ rebalancerStatus?.summary.errors_24h ?? '—' }}</span>
             </div>
           </div>
@@ -295,7 +297,7 @@
           <div class="wt-card-body">
             <div class="wt-card-row">
               <span class="wt-card-key">Healthy</span>
-              <span class="wt-card-val wt-text-ok">{{ agentHealthStatus?.db_summary?.healthy ?? '—' }}</span>
+              <span class="wt-card-val" :class="agentHealthStatus?.db_summary ? 'wt-text-ok' : ''">{{ agentHealthStatus?.db_summary?.healthy ?? '—' }}</span>
             </div>
             <div class="wt-card-row">
               <span class="wt-card-key">Unhealthy</span>
@@ -375,7 +377,7 @@
             </div>
             <div class="wt-card-row">
               <span class="wt-card-key">Stale ACTIVE</span>
-              <span class="wt-card-val" :class="(fedStatus?.summary.stale_active_peers ?? 0) > 0 ? 'wt-text-warn' : 'wt-text-ok'">
+              <span class="wt-card-val" :class="figureClass(fedStatus?.summary.stale_active_peers, 'wt-text-warn')">
                 {{ fedStatus?.summary.stale_active_peers ?? '—' }}
               </span>
             </div>
@@ -387,7 +389,7 @@
               <span class="wt-card-key">Errors 24h</span>
               <span
                 class="wt-card-val"
-                :class="(fedStatus?.summary.errors_24h ?? 0) > 0 ? 'wt-text-error' : 'wt-text-ok'"
+                :class="figureClass(fedStatus?.summary.errors_24h, 'wt-text-error')"
               >{{ fedStatus?.summary.errors_24h ?? '—' }}</span>
             </div>
           </div>
@@ -445,7 +447,7 @@
           <div class="wt-card-body">
             <div class="wt-card-row">
               <span class="wt-card-key">Rings 24h</span>
-              <span class="wt-card-val" :class="(collusionStatus?.summary.rings_24h ?? 0) > 0 ? 'wt-text-warn' : 'wt-text-ok'">
+              <span class="wt-card-val" :class="figureClass(collusionStatus?.summary.rings_24h, 'wt-text-warn')">
                 {{ collusionStatus?.summary.rings_24h ?? '—' }}
               </span>
             </div>
@@ -461,7 +463,7 @@
               <span class="wt-card-key">Errors 24h</span>
               <span
                 class="wt-card-val"
-                :class="(collusionStatus?.summary.errors_24h ?? 0) > 0 ? 'wt-text-error' : 'wt-text-ok'"
+                :class="figureClass(collusionStatus?.summary.errors_24h, 'wt-text-error')"
               >{{ collusionStatus?.summary.errors_24h ?? '—' }}</span>
             </div>
           </div>
@@ -523,7 +525,7 @@
             </div>
             <div class="wt-card-row">
               <span class="wt-card-key">|Δ| live</span>
-              <span class="wt-card-val" :class="supplyAbsDelta > 0 ? 'wt-text-warn' : 'wt-text-ok'">
+              <span class="wt-card-val" :class="supplyStatus?.summary.live_delta == null ? '' : supplyAbsDelta > 0 ? 'wt-text-warn' : 'wt-text-ok'">
                 {{ formatAvt(supplyStatus?.summary.live_delta) }}
               </span>
             </div>
@@ -535,7 +537,7 @@
               <span class="wt-card-key">Breaches 24h</span>
               <span
                 class="wt-card-val"
-                :class="(supplyStatus?.summary.breaches_24h ?? 0) > 0 ? 'wt-text-error' : 'wt-text-ok'"
+                :class="figureClass(supplyStatus?.summary.breaches_24h, 'wt-text-error')"
               >{{ supplyStatus?.summary.breaches_24h ?? '—' }}</span>
             </div>
             <div class="wt-card-row">
@@ -562,8 +564,8 @@
           <span class="wt-cts-banner-glyph"><Icon name="mdi:alert" /></span>
           <span class="wt-cts-banner-text">
             <strong>Saga timeouts detected.</strong>
-            {{ sagaStatus?.summary.errors_24h }} error(s) /
-            {{ sagaStatus?.summary.pending_now }} pending now —
+            {{ sagaStatus?.summary.errors_24h ?? '—' }} error(s) /
+            {{ sagaStatus?.summary.pending_now ?? '—' }} pending now —
             click <em>Inspect</em>.
           </span>
           <button class="wt-btn wt-btn--primary" @click="openSagaModal">Inspect</button>
@@ -597,7 +599,7 @@
           <div class="wt-card-body">
             <div class="wt-card-row">
               <span class="wt-card-key">Registries reporting</span>
-              <span class="wt-card-val">{{ sagaStatus?.per_registry.length ?? '—' }}</span>
+              <span class="wt-card-val">{{ sagaStatus?.per_registry?.length ?? '—' }}</span>
             </div>
             <div class="wt-card-row">
               <span class="wt-card-key">Cross-frame 24h</span>
@@ -618,7 +620,7 @@
               <span class="wt-card-key">Errors 24h</span>
               <span
                 class="wt-card-val"
-                :class="(sagaStatus?.summary.errors_24h ?? 0) > 0 ? 'wt-text-error' : 'wt-text-ok'"
+                :class="figureClass(sagaStatus?.summary.errors_24h, 'wt-text-error')"
               >{{ sagaStatus?.summary.errors_24h ?? '—' }}</span>
             </div>
           </div>
@@ -703,7 +705,7 @@
               <span class="wt-card-key">Errors 24h</span>
               <span
                 class="wt-card-val"
-                :class="(sweeperStatus?.summary.errors_24h ?? 0) > 0 ? 'wt-text-error' : 'wt-text-ok'"
+                :class="figureClass(sweeperStatus?.summary.errors_24h, 'wt-text-error')"
               >{{ sweeperStatus?.summary.errors_24h ?? '—' }}</span>
             </div>
           </div>
@@ -735,7 +737,7 @@
           class="wt-card wt-card--cts"
           :class="{
             'wt-card--warn': pullsyncStatus?.banner?.level === 'warn',
-            'wt-card--ok': pullsyncStatus && pullsyncStatus.banner === null,
+            'wt-card--ok': pullsyncStatus && pullsyncStatus.banner === null && !pullsyncStatus.unread?.length,
           }"
           @click="openPullsyncModal"
           @keydown.enter="openPullsyncModal"
@@ -745,10 +747,10 @@
           aria-label="Open agent-card pull-sync details"
         >
           <div class="wt-card-head">
-            <span class="wt-card-dot" :class="!pullsyncStatus ? 'wt-card-dot--muted' : pullsyncStatus.banner?.level === 'warn' ? 'wt-card-dot--warn' : 'wt-card-dot--ok'"></span>
+            <span class="wt-card-dot" :class="!pullsyncStatus ? 'wt-card-dot--muted' : pullsyncStatus.banner?.level === 'warn' ? 'wt-card-dot--warn' : pullsyncStatus.unread?.length ? 'wt-card-dot--muted' : 'wt-card-dot--ok'"></span>
             <span class="wt-card-name">agent_card_pullsync</span>
-            <span class="wt-pill" :class="!pullsyncStatus ? 'wt-pill--muted' : pullsyncStatus.banner?.level === 'warn' ? 'wt-pill--warn' : 'wt-pill--ok'">
-              {{ !pullsyncStatus ? (aggUnread.pullsync ? 'unread' : 'loading') : pullsyncStatus.banner?.level === 'warn' ? 'attention' : 'healthy' }}
+            <span class="wt-pill" :class="!pullsyncStatus ? 'wt-pill--muted' : pullsyncStatus.banner?.level === 'warn' ? 'wt-pill--warn' : pullsyncStatus.unread?.length ? 'wt-pill--muted' : 'wt-pill--ok'">
+              {{ !pullsyncStatus ? (aggUnread.pullsync ? 'unread' : 'loading') : pullsyncStatus.banner?.level === 'warn' ? 'attention' : pullsyncStatus.unread?.length ? 'unread' : 'healthy' }}
             </span>
             <span class="wt-card-cat-pill wt-card-cat-pill--cyan">federation</span>
             <span style="flex:1"></span>
@@ -879,7 +881,7 @@
       </div>
 
       <!-- Empty / filter empty -->
-      <div v-if="filteredWorkers.length === 0" class="wt-empty">
+      <div v-if="data.workers && filteredWorkers.length === 0" class="wt-empty">
         <div class="wt-empty-glyph"><Icon name="mdi:magnify" /></div>
         <p class="wt-empty-title">No workers match the current filter</p>
         <button class="wt-btn wt-btn--ghost" @click="resetFilters">Clear filters</button>
@@ -898,7 +900,7 @@
             <span class="wt-card-dot" :class="dotClass(w)"></span>
             <span class="wt-card-name">{{ w.name }}</span>
             <span v-if="w.has_leader" class="wt-pill wt-pill--ok">LEADER</span>
-            <span v-else class="wt-pill wt-pill--warn">NO LEADER</span>
+            <span v-else-if="w.has_leader === false" class="wt-pill wt-pill--warn">NO LEADER</span>
             <span class="wt-card-cat-pill" :class="catPillClass(w.category)">{{ w.category }}</span>
           </div>
 
@@ -1033,6 +1035,7 @@ import { apiClient } from '@/services/api/client'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 import { useI18n } from '@/composables/useI18n'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
 import { useCurrency } from '@/composables/useCurrency'
 import CrossTegSweeperModal from './CrossTegSweeperModal.vue'
 import { getSweeperStatus, type SweeperStatusResponse } from '@/services/api/crossTegSweeper'
@@ -1067,7 +1070,8 @@ interface WorkerStatus {
   description: string
   schedule_label: string
   category: string
-  has_leader: boolean
+  /** null: the lease could not be read (order 89-AN) */
+  has_leader: boolean | null
   leader_worker: string | null
   lease_ttl_seconds: number | null
   // P5.2 (2026-05-08): backend writes these via run_with_leadership in
@@ -1079,12 +1083,14 @@ interface WorkerStatus {
 }
 
 interface WorkersResponse {
+  /** the places that could not be read; their counts are null, and the list too when the roster was not read */
+  unread?: string[]
   summary: {
-    total: number
-    with_leader: number
-    no_leader: number
+    total: number | null
+    with_leader: number | null
+    no_leader: number | null
   }
-  workers: WorkerStatus[]
+  workers: WorkerStatus[] | null
   snapshot_at: string
 }
 
@@ -1386,35 +1392,43 @@ function formatAvt(v?: string | null): string {
   return n.toLocaleString(appLocale(), { maximumFractionDigits: 2 })
 }
 
+// What the status answers of these cards could not read, and whether one card's answer did
+const panelUnread = computed(() => [data, sweeperStatus, judgeStatus, rebalancerStatus, sagaStatus, collusionStatus, pullsyncStatus,
+  supplyStatus, fedStatus, agentHealthStatus, ironhandStatus].flatMap(s => s.value?.unread ?? []))
+const partlyUnread = (s: { unread?: string[] } | null) => !!s?.unread?.length
+function figureClass(n: number | null | undefined, bad: string): string {
+  return n === null || n === undefined ? '' : n > 0 ? bad : 'wt-text-ok'
+}
+
 const sweeperHasErrors = computed(() => (sweeperStatus.value?.summary.errors_24h ?? 0) > 0)
 
 const sweeperErrorTegCount = computed(() => {
   if (!sweeperStatus.value) return 0
-  return sweeperStatus.value.per_op.filter(p => p.errors_24h > 0).length
+  return sweeperStatus.value.per_op?.filter(p => (p.errors_24h ?? 0) > 0).length ?? 0
 })
 
 const sweeperPillLabel = computed(() => {
   if (!sweeperStatus.value) return aggUnread.sweeper ? 'UNREAD' : 'LOADING'
-  if (sweeperStatus.value.summary.errors_24h > 0) return 'ERRORS'
-  if (sweeperStatus.value.summary.pending_total > 0) return 'PENDING'
-  return 'HEALTHY'
+  if (sweeperHasErrors.value) return 'ERRORS'
+  if ((sweeperStatus.value.summary.pending_total ?? 0) > 0) return 'PENDING'
+  return partlyUnread(sweeperStatus.value) ? 'UNREAD' : 'HEALTHY'
 })
 
 const sweeperPillClass = computed(() => {
   if (!sweeperStatus.value) return 'wt-pill--muted'
-  if (sweeperStatus.value.summary.errors_24h > 0) return 'wt-pill--bad'
-  if (sweeperStatus.value.summary.pending_total > 0) return 'wt-pill--warn'
-  return 'wt-pill--ok'
+  if (sweeperHasErrors.value) return 'wt-pill--bad'
+  if ((sweeperStatus.value.summary.pending_total ?? 0) > 0) return 'wt-pill--warn'
+  return partlyUnread(sweeperStatus.value) ? 'wt-pill--muted' : 'wt-pill--ok'
 })
 
 const sweeperDotClass = computed(() => {
   if (!sweeperStatus.value) return 'wt-card-dot--muted'
-  if (sweeperStatus.value.summary.errors_24h > 0) return 'wt-card-dot--warn'
-  return 'wt-card-dot--ok-bright'
+  if (sweeperHasErrors.value) return 'wt-card-dot--warn'
+  return partlyUnread(sweeperStatus.value) ? 'wt-card-dot--muted' : 'wt-card-dot--ok-bright'
 })
 
 const sweeperCardClass = computed(() => ({
-  'wt-card--ok':   !!sweeperStatus.value && !sweeperHasErrors.value,
+  'wt-card--ok':   !!sweeperStatus.value && !sweeperHasErrors.value && !partlyUnread(sweeperStatus.value),
   'wt-card--warn': sweeperHasErrors.value,
 }))
 
@@ -1483,23 +1497,23 @@ const rebalancerPillLabel = computed(() => {
   if (rebalancerHasErrors.value) return 'ERRORS'
   if (rebalancerHasUnderfloor.value) return 'REFUNDING'
   if (!rebalancerStatus.value.config.enabled) return 'DISABLED'
-  return 'HEALTHY'
+  return partlyUnread(rebalancerStatus.value) ? 'UNREAD' : 'HEALTHY'
 })
 const rebalancerPillClass = computed(() => {
   if (!rebalancerStatus.value) return 'wt-pill--muted'
   if (rebalancerHasErrors.value) return 'wt-pill--bad'
   if (rebalancerHasUnderfloor.value) return 'wt-pill--warn'
   if (!rebalancerStatus.value.config.enabled) return 'wt-pill--muted'
-  return 'wt-pill--ok'
+  return partlyUnread(rebalancerStatus.value) ? 'wt-pill--muted' : 'wt-pill--ok'
 })
 const rebalancerDotClass = computed(() => {
   if (!rebalancerStatus.value) return 'wt-card-dot--muted'
   if (rebalancerHasErrors.value) return 'wt-card-dot--warn'
   if (rebalancerHasUnderfloor.value) return 'wt-card-dot--warn'
-  return 'wt-card-dot--ok-bright'
+  return partlyUnread(rebalancerStatus.value) ? 'wt-card-dot--muted' : 'wt-card-dot--ok-bright'
 })
 const rebalancerCardClass = computed(() => ({
-  'wt-card--ok':   !!rebalancerStatus.value && !rebalancerHasErrors.value && !rebalancerHasUnderfloor.value,
+  'wt-card--ok':   !!rebalancerStatus.value && !partlyUnread(rebalancerStatus.value) && !rebalancerHasErrors.value && !rebalancerHasUnderfloor.value,
   'wt-card--warn': rebalancerHasErrors.value || rebalancerHasUnderfloor.value,
 }))
 
@@ -1510,21 +1524,21 @@ const sagaPillLabel = computed(() => {
   if (!sagaStatus.value) return aggUnread.saga ? 'UNREAD' : 'LOADING'
   if (sagaHasErrors.value) return 'ERRORS'
   if (sagaHasPending.value) return 'PENDING'
-  return 'HEALTHY'
+  return partlyUnread(sagaStatus.value) ? 'UNREAD' : 'HEALTHY'
 })
 const sagaPillClass = computed(() => {
   if (!sagaStatus.value) return 'wt-pill--muted'
   if (sagaHasErrors.value) return 'wt-pill--bad'
   if (sagaHasPending.value) return 'wt-pill--warn'
-  return 'wt-pill--ok'
+  return partlyUnread(sagaStatus.value) ? 'wt-pill--muted' : 'wt-pill--ok'
 })
 const sagaDotClass = computed(() => {
   if (!sagaStatus.value) return 'wt-card-dot--muted'
   if (sagaHasErrors.value || sagaHasPending.value) return 'wt-card-dot--warn'
-  return 'wt-card-dot--ok-bright'
+  return partlyUnread(sagaStatus.value) ? 'wt-card-dot--muted' : 'wt-card-dot--ok-bright'
 })
 const sagaCardClass = computed(() => ({
-  'wt-card--ok':   !!sagaStatus.value && !sagaHasErrors.value && !sagaHasPending.value,
+  'wt-card--ok':   !!sagaStatus.value && !partlyUnread(sagaStatus.value) && !sagaHasErrors.value && !sagaHasPending.value,
   'wt-card--warn': sagaHasErrors.value || sagaHasPending.value,
 }))
 
@@ -1544,6 +1558,7 @@ const supplyPillLabel = computed(() => {
   if (supplyHasBreach.value) return 'BREACH'
   const s = supplyStatus.value.summary.live_status
   if (s === 'BREACH') return 'Δ>0'
+  if (partlyUnread(supplyStatus.value)) return 'UNREAD'
   if (s === 'OK') return 'HEALTHY'
   return s || 'UNKNOWN'
 })
@@ -1551,15 +1566,15 @@ const supplyPillClass = computed(() => {
   if (!supplyStatus.value) return 'wt-pill--muted'
   if (supplyHasBreach.value) return 'wt-pill--bad'
   if (supplyAbsDelta.value > 0) return 'wt-pill--warn'
-  return 'wt-pill--ok'
+  return partlyUnread(supplyStatus.value) ? 'wt-pill--muted' : 'wt-pill--ok'
 })
 const supplyDotClass = computed(() => {
   if (!supplyStatus.value) return 'wt-card-dot--muted'
   if (supplyHasBreach.value) return 'wt-card-dot--warn'
-  return 'wt-card-dot--ok-bright'
+  return partlyUnread(supplyStatus.value) ? 'wt-card-dot--muted' : 'wt-card-dot--ok-bright'
 })
 const supplyCardClass = computed(() => ({
-  'wt-card--ok':   !!supplyStatus.value && !supplyHasBreach.value,
+  'wt-card--ok':   !!supplyStatus.value && !partlyUnread(supplyStatus.value) && !supplyHasBreach.value,
   'wt-card--warn': supplyHasBreach.value,
 }))
 const supplyStatusValClass = computed(() => {
@@ -1580,21 +1595,21 @@ const collusionPillLabel = computed(() => {
   if (!collusionStatus.value) return aggUnread.collusion ? 'UNREAD' : 'LOADING'
   if (collusionHasErrors.value) return 'ERRORS'
   if (collusionHasRings.value) return 'NEW RINGS'
-  return 'CLEAN'
+  return partlyUnread(collusionStatus.value) ? 'UNREAD' : 'CLEAN'
 })
 const collusionPillClass = computed(() => {
   if (!collusionStatus.value) return 'wt-pill--muted'
   if (collusionHasErrors.value) return 'wt-pill--bad'
   if (collusionHasRings.value) return 'wt-pill--warn'
-  return 'wt-pill--ok'
+  return partlyUnread(collusionStatus.value) ? 'wt-pill--muted' : 'wt-pill--ok'
 })
 const collusionDotClass = computed(() => {
   if (!collusionStatus.value) return 'wt-card-dot--muted'
   if (collusionHasErrors.value || collusionHasRings.value) return 'wt-card-dot--warn'
-  return 'wt-card-dot--ok-bright'
+  return partlyUnread(collusionStatus.value) ? 'wt-card-dot--muted' : 'wt-card-dot--ok-bright'
 })
 const collusionCardClass = computed(() => ({
-  'wt-card--ok':   !!collusionStatus.value && !collusionHasErrors.value && !collusionHasRings.value,
+  'wt-card--ok':   !!collusionStatus.value && !partlyUnread(collusionStatus.value) && !collusionHasErrors.value && !collusionHasRings.value,
   'wt-card--warn': collusionHasErrors.value || collusionHasRings.value,
 }))
 
@@ -1610,21 +1625,21 @@ const fedPillLabel = computed(() => {
   if (!fedStatus.value) return aggUnread.fed ? 'UNREAD' : 'LOADING'
   if (fedHasStalePeers.value) return 'STALE PEERS'
   if (fedHasErrors.value) return 'ERRORS'
-  return 'HEALTHY'
+  return partlyUnread(fedStatus.value) ? 'UNREAD' : 'HEALTHY'
 })
 const fedPillClass = computed(() => {
   if (!fedStatus.value) return 'wt-pill--muted'
   if (fedHasStalePeers.value) return 'wt-pill--warn'
   if (fedHasErrors.value) return 'wt-pill--warn'
-  return 'wt-pill--ok'
+  return partlyUnread(fedStatus.value) ? 'wt-pill--muted' : 'wt-pill--ok'
 })
 const fedDotClass = computed(() => {
   if (!fedStatus.value) return 'wt-card-dot--muted'
   if (fedHasStalePeers.value || fedHasErrors.value) return 'wt-card-dot--warn'
-  return 'wt-card-dot--ok-bright'
+  return partlyUnread(fedStatus.value) ? 'wt-card-dot--muted' : 'wt-card-dot--ok-bright'
 })
 const fedCardClass = computed(() => ({
-  'wt-card--ok':   !!fedStatus.value && !fedHasStalePeers.value && !fedHasErrors.value,
+  'wt-card--ok':   !!fedStatus.value && !partlyUnread(fedStatus.value) && !fedHasStalePeers.value && !fedHasErrors.value,
   'wt-card--warn': fedHasStalePeers.value || fedHasErrors.value,
 }))
 
@@ -1640,21 +1655,21 @@ const agentHealthPillLabel = computed(() => {
   if (!agentHealthStatus.value) return aggUnread.agentHealth ? 'UNREAD' : 'LOADING'
   if (agentHealthHasUnreachable.value) return 'UNREACHABLE'
   if (agentHealthHasUnhealthy.value) return 'UNHEALTHY'
-  return 'HEALTHY'
+  return partlyUnread(agentHealthStatus.value) ? 'UNREAD' : 'HEALTHY'
 })
 const agentHealthPillClass = computed(() => {
   if (!agentHealthStatus.value) return 'wt-pill--muted'
   if (agentHealthHasUnreachable.value) return 'wt-pill--bad'
   if (agentHealthHasUnhealthy.value) return 'wt-pill--warn'
-  return 'wt-pill--ok'
+  return partlyUnread(agentHealthStatus.value) ? 'wt-pill--muted' : 'wt-pill--ok'
 })
 const agentHealthDotClass = computed(() => {
   if (!agentHealthStatus.value) return 'wt-card-dot--muted'
   if (agentHealthHasUnreachable.value || agentHealthHasUnhealthy.value) return 'wt-card-dot--warn'
-  return 'wt-card-dot--ok-bright'
+  return partlyUnread(agentHealthStatus.value) ? 'wt-card-dot--muted' : 'wt-card-dot--ok-bright'
 })
 const agentHealthCardClass = computed(() => ({
-  'wt-card--ok':   !!agentHealthStatus.value && !agentHealthHasUnreachable.value && !agentHealthHasUnhealthy.value,
+  'wt-card--ok':   !!agentHealthStatus.value && !partlyUnread(agentHealthStatus.value) && !agentHealthHasUnreachable.value && !agentHealthHasUnhealthy.value,
   'wt-card--warn': agentHealthHasUnreachable.value || agentHealthHasUnhealthy.value,
 }))
 
@@ -1693,17 +1708,17 @@ const ironhandCardClass = computed(() => ({
 
 const uniqueCategories = computed(() => {
   if (!data.value) return []
-  return [...new Set(data.value.workers.map(w => w.category))].sort()
+  return [...new Set((data.value.workers ?? []).map(w => w.category))].sort()
 })
 
 const filteredWorkers = computed<WorkerStatus[]>(() => {
   if (!data.value) return []
-  let list = data.value.workers
+  let list = data.value.workers ?? []
   if (activeCategory.value) {
     list = list.filter(w => w.category === activeCategory.value)
   }
   if (showOnlyNoLeader.value) {
-    list = list.filter(w => !w.has_leader)
+    list = list.filter(w => w.has_leader === false)
   }
   return list
 })
@@ -1721,12 +1736,13 @@ const snapshotTime = computed(() => {
 function cardClass(w: WorkerStatus): string[] {
   const out = ['wt-card']
   if (w.has_leader) out.push('wt-card--ok')
-  else out.push('wt-card--warn')
+  else if (w.has_leader === false) out.push('wt-card--warn')
   if (w.category === 'unknown') out.push('wt-card--unknown')
   return out
 }
 function dotClass(w: WorkerStatus): string {
-  if (!w.has_leader) return 'wt-card-dot--warn'
+  if (w.has_leader === false) return 'wt-card-dot--warn'
+  if (w.has_leader === null) return ''
   if (w.category === 'audit' || w.category === 'monitoring') return 'wt-card-dot--ok-bright'
   return 'wt-card-dot--ok'
 }

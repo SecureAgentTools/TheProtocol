@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     AsyncSession,
 )
-from typing import Generator
+from typing import AsyncGenerator, Generator
 
 from ..core.config import get_settings
 from ..core.db_url import sync_engine_url
@@ -51,11 +51,25 @@ _RELEASE_TAG_LISTENER = tag_engine_statements(engine)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
-def get_db() -> Generator[Session, None, None]:
+async def get_db() -> AsyncGenerator[Session, None]:
     """
     Dependency to get database session.
     Ensures proper cleanup after request.
+
+    An async generator on purpose (V0689 89-HC): the routes are async and their sessions synchronous, so FastAPI would hand
+    the end of a plain generator to a thread and wait for the event loop to take it back. With more requests at once than the
+    pool has connections, each held its connection while the next one blocked the loop waiting for one. Opening and closing
+    on the loop gives the connection back before anything else runs. Who is no route takes `open_session`.
     """
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def open_session() -> Generator[Session, None, None]:
+    """The same session for who is no route (start-up, health, the cross-TEG store): a plain generator."""
     db = SessionLocal()
     try:
         yield db

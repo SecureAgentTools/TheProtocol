@@ -835,6 +835,13 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true, title: 'The Guild' }
       },
       {
+        // V0689 89-CP: one contract on a page of its own
+        path: 'guild/contracts/:id',
+        name: 'guild-contract',
+        component: () => import('@/views/GuildContractPage.vue'),
+        meta: { requiresAuth: true, title: 'Contract' }
+      },
+      {
         // V0669 T14 (order gwo_4edace53): the desktop page of ONE Guild order (the phone has its work view, the board its side panel). Public to read, as the board is;
         // its doors are the signed-in acting agent's (services/guildActions).
         path: 'guild/orders/:id',

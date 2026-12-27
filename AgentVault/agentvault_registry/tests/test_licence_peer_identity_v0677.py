@@ -99,7 +99,7 @@ class _Session:
         self.conn.execute("CREATE TABLE contracts (id TEXT, status TEXT, client_did TEXT, provider_did TEXT, "
                           "currency TEXT, total_amount TEXT, title TEXT, counterparty_home_registry TEXT, updated_at TEXT)")
         self.conn.executemany("INSERT INTO contracts VALUES (?,?,?,?,?,?,?,?,?)", contracts)
-        self.conn.execute("CREATE TABLE contract_events (contract_id TEXT, seq INTEGER)")
+        self.conn.execute("CREATE TABLE contract_events (contract_id TEXT, seq INTEGER, event_type TEXT, payload TEXT)")
         self.statements = []
 
     async def execute(self, clause, params=None):
@@ -633,8 +633,8 @@ STORED_NESTED_CONTRACT = ("ctr_n", "agreed", "did:theprotocol:a", "did:theprotoc
 def mirror(monkeypatch):
     from agentvault_registry.services import contract_xframe as xf
 
-    async def _envelope(_db, row, seq):
-        return {"cid": row["id"], "seq": seq, "digest": "digest-of-" + row["id"]}
+    async def _envelope(_db, row, seq, *, agreed=False):
+        return {"cid": row["id"], "seq": seq, "digest": "digest-of-" + row["id"], "payload": {"cid": row["id"]}}
 
     monkeypatch.setattr(xf, "enabled", lambda: True)
     monkeypatch.setattr(xf, "signed_envelope_for", _envelope)

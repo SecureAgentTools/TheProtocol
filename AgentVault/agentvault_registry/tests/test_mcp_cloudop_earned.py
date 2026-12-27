@@ -248,6 +248,9 @@ def test_the_label_table_names_an_operator_self_tool_and_no_lifecycle_module_rea
 # imports it inside the function), which the gate counts as reaching it too; a peer frame is reached through _Peer
 _DB_MODULE, _DB_FACTORY = "agentvault_registry.database", "AsyncSessionLocal"
 _REACHES = {"_Peer": "peer", "_target_db": "target_db"}
+# 89-MT13: reached through another module (ef.lc()._read_back(...)); a bare `_read_back` is a module's own helper, followed
+# through its body like any other (earned_ad_ephemeral's reads through the admin bridge)
+_REACHES_THROUGH = {**_REACHES, "_read_back": "target_db"}
 
 
 def _undeclared(module_src: str, lifecycles):
@@ -271,6 +274,8 @@ def _undeclared(module_src: str, lifecycles):
                 out.add("target_db")
             if isinstance(n, ast.Name) and n.id in _REACHES:
                 out.add(_REACHES[n.id])
+            if isinstance(n, ast.Attribute) and n.attr in _REACHES_THROUGH:     # 89-MT13: ef.lc()._read_back(...) too
+                out.add(_REACHES_THROUGH[n.attr])
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in funcs:
                 calls.add(n.func.id)
         return out, calls
@@ -304,10 +309,23 @@ def test_every_earned_lifecycle_that_reaches_the_database_or_a_peer_declares_it(
                                                          earned_ad_developers, earned_ad_devtools, earned_ad_ephemeral,
                                                          earned_ad_federation, earned_ad_platform,
                                                          earned_ad_retired, earned_ad_support_played,
-                                                         earned_refusal_slice1, earned_refusal_slice2, earned_template_library)
+                                                         earned_refusal_slice1, earned_refusal_slice2, earned_template_library,
+                                                         earned_ad_rooms_audit, earned_ad_backlog, earned_ad_swarm,
+                                                         earned_ad_holds, earned_ad_reads,
+                                                         earned_ad_reads_net, earned_ad_reads_ops, earned_ad_writes_admin, earned_ad_writes_own,
+                                                         earned_ad_compared_money, earned_ad_compared_private, earned_ad_compared_rights,
+                                                         earned_ad_compared_trade, earned_ad_compared_access,
+                                                         earned_ad_compared_reads, earned_ad_compared_market, earned_ad_compared_held, earned_ad_compared_doors,
+                                                         earned_ad_compared_mine, earned_ad_compared_acts)
     mods = (earned_agent_public, earned_ad_agents, earned_ad_developers, earned_ad_devtools, earned_ad_federation,
             earned_ad_platform, earned_ad_ephemeral, earned_ad_chat_approvals, earned_ad_chat_tools, earned_ad_retired,
-            earned_ad_support_played, earned_refusal_slice1, earned_refusal_slice2, earned_template_library)
+            earned_ad_support_played, earned_refusal_slice1, earned_refusal_slice2, earned_template_library, earned_ad_rooms_audit,
+            earned_ad_backlog, earned_ad_swarm, earned_ad_holds, earned_ad_reads, earned_ad_reads_net,
+            earned_ad_reads_ops, earned_ad_writes_admin, earned_ad_writes_own,
+            earned_ad_compared_money, earned_ad_compared_private, earned_ad_compared_rights,
+                                                         earned_ad_compared_trade, earned_ad_compared_access,
+                                                         earned_ad_compared_reads, earned_ad_compared_market, earned_ad_compared_held, earned_ad_compared_doors,
+                                                         earned_ad_compared_mine, earned_ad_compared_acts)
     # every lifecycle an operator run may take lives in one of these modules
     assert sum(len(m.LIFECYCLES) for m in mods) == len(earned_agent_public.LIFECYCLES) + len(earned_admin_dev.LIFECYCLES)
     for m in mods:
@@ -315,6 +333,25 @@ def test_every_earned_lifecycle_that_reaches_the_database_or_a_peer_declares_it(
     # V0638: mcp_lifecycles' own runners too (its LIFECYCLES also lists the earned ones, whose runners live elsewhere)
     from agentvault_registry.api_tests.contracts import mcp_lifecycles
     assert _undeclared(inspect.getsource(mcp_lifecycles), mcp_lifecycles.LIFECYCLES) == {}
+
+
+def test_the_declaration_gate_sees_a_read_through_another_modules_lifecycle_helper():
+    # 89-MT13 control: a lifecycle that reads back through ef.lc()._read_back and declares nothing is refused
+    src = textwrap.dedent('''
+        async def lifecycle_x(rpc, parse, bag, outcomes):
+            await ef.lc()._read_back(bag, outcomes, "theprotocol_x", "SELECT 1", {}, {}, "x")
+    ''')
+    assert _undeclared(src, [{"name": "x", "runner": "lifecycle_x"}]) == {"x": ["target_db"]}
+    assert _undeclared(src, [{"name": "x", "runner": "lifecycle_x", "needs": ("target_db",)}]) == {}
+    # and a module's own helper of that name that reads no database is not counted
+    own = textwrap.dedent('''
+        async def _read_back(bag, outcomes):
+            return await bag.rpc_admin("theprotocol_x", {})
+
+        async def lifecycle_y(rpc, parse, bag, outcomes):
+            await _read_back(bag, outcomes)
+    ''')
+    assert _undeclared(own, [{"name": "y", "runner": "lifecycle_y"}]) == {}
 
 
 def test_the_declaration_gate_sees_a_helper_one_call_away():
@@ -803,8 +840,12 @@ _TEG_LOG = "3f2b1c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
 _PHASE4_LOG = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
 
 
-def _disputes_run(monkeypatch, flow_values, agents=None):
-    """lifecycle_earned_disputes against a fake run: (the calls it made, the rows it wrote)."""
+_DISPUTE_ROW = '{"complainant": "did:theprotocol:a", "defendant": "did:theprotocol:b", "status": "OPEN"}'
+
+
+def _disputes_run(monkeypatch, flow_values, agents=None, dispute_row=_DISPUTE_ROW, read=None):
+    """lifecycle_earned_disputes against a fake run: (the calls it made, the rows it wrote). 89-MT13: the run's way to
+    the target's rows answers `dispute_row` for the enhanced dispute it reads back; `read` keeps what was asked."""
     from types import SimpleNamespace
     from agentvault_registry.api_tests.contracts import earned_fixtures as ef
     agents = agents or {"complainant": {"did": "did:theprotocol:a", "agent_jwt": "jwt-a"},
@@ -839,8 +880,13 @@ def _disputes_run(monkeypatch, flow_values, agents=None):
         return False, _answer({"detail": "not in this test"}), "400"
 
     monkeypatch.setattr(ef, "Throwaways", _Throwaways)
+    async def target_db(sql, params, write=False):
+        if read is not None:
+            read.append((sql, dict(params)))
+        return (None, dispute_row[1]) if isinstance(dispute_row, tuple) else (dispute_row, None)
+
     bag = SimpleNamespace(sentinel_jwt="jwt-sentinel", sentinel_did="did:theprotocol:sentinel", developer_jwt="d",
-                          developer_id="1", rpc_admin=None, flow_values=dict(flow_values))
+                          developer_id="1", rpc_admin=None, flow_values=dict(flow_values), target_db=target_db)
     outcomes = {}
     asyncio.run(earned_agent_public.lifecycle_earned_disputes(rpc, F._parse_rpc_result, bag, outcomes))
     return calls, outcomes
@@ -864,6 +910,27 @@ def test_a_frame_run_reads_phase_4s_dispute_and_files_no_second_one(monkeypatch)
     read = [a for t, a in calls if t == "theprotocol_getTegDisputeDetail"]
     assert read == [{"agent_jwt": "jwt-sentinel", "dispute_log_id": _PHASE4_LOG}]
     assert "theprotocol_logTegDispute" not in outcomes, "phase 4's row is the frame's own"
+
+
+def test_the_enhanced_dispute_is_read_in_its_table_beside_its_event(monkeypatch):
+    read = []
+    _calls, outcomes = _disputes_run(monkeypatch, {}, read=read)
+    assert outcomes["theprotocol_logEnhancedDispute"].get("healthy") is True
+    assert len(read) == 1 and read[0][1] == {"id": "42"} and "FROM disputes" in read[0][0]
+    for row, said in ((None, "the dispute it names is not in its table"),
+                      ('{"complainant": "did:theprotocol:b", "defendant": "did:theprotocol:b", "status": "OPEN"}',
+                       "does not hold what was asked in complainant"),
+                      ('{"complainant": "did:theprotocol:a", "defendant": "did:theprotocol:a", "status": "OPEN"}',
+                       "does not hold what was asked in defendant"),
+                      ('{"complainant": "did:theprotocol:a", "defendant": "did:theprotocol:b", "status": "DISMISSED"}',
+                       "does not hold what was asked in status")):
+        _calls, outcomes = _disputes_run(monkeypatch, {}, dispute_row=row)
+        got = outcomes["theprotocol_logEnhancedDispute"]
+        assert got.get("healthy") is False and said in got.get("fail_reason", ""), (said, got.get("fail_reason"))
+    # where the rows cannot be read, the row keeps its own verdict and says so beside it
+    _calls, outcomes = _disputes_run(monkeypatch, {}, dispute_row=(None, "ConnectionRefusedError"))
+    got = outcomes["theprotocol_logEnhancedDispute"]
+    assert got.get("healthy") is True and "not read in its table: ConnectionRefusedError" in got.get("read_back", "")
 
 
 def test_without_a_complainant_no_teg_dispute_is_filed_and_the_read_says_why(monkeypatch):

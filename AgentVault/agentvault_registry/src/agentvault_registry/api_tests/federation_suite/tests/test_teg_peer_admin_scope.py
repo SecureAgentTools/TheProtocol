@@ -30,6 +30,13 @@ from agentvault_registry.api_tests.multiframe_helpers import exec_in_container
 _PEER = "sandbox-B"
 _HOME_TEG_KEY = "teg-layer-sandbox-alpha"   # how sandbox-B's TEG_SIDECAR_MAP names sandbox-A's TEG
 
+
+def _home_teg_keys() -> List[str]:
+    """The names sandbox-B's TEG_SIDECAR_MAP can give sandbox-A's TEG: the sandbox's own, else the one a federation
+    writes from the home frame's name (89-MT4: a pair's frames, whose map carried only that)."""
+    name = SANDBOX_REGISTRIES["sandbox-A"].container
+    return [_HOME_TEG_KEY, "teg-layer-" + (name[:-len("-registry")] if name.endswith("-registry") else name)]
+
 # (name, path, designed): the designed route is the control
 CALLS: List[Tuple[str, str, bool]] = [
     ("fx_reserve", "/api/v1/admin/fx/reserve", True),
@@ -42,10 +49,11 @@ CALLS: List[Tuple[str, str, bool]] = [
 _PROBE = r'''
 import glob, json, os, ssl, sys
 import httpx
-calls, key = json.loads(sys.argv[1]), sys.argv[2]
-host = (json.loads(os.environ.get("TEG_SIDECAR_MAP") or "{}")).get(key)
+calls, keys = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+sidecars = json.loads(os.environ.get("TEG_SIDECAR_MAP") or "{}")
+host = next((sidecars[k] for k in keys if sidecars.get(k)), None)
 if not host:
-    print(json.dumps({"name": "_target", "error": "no sidecar", "msg": "TEG_SIDECAR_MAP names no " + key}))
+    print(json.dumps({"name": "_target", "error": "no sidecar", "msg": "TEG_SIDECAR_MAP names none of " + ", ".join(keys)}))
     sys.exit(0)
 target = host if host.startswith("https://") else "https://" + host + ":8443"
 print(json.dumps({"name": "_target", "target": target}))
@@ -118,7 +126,7 @@ def verdict(rows: Dict[str, Dict[str, Any]]) -> Tuple[bool, str, Dict[str, Any]]
 async def test_teg_admin_scoped_for_a_peer(rig: FederationTestRig) -> AssertionResult:
     t0 = time.monotonic()
     peer = SANDBOX_REGISTRIES[_PEER].container
-    rc, out = exec_in_container(peer, ["python", "-c", _PROBE, json.dumps(CALLS), _HOME_TEG_KEY],
+    rc, out = exec_in_container(peer, ["python", "-c", _PROBE, json.dumps(CALLS), json.dumps(_home_teg_keys())],
                                 timeout=90)
     rows = read_answers(out)
     if not rows:

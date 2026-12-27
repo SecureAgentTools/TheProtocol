@@ -15,11 +15,11 @@ import json
 import logging
 import math
 import secrets
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, Security, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -249,10 +249,42 @@ async def _push_challenge(dev_id: int, ch_id: str, action_type: str):
 # ---------------------------------------------------------------------------
 # Schemas (inline, guild-style)
 # ---------------------------------------------------------------------------
+class MandateLimitsIn(BaseModel):
+    """The limits a mandate may carry, both asked at every gated act. They only narrow: anything else is refused."""
+    model_config = ConfigDict(extra="forbid")
+
+    max_per_tx: Optional[Union[int, float, str]] = None
+    currency: Optional[str] = Field(default=None, min_length=2, max_length=12, pattern=r"^\S+$")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _a_consent_is_not_a_limit(cls, v):
+        if isinstance(v, dict) and "auto_ceiling" in v:
+            raise ValueError("a standing consent is not signed with the mandate: ask for it with "
+                             "POST /api/v1/liability/mandates/{id}/ceiling, which an enrolled device confirms")
+        return v
+
+    @field_validator("max_per_tx", mode="before")
+    @classmethod
+    def _a_number(cls, v):
+        if v is None:
+            return v
+        from decimal import Decimal, InvalidOperation
+        try:
+            d = None if isinstance(v, bool) else Decimal(str(v))
+        except (InvalidOperation, TypeError, ValueError):
+            d = None
+        if d is None or not d.is_finite() or d < 0:
+            raise ValueError("max_per_tx is a number of zero or more")
+        return v
+
+
 class MandateCreateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     agent_did: str = Field(min_length=8, max_length=255)
     scope: List[str] = Field(min_length=1, max_length=32)
-    limits: Optional[Dict[str, Any]] = None          # {max_per_tx, currency, budget, ...} — clamp, not grant
+    limits: Optional[MandateLimitsIn] = None
     tier: str = Field(default="T1", pattern="^T[0-2]$")
     expires_in_days: Optional[int] = Field(default=None, ge=1, le=365)
     totp_code: str = Field(min_length=6, max_length=8)
@@ -414,8 +446,8 @@ async def get_delegatable(dev: models.Developer = Depends(get_current_developer)
     flags, reasons = liab.dev_authority_now(dev)
     return {
         "authority_now": sorted(flags), "reasons": reasons,
-        "delegatable": sorted(liab.delegatable_for(flags)),
-        "base": sorted(liab.DELEGATABLE_BASE),
+        "delegatable": sorted(liab.delegatable_for(flags) & liab.ASKED_ACTS),
+        "base": sorted(liab.DELEGATABLE_BASE & liab.ASKED_ACTS),
         "non_delegatable": sorted(liab.NON_DELEGATABLE),
         "mode": (settings.LIABILITY_MODE or "off").lower(),
         "presence": {"totp_enrolled": bool(dev.totp_secret)},
@@ -444,7 +476,13 @@ async def create_mandate(body: MandateCreateIn,
     if offenders:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail={"error": "scope_exceeds_authority", "offending": offenders,
-                                    "delegatable": sorted(liab.delegatable_for(flags))})
+                                    "delegatable": sorted(liab.delegatable_for(flags) & liab.ASKED_ACTS)})
+    unasked = sorted(set(body.scope) - liab.ASKED_ACTS)
+    if unasked:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail={"error": "scope_not_asked", "offending": unasked, "asked": sorted(liab.ASKED_ACTS),
+                                    "remedy": "a mandate is asked for these acts only: naming another one would bind nothing"})
+    limits = (body.limits.model_dump(exclude_none=True) if body.limits else None) or None
 
     # 3) Presence precondition first (cheapest honest answer): the human proves they are HERE,
     #    now (TOTP floor; enclave lands with Pocket).
@@ -473,13 +511,13 @@ async def create_mandate(body: MandateCreateIn,
     }
     chash = liab.mandate_content_hash(
         mandate_id=mid, developer_id=dev.id, agent_did=body.agent_did, tier=body.tier,
-        scope=body.scope, limits=body.limits, authority_snapshot=snapshot,
+        scope=body.scope, limits=limits, authority_snapshot=snapshot,
         presence_method="totp", issued_at=now.isoformat(),
         expires_at=expires_at.isoformat() if expires_at else None)
 
     m = models.LiabilityMandate(
         id=mid, developer_id=dev.id, agent_did=body.agent_did, tier=body.tier,
-        scope=sorted(set(body.scope)), limits=body.limits, status="signed",
+        scope=sorted(set(body.scope)), limits=limits, status="signed",
         presence_method="totp", authority_snapshot=snapshot, content_hash=chash,
         registry_id=getattr(settings, "REGISTRY_ID", None) or None,
         issued_at=now, expires_at=expires_at)
@@ -487,7 +525,7 @@ async def create_mandate(body: MandateCreateIn,
     await db.flush()
     ev = await liab.append_evidence(
         db, mid, "issued",
-        {"scope": sorted(set(body.scope)), "limits": body.limits or {}, "tier": body.tier,
+        {"scope": sorted(set(body.scope)), "limits": limits or {}, "tier": body.tier,
          "content_hash": chash, "expires_at": expires_at.isoformat() if expires_at else None},
         authority_snapshot=snapshot, presence={"method": "totp"})
     await log_liability_action(db, action="mandate_issued", actor_type="dev",
@@ -500,11 +538,18 @@ async def create_mandate(body: MandateCreateIn,
 
 @router.get("/api/v1/liability/mandates/mine", summary="My mandates (as the liable human)")
 async def my_mandates(dev: models.Developer = Depends(get_current_developer),
-                      db: AsyncSession = Depends(get_db)):
+                      db: AsyncSession = Depends(get_db),
+                      state: Optional[str] = Query(default=None, alias="status", pattern="^(signed|revoked|expired)$"),
+                      agent_did: Optional[str] = Query(default=None, max_length=255)):
     _require_enabled()
+    where, params = "developer_id = :d", {"d": dev.id}
+    if state:
+        where, params["s"] = where + " AND status = :s", state
+    if agent_did:
+        where, params["a"] = where + " AND agent_did = :a", agent_did
     rows = (await db.execute(text(
-        "SELECT id FROM liability_mandates WHERE developer_id = :d ORDER BY issued_at DESC LIMIT 200"
-    ), {"d": dev.id})).scalars().all()
+        f"SELECT id FROM liability_mandates WHERE {where} ORDER BY issued_at DESC LIMIT 200"   # fixed clauses, bound values
+    ), params)).scalars().all()
     out = []
     for mid in rows:
         m = await db.get(models.LiabilityMandate, mid)
@@ -591,6 +636,7 @@ async def verify_mandate(mid: str, db: AsyncSession = Depends(get_db)):
     if not chain_ok:
         resolved["valid"] = False
         resolved["reasons"] = list(resolved.get("reasons", [])) + ["evidence_chain_broken"]
+    resolved.pop("authority_now", None)      # anybody may ask this: nothing about the rights of the human behind it
     return {"id": mid, "agent_did": m.agent_did, "tier": m.tier, "status": m.status,
             "content_hash": m.content_hash, "chain_ok": chain_ok, "chain_break_at": break_at,
             **resolved}
@@ -607,6 +653,8 @@ CEILING_RAISE_VERB = "cockpit.ceiling_raise"
 
 class CeilingIn(BaseModel):
     """A standing consent. `max_per_tx` 0 (or omitted) removes it."""
+    model_config = ConfigDict(extra="forbid")
+
     scope: str = Field(min_length=3, max_length=48)
     max_per_tx: str = Field(description="decimal string — the most this may cover per action")
     currency: str = Field(min_length=2, max_length=12)
@@ -666,6 +714,11 @@ async def raise_ceiling(mid: str, body: CeilingIn,
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not your mandate")
     if m.status != "signed":
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Mandate is {m.status}")
+    covers = sorted(set(m.scope or []) & liab.ASKED_ACTS)
+    if body.scope not in covers:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={
+            "error": "consent_for_an_act_the_mandate_does_not_cover", "covers": covers,
+            "remedy": "a standing consent names one act this mandate covers"})
 
     pname, pb, _ = await _posture_for_challenge(db, type("_", (), {"mandate_id": mid})())
     if not pb.get("ceilings"):
@@ -685,6 +738,8 @@ async def raise_ceiling(mid: str, body: CeilingIn,
     try:
         want = _D(str(body.max_per_tx))
     except (_I, TypeError, ValueError):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="max_per_tx must be numeric")
+    if not want.is_finite():   # 89-LH: a cap without an end is not a cap
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="max_per_tx must be numeric")
     if want <= 0:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={
@@ -769,15 +824,23 @@ async def tighten_ceiling(mid: str, body: Optional[CeilingIn] = None,
 
     if body is None or not str(body.max_per_tx or "").strip() or str(body.max_per_tx).strip() in ("0", "0.0"):
         limits.pop("auto_ceiling", None)
-        new = None
+        new, changed = None, old is not None
     else:
         if not old:
             raise HTTPException(status.HTTP_409_CONFLICT, detail={
                 "error": "no_ceiling_to_tighten",
                 "remedy": f"granting one is a decision — POST /api/v1/liability/mandates/{mid}/ceiling"})
+        if (body.scope != old.get("scope") or body.currency.upper() != str(old.get("currency") or "").upper()
+                or body.hours is not None):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={
+                "error": "only_the_amount_can_be_lowered", "current": old,
+                "remedy": "the act, the unit and the end of a consent stay as they are: send the same act and unit and no "
+                          "hours, or remove the consent and ask for a new one"})
         try:
             want, have = _D(str(body.max_per_tx)), _D(str(old.get("max_per_tx") or 0))
         except (_I, TypeError, ValueError):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="max_per_tx must be numeric")
+        if not want.is_finite() or want < 0:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="max_per_tx must be numeric")
         if want > have:
             # The whole point of this rail is that it can only remove. Routing a RAISE
@@ -786,8 +849,11 @@ async def tighten_ceiling(mid: str, body: Optional[CeilingIn] = None,
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail={
                 "error": "raise_needs_a_decision", "current": str(have), "requested": str(want),
                 "remedy": f"POST /api/v1/liability/mandates/{mid}/ceiling and sign for it"})
-        new = {**old, "max_per_tx": str(want)}
+        new, changed = {**old, "max_per_tx": str(want)}, want != have
         limits["auto_ceiling"] = new
+    if not changed:
+        # nothing to remove, or the amount it has already: nothing is written and the answer says so
+        return {"mandate_id": mid, "ceiling": old, "removed": False, "changed": False}
 
     # `limits` is JSONB on an ORM attribute: a SHALLOW copy shares the inner dicts, the
     # flush comparator sees old == new, and NO UPDATE is emitted (§POCKETBRIDGE3).
@@ -800,7 +866,7 @@ async def tighten_ceiling(mid: str, body: Optional[CeilingIn] = None,
                                details={"old": old, "new": new})
     await db.commit()
     asyncio.create_task(_cue(dev.id, "liability.resolved", {"mandate_id": mid, "ceiling": new}))
-    return {"mandate_id": mid, "ceiling": new, "removed": new is None}
+    return {"mandate_id": mid, "ceiling": new, "removed": new is None, "changed": True}
 
 
 # V0684 83-EA: the facts a confirmation is compared over are text or null (services.liability.build_facts_v2)
@@ -1363,6 +1429,11 @@ async def approve_challenge(chid: str, body: ChallengeApproveIn, request: Reques
                 asyncio.create_task(_cue(dev.id, "liability.resolved", {"challenge_id": chid, "status": "denied"}))
             raise
 
+    if ch.action_type == CEILING_RAISE_VERB and ch.mandate_id:
+        standing = (await db.execute(text("SELECT status FROM liability_mandates WHERE id = :m"), {"m": ch.mandate_id})).scalar()
+        if standing != "signed":
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Mandate is {standing}: there is nothing to consent to")
+    granted = None
     claimed = await db.execute(text(
         "UPDATE liability_challenges SET status='approved', method=:me, device_id=:dv, "
         "signature=:sig, resolved_at=now() WHERE id=:c AND status='pending'"),
@@ -1386,6 +1457,7 @@ async def approve_challenge(chid: str, body: ChallengeApproveIn, request: Reques
             lim["auto_ceiling"] = newc
             await db.execute(text("UPDATE liability_mandates SET limits = CAST(:l AS JSONB) WHERE id = :m"),
                              {"l": json.dumps(lim), "m": ch.mandate_id})
+            granted = newc
             await liab.append_evidence(db, ch.mandate_id, "ceiling_granted",
                                        {"challenge_id": chid, "ceiling": newc,
                                         "method": method, "posture": posture_name},
@@ -1408,7 +1480,7 @@ async def approve_challenge(chid: str, body: ChallengeApproveIn, request: Reques
     await db.commit()
     asyncio.create_task(_cue(dev.id, "liability.resolved", {
         "challenge_id": chid, "status": "approved", "method": method}))
-    return {"ok": True, "id": chid, "status": "approved", "method": method}
+    return {"ok": True, "id": chid, "status": "approved", "method": method, **({"ceiling": granted} if granted else {})}
 
 
 class ChallengeDenyIn(BaseModel):

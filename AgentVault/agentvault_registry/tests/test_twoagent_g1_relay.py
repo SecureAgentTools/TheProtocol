@@ -108,6 +108,16 @@ async def test_relay_to_host_posts_to_the_hosts_relay_send(monkeypatch):
     assert seen["json"]["conversation_ref"] == "c-1" and seen["json"]["sender_key"] == f"bob@{HOME}"
 
 
+async def test_relay_to_host_carries_the_hosts_number_of_the_answered_line_only_for_a_reply(monkeypatch):
+    from agentvault_registry.services import chat_federation as fed
+    seen = _wire_http(monkeypatch, _Resp(201, {"seq": 7, "duplicate": False}))
+    conv = types.SimpleNamespace(id="mirror-1", host_registry=HOST, remote_ref="c-1")
+    await fed.relay_to_host(None, conv, f"bob@{HOME}", "Bob", "text", "yes", None, "ref-12345678", reply_to_seq=3)
+    assert seen["json"]["reply_to_seq"] == 3
+    await fed.relay_to_host(None, conv, f"bob@{HOME}", "Bob", "text", "plain", None, "ref-12345679")
+    assert "reply_to_seq" not in seen["json"]
+
+
 async def test_a_host_that_cannot_take_it_is_an_honest_502(monkeypatch):
     from agentvault_registry.services import chat_federation as fed
     from agentvault_registry.services import chat_service as cs
@@ -139,7 +149,7 @@ async def test_a_residents_post_in_a_mirror_goes_to_the_host_and_is_not_stored_h
     from agentvault_registry.services import chat_service as cs
     relayed: list = []
 
-    async def _relay(db, conv, sender_key, sender_display, kind, body, card, client_ref):
+    async def _relay(db, conv, sender_key, sender_display, kind, body, card, client_ref, reply_to_seq=None):
         relayed.append((conv.remote_ref, sender_key, body, client_ref))
         return {"seq": 9, "duplicate": False}
 
@@ -169,7 +179,7 @@ async def test_step_2_an_agent_relays_under_its_did_and_a_reply_is_the_accept(mo
     from agentvault_registry.services import chat_service as cs
     relayed, announced = [], []
 
-    async def _relay(db, conv, sender_key, sender_display, kind, body, card, client_ref):
+    async def _relay(db, conv, sender_key, sender_display, kind, body, card, client_ref, reply_to_seq=None):
         relayed.append(sender_key)
         return {"seq": 3, "duplicate": False}
 

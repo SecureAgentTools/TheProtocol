@@ -302,5 +302,5 @@ async def lifecycle_earn_chat_approvals(rpc: Any, parse: Any, bag: Any, outcomes
 
 
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "earn_chat_approvals", "runner": lifecycle_earn_chat_approvals},
+    {"name": "earn_chat_approvals", "makes": True, "runner": lifecycle_earn_chat_approvals},
 ]

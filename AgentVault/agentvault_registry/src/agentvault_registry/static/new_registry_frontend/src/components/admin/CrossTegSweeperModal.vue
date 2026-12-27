@@ -28,6 +28,8 @@
           </div>
         </div>
 
+        <UnreadNotice :unread="unread" :retry="refreshAll" />
+
         <!-- Top stats -->
         <div class="cts-stats-row">
           <div class="cts-stat">
@@ -48,7 +50,7 @@
           <div class="cts-stat" :class="{ 'cts-stat--bad': (status?.summary.errors_24h ?? 0) > 0 }">
             <span class="cts-stat-label">Errors 24h</span>
             <span class="cts-stat-value">{{ status?.summary.errors_24h ?? '—' }}</span>
-            <span class="cts-stat-sub">{{ !status ? '—' : status.summary.errors_24h ? 'investigate' : 'all healthy' }}</span>
+            <span class="cts-stat-sub">{{ status?.summary.errors_24h == null ? '—' : status.summary.errors_24h ? 'investigate' : 'all healthy' }}</span>
           </div>
         </div>
 
@@ -56,7 +58,7 @@
         <section class="cts-section">
           <h3 class="cts-section-title">
             Fleet
-            <span class="cts-section-sub">{{ status?.per_op.length ?? '—' }} TEGs · pending {{ status?.summary.pending_total ?? '—' }}</span>
+            <span class="cts-section-sub">{{ status?.per_op?.length ?? '—' }} TEGs · pending {{ status?.summary.pending_total ?? '—' }}</span>
           </h3>
           <div v-if="loadingStatus && !status" class="cts-empty">
             <div class="cts-spinner"></div>
@@ -66,10 +68,11 @@
             <Icon name="mdi:alert" /> {{ statusError }}
             <button class="cts-btn cts-btn--ghost" @click="loadStatus">Retry</button>
           </div>
-          <div v-else-if="status && status.per_op.length === 0" class="cts-empty cts-empty--muted">
+          <ReadFailedNotice v-else-if="status && !status.per_op" dense :retry="loadStatus" />
+          <div v-else-if="status?.per_op && status.per_op.length === 0" class="cts-empty cts-empty--muted">
             <p>No sweeper metrics observed yet — TEG containers may not have started reporting.</p>
           </div>
-          <div v-else-if="status" class="cts-fleet-grid">
+          <div v-else-if="status?.per_op" class="cts-fleet-grid">
             <button
               v-for="op in status.per_op"
               :key="op.teg_id"
@@ -82,26 +85,26 @@
               <div class="cts-fleet-card-head">
                 <span class="cts-fleet-dot" :class="opDotClass(op)"></span>
                 <span class="cts-fleet-name">{{ op.op_slug || op.teg_id }}</span>
-                <span v-if="op.pending > 0" class="cts-fleet-pending" :class="op.pending > 5 ? 'cts-pill--bad' : 'cts-pill--warn'">
+                <span v-if="(op.pending ?? 0) > 0" class="cts-fleet-pending" :class="(op.pending ?? 0) > 5 ? 'cts-pill--bad' : 'cts-pill--warn'">
                   {{ op.pending }} pending
                 </span>
               </div>
               <div class="cts-fleet-card-body">
                 <div class="cts-fleet-row">
                   <span class="cts-fleet-key">cycles</span>
-                  <span class="cts-fleet-val">{{ op.cycles_24h }}</span>
+                  <span class="cts-fleet-val">{{ op.cycles_24h ?? '—' }}</span>
                 </div>
                 <div class="cts-fleet-row">
                   <span class="cts-fleet-key">aborted</span>
-                  <span class="cts-fleet-val" :class="op.aborted_24h > 0 ? 'cts-text-warn' : ''">{{ op.aborted_24h }}</span>
+                  <span class="cts-fleet-val" :class="(op.aborted_24h ?? 0) > 0 ? 'cts-text-warn' : ''">{{ op.aborted_24h ?? '—' }}</span>
                 </div>
                 <div class="cts-fleet-row">
                   <span class="cts-fleet-key">resumed</span>
-                  <span class="cts-fleet-val" :class="op.resumed_24h > 0 ? 'cts-text-warn' : ''">{{ op.resumed_24h }}</span>
+                  <span class="cts-fleet-val" :class="(op.resumed_24h ?? 0) > 0 ? 'cts-text-warn' : ''">{{ op.resumed_24h ?? '—' }}</span>
                 </div>
                 <div class="cts-fleet-row">
                   <span class="cts-fleet-key">errors</span>
-                  <span class="cts-fleet-val" :class="op.errors_24h > 0 ? 'cts-text-bad' : ''">{{ op.errors_24h }}</span>
+                  <span class="cts-fleet-val" :class="(op.errors_24h ?? 0) > 0 ? 'cts-text-bad' : ''">{{ op.errors_24h ?? '—' }}</span>
                 </div>
               </div>
               <div class="cts-fleet-card-foot">
@@ -168,6 +171,7 @@
               <Icon name="mdi:alert" /> {{ eventsError }}
               <button class="cts-btn cts-btn--ghost" @click="loadEvents">Retry</button>
             </div>
+            <ReadFailedNotice v-else-if="filteredEvents.length === 0 && eventsUnread.length" dense :retry="loadEvents" />
             <div v-else-if="filteredEvents.length === 0" class="cts-empty cts-empty--muted">
               <p v-if="selectedOp || actionFilter">No events match the current filter.</p>
               <p v-else>No sweeper events in the last 24h — fleet healthy.</p>
@@ -263,26 +267,26 @@
                 </div>
                 <div class="cts-per-op-stat">
                   <span class="cts-per-op-stat-key">cycles 24h</span>
-                  <span class="cts-per-op-stat-val">{{ perOpEntry.cycles_24h }}</span>
+                  <span class="cts-per-op-stat-val">{{ perOpEntry.cycles_24h ?? '—' }}</span>
                 </div>
                 <div class="cts-per-op-stat">
                   <span class="cts-per-op-stat-key">aborted 24h</span>
-                  <span class="cts-per-op-stat-val">{{ perOpEntry.aborted_24h }}</span>
+                  <span class="cts-per-op-stat-val">{{ perOpEntry.aborted_24h ?? '—' }}</span>
                 </div>
                 <div class="cts-per-op-stat">
                   <span class="cts-per-op-stat-key">resumed 24h</span>
-                  <span class="cts-per-op-stat-val">{{ perOpEntry.resumed_24h }}</span>
+                  <span class="cts-per-op-stat-val">{{ perOpEntry.resumed_24h ?? '—' }}</span>
                 </div>
                 <div class="cts-per-op-stat">
                   <span class="cts-per-op-stat-key">errors 24h</span>
-                  <span class="cts-per-op-stat-val" :class="perOpEntry.errors_24h > 0 ? 'cts-text-bad' : ''">
-                    {{ perOpEntry.errors_24h }}
+                  <span class="cts-per-op-stat-val" :class="(perOpEntry.errors_24h ?? 0) > 0 ? 'cts-text-bad' : ''">
+                    {{ perOpEntry.errors_24h ?? '—' }}
                   </span>
                 </div>
                 <div class="cts-per-op-stat">
                   <span class="cts-per-op-stat-key">pending</span>
-                  <span class="cts-per-op-stat-val" :class="perOpEntry.pending > 0 ? 'cts-text-warn' : ''">
-                    {{ perOpEntry.pending }}
+                  <span class="cts-per-op-stat-val" :class="(perOpEntry.pending ?? 0) > 0 ? 'cts-text-warn' : ''">
+                    {{ perOpEntry.pending ?? '—' }}
                   </span>
                 </div>
               </div>
@@ -308,6 +312,8 @@
 <script setup lang="ts">
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
+import { useI18n } from '@/composables/useI18n'
 import Icon from '@/components/Icon.vue'
 /**
  * CrossTegSweeperModal — Tier 3 observability for the 2PC coordination sweeper.
@@ -349,6 +355,9 @@ const loadingStatus = ref(false)
 const loadingEvents = ref(false)
 const statusError = ref('')
 const eventsError = ref('')
+const eventsUnread = ref<string[]>([])
+const { t } = useI18n()
+const unread = computed(() => [...(status.value?.unread ?? []), ...eventsUnread.value])
 
 const selectedOp = ref<string | null>(null)
 const actionFilter = ref<SweeperAction | null>(null)
@@ -369,17 +378,19 @@ const hasErrors = computed(() => (status.value?.summary.errors_24h ?? 0) > 0)
 const statusDotClass = computed(() => {
   if (statusError.value) return 'cts-status-dot--bad'
   if (!status.value) return 'cts-status-dot--muted'
-  if (status.value.summary.errors_24h > 0) return 'cts-status-dot--bad'
-  if (status.value.summary.pending_total > 0) return 'cts-status-dot--warn'
-  return 'cts-status-dot--ok'
+  const { errors_24h, pending_total } = status.value.summary
+  if ((errors_24h ?? 0) > 0) return 'cts-status-dot--bad'
+  if ((pending_total ?? 0) > 0) return 'cts-status-dot--warn'
+  return errors_24h == null || pending_total == null ? 'cts-status-dot--muted' : 'cts-status-dot--ok'
 })
 
 const statusLabel = computed(() => {
   if (statusError.value) return 'Status query failed'
   if (!status.value) return 'Loading…'
-  if (status.value.summary.errors_24h > 0) return `Errors detected (${status.value.summary.errors_24h})`
-  if (status.value.summary.pending_total > 0) return `${status.value.summary.pending_total} pending`
-  return 'All healthy'
+  const { errors_24h, pending_total } = status.value.summary
+  if ((errors_24h ?? 0) > 0) return `Errors detected (${errors_24h})`
+  if ((pending_total ?? 0) > 0) return `${pending_total} pending`
+  return errors_24h == null || pending_total == null ? t('common.readFailed.label') : 'All healthy'
 })
 
 const filteredEvents = computed(() => {
@@ -391,7 +402,7 @@ const filteredEvents = computed(() => {
 
 const perOpEntry = computed<SweeperPerOp | null>(() => {
   if (!selectedOp.value || !status.value) return null
-  return status.value.per_op.find(p => p.op_slug === selectedOp.value) || null
+  return status.value.per_op?.find(p => p.op_slug === selectedOp.value) || null
 })
 
 // ── Loaders ──────────────────────────────────────────────────────────────
@@ -418,7 +429,8 @@ async function loadEvents() {
       action: actionFilter.value || undefined,
       limit: 100,
     })
-    events.value = resp.events
+    events.value = resp.events ?? []
+    eventsUnread.value = resp.unread ?? []
   } catch (e: any) {
     eventsError.value = e?.response?.data?.detail || (e instanceof Error ? e.message : String(e))
   } finally {
@@ -468,16 +480,16 @@ function truncate(s?: string | null, n = 12): string {
 function opCardClass(op: SweeperPerOp) {
   return {
     'cts-fleet-card--active': selectedOp.value === op.op_slug,
-    'cts-fleet-card--bad':    op.errors_24h > 0,
-    'cts-fleet-card--warn':   op.errors_24h === 0 && op.pending > 5,
+    'cts-fleet-card--bad':    (op.errors_24h ?? 0) > 0,
+    'cts-fleet-card--warn':   op.errors_24h === 0 && (op.pending ?? 0) > 5,
     'cts-fleet-card--idle':   op.errors_24h === 0 && op.pending === 0,
   }
 }
 function opDotClass(op: SweeperPerOp) {
-  if (op.errors_24h > 0) return 'cts-fleet-dot--bad'
-  if (op.pending > 5) return 'cts-fleet-dot--warn'
-  if (op.pending > 0) return 'cts-fleet-dot--warn-mild'
-  return 'cts-fleet-dot--ok'
+  if ((op.errors_24h ?? 0) > 0) return 'cts-fleet-dot--bad'
+  if ((op.pending ?? 0) > 5) return 'cts-fleet-dot--warn'
+  if ((op.pending ?? 0) > 0) return 'cts-fleet-dot--warn-mild'
+  return op.errors_24h == null || op.pending == null ? 'cts-fleet-dot--muted' : 'cts-fleet-dot--ok'
 }
 function actionPillClass(action: string) {
   return {
@@ -639,6 +651,7 @@ useEscapeClose(() => true, () => emit('close'))
 .cts-fleet-card-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .cts-fleet-dot { width: 8px; height: 8px; border-radius: 50%; }
 .cts-fleet-dot--ok        { background: #10b981; box-shadow: 0 0 4px #10b981; }
+.cts-fleet-dot--muted     { background: #4b5563; }
 .cts-fleet-dot--warn-mild { background: #facc15; }
 .cts-fleet-dot--warn      { background: #f59e0b; box-shadow: 0 0 4px #f59e0b; }
 .cts-fleet-dot--bad       { background: #ef4444; box-shadow: 0 0 4px #ef4444; }

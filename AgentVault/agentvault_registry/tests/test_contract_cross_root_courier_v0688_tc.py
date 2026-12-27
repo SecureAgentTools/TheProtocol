@@ -117,6 +117,45 @@ def test_a_host_that_begins_like_the_partners_is_another_host(monkeypatch, partn
     assert caught.value.status_code == 403 and [c for c in calls if c[0] == "accept"] == []
 
 
+def _no_agent_home(monkeypatch, word):
+    """AGENT_HOME_MODE set to `word`, and the function of services/agent_home turned into a tripwire: it refuses a partner's registry outside the audit lane."""
+    from agentvault_registry.services import agent_home
+    monkeypatch.setenv(agent_home.MODE_ENV, word)
+
+    async def never(*args, **kwargs):
+        raise AssertionError("services/agent_home was asked")
+    monkeypatch.setattr(agent_home, "require", never)
+
+
+@pytest.mark.parametrize("word", ["shadow", "enforce"])
+def test_the_partner_branch_has_the_same_verdicts_in_both_modes_of_the_agent_home_check(monkeypatch, partner, word):
+    """V0688 89-AH: the partner branch is ruled by the contract's own record and the treaty, not by AGENT_HOME_MODE (services/agent_home_routes)."""
+    _no_agent_home(monkeypatch, word)
+    bond(monkeypatch)
+    db, _audits = _wire_receiver(monkeypatch, row=row())
+    calls = _applied_calls(monkeypatch)
+    assert _run(command(db))["applied"] is True and ("accept", CID, THEIRS) in calls          # its own provider, at its own address: let through
+    for contract, actor, said in (
+            (row(provider_did=OTHER_FRAME), OTHER_FRAME, "own agents only"),                                          # another trust domain's agent
+            (row(counterparty_home_registry="https://registry.elsewhere.example"), THEIRS, "provider's own registry")):   # another host's contract
+        db, _audits = _wire_receiver(monkeypatch, row=contract)
+        calls = _applied_calls(monkeypatch)
+        with pytest.raises(HTTPException) as caught:
+            _run(command(db, actor=actor))
+        assert caught.value.status_code == 403 and said in caught.value.detail
+        assert [c for c in calls if c[0] == "accept"] == []
+
+
+def test_the_tripwire_fires_for_a_registry_of_this_network(monkeypatch, partner):
+    partner.value = None
+    _no_agent_home(monkeypatch, "shadow")
+    db, _audits = _wire_receiver(monkeypatch, row=_contract_row())
+    _applied_calls(monkeypatch)
+    from tests.test_twoagent_g2_contract_relay import ASIA_SVID, PROVIDER
+    with pytest.raises(AssertionError, match="services/agent_home was asked"):
+        _run(cf.contract_command(_cmd("offer.accept", PROVIDER), peer_spiffe=ASIA_SVID, db=db))
+
+
 def test_a_partners_registry_does_not_relay_the_clients_acts(monkeypatch, partner):
     db, _audits = _wire_receiver(monkeypatch, row=row())
     calls = _applied_calls(monkeypatch)
@@ -161,14 +200,14 @@ def digest(db, svid=PARTNER_SVID):
 
 @pytest.fixture()
 def envelope(monkeypatch):
-    async def signed(db, r, seq):
-        return {"digest": f"digest-of-{r['id']}", "cid": r["id"], "seq": seq}
+    async def signed(db, r, seq, *, agreed=False):
+        return {"digest": f"digest-of-{r['id']}", "cid": r["id"], "seq": seq, "payload": {}}
     monkeypatch.setattr(xf, "signed_envelope_for", signed)
 
 
 def test_the_digest_of_a_contract_that_names_the_partners_host_is_read_by_that_partner(monkeypatch, partner, envelope):
     db, _a = _wire_receiver(monkeypatch)
-    db.answers = [("COALESCE(MAX(seq)", _Res(scalar=4)), ("FROM contracts WHERE id", _Res(row=row()))]
+    db.answers = [("COALESCE(MAX(seq)", _Res(scalar=4)), ("FROM contracts c WHERE c.id", _Res(row=row()))]
     out = _run(digest(db))
     assert out["cid"] == CID and out["seq"] == 4 and out["digest"] == f"digest-of-{CID}"
 
@@ -176,7 +215,7 @@ def test_the_digest_of_a_contract_that_names_the_partners_host_is_read_by_that_p
 def test_the_digest_of_a_contract_of_another_host_is_unknown_to_a_partner(monkeypatch, partner, envelope):
     _wire_receiver(monkeypatch)
     db = _DB([("COALESCE(MAX(seq)", _Res(scalar=4)),
-              ("FROM contracts WHERE id", _Res(row=row(counterparty_home_registry="https://registry.elsewhere.example")))])
+              ("FROM contracts c WHERE c.id", _Res(row=row(counterparty_home_registry="https://registry.elsewhere.example")))])
     with pytest.raises(HTTPException) as caught:
         _run(digest(db))
     assert caught.value.status_code == 404 and caught.value.detail == "Unknown contract"
@@ -185,7 +224,7 @@ def test_the_digest_of_a_contract_of_another_host_is_unknown_to_a_partner(monkey
 def test_the_digest_of_a_contract_whose_provider_is_homed_on_another_frame_is_unknown_to_a_partner_of_the_same_host(monkeypatch, partner, envelope):
     """The list asks that the provider is homed on the caller's own frame, and so does the digest: a contract is read by the frame whose agent works."""
     _wire_receiver(monkeypatch)
-    db = _DB([("COALESCE(MAX(seq)", _Res(scalar=4)), ("FROM contracts WHERE id", _Res(row=row(provider_did=OTHER_FRAME)))])
+    db = _DB([("COALESCE(MAX(seq)", _Res(scalar=4)), ("FROM contracts c WHERE c.id", _Res(row=row(provider_did=OTHER_FRAME)))])
     with pytest.raises(HTTPException) as caught:
         _run(digest(db))
     assert caught.value.status_code == 404 and caught.value.detail == "Unknown contract"

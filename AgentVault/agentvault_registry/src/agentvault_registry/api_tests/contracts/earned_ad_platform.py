@@ -300,5 +300,5 @@ def _after(r: Dict[str, Any], t0: float) -> bool:
 
 
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "earn_platform_admin", "runner": lifecycle_earn_platform_admin},
+    {"name": "earn_platform_admin", "makes": True, "runner": lifecycle_earn_platform_admin},
 ]

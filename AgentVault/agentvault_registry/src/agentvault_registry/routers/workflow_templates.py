@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 
 from agentvault_registry import database, models
 from agentvault_registry.middleware.rate_limiter import shared_limiter as limiter
-from agentvault_registry.security import get_current_actor_for_read_optional, get_current_agent
+from agentvault_registry.security import get_current_actor_for_read_optional, get_current_agent, read_presented_permit
 from agentvault_registry.services import workflow_templates as wt
 
 router = APIRouter(tags=["Workflow templates"])
@@ -155,9 +155,13 @@ async def fork_template(tid: str, body: Optional[Dict[str, Any]] = Body(None),
 
 
 @router.post("/api/v1/workflow-templates/{tid}/purchase", summary="Buy a purchase-priced template (once)")
-async def purchase_template(tid: str, agent: models.Agent = Depends(get_current_agent), db=Depends(database.get_db)):
+async def purchase_template(tid: str, agent: models.Agent = Depends(get_current_agent), db=Depends(database.get_db),
+                            request: Request = None):
     _require_enabled()
-    return await _run(_lib(db).purchase(_writer(agent), tid))
+    await read_presented_permit(db, request, agent.did, "contracts.engage")   # 89-LH: a presented permit is read, never ignored
+    lib = _lib(db)
+    lib.s.request = request
+    return await _run(lib.purchase(_writer(agent), tid))
 
 
 @router.post("/api/v1/workflow-templates/{tid}/instantiate", status_code=status.HTTP_201_CREATED,

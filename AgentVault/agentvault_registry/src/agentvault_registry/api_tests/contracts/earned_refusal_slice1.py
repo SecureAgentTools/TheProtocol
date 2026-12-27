@@ -379,7 +379,7 @@ async def lifecycle_earn_oauth_trust(rpc: Any, parse: Any, bag: Any, outcomes: D
 LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "earn_quantum_workload", "runner": lifecycle_earn_quantum_workload},
     {"name": "earn_slash_order", "runner": lifecycle_earn_slash_order},
-    {"name": "earn_guild_order_room", "runner": lifecycle_earn_guild_order_room},
-    {"name": "earn_agent_flag", "runner": lifecycle_earn_agent_flag, "needs": ("target_db",)},
+    {"name": "earn_guild_order_room", "makes": True, "runner": lifecycle_earn_guild_order_room},
+    {"name": "earn_agent_flag", "makes": True, "runner": lifecycle_earn_agent_flag, "needs": ("target_db",)},
     {"name": "earn_oauth_trust", "runner": lifecycle_earn_oauth_trust},
 ]

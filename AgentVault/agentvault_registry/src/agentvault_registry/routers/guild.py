@@ -29,10 +29,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import models
 from agentvault_registry.database import get_db
 from agentvault_registry.security import (admin_credential, get_current_agent, get_current_developer, get_current_developer_optional,
-                                          require_admin_flag)
+                                          require_admin_flag, read_presented_permit)
 from agentvault_registry.security import get_current_actor_for_read_optional  # V0651 (s): an agent reader
 from agentvault_registry.security import get_current_actor_for_read  # V0688 88-TD: the caller's own relayed work
-from agentvault_registry.services import escrow as _escrow_rail, escrow_end, guild_escrow, guild_reputation
+from agentvault_registry.services import escrow as _escrow_rail, escrow_end, guild_escrow, guild_reputation, spend_taken
+from agentvault_registry.services.promise_stop import payer_stopped  # 89-LH
 from agentvault_registry.services import guild_settlement as _gs  # V0687 87-SP: by which rules a disputed order is split
 from agentvault_registry.services import guild_cross_root as _gcr  # V0687 87-TG: work for an agent of a partner network
 from agentvault_registry.services import agent_home as _home
@@ -389,8 +390,10 @@ def new_order_id() -> str:
 
 
 @router.post("/api/v1/guild/orders", summary="Post a task with an escrowed bounty")
-async def post_order(body: OrderPostIn, agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db)):
-    return await _post_order(body, agent, db)
+async def post_order(body: OrderPostIn, agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db),
+                     request: Request = None):
+    await read_presented_permit(db, request, agent.did, "contracts.engage")   # 89-LH: a presented permit is read, never ignored
+    return await _post_order(body, agent, db, request=request)
 
 
 async def _is_org_treasury(db: AsyncSession, did: str) -> bool:
@@ -403,7 +406,7 @@ async def _is_org_treasury(db: AsyncSession, did: str) -> bool:
 
 async def _post_order(body: OrderPostIn, agent: models.Agent, db: AsyncSession, *, order_id: Optional[str] = None,
                       room_principal: Optional[models.Agent] = None, actor_did: Optional[str] = None,
-                      acceptance: Optional[dict] = None, template: Optional[dict] = None):
+                      acceptance: Optional[dict] = None, template: Optional[dict] = None, request: Optional[Request] = None):
     """The post. `order_id` is for the SERVER's own callers only (never a request field): agent workflows (V0663, security read W1)
     link a step to the id this order will get BEFORE the order exists, so there is no moment the order is open and unlinked.
     Batch B P1 (an organization's agent door, routers/org_commission.py): `agent` is the poster (the organization's
@@ -437,15 +440,26 @@ async def _post_order(body: OrderPostIn, agent: models.Agent, db: AsyncSession, 
     # V0669 T1 (gwo_1932a19a; DESIGN_2026-11-20_B_GUILD_ROOM_FIXES.md fix 2): posting is a spend like any other. The poster's IRONKEY spend policy (per transaction, the rolling day,
     # the approval step-up and its organization's ceiling) applies BEFORE the escrow, as at the eight other money sites; it denies before any money moves. An organization's own
     # treasury (both organization doors post as it) keeps its procurement limit instead (services/org_treasury._procurement_cap_or_raise). Nothing between this check and the
-    # INSERT below may commit or roll back on the allowed path: the organization door's day-budget lock is held until this post's commit.
+    # INSERT below may commit or roll back on a treasury's allowed path: the organization door's day-budget lock is held until this post's
+    # commit. A poster whose own gate is asked (89-LH) commits what the gate took before its escrow leaves, and it is given back when
+    # nothing moved.
+    taken = None
     if not await _is_org_treasury(db, agent.did):
-        from agentvault_registry.security import enforce_agent_spend
-        await enforce_agent_spend(db, agent.did, bounty, currency=currency)
+        from agentvault_registry.security import RECEIVER_LATER, enforce_agent_spend
+        # the bounty's receiver is whoever wins the order (an intended worker does not close it to others), on any
+        # registry: the policy's receiver part is asked at the award (_award_bid)
+        taken = await enforce_agent_spend(db, agent.did, bounty, currency=currency, counterparty_did=RECEIVER_LATER,
+                                          same_registry=None, request=request)
+        await db.commit()
     # 1) ESCROW the bounty (poster → treasury). Fee-free, Δ-neutral. Abort the post on failure. A post that names its test escrows after
     # the test is recorded instead (below).
     try:
         if acceptance is None:
-            await guild_escrow.escrow_deposit(agent.did, bounty, oid)
+            try:
+                await guild_escrow.escrow_deposit(agent.did, bounty, oid)
+            except Exception as e:
+                await spend_taken.give_back_if_nothing_moved(taken, e)
+                raise
     except guild_escrow.GuildEscrowError as e:
         raise refusal_from_error(e) or HTTPException(
             status.HTTP_402_PAYMENT_REQUIRED, detail=f"Escrow failed (insufficient balance?): {e.message}")
@@ -475,11 +489,20 @@ async def _post_order(body: OrderPostIn, agent: models.Agent, db: AsyncSession, 
         # V0677 77-A10: the test is the order's before anyone can see the order, then the escrow; a refusal of either rolls back the order
         # and its events, and nothing has moved
         from agentvault_registry.services import work_types as _work_types
-        agreed = await _work_types.record_at_post(db, oid, agent.did, acceptance)
         try:
-            await guild_escrow.escrow_deposit(agent.did, bounty, oid)
-        except guild_escrow.GuildEscrowError as e:
+            agreed = await _work_types.record_at_post(db, oid, agent.did, acceptance)
+        except Exception:
             await db.rollback()
+            await spend_taken.give_back(taken)        # refused before the escrow: nothing moved
+            raise
+        try:
+            try:
+                await guild_escrow.escrow_deposit(agent.did, bounty, oid)
+            except Exception as e:
+                await db.rollback()
+                await spend_taken.give_back_if_nothing_moved(taken, e)
+                raise
+        except guild_escrow.GuildEscrowError as e:
             raise refusal_from_error(e) or HTTPException(
                 status.HTTP_402_PAYMENT_REQUIRED, detail=f"Escrow failed (insufficient balance?): {e.message}")
     await db.commit()
@@ -1070,6 +1093,15 @@ async def _award_bid(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSess
     # V0677 77-H1: nor does a hand of the poster's organization win one, whoever awards (services/org_door_permits.hand_work_gate)
     from agentvault_registry.services import org_door_permits as _odp
     await _odp.hand_work_gate(db, o, worker_did=bid["bidder_did"], stage="award")
+    # 89-LH: the receiver is known now: the poster's policy says whether its units may go there, before anything is kept
+    if Decimal(str(o["bounty"] or 0)) > 0:
+        from agentvault_registry.security import spend_receiver_refusal
+        _why = await spend_receiver_refusal(db, o["poster_did"], payee_did or bid["bidder_did"],
+                                            same_registry=not bid["home_registry_url"])
+        if _why:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail=(
+                "The owner of this agent allows payments only to the receivers they named." if _why == "counterparty_not_allowlisted"
+                else "The owner of this agent allows payments on this registry only."))
     await room.ask_for_bid(o, bid, payee_did=payee_did or bid["bidder_did"], actor_did=actor_did or agent.did)   # V0687 87-TG
     # Guard open→awarded (2026-07-23): only one actor awards (kills a concurrent double-award and,
     # with the reaper's claim-first expiry, the award↔reaper race that would otherwise double-spend).
@@ -1085,10 +1117,15 @@ async def _award_bid(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSess
         "poster_org_at_award=(SELECT organization_id FROM agents WHERE did=guild_work_orders.poster_did), "
         "deadline=CASE WHEN CAST(:eta AS INTEGER) IS NULL THEN deadline "
         "ELSE GREATEST(deadline, now() + make_interval(secs => CAST(:eta AS INTEGER))) END "
-        "WHERE id=:o AND status='open' RETURNING deadline"
+        # 89-LH: the claim asks the poster's living row, an organization's treasury too: a stopped poster commits no worker to it
+        "WHERE id=:o AND status='open' AND EXISTS (SELECT 1 FROM agents a WHERE a.did = guild_work_orders.poster_did "
+        "AND a.status='active' AND COALESCE(a.enforcement_status,'active')='active') RETURNING deadline"
     ), {"w": bid["bidder_did"], "w_org": bid["bidder_did"], "pd": payee_did, "po": payee_org, "hr": bid["home_registry_url"],
         "b": bid["id"], "o": oid, "eta": bid.get("eta_seconds")})
     if getattr(claimed, "rowcount", 0) == 0:
+        if await payer_stopped(db, o["poster_did"]):
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=(
+                "The poster's agent is suspended or frozen, so no work can be awarded in its name. The order stays open."))
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Order is no longer open")
     _due_row = claimed.mappings().first() if hasattr(claimed, "mappings") else None
     crossing = await room.open(oid)      # V0687 87-TG: with the claim: the treaty on the order, the room open ({} on this network)
@@ -1766,7 +1803,7 @@ async def _verify(oid: str, body: VerifyIn, request: Request, agent: models.Agen
             _xo = _po.stage_failure_outcome(xr if xf_exc is None else None, xf_exc)
             if _xo.kind == _po.RETRY:
                 try:  # compensate: re-escrow the staged funds (the poster just received them)
-                    await guild_escrow.escrow_deposit(stage_did, payout, oid, leg=f"xf_stage_return:{nonce}")
+                    await guild_escrow.escrow_deposit(stage_did, payout, oid, leg=f"xf_stage_return:{nonce}", returns_stage=True)
                     compensated = True
                 except guild_escrow.GuildEscrowError as ce:
                     lost = not _po.deposit_took_nothing(ce)
@@ -1783,6 +1820,9 @@ async def _verify(oid: str, body: VerifyIn, request: Request, agent: models.Agen
                               **({"outcome_unknown": True, "outcome": _xo.reason[:120]}
                                  if _xo.kind != _po.RETRY else {}), **({"return_unknown": True} if lost else {})})
             await db.commit()
+            if compensated:                      # the status went back without an event: the room's card reads it again
+                from agentvault_registry.services import guild_live_card
+                guild_live_card.look_again(oid)
             raise HTTPException(status.HTTP_502_BAD_GATEWAY,
                                 detail=(f"Cross-registry payout failed ({xf_err}); bounty re-escrowed — retry verify"
                                         if compensated else
@@ -1983,7 +2023,8 @@ async def _dispute_payout(oid: str, request: Request, agent: models.Agent, db: A
             _xo = _po.stage_failure_outcome(xr if xf_exc is None else None, xf_exc)
             if _xo.kind == _po.RETRY:
                 try:
-                    await guild_escrow.escrow_deposit(stage_did, worker_amt, oid, leg=f"xfd_stage_return:{nonce}")
+                    await guild_escrow.escrow_deposit(stage_did, worker_amt, oid, leg=f"xfd_stage_return:{nonce}",
+                                                     returns_stage=True)
                     compensated = True
                 except guild_escrow.GuildEscrowError as ce:
                     lost = not _po.deposit_took_nothing(ce)
@@ -2000,6 +2041,9 @@ async def _dispute_payout(oid: str, request: Request, agent: models.Agent, db: A
                               **({"outcome_unknown": True, "outcome": _xo.reason[:120]}
                                  if _xo.kind != _po.RETRY else {}), **({"return_unknown": True} if lost else {})})
             await db.commit()
+            if compensated:                      # the status went back without an event: the room's card reads it again
+                from agentvault_registry.services import guild_live_card
+                guild_live_card.look_again(oid)
             raise HTTPException(status.HTTP_502_BAD_GATEWAY,
                                 detail=(f"Cross-registry worker leg failed ({xf_err}); re-escrowed — retry"
                                         if compensated else
@@ -2583,7 +2627,8 @@ async def submit_federated(oid: str, body: FederatedSubmitIn, db: AsyncSession =
     partner = await _gcr.caller(db, peer_spiffe_id)
     if partner is not None:     # V0687 87-TG
         _gcr.speaks_for(partner, body.worker_did)
-    elif not await _caller_is(db, peer_spiffe_id, o.get("worker_home_registry")):
+    elif not await _caller_is(db, peer_spiffe_id, o.get("worker_home_registry")) and not await _home.operator_behind_frame_label(
+            db, peer_spiffe_id, body.worker_did, o.get("worker_home_registry")):    # V0689 89-AH: the frame bid, its operator delivers
         logger.warning("[GUILD] federated submit on %s refused: caller %s is not the worker's home %s", oid,
                        peer_spiffe_id, o.get("worker_home_registry"))
         raise HTTPException(status.HTTP_403_FORBIDDEN,

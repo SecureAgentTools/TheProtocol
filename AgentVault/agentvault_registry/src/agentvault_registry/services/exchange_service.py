@@ -53,10 +53,11 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import httpx
-from sqlalchemy import String, and_, column, func, or_, select, text, values
+from fastapi import HTTPException
+from sqlalchemy import String, and_, column, func, or_, select, text, update, values
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.config import settings
@@ -91,6 +92,7 @@ from agentvault_registry.models import (
     TreasuryMMConfig,
 )
 from agentvault_registry.services.organization_service import OrganizationService
+from agentvault_registry.services import spend_taken
 from agentvault_registry.services import payout_outcome  # §REPATLANE (V0603)
 
 logger = logging.getLogger(__name__)
@@ -257,6 +259,17 @@ def _deposit_failed(e: MoverError, what: str) -> ExchangeError:
     if _refusal is not None:
         return ExchangeError(_refusal.status_code, _refusal.detail, headers=_refusal.headers)
     return ExchangeError(e.status_code, f"{what}: {e.detail}")
+
+DEPOSIT_IN_FLIGHT = ("The units have not been confirmed as received yet. This is being finished; do not send it again.")
+
+
+def _moved_nothing(e: MoverError) -> bool:
+    """89-LH: whether the FIRST send of a move is proven to have moved nothing: the ledger refused it, or it was never reached. Any
+    other failure (a timeout, a dropped answer, an error of the ledger's) says nothing: the same move is asked again under its key.
+    A repeat is read more narrowly (the funding sweeps): that it never arrived says nothing of the sends before it."""
+    from .payout_outcome import never_sent
+    return e.refused is not None or (e.__cause__ is not None and never_sent(e.__cause__))
+
 
 # §V0064 P2 repatriation — the venue deposit gateway (exchange_passport owns
 # creation). §2026-06-15: FRAME-SPECIFIC (derive from FRAME_CURRENCY) — a single
@@ -877,6 +890,12 @@ async def create_listing(
     why = no_sign_in(fund_agent)
     if why:
         raise ExchangeError(403, f"{funding_agent_did} pays no listing fee: {why}")
+    # 89-LH: the fee leaves that agent's wallet, whoever lists: its spend policy is asked before anything is written
+    if LISTING_FEE > ZERO:
+        from ..core.frame_currency import frame_currency
+        from ..security import enforce_agent_spend
+        await enforce_agent_spend(db, funding_agent_did, LISTING_FEE, currency=frame_currency(),
+                                  counterparty_did=settings.TEG_SYSTEM_TREASURY_DID, same_registry=True, request=None)
 
     # Org treasury agent: un-loginable (secret discarded), owned by the org owner.
     from agentvault_registry.security import hash_password
@@ -1020,14 +1039,15 @@ async def set_listing_halt(db: AsyncSession, listing_id: str, halted: bool) -> E
 
 
 async def delist(db: AsyncSession, listing_id: str) -> Dict[str, Any]:
-    """Halt + cancel-all (shares unlocked; buy refunds drain via the worker)."""
+    """Halt + cancel-all (shares unlocked; buy refunds drain via the worker). A buy whose deposit is on its way is left: it is
+    cancelled when the deposit lands (_open_funded)."""
     listing = await _get_listing(db, listing_id)
     await _listing_lock(db, listing.id)
     open_orders = (
         await db.execute(
             select(ExchangeOrder).where(
                 ExchangeOrder.listing_id == listing.id,
-                ExchangeOrder.status.in_(("open", "partial", "funding")),
+                ExchangeOrder.status.in_(("open", "partial")),
             )
         )
     ).scalars().all()
@@ -2332,7 +2352,8 @@ async def _get_or_create_position(db: AsyncSession, listing_id: str, agent_did: 
 
 
 # ── IPO (fixed-price primary) ────────────────────────────────────────────
-async def ipo_buy(db: AsyncSession, agent_did: str, listing_ref: str, qty: int) -> ExchangeIpoPurchase:
+async def ipo_buy(db: AsyncSession, agent_did: str, listing_ref: str, qty: int,
+                  admit: Optional[Callable[[Decimal, Optional[str]], Awaitable[Any]]] = None) -> ExchangeIpoPurchase:
     await _require_venue_open(db)
     listing = await _get_listing(db, listing_ref)
     await ensure_participant(db, agent_did)
@@ -2347,18 +2368,25 @@ async def ipo_buy(db: AsyncSession, agent_did: str, listing_ref: str, qty: int) 
     amount = q18(listing.ipo_price * Decimal(qty))
     if amount > MAX_ORDER_NOTIONAL:
         raise ExchangeError(422, f"max notional per purchase is {MAX_ORDER_NOTIONAL}")
+    taken = None
+    if admit is not None:   # 89-LH: the buyer's spend limits, before anything of the purchase is written
+        taken = await admit(amount, listing.treasury_agent_did)
 
     purchase = ExchangeIpoPurchase(listing_id=listing.id, agent_did=agent_did, qty=qty, amount=amount)
     db.add(purchase)
-    await db.commit()
+    await db.commit()      # the row, and what the gate took
     await db.refresh(purchase)
 
     # Deposit leg (buyer → escrow). Insufficient funds → rejected, nothing moved.
     try:
         await mover.move(agent_did, EXCHANGE_ESCROW_SENTINEL, amount, "ipo_deposit", f"ipo-{purchase.id}:dep")
     except MoverError as e:
+        if not _moved_nothing(e):   # 89-LH: it may have landed: the sweep asks again under the same key and finishes it
+            logger.warning("[AGORA] launch purchase %s: deposit not confirmed (%s), left to the sweep", purchase.id, e.detail)
+            return purchase
         purchase.status = "rejected"
         await db.commit()
+        await spend_taken.give_back(taken)
         raise _deposit_failed(e, "launch deposit failed")
 
     # Allocate under the listing lock (float may have moved while funding).
@@ -2401,6 +2429,16 @@ def _band_bounds(last: Decimal, band_pct: int) -> Tuple[Decimal, Decimal]:
     return (last - spread, last + spread)
 
 
+def _stopped_agent():
+    """89-LH: the agent row of one that cannot commit units now (services/promise_stop says the same in SQL)."""
+    return or_(Agent.status != "active", func.coalesce(Agent.enforcement_status, "active") != "active")
+
+
+def _buyer_can_still_buy():
+    """A resting buy of a stopped agent is matched by nobody; the settlement worker's next round ends it."""
+    return ~select(Agent.did).where(Agent.did == ExchangeOrder.agent_did, _stopped_agent()).exists()
+
+
 async def _best_opposite_price(
     db: AsyncSession, listing_id: str, taker_side: str, exclude_did: str
 ) -> Optional[Decimal]:
@@ -2410,16 +2448,15 @@ async def _best_opposite_price(
     None when the opposite book is empty (post-only then can't cross → always rests)."""
     opposite = "sell" if taker_side == "buy" else "buy"
     agg = func.min if taker_side == "buy" else func.max
-    return (
-        await db.execute(
-            select(agg(ExchangeOrder.price)).where(
-                ExchangeOrder.listing_id == listing_id,
-                ExchangeOrder.side == opposite,
-                ExchangeOrder.status.in_(("open", "partial")),
-                ExchangeOrder.agent_did != exclude_did,
-            )
-        )
-    ).scalar_one_or_none()
+    q = select(agg(ExchangeOrder.price)).where(
+        ExchangeOrder.listing_id == listing_id,
+        ExchangeOrder.side == opposite,
+        ExchangeOrder.status.in_(("open", "partial")),
+        ExchangeOrder.agent_did != exclude_did,
+    )
+    if opposite == "buy":
+        q = q.where(_buyer_can_still_buy())
+    return (await db.execute(q)).scalar_one_or_none()
 
 
 async def _immediately_fillable_qty(
@@ -2435,6 +2472,8 @@ async def _immediately_fillable_qty(
         ExchangeOrder.status.in_(("open", "partial")),
         ExchangeOrder.agent_did != exclude_did,
     )
+    if taker_side == "sell":
+        q = q.where(_buyer_can_still_buy())
     q = q.where(ExchangeOrder.price <= taker_cap) if taker_side == "buy" else q.where(ExchangeOrder.price >= taker_cap)
     rows = (await db.execute(q)).scalars().all()
     return sum(int(r) for r in rows)
@@ -2444,6 +2483,7 @@ async def _immediately_fillable_qty(
 class PlacedOrder:
     order: ExchangeOrder
     fills: List[ExchangeTrade] = field(default_factory=list)
+    note: Optional[str] = None
 
 
 async def _cb_enabled(db: AsyncSession) -> bool:
@@ -2568,6 +2608,7 @@ async def place_order(
     ttl_seconds: Optional[int] = None,
     tif: str = "gtc",
     post_only: bool = False,
+    admit: Optional[Callable[[Decimal], Awaitable[Any]]] = None,
 ) -> PlacedOrder:
     await _require_venue_open(db)
     listing = await _get_listing(db, listing_ref)
@@ -2672,6 +2713,12 @@ async def place_order(
         if fillable < qty:
             raise ExchangeError(422, f"FOK not fully fillable (need {qty}, available {fillable})")
 
+    # 89-LH: an agent's buy asks its spend gate with the very amount reserved below, before any row or move (a sale
+    # takes no units). A refusal raises; the market maker's and a venue's own orders pass no `admit`.
+    taken = None
+    if side == "buy" and admit is not None:
+        taken = await admit(notional_cap)
+
     ttl_at = (
         datetime.now(timezone.utc) + timedelta(seconds=int(ttl_seconds))
         if ttl_seconds and int(ttl_seconds) > 0
@@ -2695,7 +2742,7 @@ async def place_order(
     )
 
     if side == "buy":
-        # ① durable order row → ② deposit leg → ③ lock+open+match
+        # ① durable order row, with what the gate took → ② deposit leg → ③ lock+open+match
         db.add(order)
         await db.commit()
         await db.refresh(order)
@@ -2704,16 +2751,17 @@ async def place_order(
                 agent_did, EXCHANGE_ESCROW_SENTINEL, order.escrow_amount, "order_deposit", f"ord-{order.id}:dep"
             )
         except MoverError as e:
+            if not _moved_nothing(e):   # 89-LH: it may have landed: the order stays 'funding' and the sweep finishes it
+                logger.warning("[AGORA] order %s: deposit not confirmed (%s), left to the sweep", order.id, e.detail)
+                return PlacedOrder(order=order, note=DEPOSIT_IN_FLIGHT)
             order.status = "rejected"
             order.reject_reason = f"deposit failed: {e.detail}"[:255]
             await db.commit()
+            await spend_taken.give_back(taken)
             raise _deposit_failed(e, "order deposit failed")
-        await _listing_lock(db, listing.id)
-        await db.refresh(order)
-        if order.status != "funding":  # raced by a sweeper/cancel
+        fills = await _open_funded(db, listing, order, effective_cap)
+        if fills is None:  # raced by a sweeper
             return PlacedOrder(order=order)
-        order.status = "open"
-        fills = await _match(db, listing, order, taker_cap=effective_cap)
         await db.commit()
     else:
         # SELL: single ACID tx — lock shares, insert, match.
@@ -2773,6 +2821,32 @@ async def place_order(
     return PlacedOrder(order=order, fills=fills)
 
 
+async def _open_funded(db: AsyncSession, listing: ExchangeListing, order: ExchangeOrder,
+                       taker_cap: Decimal) -> Optional[List[ExchangeTrade]]:
+    """A buy whose deposit has landed (89-LH), under the listing's lock: it opens and matches, unless what stood when it was placed
+    stands no longer (the listing trades, the agent may commit units, its funds are not held): then it is cancelled here and the
+    refund round returns the deposit. None: it was taken out of 'funding' in between. The caller commits."""
+    await _listing_lock(db, listing.id)
+    await db.refresh(order, with_for_update=True)
+    if order.status != "funding":
+        return None
+    await db.refresh(listing)
+    why = None
+    if listing.status != "trading":
+        why = "listing not trading at funding completion"
+    elif (await db.execute(select(Agent.did).where(Agent.did == order.agent_did, _stopped_agent()))).first() is not None:
+        why = "the agent may not commit units at funding completion"
+    else:
+        from .funds_hold import still_waits
+        if await still_waits(db, order.agent_did):
+            why = "the agent's funds are held at funding completion"
+    if why:
+        order.status, order.reject_reason = "cancelled", why
+        return []
+    order.status = "open"
+    return await _match(db, listing, order, taker_cap=taker_cap)
+
+
 async def _match(
     db: AsyncSession, listing: ExchangeListing, taker: ExchangeOrder, taker_cap: Decimal
 ) -> List[ExchangeTrade]:
@@ -2796,7 +2870,7 @@ async def _match(
                 ExchangeOrder.price.asc(), ExchangeOrder.created_at.asc(), ExchangeOrder.id.asc()
             )
         else:
-            q = q.where(ExchangeOrder.price >= taker_cap).order_by(
+            q = q.where(ExchangeOrder.price >= taker_cap, _buyer_can_still_buy()).order_by(
                 ExchangeOrder.price.desc(), ExchangeOrder.created_at.asc(), ExchangeOrder.id.asc()
             )
         resting = (await db.execute(q.limit(5))).scalars().all()
@@ -2890,8 +2964,10 @@ async def cancel_order(db: AsyncSession, agent_did: str, order_id: str) -> Excha
     if order.agent_did != agent_did:
         raise ExchangeError(403, "not your order")
     await _listing_lock(db, order.listing_id)
-    await db.refresh(order)
-    if order.status not in ("open", "partial", "funding", "armed"):
+    await db.refresh(order, with_for_update=True)   # a trigger claims an armed order in this same row
+    if order.status == "funding":   # 89-LH: ended now, a deposit that lands a moment later would be nobody's to return
+        raise ExchangeError(409, "The order's deposit is on its way. Ask again in a moment.")
+    if order.status not in ("open", "partial", "armed"):
         raise ExchangeError(409, f"order is {order.status}")
     # §#86 an ARMED stop is a pure intent (no escrow/lock at placement) → cancel is just a status
     # flip; only escrowed/active SELL orders unlock shares (a buy refunds escrow via the worker).
@@ -2913,6 +2989,8 @@ async def place_stop_order(
     db: AsyncSession, agent_did: str, listing_ref: str, side: str, order_type: str,
     qty: int, stop_price: Decimal, price: Optional[Decimal] = None,
     client_order_id: Optional[str] = None, tif: str = "gtc",
+    admit: Optional[Callable[[Decimal], Awaitable[Any]]] = None, admitted_agent_did: Optional[str] = None,
+    admitted_permit_id: Optional[int] = None,
 ) -> "PlacedOrder":
     """§#86 STOP / STOP-LIMIT. Records an ARMED intent (NO escrow/lock at placement) that the
     trigger_armed_stops worker fires as a normal place_order once `last` crosses stop_price
@@ -2960,10 +3038,19 @@ async def place_stop_order(
             raise ExchangeError(422, f"buy-stop stop_price {stop_price} must be ABOVE last {last}")
         if side == "sell" and stop_price >= last:
             raise ExchangeError(422, f"sell-stop stop_price {stop_price} must be BELOW last {last}")
+    # 89-LH: a buy stop asks its gate now, with the most it may reserve when it fires: its limit, or for a market stop the
+    # cap a market order at the stop price would take. What fires above that asks again (trigger_armed_stops).
+    admitted = None
+    if side == "buy" and admit is not None:
+        cap = price if price is not None else q18(stop_price + stop_price * MARKET_SLIPPAGE_PCT / Decimal(100))
+        admitted = q18(cap * Decimal(qty))
+        await admit(admitted)
     order = ExchangeOrder(
         listing_id=listing.id, agent_did=agent_did, side=side, order_type=order_type,
         price=price, qty=qty, remaining=qty, client_order_id=client_order_id,
         stop_price=stop_price, tif=(tif or "gtc"), status="armed", escrow_amount=ZERO,
+        admitted_amount=admitted, admitted_agent_did=admitted_agent_did or agent_did,   # who armed it: asked before it fires
+        admitted_permit_id=admitted_permit_id,
     )
     db.add(order)
     await db.commit()
@@ -2978,6 +3065,27 @@ async def place_stop_order(
     return PlacedOrder(order=order)
 
 
+async def end_stopped_buys(db: AsyncSession, batch: int = 100) -> int:
+    """89-LH: a freeze ends the agent's resting buys, a revocation too. Called by the settlement worker each cycle, so it holds
+    whichever way the stop was placed. Each cancel is the exchange's own; the deposit returns on the refund round to the
+    stopped account, where the stop holds it. A buy whose deposit is on its way is ended when it lands (_open_funded)."""
+    rows = (await db.execute(
+        select(ExchangeOrder.id, ExchangeOrder.agent_did).where(
+            ExchangeOrder.side == "buy",
+            ExchangeOrder.status.in_(("open", "partial")),
+            ExchangeOrder.agent_did.in_(select(Agent.did).where(_stopped_agent())),
+        ).limit(batch))).all()
+    n = 0
+    for order_id, owner in rows:
+        try:
+            await cancel_order(db, owner, order_id)
+            n += 1
+        except Exception as e:  # noqa: BLE001 - a matched or ended order in between: the next round reads it again
+            await db.rollback()
+            logger.warning("[stopped_buys] order %s not cancelled: %s", order_id, str(getattr(e, "message", None) or e)[:160])
+    return n
+
+
 async def trigger_armed_stops(db: AsyncSession, batch: int = 100) -> int:
     """§#86 — fire armed stop orders whose stop_price has been crossed by `last`. Called by the
     settlement worker each cycle. Marks the intent 'triggered' FIRST (idempotent — never double-
@@ -2986,13 +3094,17 @@ async def trigger_armed_stops(db: AsyncSession, batch: int = 100) -> int:
     halted/delisted listing is skipped (the order stays armed, re-checked next cycle)."""
     armed = (
         await db.execute(
-            select(ExchangeOrder).where(
+            select(ExchangeOrder.id).where(
                 ExchangeOrder.status == "armed", ExchangeOrder.stop_price.isnot(None)
             ).limit(batch)
         )
     ).scalars().all()
     n = 0
-    for a in armed:
+    for order_id in armed:
+        # each order is read on its own: a failed one rolls the session back, which would expire the rows of the next
+        a = (await db.execute(select(ExchangeOrder).where(ExchangeOrder.id == order_id))).scalar_one_or_none()
+        if a is None or a.status != "armed":
+            continue
         listing = await _get_listing(db, a.listing_id)
         if listing.status != "trading":
             continue
@@ -3002,26 +3114,85 @@ async def trigger_armed_stops(db: AsyncSession, batch: int = 100) -> int:
         crossed = (a.side == "buy" and last >= a.stop_price) or (a.side == "sell" and last <= a.stop_price)
         if not crossed:
             continue
-        a.status = "triggered"  # commit FIRST → idempotent (no double-fire / retry storm)
+        # 89-LH: before it fires, buy and sell: the agent it trades for, and the one that armed it. Stopped, it stays armed
+        # and fires at a later cross once the stop is lifted; revoked for good, it is ended with that reason
+        from .promise_stop import payer_states, revoked_under
+        found = set((await payer_states(db, {a.agent_did, a.admitted_agent_did or a.agent_did})).values())
+        if "gone" in found:
+            await _stop_refused(db, order_id, listing.symbol, HTTPException(403, "the agent is revoked"))
+            continue
+        if "stopped" in found:
+            continue
+        permit_id = a.admitted_permit_id
+        if permit_id is not None and await revoked_under(db, None, permit_id):
+            await _stop_refused(db, order_id, listing.symbol, HTTPException(403, "the permit it was armed under is revoked"))
+            continue
+        fired = {"agent_did": a.agent_did, "listing_ref": a.listing_id, "side": a.side, "order_type": a.order_type,
+                 "qty": a.remaining, "price": a.price, "client_order_id": f"stoptrig-{a.id}", "tif": (a.tif or "gtc")}
+        asker, admitted, symbol, stop_price = a.admitted_agent_did or a.agent_did, a.admitted_amount, listing.symbol, a.stop_price
+        # claimed and committed FIRST → it fires once, and not at all when it was cancelled in between
+        claimed = await db.execute(update(ExchangeOrder).where(
+            ExchangeOrder.id == order_id, ExchangeOrder.status == "armed").values(status="triggered"))
         await db.commit()
+        if not claimed.rowcount:
+            continue
         n += 1
         try:
-            await place_order(
-                db, agent_did=a.agent_did, listing_ref=a.listing_id, side=a.side,
-                order_type=a.order_type, qty=a.remaining, price=a.price,
-                client_order_id=f"stoptrig-{a.id}", tif=(a.tif or "gtc"),
-            )
-            _emit("ExchangeStopTriggered", a.listing_id,
-                  {"order_id": a.id, "symbol": listing.symbol, "side": a.side,
-                   "stop_price": str(a.stop_price), "last": str(last)},
-                  key=f"exchange-stoptrig:{a.id}")
+            await place_order(db, **fired, admit=_at_trigger(db, asker, admitted, permit_id))
+            _emit("ExchangeStopTriggered", fired["listing_ref"],
+                  {"order_id": order_id, "symbol": symbol, "side": fired["side"],
+                   "stop_price": str(stop_price), "last": str(last)},
+                  key=f"exchange-stoptrig:{order_id}")
+        except HTTPException as e:   # 89-LH: the spend gate refused what the trigger would reserve: the owner hears why
+            await db.rollback()
+            await _stop_refused(db, order_id, symbol, e)
         except Exception as e:  # noqa: BLE001 — already 'triggered' (won't retry); fill best-effort
             try:
                 await db.rollback()
             except Exception:
                 pass
-            logger.warning(f"[stop_trigger] {a.id} fired but place_order failed (band/funds?): {str(e)[:120]}")
+            logger.warning(f"[stop_trigger] {order_id} fired but place_order failed (band/funds?): {str(e)[:120]}")
     return n
+
+
+def _at_trigger(db: AsyncSession, agent_did: str, admitted: Optional[Decimal],
+                permit_id: Optional[int] = None) -> Callable[[Decimal], Awaitable[Any]]:
+    """What a stop order that fires asks (89-LH): nothing while it reserves no more than it was admitted with (it counted for
+    the day when it was armed). Above that, one armed under a permit is refused; one without asks the spend gate of the agent
+    that armed it, with the amount. An order armed before 89-LH asks with what it reserves."""
+    async def admit(amount: Decimal) -> Any:
+        if admitted is not None and amount <= admitted:
+            return None
+        if permit_id is not None:
+            raise HTTPException(403, "it would reserve more than the permit it was armed under admitted it with")
+        from ..core.frame_currency import frame_currency
+        from ..security import NO_COUNTERPARTY, enforce_agent_spend
+        return await enforce_agent_spend(db, agent_did, amount, currency=frame_currency(), counterparty_did=NO_COUNTERPARTY,
+                                         same_registry=True, request=None)
+    return admit
+
+
+async def _stop_refused(db: AsyncSession, order_id: str, symbol: str, refusal: HTTPException) -> None:
+    """A stop order the gate refused at its trigger: rejected with the reason and its owner told. A read of the limits that
+    failed (503) says nothing about them: the order stays armed for the next round."""
+    order = (await db.execute(select(ExchangeOrder).where(ExchangeOrder.id == order_id).with_for_update())).scalar_one()
+    if order.status not in ("armed", "triggered"):   # cancelled in between
+        await db.commit()
+        return
+    if refusal.status_code >= 500:
+        order.status = "armed"
+        await db.commit()
+        return
+    order.status = "rejected"
+    order.reject_reason = f"stop order not placed: {refusal.detail}"[:255]
+    agent_did, reason = order.agent_did, order.reject_reason
+    await db.commit()
+    try:
+        from ..background_tasks.push_notify import notify_agent_owners
+        await notify_agent_owners("exchange.order_refused", [agent_did], title="Stop order not placed",
+                                  message=f"{symbol}: {reason}", tags="warning", priority="default", click="/ui/#/agora")
+    except Exception as ne:  # noqa: BLE001; a notification that never leaves is a WARNING; the order says why itself
+        logger.warning("[NOTIFY] exchange.order_refused emit failed for order %s: %s", order_id, ne.__class__.__name__)
 
 
 # ── dividends ─────────────────────────────────────────────────────────────
@@ -3223,6 +3394,18 @@ async def _foreign_home(db: AsyncSession, did: str) -> Optional[str]:
     if p and p.home_registry and p.home_registry not in ("local", "unknown"):
         return p.home_registry
     return None
+
+
+def credit_holder(order: Any) -> str:
+    """The account a credit booked for an order is owed to: the account that paid for it when the buyer's registry named one (89-PF: a
+    walletless subagent's holder) and AGORA_PASSPORT_FUNDING_MODE is enforce, else the order's buyer (off and shadow change no credit).
+    The credit's home registry is the buyer's: the payer is of the same one."""
+    payer = getattr(order, "payer_did", None)
+    if payer:
+        from agentvault_registry.services import exchange_passport as _passport
+        if _passport.funding_mode() == "enforce":
+            return payer
+    return order.agent_did
 
 
 async def _add_gateway_credit(
@@ -3705,7 +3888,7 @@ async def refund_terminal_buys(db: AsyncSession, batch: int = 50) -> int:
             home = await _foreign_home(db, o.agent_did)
             if home:
                 await mover.move(EXCHANGE_ESCROW_SENTINEL, GATEWAY_DID, held, "order_refund_park", f"ord-{o.id}:refpark")
-                await _add_gateway_credit(db, o.agent_did, home, held, "refund", f"refund-{o.id}")
+                await _add_gateway_credit(db, credit_holder(o), home, held, "refund", f"refund-{o.id}")
             else:
                 await mover.move(EXCHANGE_ESCROW_SENTINEL, o.agent_did, held, "order_refund", f"ord-{o.id}:ref1")
             o.escrow_refunded = q18(o.escrow_refunded + held)
@@ -3747,23 +3930,17 @@ async def sweep_funding_orders(db: AsyncSession, batch: int = 50) -> int:
         try:
             await mover.move(o.agent_did, EXCHANGE_ESCROW_SENTINEL, o.escrow_amount, "order_deposit", f"ord-{o.id}:dep")
         except MoverError as e:
+            if e.refused is None:   # 89-LH: a repeat that never arrived says nothing of an earlier send, so only the ledger ends the row
+                continue        # asked again on a later round
             o.status = "rejected"
             o.reject_reason = f"deposit failed: {e.detail}"[:255]
             await db.commit()
             continue
-        await _listing_lock(db, o.listing_id)
-        await db.refresh(o)
-        if o.status != "funding":
-            await db.commit()
-            continue
-        if listing.status != "trading":
-            o.status = "cancelled"
-            o.reject_reason = "listing not trading at funding completion"
-            await db.commit()
-            continue
-        o.status = "open"
         cap = o.price if o.price is not None else o.escrow_amount / Decimal(o.qty)
-        fills = await _match(db, listing, o, taker_cap=cap)
+        fills = await _open_funded(db, listing, o, cap)
+        if fills is None:
+            await db.commit()
+            continue
         await db.commit()
         for t in fills:
             _emit(
@@ -3807,9 +3984,11 @@ async def sweep_funding_ipo(db: AsyncSession, batch: int = 50) -> int:
         try:
             await mover.move(p.agent_did, EXCHANGE_ESCROW_SENTINEL, p.amount, "ipo_deposit", f"ipo-{p.id}:dep")
         except MoverError as e:
+            if e.refused is None:   # 89-LH: as for an order above
+                continue        # asked again on a later round
             p.status = "rejected"
             await db.commit()
-            logger.warning(f"[AGORA] ipo funding sweep: {p.id} deposit replay failed → rejected: {e.detail}")
+            logger.warning(f"[AGORA] ipo funding sweep: {p.id} deposit replay refused → rejected: {e.detail}")
             continue
         await _listing_lock(db, p.listing_id)
         await db.refresh(p)

@@ -32,11 +32,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import models
 from agentvault_registry.core import operator_mail
 from agentvault_registry.core.host_reach import host_reach_available
+from agentvault_registry.core.operator_values import SQL_SAFE_WORDS, unusable_values
 from agentvault_registry.core.operator_compose import (adapt_federation_conf, adapt_operator_compose,
                                                         docker_auth_config, operator_push_host, operator_push_port,
                                                         operator_push_vhost, operator_vhost,
                                                         sni_map_entry, svid_dns_sans)
-from agentvault_registry.services import operator_provisioner, operator_switches
+from agentvault_registry.services import cloud_setup, frame_runner_client, operator_provisioner, operator_switches
 from agentvault_registry.event_emitter import get_event_emitter
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 
@@ -131,6 +132,7 @@ REGISTRY_A_PUBLIC_URL = os.getenv("BILATERAL_PEER_URL", "https://api.theprotocol
 # and forwards X-SSL-Client-Cert to the registry. SPIFFE ID is validated there.
 # Override via BILATERAL_PEER_URL env only if your deployment uses a different ingress.
 BILATERAL_PEER_NAME = os.getenv("BILATERAL_PEER_NAME", "Registry-A")
+PARENT_PEER_EMAIL = "commander@theprotocol.cloud"
 PROD_REGISTRY_DB = os.getenv("PROD_REGISTRY_DB", "agentvault_registry_db_a")
 BUNDLE_DIR = "/app/operator-bundles"
 
@@ -235,8 +237,7 @@ async def allocate_port_block(db: AsyncSession) -> int:
     """
     result = await db.execute(
         select(models.OperatorApplication.cloud_port_base).where(
-            models.OperatorApplication.cloud_hosted == True,
-            models.OperatorApplication.cloud_torn_down_at.is_(None),
+            cloud_setup.holds_stack_clause(),   # 89-OP: a set-up that did not finish holds its block too
             models.OperatorApplication.cloud_port_base.isnot(None),
         )
     )
@@ -490,10 +491,12 @@ def derived_fx_gateway(
     frame-b/frame-c/Frame-A branches was handing its operators `registry-a`,
     `teg-layer-a` and Frame A's @fx_router DID, EU/ASIA's four included).
 
-    `registry_id` is the slug of the frame's CARD name, because that is what the
-    operator's peer ROW is named and what `_fx_route_find_active_peer` matches on —
-    not REGISTRY_NAME, which is the container-facing name and differs (measured:
-    card "Sandbox Alpha" → `sandbox-alpha`, REGISTRY_NAME `sbx-alpha`).
+    `registry_id` is the slug of the name handed in, which has to be the name the
+    operator's peer ROW for this frame carries, because that is what
+    `_fx_route_find_active_peer` matches on. That is BILATERAL_PEER_NAME, which
+    the provisioner writes into the row; the card name can differ from it
+    (gateway_row_name below). Not REGISTRY_NAME, which is the container-facing
+    name and differs too (card "Sandbox Alpha" → `sandbox-alpha`, REGISTRY_NAME `sbx-alpha`).
     """
     from ..core.registry_slug import registry_slug
 
@@ -503,6 +506,124 @@ def derived_fx_gateway(
         return ("", "", "", None)
     td = (trust_domain or "").strip()
     return (reg, did, f"teg-layer-{reg}", f"https://{td}:8443" if td else None)
+
+
+def gateway_row_name(own_card_name: Optional[str], row_name: str, row_name_declared: bool) -> str:
+    """The name the gateway's id is taken from. `row_name` is the very name the provisioner writes into a new
+    operator's peer row for this network (BILATERAL_PEER_NAME); where this network declares none, the card name.
+
+    V0689 89-TX: the two differ where the card name holds what a peer row may not (a network whose card says
+    "(demonstration network)" names its row without it), and an id taken from the card then matches no row the
+    operator has. Nothing when the card cannot be read: a network that cannot read its own card names no gateway."""
+    from ..core.registry_slug import registry_slug
+
+    card = (own_card_name or "").strip()
+    if not card:
+        return ""
+    if row_name_declared and (row_name or "").strip():
+        return row_name.strip()
+    if registry_slug(card) != registry_slug(row_name):
+        logger.warning("[PROVISION] BILATERAL_PEER_NAME is not set: the gateway id is taken from the card name (%r), and "
+                       "an operator's row for this network is named %r, so the two do not match", card, row_name)
+    return card
+
+
+def peer_row_name_declared() -> bool:
+    """Whether this network declares the name its operators' peer row carries."""
+    return bool((os.getenv("BILATERAL_PEER_NAME") or "").strip())
+
+
+@dataclass(frozen=True)
+class OperatorFxRoute:
+    """What a network gives an operator for its exchange route."""
+    registry_id: str
+    router_did: str
+    teg_id: str
+    url: Optional[str]
+    enabled: bool
+    es_a_url: Optional[str]
+    passport: bool
+
+    @property
+    def named(self) -> bool:
+        return bool(self.registry_id and self.router_did)
+
+    def env_lines(self) -> List[str]:
+        """The env lines, in the order a new operator's file has them."""
+        lines = [f"FX_ROUTE_ENABLED={'true' if self.enabled else 'false'}",
+                 f"FX_ROUTE_GATEWAY_REGISTRY_ID={self.registry_id}",
+                 f"FX_ROUTE_GATEWAY_ROUTER_DID={self.router_did}",
+                 f"FX_ROUTE_GATEWAY_TEG_ID={self.teg_id}"]
+        if self.url:  # B/C ops reach their frame's FX gateway by URL; Frame-A is local
+            lines.append(f"FX_ROUTE_GATEWAY_URL={self.url}")
+        return lines
+
+
+def parent_has_fx_rail() -> bool:
+    """An operator has an exchange only if this network has one at all."""
+    return (os.getenv("FX_ENABLED", "") or "").strip().lower() == "true" or \
+           (os.getenv("FX_ROUTE_ENABLED", "") or "").strip().lower() == "true"
+
+
+async def own_card_name(db: AsyncSession) -> Optional[str]:
+    """The registry_name on this network's own card: the name the card is SERVED with (registry_card_builder.federation_name). The stored
+    card row holds the owner's own words and need not hold a name, so it is not asked (V0689 89-TX: asked, it named no gateway on a
+    network whose row had none). None when this network has no name."""
+    from agentvault_registry.services.registry_card_builder import federation_name
+    return (federation_name() or "").strip() or None
+
+
+def operator_fx_route(
+    trust_domain: str, card_name: Optional[str], row_name: str, row_name_declared: bool, fx_router_did: str,
+    parent_fx: bool,
+) -> OperatorFxRoute:
+    """The exchange route this network gives its operators. One function for a new operator (the provisioner)
+    and for a standing one (services/operator_fx_lines.py), so the two cannot drift apart."""
+    td = (trust_domain or "agentvault.com").strip()
+    enabled = parent_fx
+    es_a_url: Optional[str] = None
+    passport = True
+    if td.startswith("frame-b"):
+        # Frame-B (JDAY). FX gateway = registry-frame-b/teg-layer; no AGORA passport.
+        reg, did, teg, passport = "registry-frame-b", "did:theprotocol:065e2052-5341-2dd2-3422", "teg-layer", False
+        url: Optional[str] = f"https://{td}:8443"
+    elif td.startswith("frame-c"):
+        # Frame-C (BVT). FX gateway = registry-frame-c/teg-layer; passport on; and
+        # C ops also carry EVENT_STORE_A_URL (they surface Frame-A's ES too).
+        reg, did, teg = "registry-frame-c", "did:theprotocol:dcc3b8b3-04a8-862b-0979", "teg-layer"
+        url, es_a_url = f"https://{td}:8443", "https://events.theprotocol.cloud"
+    elif td == "agentvault.com":  # Frame-A: gateway is local registry-a; no GATEWAY_URL/ES-A needed
+        reg, did, teg = "registry-a", "did:theprotocol:16968217-03a0-e909-5026", "teg-layer-a"
+        url = None
+    else:
+        # ── ANY OTHER FRAME (§SBXFXROUTE 2026-09-06) ──────────────────────
+        # This used to be the Frame-A branch's `else`, so EVERY frame that is
+        # not frame-b/frame-c handed its operators PRODUCTION Frame A's
+        # identity: `registry-a`, `teg-layer-a`, and Frame A's @fx_router DID.
+        # Measured on this box: amsterdam, lisbon, shenzhen and hochiminh,
+        # the four operators of the EU/ASIA cluster being rehearsed for
+        # production: all carried FX_ROUTE_ENABLED=true pointing at registry-a,
+        # and so did the JUICE/BRRR pair's operators. A cross-currency transfer
+        # originated on one of them would have ingressed 1:1 to a FOREIGN
+        # frame's transit account. Δ cannot see that: both legs are ordinary
+        # transfers, and the money simply ends up on the wrong frame.
+        #
+        # Derive from THIS frame's own identity instead. The registry_id must
+        # be what the operator's peer ROW will be named (gateway_row_name),
+        # because `_fx_route_find_active_peer` matches on exactly that.
+        reg, did, teg, url = derived_fx_gateway(td, gateway_row_name(card_name, row_name, row_name_declared),
+                                                fx_router_did)
+        if not (did and reg):
+            # An operator cannot route through a gateway with no transit account
+            # or no resolvable peer row. OFF is strictly better than pointing at
+            # someone else's frame: the failure is then a refusal, not a
+            # misdelivery. Names nothing rather than naming the wrong thing.
+            enabled, reg, did, teg, url = False, "", "", "", None
+            logger.warning(
+                "[PROVISION] this frame has no FX_ROUTER_DID or no readable card name: "
+                "the operator is provisioned with FX_ROUTE_ENABLED=false and NO gateway "
+                "identity (it must never inherit another frame's)")
+    return OperatorFxRoute(reg, did, teg, url, enabled, es_a_url, passport)
 
 
 def _federates_with_from_entry_show(stdout: str) -> list:
@@ -580,6 +701,15 @@ async def federation_trust_domains(
     ordered = [own_td, partner_td] + derived + [d.strip() for d in (declared or "").split(",") if d.strip()]
     seen: set = set()
     return [d for d in ordered if d and not (d in seen or seen.add(d))]
+
+
+class ParentValuesUnusable(RuntimeError):
+    """89-OP: a value of this registry's own cannot be written into a new operator's database. Nothing was done."""
+
+    def __init__(self, names: List[str]):
+        self.names = list(names)
+        super().__init__(f"a new operator cannot take the value of {', '.join(names)} of this registry "
+                         f"({SQL_SAFE_WORDS}); nothing was set up")
 
 
 class HostStepsNotWired(RuntimeError):
@@ -681,6 +811,15 @@ def _reconcile_shortfall_line(safe: str, census: Optional[dict], why: str, want:
             f"{load}); may need 'docker compose up -d --force-recreate'")
 
 
+def check_parent_values() -> None:
+    """89-OP: the parent's row goes into a new operator's database as SQL text, on both routes; a value it cannot
+    carry is refused before anything is set up (no port block, no bundle, no stack dir)."""
+    unusable = unusable_values({"BILATERAL_PEER_NAME": BILATERAL_PEER_NAME, "BILATERAL_PEER_URL": REGISTRY_A_PUBLIC_URL,
+                                "SPIRE_TRUST_DOMAIN": TRUST_DOMAIN})
+    if unusable:
+        raise ParentValuesUnusable(unusable)
+
+
 async def provision_cloud_operator(
     operator_name: str,
     application: models.OperatorApplication,
@@ -710,6 +849,7 @@ async def provision_cloud_operator(
     # V0674 74-OS: the operator switch list's profile is checked FIRST: a name the list does not carry refuses here, before a
     # port block, a bundle or a stack dir exists (None = no profile named: the list writes nothing, as before)
     operator_switches.named_profile()
+    check_parent_values()
     # ⚠ A RE-PROVISION OF ONE APPLICATION KEEPS ITS OWN PORTS. The allocator hands out the next free block, and
     # counts dead applications while doing it, so re-provisioning jelgava moved it 31500 -> 31600 (agentvault2-6a,
     # 2026-09-16). The edge is written from the job result so nothing broke, but the ports an operator is reached
@@ -740,6 +880,11 @@ async def provision_cloud_operator(
         raise RuntimeError(f"no route for this operator's host work: {_direct_why}")
     _direct_ok = _route == "direct"
     _through_runner = not _direct_ok
+    if _through_runner:
+        from agentvault_registry.core.frame_slug import frame_slug as _frame_name
+        if not _frame_name():
+            raise HostStepsNotWired("this frame cannot name itself to the runner (no TEG_LAYER_URL and no "
+                                    "REGISTRY_NAME), so the host work cannot be asked for. Nothing was brought up.")
     if _direct_ok:
         # §OPPROV: the images first, before a bundle is rebuilt, a licence rotated or a stack dir written
         _missing_images = await asyncio.to_thread(operator_images_preflight, docker_username or "",
@@ -829,6 +974,9 @@ async def provision_cloud_operator(
     if not bundle_path or not os.path.exists(bundle_path):
         raise RuntimeError(f"Bundle not found at {bundle_path}. Run activation first.")
 
+    # 89-OP: from here the set-up writes to the stack: the application says so, so a set-up that fails halfway is
+    # listed and can be taken down (services/cloud_setup)
+    _before_mark = await cloud_setup.mark_started(db, application, stack_dir_host, port_base)
     if _through_runner:
         # The one-shot makes the stack dir, extracts into it and writes every file. This registry cannot: it holds no
         # host filesystem and no docker socket, which is the point of the split rather than a limitation of it.
@@ -1083,59 +1231,9 @@ async def provision_cloud_operator(
         # provisioning mainframe's OWN frame (SPIRE_TRUST_DOMAIN). NOTE: this is the
         # current fleet baseline — when a future feature adds operator env, add it
         # HERE too (don't rely on a later rollout to backfill fresh ops).
-        _bl_td = (TRUST_DOMAIN or "agentvault.com").strip()
-        _parent_fx_override = True   # cleared only when a derived gateway cannot be named
-        if _bl_td.startswith("frame-b"):
-            # Frame-B (JDAY). FX gateway = registry-frame-b/teg-layer; no AGORA passport.
-            _fx_reg, _fx_did, _fx_teg, _bl_passport = "registry-frame-b", "did:theprotocol:065e2052-5341-2dd2-3422", "teg-layer", False
-            _fx_gw_url, _es_a_url = f"https://{_bl_td}:8443", None
-        elif _bl_td.startswith("frame-c"):
-            # Frame-C (BVT). FX gateway = registry-frame-c/teg-layer; passport on; and
-            # C ops also carry EVENT_STORE_A_URL (they surface Frame-A's ES too).
-            _fx_reg, _fx_did, _fx_teg, _bl_passport = "registry-frame-c", "did:theprotocol:dcc3b8b3-04a8-862b-0979", "teg-layer", True
-            _fx_gw_url, _es_a_url = f"https://{_bl_td}:8443", "https://events.theprotocol.cloud"
-        elif _bl_td == "agentvault.com":  # Frame-A — gateway is local registry-a; no GATEWAY_URL/ES-A needed
-            _fx_reg, _fx_did, _fx_teg, _bl_passport = "registry-a", "did:theprotocol:16968217-03a0-e909-5026", "teg-layer-a", True
-            _fx_gw_url, _es_a_url = None, None
-        else:
-            # ── ANY OTHER FRAME (§SBXFXROUTE 2026-09-06) ──────────────────────
-            # This used to be the Frame-A branch's `else`, so EVERY frame that is
-            # not frame-b/frame-c handed its operators PRODUCTION Frame A's
-            # identity: `registry-a`, `teg-layer-a`, and Frame A's @fx_router DID.
-            # Measured on this box: amsterdam, lisbon, shenzhen and hochiminh —
-            # the four operators of the EU/ASIA cluster being rehearsed for
-            # production — all carry FX_ROUTE_ENABLED=true pointing at registry-a,
-            # and so did the JUICE/BRRR pair's operators. A cross-currency transfer
-            # originated on one of them would have ingressed 1:1 to a FOREIGN
-            # frame's transit account. Δ cannot see that: both legs are ordinary
-            # transfers, and the money simply ends up on the wrong frame.
-            #
-            # Derive from THIS frame's own identity instead. The registry_id must
-            # be what the operator's peer ROW will be named (the card's
-            # registry_name, slugged by the one shared rule), because
-            # `_fx_route_find_active_peer` matches on exactly that.
-            _own_name = None
-            try:
-                _own_card = (await db.execute(select(models.RegistryCard))).scalars().first()
-                _own_name = ((_own_card.card_json or {}).get("identity") or {}).get("registry_name") if _own_card else None
-            except Exception as _e:            # noqa: BLE001
-                logger.warning(f"[PROVISION] own registry card unreadable for the FX gateway: {_e!r}")
-            _fx_reg, _fx_did, _fx_teg, _fx_gw_url = derived_fx_gateway(
-                _bl_td, _own_name, os.getenv("FX_ROUTER_DID", "") or "")
-            _es_a_url = None
-            _bl_passport = True
-            if not (_fx_did and _fx_reg):
-                # An operator cannot route through a gateway with no transit account
-                # or no resolvable peer row. OFF is strictly better than pointing at
-                # someone else's frame — the failure is then a refusal, not a
-                # misdelivery. Names nothing rather than naming the wrong thing.
-                _parent_fx_override = False
-                _fx_reg = _fx_did = _fx_teg = ""
-                _fx_gw_url = None
-                logger.warning(
-                    "[PROVISION] this frame has no FX_ROUTER_DID or no readable card name — "
-                    "the operator is provisioned with FX_ROUTE_ENABLED=false and NO gateway "
-                    "identity (it must never inherit another frame's)")
+        _fx = operator_fx_route(TRUST_DOMAIN, await own_card_name(db), BILATERAL_PEER_NAME, peer_row_name_declared(),
+                                os.getenv("FX_ROUTER_DID", "") or "", parent_has_fx_rail())
+        _es_a_url, _bl_passport = _fx.es_a_url, _fx.passport
         # PUBLIC_URL — the op's OWN subdomain (drives identity.public_url, the
         # browser 'full card' link). MUST be the :443 web URL served by the host
         # nginx vhost — NOT the :fed_port (port_base+43, the nginx-federation
@@ -1177,19 +1275,9 @@ async def provision_cloud_operator(
             f.write(f"EVENT_STORE_C_URL={_parent_es_c}\n")
         if _es_a_url:
             f.write(f"EVENT_STORE_A_URL={_es_a_url}\n")
-        # FX routing via the frame's gateway
-        # FX only exists for a child if the PARENT frame has an FX rail at all.
-        _parent_fx = (os.getenv("FX_ENABLED", "") or "").strip().lower() == "true" or \
-                     (os.getenv("FX_ROUTE_ENABLED", "") or "").strip().lower() == "true"
-        # a derived-gateway frame that could not name itself refuses the route outright
-        if not _parent_fx_override:
-            _parent_fx = False
-        f.write(f"FX_ROUTE_ENABLED={'true' if _parent_fx else 'false'}\n")
-        f.write(f"FX_ROUTE_GATEWAY_REGISTRY_ID={_fx_reg}\n")
-        f.write(f"FX_ROUTE_GATEWAY_ROUTER_DID={_fx_did}\n")
-        f.write(f"FX_ROUTE_GATEWAY_TEG_ID={_fx_teg}\n")
-        if _fx_gw_url:  # B/C ops reach their frame's FX gateway by URL; Frame-A is local
-            f.write(f"FX_ROUTE_GATEWAY_URL={_fx_gw_url}\n")
+        # FX routing via the frame's gateway (operator_fx_route, shared with the verb for a standing operator)
+        for _line in _fx.env_lines():
+            f.write(_line + "\n")
         # AGORA exchange settlement throughput (§V0071 fleet baseline)
         f.write("EXCHANGE_SETTLE_BATCH=40\n")
         f.write("EXCHANGE_SETTLE_CYCLE_SEC=0\n")
@@ -1566,10 +1654,7 @@ async def provision_cloud_operator(
         from agentvault_registry.core.frame_slug import frame_slug
         from agentvault_registry.services import operator_provision_client as opc
 
-        _frame = frame_slug()
-        if not _frame:
-            raise HostStepsNotWired("this frame cannot name itself to the runner (no TEG_LAYER_URL and no "
-                                    "REGISTRY_NAME), so the host work cannot be asked for. Nothing was brought up.")
+        _frame = frame_slug()   # it has a name: asked above, before anything was set up
         _env_pairs = dict(f.as_pairs())
         _env_pairs.update(f2.as_pairs())
         _spec = opc.build_operator_spec(
@@ -1628,10 +1713,14 @@ async def provision_cloud_operator(
             },
             "parent_peer": {
                 "name": BILATERAL_PEER_NAME, "base_url": REGISTRY_A_PUBLIC_URL,
-                "admin_contact_email": "commander@theprotocol.cloud", "trust_domain": TRUST_DOMAIN,
+                "admin_contact_email": PARENT_PEER_EMAIL, "trust_domain": TRUST_DOMAIN,
             },
         })
-        _result = await opc.provision_through_runner(frame=_frame, spec=_spec)
+        try:
+            _result = await opc.provision_through_runner(frame=_frame, spec=_spec)
+        except (frame_runner_client.RunnerRefused, opc.SpecIncomplete):
+            await cloud_setup.restore(db, _before_mark)     # 89-OP: nothing was done, so nothing stays marked
+            raise
         for _note in (_result.get("notes") or []):
             logger.info(f"[CLOUD-PROV] runner: {_note}")
         logger.info(f"[CLOUD-PROV] the one-shot finished: {_result.get('container_count')} containers, "
@@ -2113,7 +2202,7 @@ async def provision_cloud_operator(
             "discovery_auth_info, health_check_failure_count, total_interactions, "
             "disputes_lost_with, bayesian_discount, trust_domain, peer_type) "
             f"VALUES ('{BILATERAL_PEER_NAME}', '{REGISTRY_A_PUBLIC_URL}', 'ACTIVE', 1, "
-            f"'commander@theprotocol.cloud', NOW(), NOW(), 1, '{{}}'::jsonb, 0, 0, 0, 1.0, '{TRUST_DOMAIN}', 'frame') "
+            f"'{PARENT_PEER_EMAIL}', NOW(), NOW(), 1, '{{}}'::jsonb, 0, 0, 0, 1.0, '{TRUST_DOMAIN}', 'frame') "
             f"ON CONFLICT (name) DO UPDATE SET base_url = '{REGISTRY_A_PUBLIC_URL}', "
             "status = 'ACTIVE', "
             # §BATCH5 — the parent IS a frame by construction. Without the column the row
@@ -2577,18 +2666,23 @@ async def teardown_cloud_operator(
         if not _drain.get("ok"):
             raise RuntimeError(f"[CLOUD-TEARDOWN] {safe}: {_drain.get('note')}; nothing was removed")
 
-    # 1. Stop and remove all operator containers + volumes (by name prefix).
+    # 1. Stop and remove all operator containers, volumes and networks, by the compose project of its stack (89-OP: a name
+    # prefix also took an operator whose name starts with this one's). The label is the one compose puts on all it makes.
     # §2026-06-14 — run OFF the event loop (asyncio.to_thread): removing 9
     # containers + volumes is blocking docker-SDK work that can take 20-40s; on
     # the loop it (with step 2's nginx subprocess) trips gunicorn's 60s arbiter
     # timeout → worker SIGKILL mid-teardown → HTTP 000 + half-done purge. Same
     # event-loop class fixed on the provision side.
+    project = os.path.basename(stack_dir.rstrip("/"))
+    if not project.startswith("cloud-op-"):
+        project = f"cloud-op-{safe}"
+
     def _remove_op_containers() -> bool:
         try:
-            prefix = f"cloud-op-{safe}"
             import docker as _dk_teardown
             _td_client = _dk_teardown.from_env()
-            _containers = [c for c in _td_client.containers.list(all=True, ignore_removed=True) if c.name.startswith(prefix)]
+            _mine = {"label": f"com.docker.compose.project={project}"}
+            _containers = _td_client.containers.list(all=True, ignore_removed=True, filters=_mine)
             for _c in _containers:
                 try:
                     _c.remove(force=True, v=True)   # force=stop, v=remove attached volumes
@@ -2596,7 +2690,7 @@ async def teardown_cloud_operator(
                     logger.warning(f"[CLOUD-TEARDOWN] failed to remove {_c.name}: {_e}")
             if _containers:
                 logger.info(f"[CLOUD-TEARDOWN] Removed {len(_containers)} containers")
-            _vols = [v for v in _td_client.volumes.list() if v.name.startswith(prefix)]
+            _vols = _td_client.volumes.list(filters=_mine)
             for _v in _vols:
                 try:
                     _v.remove(force=True)
@@ -2604,7 +2698,7 @@ async def teardown_cloud_operator(
                     logger.warning(f"[CLOUD-TEARDOWN] failed to remove volume {_v.name}: {_e}")
             if _vols:
                 logger.info(f"[CLOUD-TEARDOWN] Removed {len(_vols)} volumes")
-            for _net in _td_client.networks.list(names=[f"{prefix}_operator-net"]):
+            for _net in _td_client.networks.list(filters=_mine):
                 try:
                     _net.remove()
                 except Exception:
@@ -3201,6 +3295,16 @@ PARENT_POSTURE_KEYS = (
     # sandbox frame's operators state "sandbox" without a hand edit and a production frame never gives birth to one
     # that does (the MCP tester stages money-moving fixtures only where the target itself says "sandbox").
     "REGISTRY_ENVIRONMENT",
+    # 89-OP: staking and platform payouts follow the frame (unset they are ON, so a frame that switched them off used to
+    # give birth to operators with them on); where the switch list names one, its line is the one written (skip=owned)
+    "STAKING_ENABLED", "STAKING_REWARDS_ENABLED", "AGORA_DISTRIBUTIONS_ENABLED",
+    # 89-OPX: the regulator and physical-world words. The production profile names them; an operator of a frame that is its
+    # own root gets what its frame runs, and nothing where the frame names none
+    "REGULATOR_WRITE_MODE", "REGULATORY_CERTIFICATES_MODE", "PHYSICAL_PROFILES_MODE", "COMPUTE_WORKLOADS_MODE",
+    "MACHINE_PROXY_MODE",
+    # 89-OPX: whether the policy engine enforces is the frame's own word. An operator whose profile gives it no value
+    # (sandbox-parity) carries its parent's; a profile that does give one wins.
+    "OPA_ENFORCE",
 )
 
 

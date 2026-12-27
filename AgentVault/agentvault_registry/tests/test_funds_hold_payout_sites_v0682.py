@@ -90,6 +90,7 @@ EXEMPT = {
     "services/held_release.py::_paid": "what a held release still owes others: end() asks the hold before it writes this ending",
     "services/held_payout.py::_rest_goes_out": "the poster's own part of the bounty goes back to the poster, and the worker's stake to the worker",
     "services/exchange_passport.py::book_unfunded": "units that arrived for a passport order that never opened go back to the buyer that sent them",
+    "services/exchange_passport.py::book_surplus": "units that arrived for a passport order beyond its escrow go back to the account that sent them",
     "services/exchange_service.py::settle_pending_trades": "a matched trade (shares for units): out of this census",
     "services/exchange_service.py::refund_terminal_buys": "a terminal buy's escrow goes back to the buyer",
     "services/exchange_service.py::process_dividends": "a declared distribution: out of this census",

@@ -31,6 +31,12 @@ import sys
 from typing import Any, Dict, List, Tuple
 from urllib.parse import parse_qsl, urlsplit
 
+# 89-MT14: below, httpx's send is replaced for the whole process; loaded inside a test run, every later web call of
+# every later test on that worker would answer 200 {}. A test starts this file (or a census that loads it) as a process.
+if "pytest" in sys.modules:
+    raise RuntimeError("mcp_request_survey runs in a process of its own: it replaces httpx's send for the whole process, "
+                       "so a test starts it with subprocess and never imports it (or a module that loads it)")
+
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/db")
 os.environ.setdefault("API_KEY_SECRET", "dummy")
 # every optional router a frame can serve (a settings flag; the ENABLE_SANDBOX_PROVISIONER_TEST routers are retired)

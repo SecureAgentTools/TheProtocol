@@ -26,14 +26,18 @@ sender out: every holder in listen, else the first on call.
 """
 from __future__ import annotations
 
+import logging
 import re
+import types
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import bindparam, select, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentvault_registry.models import ConversationParticipant
+from agentvault_registry.models import ChatMessage, ConversationParticipant
 from agentvault_registry.services import chat_service as cs
+
+logger = logging.getLogger(__name__)
 
 MENTIONS_MAX = 50          # entries stored per message
 ALIAS_MAX = 120            # a longer card name is not something people type after "@"
@@ -168,11 +172,103 @@ async def mention_roster(db: AsyncSession, conversation_id: str, *, with_roles: 
     return out
 
 
+def named_text(kind: str, body: Optional[str], card: Optional[dict]) -> str:
+    """The words of a line that can name somebody: its body, and for a card its title (V0689 89-CL)."""
+    data = card.get("data") if kind == "card" and isinstance(card, dict) else None
+    title = data.get("title") if isinstance(data, dict) else None
+    return "\n".join(t for t in (body, title) if isinstance(t, str) and t)
+
+
 async def mentions_for(db: AsyncSession, conversation_id: str, sender: Any, kind: str, body: Optional[str],
-                       rail_author: bool) -> Optional[List[dict]]:
-    """What insert_message stores: the resolved mentions of a person's or an agent's text or card body, or None.
-    A rail-authored row, a system row and a body without "@" cost nothing (no read at all)."""
-    if rail_author or kind not in MENTION_KINDS or not body or "@" not in body:
+                       rail_author: bool, card: Optional[dict] = None) -> Optional[List[dict]]:
+    """What insert_message stores: the resolved mentions of a person's or an agent's text or card (body and title), or None.
+    A rail-authored row, a system row and words without "@" cost nothing (no read at all)."""
+    if rail_author or kind not in MENTION_KINDS:
         return None
-    found = resolve_mentions(body, await mention_roster(db, conversation_id), getattr(sender, "key", None))
+    text = named_text(kind, body, card)
+    if "@" not in text:
+        return None
+    found = resolve_mentions(text, await mention_roster(db, conversation_id), getattr(sender, "key", None))
     return found or None
+
+
+async def with_reply(db: AsyncSession, conv: Any, sender: Any, kind: str, reply_to: Optional[str],
+                     found: Optional[List[dict]]) -> Optional[List[dict]]:
+    """V0689 89-CL: a reply reaches the author of the line it answers, as if it had named them. `found` plus that author,
+    marked `reply`, with no token (no word of the line names them). Nobody is added in a direct conversation (every line
+    there reaches the other side), for a rail's line, for one's own line, for an author who is no longer in the room, and
+    for an agent's answer to a line that is itself an answer, so that two agents cannot wake each other without end."""
+    if not reply_to or kind not in MENTION_KINDS or conv.kind in cs.PAIR_KINDS:
+        return found
+    line = (await db.execute(select(ChatMessage.sender_ptype, ChatMessage.sender_id, ChatMessage.reply_to).where(
+        ChatMessage.conversation_id == conv.id, ChatMessage.id == reply_to))).first()
+    if line is None or line[0] not in ("developer", "agent", "remote") or (sender.ptype == "agent" and line[2]):
+        return found
+    key = cs.principal_key(line[0], line[1])
+    if key == sender.key or len(found or ()) >= MENTIONS_MAX or any(m.get("key") == key for m in found or ()):
+        return found
+    author = next((p for p in await mention_roster(db, conv.id, with_roles=False) if p["key"] == key), None)
+    if author is None:
+        return found
+    return list(found or ()) + [{"key": key, "ptype": author["ptype"], "developer_id": author.get("developer_id"),
+                                 "agent_did": author.get("agent_did"), "token": "", "reply": True}]
+
+
+async def newly_named(db: AsyncSession, conv: Any, msg: Any, body: str, editor_key: str) -> List[dict]:
+    """V0689 89-CL: the members an edit names whom the line did not name before. The line keeps them beside its earlier
+    names (the caller commits that with the edit), so each is called once, however often the line is changed. A direct
+    conversation adds nobody: the other side has the line already."""
+    if conv.kind in cs.PAIR_KINDS or "@" not in body:
+        return []
+    had = cs._mentions_list(msg.mentions)
+    have = {m.get("key") for m in had}
+    found = resolve_mentions(body, await mention_roster(db, conv.id), editor_key)
+    new = [m for m in found if m["key"] not in have][:max(0, MENTIONS_MAX - len(had))]
+    if new:
+        msg.mentions = had + new
+    return new
+
+
+async def say_named(db: AsyncSession, conv: Any, msg: Any, new: List[dict], editor_key: str, editor_name: str, rev: int) -> None:
+    """The room's own line that calls the newly named, as a line that names them does: it wakes them, pushes and stands in
+    "For me". A waiting reader reads new lines only, so the edit alone would call nobody. Its copies on other registries get
+    it as every line of the room. Never raises: the edit stands whether or not the call went."""
+    try:
+        rail = cs.Actor("system", display_name="Room", system_id="room-named")
+        card = {"by": editor_key, "by_name": editor_name, "action": "named",
+                "target_name": ", ".join(str(m.get("token") or "") for m in new), "message_id": str(msg.id),
+                "at": cs._as_utc(msg.created_at).isoformat() if msg.created_at else None}
+
+        async def _to_copies(line) -> None:
+            if conv.kind == "room" and not getattr(conv, "host_registry", None):
+                from agentvault_registry.services import chat_federation as fed
+                await fed.enqueue_delivery(db, conv, line, rail.display_name)
+        line, duplicate = await cs.insert_message(
+            db, conv, None, rail, "system", "room.named", card, client_ref=f"named-{msg.id}-{rev}", rail_author=True,
+            mark_read=False, before_commit=_to_copies, rail_mentions=new)
+        if duplicate:
+            return
+        out = cs.serialize_message(line)
+        out["sender_name"] = editor_name
+        recipients = await cs.recipients_snapshot(db, conv, types.SimpleNamespace(key=editor_key))
+        if recipients:
+            cs.deliver(conv.id, conv.kind, out, recipients, editor_name)
+    except Exception as e:  # noqa: BLE001: a call beside an edit that is already stored
+        logger.warning("[CHAT] the line that calls the newly named of message %s was not posted: %s: %s",
+                       msg.id, type(e).__name__, e)
+
+
+async def call_named(conversation_id: str, message_id: str, new: List[dict], editor_key: str, editor_name: str, rev: int) -> None:
+    """say_named() in a database session of its own, to be spawned: the edit is stored and answered, and a line that cannot be
+    stored must not take the request's session with it."""
+    from agentvault_registry.database import get_db_context
+    from agentvault_registry.models import Conversation
+    try:
+        async with get_db_context() as db:
+            conv = await db.get(Conversation, conversation_id)
+            msg = await db.get(ChatMessage, message_id)
+            if conv is not None and msg is not None:
+                await say_named(db, conv, msg, new, editor_key, editor_name, rev)
+    except Exception as e:  # noqa: BLE001: a call beside an edit that is already stored
+        logger.warning("[CHAT] the line that calls the newly named of message %s was not posted: %s: %s",
+                       message_id, type(e).__name__, e)

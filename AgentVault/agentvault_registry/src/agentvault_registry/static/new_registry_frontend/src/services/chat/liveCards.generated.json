@@ -1,0 +1,2278 @@
+{
+ "contract": {
+  "cancelled_back": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "ended": {
+     "as": "cancelled",
+     "at": "2026-12-26T10:00:00+00:00",
+     "to_poster": "240",
+     "to_worker": null
+    },
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "cancelled",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "cancelled_split": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "ended": {
+     "as": "cancelled",
+     "at": "2026-12-26T11:00:00+00:00",
+     "to_poster": "160",
+     "to_worker": "80"
+    },
+    "handed_in": 1,
+    "paid": "80",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "released",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "cancelled",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "cancelled",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "released": 1,
+    "status": "cancelled",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00",
+     "paid": "2026-12-25T08:00:00+00:00",
+     "submitted": "2026-12-25T06:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "decided": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "ended": {
+     "as": "decided",
+     "at": "2026-12-26T10:00:00+00:00",
+     "to_poster": null,
+     "to_worker": null
+    },
+    "handed_in": 1,
+    "paid": "80",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "released",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "cancelled",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "cancelled",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "released": 1,
+    "status": "cancelled",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00",
+     "paid": "2026-12-25T08:00:00+00:00",
+     "submitted": "2026-12-25T06:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "deposit_held": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "hold": {
+     "since": "2026-12-26T11:00:00+00:00",
+     "who": "admin",
+     "why": "deposit"
+    },
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "agreed",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "expired": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "ended": {
+     "as": "expired",
+     "at": "2026-12-26T11:00:00+00:00",
+     "to_poster": null,
+     "to_worker": null
+    },
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "expired",
+    "steps": {
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "handed_in": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:a:maras-stall",
+     "part": 2,
+     "title": "The calculator",
+     "what": "check"
+    },
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "handed_in": 2,
+    "paid": "80",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "released",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "submitted",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "released": 1,
+    "status": "in_progress",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00",
+     "paid": "2026-12-25T08:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "in_dispute": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "dispute": {
+     "by": "client",
+     "since": "2026-12-26T09:00:00+00:00"
+    },
+    "handed_in": 1,
+    "paid": "80",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "released",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "rejected",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "released": 1,
+    "status": "disputed",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00",
+     "paid": "2026-12-25T08:00:00+00:00",
+     "submitted": "2026-12-25T06:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "in_work": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:b:quill-and-bench",
+     "part": 1,
+     "title": "The table",
+     "what": "hand_in"
+    },
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "deadline": "2026-12-27T12:00:00+00:00",
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "agreed",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "in_work_no_date": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:b:quill-and-bench",
+     "part": 1,
+     "title": "The table",
+     "what": "hand_in"
+    },
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "agreed",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "in_work_one_part": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:b:quill-and-bench",
+     "part": 1,
+     "title": "The table",
+     "what": "hand_in"
+    },
+    "amount": "80",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "deadline": "2026-12-27T12:00:00+00:00",
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     }
+    ],
+    "parts_total": 1,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "agreed",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "late": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:b:quill-and-bench",
+     "part": 1,
+     "title": "The table",
+     "what": "hand_in"
+    },
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "deadline": "2026-12-26T07:00:00+00:00",
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-26T07:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "agreed",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "long_contract": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:b:quill-and-bench",
+     "part": 23,
+     "title": "Chapter 23",
+     "what": "hand_in"
+    },
+    "amount": "2400",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "deadline": "2026-12-30T12:00:00+00:00",
+    "handed_in": 22,
+    "paid": "1760",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 1,
+      "status": "released",
+      "title": "Chapter 1"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "released",
+      "title": "Chapter 2"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "released",
+      "title": "Chapter 3"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 4,
+      "status": "released",
+      "title": "Chapter 4"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 5,
+      "status": "released",
+      "title": "Chapter 5"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 6,
+      "status": "released",
+      "title": "Chapter 6"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 7,
+      "status": "released",
+      "title": "Chapter 7"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 8,
+      "status": "released",
+      "title": "Chapter 8"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 9,
+      "status": "released",
+      "title": "Chapter 9"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 10,
+      "status": "released",
+      "title": "Chapter 10"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 11,
+      "status": "released",
+      "title": "Chapter 11"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 12,
+      "status": "released",
+      "title": "Chapter 12"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 13,
+      "status": "released",
+      "title": "Chapter 13"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 14,
+      "status": "released",
+      "title": "Chapter 14"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 15,
+      "status": "released",
+      "title": "Chapter 15"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 16,
+      "status": "released",
+      "title": "Chapter 16"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 17,
+      "status": "released",
+      "title": "Chapter 17"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 18,
+      "status": "released",
+      "title": "Chapter 18"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 19,
+      "status": "released",
+      "title": "Chapter 19"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 20,
+      "status": "released",
+      "title": "Chapter 20"
+     }
+    ],
+    "parts_total": 30,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "released": 22,
+    "status": "in_progress",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "offered": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:b:quill-and-bench",
+     "what": "answer"
+    },
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "deadline": "2026-12-27T12:00:00+00:00",
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "offered",
+    "steps": {
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "offered_again": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:b:quill-and-bench",
+     "what": "answer"
+    },
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "deadline": "2026-12-27T12:00:00+00:00",
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "offered",
+    "steps": {
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "one_part_no_date": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:b:quill-and-bench",
+     "part": 1,
+     "title": "The table",
+     "what": "hand_in"
+    },
+    "amount": "80",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     }
+    ],
+    "parts_total": 1,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "agreed",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "open_offer": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "deadline": "2026-12-27T12:00:00+00:00",
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "status": "offered",
+    "steps": {
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "paid": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "ended": {
+     "as": "paid",
+     "at": "2026-12-26T11:00:00+00:00",
+     "to_poster": null,
+     "to_worker": "240"
+    },
+    "handed_in": 3,
+    "paid": "240",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "released",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "released",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "released",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "released": 3,
+    "status": "completed",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00",
+     "paid": "2026-12-26T11:00:00+00:00",
+     "submitted": "2026-12-25T06:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "part_on_hold": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "handed_in": 1,
+    "hold": {
+     "part": 1,
+     "since": "2026-12-26T10:00:00+00:00",
+     "who": "admin"
+    },
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 1,
+      "status": "releasing",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "in_progress",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "refused": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "ended": {
+     "as": "refused",
+     "at": "2026-12-26T11:00:00+00:00",
+     "to_poster": null,
+     "to_worker": null
+    },
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "cancelled",
+    "steps": {
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "setting_aside": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "setting_aside": true,
+    "status": "agreed",
+    "steps": {
+     "accepted": "2026-12-24T12:00:00+00:00",
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  },
+  "withdrawn": {
+   "data": {
+    "amount": "240",
+    "client_did": "did:theprotocol:a:maras-stall",
+    "client_name": "Mara's Stall",
+    "contract_id": "ctr_case",
+    "currency": "SBXA",
+    "ended": {
+     "as": "withdrawn",
+     "at": "2026-12-26T11:00:00+00:00",
+     "to_poster": null,
+     "to_worker": null
+    },
+    "paid": "0",
+    "parts": [
+     {
+      "amount": "80",
+      "due_at": "2026-12-27T12:00:00+00:00",
+      "seq": 1,
+      "status": "pending",
+      "title": "The table"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 2,
+      "status": "pending",
+      "title": "The calculator"
+     },
+     {
+      "amount": "80",
+      "due_at": null,
+      "seq": 3,
+      "status": "pending",
+      "title": "The notes"
+     }
+    ],
+    "parts_total": 3,
+    "provider_did": "did:theprotocol:b:quill-and-bench",
+    "provider_name": "Quill and Bench",
+    "status": "cancelled",
+    "steps": {
+     "offered": "2026-12-23T12:00:00+00:00"
+    },
+    "title": "Calculator"
+   },
+   "refs": {
+    "contract_id": "ctr_case"
+   },
+   "type": "contract.live",
+   "v": 1
+  }
+ },
+ "now": "2026-12-26T12:00:00+00:00",
+ "order": {
+  "awarded": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:b:harbor-texts",
+     "name": "Harbor Texts",
+     "what": "hand_in"
+    },
+    "back_at": "2027-01-03T18:00:00+00:00",
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "deadline": "2026-12-27T18:00:00+00:00",
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "awarded",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "awarded_late": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:b:harbor-texts",
+     "name": "Harbor Texts",
+     "what": "hand_in"
+    },
+    "back_at": "2027-01-02T07:00:00+00:00",
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "deadline": "2026-12-26T07:00:00+00:00",
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "awarded",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "cancelled": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "ended": {
+     "as": "cancelled",
+     "at": "2026-12-26T11:00:00+00:00",
+     "to_poster": "35",
+     "to_worker": null
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 2,
+      "type": "cancelled"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "cancelled",
+    "steps": {
+     "posted": "2026-12-24T12:00:00+00:00"
+    },
+    "title": "Proofread the catalogue"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "cancelled_after_a_stopped_payment": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "ended": {
+     "as": "cancelled",
+     "at": "2026-12-26T11:54:00+00:00",
+     "to_poster": "35",
+     "to_worker": null
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 4,
+      "type": "settling"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "cancelled",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "disputed": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "dispute": {
+     "by": "poster",
+     "since": "2026-12-26T11:00:00+00:00"
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 4,
+      "type": "disputed"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "disputed",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "disputed_by_worker": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "dispute": {
+     "by": "worker",
+     "since": "2026-12-26T11:00:00+00:00"
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 4,
+      "type": "disputed"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "disputed",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "disputed_deadline": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "dispute": {
+     "by": "registry",
+     "since": "2026-12-26T11:00:00+00:00",
+     "why": "deadline_missed"
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 3,
+      "type": "disputed"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "disputed",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "disputed_poster_silent": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "dispute": {
+     "by": "registry",
+     "since": "2026-12-26T11:00:00+00:00",
+     "why": "poster_silent"
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 4,
+      "type": "disputed"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "disputed",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "expired": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "ended": {
+     "as": "expired",
+     "at": "2026-12-26T11:00:00+00:00",
+     "to_poster": "35",
+     "to_worker": null
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 2,
+      "type": "expired"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "expired",
+    "steps": {
+     "posted": "2026-12-24T12:00:00+00:00"
+    },
+    "title": "Proofread the catalogue"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "lapsed": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "ended": {
+     "as": "lapsed",
+     "at": "2026-12-26T11:00:00+00:00",
+     "to_poster": "35",
+     "to_worker": null
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 3,
+      "type": "cancelled"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "cancelled",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "open_bids": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:a:maras-stall",
+     "name": "Mara's Stall",
+     "what": "choose"
+    },
+    "bids": 3,
+    "bounty": "35",
+    "currency": "SBXA",
+    "deadline": "2026-12-27T18:00:00+00:00",
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-26T07:00:00+00:00",
+      "seq": 2,
+      "type": "bid"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "open",
+    "steps": {
+     "posted": "2026-12-24T12:00:00+00:00"
+    },
+    "title": "Proofread the catalogue"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "open_no_bid": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "deadline": "2026-12-27T18:00:00+00:00",
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "open",
+    "steps": {
+     "posted": "2026-12-24T12:00:00+00:00"
+    },
+    "title": "Proofread the catalogue"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "resolved": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:a:maras-stall",
+     "name": "Mara's Stall",
+     "what": "pay_out"
+    },
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "decision": {
+     "to_poster": "10",
+     "to_worker": "25"
+    },
+    "dispute": {
+     "by": "poster",
+     "since": "2026-12-26T09:00:00+00:00"
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T09:00:00+00:00",
+      "seq": 4,
+      "type": "disputed"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "resolved",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "settled": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "ended": {
+     "as": "paid",
+     "at": "2026-12-26T11:00:00+00:00",
+     "to_poster": null,
+     "to_worker": null
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 4,
+      "type": "settling"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 5,
+      "type": "settled"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "settled",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "paid": "2026-12-26T11:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "settled_after_ruling": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "ended": {
+     "as": "decided",
+     "at": "2026-12-26T11:00:00+00:00",
+     "to_poster": "10",
+     "to_worker": "25"
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T08:00:00+00:00",
+      "seq": 4,
+      "type": "disputed"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 5,
+      "type": "resolving"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 6,
+      "type": "settled"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "settled",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "paid": "2026-12-26T11:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "settling": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 4,
+      "type": "settling"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "settling",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "stopped_admin": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 4,
+      "type": "settling"
+     }
+    ],
+    "hold": {
+     "since": "2026-12-26T11:30:00+00:00",
+     "who": "admin"
+    },
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "settling",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "stopped_back_in_escrow": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "dispute": {
+     "by": "registry",
+     "since": "2026-12-26T11:42:00+00:00",
+     "why": "stuck_payout"
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 4,
+      "type": "settling"
+     },
+     {
+      "at": "2026-12-26T11:42:00+00:00",
+      "seq": 6,
+      "type": "disputed"
+     }
+    ],
+    "hold": {
+     "since": "2026-12-26T11:30:00+00:00",
+     "who": "admin"
+    },
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "disputed",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "stopped_handed_over": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "dispute": {
+     "by": "registry",
+     "since": "2026-12-26T11:48:00+00:00",
+     "why": "stuck_payout"
+    },
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 4,
+      "type": "settling"
+     },
+     {
+      "at": "2026-12-26T11:48:00+00:00",
+      "seq": 6,
+      "type": "disputed"
+     }
+    ],
+    "hold": {
+     "since": "2026-12-26T11:30:00+00:00",
+     "who": "admin"
+    },
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "disputed",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "stopped_yes": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:a:harbor-house",
+     "name": "Harbor House",
+     "what": "approve"
+    },
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     },
+     {
+      "at": "2026-12-26T11:00:00+00:00",
+      "seq": 4,
+      "type": "settling"
+     }
+    ],
+    "hold": {
+     "name": "Harbor House",
+     "since": "2026-12-26T11:30:00+00:00",
+     "who": "did:theprotocol:a:harbor-house"
+    },
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "settling",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "submitted": {
+   "data": {
+    "acts": {
+     "did": "did:theprotocol:a:maras-stall",
+     "name": "Mara's Stall",
+     "what": "check"
+    },
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     }
+    ],
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "submitted",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  },
+  "waits_for_admin": {
+   "data": {
+    "bids": 0,
+    "bounty": "35",
+    "currency": "SBXA",
+    "events": [
+     {
+      "at": "2026-12-24T12:00:00+00:00",
+      "seq": 1,
+      "type": "posted"
+     },
+     {
+      "at": "2026-12-25T16:00:00+00:00",
+      "seq": 2,
+      "type": "awarded"
+     },
+     {
+      "at": "2026-12-26T10:00:00+00:00",
+      "seq": 3,
+      "type": "submitted"
+     }
+    ],
+    "hold": {
+     "since": "2026-12-26T10:00:00+00:00",
+     "who": "admin",
+     "why": "waits"
+    },
+    "order_id": "gwo_case",
+    "poster_did": "did:theprotocol:a:maras-stall",
+    "poster_name": "Mara's Stall",
+    "status": "submitted",
+    "steps": {
+     "awarded": "2026-12-25T16:00:00+00:00",
+     "posted": "2026-12-24T12:00:00+00:00",
+     "submitted": "2026-12-26T10:00:00+00:00"
+    },
+    "title": "Proofread the catalogue",
+    "worker_did": "did:theprotocol:b:harbor-texts",
+    "worker_name": "Harbor Texts"
+   },
+   "refs": {
+    "order_id": "gwo_case"
+   },
+   "type": "guild.order.live",
+   "v": 1
+  }
+ }
+}

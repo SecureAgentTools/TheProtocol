@@ -11,6 +11,7 @@ Two endpoints, both peer-only, both on the frame that HOLDS THE ESCROW:
 Mirrors `/federation/agora-vote`, which has relayed cross-frame shareholder votes in production
 since 2026-06-22 — same guard, same shape, same reason.
 """
+import json
 import logging
 from typing import Any, Dict, Optional
 
@@ -23,6 +24,7 @@ from agentvault_registry.core.federation_auth import require_peer_registry_ident
 from agentvault_registry.database import get_db
 from agentvault_registry.services import contract_cross_root as _cx
 from agentvault_registry.services import contract_xframe as xf
+from agentvault_registry.services.contract_views import AGREED, DELETED_DRAFT
 from agentvault_registry.services import agent_home as _home
 from agentvault_registry.services.agent_home_routes import asks_agent_home
 
@@ -35,7 +37,17 @@ router = APIRouter(prefix="/api/v1/federation", tags=["contract-federation"])
 # this frame and acts here directly, so no client act is relayable (`milestone.accept` was in this set: a peer could
 # have relayed the client's approval of a delivery, which releases money). `offer.decline` and `dispute.file` have no
 # provider-side transition to apply yet, so they are refused rather than audited as if they had happened.
-RELAYABLE = {"offer.accept", "milestone.submit", "contract.cancel"}
+RELAYABLE = {"offer.accept", "offer.refuse", "milestone.submit", "contract.cancel", "contract.dispute"}
+# the most terms and parts one answer of contracts-for-peer carries, over all its contracts, and the most the whole answer takes: the asking
+# registry reads it with the limit for a small document (core/peer_reader, class D1: 1 MB, in V0688 too) and drops a longer one whole
+LIST_AGREED_MAX_BYTES = 512 * 1024
+LIST_MAX_BYTES = 900 * 1024
+
+
+def _sizes(env: Dict[str, Any]) -> tuple:
+    """(what an envelope's block of terms and parts takes on the wire, what the whole envelope takes), never less than is sent."""
+    block = env["payload"].get(AGREED)
+    return (len(json.dumps(block, default=str)) if block else 0), len(json.dumps(env, default=str))
 
 
 def _require_enabled():
@@ -73,10 +85,10 @@ async def contract_digest(
     """
     _require_enabled()
     row = (await db.execute(text("""
-        SELECT id, status, client_did, provider_did, currency, total_amount, title,
-               counterparty_home_registry
-        FROM contracts WHERE id = :c
-    """), {"c": cid})).mappings().first()
+        SELECT c.id, c.status, c.client_did, c.provider_did, c.currency, c.total_amount, c.title,
+               c.counterparty_home_registry
+        FROM contracts c WHERE c.id = :c AND c.status <> 'draft' AND NOT """ + DELETED_DRAFT + """
+    """), {"c": cid})).mappings().first()      # V0689 89-CS: a draft, sent or deleted unsent, is its client's alone
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Unknown contract")
     if not row["counterparty_home_registry"]:
@@ -105,7 +117,7 @@ async def contract_digest(
     seq = (await db.execute(text(
         "SELECT COALESCE(MAX(seq), 0) FROM contract_events WHERE contract_id = :c"
     ), {"c": cid})).scalar() or 0
-    env = await xf.signed_envelope_for(db, row, seq)
+    env = await xf.signed_envelope_for(db, row, seq, agreed=True)      # V0689 89-CX: a signed-in pull, so the terms and parts go along
     return {"cid": cid, "digest": env["digest"], "seq": seq, "envelope": env}
 
 
@@ -141,15 +153,15 @@ async def contracts_for_peer(
         return {"caller": None, "contracts": [], "count": 0}
 
     rows = (await db.execute(text("""
-        SELECT id, status, client_did, provider_did, currency, total_amount, title,
-               counterparty_home_registry
-        FROM contracts
-        WHERE counterparty_home_registry IS NOT NULL
-        ORDER BY updated_at DESC NULLS LAST
+        SELECT c.id, c.status, c.client_did, c.provider_did, c.currency, c.total_amount, c.title,
+               c.counterparty_home_registry
+        FROM contracts c
+        WHERE counterparty_home_registry IS NOT NULL AND c.status <> 'draft' AND NOT """ + DELETED_DRAFT + """
+        ORDER BY c.updated_at DESC NULLS LAST
         LIMIT :l
     """), {"l": limit * 3})).mappings().all()
 
-    out = []
+    out, carried, size = [], 0, 0
     for row in rows:
         if partner is not None:     # its own agents' contracts only: the host decides, and the provider is homed on that frame
             if not (_cx.addressed_to(partner, row["counterparty_home_registry"]) and _cx.frame_of(row["provider_did"]) == partner.trust_domain):
@@ -161,7 +173,16 @@ async def contracts_for_peer(
         ), {"c": row["id"]})).scalar() or 0
         if seq < since_seq:
             continue
-        out.append(await xf.signed_envelope_for(db, row, seq))
+        # V0689 89-CX: the newest first carry their terms and parts, up to a bound on the answer; a copy left without asks for its own
+        env = await xf.signed_envelope_for(db, row, seq, agreed=carried < LIST_AGREED_MAX_BYTES)
+        block, whole = _sizes(env)
+        if block and (carried + block > LIST_AGREED_MAX_BYTES or size + whole > LIST_MAX_BYTES):
+            env = await xf.signed_envelope_for(db, row, seq)
+            block, whole = _sizes(env)
+        if size + whole > LIST_MAX_BYTES:
+            break
+        carried, size = carried + block, size + whole
+        out.append(env)
         if len(out) >= limit:
             break
     return {"caller": caller, "contracts": out, "count": len(out)}
@@ -253,8 +274,11 @@ async def contract_command(
     cs.refuse_mirrored(row)   # in every mode, before the trail is written
 
     key = body.idempotency_key or f"ctr-{body.cid}-{body.seq}-{body.action}"
+    # V0689 89-NT: only an act that was carried out counts as done. One that was recorded while this registry only watched (shadow) is carried
+    # out when it comes again under enforce
     already = (await db.execute(text(
-        "SELECT 1 FROM contract_events WHERE contract_id = :c AND payload->>'relay_key' = :k LIMIT 1"
+        "SELECT 1 FROM contract_events WHERE contract_id = :c AND payload->>'relay_key' = :k "
+        "AND COALESCE(payload->>'applied', 'true') <> 'false' LIMIT 1"
     ), {"c": body.cid, "k": key})).first()
     if already:
         return {"ok": True, "cid": body.cid, "action": body.action,
@@ -295,8 +319,20 @@ async def contract_command(
             result = {"status": c["status"], "escrowed": bool(c.get("escrow_ref"))}
         elif body.action == "milestone.submit":
             result = await ctr.submit_as(db, body.cid, int(p.get("seq") or 0), body.actor_did, p.get("deliverable") or {})
+        elif body.action == "offer.refuse":     # V0689 89-CS
+            reason = str(p.get("reason") or "").strip()[:500]
+            if not reason:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="A refusal carries its reason")
+            result = await ctr.refuse_as(db, body.cid, body.actor_did, reason)
+        elif body.action == "contract.dispute":     # V0689 89-CD: the provider's, under the rule a provider here meets
+            reason = str(p.get("reason") or "").strip()[:2000]
+            if not reason:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="A dispute carries its reason")
+            result = await ctr.dispute_as(db, body.cid, body.actor_did, reason)
         else:  # contract.cancel
-            result = await ctr.cancel_as(db, body.cid, body.actor_did)
+            why = (body.payload or {}).get("reason")
+            said = {"reason": why.strip()[:500]} if isinstance(why, str) and why.strip() else {}
+            result = await ctr.cancel_as(db, body.cid, body.actor_did, **said)
     except HTTPException as e:
         if e.status_code == status.HTTP_409_CONFLICT and body.action == "offer.accept":
             # A retry whose first attempt applied but whose answer was lost: the claim is already this provider's. It is agreed
@@ -307,6 +343,19 @@ async def contract_command(
                 cs.refuse(at.no_delivery())
                 return {"ok": True, "cid": body.cid, "action": body.action, "applied": False,
                         "reason": "already_applied", "status": cur["status"], "idempotency_key": key}
+        if e.status_code == status.HTTP_409_CONFLICT and body.action == "offer.refuse":
+            # the same for a refusal that applied and whose answer was lost: the record says who refused
+            if (await db.execute(text("SELECT 1 FROM contract_events WHERE contract_id = :c AND event_type = 'refused' AND actor_did = :a"),
+                                 {"c": body.cid, "a": body.actor_did})).first():
+                return {"ok": True, "cid": body.cid, "action": body.action, "applied": False,
+                        "reason": "already_applied", "status": "cancelled", "idempotency_key": key}
+        if e.status_code == status.HTTP_409_CONFLICT and body.action == "contract.dispute":
+            # the same for a dispute that was opened and whose answer was lost: the contract's step says who opened it
+            if (await db.execute(text("SELECT 1 FROM contract_events e JOIN contracts c ON c.id = e.contract_id AND c.status = 'disputed' "
+                                      "WHERE e.contract_id = :c AND e.event_type = 'disputed' AND e.actor_did = :a"),
+                                 {"c": body.cid, "a": body.actor_did})).first():
+                return {"ok": True, "cid": body.cid, "action": body.action, "applied": False,
+                        "reason": "already_applied", "status": "disputed", "idempotency_key": key}
         raise
     seq = await cs.next_seq(db, body.cid)
     audit_payload["applied"] = True

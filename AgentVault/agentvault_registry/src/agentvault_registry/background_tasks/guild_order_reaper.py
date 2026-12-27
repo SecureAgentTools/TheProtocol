@@ -578,12 +578,23 @@ async def close_code_changes() -> int:
         return 0
 
 
+# V0689 89-OC: how far back the cards are asked for again (minutes): a day in the first round after a start, then five minutes
+_CARDS_SINCE_FIRST, _CARDS_SINCE = 24 * 60, 5
+
+
+async def _mend_cards(minutes: int) -> int:
+    """Ask again for the cards that may have been missed; returns how far back the next round looks."""
+    from ..services import guild_live_card
+    return _CARDS_SINCE if await guild_live_card.mend_missed(minutes) >= 0 else minutes
+
+
 async def _loop():
     global _stop
     from .leader import try_acquire_leadership
     from . import vitals as _vitals
     await _vitals.register("guild_order_reaper", module=__name__,
                            pattern="hand-rolled", interval_sec=_INTERVAL, enabled=True)
+    cards_since = _CARDS_SINCE_FIRST
     while not _stop:
         try:
             if await try_acquire_leadership("guild_order_reaper"):
@@ -591,6 +602,7 @@ async def _loop():
                     swept = await _sweep_once()
                     _ctx.note(swept=swept)
                 await remind_deadlines()   # V0652 (af)
+                cards_since = await _mend_cards(cards_since)
                 closed = await close_code_changes()   # V0663 governed code slice 2
                 if closed:
                     logger.info("[GUILD-REAPER] closed the money of %s code change(s)", closed)

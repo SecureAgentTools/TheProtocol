@@ -29,7 +29,7 @@ a transfer's or a dispute's signal, an evaluation, anything that is not this wor
     integer column before migration 0171, a row someone changed) is not touched and is reported as short: the books and the row disagree, and
     nothing is guessed.
 Each source it changes gets a mark (an order, a `trust_unfolded` or `trust_refolded` event on its own log, actor `trust_replay`; a credential, its
-`trust_fold`), so a second run finds nothing to do. Contracts are not read: before V0677 a contract's fold was committed only when a later write
+`trust_fold`), so a second run finds nothing to do. Contracts are not read: before V0689 a contract's fold was committed only when a later write
 on the same session committed it (services/contract_settlement._on_completed), so no book says which contracts' folds are in the rows; the plan
 counts them, apart, for the person who reads it.
 

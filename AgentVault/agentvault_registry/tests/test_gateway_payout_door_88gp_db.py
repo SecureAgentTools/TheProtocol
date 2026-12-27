@@ -217,7 +217,7 @@ async def test_control_the_gateways_act_opens_no_other_purse(world, monkeypatch)
     """A payment whose money row is another one than the caller's (an anchored purse) is asked at the door as before."""
     treasury = world.rows[TREASURY]
 
-    async def _purse(db, agent, request):
+    async def _purse(db, agent, request, record=True):
         return treasury, treasury.did
     monkeypatch.setattr(spawn_anchor, "resolve_spend_purse_agent", _purse)
     got = await send(world, svc._gateway_bearer(world.rows[svc.GATEWAY_DID], "repatriation"))

@@ -32,9 +32,10 @@ the room is named by nobody (the line still records the step).
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import logging
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import DateTime, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,17 +61,17 @@ def card_client_ref(order_id: str) -> str:
     return f"glive-{order_id}"[:64]
 
 
-async def room_refusal(db: AsyncSession, room_id: str, poster: "cs.Actor") -> Optional[str]:
-    """Why the poster may not announce its order in this room, or None. The room must be one the poster's agent takes
+async def room_refusal(db: AsyncSession, room_id: str, poster: "cs.Actor", what: str = "an order") -> Optional[str]:
+    """Why the poster may not announce its order (or `what`, V0689 89-OC: a contract) in this room, or None. The room must be one the poster's agent takes
     part in and may post in now (the room's speech gates), hosted here, and not a support or system thread."""
     try:
         conv = await cs._get_conversation(db, room_id)
     except cs.ChatError:
         return "room_id names no conversation on this registry"
     if conv.kind in ("support", "system"):
-        return "an order is announced in a room or a conversation, not in a support or system thread"
+        return f"{what} is announced in a room or a conversation, not in a support or system thread"
     if getattr(conv, "host_registry", None):
-        return "room_id names a thread another registry hosts: announce the order there"
+        return f"room_id names a thread another registry hosts: announce the {what.split()[-1]} there"
     try:
         row = await cs.resolve_membership(db, conv, poster, seat=False)   # V0670 70-C3: a check reads, never seats
     except cs.ChatError as e:
@@ -102,30 +103,191 @@ async def _committed_through(db: AsyncSession, order_id: str, seq: int) -> bool:
         await asyncio.sleep(COMMIT_POLL_S)
 
 
+# V0689 89-OC: where the order stands, for everybody who reads its card. One function says it, from the order and its events.
+HELD_EVENTS = ("payout_held", "xf_stage_retained")          # a payment that stopped and waits for a person
+# after these nothing is held: the payment was made, the order ended, or a new payment was claimed
+HOLD_ENDS = ("settled", "cancelled", "expired", "refunded", "stage_returned", "settling", "resolving")
+
+
+def _when(value: Any) -> Optional[dt.datetime]:
+    if isinstance(value, str):
+        try:
+            value = dt.datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if isinstance(value, dt.datetime):
+        return value if value.tzinfo else value.replace(tzinfo=dt.timezone.utc)
+    return None
+
+
+def _iso(value: Any) -> Optional[str]:
+    at = _when(value)
+    return at.isoformat() if at else None
+
+
+def _payload(event: Dict[str, Any]) -> Dict[str, Any]:
+    p = event.get("payload")
+    if isinstance(p, str):
+        try:
+            p = json.loads(p)
+        except ValueError:
+            return {}
+    return p if isinstance(p, dict) else {}
+
+
+def _last(events: List[Dict[str, Any]], *kinds: str) -> Optional[Dict[str, Any]]:
+    return next((e for e in reversed(events) if e.get("event_type") in kinds), None)
+
+
+def held(events: List[Dict[str, Any]], poster: Optional[str]) -> Optional[Dict[str, Any]]:
+    """{since, who} while the order's payment stands still, or None. It does from the event that says so until the payment is made,
+    the order ends or a new payment is claimed; handing it to the administrators, an attempt that moved nothing and a return to the
+    escrow leave it standing. `who` is the organization's agent that may still say yes, else 'admin'. Pure."""
+    hold: Optional[Dict[str, Any]] = None
+    for e in events:
+        kind, p = e.get("event_type"), _payload(e)
+        since = hold["since"] if hold else _iso(e.get("at"))
+        if kind in HELD_EVENTS:
+            holder = p.get("stage_agent")
+            hold = {"since": _iso(e.get("at")), "who": holder if holder and holder != poster else "admin"}
+        elif (kind == "disputed" and str(e.get("actor_did") or "") == "reaper" and p.get("stuck")) or (
+                kind == "stage_returned" and p.get("to") == "escrow"):
+            hold = {"since": since, "who": "admin"}
+        elif kind in HOLD_ENDS:
+            hold = None
+    return hold
+
+
+def standing(order: Dict[str, Any], events: List[Dict[str, Any]], *, bids: int, now: dt.datetime, lapse: int,
+             waits: bool = False) -> Dict[str, Any]:
+    """`acts` {did, what} of who has to act (choose, hand_in, check, approve, pay_out) or None; `deadline` and `back_at`; `hold`
+    {since, who}; `dispute` {since, by}; `ended` {as, at, to_worker, to_poster}; `decision` {to_worker, to_poster} of a ruled
+    order that waits for its payout; `steps` with each one's time. `waits`: the order is delivered on another network and only an
+    administrator ends it (services/guild_cross_root.waiting). Pure."""
+    status = str(order.get("status") or "open")
+    poster, worker = order.get("poster_did"), order.get("worker_did")
+    posted = _last(events, "posted")
+    # an organization's order stands on its treasury; who acts for it is the agent that posted it
+    asker = (posted or {}).get("actor_did") or poster
+    acts: Optional[Tuple[str, str]] = None
+    deadline = back_at = hold = dispute = ended = decision = None
+
+    steps: Dict[str, str] = {}
+    for step, kinds in (("posted", ("posted",)), ("awarded", ("awarded",)), ("submitted", ("submitted",)), ("paid", ("settled",))):
+        found = _last(events, *kinds)
+        if found and _iso(found.get("at")):
+            steps[step] = _iso(found.get("at"))
+
+    if status == "open":
+        deadline = _iso(order.get("deadline"))
+        if bids > 0:
+            acts = (asker, "choose")
+    elif status == "awarded":
+        acts = (worker, "hand_in")
+        due = _when(order.get("deadline"))
+        deadline = _iso(due)
+        if due and not order.get("dispute_id"):                 # a filed dispute holds the order: it never lapses
+            back_at = (due + dt.timedelta(days=lapse)).isoformat()
+    elif status == "submitted":
+        acts = (asker, "check")
+    elif status == "resolved":
+        acts = (asker, "pay_out")
+        if order.get("resolved_worker_amt") is not None:
+            decision = {"to_worker": str(order["resolved_worker_amt"]), "to_poster": str(order.get("resolved_poster_amt") or 0)}
+
+    if status in ("submitted", "settling", "resolving", "disputed"):
+        hold = held(events, poster)
+        if hold and status not in ("settling", "resolving"):
+            hold["who"] = "admin"                              # nobody but an administrator goes on from here
+        if hold:
+            acts = (hold["who"], "approve") if hold["who"] != "admin" else None
+    if waits and status in ("submitted", "disputed"):
+        since = _last(events, "disputed", "submitted")
+        hold, acts = {"since": _iso((since or {}).get("at")), "who": "admin", "why": "waits"}, None
+
+    if status in ("disputed", "resolving", "resolved"):
+        opened = _last(events, "disputed")
+        if opened:
+            actor = str(opened.get("actor_did") or "")
+            by = "worker" if actor == worker else "registry" if actor == "reaper" else "poster"
+            dispute = {"since": _iso(opened.get("at")), "by": by}
+            if by == "registry":
+                from ..background_tasks.guild_order_reaper import _reason_of     # the reaper's own word for why it disputed
+                dispute["why"] = _reason_of(_payload(opened))
+
+    bounty = str(order.get("bounty")) if order.get("bounty") is not None else None
+    if status == "settled":
+        done = _last(events, "settled")
+        p = _payload(done or {})
+        ruled = bool(p.get("resolution"))
+        ended = {"as": "decided" if ruled else "paid", "at": _iso((done or {}).get("at")),
+                 "to_worker": p.get("worker") if ruled else p.get("payout"), "to_poster": p.get("poster") if ruled else None}
+    elif status == "cancelled":
+        # a stopped payment that went back to its organization closes the order without a `cancelled` event
+        done = _last(events, "cancelled") or _last(events, "stage_returned", "refunded")
+        p = _payload(done or {})
+        ended = {"as": "lapsed" if p.get("via") == "reaper_lapse" else "cancelled", "at": _iso((done or {}).get("at")),
+                 "to_worker": None, "to_poster": p.get("refund") or bounty}
+    elif status == "expired":
+        done = _last(events, "expired")
+        ended = {"as": "expired", "at": _iso((done or {}).get("at")), "to_worker": None, "to_poster": bounty}
+
+    return {"acts": {"did": acts[0], "what": acts[1]} if acts and acts[0] else None, "deadline": deadline, "back_at": back_at,
+            "hold": hold, "dispute": dispute, "ended": ended, "decision": decision, "steps": steps}
+
+
+def _lapse_days() -> int:
+    from ..background_tasks.guild_order_reaper import lapse_days    # the reaper's own reading of GUILD_LAPSE_DAYS
+    return lapse_days()
+
+
+def compose(o: Dict[str, Any], events: List[Dict[str, Any]], *, bids: int, names: Dict[str, str], now: dt.datetime, lapse: int,
+            waits: bool = False) -> Dict[str, Any]:
+    """The order's card from what was read: its row, its events, its bids and the display names by DID. Pure."""
+    stands = standing(o, events, bids=bids, now=now, lapse=lapse, waits=waits)
+    for part in (stands["acts"], stands["hold"]):
+        name = names.get((part or {}).get("did") or (part or {}).get("who"))
+        if name:
+            part["name"] = str(name)[:120]
+    worker = o.get("worker_did")
+    card = lc.guild_order_card(dict(o), events, bid_count=bids, stands=stands, worker_name=names.get(worker) if worker else None)
+    card["data"]["poster_did"] = o.get("poster_did")
+    if names.get(o.get("poster_did")):
+        card["data"]["poster_name"] = str(names[o.get("poster_did")])[:120]
+    return card
+
+
 async def render(db: AsyncSession, order_id: str) -> Optional[Dict[str, Any]]:
     """The order as its card shows it now, and where the card lives; None when the order names no room."""
     o = (await db.execute(sa_text(
         "SELECT id, poster_did, title, bounty, currency, status, worker_did, model_usage, acceptance_kind, acceptance_state, "
-        "announce_conversation_id, announce_message_id FROM guild_work_orders WHERE id = :o"), {"o": order_id})).mappings().first()
+        "deadline, dispute_id, cross_root, announce_conversation_id, announce_message_id FROM guild_work_orders WHERE id = :o")
+        .columns(deadline=DateTime(timezone=True)), {"o": order_id})).mappings().first()
     if not o or not o["announce_conversation_id"]:
         return None
     events = [dict(r) for r in (await db.execute(sa_text(
-        "SELECT seq, event_type, created_at FROM guild_order_events WHERE order_id = :o ORDER BY seq")
+        "SELECT seq, event_type, actor_did, payload, created_at FROM guild_order_events WHERE order_id = :o ORDER BY seq")
         .columns(created_at=DateTime(timezone=True)), {"o": order_id})).mappings().all()]
     for e in events:
         at = e.pop("created_at", None)
         e["at"] = at.isoformat() if hasattr(at, "isoformat") else (str(at) if at else None)
     bids = int((await db.execute(sa_text("SELECT count(*) FROM guild_bids WHERE order_id = :o AND status <> 'withdrawn'"),
                                  {"o": order_id})).scalar() or 0)
-    keys = [cs.principal_key("agent", d) for d in (o["poster_did"], o["worker_did"]) if d]
-    names = await cs.display_names(db, keys) if keys else {}
-    worker = o["worker_did"]
-    card = lc.guild_order_card(dict(o), events, bid_count=bids,
-                               worker_name=names.get(cs.principal_key("agent", worker)) if worker else None)
-    poster_name = names.get(cs.principal_key("agent", o["poster_did"]))
-    card["data"]["poster_did"] = o["poster_did"]
-    if poster_name:
-        card["data"]["poster_name"] = str(poster_name)[:120]
+    o = dict(o)
+    if o["status"] == "resolved":      # the split a ruling left to be paid out (migration 0119, not on the model)
+        o.update((await db.execute(sa_text("SELECT resolved_worker_amt, resolved_poster_amt FROM guild_work_orders WHERE id = :o"),
+                                   {"o": order_id})).mappings().first() or {})
+    waits = False
+    if o.get("cross_root") and o["status"] in ("submitted", "disputed"):
+        from . import guild_cross_root                       # V0688 87-TG: a worker on another network
+        waits = (await guild_cross_root.waiting(db, o)).why is not None
+    now, lapse = dt.datetime.now(dt.timezone.utc), _lapse_days()
+    first = standing(o, events, bids=bids, now=now, lapse=lapse, waits=waits)
+    dids = [o["poster_did"], o["worker_did"], *(p.get("did") or p.get("who") for p in (first["acts"], first["hold"]) if p)]
+    keys = {d: cs.principal_key("agent", d) for d in dids if d and d != "admin"}
+    said = await cs.display_names(db, list(keys.values())) if keys else {}
+    names = {d: said[k] for d, k in keys.items() if said.get(k)}
+    card = compose(o, events, bids=bids, names=names, now=now, lapse=lapse, waits=waits)
     return {"card": card, "conversation_id": o["announce_conversation_id"], "message_id": o["announce_message_id"]}
 
 
@@ -175,26 +337,42 @@ async def refresh(order_id: str, seq: int) -> None:
         logger.warning("[GUILD] the room card of order %s was not kept current: %s", order_id, e)
 
 
-# The events after which the card is rendered again: the steps it shows, and the reaper's revert of a stuck resolution
-# (resolving back to resolved or disputed), a change of status the card does not list as a step (V0659 (n)).
-# V0677 77-A3c: an agreed test, its verdict and a verdict not measured change what the card shows (its test line); the names are
-# services/acceptance's AGREED_EVENT, VERDICT_EVENT and NOT_MEASURED_EVENT (written here, as importing that module would loop)
-TEST_EVENT_TYPES = frozenset({"test_agreed", "test_verdict", "test_not_measured"})
-# V0687 87-TG: and a payment that did not go through (the order waits for its decision again), and a bid that ended with its treaty
-REFRESH_EVENT_TYPES = frozenset(lc.GUILD_EVENT_TYPES) | {"stuck_reverted", "payout_failed", "bid_withdrawn"} | TEST_EVENT_TYPES
+def look_again(order_id: str) -> None:
+    """The card from the order as it now is, after a change that wrote no event (a status set back). Never raises."""
+    try:
+        cs.spawn(refresh(order_id, 0), what=f"the room card of guild order {order_id}")
+    except Exception:  # noqa: BLE001: no running loop (a script): no card, the order stands
+        logger.debug("[GUILD] room card refresh for %s skipped", order_id, exc_info=True)
 
 
 def refresh_soon(order_id: str, seq: int, event_type: str) -> None:
-    """Ask for the card's refresh after event `seq` (only the events that change what a card shows; never raises). V0680 80-LW: a
-    step that names who must act next (STEP_EVENTS) also posts its step line."""
-    if event_type not in REFRESH_EVENT_TYPES:
-        return
+    """Ask for the card's refresh after event `seq`, whatever its type (a card that already says it is not written; never raises).
+    V0680 80-LW: a step that names who must act next (STEP_EVENTS) also posts its step line."""
     try:
         cs.spawn(refresh(order_id, seq), what=f"the room card of guild order {order_id} after event {seq}")
         if event_type in STEP_EVENTS:
             cs.spawn(post_step(order_id, seq, event_type), what=f"the step line of guild order {order_id} after event {seq}")
     except Exception:  # noqa: BLE001 — no running loop (a script): no card, the order stands
         logger.debug("[GUILD] room card refresh for %s skipped", order_id, exc_info=True)
+
+
+async def mend_missed(minutes: int) -> int:
+    """V0689 89-OC: ask again for the card of every order that has one and an event of the last `minutes`: a refresh lives in the
+    process, so one that a restart or a failure lost is made here. No line is posted and nobody is woken. Returns the cards looked
+    at, -1 when they could not be read (never raises)."""
+    from ..database import get_db_context
+    try:
+        async with get_db_context() as db:
+            rows = (await db.execute(sa_text(
+                "SELECT o.id FROM guild_work_orders o WHERE o.announce_message_id IS NOT NULL AND EXISTS ("
+                "SELECT 1 FROM guild_order_events e WHERE e.order_id = o.id AND e.created_at > :since) ORDER BY o.id"),
+                {"since": dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=int(minutes))})).all()
+        for row in rows:
+            await refresh(str(row[0]), 0)
+        return len(rows)
+    except Exception as e:  # noqa: BLE001: the next round asks again
+        logger.warning("[GUILD] the cards of the last %s minutes were not looked at: %s: %s", minutes, type(e).__name__, e)
+        return -1
 
 
 # V0680 80-LW: the steps that hand the order to someone, the state each line says, and whom it names
@@ -222,12 +400,13 @@ def step_client_ref(order_id: str, seq: int) -> str:
     return f"gstep-{order_id}-{int(seq)}"[:64]
 
 
-def step_line(title: str, state: str, order_id: str, token: Optional[str]) -> str:
-    """The line: the order's title, its new state, who must act (when that person sits in the room), and the order. Pure."""
+def step_line(title: str, state: str, order_id: str, token: Optional[str], to_act: bool = True) -> str:
+    """The line: the order's title, its new state, whom it is for (when that person sits in the room; "to act" only when they have
+    to), and the order. Pure."""
     t = " ".join(str(title or "").split()) or order_id
     if len(t) > STEP_TITLE_MAX:
         t = t[:STEP_TITLE_MAX - 3].rstrip() + "..."
-    who = f" @{token} to act." if token else ""
+    who = (f" @{token} to act." if to_act else f" @{token}.") if token else ""
     return f"{t}: {state}.{who} ({order_id})"
 
 
@@ -274,9 +453,16 @@ async def post_step(order_id: str, seq: int, event_type: str) -> None:
             if not o or not o["announce_conversation_id"]:
                 return
             state, role = step
-            did = o["poster_did"] if role == "poster" else o["worker_did"]
+            # V0689 89-OC: the poster's side is the agent that posted (an organization's order stands on its treasury),
+            # the same one the card says has to act
+            did = o["worker_did"]
+            if role == "poster":
+                did = (await db.execute(sa_text("SELECT actor_did FROM guild_order_events WHERE order_id = :o AND event_type = 'posted' "
+                                                "ORDER BY seq LIMIT 1"), {"o": order_id})).scalar() or o["poster_did"]
             conv = await cs._get_conversation(db, o["announce_conversation_id"])
             seat = await named_seat(db, conv.id, did)
+            shown = await render(db, order_id)          # the line says "to act" only when the card says so
+            to_act = bool(shown) and (shown["card"]["data"].get("acts") or {}).get("did") == did
             sender = guild_sender()
             hosted_room = conv.kind == "room" and not getattr(conv, "host_registry", None)
 
@@ -285,13 +471,14 @@ async def post_step(order_id: str, seq: int, event_type: str) -> None:
                     from . import chat_federation as fed
                     await fed.enqueue_delivery(db, conv, msg, GUILD_NAME)
             msg, dup = await cs.insert_message(
-                db, conv, None, sender, "text", step_line(o["title"], state, order_id, seat["token"] if seat else None), None,
+                db, conv, None, sender, "text", step_line(o["title"], state, order_id, seat["token"] if seat else None, to_act), None,
                 client_ref=step_client_ref(order_id, seq), reply_to=o["announce_message_id"], rail_author=True, mark_read=False,
                 before_commit=_to_copies, rail_mentions=[seat] if seat else None)
             if dup:
                 return
             out = cs.serialize_message(msg)
             out["sender_name"] = GUILD_NAME
+            out["cards"] = await cs.cards_beside(db, conv, msg, GUILD_NAME)
             recipients = await cs.recipients_snapshot(db, conv, sender)
             if recipients:
                 cs.deliver(conv.id, conv.kind, out, recipients, GUILD_NAME)

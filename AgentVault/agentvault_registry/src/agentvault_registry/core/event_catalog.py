@@ -85,8 +85,8 @@ REGISTRY_EMITS = frozenset({   # 288 types (V0686 86-TX: the receipt of an A2A p
     "WorkflowTemplatePurchased",  # V0664 M4: services/workflow_templates.Library.purchase
 })
 
-TEG_EMITS = frozenset({   # 12 types the TEG emits (its gate refuses those its row gives to the registry)
-    "AgentCreated", "AgentUpdated", "CrossTEGStaleOutflowSwept", "CrossTEGStaleSwept", "ExchangeOrphanExrefLegSwept",
+TEG_EMITS = frozenset({   # 13 types the TEG emits (its gate refuses those its row gives to the registry)
+    "AgentCreated", "AgentUpdated", "CrossTEGCoordinationCommitResumed", "CrossTEGStaleOutflowSwept", "CrossTEGStaleSwept", "ExchangeOrphanExrefLegSwept",
     "LedgerBalanceChanged", "NegativeEscrowLockClamped", "OrphanedEscrowLockReleased", "TokensIssued", "TokensStaked",
     "TokensTransferred", "TokensUnstaked"
 })

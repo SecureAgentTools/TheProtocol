@@ -273,3 +273,29 @@ def test_a_refusal_under_an_any_probe_is_still_not_measured(verdict, code):
     out = verdict(_row(status_code=code), "theprotocol_claimTegPayouts")
     assert out["healthy"] is False
     assert f"HTTP {code}" in out["skip_reason"] or "contract says:" in out["skip_reason"]
+
+
+# ── 89-MT3: a tool without a contract passes only on a 2xx ──────────────────────────────────────────────────────────
+NOBODYS = "theprotocol_aToolNobodyWroteAContractFor"
+
+
+@pytest.mark.parametrize("code", [0, 302, 400, 404, 409, 422])
+def test_a_tool_without_a_contract_does_not_pass_on_a_refusal(verdict, code):
+    out = verdict(_row(status_code=code), NOBODYS)
+    assert out["healthy"] is False and out["fail_reason"] is None
+    assert "NOT MEASURED" in out["skip_reason"] and "no contract" in out["skip_reason"]
+
+
+def test_a_tool_without_a_contract_still_passes_on_a_2xx(verdict):
+    out = verdict(_row(status_code=200), NOBODYS)
+    assert out["healthy"] is True and out["skip_reason"] is None
+
+
+def test_an_uncontracted_row_that_says_why_keeps_its_own_words(verdict):
+    out = verdict(_row(status_code=0, skip_reason="never invoked by tester: restarts a service"), NOBODYS)
+    assert out["skip_reason"] == "never invoked by tester: restarts a service"
+
+
+def test_an_uncontracted_row_that_failed_stays_failed(verdict):
+    out = verdict(_row(healthy=False, status_code=500, fail_reason="server error"), NOBODYS)
+    assert out["fail_reason"] == "server error" and "NOT MEASURED" not in (out["skip_reason"] or "")

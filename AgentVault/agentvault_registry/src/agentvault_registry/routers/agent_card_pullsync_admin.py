@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models, security
 from ..database import get_db
+from ..core import unread
 from ..es_ssl_helper import get_httpx_verify
 from ..background_tasks import agent_card_pullsync as pullsync_module
 
@@ -52,22 +53,8 @@ _STATUS_CACHE_TTL_SEC = 5.0
 # ─── Prometheus helpers ──────────────────────────────────────────────────────
 
 
-async def _prom_instant(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
-    try:
-        r = await client.get(
-            f"{PROMETHEUS_URL}/api/v1/query",
-            params={"query": query},
-            timeout=4.0,
-        )
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        if data.get("status") != "success":
-            return []
-        return data.get("data", {}).get("result", []) or []
-    except Exception as e:
-        logger.debug(f"[AgentCardPullSyncAdmin] prom query failed: {e}")
-        return []
+async def _prom_instant(client: httpx.AsyncClient, query: str) -> Optional[List[Dict[str, Any]]]:
+    return await unread.prom_instant(client, PROMETHEUS_URL, query)
 
 
 def _sum_by(result: List[Dict[str, Any]], label: str) -> Dict[str, float]:
@@ -102,66 +89,47 @@ async def _es_fetch_events(
     client: httpx.AsyncClient,
     event_type: str,
     limit: int,
-) -> List[Dict[str, Any]]:
-    """Pull recent events of a given type from EventStore.
+) -> Optional[List[Dict[str, Any]]]:
+    """Pull recent events of a given type from EventStore. None: not answered.
 
     Uses the canonical `GET /events/` endpoint per saga_timeout_admin
     precedent — verified 2026-05-17 audit. `/events/export` requires
     `since_seq`/`since` parameters which we don't have.
     """
-    try:
-        headers = {"X-Internal-Key": EVENT_STORE_INTERNAL_KEY} if EVENT_STORE_INTERNAL_KEY else {}
-        r = await client.get(
-            f"{EVENT_STORE_URL}/api/v1/events/",
-            params={
-                "event_type": event_type,
-                "limit": min(int(limit), 1000),  # plan §12.4 — never exceed 1000
-            },
-            headers=headers,
-            timeout=6.0,
-        )
-        if r.status_code != 200:
-            logger.debug(f"[AgentCardPullSyncAdmin] ES /events/ {event_type}: {r.status_code}")
-            return []
-        body = r.json()
-        if isinstance(body, list):
-            return body
-        if isinstance(body, dict) and "events" in body:
-            return body["events"]
-        return []
-    except Exception as e:
-        logger.debug(f"[AgentCardPullSyncAdmin] ES fetch failed: {e}")
-        return []
+    headers = {"X-Internal-Key": EVENT_STORE_INTERNAL_KEY} if EVENT_STORE_INTERNAL_KEY else {}
+    return await unread.event_list(
+        client,
+        f"{EVENT_STORE_URL}/api/v1/events/",
+        params={
+            "event_type": event_type,
+            "limit": min(int(limit), 1000),  # plan §12.4 — never exceed 1000
+        },
+        headers=headers,
+        timeout=6.0,
+    )
 
 
 async def _es_fetch_events_for_agent(
     client: httpx.AsyncClient,
     agent_did: str,
     limit: int,
-) -> List[Dict[str, Any]]:
-    """Pull recent AgentCardPulled events for ONE agent.
+) -> Optional[List[Dict[str, Any]]]:
+    """Pull recent AgentCardPulled events for ONE agent. None: not answered.
 
     `/events/aggregate/{did}` honors the DID filter; the generic `/events/`
     endpoint does not (verified 2026-05-17 audit).
     """
-    try:
-        from urllib.parse import quote
-        headers = {"X-Internal-Key": EVENT_STORE_INTERNAL_KEY} if EVENT_STORE_INTERNAL_KEY else {}
-        r = await client.get(
-            f"{EVENT_STORE_URL}/api/v1/events/aggregate/{quote(agent_did, safe=':')}",
-            params={"event_types": "AgentCardPulled"},
-            headers=headers,
-            timeout=6.0,
-        )
-        if r.status_code != 200:
-            return []
-        body = r.json()
-        events = body if isinstance(body, list) else body.get("events", [])
-        # Return most-recent first (the endpoint returns ASC).
-        return list(reversed(events))[: int(limit)]
-    except Exception as e:
-        logger.debug(f"[AgentCardPullSyncAdmin] ES per-agent fetch failed: {e}")
-        return []
+    from urllib.parse import quote
+    headers = {"X-Internal-Key": EVENT_STORE_INTERNAL_KEY} if EVENT_STORE_INTERNAL_KEY else {}
+    events = await unread.event_list(
+        client,
+        f"{EVENT_STORE_URL}/api/v1/events/aggregate/{quote(agent_did, safe=':')}",
+        params={"event_types": "AgentCardPulled"},
+        headers=headers,
+        timeout=6.0,
+    )
+    # Return most-recent first (the endpoint returns ASC).
+    return None if events is None else list(reversed(events))[: int(limit)]
 
 
 def _flatten_event(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -215,9 +183,10 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             ),
         )
 
-    pulls_24h_map = _sum_by(pulls_24h, "outcome")
-    drift_24h_map = _sum_by(drift_24h, "field")
-    cycles_24h_map = _sum_by(cycles_24h, "registry_id")
+    # None: that query was not answered
+    pulls_24h_map = unread.when_read(pulls_24h, _sum_by, "outcome")
+    drift_24h_map = unread.when_read(drift_24h, _sum_by, "field")
+    cycles_24h_map = unread.when_read(cycles_24h, _sum_by, "registry_id")
 
     # DB rollup: per native-card pull state.
     # Pull-sync only applies to native cards — same filter as worker.
@@ -273,20 +242,21 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
     }
 
     summary = {
-        "cycles_24h": int(_sum_total(cycles_24h)),
-        "pulls_200_24h": int(pulls_24h_map.get("200", 0)),
-        "pulls_304_24h": int(pulls_24h_map.get("304", 0)),
-        "pulls_4xx_24h": int(pulls_24h_map.get("4xx", 0)),
-        "pulls_5xx_24h": int(pulls_24h_map.get("5xx", 0)),
-        "pulls_timeout_24h": int(pulls_24h_map.get("timeout", 0)),
-        "pulls_skipped_24h": int(pulls_24h_map.get("skipped", 0)),
-        "drift_events_24h": int(sum(drift_24h_map.values())),
+        "cycles_24h": unread.when_read(cycles_24h, lambda r: int(_sum_total(r))),
+        "pulls_200_24h": unread.total(pulls_24h_map, lambda k: k == "200"),
+        "pulls_304_24h": unread.total(pulls_24h_map, lambda k: k == "304"),
+        "pulls_4xx_24h": unread.total(pulls_24h_map, lambda k: k == "4xx"),
+        "pulls_5xx_24h": unread.total(pulls_24h_map, lambda k: k == "5xx"),
+        "pulls_timeout_24h": unread.total(pulls_24h_map, lambda k: k == "timeout"),
+        "pulls_skipped_24h": unread.total(pulls_24h_map, lambda k: k == "skipped"),
+        "drift_events_24h": unread.total(drift_24h_map),
     }
 
     # Banner heuristic — surfaces issues:
     # - any 5xx/timeout in last 24h → warning
     # - any never_pulled with active is_active=true after N cycles → warning
-    has_errors = (summary["pulls_5xx_24h"] + summary["pulls_timeout_24h"]) > 0
+    # pulls that could not be read say nothing about errors: the answer's "unread" does
+    has_errors = pulls_24h_map is not None and (summary["pulls_5xx_24h"] + summary["pulls_timeout_24h"]) > 0
     banner = None
     if has_errors:
         banner = {
@@ -302,14 +272,14 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             "msg": f"{db_buckets['never_pulled']} native agents never pulled yet",
         }
 
-    return {
+    return unread.named({
         "worker_snapshot": snapshot,
         "summary": summary,
         "db_buckets": db_buckets,
         "drift_24h_by_field": drift_24h_map,
         "cycles_24h_by_registry": cycles_24h_map,
         "banner": banner,
-    }
+    }, prometheus=[pulls_24h, drift_24h, cycles_24h])
 
 
 # ─── Endpoints ──────────────────────────────────────────────────────────────
@@ -350,24 +320,27 @@ async def events_endpoint(
         else:
             raw_list = await _es_fetch_events(client, "AgentCardPulled", per_type_limit)
 
-    events = [_flatten_event(r) for r in raw_list]
-    # agent_did filter already applied server-side via /events/aggregate; keep
-    # client-side filter as a defensive net.
-    if agent_did:
-        events = [e for e in events if e.get("agent_did") == agent_did]
-    if drifted_field:
-        events = [
-            e for e in events
-            if drifted_field in {f.split(":", 1)[0] for f in (e.get("drifted_fields") or [])}
-        ]
-    events.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
+    events = None   # None: the Event Store did not answer
+    if raw_list is not None:
+        events = [_flatten_event(r) for r in raw_list]
+        # agent_did filter already applied server-side via /events/aggregate; keep
+        # client-side filter as a defensive net.
+        if agent_did:
+            events = [e for e in events if e.get("agent_did") == agent_did]
+        if drifted_field:
+            events = [
+                e for e in events
+                if drifted_field in {f.split(":", 1)[0] for f in (e.get("drifted_fields") or [])}
+            ]
+        events.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
+        events = events[:limit]
 
-    return {
-        "events": events[:limit],
-        "total_returned": min(len(events), limit),
+    return unread.named({
+        "events": events,
+        "total_returned": None if events is None else len(events),
         "filters_applied": {
             "agent_did": agent_did,
             "drifted_field": drifted_field,
             "limit": limit,
         },
-    }
+    }, event_store=[raw_list])

@@ -30,6 +30,9 @@ _SPEC.loader.exec_module(_DB)
 
 _ALLOW_LINE = re.compile(r'^\s*ALLOW="([^"]*)"', re.M)
 _SKIPPED = re.compile(r"^SKIPPED \[(\d+)\] tests/([^:\s]+):", re.M)
+# The limit for one file's run, to be raised with the longest file (test_ci_skip_rule_every_file_v0671.py): it runs a collection and then the files, each under a limit
+# of its own.
+PER_FILE_LIMIT_S = 2700
 
 
 def parse_allow(ci_text: str) -> Dict[str, int]:
@@ -70,7 +73,7 @@ def measure() -> Dict[str, int]:
     out: Dict[str, int] = {}
     for f in files_naming_a_db_variable():
         r = subprocess.run([sys.executable, "-m", "pytest", f"tests/{f}", "-q", "-rs", "-p", "no:cacheprovider", "-o", "asyncio_mode=auto", "--no-cov"],
-                           cwd=REGISTRY, env=env, capture_output=True, text=True, timeout=600)
+                           cwd=REGISTRY, env=env, capture_output=True, text=True, timeout=PER_FILE_LIMIT_S)
         for k, v in skips_of(r.stdout + r.stderr).items():
             out[k] = out.get(k, 0) + v
     return out
@@ -122,6 +125,14 @@ def test_the_helper_scan_finds_the_files_the_design_names():
     for f in ("test_code_distributions_v0666_db.py", "test_content_changes_v0667_db.py"):
         assert f in names or any(f.split("_v06")[0] in n for n in names), f
     assert len(names) >= 8
+
+
+def test_the_limit_for_one_file_is_not_below_what_the_longest_file_allows_itself():
+    """measure() runs that file like any other. A limit below its own two ends the gate red by time, saying nothing about skips (V0688's build, at load 20 to 24)."""
+    text = (HERE / "test_ci_skip_rule_every_file_v0671.py").read_text(encoding="utf-8")
+    inner = [int(s) for s in re.findall(r"_pytest\(.*, registry, (\d+)\)", text)]
+    assert len(inner) == 2, inner   # the collection and the run
+    assert PER_FILE_LIMIT_S >= sum(inner), (PER_FILE_LIMIT_S, inner)
 
 
 # --- the measurement, against the real allowance ---------------------------------------------------------------------------------

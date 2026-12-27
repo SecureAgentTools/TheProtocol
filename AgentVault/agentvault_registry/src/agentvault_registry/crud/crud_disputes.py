@@ -151,7 +151,8 @@ async def create_dispute(
         pass
     try:
         import asyncio as _aio
-        _aio.create_task(notify_dispute_opened(db_dispute.id, complainant_did, defendant_did, reason, filed_by))
+        _aio.create_task(notify_dispute_opened(db_dispute.id, complainant_did, defendant_did, reason, filed_by,
+                                               contract=bool(contract_ref) and not guild_order_id))
     except Exception:  # noqa: BLE001 — notification must never break dispute filing
         pass
     return db_dispute
@@ -170,14 +171,14 @@ async def _rulers(db: AsyncSession) -> List[int]:
 
 
 async def notify_dispute_opened(dispute_id: int, complainant_did: str, defendant_did: str,
-                                reason: Optional[str], filed_by: Optional[str]) -> None:
+                                reason: Optional[str], filed_by: Optional[str], *, contract: bool = False) -> None:
     """V0657 (a), items 4 and 12: who hears that a dispute opened, with why and how to add evidence.
     - the defendant, always ("dispute.filed_against_you");
     - the complainant too when the system filed it ("dispute.opened"): it accused nobody, so it does not know;
     - the developers who rule ("dispute.desk", the rulers' own notice), on every filing.
     Its own session: it runs after the filing's commit. Never raises (a missed notice is a display bug)."""
-    from ..services.dispute_rules import REASONS, is_system_filed
-    why = REASONS.get(reason or "", "") or "A dispute was filed"
+    from ..services.dispute_rules import is_system_filed, reason_words
+    why = reason_words(reason, contract=contract) or "A dispute was filed"
     evidence = "Add your evidence on the dispute (Disputes page) until it is ruled."
     click = f"/ui/#/disputes?id={int(dispute_id)}"
     try:
@@ -187,7 +188,7 @@ async def notify_dispute_opened(dispute_id: int, complainant_did: str, defendant
                                   message=f"{why}. {evidence}", tags="scales", priority="high", click=click)
         if is_system_filed(filed_by):
             await notify_agent_owners("dispute.opened", [complainant_did],
-                                      title=f"Dispute #{dispute_id} opened on your order",
+                                      title=f"Dispute #{dispute_id} opened on your {'contract' if contract else 'order'}",
                                       message=f"{why}. Nobody accused anybody: a ruler decides. {evidence}",
                                       tags="scales", click=click)
         from ..database import AsyncSessionLocal
@@ -225,7 +226,8 @@ async def add_evidence_to_dispute(
     db: AsyncSession,
     dispute_id: int,
     submitter_did: str,
-    evidence_data: Dict[str, Any]
+    evidence_data: Dict[str, Any],
+    under_lock=None,
 ) -> Optional[Evidence]:
     """
     Add evidence to an existing dispute.
@@ -273,6 +275,11 @@ async def add_evidence_to_dispute(
             f"Evidence cap reached: {existing}/{MAX_EVIDENCE_PER_SUBMITTER} "
             f"submissions by {submitter_did} on dispute {dispute_id}"
         )
+
+    # V0689 89-CS: what a piece needs beside its row (its file) is made here, after every refusal and under the dispute's lock: a refused
+    # piece leaves nothing, and nothing has to be taken away that another piece may name
+    if under_lock is not None:
+        under_lock()
 
     # Create the evidence
     db_evidence = Evidence(

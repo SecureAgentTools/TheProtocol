@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models, security
 from ..database import get_db
+from ..core import unread
 from ..es_ssl_helper import get_httpx_verify
 
 logger = logging.getLogger(__name__)
@@ -59,18 +60,8 @@ SAGA_EVENT_TYPES = (
 # Prometheus helpers
 # ---------------------------------------------------------------------------
 
-async def _prom_instant(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
-    try:
-        r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query}, timeout=4.0)
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        if data.get("status") != "success":
-            return []
-        return data.get("data", {}).get("result", []) or []
-    except Exception as e:
-        logger.debug(f"[SagaTimeoutAdmin] prom query failed: {e}")
-        return []
+async def _prom_instant(client: httpx.AsyncClient, query: str) -> Optional[List[Dict[str, Any]]]:
+    return await unread.prom_instant(client, PROMETHEUS_URL, query)
 
 
 def _sum_by(result: List[Dict[str, Any]], label: str) -> Dict[str, float]:
@@ -132,61 +123,55 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             _prom_instant(client, pending_q),
         )
 
-    cycles_by_registry_kind = _grouped_by(cycles, ("registry_id", "cycle_kind"))
-    settle_by_registry = _sum_by(settle, "registry_id")
-    refund_by_pair = _grouped_by(refund, ("registry_id", "source_frame", "target_frame"))
-    errors_by_registry_kind = _grouped_by(errs, ("registry_id", "cycle_kind"))
-    pending_by_registry_kind = _grouped_by(pending, ("registry_id", "cycle_kind"))
+    # None: that query was not answered, and everything counted from it is null
+    cycles_by_registry_kind = unread.when_read(cycles, _grouped_by, ("registry_id", "cycle_kind"))
+    settle_by_registry = unread.when_read(settle, _sum_by, "registry_id")
+    refund_by_pair = unread.when_read(refund, _grouped_by, ("registry_id", "source_frame", "target_frame"))
+    errors_by_registry_kind = unread.when_read(errs, _grouped_by, ("registry_id", "cycle_kind"))
+    pending_by_registry_kind = unread.when_read(pending, _grouped_by, ("registry_id", "cycle_kind"))
 
     # Per-registry rollup.
-    registries = set()
-    for (rid, _ck) in cycles_by_registry_kind:
-        registries.add(rid)
-    for rid in settle_by_registry:
-        registries.add(rid)
-    for (rid, _ck) in errors_by_registry_kind:
-        registries.add(rid)
-    for (rid, _ck) in pending_by_registry_kind:
-        registries.add(rid)
-    for (rid, _sf, _tf) in refund_by_pair:
-        registries.add(rid)
+    by_registry = unread.keys_of(cycles_by_registry_kind, errors_by_registry_kind, pending_by_registry_kind,
+                                 refund_by_pair)
+    registries = {key[0] for key in by_registry or ()} | set(settle_by_registry or ())
 
-    per_registry: List[Dict[str, Any]] = []
-    for rid in sorted(r for r in registries if r and r != "_"):
-        per_registry.append({
-            "registry_id": rid,
-            "settlement_cycles_24h": int(cycles_by_registry_kind.get((rid, "settlement"), 0)),
-            "cross_frame_cycles_24h": int(cycles_by_registry_kind.get((rid, "cross_frame"), 0)),
-            "settlements_timed_out_24h": int(settle_by_registry.get(rid, 0)),
-            "cross_frame_refunded_24h": int(sum(
-                v for (rr, _sf, _tf), v in refund_by_pair.items() if rr == rid
-            )),
-            "errors_24h": int(sum(v for (rr, _ck), v in errors_by_registry_kind.items() if rr == rid)),
-            "pending_now": int(sum(v for (rr, _ck), v in pending_by_registry_kind.items() if rr == rid)),
-        })
+    per_registry: Optional[List[Dict[str, Any]]] = None
+    if by_registry is not None or settle_by_registry is not None:
+        per_registry = []
+        for rid in sorted(r for r in registries if r and r != "_"):
+            per_registry.append({
+                "registry_id": rid,
+                "settlement_cycles_24h": unread.total(cycles_by_registry_kind, lambda k: k == (rid, "settlement")),
+                "cross_frame_cycles_24h": unread.total(cycles_by_registry_kind, lambda k: k == (rid, "cross_frame")),
+                "settlements_timed_out_24h": unread.total(settle_by_registry, lambda k: k == rid),
+                "cross_frame_refunded_24h": unread.total(refund_by_pair, lambda k: k[0] == rid),
+                "errors_24h": unread.total(errors_by_registry_kind, lambda k: k[0] == rid),
+                "pending_now": unread.total(pending_by_registry_kind, lambda k: k[0] == rid),
+            })
 
     # Frame-pair flow matrix (collapsed across registries; the source_frame
     # label is the registry's local trust domain, target_frame is the
     # cross-frame destination).
-    frames = set()
-    for (_rid, sf, tf), _v in refund_by_pair.items():
-        if sf and sf != "_": frames.add(sf)
-        if tf and tf != "_": frames.add(tf)
-    frame_pair_matrix: List[Dict[str, Any]] = []
-    for sf in sorted(frames):
-        for tf in sorted(frames):
-            cnt = int(sum(v for (_rid, ssf, ttf), v in refund_by_pair.items()
-                          if ssf == sf and ttf == tf))
-            if cnt or sf == tf:
-                frame_pair_matrix.append({
-                    "source_frame": sf,
-                    "target_frame": tf,
-                    "refunded_24h": cnt,
-                })
+    frame_pair_matrix: Optional[List[Dict[str, Any]]] = None
+    if refund_by_pair is not None:
+        frames = set()
+        for (_rid, sf, tf), _v in refund_by_pair.items():
+            if sf and sf != "_": frames.add(sf)
+            if tf and tf != "_": frames.add(tf)
+        frame_pair_matrix = []
+        for sf in sorted(frames):
+            for tf in sorted(frames):
+                cnt = unread.total(refund_by_pair, lambda k: k[1:] == (sf, tf))
+                if cnt or sf == tf:
+                    frame_pair_matrix.append({
+                        "source_frame": sf,
+                        "target_frame": tf,
+                        "refunded_24h": cnt,
+                    })
 
     # Pending sagas table — cross_registry_settlements in non-terminal saga
     # states whose `saga_timeout_at` is past. Mirrors the worker's own query.
-    pending_settlements: List[Dict[str, Any]] = []
+    pending_settlements: Optional[List[Dict[str, Any]]] = []
     try:
         now = datetime.datetime.now(datetime.timezone.utc)
         rows = await db.execute(
@@ -215,49 +200,34 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
                 "complainant_did": s.complainant_did,
             })
     except Exception as e:
-        logger.debug(f"[SagaTimeoutAdmin] pending settlements probe failed: {e}")
+        logger.warning(f"[SagaTimeoutAdmin] pending settlements probe failed: {type(e).__name__}: {e}")
+        pending_settlements = None
 
-    total_pending = int(sum(pending_by_registry_kind.values()))
-
-    return {
+    return unread.named({
         "summary": {
-            "settlements_timed_out_24h": int(sum(settle_by_registry.values())),
-            "cross_frame_refunded_24h": int(sum(v for v in refund_by_pair.values())),
-            "pending_now": total_pending,
-            "errors_24h": int(sum(errors_by_registry_kind.values())),
-            "settlement_cycles_24h": int(sum(
-                v for (_rid, ck), v in cycles_by_registry_kind.items() if ck == "settlement"
-            )),
-            "cross_frame_cycles_24h": int(sum(
-                v for (_rid, ck), v in cycles_by_registry_kind.items() if ck == "cross_frame"
-            )),
+            "settlements_timed_out_24h": unread.total(settle_by_registry),
+            "cross_frame_refunded_24h": unread.total(refund_by_pair),
+            "pending_now": unread.total(pending_by_registry_kind),
+            "errors_24h": unread.total(errors_by_registry_kind),
+            "settlement_cycles_24h": unread.total(cycles_by_registry_kind, lambda k: k[1] == "settlement"),
+            "cross_frame_cycles_24h": unread.total(cycles_by_registry_kind, lambda k: k[1] == "cross_frame"),
         },
         "per_registry": per_registry,
         "frame_pair_matrix": frame_pair_matrix,
         "pending_settlements": pending_settlements,
         "snapshot_iso": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    }
+    }, prometheus=[cycles, settle, refund, errs, pending], database=[pending_settlements])
 
 
 # ---------------------------------------------------------------------------
 # EventStore feed
 # ---------------------------------------------------------------------------
 
-async def _es_fetch_type(client: httpx.AsyncClient, event_type: str, limit: int) -> List[Dict[str, Any]]:
+
+async def _es_fetch_type(client: httpx.AsyncClient, event_type: str, limit: int) -> Optional[List[Dict[str, Any]]]:
     headers = {"X-Internal-Key": EVENT_STORE_INTERNAL_KEY} if EVENT_STORE_INTERNAL_KEY else {}
-    try:
-        r = await client.get(
-            f"{EVENT_STORE_URL}/api/v1/events/",
-            params={"event_type": event_type, "limit": limit},
-            headers=headers,
-            timeout=4.0,
-        )
-        if r.status_code != 200:
-            return []
-        return r.json() or []
-    except Exception as e:
-        logger.debug(f"[SagaTimeoutAdmin] EventStore fetch {event_type} failed: {e}")
-        return []
+    return await unread.event_list(client, f"{EVENT_STORE_URL}/api/v1/events/",
+                                   params={"event_type": event_type, "limit": limit}, headers=headers, timeout=4.0)
 
 
 def _flatten_event(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -325,27 +295,26 @@ async def events_endpoint(
             _es_fetch_type(client, et, per_type_limit) for et in SAGA_EVENT_TYPES
         ])
 
-    merged: List[Dict[str, Any]] = []
-    for raw_list in fetches:
-        for raw in raw_list:
-            merged.append(_flatten_event(raw))
+    raw = unread.merged(fetches)   # None: no event type could be read
+    events = None
+    if raw is not None:
+        merged = [_flatten_event(r) for r in raw]
+        if action:
+            merged = [e for e in merged if e.get("action") == action]
+        if source_frame:
+            merged = [e for e in merged if e.get("source_frame") == source_frame]
+        if target_frame:
+            merged = [e for e in merged if e.get("target_frame") == target_frame]
+        merged.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
+        events = merged[:limit]
 
-    if action:
-        merged = [e for e in merged if e.get("action") == action]
-    if source_frame:
-        merged = [e for e in merged if e.get("source_frame") == source_frame]
-    if target_frame:
-        merged = [e for e in merged if e.get("target_frame") == target_frame]
-
-    merged.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
-
-    return {
-        "events": merged[:limit],
-        "total_returned": min(len(merged), limit),
+    return unread.named({
+        "events": events,
+        "total_returned": None if events is None else len(events),
         "filters_applied": {
             "action": action,
             "source_frame": source_frame,
             "target_frame": target_frame,
             "limit": limit,
         },
-    }
+    }, event_store=fetches)

@@ -31,6 +31,7 @@ from ..core.frame_currency import frame_currency
 from ..event_emitter import get_event_emitter
 from ..identifiers import no_sign_in
 from ..security import enforce_agent_spend
+from . import spend_taken
 from .webhook_service import WebhookUrlRefused, post_to_checked_address
 from fastapi import HTTPException, status
 
@@ -1099,12 +1100,14 @@ class AgentCICDService:
         if row is not None and row["status"] == "done":
             await db.rollback()                                        # nothing written: the lock goes
             return {'message': 'Template already purchased', 'template_config': template_config}
+        taken = None                                                   # 89-LH: what the gate took for the record written here
         if row is None:
             if charge:
                 # a spend like any other, as the purchase of a contract template is: the agent's spend policy is asked first, with the one
                 # the payment goes to (an official template has no author: the registry's treasury is its payee, so a payee list binds)
-                await enforce_agent_spend(db, buyer_did, price, currency=frame_currency(),
-                                          counterparty_did=template.author_did or settings.TEG_SYSTEM_TREASURY_DID, same_registry=True)
+                taken = await enforce_agent_spend(db, buyer_did, price, currency=frame_currency(),
+                                                  counterparty_did=template.author_did or settings.TEG_SYSTEM_TREASURY_DID,
+                                                  same_registry=True, request=None)
             await db.execute(
                 text("INSERT INTO pipeline_purchases (id, template_id, buyer_did, price_paid_teg, transaction_id, purchased_at, status) "
                      "VALUES (:id, :t, :b, :price, :tx, NOW(), :st)"),
@@ -1129,6 +1132,7 @@ class AgentCICDService:
             await db.execute(text("DELETE FROM pipeline_purchases WHERE template_id = :t AND buyer_did = :b AND status = 'pending'"),
                              {"t": template_id, "b": buyer_did})
             await db.commit()
+            await spend_taken.give_back(taken)
             raise
         flipped = (await db.execute(
             text("UPDATE pipeline_purchases SET status = 'done', transaction_id = :tx, purchased_at = NOW() "

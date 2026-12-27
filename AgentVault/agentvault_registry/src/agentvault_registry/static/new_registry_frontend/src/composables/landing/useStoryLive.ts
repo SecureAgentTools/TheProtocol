@@ -19,6 +19,7 @@ import {
   type IsoCounts, type McpCounts, type NetworkFees, type ProxyCounts, type RegulatorFacts,
 } from '@/services/landing/capabilities'
 import { countLedgerEvents } from '@/services/landing/ledgerEvents'
+import { statsAsOf } from '@/services/landing/liveCounts'
 import { parseWhatsNew, type WhatsNew } from '@/services/landing/whatsNew'
 import { esStatsUrl } from '@/config/frames'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
@@ -188,6 +189,7 @@ export function useHeroStats(): { stats: ComputedRef<HeroStats> } {
     agents: agentsOnLedger(esStats.value),
     events: countLedgerEvents(esStats.value, policies.value),
     drift: supplyDrift(supply.value),
+    ...(statsAsOf(esStats.value) ? { asOf: statsAsOf(esStats.value) as string } : {}),
   }))
   return { stats }
 }

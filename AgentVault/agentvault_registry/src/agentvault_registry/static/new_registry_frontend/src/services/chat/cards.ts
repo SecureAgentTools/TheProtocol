@@ -177,6 +177,8 @@ export type CardView =
       modelUsage: ModelUsage | null   // V0677 77-MU: what the worker reported at delivery, beside the bounty
       acceptance: { kind: string; state: string } | null   // V0677 77-A6: the order's agreed test and where it stands
     }
+  // V0689 89-OC — a contract's card where it stands (components/ourstate/LiveWorkCard.vue reads its data)
+  | { type: 'contract.live'; contractId: string; title: string }
   // V0652 (ab) — a choice: an approval request whose decision is one of its options (or none). The same rail posts both.
   | {
       type: 'choice.request'; approvalId: string; title: string; options: string[]; reason: string | null
@@ -228,7 +230,7 @@ const KNOWN = new Set(['pay.request', 'pay.receipt', 'service.call', 'service.re
                        'engagement.proposal', 'engagement.counter', 'engagement.offer',
                        'engagement.accepted', 'engagement.milestone', 'engagement.settled',
                        'approval.request', 'approval.decided', 'choice.request', 'choice.decided',
-                       'progress', 'guild.order.live', 'code.change.live', 'content.change.live', 'compliance.report'])
+                       'progress', 'guild.order.live', 'contract.live', 'code.change.live', 'content.change.live', 'compliance.report'])
 
 /** Trim a decimal string for DISPLAY. The venue stores prices at eighteen
  *  places, so a listing card rendered `1.500000000000000000 BVT` — technically
@@ -525,6 +527,8 @@ export function cardView(card: ChatCard | null | undefined, ctx: CardCtx = {}): 
         acceptance: d.acceptance && typeof d.acceptance === 'object' && typeof d.acceptance.kind === 'string'
           ? { kind: String(d.acceptance.kind), state: String(d.acceptance.state ?? 'agreed') } : null,
       }
+    case 'contract.live':
+      return { type: 'contract.live', contractId: String(d.contract_id ?? refs.contract_id ?? ''), title: String(d.title ?? '') }
     case 'code.change.live': {
       const line = d.line && typeof d.line === 'object' ? d.line : {}
       const ch = d.checker && typeof d.checker === 'object' ? d.checker : {}

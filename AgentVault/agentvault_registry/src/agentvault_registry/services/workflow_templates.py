@@ -54,6 +54,7 @@ import httpx
 from sqlalchemy import select
 
 from ..es_ssl_helper import get_httpx_verify
+from . import spend_taken
 
 logger = logging.getLogger(__name__)
 
@@ -827,6 +828,7 @@ class Library:
         t = await self._tpl(tid)
         buyer = a["did"]
         row = await self.s.purchase_row(tid, buyer)
+        taken = None      # 89-LH: what the gate took for the record written here
         if row is None:
             await self._see(a, t)
             if t["pricing_model"] != "purchase":
@@ -845,11 +847,14 @@ class Library:
             # exists, so a refusal leaves nothing to withdraw. A retry of a recorded purchase (its deposit left unconfirmed)
             # finishes as recorded, under the same deposit key, and is not asked again: asking it again could refuse a
             # purchase whose units already moved (a one-time approval used by the first attempt).
-            await self.s.spend_check(buyer, price, t.get("price_currency"), t["owner_agent_did"])
-            await self.s.insert_pending_purchase({
+            taken = await self.s.spend_check(buyer, price, t.get("price_currency"), t["owner_agent_did"])
+            ours = await self.s.insert_pending_purchase({
                 "template_id": tid, "buyer_did": buyer, "price": price, "share": share,
                 "currency": t.get("price_currency"), "author_did": t["owner_agent_did"],
                 "parent_did": parent["owner_agent_did"] if share > 0 else None, "at": self.s.now()})
+            if ours is False:     # 89-LH: a concurrent first attempt wrote the record, and its gate counted the purchase
+                await spend_taken.give_back(taken)
+                taken = None
             # the record as stored: ours, or a concurrent first attempt's (one per buyer and template)
             row = await self.s.purchase_row(tid, buyer)
             if row is None:
@@ -864,6 +869,7 @@ class Library:
         except PaymentDeclined as e:
             if e.nothing_moved:
                 await self.s.withdraw_pending_purchase(tid, buyer)
+                await spend_taken.give_back(taken)
                 raise LibraryRefusal(402, "payment_declined", f"the purchase was declined ({e}): nothing moved") from None
             raise LibraryRefusal(502, "deposit_unconfirmed", f"the ledger did not confirm the deposit ({e}): the purchase "
                                                              f"is recorded at {price} and a retry finishes it, the "
@@ -986,8 +992,9 @@ class DbStore:
     """Library's store on the registry database (text SQL, as routers/contract_templates.py). Writes commit as they go;
     money goes through services/escrow only."""
 
-    def __init__(self, db: Any) -> None:
+    def __init__(self, db: Any, request: Any = None) -> None:
         self.db = db
+        self.request = request   # 89-LH: a purchase's request, so that a presented permit binds it
 
     async def _rows(self, sql: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         from sqlalchemy import text
@@ -1164,14 +1171,16 @@ class DbStore:
                 raise LibraryRefusal(403, "enforced", str(e.detail)) from None
             raise
 
-    async def spend_check(self, did: str, amount: Decimal, currency: Optional[str], payee: str) -> None:
+    async def spend_check(self, did: str, amount: Decimal, currency: Optional[str], payee: str) -> Any:
         """security.enforce_agent_spend for the buyer, as at every money door: off passes, shadow logs, enforce refuses
         above the agent's policy (per transaction, the rolling day, the approval step-up, its organization's ceiling),
-        returned as the library's refusal. No request: the purchase routes take no capability token."""
+        returned as the library's refusal."""
         from fastapi import HTTPException
+        from ..core.frame_currency import frame_currency
         from ..security import enforce_agent_spend
         try:
-            await enforce_agent_spend(self.db, did, amount, currency=currency, counterparty_did=payee, same_registry=True)
+            return await enforce_agent_spend(self.db, did, amount, currency=currency or frame_currency(), counterparty_did=payee,
+                                             same_registry=True, request=self.request)
         except HTTPException as e:
             if e.status_code == 403:
                 raise LibraryRefusal(403, "spend_policy", f"{e.detail}: nothing moved") from None
@@ -1218,9 +1227,10 @@ class DbStore:
                         ":share, :currency, :author_did, :parent_did, :status, :at, :done_at) "
                         "ON CONFLICT (template_id, buyer_did) DO NOTHING")
 
-    async def insert_pending_purchase(self, row: Dict[str, Any]) -> None:
-        """The record, committed before the deposit (a first attempt that dies after it leaves the amounts behind)."""
-        await self._exec(self._PURCHASE_INSERT, {**row, "status": "pending", "done_at": None})
+    async def insert_pending_purchase(self, row: Dict[str, Any]) -> bool:
+        """The record, committed before the deposit (a first attempt that dies after it leaves the amounts behind). False:
+        another attempt wrote it first."""
+        return bool(await self._exec_rows(self._PURCHASE_INSERT + " RETURNING id", {**row, "status": "pending", "done_at": None}))
 
     async def withdraw_pending_purchase(self, tid: str, did: str) -> None:
         await self._exec("DELETE FROM workflow_template_purchases WHERE template_id = :t AND buyer_did = :b "

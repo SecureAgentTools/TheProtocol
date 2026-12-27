@@ -28,6 +28,8 @@
           </div>
         </div>
 
+        <UnreadNotice :unread="unread" :retry="refreshAll" />
+
         <!-- Top stats -->
         <div class="crm-stats-row">
           <div class="crm-stat">
@@ -48,7 +50,7 @@
           <div class="crm-stat" :class="{ 'crm-stat--bad': (status?.summary.errors_24h ?? 0) > 0 }">
             <span class="crm-stat-label">Errors 24h</span>
             <span class="crm-stat-value">{{ status?.summary.errors_24h ?? '—' }}</span>
-            <span class="crm-stat-sub">{{ !status ? '—' : (status.summary.errors_24h ?? 0) === 0 ? 'all healthy' : 'investigate' }}</span>
+            <span class="crm-stat-sub">{{ status?.summary.errors_24h == null ? '—' : status.summary.errors_24h === 0 ? 'all healthy' : 'investigate' }}</span>
           </div>
         </div>
 
@@ -165,6 +167,7 @@
               <Icon name="mdi:alert" /> {{ eventsError }}
               <button class="crm-btn crm-btn--ghost" @click="loadEvents">Retry</button>
             </div>
+            <ReadFailedNotice v-else-if="filteredEvents.length === 0 && eventsUnread.length" dense :retry="loadEvents" />
             <div v-else-if="filteredEvents.length === 0" class="crm-empty crm-empty--muted">
               <p v-if="selectedDid || actionFilter">No events match the filter.</p>
               <p v-else>No rebalancer events in last 24h — canary fleet healthy.</p>
@@ -208,13 +211,14 @@
                 class="crm-trend-card"
               >
                 <div class="crm-trend-label">{{ home }}</div>
-                <div class="crm-trend-value">{{ stats.funded }}</div>
+                <div class="crm-trend-value">{{ stats.funded ?? '—' }}</div>
                 <div class="crm-trend-sub">
-                  {{ stats.errors }} error{{ stats.errors === 1 ? '' : 's' }} · {{ stats.success_rate }}% success
+                  {{ stats.errors ?? '—' }} error{{ stats.errors === 1 ? '' : 's' }} · {{ stats.success_rate ?? '—' }}% success
                 </div>
               </div>
               <ReadFailedNotice v-if="!status && statusError" dense :retry="loadStatus" />
               <div v-else-if="!status" class="crm-empty"><div class="crm-spinner"></div><p>Loading agent state…</p></div>
+              <ReadFailedNotice v-else-if="!status.by_home_kind.funded || !status.by_home_kind.errors" dense :retry="loadStatus" />
               <div v-else-if="Object.keys(homeKindAggregates).length === 0" class="crm-empty crm-empty--muted">
                 <p>No rebalancer fundings in last 24h.</p>
               </div>
@@ -229,6 +233,7 @@
             <div v-else>
               <h4 class="crm-history-head">{{ truncate(selectedDid, 40) }}</h4>
               <ReadFailedNotice v-if="eventsError" dense :retry="loadEvents" />
+              <ReadFailedNotice v-else-if="agentHistory.length === 0 && eventsUnread.length" dense :retry="loadEvents" />
               <div v-else-if="agentHistory.length === 0" class="crm-empty crm-empty--muted">
                 <p>No fund/error events for this agent in last 24h.</p>
               </div>
@@ -265,6 +270,8 @@
 <script setup lang="ts">
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
+import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
 import Icon from '@/components/Icon.vue'
 /**
@@ -304,6 +311,9 @@ const loadingStatus = ref(false)
 const loadingEvents = ref(false)
 const statusError = ref('')
 const eventsError = ref('')
+const eventsUnread = ref<string[]>([])
+const { t } = useI18n()
+const unread = computed(() => [...(status.value?.unread ?? []), ...eventsUnread.value])
 
 const selectedDid = ref<string | null>(null)
 const actionFilter = ref<RebalancerAction | null>(null)
@@ -327,17 +337,19 @@ const hasErrors = computed(() => (status.value?.summary.errors_24h ?? 0) > 0)
 const statusDotClass = computed(() => {
   if (statusError.value) return 'crm-status-dot--bad'
   if (!status.value) return 'crm-status-dot--muted'
-  if (status.value.summary.errors_24h > 0) return 'crm-status-dot--bad'
-  if (status.value.summary.agents_under_floor > 0) return 'crm-status-dot--warn'
-  return 'crm-status-dot--ok'
+  const { errors_24h, agents_under_floor } = status.value.summary
+  if ((errors_24h ?? 0) > 0) return 'crm-status-dot--bad'
+  if (agents_under_floor > 0) return 'crm-status-dot--warn'
+  return errors_24h == null ? 'crm-status-dot--muted' : 'crm-status-dot--ok'
 })
 
 const statusLabel = computed(() => {
   if (statusError.value) return 'Status query failed'
   if (!status.value) return 'Loading…'
-  if (status.value.summary.errors_24h > 0) return `${status.value.summary.errors_24h} errors`
-  if (status.value.summary.agents_under_floor > 0) return `${status.value.summary.agents_under_floor} agents under floor`
-  return 'All healthy'
+  const { errors_24h, agents_under_floor } = status.value.summary
+  if ((errors_24h ?? 0) > 0) return `${errors_24h} errors`
+  if (agents_under_floor > 0) return `${agents_under_floor} agents under floor`
+  return errors_24h == null ? t('common.readFailed.label') : 'All healthy'
 })
 
 const sortedAgents = computed(() => {
@@ -385,18 +397,19 @@ const agentHistory = computed(() => {
 
 const homeKindAggregates = computed(() => {
   if (!status.value) return {}
-  const fnd = status.value.by_home_kind.funded || {}
-  const err = status.value.by_home_kind.errors || {}
-  const all = new Set([...Object.keys(fnd), ...Object.keys(err)])
-  const out: Record<string, { funded: number; errors: number; success_rate: number }> = {}
+  // a side that could not be read is null on its card, never 0
+  const fnd = status.value.by_home_kind.funded
+  const err = status.value.by_home_kind.errors
+  const all = new Set([...Object.keys(fnd ?? {}), ...Object.keys(err ?? {})])
+  const out: Record<string, { funded: number | null; errors: number | null; success_rate: number | null }> = {}
   for (const k of all) {
-    const f = fnd[k] || 0
-    const e = err[k] || 0
-    const tot = f + e
+    const f = fnd ? fnd[k] || 0 : null
+    const e = err ? err[k] || 0 : null
+    const tot = f === null || e === null ? null : f + e
     out[k] = {
       funded: f,
       errors: e,
-      success_rate: tot ? Math.round((f / tot) * 100) : 0,
+      success_rate: tot === null || f === null ? null : tot ? Math.round((f / tot) * 100) : 0,
     }
   }
   return out
@@ -425,7 +438,8 @@ async function loadEvents() {
       action: actionFilter.value || undefined,
       limit: 100,
     })
-    events.value = resp.events
+    events.value = resp.events ?? []
+    eventsUnread.value = resp.unread ?? []
   } catch (e: any) {
     eventsError.value = e?.response?.data?.detail || (e instanceof Error ? e.message : String(e))
   } finally {

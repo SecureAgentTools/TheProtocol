@@ -61,7 +61,13 @@ class ContractMirroredReactor(EventStoreReactor):
                 logger.warning("[XFRAME] REJECTED unverifiable mirror cid=%s home=%s — not stored",
                                cid, payload.get("home_registry"))
                 return
-            wrote = await xf.upsert_replica(db, event_data, verified=True)
+            # V0689 89-CX: the event carries no terms and parts. The home's own copy does, and takes its place when it stands at the
+            # same step of the record; otherwise the event is stored as it is, so that no step and its notice is passed over.
+            env = event_data
+            full = await xf.fetch_from_home(db, payload.get("home_registry"), cid)
+            if full is not None and int(full["payload"].get("seq") or 0) == int(payload.get("seq") or 0):
+                env = full
+            wrote = await xf.upsert_replica(db, env, verified=True)
             await db.commit()
             if wrote:
                 logger.info("[XFRAME] replica %s cid=%s status=%s seq=%s (home=%s)",

@@ -245,6 +245,8 @@ export interface HeroStats {
   agents: number | null
   events: number | null
   drift: SupplyDrift | null
+  /** set when agents and events are an earlier reading: the time of that reading */
+  asOf?: string
 }
 
 function numberFormat(locale: string, opts: Intl.NumberFormatOptions): Intl.NumberFormat {

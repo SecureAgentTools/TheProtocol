@@ -20,6 +20,7 @@ import importlib.util
 import os
 import pathlib
 import uuid
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -30,7 +31,7 @@ if not URL:
 
 import httpx  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
-from sqlalchemy import text  # noqa: E402
+from sqlalchemy import select, text  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 from agentvault_registry import event_emitter, models  # noqa: E402
@@ -149,15 +150,18 @@ async def test_the_event_names_what_the_ledger_holds_not_what_the_peer_says(w):
     assert w.arrivals.asked == [{"transfer_ids": ["tx-1"]}], w.arrivals.asked
 
 
-async def test_a_body_with_no_sender_and_amount_still_emits_from_the_record(w):
+async def test_a_body_with_no_amount_still_emits_from_the_record(w):
     w.arrivals.rows = [arrival("tx-1", receiver=w.receiver)]
-    out = await sync(w, {})
+    out = await sync(w, {"sender_did": LIAR})
     assert out["event"] == "emitted" and [k for k, _ in kinds(w)].count("TokensTransferred") == 1, (out, kinds(w))
 
 
 async def test_no_completed_row_no_event_and_the_balance_is_still_read(w):
     out = await sync(w, {"sender_did": LIAR, "amount": "999999"})
-    assert out["status"] == "synced" and out["event"] == "no_arrival_record" and str(out["new_balance"]) == "12.5", out
+    assert out["status"] == "synced" and out["event"] == "no_arrival_record" and "new_balance" not in out, out
+    async with w.mk() as s:
+        held = (await s.execute(select(models.Agent.liquid_balance).where(models.Agent.did == w.receiver))).scalar_one()
+    assert held == Decimal("12.5"), held
     assert w.emitter.received == [], w.emitter.received
 
 

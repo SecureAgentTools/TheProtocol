@@ -101,7 +101,7 @@ def test_the_doors_that_read_a_balance_say_so_and_no_other_door_says_anything():
     # _own_act_purpose(request, payer): TOKEN_FOR_REGISTRY_ACT only when the caller's verified token is the registry's own act for the
     # very row that pays (test_gateway_payout_door_88gp_db.py), else nothing, and a kept account stays refused.
     registry_acts = {"_teg_transfer_run",              # POST /teg/transfer: a trader on this registry
-                     "_cross_registry_transfer_run"}   # POST /teg/cross-registry-transfer, two-phase: a trader on another registry
+                     "_two_phase_send"}        # POST /teg/cross-registry-transfer, two-phase (its own function since V0689 89-NE)
     seen = set()
 
     class Visit(ast.NodeVisitor):

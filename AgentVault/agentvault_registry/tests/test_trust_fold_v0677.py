@@ -375,8 +375,18 @@ def test_a_contracts_completion_folds_by_the_rule(monkeypatch, mode, relation, f
     monkeypatch.setattr(gr, "fold_work_reputation", fold)
     c = {"id": "ctr_1", "client_did": "did:a:client", "provider_did": "did:a:provider", "payee_did": None, "total_amount": Decimal("5"),
          "party_relation": relation}
-    run(cs._on_completed(object(), c, actor_did="did:a:client", stars=4))
+    class _Db:                                   # V0689 89-CS: the completion commits its own fold
+        commits = 0
+
+        async def commit(self):
+            self.commits += 1
+    db = _Db()
+    run(cs._on_completed(db, c, actor_did="did:a:client", stars=4))
     assert seen == ([("did:a:client", "did:a:provider", 4, 5.0)] if folds else [])
+    assert db.commits == 1
+    seen.clear()
+    run(cs._on_completed(db, c, actor_did="did:a:client", stars=None))
+    assert (seen, db.commits) == ([], 1), "V0689 89-CS: a release without stars rates nothing"
 
 
 # ── the home's receipt of a travel credential ────────────────────────────────────────────────────────────────────────────

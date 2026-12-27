@@ -112,15 +112,17 @@ def deliver(conv_id: str, conv_kind: str, message: dict, recipients: List[dict],
 # ---------------------------------------------------------------------------
 
 async def update_card(db: AsyncSession, conversation_id: str, message_id: str, actor: Actor, card: Any, *,
-                      rail_author: bool = False) -> Tuple[dict, Optional[Conversation], bool]:
+                      rail_author: bool = False, closed_too: bool = False) -> Tuple[dict, Optional[Conversation], bool]:
     """Update the card a message carries, in place: the message keeps its seq and its place, its card becomes `card`,
     and the update is kept (who, when, the card after it, what changed). Returns (the message, the conversation, whether
     anything changed). COMMITS. Never announces: the caller fans the update out after the commit.
 
     A `progress` card is updated by its author only; a `guild.order.live` or `approval.decided` card by its rail only
     (rail_author). A card keeps its type; a closed card (a verdict, an order's end, an approval's one use) takes no more;
-    a thread another registry hosts or reaches is refused (its cards are posted, not updated, until the federation
-    carries updates). An update that changes nothing is no revision."""
+    a thread another registry hosts is refused. In a thread that reaches another registry a card that lives
+    (chat_federation.LIVE_CARDS) takes its update and sends it on (V0689 89-OC); any other card is refused there, as its
+    copy would not follow. An update that changes nothing is no revision. `closed_too` (V0689 89-OC): a rail may set a closed
+    card right (the one-time run over standing order cards, guild_card_resync); no door passes it."""
     from agentvault_registry.services import chat_live_cards as lc
     conv = await _get_conversation(db, conversation_id)
     if getattr(conv, "host_registry", None):
@@ -128,9 +130,6 @@ async def update_card(db: AsyncSession, conversation_id: str, message_id: str, a
     remote = (await db.execute(sa_text(
         "SELECT 1 FROM conversation_participants WHERE conversation_id = :c AND ptype = 'remote' AND state = 'active' "
         "LIMIT 1"), {"c": conv.id})).first()
-    if remote is not None:
-        raise ChatError(409, "this thread reaches another registry, whose copy would not follow: post a new card "
-                             "instead of updating this one")
     my_row = None
     if not rail_author:
         my_row = await resolve_membership(db, conv, actor)
@@ -150,6 +149,11 @@ async def update_card(db: AsyncSession, conversation_id: str, message_id: str, a
     if msg.kind != "card" or otype is None:
         raise ChatError(409, "this message carries no card")
     who = lc.UPDATABLE.get(otype)
+    if remote is not None:
+        from agentvault_registry.services import chat_federation as fed
+        if otype not in fed.LIVE_CARDS:
+            raise ChatError(409, "this thread reaches another registry, whose copy would not follow: post a new card "
+                                 "instead of updating this one")
     if who is None:
         raise ChatError(409, f"a {otype} card stays as it was posted: post a new card")
     if not isinstance(card, dict) or card.get("type") != otype:
@@ -158,7 +162,7 @@ async def update_card(db: AsyncSession, conversation_id: str, message_id: str, a
         raise ChatError(403, f"a {otype} card is kept current by {lc.UPDATE_RAILS.get(otype, 'its rail')} only")
     if who == "author" and sender_key_of(msg) != principal_key(actor.ptype, actor.sender_id):
         raise ChatError(403, "only whoever posted this card updates it")
-    closed = lc.closed_reason(old)
+    closed = None if closed_too and rail_author else lc.closed_reason(old)
     if closed:
         raise ChatError(409, f"this card is closed ({closed}): post a new card")
     reason = validate_card(card, rail_author=rail_author)
@@ -180,6 +184,9 @@ async def update_card(db: AsyncSession, conversation_id: str, message_id: str, a
     if int(conv.last_seq or 0) == int(msg.seq):
         # the thread list previews its newest message: when that is this card, the preview follows its state
         conv.last_preview = preview_for("card", None, card, getattr(actor, "display_name", None))
+    if remote is not None:
+        from agentvault_registry.services import chat_fed_events as fev
+        await fev.publish_card(db, conv, msg, when, getattr(actor, "display_name", None))
     try:
         await db.commit()
     except IntegrityError:
@@ -289,6 +296,8 @@ async def edit_message(db: AsyncSession, conversation_id: str, message_id: str, 
     msg.edited_at = when
     if int(conv.last_seq or 0) == int(msg.seq):
         conv.last_preview = preview_for("text", body, None, getattr(actor, "display_name", None))
+    from agentvault_registry.services import chat_mentions as _mentions
+    called = await _mentions.newly_named(db, conv, msg, body, actor.key)
     from agentvault_registry.services import chat_fed_events as fev
     await fev.publish(db, conv, {"type": "edit", "message_seq": int(msg.seq), "body": body, "at": when.isoformat(),
                                  "rev": revs + 1, "actor": await fev.local_actor_key(db, actor)})
@@ -297,7 +306,12 @@ async def edit_message(db: AsyncSession, conversation_id: str, message_id: str, 
     except IntegrityError:
         await db.rollback()
         raise ChatError(409, "another change of this message landed at the same moment: read it and try again")
-    return serialize_message(msg), conv, True
+    changed = serialize_message(msg)
+    if called:
+        name = await stated_name(db, actor) or actor.display_name or "Someone"
+        spawn(_mentions.call_named(conv.id, msg.id, called, actor.key, name, revs + 1),
+              what=f"the line that calls the newly named of message {msg.id}")
+    return changed, conv, True
 
 
 async def delete_message(db: AsyncSession, conversation_id: str, message_id: str, actor: Actor
@@ -989,6 +1003,8 @@ RAIL_ONLY_CARDS = frozenset({
     # V0652 (aa): a Guild order's lifecycle in the room its poster named, posted and kept current by the Guild rail
     # (a lifecycle a client could type is not the order's record)
     "guild.order.live",
+    # V0689 89-OC: a contract's card, where the offer names a room or between its two sides, posted and kept current by the contract rail
+    "contract.live",
     # V0666 D3: a code distribution's change in its organization's room, posted and kept current by the code changes rail
     # (services/code_change_card.py); a change's record a client could type is not the change's record
     "code.change.live",
@@ -1014,6 +1030,7 @@ RAIL_ONLY_WRITERS = {
     "choice.request": ("the chat approval rail", "a choice request"),
     "choice.decided": ("the chat approval rail", "a choice's decision"),
     "guild.order.live": ("the Guild rail", "an order's lifecycle"),
+    "contract.live": ("the contract rail", "a contract's lifecycle"),
     "code.change.live": ("the code changes rail", "a code change's record"),
     "content.change.live": ("the code changes rail", "a content change's record"),
     "compliance.report": ("the compliance report rail", "an organization's compliance report"),
@@ -1307,6 +1324,11 @@ def validate_card(card: Any, *, rail_author: bool = False,
         return "card.refs must be an object when present"
 
     # Per-type required fields (strict on structure, permissive on extras).
+    if ctype == "contract.live":                                                              # V0689 89-OC
+        from .chat_live_cards import validate_contract_live
+        problem = validate_contract_live(data)
+        if problem:
+            return problem
     if ctype in ("progress", "guild.order.live", "code.change.live", "content.change.live"):     # V0652 (aa), V0666 D3, V0667 D5b
         from .chat_live_cards import validate_code_change_live, validate_content_change_live, validate_guild_live, validate_progress
         problem = (validate_progress(data) if ctype == "progress" else validate_guild_live(data)
@@ -1527,8 +1549,25 @@ def validate_card(card: Any, *, rail_author: bool = False,
 # a seq like any message, so the seq arithmetic counted them as unread (a mirror read 10 where five people had spoken). The ONE fragment the badge total, the thread
 # list and the organization rooms' list subtract: the room.* rows above the participant's read pointer. A ping and a support status row are system rows too and
 # stay counted: they are meant to be seen. Needs `c` (conversations) and `p` (the participant row) in scope.
-ROOM_ACT_ROWS_UNREAD = """(SELECT count(*) FROM chat_messages sm
-                  WHERE sm.conversation_id = c.id AND sm.kind = 'system' AND sm.body LIKE 'room.%'
+# V0689 89-OC: and the step line of an order or a contract (gstep-/cstep-, written by a rail) is unread only for the one it names:
+# the card says where the work stands, so a step is news to whoever has to act and to nobody else.
+# A room's copy keeps the host's rail as a sender of that registry ("guild@https://host"): both forms, and never a member's line,
+# whose writer chooses its client_ref
+_STEP_LINE_ROW = ("((sm.client_ref LIKE 'gstep-%' OR sm.client_ref LIKE 'cstep-%') AND (sm.sender_ptype = 'system' OR "
+                  "(sm.sender_ptype = 'remote' AND sm.sender_id IN ('guild@' || lower(sm.origin_registry), "
+                  "'deal-rail@' || lower(sm.origin_registry)))))")
+_SEAT_KEY = ("(CASE p.ptype WHEN 'agent' THEN 'agt:' || lower(p.agent_did) WHEN 'developer' THEN 'dev:' || CAST(p.developer_id AS text) "
+             "ELSE 'rem:' || p.remote_key END)")
+# the seat's key stands among the stored mentions as `"key": "<it>"`. Read as text, so the one fragment runs on the database of
+# the registry and on the one its tests use; replace() takes the key as it is, where LIKE would read "_" in a name as any letter
+_MENTIONS = "CAST(sm.mentions AS text)"
+_NAMES_THE_SEAT = f"""COALESCE(replace({_MENTIONS}, '"key": "' || {_SEAT_KEY} || '"', '') <> {_MENTIONS}, false)"""
+# V0689 89-CL: and so is the line that calls who an edit named: a room's act for everybody else, news for them
+_CALL_ROW = "(sm.kind = 'system' AND sm.body = 'room.named')"
+ROOM_ACT_ROWS_UNREAD = f"""(SELECT count(*) FROM chat_messages sm
+                  WHERE sm.conversation_id = c.id
+                    AND ((sm.kind = 'system' AND sm.body LIKE 'room.%' AND sm.body <> 'room.named')
+                         OR (({_STEP_LINE_ROW} OR {_CALL_ROW}) AND NOT {_NAMES_THE_SEAT}))
                     AND sm.seq > GREATEST(p.last_read_seq, COALESCE(p.hidden_before_seq, 0)) AND sm.seq <= c.last_seq)"""
 
 
@@ -1678,10 +1717,16 @@ def _card_sentence(card: dict) -> str:
         word = {"running": "In progress", "passed": "Passed", "failed": "Failed", "cancelled": "Cancelled"}.get(
             d.get("state"), "Progress")
         return f"{word}: {_clip(d.get('title'), 90)}" if d.get("title") else word
+    if t == "contract.live":   # V0689 89-OC
+        word = {"offered": "Contract offered", "agreed": "Contract accepted", "in_progress": "Contract in work",
+                "disputed": "Contract disputed", "completed": "Contract paid", "cancelled": "Contract cancelled",
+                "expired": "Contract expired", "settled": "Contract decided", "failed": "Contract failed"}.get(d.get("status"), "Contract")
+        return f"{word}: {_clip(d.get('title'), 80)}" if d.get("title") else word
     if t == "guild.order.live":
         word = {"open": "Guild order", "awarded": "Guild order awarded", "submitted": "Guild order delivered",
                 "settled": "Guild order settled", "cancelled": "Guild order cancelled",
-                "disputed": "Guild order disputed"}.get(d.get("status"), "Guild order")
+                "disputed": "Guild order disputed", "resolved": "Guild order decided",
+                "expired": "Guild order expired"}.get(d.get("status"), "Guild order")
         return f"{word}: {_clip(d.get('title'), 80)}" if d.get("title") else word
     if t == "code.change.live":  # V0666 D3
         word = {"proposed": "Code change proposed", "accepted": "Code change checked", "balloting": "Code change balloting",
@@ -1738,6 +1783,7 @@ _ROOM_TEMPLATE = {
     "rule:anyone": "{by} opened the room to anyone",
     "rule": "{by} changed who may join the room",              # a rule this table does not know yet: still a true sentence
     "title": "{by} renamed the room to {value}",
+    "named": "{by} named {target} in an earlier message",
     "archive": "{by} archived the room",
     "unarchive": "{by} reopened the room",
     "join": "{target} joined the room",
@@ -2855,7 +2901,9 @@ async def insert_message(db: AsyncSession, conv: Conversation,
         await room_posting_gate(db, conv, my_row, sender, speech=(kind != "system"))
     # V0650 (h): the principals the body @mentions, stored with the message (none read for a rail or a body with no "@")
     from agentvault_registry.services import chat_mentions as _mentions
-    mentions = await _mentions.mentions_for(db, conv.id, sender, kind, body, rail_author)
+    mentions = await _mentions.mentions_for(db, conv.id, sender, kind, body, rail_author, card)
+    if not rail_author:
+        mentions = await _mentions.with_reply(db, conv, sender, kind, reply_to, mentions)
     if rail_author and rail_mentions:
         # V0680 80-LW: a rail names whom its line is for itself (the Guild's step lines name who must act next), stored as a
         # member's resolved mentions are, so the named seat's wait wakes on it here and, through the delivery, on its copy
@@ -2960,7 +3008,9 @@ def serialize_message(m: ChatMessage) -> dict:
             "edited_at": m.edited_at.isoformat() if m.edited_at else None,
             # V0652 (aa): a card updated in place says how often and when (0 and null until its first update)
             "card_rev": int(getattr(m, "card_rev", 0) or 0),
-            "card_updated_at": m.card_updated_at.isoformat() if getattr(m, "card_updated_at", None) else None}
+            "card_updated_at": m.card_updated_at.isoformat() if getattr(m, "card_updated_at", None) else None,
+            # V0689 89-OC: a step's line of an order or a contract: the page draws its card there, not the line
+            **({"step": True} if is_step_line(m) else {})}
 
 
 # ---------------------------------------------------------------------------
@@ -3416,6 +3466,37 @@ async def resolve_reader(db: AsyncSession, conv: Conversation, actor: Actor, *, 
     return row                                       # Batch B P4: resolve_membership asked the room's mTLS rule
 
 
+# V0689 89-OC: a step's line answers its order's or contract's card; a page or a live event that holds the line and not the card
+# carries the card beside it, however long ago it was posted
+def is_step_line(m: Any) -> bool:
+    """A step's line of the Guild rail or the contract rail, here or on a room's copy (_STEP_LINE_ROW asks the same of a row)."""
+    if not str(getattr(m, "client_ref", None) or "").startswith(("gstep-", "cstep-")):
+        return False
+    if getattr(m, "sender_ptype", None) == "system":
+        return True
+    home = str(getattr(m, "origin_registry", None) or "").rstrip("/").lower()
+    return (getattr(m, "sender_ptype", None) == "remote" and bool(home)
+            and str(getattr(m, "sender_id", "")) in (f"guild@{home}", f"deal-rail@{home}"))
+
+
+async def cards_of_steps(db: AsyncSession, conv: Conversation, msgs: list, *, floor: int = 0, window=None) -> list:
+    """The card rows that the step lines among `msgs` answer and `msgs` do not hold; never one below the reader's own floor or
+    outside the lines they may read."""
+    wanted = {str(m.reply_to) for m in msgs if is_step_line(m) and m.reply_to} - {str(m.id) for m in msgs}
+    if not wanted:
+        return []
+    q = select(ChatMessage).where(ChatMessage.conversation_id == conv.id, ChatMessage.id.in_(sorted(wanted)),
+                                  ChatMessage.kind == "card", ChatMessage.seq > int(floor or 0))
+    if window is not None:
+        q = q.where(ChatMessage.seq >= window[0], ChatMessage.seq <= window[1])
+    return list((await db.execute(q.order_by(ChatMessage.seq))).scalars().all())
+
+
+async def cards_beside(db: AsyncSession, conv: Conversation, msg: ChatMessage, sender_name: str) -> list:
+    """What the live event of a step's line carries: the card it answers, as a message."""
+    return [{**serialize_message(card), "sender_name": sender_name} for card in await cards_of_steps(db, conv, [msg])]
+
+
 async def list_messages(db: AsyncSession, conversation_id: str, actor: Actor,
                         before_seq: Optional[int] = None, limit: int = 40, join: bool = False,
                         *, mentions: Optional[str] = None) -> dict:
@@ -3443,12 +3524,13 @@ async def list_messages(db: AsyncSession, conversation_id: str, actor: Actor,
     q = q.order_by(ChatMessage.seq.desc()).limit(limit)
     # V0670 70-C7: a seat waiting to be let into a room reads none of its lines (its head, its own state and the banner do)
     msgs = [] if room_seat_waits(conv, my_row) else list(reversed((await db.execute(q)).scalars().all()))
+    beside = await cards_of_steps(db, conv, msgs, floor=my_row.hidden_before_seq, window=window)     # V0689 89-OC
 
     # §TWOAGENT V0441: a REMOTE sender is named too. The loop asked only for developers and agents, so every message a
     # peer's principal wrote read with an empty sender_name and rendered as its raw key, on both sides of the first
     # cross-registry thread (`did:…@https://asia…` on EU, `did:…@https://eu…` on ASIA), although display_names names a
     # mirrored agent by its card and anyone else by the address.
-    keys = [k for k in (sender_key_of(m) for m in msgs) if k]
+    keys = [k for k in (sender_key_of(m) for m in msgs + beside) if k]
 
     # Counterparty for the thread header — a deep link lands here with no list
     # row to carry it, so the thread answers for itself.
@@ -3482,10 +3564,10 @@ async def list_messages(db: AsyncSession, conversation_id: str, actor: Actor,
             except Exception as e:  # noqa: BLE001 — a thread never fails over a mark
                 logger.warning("thread %s: the counterparty's organization mark could not be read: %s", conv.id, e)
     # V0659 (o): which lines are the reader's own agents' (the console and Pocket mark them, never as his own)
-    mine = await own_agent_senders(db, actor, [(m.sender_ptype, m.sender_id) for m in msgs], household=my_keys)
-    idents = await remote_identities(db, [k for k in (sender_key_of(m) for m in msgs) if k])      # V0670 70-C9: a remote sender's stated identity
+    mine = await own_agent_senders(db, actor, [(m.sender_ptype, m.sender_id) for m in msgs + beside], household=my_keys)
+    idents = await remote_identities(db, [k for k in (sender_key_of(m) for m in msgs + beside) if k])      # V0670 70-C9: a remote sender's stated identity
     out = []
-    for m in msgs:
+    for m in msgs + beside:
         d = serialize_message(m)
         d["sender_name"] = names.get(sender_key_of(m) or "", "") or system_sender_name(m)
         if idents.get(sender_key_of(m) or ""):
@@ -3496,6 +3578,7 @@ async def list_messages(db: AsyncSession, conversation_id: str, actor: Actor,
     reacts = await reaction_summaries(db, conv.id, [d["id"] for d in out if not d.get("deleted")], my_keys)
     for d in out:
         d["reactions"] = reacts.get(d["id"], [])
+    out, cards = out[:len(msgs)], out[len(msgs):]           # the cards beside the page are not counted in it
     # V0682 82-DP: the reader's own lines this registry hosts that have not reached every registry they go to yet (the
     # outbox rows still to deliver; a copy's lines are delivered by their host, which says nothing of it here)
     if getattr(conv, "host_registry", None) is None:
@@ -3603,6 +3686,7 @@ async def list_messages(db: AsyncSession, conversation_id: str, actor: Actor,
             "service_inflight": bool(conv.service_inflight_at) and
                 (datetime.datetime.now(datetime.timezone.utc) - conv.service_inflight_at).total_seconds() < SERVICE_INFLIGHT_STALE_S,
             "messages": out,
+            "cards": cards,
             "page_bound": limit,
             # V0650 (h), the §DIRFEED rule: a registry that does not know the filter drops it and answers the whole
             # page, so the answer says which filter it applied (None when none was asked)
@@ -4775,6 +4859,8 @@ async def _notify_absent(conv_id: str, message: dict, notices: List[int], sender
     from agentvault_registry.background_tasks.push_notify import notify
     preview = message.get("body") or (
         f"[{(message.get('card') or {}).get('type', 'card')}]" if message.get("card") else "…")
+    if message.get("kind") == "system":                        # a room's own line says its sentence, not its machine word
+        preview = _system_sentence(message.get("body"), message.get("card"), sender_name)
     title, click = sender_name or "OurChat", f"/ui#/pocket/ourchat/{conv_id}"
     approval = approval_notice(message, sender_name)
     if approval is not None:
@@ -5164,6 +5250,9 @@ async def list_org_rooms(db: AsyncSession, actor: Actor) -> dict:
                        WHERE m.conversation_id = c.id
                          AND m.created_at > om.joined_at
                          AND NOT (m.kind = 'system' AND m.body LIKE 'room.%')
+                         -- V0689 89-OC: nor a step line: who holds no seat here is named by none
+                         AND NOT (m.sender_ptype = 'system' AND m.client_ref IS NOT NULL
+                                  AND (m.client_ref LIKE 'gstep-%' OR m.client_ref LIKE 'cstep-%'))
                          AND m.deleted_at IS NULL)
                END AS unread
         FROM organization_members om
@@ -5981,6 +6070,8 @@ HANDLE_RESERVED = frozenset({
     "registry", "support", "help", "api", "assistant", "ourstate", "ourchat", "chat",
     "operator", "treasury", "auditor", "security", "official", "staff",
     "me", "you", "all", "everyone", "here", "channel", "null", "undefined",
+    # the ids the platform's own senders write under (tests/test_reserved_sender_names_v0689 finds them in the code)
+    "guild", "deal-rail", "code-changes", "compliance", "org-ledger", "room-assistant", "room-named",
 })
 
 
@@ -6096,6 +6187,7 @@ async def insert_remote_message(db: AsyncSession, conv: Conversation,
                                 client_ref: str, *,
                                 before_commit: Optional[Callable[[ChatMessage], Awaitable[Any]]] = None,
                                 system_row: bool = False,
+                                reply_to_seq: Optional[int] = None,
                                 ) -> Tuple[ChatMessage, bool]:
     """§OURSTATE-3b — insert a message a PEER relayed to us as the host.
 
@@ -6163,16 +6255,22 @@ async def insert_remote_message(db: AsyncSession, conv: Conversation,
 
     # Batch B P2: a member's relayed line names whom it mentions, as a local member's does (for=me and the wake modes
     # read them); the sender is the remote member itself
-    mentions = None
+    mentions, reply_to = None, None
     if kind in ("text", "card") and not system_row:
         from agentvault_registry.services import chat_mentions as _cm
         import types as _types
-        mentions = await _cm.mentions_for(db, conv.id, _types.SimpleNamespace(key=principal_key("remote", sender_key)),
-                                          kind, body, rail_author=False)
+        # V0689 89-CL: the line a copy's member answers, named by its number here; an agent's wire key begins with its DID
+        sender = _types.SimpleNamespace(key=principal_key("remote", sender_key),
+                                        ptype="agent" if sender_key.lower().startswith("did:") else "developer")
+        if reply_to_seq is not None:
+            reply_to = (await db.execute(select(ChatMessage.id).where(
+                ChatMessage.conversation_id == conv.id, ChatMessage.seq == int(reply_to_seq)))).scalars().first()
+        mentions = await _cm.mentions_for(db, conv.id, sender, kind, body, rail_author=False, card=card)
+        mentions = await _cm.with_reply(db, conv, sender, kind, reply_to, mentions)
     msg = ChatMessage(
         id=str(uuid.uuid4()), conversation_id=conv.id, seq=int(seq),
         sender_ptype="remote", sender_id=sender_key,
-        kind=kind, body=body, card=card, client_ref=client_ref, mentions=mentions,
+        kind=kind, body=body, card=card, client_ref=client_ref, mentions=mentions, reply_to=reply_to,
         created_at=message_clock())   # V0650 (g): stamped once it holds its seq
     db.add(msg)
     try:

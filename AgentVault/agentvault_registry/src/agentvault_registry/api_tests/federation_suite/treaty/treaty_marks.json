@@ -278,6 +278,10 @@
    "mark": "own",
    "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
   },
+  "disputes_xframe/xframe_settlement_no_registry_takes_is_closed": {
+   "mark": "not_measured",
+   "reason": "it deletes the run's own defendant for good at its home, so it runs only on a target that is torn down after its run (MCP_TESTER_EPHEMERAL_TARGET=true, the nightly pair); the standing treaty network is not one. Measurable only on an ephemeral pair, which is a pair of one network."
+  },
   "disputes_xframe/xframe_settlement_the_home_approves_and_the_origin_pays": {
    "mark": "not_measured",
    "reason": "its approve path slashes the run's own throwaway and moves units, so it runs only on a target that is torn down after its run (MCP_TESTER_EPHEMERAL_TARGET=true, the nightly pair); the standing treaty network is not one. Measurable only on an ephemeral pair, which is a pair of one network."
@@ -409,6 +413,62 @@
    "reason": "the other network's root is a row of type partner without a dialing address, not a peer of this network",
    "doors": [
     "registry GET /api/v1/federation/sync-status"
+   ]
+  },
+  "federation_discovery/peer_door_block_agent": {
+   "mark": "one_network",
+   "reason": "the door admits a peer registry of this network by its certificate; the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry POST /api/v1/federation/admin/agents/{did}/block"
+   ]
+  },
+  "federation_discovery/peer_door_cli_audit": {
+   "mark": "one_network",
+   "reason": "the door opens only to an operator's licence signed by this network's root; an operator of the other network holds no such licence",
+   "doors": [
+    "registry POST /api/v1/federation/cli-audit"
+   ]
+  },
+  "federation_discovery/peer_door_cross_teg_balance_sync": {
+   "mark": "one_network",
+   "reason": "the door admits a peer registry of this network by its certificate; the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry POST /api/v1/teg/cross-teg-balance-sync"
+   ]
+  },
+  "federation_discovery/peer_door_delete_agent_proxy": {
+   "mark": "one_network",
+   "reason": "the door admits a peer registry of this network by its certificate; the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry POST /api/v1/federation/ironhand/delete-agent-proxy"
+   ]
+  },
+  "federation_discovery/peer_door_register_agent_proxy": {
+   "mark": "one_network",
+   "reason": "the door admits a peer registry of this network by its certificate; the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry POST /api/v1/federation/ironhand/register-agent-proxy"
+   ]
+  },
+  "federation_discovery/peer_door_slash_request": {
+   "mark": "one_network",
+   "reason": "the door admits a peer registry of this network by its certificate; the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry POST /api/v1/federation/disputes/slash-request"
+   ]
+  },
+  "federation_discovery/peer_door_sync_request": {
+   "mark": "one_network",
+   "reason": "the door admits a peer registry of this network by its certificate; the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry POST /api/v1/federation/sync-request"
+   ]
+  },
+  "federation_discovery/peer_door_unblock_agent": {
+   "mark": "one_network",
+   "reason": "the door admits a peer registry of this network by its certificate; the other network's root is a row of type partner without a dialing address, not a peer of this network",
+   "doors": [
+    "registry POST /api/v1/federation/admin/agents/{did}/unblock"
    ]
   },
   "federation_governance/federation_compliance_enforcement_mode_consistent": {

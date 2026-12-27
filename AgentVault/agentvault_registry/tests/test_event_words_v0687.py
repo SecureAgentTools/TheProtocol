@@ -359,9 +359,11 @@ MEANT = {
         background_tasks/reactor_cross_frame_initiated.py handle_event CrossFrameTransferSettled.memo
         routers/teg_integration.py _cross_registry_transfer_async CrossFrameTransferInitiated.memo
         routers/teg_integration.py _cross_registry_transfer_async TokensTransferred.memo
-        routers/teg_integration.py _cross_registry_transfer_run CrossFrameTransferSettled.memo
-        routers/teg_integration.py _cross_registry_transfer_run TokensTransferred.memo
         routers/teg_integration.py _emit_bulk_transfer_events TokensTransferred.memo
+        routers/teg_integration.py _two_phase_send CrossFrameTransferSettled.memo
+        routers/teg_integration.py _two_phase_send TokensTransferred.memo
+        routers/teg_integration.py record_two_phase_success CrossFrameTransferSettled.memo
+        routers/teg_integration.py record_two_phase_success TokensTransferred.memo
         routers/teg_integration.py _fund_agent_from_treasury_internal TokensTransferred.memo
         routers/teg_integration.py _fx_route_1to1_2pc TokensTransferred.memo
         routers/teg_integration.py fx_route_hop TokensTransferred.memo
@@ -419,6 +421,10 @@ MEANT = {
         routers/fiat_onramp.py provider_webhook FiatProviderSignatureFailed.idempotency_key
         routers/fiat_onramp.py provider_webhook FiatProviderSignatureFailed.payment_provider
         routers/reputation_signal.py submit_reputation_signal ReputationChanged.reason
+        routers/teg_integration.py _fx_cross_currency_swap FxSwapRefunded.idempotency_key
+        routers/teg_integration.py _fx_cross_currency_swap FxSwapRefunded.swap_id
+        routers/teg_integration.py _fx_cross_currency_swap FxSwapSettled.idempotency_key
+        routers/teg_integration.py _fx_cross_currency_swap FxSwapSettled.swap_id
         routers/teg_integration.py apply_reputation_signal ReputationChanged.reason
         services/diagnostics/actions.py run_action CommandCenterAction.summary
         services/dispute_correction.py _tell_ledger_reputation ReputationChanged.reason

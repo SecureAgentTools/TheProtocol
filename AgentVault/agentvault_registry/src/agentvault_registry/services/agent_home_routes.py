@@ -11,6 +11,9 @@ How a route asks is said by `via`, and the test checks it against the code: `req
 and `origin` (the handler asks through a function named in `through="<module under agentvault_registry>:<function>"`: the handler must reach that function
 within three calls, and the function must reach a call into services/agent_home within three calls), `rule` (the door has a rule of its own, which is not the
 function's question: `through` names the functions of that rule, the handler must reach each within three calls, and `why` says in a sentence what the rule is).
+
+A door that also answers a registry of a partner network has a second branch the marker does not speak for: it stands in PARTNER_BRANCHES below, and the
+test finds a door that asks for a partner caller and is not listed there.
 """
 from __future__ import annotations
 
@@ -41,6 +44,24 @@ PROBE_WHY = "the source must be one of this registry's own active canary or prob
 # the doors that carry an agent's name behind a login of their own (no gate of ours finds them): (METHOD, path) -> why
 HAND_DOORS: Dict[Route, str] = {
     ("POST", "/api/v1/oauth/token/exchange"): "RFC 8693 exchange: the client logs in with its own id and secret; the agent in the subject token must live at the registry of the trust row, never here",
+}
+
+# V0688 89-AH: doors that also answer a registry of a partner network. What their marker says (`require`) is true of the branch for a registry of this
+# network. The partner branch does not call services/agent_home, which refuses a partner's registry everywhere but the audit lane: its rule is a placing
+# by this registry's own records and the treaty, and it is the same in every AGENT_HOME_MODE. (METHOD, path) -> (the functions of that rule, the rule)
+PARTNER_BRANCHES: Dict[Route, Tuple[Tuple[str, ...], str]] = {
+    ("POST", "/api/v1/federation/contract-command"): (
+        ("services.contract_cross_root:speaks_for", "services.contract_cross_root:addressed_to"),
+        "the actor is the contract's provider and of the caller's own trust domain, and the contract records the caller's host as the provider's home"),
+    ("POST", "/api/v1/federation/guild/orders/{oid}/bid"): (
+        ("services.guild_cross_root:admit_bid",),
+        "bidder and payee are of the caller's own trust domain, and the bid names no agent and no organization of this registry"),
+    ("POST", "/api/v1/federation/guild/orders/{oid}/submit"): (
+        ("services.guild_cross_root:speaks_for",),
+        "the worker is of the caller's own trust domain and is the worker the order was awarded to"),
+    ("POST", "/api/v1/federation/guild/work-credential"): (
+        ("services.guild_cross_root:speaks_for",),
+        "the poster is of the caller's own trust domain, and the host's address is the one this registry holds for the caller, never the request's"),
 }
 
 # the routes behind the gate that need no answer about whose agent a DID is: (METHOD, path) -> why (filled below, one line each)

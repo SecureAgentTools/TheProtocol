@@ -2,6 +2,7 @@
 
 from .db_session import (
     get_db,
+    open_session,
     init_db,
     SessionLocal,
     engine,
@@ -13,6 +14,7 @@ from .models import Base, TEGTransaction as Transaction, TransactionType, CrossT
 
 __all__ = [
     "get_db",
+    "open_session",
     "init_db",
     "SessionLocal",
     "engine",

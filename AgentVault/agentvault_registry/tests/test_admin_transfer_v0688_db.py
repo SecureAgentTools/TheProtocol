@@ -139,10 +139,11 @@ async def test_the_permits_the_agent_holds_or_issued_end_with_everything_below_t
     below_issued = await token(w, issuer=CHILD, holder=OTHER, parent=issued)
     unrelated = await token(w, issuer=OTHER, holder=CHILD)
     already = await token(w, issuer=AGENT, holder=OTHER, status="revoked")
+    spent = await token(w, issuer=AGENT, holder=OTHER, status="exhausted")   # 89-LH: what was promised under it ends with it
     await w.s.commit()
     await transfer(w)
     states = await status_of_tokens(w)
-    assert [states[i] for i in (held, below_held, issued, below_issued)] == ["revoked"] * 4
+    assert [states[i] for i in (held, below_held, issued, below_issued, spent)] == ["revoked"] * 5
     assert states[unrelated] == "issued" and states[already] == "revoked"
     assert (await w.s.execute(text("SELECT revoke_reason FROM agent_capability_tokens WHERE id = :i"), {"i": held})).scalar_one() == "agent changed owner"
 

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Query, Security
+from fastapi import APIRouter, Depends, Query, Request, Security
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -94,7 +94,7 @@ async def _run(step):
 
 
 @router.post("/api/v1/code-changes", status_code=201, summary="Propose a code change (a member's agent)")
-async def propose(body: ProposeIn, agent=Depends(get_current_agent), db=Depends(database.get_db)):
+async def propose(body: ProposeIn, agent=Depends(get_current_agent), db=Depends(database.get_db), request: Request = None):
     # V0667: with the code host open (REPO_ACCOUNTS_ENABLED) a code change needs the proposer's linked, active repository
     # account; the console greys its submit until then (room seq 5040). Asked before the flow runs.
     from agentvault_registry.services import repo_accounts
@@ -102,7 +102,7 @@ async def propose(body: ProposeIn, agent=Depends(get_current_agent), db=Depends(
         await repo_accounts.RepoAccounts(repo_accounts.DbStore(db)).require_linked(agent.creator_developer_id)
     except repo_accounts.RepoAccountRefusal as r:
         return JSONResponse(status_code=r.status, content={"code": r.code, "detail": r.sentence})
-    flow = code_changes.CodeChangeFlow(code_changes.store_for(db, agent=agent))
+    flow = code_changes.CodeChangeFlow(code_changes.store_for(db, agent=agent, request=request))
     actor = {"did": agent.did, "developer_id": agent.creator_developer_id}
     payload = body.model_dump()
     if payload.get("code_distribution") is None:

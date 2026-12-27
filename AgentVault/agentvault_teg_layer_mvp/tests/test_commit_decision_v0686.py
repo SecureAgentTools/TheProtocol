@@ -6,7 +6,7 @@ transfer without a debit moved nothing only when nobody was told to commit it: t
   kept first   the decision is written, together with the debit (V0688 88-OS), before the far TEG is asked; when it cannot be
                written, nothing is committed
   only once    a transfer that was ended while the far TEG prepared (the sweep returned its funds) is not committed any more
-  it stays     a transfer that broke off while both sides committed keeps its decision when the sweep or an error ends its record
+  it stays     a decided transfer is never ended: neither the sweep nor an error ends its record, the repeat carries it out (89-HC)
   told         the read by memo says `commit_decided` for every state of a record, a record of an earlier release included, and `confirmed`
                only for a transfer that both TEGs said they had committed: a debit alone says nothing about the far one
 
@@ -40,6 +40,7 @@ class Stand:
 
     def __enter__(self):
         legs.reset()
+        STORE._since = None                  # a fresh database: the ledger's note of its repeat (89-HC) is read anew
         self.kept = [(legs.FACTORY, "far", legs.FACTORY.far), (legs.PROTOCOL, "_complete_transfer", legs.PROTOCOL._complete_transfer),
                      (legs.COORD, "_commit_all_participants", legs.COORD._commit_all_participants), (STORE, "_db_factory", STORE._db_factory)]
         self.client = TestClient(legs.APP)
@@ -99,8 +100,14 @@ def test_a_transfer_that_went_through_was_decided():
         assert legs.balance(legs.SENDER) == (Decimal("90"), Decimal("0"))
 
 
-def test_a_transfer_that_broke_off_while_both_sides_committed_keeps_its_decision():
-    """A record as a release before V0688 88-OS could leave it: decided, the debit not written. The sweep ends it and keeps the word."""
+def repeat():
+    """The repeat of open commits (89-HC), with no wait."""
+    return [r.transfer_id for r in asyncio.run(legs.COORD.finish_open_commits(older_than_s=0))]
+
+
+def test_a_record_decided_without_its_debit_is_carried_out_not_ended():
+    """A record as a release before V0688 88-OS could leave it: decided, the debit not written. The sweep leaves it alone (89-HC:
+    until then it ended it as failed), the repeat books the debit and asks the far TEG."""
     with Stand():
         now = datetime.now(timezone.utc)
         db = legs.SessionLocal()
@@ -111,12 +118,17 @@ def test_a_transfer_that_broke_off_while_both_sides_committed_keeps_its_decision
         db.commit()
         db.close()
         assert record("cd-broke") == ("committed", True, False, [])
-        assert sweep("cd-broke")["resumed"] == 1
-        assert record("cd-broke") == ("failed", True, False, []), "the far TEG may have credited it: that is still told"
+        stats = sweep("cd-broke")
+        assert (stats["checked"], stats["resumed"], stats["aborted"]) == (0, 0, 0), stats
+        assert record("cd-broke") == ("committed", True, False, [])
+        assert repeat() == ["cd-broke"]
+        assert record("cd-broke") == ("completed", True, True, ["cd-broke"])
+        assert asked("commit") == [("commit", "cd-broke")], legs.FACTORY.far.calls
+        assert legs.balance(legs.SENDER) == (Decimal("90"), Decimal("0"))
 
 
 def test_a_debit_whose_credit_the_far_teg_did_not_confirm_is_told_as_that():
-    """The sender's record is completed by the debit itself, and no sweep takes it up any more."""
+    """The sender's record is completed by the debit itself. No sweep takes it up; the repeat does (89-HC)."""
     with Stand() as s:
         class Silent(legs.FarTEG):
             async def commit_transfer(self, *a, **kw):
@@ -129,6 +141,29 @@ def test_a_debit_whose_credit_the_far_teg_did_not_confirm_is_told_as_that():
         stats = sweep("cd-half")
         assert (stats["resumed"], stats["aborted"]) == (0, 0), stats
         assert record("cd-half") == ("completed", True, False, ["cd-half"])
+        legs.FACTORY.far = legs.FarTEG()
+        assert repeat() == ["cd-half"]
+        assert record("cd-half") == ("completed", True, True, ["cd-half"])
+        assert legs.balance(legs.SENDER) == (Decimal("90"), Decimal("0")), "debited once"
+
+
+def test_the_route_asked_again_finishes_the_transfer_before_it_calls_it_completed():
+    """The route answers a retry from its own row before the coordinator is asked (82-SM): the same rule holds there."""
+    with Stand() as s:
+        class Silent(legs.FarTEG):
+            async def commit_transfer(self, *a, **kw):
+                raise RuntimeError("no answer")
+        legs.FACTORY.far = Silent()
+        assert s.send("cd-again").status_code == 400
+        res = s.send("cd-again")
+        assert res.status_code == 400 and "goes on asking" in res.text, (res.status_code, res.text[:200])
+        assert record("cd-again") == ("completed", True, False, ["cd-again"])
+        legs.FACTORY.far = legs.FarTEG()
+        res = s.send("cd-again")
+        assert res.status_code == 200 and res.json()["success"], (res.status_code, res.text[:200])
+        assert record("cd-again") == ("completed", True, True, ["cd-again"])
+        assert asked("prepare") == [] and asked("commit") == [("commit", "cd-again")], legs.FACTORY.far.calls
+        assert legs.balance(legs.SENDER) == (Decimal("90"), Decimal("0")), "debited once"
 
 
 def test_a_decision_that_cannot_be_kept_commits_nothing():
@@ -209,8 +244,9 @@ def test_the_read_says_for_every_record_whether_anyone_was_told_to_commit():
 
 TESTS = [
     test_a_transfer_that_went_through_was_decided,
-    test_a_transfer_that_broke_off_while_both_sides_committed_keeps_its_decision,
+    test_a_record_decided_without_its_debit_is_carried_out_not_ended,
     test_a_debit_whose_credit_the_far_teg_did_not_confirm_is_told_as_that,
+    test_the_route_asked_again_finishes_the_transfer_before_it_calls_it_completed,
     test_a_decision_that_cannot_be_kept_commits_nothing,
     test_a_transfer_that_was_ended_while_the_far_teg_prepared_is_not_committed,
     test_an_error_after_the_decision_does_not_hide_it,

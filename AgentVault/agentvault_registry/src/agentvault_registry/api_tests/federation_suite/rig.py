@@ -310,6 +310,28 @@ class PreconditionUnmet(Exception):
 # fifth spelling is how a rename half-lands.
 FED_AGENT_A = os.getenv("API_TEST_FED_AGENT_A", "sandbox-a-fed-test-agent")
 FED_AGENT_B = os.getenv("API_TEST_FED_AGENT_B", "sandbox-b-fed-test-agent")
+# 89-MT4: the two long-running fixture agents register themselves under these names (identity-fabric/federation-test-agent).
+# The rows ABOUT them find them over their own registry's search, so a frame without a Docker socket measures them too.
+FED_AGENT_NAMES = {"A": "Federation Test Agent (a)", "B": "Federation Test Agent (b)"}
+
+
+async def registered_fixture_agent(rig, side: str) -> str:
+    """The DID of the side's long-running fixture agent as its registry's search answers it (the newest of that name).
+
+    "" when the tier declares one (API_TEST_FED_AGENT_<side>) and the search has none: the caller's failure. A tier that
+    declares none and has none is a precondition. An answer with no list of agents is a failed search, never "none"."""
+    name, declared = FED_AGENT_NAMES[side], f"API_TEST_FED_AGENT_{side}"
+    r = await rig.mcp(f"sandbox-{side}").call("discoverAgents", {"query": name, "limit": 50})
+    agents = r.get("agents") if isinstance(r, dict) else None
+    if not isinstance(agents, list):
+        raise RuntimeError(f"discoverAgents on sandbox-{side} answered no list of agents: {str(r)[:160]}")
+    for a in agents:                                    # this registry's own first, newest first
+        if a.get("name") == name and not a.get("federated") and a.get("did"):
+            return str(a["did"])
+    if not os.getenv(declared):
+        raise PreconditionUnmet(f"this tier declares no fixture agent ({declared} is not set) and sandbox-{side} has "
+                                f"none named {name!r}")
+    return ""
 
 
 def container_exists_and_runs(name: str) -> tuple:

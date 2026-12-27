@@ -3051,6 +3051,17 @@ async def api_set_native_baseline(
     return {"ok": True, "frame": fid, "kind": kind, "entry": entry, "attestation_id": att_id}
 
 
+def _family_transit(row: Optional[dict]) -> Optional[float]:
+    """circulating - (issued - destroyed) of a network's ledgers, from the numbers its last cycle recorded: what moved
+    between this family of accounts and the outside, so 0 inside one network with its operators. None when the cycle could
+    not read them: no number is published for what was not measured (V0689 89-HC)."""
+    if not row or row.get("tokens_destroyed") is None:
+        return None
+    if not row.get("atomic_status") and row.get("status") in (None, "ERROR"):
+        return None
+    return round(float(row["total_circulating"]) - (float(row["tokens_issued"]) - float(row["tokens_destroyed"])), 9)
+
+
 @app.get("/metrics")
 async def metrics():
     """Prometheus-compatible metrics with per-frame labels."""
@@ -3076,6 +3087,17 @@ async def metrics():
         ad = r.get("atomic_delta") if r else None
         if ad is not None:
             lines.append(f'auditor_atomic_delta{{frame="{fid}"}} {ad}')
+
+    # V0689 89-HC: the transit of each network's family of accounts, which is 0 when every move inside it has both its sides.
+    # Every network, those read from their public audit too: a series of its own, so it is not one of the truth names.
+    lines.extend([
+        "# HELP auditor_family_transit circulating - (issued - destroyed) of a network's ledgers; 0 inside one network, a move under way shows briefly",
+        "# TYPE auditor_family_transit gauge",
+    ])
+    for f in FRAMES:
+        value = _family_transit(latest_results.get(f["id"]))
+        if value is not None:
+            lines.append(f'auditor_family_transit{{frame="{f["id"]}"}} {value}')
 
     lines.extend([
         "# HELP auditor_status Truth supply invariant status (1=OK, 0=BREACH/ERROR)",

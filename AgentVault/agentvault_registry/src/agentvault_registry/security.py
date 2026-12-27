@@ -8,7 +8,7 @@ import uuid
 # --- ADDED: Imports for JWT and datetime ---
 from datetime import datetime, timedelta, timezone
 # --- MODIFIED: Added Optional, Any, List ---
-from typing import Optional, Any, List, Tuple
+from typing import TYPE_CHECKING, Optional, Any, List, Tuple
 # --- END MODIFIED ---
 import jwt  # PyJWT (§DEPS: python-jose is gone)
 from jwt import PyJWTError as JWTError
@@ -47,6 +47,9 @@ from agentvault_registry.config import settings
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 # --- END ADDED ---
 
+
+if TYPE_CHECKING:
+    from agentvault_registry.services.spend_taken import Taken
 
 logger = logging.getLogger(__name__)
 
@@ -290,18 +293,35 @@ def owner_session_token_minutes() -> int:
         return 30
 
 
+def credential_epoch_of(agent: Any) -> int:
+    """The agent's credential epoch as a number: the counter that goes up when its own key is released, when its owner changes and when it is
+    signed out everywhere (V0689 89-SO); 0 for an agent whose counter was never set."""
+    try:
+        return int(getattr(agent, "credential_epoch", None) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def create_owner_session_token(agent: Any, developer: Any) -> Tuple[str, int]:
     """§FEFRAME W3 (V0504): an agent token minted from the OWNER's signed-in session (no client secret). The claims
     /auth/agent/token issues (sub = the DID, type = agent, agent_id), so every agent-tier route admits it unchanged, plus
     `via: owner`, the owner's developer id and token_version, so `owner_token_refusal` ends it the moment that session's
-    authority ends. Returns (token, lifetime in seconds)."""
+    authority ends. V0689 89-SO: and `ce`, the agent's credential epoch at the mint, so the same call ends it when the agent is signed
+    out everywhere (or its key is released, or its owner changes: the one counter). Returns (token, lifetime in seconds)."""
     minutes = owner_session_token_minutes()
     token = create_access_token(
         data={"sub": agent.did, "type": "agent", "agent_id": str(agent.id), "via": "owner",
-              "owner": str(developer.id), "owner_tv": int(getattr(developer, "token_version", 0) or 0)},
+              "owner": str(developer.id), "owner_tv": int(getattr(developer, "token_version", 0) or 0),
+              "ce": credential_epoch_of(agent)},
         expires_delta=timedelta(minutes=minutes),
     )
     return token, minutes * 60
+
+
+# V0689 89-SO: the one sentence a token that the credential counter ended gets, true for each cause (a reset or rotation moves the fingerprint of
+# the stored secret; a key release, an owner change and a sign-out everywhere move the counter), whichever token it is
+AGENT_SIGNED_OUT = ("this token ended: the agent's credentials were reset or rotated, its own key was released, or it was signed out everywhere "
+                    "after the token was issued; sign in again")
 
 
 async def owner_token_refusal(db: AsyncSession, claims: Any, agent: Any) -> Optional[str]:
@@ -321,6 +341,13 @@ async def owner_token_refusal(db: AsyncSession, claims: Any, agent: Any) -> Opti
         return "the token's owner claims are malformed"
     if agent is None or getattr(agent, "creator_developer_id", None) != owner_id:
         return "the agent no longer belongs to the developer who minted this token"
+    if claims.get("ce") is not None:                  # V0689 89-SO: a token minted before the counter was part of it is not asked
+        try:
+            minted_at = int(claims.get("ce"))
+        except (TypeError, ValueError):
+            return "the token's owner claims are malformed"
+        if minted_at != credential_epoch_of(agent):
+            return AGENT_SIGNED_OUT
     row = (await db.execute(
         select(models.Developer.token_version, models.Developer.is_suspended, models.Developer.deleted_at,
                models.Developer.deletion_status).where(models.Developer.id == owner_id)
@@ -355,13 +382,20 @@ def agent_credential_version(agent: Any) -> Optional[str]:
 
     V0688 87-KS: an agent may also sign in with its own key, and its owner's release of that key ends its tokens the same way
     while the client secret stays as it is: `credential_epoch` goes up then, and is part of the fingerprint from that moment
-    on. An agent that never had a key released has none, and its fingerprint is what it was."""
+    on. An agent that never had a key released has none, and its fingerprint is what it was.
+
+    V0689 89-SO: the same counter goes up when the owner signs the agent out everywhere (POST /onboard/agents/{did}/sign-out-everywhere)."""
     stored = getattr(agent, "hashed_client_secret", None)
-    if not stored:
-        return None
     epoch = getattr(agent, "credential_epoch", None)
-    return hmac.new(SECRET_KEY.encode(), b"agent-credential\x00" + str(stored).encode()
-                    + (b"" if epoch is None else b"\x00" + str(epoch).encode()), hashlib.sha256).hexdigest()[:32]
+    tail = b"" if epoch is None else b"\x00" + str(epoch).encode()
+    if not stored:
+        # V0689 89-SO: an agent with no stored secret is signed out the same way. Its fingerprint is of its name (a prefix of its own, so it
+        # never equals one of an agent with a secret) and moves with the counter; a token it holds from before carries no `cv` and is not asked.
+        did = getattr(agent, "did", None)
+        if not did:
+            return None
+        return hmac.new(SECRET_KEY.encode(), b"agent-credential-open\x00" + str(did).encode() + tail, hashlib.sha256).hexdigest()[:32]
+    return hmac.new(SECRET_KEY.encode(), b"agent-credential\x00" + str(stored).encode() + tail, hashlib.sha256).hexdigest()[:32]
 
 
 def agent_token_claims(agent: Any, **extra: Any) -> dict:
@@ -420,7 +454,7 @@ async def agent_token_refusal(db: AsyncSession, claims: Any, agent: Any) -> Opti
     if isinstance(claims, dict) and claims.get("cv") is not None:
         current = agent_credential_version(agent) if agent is not None else None
         if current is None or not hmac.compare_digest(str(claims.get("cv")), current):
-            return "the agent's credentials were reset after this token was issued; sign in with the new credentials"
+            return AGENT_SIGNED_OUT
     return await owner_token_refusal(db, claims, agent)
 
 
@@ -1493,7 +1527,9 @@ def require_agent_permission(permission: str):
         dmode = agent_delegation_mode()
         cap_token = request.headers.get("X-Capability-Token")
         cap = None
-        if cap_token and cap_token.startswith("att_") and dmode != "off":
+        if cap_token and not cap_token.startswith("att_") and dmode != "off":
+            _permit_refused(dmode, agent_did, permission, "unknown_form")   # 89-LH: never run on the caller's own rights
+        elif cap_token and dmode != "off":
             try:
                 from agentvault_registry.agent_delegation import resolve_capability
                 cap, cap_reason = await resolve_capability(db, cap_token, agent_did)
@@ -1552,24 +1588,102 @@ def require_agent_permission(permission: str):
     return _check
 
 
+def _permit_refused(dmode: str, agent_did: str, where: str, why: str) -> None:
+    """A presented permit that is not honoured: 403 under enforce, written down in shadow."""
+    logger.warning("[IRONKEY-L4] mode=%s did=%s at=%s decision=CAP-DENY reason=%s", dmode, agent_did, where, why)
+    if dmode == "enforce":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Capability token rejected: {why}")
+
+
+async def read_presented_permit(db: "AsyncSession", request: Optional[Request], agent_did: str, permission: str) -> None:
+    """89-LH: what require_agent_permission does with a presented permit, for a door that signs the agent in without a
+    permission and takes units: resolved for this holder, asked for ``permission``, and left on the request for the spend
+    gate. A permit that does not resolve, or does not carry it, is refused; without one the caller is itself."""
+    from agentvault_registry.agent_authz import agent_delegation_mode, agent_rbac_mode
+    if request is None or agent_rbac_mode() == "off":
+        return
+    dmode = agent_delegation_mode()
+    token = request.headers.get("X-Capability-Token")
+    if dmode == "off" or not token or getattr(request.state, "ironkey_capability", None) is not None:
+        return
+    cap, why = None, "unknown_form"
+    if token.startswith("att_"):
+        try:
+            from agentvault_registry.agent_delegation import resolve_capability
+            cap, why = await resolve_capability(db, token, agent_did)
+        except Exception as exc:  # noqa: BLE001  never a 500, and never the caller's own rights
+            logger.warning("[IRONKEY-L4] capability resolve failed did=%s: %r", agent_did, exc)
+            cap, why = None, "resolver_error"
+    if cap is not None and permission not in cap["permissions"]:
+        from agentvault_registry.agent_delegation import note_capability_misuse
+        await note_capability_misuse(db, cap["id"], "permission_outside_caveats", actor_did=agent_did)
+        cap, why = None, f"it does not carry {permission}"
+    if cap is None:
+        _permit_refused(dmode, agent_did, permission, why)
+        return
+    request.state.ironkey_capability = cap
+
+
+def permit_listings_refuse(request: Optional[Request], *names: str) -> None:
+    """89-LH: a permit that names listings trades those alone. ``names``: the listing's id and symbol, or what was asked
+    for where the market is another registry's."""
+    cap = getattr(getattr(request, "state", None), "ironkey_capability", None)
+    only = ((cap or {}).get("caveats") or {}).get("resources_listings") if isinstance(cap, dict) else None
+    if not only:
+        return
+    from agentvault_registry.agent_authz import agent_delegation_mode
+    dmode = agent_delegation_mode()
+    if dmode == "off":
+        return
+    if {str(n).strip().lower() for n in names if n} & {str(o).strip().lower() for o in only}:
+        return
+    logger.warning("[IRONKEY-L4] mode=%s decision=LISTING-DENY cap=%s listing=%s", dmode, cap.get("id"), names[-1:])
+    if dmode == "enforce":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail=f"Capability caveat violation: this permit trades only {only}")
+
+
+# What a commitment says when its receiver is not named yet: a market order, a bounty on the board (89-LH).
+NO_COUNTERPARTY: Optional[str] = None
+# 89-LH: the receiver is chosen after this commitment (a Guild order's winner, an open offer's accepter): the gate asks
+# everything else now, and spend_receiver_refusal asks about the receiver when there is one
+RECEIVER_LATER = "receiver:later"
+
+
 async def enforce_agent_spend(
     db: "AsyncSession",
     agent_did: str,
     amount,
     *,
-    currency: Optional[str] = None,
-    counterparty_did: Optional[str] = None,
-    same_registry: Optional[bool] = None,
-    request: Optional[Request] = None,
+    currency: Optional[str],
+    counterparty_did: Optional[str],
+    same_registry: Optional[bool],
+    request: Optional[Request],
     pack_kind: str = "payment",
-) -> None:
+    approval_used: bool = False,
+) -> Optional["Taken"]:
     """IRONKEY L2 — call PRE-escrow in a money endpoint body to apply the spend policy.
+
+    Every door that takes units from an agent asks it once per commitment, before a row is written or a unit moves, and says
+    all four: the currency, the receiver (NO_COUNTERPARTY where none is named yet), whether it stays on this registry (None
+    where it may not) and the request, so that a presented permit binds. None of them has a default: a door that forgets
+    one does not start. The commitment asks everything; its settlement asks nothing new (89-LH).
+
+    The hard limits are asked first, all of them (the policy, the organization's ceiling, a helper's limits), then the
+    approval, and only the payment that passes is counted in the hour and in the day and debits a capability's budget.
+    The agent whose wallet pays is found here (a hand that presents its anchored birth token pays from an ancestor's): its
+    policy, its organization's ceiling and pack hold as well, and its hour and day count too; its approval threshold refuses.
+
+    Returns what the payment that passes took (services/spend_taken.Taken), None where nothing was taken. It rides the
+    caller's transaction: a door commits before it calls the ledger, so that it stands whatever happens to the request,
+    and gives it back (spend_taken.give_back) when it learns that nothing moved.
+    `approval_used` (V0689 89-NT): a repeat of a send that passed this gate and may have moved. What the first send took
+    stands, so nothing is taken or counted again and no approval is asked; the limits that count nothing are asked as before.
 
     Respects ``AGENT_RBAC_MODE``: ``off`` → no-op; ``shadow`` → log a would-deny but
     proceed; ``enforce`` → raise 403 on violation. Δ-safe (fires before any mover/escrow;
-    a denial has no ledger footprint). Both exposure axes are live: per-tx, and the
-    rolling-24h daily cap via the velocity_snapshot materialization (which only covers
-    completed hours — the current hour lags by up to ~1h, R-2 known limitation).
+    a denial has no ledger footprint). The day is what the agent committed itself to in the last 24 hours, one row per
+    payment that passed (agent_spend_admitted).
     """
     # V0673 73-P2: the organization's compliance pack holds a payment (pack_kind "contract": a contract's total) at or above its enforced
     # approval threshold until a consumed approval for exactly this act (services/pack_rules.hold_payment). Its own switch
@@ -1578,47 +1692,36 @@ async def enforce_agent_spend(
     from agentvault_registry.services import pack_rules
     await pack_rules.hold_payment(db, payer_did=agent_did, amount=amount, currency=currency, counterparty=counterparty_did, kind=pack_kind,
                                  same_registry=same_registry)
-    from agentvault_registry.agent_authz import agent_rbac_mode, check_spend_policy
+    wallet_did = await _paying_wallet(db, agent_did, request)
+    if wallet_did != agent_did:
+        await _wallet_pack_hold(db, agent_did, wallet_did, amount=amount, currency=currency, counterparty=counterparty_did,
+                                kind=pack_kind, same_registry=same_registry)
+    from agentvault_registry.agent_authz import agent_rbac_mode, check_spend_policy, count_in_windows, hour_bucket, uncount_windows
+    from agentvault_registry.services import spend_taken
     mode = agent_rbac_mode()
     if mode == "off":
-        return
+        return None
+    taken = spend_taken.Taken()
+    payers = [agent_did] if wallet_did == agent_did else [agent_did, wallet_did]
+    windows: list = []                     # the hours' windows this payment falls in, counted once, when it passes
+    receiver_later = counterparty_did == RECEIVER_LATER
+    if receiver_later:
+        counterparty_did = NO_COUNTERPARTY
     try:
         allowed, reason = await check_spend_policy(
-            db, agent_did, amount, currency=currency,
-            counterparty_did=counterparty_did, same_registry=same_registry,
+            db, agent_did, amount, currency=currency, receiver_later=receiver_later,
+            counterparty_did=counterparty_did, same_registry=same_registry, repeat=approval_used, windows=windows,
         )
     except Exception as exc:  # never 500 a money path over an authz read, and never pass one under enforce
         _authz_read_failed("spend policy", mode, agent_did, exc)  # raises under enforce
-        return  # shadow: observed and allowed
-    if not allowed:
-        # ── B3 (RBAC plan): the approval threshold PARKS instead of dead-ending ──
-        # Only the require_approval_above deny becomes a step-up: an APPROVED matching
-        # ask is consumed atomically and the spend proceeds (still subject to the org
-        # ceiling below); otherwise a pending ask is created/pushed and the deny reason
-        # becomes actionable (`approval_pending:<id>`). Runs on an isolated session so
-        # the 403 cannot roll the parked row away; any step-up failure degrades to the
-        # original hard deny. Enforce-mode only — shadow keeps observing.
-        if mode == "enforce" and str(reason or "").startswith("denied_above_approval_threshold"):
-            try:
-                from agentvault_registry.services.spend_approvals import step_up
-                verdict = await step_up(
-                    agent_did=agent_did, amount=amount, currency=currency,
-                    counterparty_did=counterparty_did, policy_reason=str(reason),
-                )
-            except Exception:  # noqa: BLE001 — never 500 a money path over the queue
-                verdict = None
-            if verdict is not None and verdict.allowed:
-                logger.info(
-                    "[AGENT-RBAC] mode=%s did=%s decision=SPEND-APPROVED-STEPUP amount=%s %s",
-                    mode, agent_did, amount, verdict.reason,
-                )
-                allowed = True
-            elif verdict is not None:
-                reason = verdict.reason
-    if not allowed:
+        return None  # shadow: observed and allowed
+    threshold = None                       # the approval this payment needs, asked after every hard limit
+    debit = None                           # (capability id, amount, what is left, its refusal), taken by the payment that passes
+
+    async def _deny(why: str, said: Optional[str] = None) -> None:
         logger.warning(
             "[AGENT-RBAC] mode=%s did=%s decision=SPEND-DENY amount=%s reason=%s",
-            mode, agent_did, amount, reason,
+            mode, agent_did, amount, why,
         )
         try:  # B1 — durable denial row (best-effort)
             from agentvault_registry.services.admin_audit import log_ironkey_action
@@ -1626,15 +1729,37 @@ async def enforce_agent_spend(
                 db, action="spend_deny", actor_type="agent", actor_id=agent_did,
                 target_type="spend", target_id=str(amount),
                 outcome="deny", severity="warning",
-                details={"mode": mode, "reason": str(reason), "currency": currency},
+                details={"mode": mode, "reason": str(why), "currency": currency},
             )
         except Exception:  # noqa: BLE001
             pass
         if mode == "enforce":
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Agent spend policy violation: {reason}",
+                detail=said or ("This agent may pay only the receivers its owner named, and this payment has none yet."
+                                if why == "counterparty_not_named_yet" else f"Agent spend policy violation: {why}"),
             )
+
+    if not allowed:
+        if str(reason or "").startswith("denied_above_approval_threshold"):
+            threshold = str(reason)
+        else:
+            await _deny(reason)
+
+    def _wallet_says(what: str) -> str:
+        return f"This agent spends from {wallet_did}, and that wallet could not settle this payment: {what}."
+
+    if wallet_did != agent_did:   # the wallet's own limits: the helper's say nothing about what its owner allows the wallet
+        try:
+            w_allowed, w_reason = await check_spend_policy(
+                db, wallet_did, amount, currency=currency, receiver_later=receiver_later,
+                counterparty_did=counterparty_did, same_registry=same_registry, repeat=approval_used, windows=windows,
+            )
+        except Exception as exc:  # never 500 a money path over an authz read, and never pass one under enforce
+            _authz_read_failed("spend policy", mode, wallet_did, exc)
+            w_allowed, w_reason = True, None
+        if not w_allowed:
+            await _deny(f"wallet:{w_reason}", _wallet_says(f"its own spend policy refuses it ({w_reason})"))
 
     # ── Track A5 (RBAC plan): ORG spend ceiling — tighten-only, frame-LOCAL ────────
     # An org caps every agent it OWNS (agents.organization_id — membership-based, so
@@ -1643,13 +1768,15 @@ async def enforce_agent_spend(
     # above; the org ceiling denies ADDITIONALLY here. One seam ⇒ all 10 spend sites.
     # Deny-only, pre-escrow → Δ-safe. A read error refuses under enforce with a 503 and is observed in shadow
     # (§SECFIX-1; it failed open before). get_org_settings rides its own SAVEPOINT.
-    try:
-        from agentvault_registry.services.org_policy import get_org_settings, org_spend_ceiling
-        _org_ceiling = org_spend_ceiling(await get_org_settings(db, agent_did))
-    except Exception as exc:  # noqa: BLE001
-        _authz_read_failed("org ceiling", mode, agent_did, exc)  # raises under enforce
-        _org_ceiling = None
-    if _org_ceiling is not None:
+    for payer in payers:
+        try:
+            from agentvault_registry.services.org_policy import get_org_settings, org_spend_ceiling
+            _org_ceiling = org_spend_ceiling(await get_org_settings(db, payer))
+        except Exception as exc:  # noqa: BLE001
+            _authz_read_failed("org ceiling", mode, payer, exc)  # raises under enforce
+            _org_ceiling = None
+        if _org_ceiling is None:
+            continue
         from decimal import Decimal as _OD, InvalidOperation as _OIE
         try:
             _over = _OD(str(amount)) > _OD(str(_org_ceiling))
@@ -1658,12 +1785,12 @@ async def enforce_agent_spend(
         if _over:
             logger.warning(
                 "[AGENT-RBAC] mode=%s did=%s decision=ORG-CEILING-DENY amount=%s ceiling=%s",
-                mode, agent_did, amount, _org_ceiling,
+                mode, payer, amount, _org_ceiling,
             )
             try:  # B1 — durable denial row (best-effort)
                 from agentvault_registry.services.admin_audit import log_ironkey_action
                 await log_ironkey_action(
-                    db, action="org_ceiling_deny", actor_type="agent", actor_id=agent_did,
+                    db, action="org_ceiling_deny", actor_type="agent", actor_id=payer,
                     target_type="spend", target_id=str(amount),
                     outcome="deny", severity="warning",
                     details={"mode": mode, "ceiling": float(_org_ceiling)},
@@ -1673,7 +1800,8 @@ async def enforce_agent_spend(
             if mode == "enforce":
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Org spend ceiling exceeded: {amount} > {_org_ceiling}",
+                    detail=(f"Org spend ceiling exceeded: {amount} > {_org_ceiling}" if payer == agent_did
+                            else _wallet_says(f"its organization's spend ceiling ({_org_ceiling}) is below {amount}")),
                 )
 
     # ── IRONKEY xreg delegation caveat enforcement (DEBUG-2026-07-18 finding#2 FULL) ──
@@ -1752,7 +1880,11 @@ async def enforce_agent_spend(
             _xrate = cav.get("rate_per_hour")
             if _xrate is not None and _xcred_id is not None:
                 from agentvault_registry.agent_authz import spend_rate_exceeded as _xr_exceeded
-                _xover = await _xr_exceeded(f"xcred:{_xcred_id}", int(_xrate))
+                _xover = None if approval_used else await _xr_exceeded(f"xcred:{_xcred_id}", int(_xrate), count=False)
+                if approval_used:
+                    _xover = False
+                else:
+                    windows.append((f"xcred:{_xcred_id}", int(_xrate)))
                 # issuer-set bound → fail CLOSED like the att_-token rate (None = unverifiable)
                 if _xover is None or _xover:
                     _why = "rate window unavailable" if _xover is None else f"over {_xrate} attempts this hour"
@@ -1773,6 +1905,12 @@ async def enforce_agent_spend(
     # NOTE: the explicit /agents/capabilities/consume endpoint also debits — a client doing
     # both double-counts, which errs in the conservative (tighter-budget) direction.
     cap = getattr(getattr(request, "state", None), "ironkey_capability", None) if request is not None else None
+    if cap is None and getattr(request, "headers", None) is not None and request.headers.get("X-Capability-Token"):
+        # 89-LH: a permit was presented where nothing read it: the payment would run on the agent's own rights
+        from agentvault_registry.agent_authz import agent_delegation_mode
+        _dmode = agent_delegation_mode()
+        if _dmode != "off":
+            _permit_refused(_dmode, agent_did, "spend", "it is not read here")
     if isinstance(cap, dict) and cap.get("id") is not None:
         from agentvault_registry.agent_authz import agent_delegation_mode
         dmode = agent_delegation_mode()
@@ -1838,26 +1976,28 @@ async def enforce_agent_spend(
                     await _cap_deny("geo_allow",
                                     f"registry {local_registry_name()} not in geo_allow {cgeo}",
                                     {"registry": local_registry_name(), "geo_allow": cgeo})
-            # ── B4: rate_per_hour — issuer-set attempts/hour bound, live Redis window.
-            # FAIL-CLOSED: an issuer's explicit bound must hold even through a Redis
-            # outage (contrast: the policy-side rate in check_spend_policy fails open —
-            # that one is the developer's own knob, availability-biased).
-            crate = ccav.get("rate_per_hour")
-            if crate is not None:
+            # ── B4: rate_per_hour; the issuer's bound on payments per clock hour, in a Redis window. Like the owner's own
+            # (check_spend_policy), it is read here and counted when the payment passes, and it refuses when the window
+            # cannot be read.
+            # A permit derived from one with such a bound counts in that window too (89-LH): siblings share their parent's hour.
+            hourly = cap.get("rates")
+            if hourly is None:
+                hourly = [(cap.get("id"), ccav["rate_per_hour"])] if ccav.get("rate_per_hour") is not None else []
+            for rid, crate in ([] if approval_used else hourly):
                 from agentvault_registry.agent_authz import spend_rate_exceeded
-                over = await spend_rate_exceeded(f"cap:{cap.get('id')}", int(crate))
+                windows.append((f"cap:{rid}", int(crate)))
+                over = await spend_rate_exceeded(f"cap:{rid}", int(crate), count=False)
                 if over is None:
                     await _cap_deny("rate_unavailable",
                                     "rate_per_hour bound could not be verified (window store unavailable)",
                                     {"rate_per_hour": str(crate)})
                 elif over:
                     await _cap_deny("rate_per_hour",
-                                    f"over {crate} spend attempts in the current hour",
+                                    f"over {crate} payments in the current hour",
                                     {"rate_per_hour": str(crate)})
+                if dmode != "enforce":
+                    windows.pop()   # observed only: this capability's window is not counted
             if dmode == "enforce":
-                # Atomic budget/uses admission+debit — rowcount 0 means a concurrent spend
-                # raced this one past the cap, or the token just exhausted. Rides the
-                # request txn: committed with the money leg, rolled back with a failure.
                 try:
                     _amt = _D(str(amount))
                 except (_IE, ValueError, TypeError):
@@ -1868,16 +2008,155 @@ async def enforce_agent_spend(
                 # §DOCSFIX D6-154: both live statuses, as the resolver reads them. /agents/capabilities/consume sets a
                 # token 'active', and matching only 'issued' refused such a token here as exhausted with its budget
                 # intact; the budget, the uses, the revocation and 'exhausted' still bind it.
-                debited = await db.execute(text(
-                    "UPDATE agent_capability_tokens "
-                    "SET budget_spent = budget_spent + :a, uses = uses + 1 "
-                    "WHERE id = :i AND status IN ('issued', 'active') AND revoked_at IS NULL "
-                    "AND (budget_total IS NULL OR budget_spent + :a <= budget_total) "
-                    "AND (max_uses IS NULL OR uses < max_uses)"
-                ), {"a": _amt, "i": cap["id"]})
-                if getattr(debited, "rowcount", 0) == 0:
-                    await _cap_deny("budget", "capability budget or uses exhausted",
-                                    {"budget_remaining": str(cap.get("budget_remaining"))})
+                # A hard limit too: what the resolver says is left is read before anybody is asked to approve (a token whose
+                # uses are spent is refused by the resolver itself); the atomic debit of the payment that passes decides.
+                left = cap.get("budget_remaining")
+                if approval_used:
+                    pass          # 89-LH: the first send's debit stands, and may have used up what was left
+                elif left is not None and _amt is not None and _amt > _D(str(left)):
+                    await _cap_deny("budget", "capability budget or uses exhausted", {"budget_remaining": str(left)})
+                else:
+                    debit = (cap["id"], _amt, left, _cap_deny)
+
+    # ── what the payment that passes writes, and the approval it needs ──────────────
+    async def _take() -> Optional[str]:
+        """What the payment that passes takes: one count in every window it falls in, one row in every day that is bounded
+        and the permit's debit (the rows ride the request's transaction). None, or why nothing of it was taken."""
+        if approval_used:      # the first send of this payment took it, and that stands
+            return None
+        # the owner's hour under shadow refuses nothing and is written down once, by the read above: it is counted when it fits
+        observed = [] if mode == "enforce" else [w for w in windows if w[0].startswith("pol:")]
+        counted = [w for w in windows if w not in observed]
+        point, hour = None, hour_bucket()
+        try:
+            why = await count_in_windows(counted, hour)
+            if why:
+                return why
+            if observed and await count_in_windows(observed, hour) is None:
+                counted += observed
+            point = await db.begin_nested()
+            rows, why = await spend_taken.take_day(db, payers, amount, refuse=mode == "enforce")
+            if not why and debit is not None:
+                # Atomic budget/uses admission+debit, against this permit and every one above it (89-LH): False means a
+                # concurrent spend raced this one past a cap, or a permit of the chain ended
+                from agentvault_registry.agent_delegation import debit_permit
+                if not await debit_permit(db, debit[0], debit[1]):
+                    why = "capability_exhausted"
+            if why:
+                await point.rollback()
+                await uncount_windows(counted, hour)
+                return why
+            await point.commit()
+        except Exception:  # noqa: BLE001  a lock's time limit, a lost connection: never a 500 with the hour already counted
+            logger.warning("[AGENT-RBAC] mode=%s did=%s: the payment could not be counted", mode, agent_did, exc_info=True)
+            if point is not None and point.is_active:
+                try:
+                    await point.rollback()
+                except Exception:  # noqa: BLE001
+                    logger.debug("[AGENT-RBAC] the savepoint was gone", exc_info=True)
+            await uncount_windows(counted, hour)
+            return "spend_unavailable" if mode == "enforce" else None
+        taken.permit = (debit[0], debit[1]) if debit is not None else None
+        taken.day, taken.windows, taken.hour = rows, counted, hour
+        return None
+
+    async def _refuse_taken(why: str) -> None:
+        if why == "spend_unavailable":
+            from agentvault_registry.services.payout_outcome import NO_FUNDS_MOVED
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=(
+                f"The payment could not be counted against its limits just now; try again {NO_FUNDS_MOVED}"))
+        if why == "capability_exhausted":
+            await debit[3]("budget", "capability budget or uses exhausted", {"budget_remaining": str(debit[2])})
+        else:
+            await _deny(why)
+
+    if threshold and approval_used:
+        logger.info("[AGENT-RBAC] mode=%s did=%s decision=SPEND-APPROVED-BEFORE amount=%s", mode, agent_did, amount)
+        threshold = None
+    if threshold and mode == "enforce":
+        # ── B3 (RBAC plan): the approval threshold PARKS instead of dead-ending ──
+        # An APPROVED matching ask is consumed atomically, together with what the payment takes (a window filled in the
+        # meantime leaves the approval as it is); otherwise a pending ask is created/pushed and the deny reason becomes
+        # actionable (`approval_pending:<id>`). Runs on an isolated session so the 403 cannot roll the parked row away;
+        # any step-up failure degrades to the original hard deny.
+        try:
+            from agentvault_registry.services.spend_approvals import step_up
+            verdict = await step_up(
+                agent_did=agent_did, amount=amount, currency=currency,
+                counterparty_did=counterparty_did, policy_reason=threshold, before_consume=_take,
+            )
+        except Exception:  # noqa: BLE001; never 500 a money path over the queue
+            verdict = None
+        if verdict is None:
+            await _deny(threshold)
+        elif not verdict.allowed:
+            await _refuse_taken(verdict.reason) if verdict.refused_by_limit else await _deny(verdict.reason)
+        else:
+            logger.info("[AGENT-RBAC] mode=%s did=%s decision=SPEND-APPROVED-STEPUP amount=%s %s",
+                        mode, agent_did, amount, verdict.reason)
+    else:
+        if threshold:
+            await _deny(threshold)   # shadow: observed
+        why = await _take()
+        if why:
+            await _refuse_taken(why)
+    return taken or None
+
+
+async def _paying_wallet(db: "AsyncSession", agent_did: str, request: Optional[Request]) -> str:
+    """The agent whose wallet pays: the caller itself, or for a hand that presents its anchored birth token the ancestor it
+    spends from (services/spawn_anchor's rule). Read without writing that rule's liability row: the door writes it when it sends."""
+    if request is None:
+        return agent_did
+    from types import SimpleNamespace
+    from agentvault_registry.services.spawn_anchor import resolve_spend_purse_agent
+    _, wallet = await resolve_spend_purse_agent(db, SimpleNamespace(did=agent_did), request, record=False)
+    return wallet or agent_did
+
+
+async def _wallet_pack_hold(db: "AsyncSession", agent_did: str, wallet_did: str, *, amount, currency: Optional[str],
+                            counterparty: Optional[str], kind: str, same_registry: Optional[bool]) -> None:
+    """The compliance pack of the paying wallet's organization, where it is another one than the hand's (whose pack was asked
+    just before). No approval is asked in the wallet's name: a payment it would hold is refused."""
+    from agentvault_registry.services import pack_rules
+    if not pack_rules.active():
+        return
+    try:
+        mine, theirs = await pack_rules.org_of_agent(db, agent_did), await pack_rules.org_of_agent(db, wallet_did)
+    except Exception:  # noqa: BLE001  hold_payment below reads again and says so itself
+        mine, theirs = None, None
+    else:
+        if theirs is None or (mine is not None and mine.get("id") == theirs.get("id")):
+            return
+    await pack_rules.hold_payment(db, payer_did=wallet_did, amount=amount, currency=currency, counterparty=counterparty, kind=kind,
+                                  org=theirs, same_registry=same_registry, may_ask=False)
+
+
+async def spend_receiver_refusal(db: AsyncSession, agent_did: str, receiver_did: str, *, same_registry: bool) -> Optional[str]:
+    """89-LH: what the paying agent's policy says about a receiver that was chosen after the commitment passed the gate (the
+    award of a Guild bid, the accept of an open offer): None, or the reason it may not be paid. Only the receiver's part is
+    asked; off observes nothing, shadow records and lets through, enforce refuses (also when the policy cannot be read)."""
+    from agentvault_registry.agent_authz import agent_rbac_mode, receiver_reason
+    mode = agent_rbac_mode()
+    if mode == "off":
+        return None
+    try:
+        reason = await receiver_reason(db, agent_did, receiver_did, same_registry)
+    except Exception as exc:  # never 500 over an authz read, and never pass one under enforce
+        _authz_read_failed("spend policy", mode, agent_did, exc)
+        return None
+    if reason is None:
+        return None
+    logger.warning("[AGENT-RBAC] mode=%s did=%s decision=SPEND-RECEIVER-DENY receiver=%s reason=%s",
+                   mode, agent_did, receiver_did, reason)
+    try:
+        from agentvault_registry.services.admin_audit import log_ironkey_action
+        await log_ironkey_action(db, action="spend_deny", actor_type="agent", actor_id=agent_did, target_type="receiver",
+                                 target_id=str(receiver_did), outcome="deny", severity="warning",
+                                 details={"mode": mode, "reason": reason})
+    except Exception:  # noqa: BLE001; the record is best-effort, the refusal is not
+        pass
+    return reason if mode == "enforce" else None
 
 
 # --- ADDED: Agent Authentication Dependencies ---
@@ -1915,7 +2194,8 @@ async def verify_agent_token(
             # §FEFRAME W3: an owner session token's claims ride along for owner_token_refusal (None on any other token)
             # D6-281: and the credential version a token minted from the agent's credential carries (agent_token_refusal)
             verified = {"did": agent_did, "id": agent_id, "act": act, "via": payload.get("via"),
-                        "owner": payload.get("owner"), "owner_tv": payload.get("owner_tv"), "cv": payload.get("cv")}
+                        "owner": payload.get("owner"), "owner_tv": payload.get("owner_tv"), "cv": payload.get("cv"),
+                        "ce": payload.get("ce")}                                      # V0689 89-SO: the owner token's counter
             if request is not None:   # V0688 88-GP: a route asks the verified claims (own_act_of_the_caller), never a header again
                 request.state.agent_claims = verified
             return verified

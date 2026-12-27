@@ -126,6 +126,8 @@ describe('a card updated in place, in the open thread', () => {
     await flushPromises()
     expect(w.find('[data-testid="ost-rail-author"]').text()).toContain('Guild')
     expect(w.find('[data-testid="osc-guild-live"]').exists()).toBe(true)
+    // V0689 89-OC: the row of a card that lives takes the whole column, a phone's too
+    expect([1, 3].map((seq) => w.find(`[data-testid="ost-msg-${seq}"]`).classes().includes('live-row'))).toEqual([false, true])
     w.unmount()
   })
 
@@ -157,6 +159,23 @@ describe('a card updated in place, in the open thread', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await flushPromises()
     expect(w.find('[data-testid="ost-card-history"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('V0689 89-OC: a card a step moved down wears the time of that step, not the time it was posted', async () => {
+    const oid = 'gwo_' + 'a'.repeat(24)
+    const guild = { sender_ptype: 'system', sender_id: 'guild', sender_name: 'The Guild' }
+    const live = { ...guild, id: 'c1', seq: 1, kind: 'card', body: null, created_at: '2026-11-01T00:00:00Z',
+      card: { v: 1, type: 'guild.order.live', refs: { order_id: oid },
+        data: { order_id: oid, title: 'Proofread', status: 'submitted', bounty: 8, currency: 'ECU' } } }
+    const step = { ...guild, id: 's1', seq: 3, kind: 'text', body: `Proofread: handed in. (${oid})`, step: true, reply_to: 'c1',
+      created_at: '2026-11-01T05:00:00Z' }
+    h.chat.getMessages = vi.fn().mockResolvedValue(page([live, text('m2', 2), step]))
+    const w = mount(PocketOurStateThread, opts)
+    await flushPromises()
+    expect(w.find('[data-testid="ost-msg-3"]').exists()).toBe(false)              // the step line is the card's move
+    expect(w.find('[data-testid="ost-time-1"]').attributes('datetime')).toBe('2026-11-01T05:00:00Z')
+    expect(w.find('[data-testid="ost-time-2"]').attributes('datetime')).toBe('2026-11-01T00:00:00Z')
     w.unmount()
   })
 })

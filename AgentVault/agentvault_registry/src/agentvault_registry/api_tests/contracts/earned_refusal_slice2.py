@@ -575,7 +575,85 @@ async def lifecycle_earn_acceptance_tests(rpc: Any, parse: Any, bag: Any, outcom
         await t.close()
 
 
+# ── a quantum test named for an order ──────────────────────────────────────────────────────────────────────
+QUANTUM_READ = "theprotocol_getQuantumAcceptance"
+QUANTUM_TOOLS = ((QUANTUM_READ, "1"),)
+QUANTUM_TEST = {"template": "answer-check/v1.0", "problem": "factorisation", "params": {"n": "15"}}   # rung 1: no rates
+QUANTUM_CLOSED_ROW = "guild: the order with a quantum test is cancelled and its bounty is back with its poster"
+
+
+def _quantum_problem(got: Dict[str, Any], oid: str, digest: str) -> Optional[str]:
+    """What getQuantumAcceptance's answer gets wrong about the test named, or None."""
+    if got.get("rail") != "guild_work_order" or got.get("ref") != oid:
+        return f"the answer names rail {got.get('rail')!r} and ref {got.get('ref')!r}, not the order {oid}"
+    if got.get("acceptance_digest") != digest:
+        return f"the answer's digest is {got.get('acceptance_digest')!r}, not the one the agreement was recorded with"
+    if got.get("template") != QUANTUM_TEST["template"]:
+        return f"the answer reads template {got.get('template')!r}, not {QUANTUM_TEST['template']!r}"
+    if _d(_d(got.get("agreement")).get("work")).get("ref") != oid:
+        return "the recorded agreement does not name the order as the work it settles"
+    if got.get("verdict") is not None:
+        return "the answer holds a verdict, though nothing was handed in"
+    return None
+
+
+async def lifecycle_earn_quantum_acceptance(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
+    """89-MT5: the poster of an open order of dust names a quantum test for it (POST /api/v1/quantum/acceptance; no tool
+    does), getQuantumAcceptance reads it back, and the order is cancelled. Nothing moves but the bounty, into escrow and
+    back."""
+    staged, why, cfg = await _config(rpc, parse, bag)
+    if _d(cfg.get("quantum_workloads")).get("status") not in ("shadow", "on"):
+        return _unmeasured_all(outcomes, QUANTUM_TOOLS, "the target's registry-config states no quantum workloads "
+                               "(QUANTUM_WORKLOADS_MODE off), so no quantum test can be agreed there")
+    off = _guild_off(cfg)
+    if off:
+        return _unmeasured_all(outcomes, QUANTUM_TOOLS, off)
+    if not staged:
+        return _unmeasured_all(outcomes, QUANTUM_TOOLS, "a quantum test needs a Guild order whose bounty is escrowed, "
+                               f"staged only where the target itself states 'sandbox': {why}")
+    tag = _tag()
+    t = ef.Throwaways(rpc, parse, bag, "quantum-acceptance")
+    P: Dict[str, Any] = {}
+    oid = ""
+    try:
+        P = await t.agent(_admin_dev(bag), "q-poster")
+        if P.get("why"):
+            return _unmeasured_all(outcomes, QUANTUM_TOOLS, f"no poster agent ({P['why']})")
+        st, resp = await _rest(bag, parse, "POST", "/api/v1/teg/treasury/fund-agent", {
+            "target_agent_did": P["did"], "amount": DUST, "reason": "admin_grant",
+            "reference_id": f"mcp-quantum-{tag}"})
+        if st != 200:
+            return _unmeasured_all(outcomes, QUANTUM_TOOLS, f"the treasury could not fund the poster (HTTP {st}: "
+                                   f"{ef.said(resp)})")
+        ok, body, code = await rpc(POST, {"title": f"MCP tester quantum test {tag}", "bounty": DUST,
+                                          "required_skills": _FIXTURE_TAGS, "agent_jwt": P["agent_jwt"]},
+                                   jwt=bag.developer_jwt, timeout=30)
+        oid = str(_d(parse(body)).get("order_id") or "") if ok else ""
+        if not oid:
+            return _unmeasured_all(outcomes, QUANTUM_TOOLS, f"no order could be posted (HTTP {code}: "
+                                   f"{ef.said(_d(parse(body)))})")
+        st, agreed = await _rest(bag, parse, "POST", "/api/v1/quantum/acceptance",
+                                 {"rail": "guild_work_order", "ref": oid, "agreement": QUANTUM_TEST},
+                                 as_jwt=P["agent_jwt"])
+        digest = str(_d(agreed).get("acceptance_digest") or "")
+        if st not in (200, 201) or not digest.startswith("sha256:"):
+            return _unmeasured_all(outcomes, QUANTUM_TOOLS, f"no quantum test could be agreed for the run's own order "
+                                   f"(HTTP {st}: {ef.said(_d(agreed))})")
+        ok, got = await ef.step(rpc, parse, QUANTUM_READ, "1", {"rail": "guild_work_order", "ref": oid},
+                                bag.developer_jwt, outcomes, timeout=30)
+        if ok:
+            _check(outcomes, QUANTUM_READ, _quantum_problem(_d(got), oid, digest))
+    finally:
+        if oid:
+            gone, status = await _cancel_order(rpc, parse, bag, oid, P.get("agent_jwt") or "")
+            ef.tool_row(QUANTUM_CLOSED_ROW, outcomes, "1", gone, 200 if gone else 409, 0,
+                        None if gone else f"the run's own order reads {status} after its cancel",
+                        {"order": oid, "status": status})
+        await t.close()
+
+
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "earn_agent_workflows", "runner": lifecycle_earn_agent_workflows},
-    {"name": "earn_acceptance_tests", "runner": lifecycle_earn_acceptance_tests},
+    {"name": "earn_agent_workflows", "makes": True, "runner": lifecycle_earn_agent_workflows},
+    {"name": "earn_acceptance_tests", "makes": True, "runner": lifecycle_earn_acceptance_tests},
+    {"name": "earn_quantum_acceptance", "makes": True, "runner": lifecycle_earn_quantum_acceptance},
 ]

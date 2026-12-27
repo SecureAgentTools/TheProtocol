@@ -33,7 +33,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useAuthStore } from '@/stores/auth'
 import { useStakingStore } from '@/stores/staking'
 import { tegApi } from '@/services/api/teg'
-import { answeredAgain, failedSendOutcome, SendKey, sendReference, unknownOutcomeText } from '@/services/money/sendOutcome'
+import { answeredAgain, failedAnswer, failedSendOutcome, SendKey, sendReference, unknownOutcomeText } from '@/services/money/sendOutcome'
 import { routeCameBackSentence, wholeLedgerRefusalSentence } from '@/services/api/ledgerRefusal'
 import { newIdempotencyKey } from '@/services/api/idempotencyKey'
 import { fundAgentLocal } from '@/services/api/command'
@@ -351,7 +351,7 @@ function close(): void {
 
 // §FESUITE (2026-10-05): the quick send keeps one Idempotency-Key per request (recipient, amount, reason): a send that got
 // no answer, or a 5xx, may have gone through and is said so; pressing again asks once more with the same key, never twice
-const sendKey = new SendKey(newIdempotencyKey)
+const sendKey = new SendKey(newIdempotencyKey, 'bridge')
 
 async function onConfirm(p: { amount: string; reason: string }): Promise<void> {
   const key = openAction.value
@@ -372,6 +372,17 @@ async function onConfirm(p: { amount: string; reason: string }): Promise<void> {
         amount: p.amount,
         message: p.reason || undefined,
       }, { idempotencyKey: sendKey.for(`${payDid.value}|${p.amount}|${p.reason || ''}`) })
+      const failed = failedAnswer(r)
+      if (failed) {
+        if (failed.outcome === 'unknown') {
+          sendKey.failed('unknown')
+          say(false, [t('bridge.qa.unknownOutcome', 'Not known yet. Do not send it again another way. Pressing send again asks once more with the same request, which never pays twice.'), failed.said].filter(Boolean).join(' '))
+        } else {
+          sendKey.answered()
+          say(false, t('bridge.qa.failed', 'Failed') + `: ${failed.said.slice(0, 140)}`)
+        }
+        return
+      }
       sendKey.answered()
       // §REPATLANE-7: the reference is the answer's transfer_id, and a payment answered again under this key says so
       const ref0 = sendReference(r)
@@ -391,12 +402,11 @@ async function onConfirm(p: { amount: string; reason: string }): Promise<void> {
     }
     openAction.value = null
   } catch (e: any) {
-    if (key === 'send' && failedSendOutcome(e) === 'unknown') {
+    if (key === 'send' && sendKey.failed(failedSendOutcome(e)) === 'unknown') {
       // the value may have moved: the key stays, so pressing send again cannot pay twice
-      say(false, unknownOutcomeText(t('bridge.qa.unknownOutcome', 'The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice.'), e))
+      say(false, unknownOutcomeText(t('bridge.qa.unknownOutcome', 'Not known yet. Do not send it again another way. Pressing send again asks once more with the same request, which never pays twice.'), e))
       return
     }
-    if (key === 'send') sendKey.answered()
     // §LEDGERGATE: the ledger's own sentence (nothing moved), never the raw detail with its code word
     const ledger = wholeLedgerRefusalSentence(e) || routeCameBackSentence(e)
     if (ledger) { say(false, ledger); return }

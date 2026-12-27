@@ -111,7 +111,7 @@ def test_the_relay_to_the_host_states_the_card_name(monkeypatch):
     async def names(db, keys):
         return {k: "Kestrel Chartering desk" for k in keys}
 
-    async def relay(db, conv, sender_key, sender_display, kind, body, card, client_ref):
+    async def relay(db, conv, sender_key, sender_display, kind, body, card, client_ref, reply_to_seq=None):
         sent["display"] = sender_display
         return {"seq": 1}
 

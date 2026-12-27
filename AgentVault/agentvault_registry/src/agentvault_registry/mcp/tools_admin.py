@@ -55,6 +55,7 @@ from ..config import settings
 from ..core.observability_urls import grafana_target, prometheus_url
 from ..es_ssl_helper import get_httpx_verify
 from ..security import create_access_token
+from . import money_answer
 from .auth_bridge import MCPAuthContext, MCPAuthError, format_tool_exception
 from .refusal import http_refusal, refusal_reason  # §MCPTEST30: a refusal carries its reason
 from .tool_result import is_failure
@@ -989,9 +990,13 @@ async def _admin_post(auth: MCPAuthContext, path: str, json_body: Optional[Dict[
                 return r.json()
             except Exception:
                 return {"status": "ok"}
+        if money_answer.moves_units("POST", path):
+            return {"error": money_answer.not_through("The request", r, head="HTTP {code}")}
         return {"error": f"HTTP {r.status_code}: {refusal_reason(r)}"}
     except Exception as e:
         logger.error(f"_admin_post({path}) error: {e}", exc_info=True)
+        if money_answer.moves_units("POST", path):
+            return {"error": money_answer.not_through("The request", error=e)}
         return {"error": format_tool_exception(e)}
 
 
@@ -2625,6 +2630,14 @@ async def rotate_agent_credentials(auth: MCPAuthContext, agent_did: str) -> Dict
     if not agent_did:
         return {"error": "agent_did is required"}
     return await _admin_post(auth, f"/api/v1/admin/agents/{seg(agent_did)}/rotate-credentials")
+
+
+async def admin_sign_out_agent_everywhere(auth: MCPAuthContext, agent_did: str) -> Dict[str, Any]:
+    """V0689 89-SO: sign any agent out everywhere (every token that speaks as it ends at its next request; its secret, own key and certificate
+    stay). Needs the support flag. One audit row."""
+    if not agent_did:
+        return {"error": "agent_did is required"}
+    return await _admin_post(auth, f"/api/v1/onboard/agents/{seg(agent_did)}/sign-out-everywhere")
 
 
 async def rotate_agent_signing_key(auth: MCPAuthContext, agent_did: str) -> Dict[str, Any]:
@@ -4735,6 +4748,7 @@ ADMIN_TOOL_SCHEMAS = [
     {"name": "theprotocol_bulkReinstateAgents", "description": "DESTRUCTIVE: bulk-reinstate suspended agents. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_dids": {"type": "array", "items": {"type": "string"}}, "reason": {"type": "string"}, "soft_reinstate": {"type": "boolean", "default": False}}, "required": ["agent_dids"]}},
     {"name": "theprotocol_bulkRefreshAgentCards", "description": "Bulk-refresh agent-card pull state. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_dids": {"type": "array", "items": {"type": "string"}}, "reason": {"type": "string"}}, "required": ["agent_dids"]}},
     {"name": "theprotocol_transferAgentOwnership", "description": "DESTRUCTIVE: transfer agent ownership to new developer. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "new_creator_developer_id": {"type": "integer"}, "reason": {"type": "string"}}, "required": ["agent_did", "new_creator_developer_id", "reason"]}},
+    {"name": "theprotocol_adminSignOutAgentEverywhere", "description": "Sign an agent out everywhere: every agent token that speaks as it ends at its next request. Its client secret, its own key and its certificate stay, and it signs in again as before. Needs the support flag; one audit row. For a leaked agent token do this first; rotate the credentials only if the secret leaked. It does not undo what was done with the agent token: check payment authorizations, capability permits, spawned agents, the certificate, delegations to agents at other registries and the signing key.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
     {"name": "theprotocol_rotateAgentCredentials", "description": "DESTRUCTIVE: rotate agent client_secret (shown ONCE). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
     {"name": "theprotocol_rotateAgentSigningKey", "description": "DESTRUCTIVE: rotate agent Ed25519 signing key. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
     {"name": "theprotocol_forceMtlsEnroll", "description": "DESTRUCTIVE: admin-initiated IRONHAND mTLS enrolment. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},

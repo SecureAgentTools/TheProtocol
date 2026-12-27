@@ -136,7 +136,8 @@ async def test_xframe_settlement_reject(rig: FederationTestRig) -> AssertionResu
     planned = ["the_amount_is_over_every_threshold_the_home_holds", "the_origin_mirrors_the_defendant",
                "the_origin_takes_the_dispute", "the_evidence_names_the_amount", "the_origin_rules_for_the_complainant",
                "the_home_holds_it_for_an_administrator", "getFederationDisputeSettlement_reads_it",
-               "rejectDisputeSettlement_rejects_it", "nothing_moved_on_the_home", "the_origin_hears_failed"]
+               "rejectDisputeSettlement_rejects_it", "nothing_moved_on_the_home",
+               "an_approval_after_the_rejection_moves_nothing", "the_origin_hears_failed"]
 
     async def body(legs, made, hooks):
         cfg, refused = await _call(rig, _B, "getPeerSlashConfig", {})
@@ -233,6 +234,14 @@ async def test_xframe_settlement_reject(rig: FederationTestRig) -> AssertionResu
                    and not _num(after_row.get("slashed_amount")) and before is not None and after == before,
                    {"status": after_row.get("status"), "slashed": after_row.get("slashed_amount"),
                     "balance_before": before, "balance_after": after})
+
+        # 89-MT5: a decision is made once. The route answers a later one with 200 and the status it has
+        late, why = await _call(rig, _B, "approveDisputeSettlement", {"settlement_id": sid})
+        said = str((late or {}).get("message") or "") if isinstance(late, dict) else ""
+        still = await _balance(rig, _B, defendant["jwt"])
+        legs.check("an_approval_after_the_rejection_moves_nothing",
+                   not why and "not pending approval" in said and before is not None and still == before,
+                   {"refused": why, "message": said, "balance_before": before, "balance_after": still})
 
         async def _told():
             got, w = await _call(rig, _A, "getFederationDisputeSettlement", {"settlement_id": sid})

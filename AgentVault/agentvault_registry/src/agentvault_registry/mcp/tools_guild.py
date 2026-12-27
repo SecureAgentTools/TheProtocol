@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from .auth_bridge import MCPAuthContext, MCPAuthError, require_agent_auth, format_tool_exception
+from . import money_answer
 from .auth_bridge import mcp_http_client  # D6-514: every client to this registry carries the MCP relay proof
 from .auth_bridge import mcp_forwarded_headers  # V0677 77-H2: the caller's permit (and real IP) on every call to this registry
 from .tools_agent import REGISTRY_SELF_URL
@@ -63,6 +64,7 @@ async def _guild_post(path: str, payload: dict, token: str) -> Dict[str, Any]:
 
 async def _guild_post_with(path: str, payload: dict, token: str, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """_guild_post with extra request headers (the organization door's post REQUIRES an Idempotency-Key)."""
+    money, keyed = money_answer.moves_units("POST", path), "Idempotency-Key" in (headers or {})
     try:
         async with mcp_http_client(timeout=_TIMEOUT) as client:
             r = await client.post(f"{REGISTRY_SELF_URL}{path}", json=payload,
@@ -70,12 +72,14 @@ async def _guild_post_with(path: str, payload: dict, token: str, headers: Option
                                            **mcp_forwarded_headers(), **(headers or {})})   # V0677 77-H2: the permit, as _guild_get
         if r.status_code in (200, 201):
             return r.json()
+        if money:
+            return {"error": money_answer.not_through("Guild", r, keyed=keyed, head="HTTP {code}")}
         return {"error": f"HTTP {r.status_code}: {_detail_of(r)}"}
-    except httpx.TimeoutException:
-        return {"error": "Guild request timed out"}
+    except httpx.TimeoutException as e:
+        return {"error": money_answer.not_through("Guild", error=e, keyed=keyed) if money else "Guild request timed out"}
     except Exception as e:  # noqa: BLE001
         logger.error("guild POST %s error: %s", path, e, exc_info=True)
-        return {"error": format_tool_exception(e)}
+        return {"error": money_answer.not_through("Guild", error=e, keyed=keyed) if money else format_tool_exception(e)}
 
 
 # ── Tier 1 (public reads) ────────────────────────────────────────────────────

@@ -23,10 +23,12 @@ GuildEscrowError = _rail.EscrowError
 EscrowError = _rail.EscrowError
 
 
-async def escrow_deposit(source_did: str, amount: Decimal, order_id: str, leg: str = "hold") -> dict:
+async def escrow_deposit(source_did: str, amount: Decimal, order_id: str, leg: str = "hold", *,
+                         returns_stage: bool = False) -> dict:
     """<source> → treasury under ``guildref:{order_id}:{leg}`` (original wire format, unchanged)."""
     return await _rail.escrow_deposit(
-        source_did, amount, f"guildref:{order_id}:{leg}", reason="guild_escrow")
+        source_did, amount, f"guildref:{order_id}:{leg}", reason="guild_escrow",
+        **({"returns_stage": True} if returns_stage else {}))
 
 
 async def escrow_payout(db, target_did: str, amount: Decimal, order_id: str, leg: str) -> dict:

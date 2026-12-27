@@ -30,12 +30,16 @@ class _World:
 
     def __init__(self, *, held: str = "0", fee: str = "3", ledger_skips: str = "", fund_refused: bool = False,
                  transfer_refused: bool = False, ledger_lag: int = 0, drains: int = 0, refuse_full: bool = False,
-                 read_drains: int = 0, draw_after_calls: int = 0):
+                 read_drains: int = 0, draw_after_calls: int = 0,
+                 lock_drains: int = 0, lock_broken: bool = False, fee_unreadable: bool = False):
         # V0651 (the trial pair nt261031x9): another rail drains the fee account between the read and the payout
         # `drains` times; refuse_full answers the refusal while the account still holds enough
         # V0654 (V0653's first pair proof nt261102x1): another rail's fund-agent empties it just before the next
         # `read_drains` reads, so the read right after the run's own fee says 0
         self.drains, self.refuse_full, self.read_drains = drains, refuse_full, read_drains
+        # the TEG's second look, under the row lock, refuses with words that name no reason: `lock_drains` payouts because another rail emptied the account
+        # just before, `lock_broken` every payout for a fault that has nothing to do with the account. `fee_unreadable`: the account cannot be read
+        self.lock_drains, self.lock_broken, self.fee_unreadable = lock_drains, lock_broken, fee_unreadable
         # V0671 71-T2 (V0670's pair proof on f66dd9d7fe3f): the suites run side by side and a fund-agent of the other suite empties the account a moment after
         # the run's own fee: on the `draw_after_calls`-th call the run makes after its fee transfer, the account is empty (0 = never). A step that reads the account
         # and the agent's balance before the payout is slower than the draw; one that pays out at once is not.
@@ -98,6 +102,8 @@ class _World:
             return True, {"path": a["path"], "status_code": 200, "ok": True,
                           "response": {"agent_did": did, "liquid_balance": float(self.led.get(did, 0))}}, "200"
         if tool == eph.FEE_INFO:
+            if self.fee_unreadable:
+                return False, {"_text": "Error: HTTP 503: the scripted outage"}, "503"
             if self.read_drains > 0:
                 self.read_drains -= 1
                 self.fee = Decimal(0)                  # a fund-agent drew on the account first (the TEG's waterfall)
@@ -115,6 +121,11 @@ class _World:
             return True, {"status": "completed"}, "200"
         if tool == eph.DISTRIBUTE:
             assert a.get("target_agent_did"), "the payout names no agent"
+            if self.lock_drains > 0 or self.lock_broken:
+                if self.lock_drains > 0:
+                    self.lock_drains -= 1
+                    self.fee = Decimal(0)
+                return False, {"_text": "Error: HTTP 400: fee_collector distribute failed"}, "400"
             if self.drains > 0 or self.refuse_full or self.fee < Decimal(a["amount"]):    # V0671 71-T2: the TEG refuses a payout the account cannot cover
                 if self.drains > 0:
                     self.drains -= 1
@@ -341,6 +352,29 @@ def test_a_refusal_while_the_account_reads_enough_stays_red(monkeypatch):
     assert not row.get("skip_reason") and _payouts(w) == eph.PAYOUT_TRIES, (
         "refused on every try while the account read enough after each: the read and the payout disagree, a finding. (V0671 71-T2: one such refusal alone is another rail's "
         "draw refilled by a third's fee before the read, so it is paid for again; only the same disagreement on every try is red)")
+
+
+def test_the_unnamed_refusal_of_an_emptied_account_is_paid_for_again(monkeypatch):
+    monkeypatch.setenv(eph.EPHEMERAL_ENV, "true")
+    w = _World(fee="3", lock_drains=1)
+    row = _run(w, monkeypatch)[effect_name(eph.DISTRIBUTE)]
+    assert _ok(row), row
+    assert _payouts(w) == 2 and _transfers(w) == 2
+
+
+def test_the_unnamed_refusal_while_the_account_holds_the_unit_stays_red(monkeypatch):
+    monkeypatch.setenv(eph.EPHEMERAL_ENV, "true")
+    w = _World(fee="3", lock_broken=True)
+    row = _run(w, monkeypatch)[effect_name(eph.DISTRIBUTE)]
+    assert row.get("healthy") is False and "fee_collector distribute failed" in str(row.get("fail_reason")), row
+    assert not row.get("skip_reason") and _payouts(w) == 1, "nothing shows a draw: the first such refusal is the finding"
+
+
+def test_the_unnamed_refusal_of_an_account_that_cannot_be_read_stays_red(monkeypatch):
+    monkeypatch.setenv(eph.EPHEMERAL_ENV, "true")
+    w = _World(fee="3", lock_drains=1, fee_unreadable=True)
+    row = _run(w, monkeypatch)[effect_name(eph.DISTRIBUTE)]
+    assert row.get("healthy") is False and not row.get("skip_reason") and _payouts(w) == 1, row
 
 
 def test_a_fee_the_run_could_not_pay_is_said(monkeypatch):

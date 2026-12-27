@@ -133,17 +133,43 @@ def test_no_balance_is_written_by_a_bulk_statement():
     assert not found, found
 
 
+LOCKS_IN_A_ROUTE = ("lock_profile", "lock_profiles", "locking", "for_update")
+
+
+def _locks_for_its_caller():
+    """The functions that lock rows in a session they are given as `db` and do not commit it, so their caller holds the lock
+    when they return (V0689 89-HC): {name: locks only when asked to}."""
+    found = {}
+    for rel, tree in _sources():
+        for fn in _functions(tree):
+            args = {a.arg for a in fn.args.args + fn.args.kwonlyargs}
+            calls = {_called(n) for n in ast.walk(fn) if isinstance(n, ast.Call)}
+            if rel != "database/row_locks.py" and "db" in args and calls & set(LOCKS_IN_A_ROUTE) and "commit" not in calls:
+                found[fn.name] = "lock" in args
+    return found
+
+
+def _locks_in_the_session(call, others):
+    name = _called(call)
+    if name in LOCKS_IN_A_ROUTE:
+        return True
+    if name not in others or "db" not in {a.id for a in call.args + [k.value for k in call.keywords] if isinstance(a, ast.Name)}:
+        return False
+    return not others[name] or any(k.arg == "lock" and getattr(k.value, "value", None) is not False for k in call.keywords)
+
+
 def test_an_async_route_on_a_sync_session_releases_its_locks():
-    found, routes = [], 0
+    found, routes, others = [], 0, _locks_for_its_caller()
+    assert "_hold" in others, "the lock one call further was not found"
     for rel, tree in _sources():
         for fn in _functions(tree):
             if not isinstance(fn, ast.AsyncFunctionDef):
                 continue
             if "db" not in {a.arg for a in fn.args.args + fn.args.kwonlyargs}:
                 continue
-            locks = any(isinstance(n, ast.Call) and _called(n) in ("lock_profile", "lock_profiles", "locking", "for_update")
-                        for n in ast.walk(fn))
-            if not locks:
+            is_route = any("router" in _names(d) for d in fn.decorator_list)
+            locks = any(isinstance(n, ast.Call) and _locks_in_the_session(n, others) for n in ast.walk(fn))
+            if not locks or not is_route:
                 continue
             routes += 1
             if "releases_locks" not in {getattr(d, "id", "") for d in fn.decorator_list}:

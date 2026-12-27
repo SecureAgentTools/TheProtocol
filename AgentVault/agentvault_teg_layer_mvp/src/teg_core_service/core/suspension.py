@@ -41,11 +41,11 @@ CHECKED: Dict[Route, str] = {
     ("POST", "/api/v1/cross-teg/lock-async"): "the sender, before the async lock",
     ("POST", "/api/v1/admin/exchange/move"): "the source when it is an agent (into the exchange escrow)",
     ("POST", "/api/v1/admin/fx/move"): "the source when it is an agent (into the FX reserve)",
+    ("POST", "/api/v1/admin/treasury/receive"):
+        "the source, unless a sanction or the end of its account takes the units (DRAIN_REASONS) or staged units are returned",
 }
 
 EXEMPT: Dict[Route, str] = {
-    ("POST", "/api/v1/admin/treasury/receive"):
-        "the slash's and the account deletion's drain into the treasury: a suspended agent is the one it is for",
     ("POST", "/api/v1/cross-teg/reverse-async"):
         "the correction of a credit whose sender was refunded at home: refusing it would leave the units in two places",
 }
@@ -83,6 +83,13 @@ NO_AGENT_DEBIT: Dict[Route, str] = {
     ("POST", "/api/v1/bridge/mint"): "a credit of wrapped units",
     ("POST", "/api/v1/bridge/unlock"): "inside the agent's own account",
 }
+
+
+# 89-LH: what /admin/treasury/receive takes from a suspended account: a sanction's drain and the end of an account. Every other
+# reason asks the check. A registry's return of units it staged on the account (returns_stage) passes too: they are not the
+# account holder's to keep.
+DRAIN_REASONS = frozenset({"slash", "dispute_slash", "enforcement_slash", "force_unstake_penalty", "penalty", "admin_clawback",
+                           "account_deletion_forfeit", "showcase_visitor_expired"})
 
 
 def record_key(agent_id: str) -> str:

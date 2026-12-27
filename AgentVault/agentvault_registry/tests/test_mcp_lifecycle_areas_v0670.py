@@ -31,13 +31,30 @@ V0670_PLACED = {"earned_contract_template_purchase": "4", "earned_guild_org_door
 # V0682 82-SL: the lifecycles that measure the workflow and acceptance tools join the area whose sources they are (area 4 proves
 # {routers,services}/workflow*.py and {routers,services}/acceptance*.py), so a scoped run of a change there runs them
 V0682_PLACED = {"earn_agent_workflows": "4", "earn_acceptance_tests": "4"}
+# V0689: the lifecycles that measure the room-roles, status and presence tools join the area whose sources they are (area 5: {routers,services}/chat*.py
+# and mcp/tools_presence.py), the backlog's to area 3 ({routers,services}/backlog*.py), and the swarm scanner's and the
+# finding's to area 13 (routers/admin_health.py, where their routes are); the funds hold's to area 8 (routers/enforcement_admin.py)
+V0689_PLACED = {"earn_chat_room_roles": "5", "earn_agent_presence": "5", "earn_backlog": "3",
+               "earn_swarm_scanner": "13", "earn_forensic_finding": "13", "earn_funds_hold": "8",
+               # 89-MT5: the quantum test named for an order joins area 4, whose sources hold routers/quantum_acceptance.py
+               "earn_quantum_acceptance": "4",
+               "earn_reads_money": "7", "earn_reads_accounts": "9", "earn_reads_federation": "11",
+               "earn_reads_workers": "13", "earn_reads_events": "13",
+               "earn_reads_health": "13", "earn_reads_simulator": "13", "earn_reads_tester_views": "13", "earn_reads_tools_mail": "13", "earn_reads_canaries": "13", "earn_reads_worker_events": "13", "earn_reads_operations": "13", "earn_reads_proxies": "13", "earn_reads_computed": "13",
+               "earn_writes_admin": "8",
+               "earn_writes_account": "9", "earn_writes_agent": "8", "earn_writes_money": "7",
+               # 89-MT6: moves and private money reads join area 7, rights (keys, tokens, review grants) area 9
+               "earn_compared_money": "7", "earn_compared_private": "7", "earn_compared_rights": "9",
+               "earn_compared_trade": "7", "earn_compared_reads": "7", "earn_compared_access": "9",
+               "earn_compared_market": "7", "earn_compared_held": "7",
+               "earn_compared_doors": "9", "earn_compared_mine": "9"}
 
 
 def test_v0669s_six_areas_are_kept_exactly_and_v0670s_lifecycles_only_added():
     for aid, names in V0669_AREAS.items():
         have = list(A.BY_ID[aid].lifecycles)
         assert have[:len(names)] == names, aid
-        assert set(have[len(names):]) <= {n for n, a in {**V0670_PLACED, **V0682_PLACED}.items() if a == aid}, (aid, have)
+        assert set(have[len(names):]) <= {n for n, a in {**V0670_PLACED, **V0682_PLACED, **V0689_PLACED}.items() if a == aid}, (aid, have)
 
 
 def test_every_lifecycle_of_the_registry_is_in_exactly_one_area():

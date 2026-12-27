@@ -28,6 +28,8 @@
           </div>
         </div>
 
+        <UnreadNotice :unread="status?.unread" :retry="loadStatus" />
+
         <!-- Top stats -->
         <div class="cjm-stats-row">
           <div class="cjm-stat">
@@ -279,6 +281,7 @@
 <script setup lang="ts">
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
 import Icon from '@/components/Icon.vue'
 /**
  * CanaryJudgeModal — Tier 3 observability for the canary_judge worker.

@@ -71,15 +71,26 @@
               <option value="same_registry">{{ t('agentAccess.spend.cpSame', 'Same registry only') }}</option>
               <option value="allowlist">{{ t('agentAccess.spend.cpAllow', 'Allowlist') }}</option>
             </select>
+            <small v-if="spend.counterparty_mode === 'same_registry'" class="aap-muted">{{ t('agentAccess.spend.cpSameHelp', 'A payment to another registry is refused. Orders can be posted; only a worker on this registry can get them.') }}</small>
+            <small v-if="spend.counterparty_mode === 'allowlist'" class="aap-muted">{{ t('agentAccess.spend.cpAllowHelp', 'This agent pays only the receivers you name. Orders can be posted. Only a worker who fits can get them. Market orders are refused.') }}</small>
+          </label>
+          <label v-if="spend.counterparty_mode === 'allowlist'" class="aap-field">
+            <span>{{ t('agentAccess.spend.receivers', 'Receivers') }} <em>{{ t('agentAccess.spend.receiversHint', '(one agent identifier per line)') }}</em></span>
+            <textarea class="aap-in" rows="3" :disabled="!canEdit" spellcheck="false"
+                      v-model.lazy="receiversText" placeholder="did:theprotocol:..."></textarea>
           </label>
           <label class="aap-field">
             <span>{{ t('agentAccess.spend.approvalAbove', 'Require approval above') }} <em>{{ t('agentAccess.spend.approvalHint', '(parks for your approval, Settings → Approvals)') }}</em></span>
             <input class="aap-in" type="number" min="0" step="any" :disabled="!canEdit"
                    v-model.number="spend.require_approval_above" :placeholder="t('agentAccess.spend.none', 'none')" />
           </label>
+          <label class="aap-field">
+            <span>{{ t('agentAccess.spend.units', 'Allowed units') }} <em>{{ t('agentAccess.spend.unitsHint', '(comma-separated, empty = any)') }}</em></span>
+            <input class="aap-in" type="text" :disabled="!canEdit" v-model.lazy="unitsText" :placeholder="localCurrency" />
+          </label>
           <!-- B4/B5 — the richer axes, first-class in the panel -->
           <label class="aap-field">
-            <span>{{ t('agentAccess.spend.rate', 'Rate limit') }} <em>{{ t('agentAccess.spend.rateHint', '(spend attempts per rolling hour)') }}</em></span>
+            <span>{{ t('agentAccess.spend.rate', 'Payments per hour') }} <em>{{ t('agentAccess.spend.rateHint', '(payments that passed, in each clock hour)') }}</em></span>
             <input class="aap-in" type="number" min="1" step="1" :disabled="!canEdit"
                    v-model.number="spend.rate_per_hour" :placeholder="t('agentAccess.spend.unlimited', 'unlimited')" />
           </label>
@@ -206,7 +217,7 @@
               <button v-if="agentActive && (c.status === 'issued' || c.status === 'active') && !c.caveats?.no_redelegate"
                       class="aap-btn aap-btn--sm" data-tour="aap-attenuate" :data-testid="'aap-attenuate-' + c.id"
                       @click="openAttenuate(c)">{{ attFor === c.id ? t('agentAccess.caps.close', 'close') : t('agentAccess.caps.attenuate', 'attenuate') }}</button>
-              <button v-if="canEdit && (c.status === 'issued' || c.status === 'active')" class="aap-chip-x aap-row-x" :title="t('agentAccess.caps.revokeTitle', 'revoke (cascades to children)')" @click="revokeCap(c.id)">×</button>
+              <button v-if="canEdit && (c.status === 'issued' || c.status === 'active' || c.status === 'exhausted')" class="aap-chip-x aap-row-x" :title="t('agentAccess.caps.revokeTitle', 'revoke (cascades to children)')" @click="revokeCap(c.id)">×</button>
             </div>
             <div v-if="attFor === c.id" class="aap-attform" data-testid="aap-attform">
               <div class="aap-permpick">
@@ -421,6 +432,7 @@ import { agentDelegationApi, type DelegationGrant, type CapabilityToken, type XR
 import { useAuthStore } from '@/stores/auth'
 import { agentCredentialsStore } from '@/services/agentCredentialsStore'
 import { useI18n } from '@/composables/useI18n'
+import { useCurrency } from '@/composables/useCurrency'
 import AgentLineageTree from './AgentLineageTree.vue'
 import { refusalText } from './accessRefusal'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
@@ -428,6 +440,7 @@ import { permissionLabel, permissionTitle } from '@/services/permissionLabel'
 import { roleLabel, roleTitle } from '@/services/agent/roleLabel'
 
 const { t, tp } = useI18n()
+const { localCurrency } = useCurrency()
 
 const props = withDefaults(defineProps<{
   agentDid: string
@@ -522,6 +535,17 @@ const geoAllowText = computed({
     const list = v.split(',').map(s => s.trim()).filter(Boolean)
     spend.geo_allow = list.length ? list : null
   },
+})
+
+// 89-LH: the named receivers, one per line, and the allowed units; each read when the field is left
+const namesFrom = (v: string, by: RegExp) => { const list = v.split(by).map(x => x.trim()).filter(Boolean); return list.length ? list : null }
+const receiversText = computed({
+  get: () => (spend.counterparty_allow || []).join('\n'),
+  set: (v: string) => { spend.counterparty_allow = namesFrom(v, /[\s,]+/) },
+})
+const unitsText = computed({
+  get: () => (spend.allowed_currencies || []).join(', '),
+  set: (v: string) => { spend.allowed_currencies = namesFrom(v, /[\s,]+/) },
 })
 
 // B5 — spawning + attenuation act AS the agent, so they need ITS token: available
@@ -1001,9 +1025,10 @@ async function save() {
       // which the server refuses as "not a valid number": a cap, once set, could not be taken off here. Empty is none.
       spend_policy: {
         max_per_tx: amountOrNone(spend.max_per_tx), max_per_day: amountOrNone(spend.max_per_day),
-        allowed_currencies: spend.allowed_currencies ?? null,
+        allowed_currencies: spend.allowed_currencies?.length ? spend.allowed_currencies : null,
         counterparty_mode: spend.counterparty_mode,
-        counterparty_allow: spend.counterparty_allow,
+        // 89-LH: a list the chosen mode does not read is not sent: the registry refuses one
+        counterparty_allow: spend.counterparty_mode === 'allowlist' ? spend.counterparty_allow : null,
         require_approval_above: amountOrNone(spend.require_approval_above),
         rate_per_hour: amountOrNone(spend.rate_per_hour),
         geo_allow: spend.geo_allow ?? null,

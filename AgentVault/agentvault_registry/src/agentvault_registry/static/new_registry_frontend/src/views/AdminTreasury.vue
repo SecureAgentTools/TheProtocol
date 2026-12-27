@@ -785,6 +785,7 @@
               <option value="fee_collection">fee_collection</option>
               <option value="admin_clawback">admin_clawback</option>
             </select>
+            <p class="at-modal-msg">{{ t('adminTreasuryView.receiveSanctionNote', 'A suspended account pays only a sanction or a clawback, named as one (dispute_slash, penalty, admin_clawback).') }}</p>
 
             <label class="at-form-label">Reference (optional — e.g. dispute id)</label>
             <input

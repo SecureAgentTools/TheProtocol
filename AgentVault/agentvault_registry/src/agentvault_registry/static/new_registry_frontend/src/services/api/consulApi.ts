@@ -203,8 +203,10 @@ export interface ComplianceEvent {
 }
 
 export interface EventsResponse {
-  total: number
-  events: ComplianceEvent[]
+  /** null, with "events" null, when no event type could be read; "unread" names the place (order 89-AN) */
+  total: number | null
+  events: ComplianceEvent[] | null
+  unread?: string[]
   // §MCPTEST30 (V0561): the types the store did not answer, and one sentence when it answered none
   unreadable?: Array<{ event_type: string; reason: string }>
   error?: string

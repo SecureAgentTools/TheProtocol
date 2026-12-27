@@ -300,9 +300,8 @@ class VelocitySnapshotWorker:
                             if not sender:
                                 continue
                             try:
-                                # Decimal, not float: this number is summed against
-                                # agent_spend_policies.max_per_day (NUMERIC(36,18)).
-                                # Binary floats do not belong in a money comparison.
+                                # Decimal, not float: these are units (NUMERIC(36,18)), and binary
+                                # floats do not belong in them.
                                 amount = Decimal(str(payload.get("amount", 0) or 0))
                             except (TypeError, ValueError, InvalidOperation):
                                 continue

@@ -54,6 +54,7 @@ const uiStore = useUIStore()
 interface PeerBase {
   id: number
   name: string
+  display_name?: string | null
   base_url: string
   status: string
   peer_type: string
@@ -622,6 +623,7 @@ function _matchSearch(p: PeerBase, q: string): boolean {
   const ql = q.toLowerCase()
   return (
     (p.name || '').toLowerCase().includes(ql) ||
+    (p.display_name || '').toLowerCase().includes(ql) ||
     (p.base_url || '').toLowerCase().includes(ql) ||
     (p.operator_did || '').toLowerCase().includes(ql) ||
     (p.trust_domain || '').toLowerCase().includes(ql)
@@ -2048,7 +2050,7 @@ function drawerTabLabel(key: string): string {
               <div class="fed-card-head">
                 <div class="fed-card-title-wrap">
                   <span class="fed-card-tier-pill fed-card-tier-pill--frame">{{ t('federationView.pill.frame') }}</span>
-                  <h3 class="fed-card-title">{{ p.name }}</h3>
+                  <h3 class="fed-card-title">{{ p.display_name || p.name }}</h3>
                 </div>
                 <span class="fed-sb" :class="statusClass(p.status)">{{ p.status }}</span>
               </div>
@@ -2089,7 +2091,7 @@ function drawerTabLabel(key: string): string {
               <div class="fed-card-head">
                 <div class="fed-card-title-wrap">
                   <span class="fed-card-tier-pill fed-card-tier-pill--direct">{{ t('federationView.pill.direct') }}</span>
-                  <h3 class="fed-card-title">{{ p.name }}</h3>
+                  <h3 class="fed-card-title">{{ p.display_name || p.name }}</h3>
                 </div>
                 <span class="fed-sb" :class="statusClass(p.status)">{{ p.status }}</span>
               </div>
@@ -2134,7 +2136,7 @@ function drawerTabLabel(key: string): string {
               <div class="fed-card-head">
                 <div class="fed-card-title-wrap">
                   <span class="fed-card-tier-pill fed-card-tier-pill--discovered">{{ t('federationView.pill.discovered') }}</span>
-                  <h3 class="fed-card-title">{{ p.name }}</h3>
+                  <h3 class="fed-card-title">{{ p.display_name || p.name }}</h3>
                 </div>
                 <span class="fed-sb" :class="statusClass(p.status)">{{ p.status }}</span>
               </div>
@@ -2167,7 +2169,7 @@ function drawerTabLabel(key: string): string {
               <div class="fed-card-head">
                 <div class="fed-card-title-wrap">
                   <span class="fed-card-tier-pill fed-card-tier-pill--cloud">{{ t('federationView.pill.cloud') }}</span>
-                  <h3 class="fed-card-title">{{ p.name }}</h3>
+                  <h3 class="fed-card-title">{{ p.display_name || p.name }}</h3>
                 </div>
                 <span class="fed-sb" :class="statusClass(p.status)">{{ p.status }}</span>
               </div>
@@ -2261,7 +2263,7 @@ function drawerTabLabel(key: string): string {
                   </g>
                 </svg>
                 <div class="fed-mobile-peer-meta">
-                  <strong class="fed-mobile-peer-name">{{ peer.name }}</strong>
+                  <strong class="fed-mobile-peer-name">{{ peer.display_name || peer.name }}</strong>
                   <div class="fed-mobile-peer-sub">
                     <span :class="`fed-mobile-peer-tier-pill fed-mobile-peer-tier-pill--${peer.peer_type}`">{{ tierLabel(peer.peer_type) }}</span>
                     <!-- §pass62.6 — tree-walk hop, same source of truth as Network tab SVG -->
@@ -2335,7 +2337,7 @@ function drawerTabLabel(key: string): string {
                   :y="node.r + 16"
                   text-anchor="middle"
                   :class="['fed-svg-label', `fed-svg-label--${node.tier}`]"
-                >{{ node.name }}</text>
+                >{{ node.peer?.display_name || node.name }}</text>
                 <!-- Hop badge (small) -->
                 <text v-if="!node.isLocal"
                   :y="node.r + 28"
@@ -2343,7 +2345,7 @@ function drawerTabLabel(key: string): string {
                   class="fed-svg-hop"
                 >hop {{ node.hop }}</text>
                 <!-- Accessible fallback (browser native — invisible since hover popover takes over) -->
-                <title>{{ node.name }} · {{ tierLabel(node.tier) }}{{ node.peer ? ` · ${node.peer.base_url}` : '' }}</title>
+                <title>{{ node.peer?.display_name || node.name }} · {{ tierLabel(node.tier) }}{{ node.peer ? ` · ${node.peer.base_url}` : '' }}</title>
               </g>
             </g>
           </svg>
@@ -2384,7 +2386,7 @@ function drawerTabLabel(key: string): string {
               <div class="fed-drawer-label">
                 {{ tierLabel(drawerPeer?.peer_type || '') }} · ID {{ drawerPeer?.id }}
               </div>
-              <h2 class="fed-drawer-title" id="fed-drawer-title">{{ drawerPeer?.name }}</h2>
+              <h2 class="fed-drawer-title" id="fed-drawer-title">{{ drawerPeer?.display_name || drawerPeer?.name }}</h2>
               <div class="fed-drawer-sub">{{ drawerPeer?.base_url }}</div>
             </div>
             <button class="fed-drawer-close" aria-label="Close peer detail drawer" @click="closeDrawer">

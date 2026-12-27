@@ -68,6 +68,7 @@ def test_an_agent_homed_here_is_asked_for_by_nobody():
 def test_an_operator_whose_frame_asks_for_its_own_agents_when_the_route_allows_it():
     v = verdict(FA, did(A), native=True, parent_ok=True)
     assert v.allowed and v.why == ah.PARENT_FRAME
+    assert verdict(FA, did(A), native=True).refused                    # only where the route allows it
 
 
 def test_the_registry_a_stored_card_was_measured_at_is_the_home():
@@ -106,6 +107,7 @@ def test_a_frame_and_the_twin_the_fan_out_made_of_it_are_one_registry():
     twin.spiffe_id = f"spiffe://{A}/registry/Sandbox Alpha"
     v = verdict(FA, did(A), cards=[card(first=twin.spiffe_id)], rows=rows)
     assert v.allowed, v
+    assert verdict(FB, did(A), cards=[card(first=twin.spiffe_id)], rows=rows).refused       # and they are one registry, not every one
 
 
 def _calls_itself_a_frame(rid, name, td, ptype="cloud_operator"):
@@ -174,6 +176,7 @@ def test_a_did_that_names_no_registry_and_nothing_that_places_it_is_refused():
 
 def test_an_empty_did_is_refused_not_believed():
     assert verdict(FA, "").why == ah.UNKNOWN_HOME
+    assert verdict(FA, "").refused
 
 
 def test_the_routes_own_record_places_the_agent_when_no_card_does():
@@ -198,6 +201,7 @@ def test_a_claim_inside_the_presenters_trust_domain_names_the_home():
     h = ah.home_from_card(c[0], did(A), ROWS)
     assert h.row is OA and h.how == "claim_inside_presenters_family"
     assert verdict(FA, did(A), cards=c).why == ah.FRAME_FOR_OPERATOR
+    assert verdict(FB, did(A), cards=c).refused
 
 
 def test_a_claim_outside_the_presenters_trust_domain_counts_only_where_the_dids_issuer_agrees():
@@ -207,6 +211,7 @@ def test_a_claim_outside_the_presenters_trust_domain_counts_only_where_the_dids_
     # but a card that claims a family the DID does not name is not believed: nothing is placed, and the caller does not become the home
     assert ah.home_from_card(card(first=FB.spiffe_id, claim=FA.spiffe_id), did(B), ROWS) is None
     assert verdict(FB, did(B), cards=[card(first=FB.spiffe_id, claim=FA.spiffe_id)]).why == ah.FAMILY_WORD
+    assert verdict(FB, did(A), cards=[liar]).refused                  # the relay that passed it on is not its home
 
 
 def test_a_card_stored_before_the_origin_rule_that_names_a_relay_outside_the_dids_family_places_nothing():
@@ -219,6 +224,7 @@ def test_a_card_stored_before_the_origin_rule_that_names_a_relay_outside_the_did
     assert ah.home_from_card(old, did(B), ROWS).row is FB
     # and an operator inside the DID's family is still placed by its frame's presentation
     assert ah.home_from_card(card(first=OA.spiffe_id), did(A), ROWS).row is OA
+    assert verdict(FB, did(A), cards=[old]).refused
 
 
 def test_a_card_that_records_no_origin_places_nothing():
@@ -284,8 +290,66 @@ def test_the_family_that_gave_the_card_corrects_an_origin_another_family_changed
     assert why == ah.ORIGIN_CORRECTED and keys["first_synced_from"] == FA.spiffe_id and keys["source_registry"] == FA.spiffe_id
 
 
+def test_the_correction_takes_the_claim_the_envelope_names_and_not_an_older_block():
+    """89-AH: the block of a copy can still carry the origin that is being corrected."""
+    stored = card(first=FB.spiffe_id, claim=FB.spiffe_id)
+    stale = card(first=FB.spiffe_id, claim=f"spiffe://{A}/operator/sisterop/registry")
+    keys, _ = ah.settle_update_origin(did(A), A, FA.spiffe_id, stored, stale, claimed=f"spiffe://{A}/operator/alphaop/registry")
+    assert keys["source_registry"] == f"spiffe://{A}/operator/alphaop/registry"
+    keys, _ = ah.settle_update_origin(did(A), A, FA.spiffe_id, stored, stale)
+    assert keys["source_registry"] == FA.spiffe_id, "no claim of its own: the presenter is the origin"
+
+
 def test_nothing_recorded_means_nothing_to_keep():
     assert ah.settle_update_origin(did(A), A, FA.spiffe_id, {}, card(first=FB.spiffe_id)) == ({}, "")
+
+
+PULLED_A = f"spiffe://{A}/registry/sbx-alpha"            # the frame as a pull names it: its row's name, not its certificate's path
+PULLED_ALPHAOP = f"spiffe://{A}/registry/alphaop"
+NO_ISSUER = "did:theprotocol:00000000-0000-4000-8000-000000000666"
+
+
+@pytest.mark.parametrize("given", [OA.spiffe_id, PULLED_ALPHAOP])
+@pytest.mark.parametrize("form", [FA.spiffe_id, PULLED_A])
+def test_the_frame_corrects_what_its_operator_gave_under_each_of_its_names(form, given):
+    stored = card(first=given, claim=given)
+    keys, why = ah.settle_update_origin(did(A), A, form, stored, {}, presenter=FA)
+    assert why == ah.ORIGIN_CORRECTED and keys["first_synced_from"] == form, keys
+
+
+def test_a_pulled_name_is_the_frames_only_where_the_row_says_so():
+    stored = card(first=OA.spiffe_id, claim=OA.spiffe_id)
+    assert ah.settle_update_origin(did(A), A, PULLED_A, stored, {})[1] == ""
+    assert ah.settle_update_origin(did(A), A, PULLED_ALPHAOP, stored, {}, presenter=OA)[1] == ""
+
+
+@pytest.mark.parametrize("held,form", [(PULLED_A, FA.spiffe_id), (FA.spiffe_id, PULLED_A), (PULLED_A, PULLED_A)])
+def test_what_the_frame_gave_under_one_name_stands_under_the_other(held, form):
+    stored = card(first=held, claim=held)
+    assert ah.settle_update_origin(did(A), A, form, stored, stored, presenter=FA) == (stored, "")
+
+
+def test_a_pulled_frame_card_is_the_frames_word_over_an_operators():
+    operators = card(first=PULLED_ALPHAOP, claim=PULLED_ALPHAOP)
+    frames = card(first=PULLED_A, claim=PULLED_A)
+    assert [h.row for h in ah._homes_from_cards([operators, frames], did(A), ROWS)] == [FA]
+
+
+@pytest.mark.parametrize("claim,form,presenter", [(PULLED_A, PULLED_A, FA), (PULLED_A, FA.spiffe_id, FA), (FA.spiffe_id, PULLED_A, FA),
+                                                  (OA.spiffe_id, PULLED_ALPHAOP, OA)])
+def test_a_did_that_names_no_issuer_gets_its_home_from_the_registry_its_claim_already_names(claim, form, presenter):
+    stored = card(first=FB.spiffe_id, claim=claim)          # a registry of another family gave it first
+    assert ah.home_from_card(stored, NO_ISSUER, ROWS) is None
+    keys, why = ah.settle_update_origin(NO_ISSUER, A, form, stored, {}, presenter=presenter)
+    assert why == ah.ORIGIN_CORRECTED and keys == {"first_synced_from": form, "source_registry": claim}, keys
+    assert ah.home_from_card(keys, NO_ISSUER, ROWS).row is presenter
+    assert ah.settle_update_origin(NO_ISSUER, A, form, keys, keys, presenter=presenter) == (keys, ""), "once, not at every pull"
+
+
+@pytest.mark.parametrize("td,form,presenter", [(A, PULLED_ALPHAOP, OA), (B, f"spiffe://{B}/registry/sbx-beta", FB)])
+def test_a_did_that_names_no_issuer_stays_where_it_is_for_a_registry_its_claim_does_not_name(td, form, presenter):
+    stored = card(first=FB.spiffe_id, claim=PULLED_A)
+    assert ah.settle_update_origin(NO_ISSUER, td, form, stored, {}, presenter=presenter) == (stored, "")
 
 
 def test_the_feed_speaks_for_the_family_its_did_names_or_the_one_the_card_recorded():
@@ -467,6 +531,8 @@ def test_a_card_that_places_the_agent_at_the_caller_opens_the_door():
     assert verdict(OA, d, cards=[card(first=OA.spiffe_id)], placed=True).why == ah.CALLER_IS_HOME
     assert verdict(OA, d, recorded=[OA], placed=True).why == ah.CALLER_IS_HOME             # a record of the route's own places it as well
     assert verdict(FA, d, cards=[card(first=OA.spiffe_id)], placed=True).why == ah.FRAME_FOR_OPERATOR   # the frame of the placed operator
+    for other in (OB, FB):
+        assert verdict(other, d, cards=[card(first=OA.spiffe_id)], placed=True).refused, other.name
 
 
 def test_a_sibling_operator_is_refused_on_either_side_of_the_card_arriving():
@@ -476,6 +542,9 @@ def test_a_sibling_operator_is_refused_on_either_side_of_the_card_arriving():
     c = [card(first=OA.spiffe_id)]
     assert verdict(OA2, d, cards=c, rows=ROWS_TWO_OPERATORS, placed=True).why == ah.OTHER_REGISTRY
     assert verdict(OA2, d, cards=c, rows=ROWS_TWO_OPERATORS).why == ah.OTHER_REGISTRY
+    assert verdict(OA2, d, rows=ROWS_TWO_OPERATORS, placed=True).refused
+    assert verdict(OA2, d, cards=c, rows=ROWS_TWO_OPERATORS, placed=True).refused
+    assert verdict(OA2, d, cards=c, rows=ROWS_TWO_OPERATORS).refused
 
 
 def test_the_flag_changes_nothing_for_the_other_answers():
@@ -485,6 +554,9 @@ def test_the_flag_changes_nothing_for_the_other_answers():
     assert verdict(OB, d, placed=True).why == ah.OTHER_REGISTRY                    # another family: the same refusal as without the flag
     assert verdict(PARTNER, d, placed=True).why == ah.PARTNER_CALLER
     assert verdict(None, d, placed=True, why="no_identity").why == ah.NO_CALLER
+    for caller in (OB, PARTNER):
+        assert verdict(caller, d, placed=True).refused, caller.name
+    assert verdict(None, d, placed=True, why="no_identity").refused
 
 
 def test_not_placed_is_a_refusal_in_enforce_and_counted_in_shadow(monkeypatch, caplog):
@@ -513,4 +585,5 @@ def test_a_registry_that_publishes_a_card_calling_itself_the_frame_does_not_spea
     assert verdict(liar, d, cards=placed, rows=rows).why == ah.OTHER_REGISTRY
     assert verdict(FA, d, cards=placed, rows=rows).why == ah.FRAME_FOR_OPERATOR                        # the real frame still does
     assert verdict(OA, d, cards=placed, rows=rows).why == ah.CALLER_IS_HOME
+    assert verdict(liar, d, cards=placed, rows=rows).refused
 

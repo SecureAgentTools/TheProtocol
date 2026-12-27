@@ -35,7 +35,7 @@ from fastapi import HTTPException
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://t:t@localhost:5432/t")
 os.environ.setdefault("API_KEY_SECRET", "test-only-secret-value-0123456789abcdef")
 
-from agentvault_registry.services.agent_home_routes import ATTRIBUTE, EXEMPT, HAND_DOORS  # noqa: E402
+from agentvault_registry.services.agent_home_routes import ATTRIBUTE, EXEMPT, HAND_DOORS, PARTNER_BRANCHES  # noqa: E402
 
 # the callables whose presence in a route's dependency tree makes it a route between registries
 GATES = frozenset({
@@ -278,6 +278,41 @@ def test_the_marked_routes_are_all_gated_or_hand_doors(table):
     assert not odd, "marked routes that are not behind the gate:\n  " + "\n  ".join(f"{m} {p}" for m, p in odd)
 
 
+# ── a door that also answers a registry of a partner network ──
+
+PARTNER_ASKS = ("services.guild_cross_root:caller", "services.contract_cross_root:partner_caller")
+
+
+def _asks_for_a_partner(fn):
+    reached = _reach(fn)
+    return any(_key(_resolve(spec)) in reached for spec in PARTNER_ASKS)
+
+
+def test_a_marked_door_that_answers_a_partner_states_that_branch(table):
+    """A marker's claim is about the branch that calls services/agent_home; a partner's registry takes another one, and the table says what rules it."""
+    missing = sorted(key for key, (ep, _gated) in table.items()
+                     if (mark := getattr(ep, ATTRIBUTE, None)) and mark["via"] != "rule" and _asks_for_a_partner(ep) and key not in PARTNER_BRANCHES)
+    assert not missing, ("these marked doors ask for a partner caller and PARTNER_BRANCHES does not say what rules that branch:\n  "
+                         + "\n  ".join(f"{m} {p}" for m, p in missing))
+
+
+def test_a_partner_branch_in_the_list_is_a_marked_door_that_reaches_its_rule(table):
+    for key, (through, why) in sorted(PARTNER_BRANCHES.items()):
+        assert key in table and getattr(table[key][0], ATTRIBUTE, None), f"{key}: listed, and no marked route"
+        endpoint = table[key][0]
+        assert _asks_for_a_partner(endpoint), f"{key}: listed, and the handler asks for no partner caller"
+        reached = _reach(endpoint)
+        assert through and len(why.strip()) >= 25, f"{key}: an entry names the functions of the rule and says the rule in a sentence"
+        for spec in through:
+            assert _key(_resolve(spec)) in reached, f"{key}: the handler never calls {spec}, within {DEPTH} calls"
+
+
+def test_the_partner_checks_can_fail():
+    from agentvault_registry.routers import exchange_federation
+    assert _asks_for_a_partner(_resolve("routers.contract_federation:contract_command"))    # a known positive
+    assert not _asks_for_a_partner(exchange_federation.federated_order) and not _asks_for_a_partner(_liar)
+
+
 # ── an order that is not here has no agent to speak for ──
 
 class _Db:
@@ -338,6 +373,9 @@ MONEY_DOORS = (
     ("agentvault_registry.routers.exchange_federation", "federated_order"),
     ("agentvault_registry.routers.exchange_federation", "federated_vote"),             # an act that weighs on a listing: placed like the order
     ("agentvault_registry.routers.teg_integration", "cross_teg_balance_sync"),
+    ("agentvault_registry.routers.exchange_federation", "federated_order_funded"),    # V0689 89-AH: it can cancel an order
+    ("agentvault_registry.routers.exchange_federation", "federated_certificate"),
+    ("agentvault_registry.routers.oauth_federation", "exchange_token"),                    # the token may move units
 )
 
 

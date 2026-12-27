@@ -19,6 +19,8 @@ from agentvault_registry.security import admin_credential, get_current_developer
 from agentvault_registry.database import get_db
 from agentvault_registry.core import zkp_verifier as _zkp
 from agentvault_registry.core import ledger_names   # W4: an event's old and new names are one event
+from agentvault_registry.core import unread
+from agentvault_registry.core.registry_identity import get_software_version
 from agentvault_registry.core.path_segment import seg  # §MCPTEST30 V0526: a value in a store/TEG URL path is one encoded segment (round 9: a malformed id read as an outage)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -565,7 +567,7 @@ async def simple_health_check(
         "status": "healthy",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "service": "agentvault-registry",
-        "version": "1.0.0"
+        "version": get_software_version()
     }
 
 @router.get("/health-check/with-agent-auth", summary="Health Check with Agent Credentials")
@@ -1155,10 +1157,11 @@ async def get_eventstore_stats(
             )
             if response.status_code == 200:
                 return response.json()
-            return {"total_events": 0, "unique_agents": 0, "event_counts": {}}
+            logger.warning(f"EventStore stats answered {response.status_code}")
     except Exception as e:
         logger.error(f"Failed to fetch EventStore stats: {e}")
-        return {"total_events": 0, "unique_agents": 0, "event_counts": {}}
+    # nobody could count: null, never 0
+    return unread.named({"total_events": None, "unique_agents": None, "event_counts": None}, event_store=[None])
 
 
 
@@ -1166,7 +1169,8 @@ async def get_eventstore_stats(
 async def get_recent_events(
     _admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
 ) -> List[Dict[str, Any]]:
-    """Returns last 15 events from Redis cache. No ES hit. O(1).
+    """Returns last 15 events from Redis cache. No ES hit. O(1). Answers 503 when Redis cannot be read (an empty list
+    means there are no events).
     Fix 1 note: same latent-intent mismatch as /eventstore-stats — revisit for true public access.
     Used by landing page to seed the event feed before WebSocket connects."""
     try:
@@ -1178,7 +1182,8 @@ async def get_recent_events(
             return [_json.loads(item) for item in raw]
     except Exception as e:
         logger.error(f"Failed to fetch recent events from Redis: {e}")
-    return []
+    # a list has no place to name what was not read, so this refuses instead of answering an empty one
+    raise HTTPException(status_code=503, detail=f"The recent events could not be read: {unread.REDIS}")
 
 
 def _own_frame_name() -> str:
@@ -3718,6 +3723,9 @@ async def workers_status(
 
     workers: list[dict] = []
     redis = await get_redis()
+    # order 89-AN: what could not be read is named below, and no count is made of it
+    scan_read = redis is not None
+    failed_reads: list[str] = []
 
     # 1. Scan all leader:* keys, filter out reactor_*
     discovered_keys: list[str] = []
@@ -3728,6 +3736,7 @@ async def workers_status(
                     discovered_keys.append(k)
         except Exception as e:
             logger.warning(f"[Workers] Redis scan failed: {e}")
+            scan_read = False
 
     # P5.2 (2026-05-08): the LEGACY flat keys, written by `run_with_leadership` in
     # background_tasks/leader.py. §FRAMELIC row 166 — this is now the FALLBACK, not the
@@ -3749,6 +3758,7 @@ async def workers_status(
                 "last_status": status if isinstance(status, str) else (status.decode("utf-8", "ignore") if status else None),
             }
         except Exception:
+            failed_reads.append(name)
             return {"last_run_at": None, "last_status": None}
 
     # 2. For each known task: build a row (whether or not it has a leader)
@@ -3759,7 +3769,7 @@ async def workers_status(
         task_name, meta = row["name"], row
         seen_names.add(task_name)
         leader_key = f"leader:{task_name}"
-        has_leader = False
+        has_leader = None if redis is None else False
         leader_worker = None
         lease_ttl = None
         if redis is not None:
@@ -3770,7 +3780,8 @@ async def workers_status(
                     leader_worker = val if isinstance(val, str) else val.decode("utf-8", "ignore")
                     lease_ttl = await redis.ttl(leader_key)
             except Exception:
-                pass
+                has_leader = None
+                failed_reads.append(task_name)
 
         # Prefer what the worker itself recorded; only ask the legacy keys if it recorded
         # nothing (a worker on the old pattern that never registered with vitals).
@@ -3817,7 +3828,7 @@ async def workers_status(
                     leader_worker = val if isinstance(val, str) else val.decode("utf-8", "ignore")
                     lease_ttl = await redis.ttl(k)
             except Exception:
-                pass
+                failed_reads.append(name)
         workers.append({
             "name": name,
             "description": "(holds a leader lease but is NOT in the launch roster — a worker that never called vitals.register)",
@@ -3836,19 +3847,21 @@ async def workers_status(
     # Sort: with_leader first, then alphabetically by name
     workers.sort(key=lambda w: (not w["has_leader"], w["name"]))
 
+    roster_read = redis is not None and not snap.get("error")
+    leaders_read = roster_read and not failed_reads
     with_leader = sum(1 for w in workers if w["has_leader"])
-    return {
-        "source": "vitals_roster" if snap.get("roster_size") else "vitals_roster_empty",
-        "roster_size": snap.get("roster_size", 0),
+    return unread.named({
+        "source": ("vitals_roster" if snap.get("roster_size") else "vitals_roster_empty") if roster_read else None,
+        "roster_size": snap.get("roster_size", 0) if roster_read else None,
         "summary": {
-            "total": len(workers),
-            "with_leader": with_leader,
-            "no_leader": len(workers) - with_leader,
-            "not_in_roster": sum(1 for w in workers if not w.get("declared", True)),
+            "total": len(workers) if roster_read else None,
+            "with_leader": with_leader if leaders_read else None,
+            "no_leader": len(workers) - with_leader if leaders_read else None,
+            "not_in_roster": sum(1 for w in workers if not w.get("declared", True)) if roster_read and scan_read else None,
         },
-        "workers": workers,
+        "workers": workers if roster_read else None,
         "snapshot_at": datetime.now(timezone.utc).isoformat(),
-    }
+    }, redis=[] if leaders_read and scan_read else [None])
 
 
 # ---------------------------------------------------------------------------

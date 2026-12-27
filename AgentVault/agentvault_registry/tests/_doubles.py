@@ -166,6 +166,27 @@ def no_partner_frames(monkeypatch) -> None:
     monkeypatch.setattr(teg_integration, "_partner_rows_held", _none_held)
 
 
+def no_payer_rows(monkeypatch) -> None:
+    """89-LH: authorize sums the payer's open tokens and reads the wallet again under its lock, and the settle paths ask the payer's living
+    row. A rig without a database answers none of it: no open token, a second look that is never short (the first look, on the row the
+    rig hands in, is what such a test is about), and a payer that is not stopped. All three on real rows: test_stop_89lh_db.py."""
+    from decimal import Decimal
+
+    from agentvault_registry.routers import a2a_payment
+
+    async def _none_open(db, purse_did):
+        return Decimal("0"), 0
+
+    async def _wallet(db, purse_did):
+        return Decimal("1e18"), Decimal("0"), 0
+
+    async def _not_stopped(db, *dids):
+        return False
+    monkeypatch.setattr(a2a_payment, "_promised_open", _none_open)
+    monkeypatch.setattr(a2a_payment, "_wallet_and_promises", _wallet)
+    monkeypatch.setattr(a2a_payment, "payer_stopped", _not_stopped)
+
+
 def no_partner_reservations(monkeypatch) -> None:
     """V0686 86-TX: a draining treaty asks this frame's own ledger what the partner root's frames still hold reserved there, and a ledger that
     cannot be read never ends a treaty early (services/cross_root_reservations.count_open). For the tests about something else, which have

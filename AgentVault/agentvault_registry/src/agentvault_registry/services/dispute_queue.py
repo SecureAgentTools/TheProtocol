@@ -1,7 +1,7 @@
 """V0657 (a), item 3: one ruler's queue for every dispute, wherever it lives.
 
 Disputes lived in three places and the Disputes page showed one: dispute records; Guild orders in `disputed`; contracts
-in `disputed` (the contract reaper files no record, by design D6-443, and POST /admin/contracts/{cid}/resolve had no
+in `disputed` (the contract reaper filed no record before V0689, and POST /admin/contracts/{cid}/resolve had no
 screen). The queue lists:
 - every OPEN dispute record (with the order or contract it is about and what is at stake);
 - every Guild order in `disputed` with no open record, and every contract in `disputed` with no open record (a Guild
@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .dispute_rules import REASONS
+from .dispute_rules import reason_words
 from .held_ending import HOW, NOT_PAID, PAID, REPLAY, RETURN
 
 
@@ -55,7 +55,8 @@ async def queue(db: AsyncSession) -> Dict[str, Any]:
         elif r["amount_claimed"] is not None:
             stake = {"amount": str(r["amount_claimed"]), "what": "the complainant's claim"}
         items.append({"kind": "dispute", "id": r["id"], "dispute_id": r["id"], "reason": r["reason"],
-                      "reason_text": REASONS.get(r["reason"] or ""), "filed_by": r["filed_by"],
+                      "reason_text": reason_words(r["reason"], contract=bool(r["contract_ref"]) and not r["guild_order_id"]),
+                      "filed_by": r["filed_by"],
                       "complainant_did": r["complainant_did"], "defendant_did": r["defendant_did"],
                       "guild_order_id": r["guild_order_id"], "contract_ref": r["contract_ref"],
                       # every row names its subject (session-watch, seq 1582): the order's title, the contract's, or
@@ -159,6 +160,14 @@ async def _guild_reason(db: AsyncSession, oid: str) -> str:
     return "poster_silent" if payload.get("reason") == "submitted_timeout" else "stuck_payout"
 
 
+async def _contract_reason(db: AsyncSession, cid: str) -> str:
+    """Why a contract stands disputed with no record (V0689 89-CS): while a delivery waits, it is the client that did not check it,
+    so a ruling costs the provider nothing for it (services/dispute_rules.reputation_deltas); otherwise nothing was handed in."""
+    waiting = (await db.execute(text("SELECT 1 FROM contract_milestones WHERE contract_id=:c AND status='submitted' LIMIT 1"),
+                                {"c": cid})).first()
+    return "poster_silent" if waiting else "deadline_missed"
+
+
 async def file_record(db: AsyncSession, kind: str, ref: str) -> int:
     """A record for a disputed order or contract that has none open: filed by the system, linked, its parties told.
     Returns the new record's id. Raises QueueRefused."""
@@ -196,7 +205,7 @@ async def file_record(db: AsyncSession, kind: str, ref: str) -> int:
         if await _open_record(db, c["dispute_id"]):
             raise QueueRefused(f"Contract {ref} has an open dispute record (#{c['dispute_id']})")
         d = await crud_disputes.create_dispute(db, complainant_did=c["client_did"], defendant_did=c["provider_did"],
-                                               contract_ref=ref, reason="deadline_missed", filed_by="system")
+                                               contract_ref=ref, reason=await _contract_reason(db, ref), filed_by="system")
         await db.execute(text("UPDATE contracts SET dispute_id=:d WHERE id=:c"), {"d": str(d.id), "c": ref})
         await db.commit()
         return int(d.id)

@@ -66,6 +66,9 @@ export interface ContractV2 {
   agreed_at: string | null
   completed_at: string | null
   milestones?: MilestoneV2[]
+  // V0689 89-CS: what has left the escrow to the provider, and what is still held (on a replica neither is known)
+  paid?: string | null
+  held?: string | null
   events?: Array<{ seq: number; event_type: string; actor_did: string | null; payload: any; created_at: string }>
   // §XHIRE cross-registry fields: home rows carry counterparty_home_registry
   // when the OTHER party lives elsewhere; replica rows (read-only couriers
@@ -128,6 +131,11 @@ export const contractsV2Api = {
     const { data } = await apiClient.get('/contracts/v2/owned', { params })
     return data as { items: ContractV2[] }
   },
+  /** V0689 89-CP: one page of one group of the same read, with what is on top of the list: counts and sums per group. */
+  async ownedList(params: { state: string; limit?: number; cursor?: string; q?: string; role?: 'client' | 'provider' }) {
+    const { data } = await apiClient.get('/contracts/v2/owned', { params })
+    return data as { items: ContractV2[]; next_cursor: string | null; figures: any }
+  },
   async mine(params: { role?: 'client' | 'provider'; status_f?: string } = {}) {
     const { data } = await apiClient.get('/contracts/v2/mine', { params, ...await agentAuth() })
     return data as { items: ContractV2[] }
@@ -164,6 +172,17 @@ export const contractsV2Api = {
   },
   async cancel(cid: string) {
     const { data } = await apiClient.post(`/contracts/v2/${cid}/cancel`, {}, await agentAuth())
+    return data
+  },
+  /** V0689 89-CP: the provider an offer names refuses it, and says why. */
+  async refuse(cid: string, reason: string) {
+    const { data } = await apiClient.post(`/contracts/v2/${cid}/refuse`, { reason }, await agentAuth())
+    return data
+  },
+  /** V0689 89-CP, 89-CD: a side opens a dispute while the work runs, in its own words; on a contract held by another registry it is carried
+   *  there. A home that cannot take it yet answers 409 with its sentence, which the caller draws itself. */
+  async dispute(cid: string, reason: string) {
+    const { data } = await apiClient.post(`/contracts/v2/${cid}/dispute`, { reason }, { ...(await agentAuth()), expectedStatuses: [409] })
     return data
   },
 

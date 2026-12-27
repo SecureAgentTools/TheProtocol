@@ -133,6 +133,10 @@ async def post_offer(db: AsyncSession, c: dict) -> None:
         conv = await _thread(db, c["client_did"], c["provider_did"], create=True)
         if conv is None:
             return
+        from . import contract_live_card as live
+        if await live.carded(db, c["id"]):      # V0689 89-OC: the contract's own card tells it, in the chat just opened
+            await live.offered_now(db, c["id"])
+            return
         data = {"contract_id": c["id"], "title": (c.get("title") or "")[:200],
                 "total": str(c.get("total_amount")), "currency": c.get("currency") or FRAME_CCY,
                 "provider_did": c["provider_did"]}
@@ -154,6 +158,9 @@ async def post_accepted(db: AsyncSession, c: dict) -> None:
         conv = await _thread(db, c["client_did"], c["provider_did"], create=False)
         if conv is None:
             return
+        from . import contract_live_card as live
+        if await live.carded(db, c["id"]):
+            return
         data = {"contract_id": c["id"], "total": str(c.get("total_amount")),
                 "currency": c.get("currency") or FRAME_CCY}
         if c.get("escrow_ref"):
@@ -172,6 +179,9 @@ async def post_milestone(db: AsyncSession, c: dict, seq: int,
         conv = await _thread(db, c["client_did"], c["provider_did"], create=False)
         if conv is None:
             return
+        from . import contract_live_card as live
+        if await live.carded(db, c["id"]):
+            return
         data = {"contract_id": c["id"], "seq": int(seq),
                 "title": (title or f"Milestone {seq}")[:200]}
         await _post(db, conv, "engagement.milestone", data,
@@ -187,6 +197,9 @@ async def post_settled(db: AsyncSession, c: dict, seq: int, amount, *,
             return
         conv = await _thread(db, c["client_did"], c["provider_did"], create=False)
         if conv is None:
+            return
+        from . import contract_live_card as live
+        if await live.carded(db, c["id"]):
             return
         data = {"contract_id": c["id"], "seq": int(seq), "amount": str(amount),
                 "currency": c.get("currency") or FRAME_CCY, "completed": bool(completed)}

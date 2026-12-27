@@ -22,11 +22,13 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Security
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
+from ..core import unread
 from ..database import get_db
 from ..models import (
     FederatedRegistryCompliance, PeerRegistry,
@@ -80,7 +82,8 @@ async def _fetch_teg_treasury_balance() -> Optional[Decimal]:
             if resp.status_code == 200:
                 data = resp.json()
                 # TEG may return {"balance": "12345.67"} or {"treasury_balance": ...}
-                raw = data.get("balance") or data.get("treasury_balance") or data.get("amount")
+                # order 89-AN: a balance of 0 is a balance, not a read that failed
+                raw = next((data[k] for k in ("balance", "treasury_balance", "amount") if data.get(k) is not None), None)
                 if raw is not None:
                     return Decimal(str(raw))
     except Exception as exc:
@@ -196,9 +199,9 @@ async def _build_economic_health(db: AsyncSession) -> Dict[str, Any]:
         avg_daily_float = float(avg_daily) if avg_daily else 0.0
     except Exception as e:
         logger.debug(f"[HealthProfile] avg_daily_obligation query failed: {e}")
-        avg_daily_float = 0.0
+        avg_daily_float = None
 
-    result["avg_daily_reward_obligation"] = round(avg_daily_float, 2)
+    result["avg_daily_reward_obligation"] = None if avg_daily_float is None else round(avg_daily_float, 2)
 
     # — treasury_balance_avt + treasury_days_buffer (requires TEG HTTP call)
     treasury_bal = await _fetch_teg_treasury_balance()
@@ -206,7 +209,7 @@ async def _build_economic_health(db: AsyncSession) -> Dict[str, Any]:
         result["treasury_balance_avt"] = float(treasury_bal)
         result["treasury_days_buffer"] = (
             round(float(treasury_bal) / avg_daily_float, 1)
-            if avg_daily_float > 0
+            if avg_daily_float is not None and avg_daily_float > 0
             else None
         )
     else:
@@ -579,7 +582,24 @@ async def get_self_health(
         logger.error(f"[self-health] reputation_graph build failed: {exc}")
         profile.reputation_graph = None
 
-    return profile
+    # order 89-AN: a part that could not be read is named. A normal answer is the profile, unchanged.
+    answer = _named_self(profile.model_dump(mode="json"))
+    return JSONResponse(answer) if "unread" in answer else profile
+
+
+# the figures of the two parts that are read from the database (None there means the read failed)
+_ECONOMIC_FROM_DB = ("total_staked_avt", "active_agents", "avg_eigentrust_score", "dispute_resolution_rate",
+                     "enforcement_actions_30d", "treasury_unfunded_streak_days", "avg_daily_reward_obligation")
+_REPUTATION_FROM_DB = ("collusion_alerts_30d", "sybil_incidents")
+
+
+def _named_self(answer: Dict[str, Any]) -> Dict[str, Any]:
+    economic, reputation = answer["economic_health"], answer["reputation_graph"]
+    database = [economic, reputation]
+    database += [economic.get(k) for k in _ECONOMIC_FROM_DB] if economic else []
+    database += [reputation.get(k) for k in _REPUTATION_FROM_DB] if reputation else []
+    token_engine = [economic.get("treasury_balance_avt")] if economic else []
+    return unread.named(answer, database=database, teg=token_engine)
 
 
 @router.get(

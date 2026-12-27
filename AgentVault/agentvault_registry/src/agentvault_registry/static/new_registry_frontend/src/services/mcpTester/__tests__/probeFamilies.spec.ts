@@ -14,6 +14,8 @@ const PROBE_ROWS = [
   'ledger: the run\'s sentinel over the lifecycle phase', 'filter: getMyAgents', 'enum: getInviteCodes', 'a2a_race: settle twice at once',
   // the cloud-op sweep's token-scope row, counted since V0529 and shown since V0536
   'token_scope: operator admin at its parent frame',
+  // 89-MT12: the guard's row for a flow it did not start
+  'flow: earn_compared_acts',
 ]
 
 describe('§MCPTEST30 V0535: every probe row has a family, and every family is named once', () => {

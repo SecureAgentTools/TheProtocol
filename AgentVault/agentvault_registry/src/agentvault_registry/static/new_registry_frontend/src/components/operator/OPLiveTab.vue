@@ -55,14 +55,12 @@
     <!-- Event tail -->
     <div class="op-live-section">
       <div class="op-live-section-header">
-        <h3 class="op-live-section-title">Recent events <span class="op-live-count">{{ events.length }}</span></h3>
+        <h3 class="op-live-section-title">Recent events <span class="op-live-count">{{ eventsLoadError ? '—' : events.length }}</span></h3>
         <div class="op-live-section-meta">
           <span v-if="eventsFetchedAt" class="op-live-meta-time">last fetch {{ formatRelative(eventsFetchedAt) }}</span>
         </div>
       </div>
-      <div v-if="eventsLoadError" class="op-live-error">
-        Couldn't load /admin/eventstore-recent. {{ eventsLoadError }}
-      </div>
+      <ReadFailedNotice v-if="eventsLoadError" dense :retry="refreshEvents" />
       <div v-else-if="events.length === 0 && !loading" class="op-live-empty">
         No events in the recent cache.
       </div>
@@ -149,6 +147,7 @@ import { safeExternalUrl } from '@/utils/safeUrl'
 import { appLocale } from '@/services/appLocale'
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 import LocalCommand from './LocalCommand.vue'
+import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { getRecentEvents, getSystemResources, type RecentEvent, type SystemResources } from '@/services/api/operator'
 
 const resources = ref<SystemResources | null>(null)

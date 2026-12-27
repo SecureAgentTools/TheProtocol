@@ -134,7 +134,7 @@ EXEMPT = {
     "background_tasks/contract_reaper.py::_sweep_expired_offers": ("an open offer alone", "contracts.status, trail"),
     "background_tasks/contract_reaper.py::_end_accept": (
         "an agreed contract without an escrow reference; one made from an order has the order's", "contracts.status, 2 trail"),
-    "routers/contracts.py::_do_accept": ("a draft or an open offer alone, and its own claim after", "3 contracts.status, 3 trail"),
+    "routers/contracts.py::_do_accept": ("a draft or an open offer alone, and its own claim after", "2 contracts.status, 2 trail"),
     "routers/contracts_v2.py::mint_contract": (
         "writes a new contract with its own escrow", "insert into contract_milestones, insert into contracts, 2 trail"),
     "routers/quantum_acceptance.py::_record": ("a contract takes its test as a draft or an open offer, and a verdict only with a test", "trail"),
@@ -156,7 +156,8 @@ EXEMPT = {
         "the contract is made from its order here",
         "delete from contracts, insert into contract_events, insert into contract_milestones, insert into contracts"),
     "services/guild_contract_mirror.py::sync_from_order": (
-        "the contract follows its order here", "contract_milestones.a value.status, contracts.a value.status"),
+        "the contract follows its order here", "contract_milestones.a value.status, contracts.a value.status, insert into contract_events"),
+    "services/spend_doors.py::<module>": ("a table that names functions for the walk of 89-LH; it runs none of them", "drive_release, handed on"),
 }
 
 

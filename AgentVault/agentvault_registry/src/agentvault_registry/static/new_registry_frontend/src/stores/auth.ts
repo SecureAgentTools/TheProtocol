@@ -15,6 +15,7 @@ import { mintAgentTokenAt, classifyAgentMintFailure, failedForWantOfAnAnswer, ty
 import { needsMint } from '@/services/sessionHub'
 import { createBackoffRetry } from '@/services/backoffRetry'
 import { isSessionFreePage } from '@/services/sessionFreePages'
+import { forgetSendKeys } from '@/services/money/sendOutcome'
 
 const log = useLogger('authStore')
 
@@ -285,6 +286,7 @@ export const useAuthStore = defineStore('auth', () => {
     } catch (err) {
       console.error('Logout error:', err)
     } finally {
+      forgetSendKeys()
       await teardownLocalState()
     }
   }

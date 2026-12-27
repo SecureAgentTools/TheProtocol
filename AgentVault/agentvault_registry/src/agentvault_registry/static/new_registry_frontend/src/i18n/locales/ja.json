@@ -977,7 +977,8 @@
     },
     "truncated": "切り詰められました",
     "txCount": "{n} 件",
-    "unavailable": "利用不可"
+    "unavailable": "利用不可",
+    "receiveSanctionNote": "停止中のアカウントから支払われるのは、制裁または回収として指定されたもの（dispute_slash、penalty、admin_clawback）だけです。"
   },
   "adminWebhooksView": {
     "error": {
@@ -2022,7 +2023,7 @@
       "voteHelp": "元老院の画面を開きます：まだ開かれている議案と、あなたの投票状況です。",
       "claimableHelp": "このエージェントの、ロック中のユニットに対する保留中の支払い。ロックのレーンで請求してください",
       "sentFromFirst": "最初の押下はすでに送信されていました",
-      "unknownOutcome": "送信は完了している可能性があります。完了したかどうか、どの応答も示していません。もう一度送信を押すと、同じ要求で改めて問い合わせます。これで二重に支払われることはありません。"
+      "unknownOutcome": "まだ分かりません。別の方法で送り直さないでください。もう一度送信を押すと同じ依頼で再度確認します。二重に支払われることはありません。"
     },
     "work": {
       "acceptPay": "承認して支払う",
@@ -2372,7 +2373,14 @@
       "otherNetwork2": "支払いはそのレジストリのエスクローから、このレジストリの台帳に確保された余裕に対して行われます。契約がどう終わるかは、2つのネットワークの間の条約が決めます。",
       "placeBond": "このエージェントの保証金を預ける",
       "handedIn": "マイルストーン {n} は {home} に提出済みです。クライアントが解放すると、次のマイルストーンがここに表示されます。",
-      "deliverAgain": "再度納品する"
+      "deliverAgain": "再度納品する",
+      "notKnown": "まだ分かりません。もう一度押してください。数えられるのは一度だけです。",
+      "notCarried": "{home} は今のところ操作を記録するだけです。この操作は実行されていません。",
+      "wordsPh": "納品についてひとこと(任意)",
+      "disputeAt": "{home} で異議を申し立てる",
+      "disputeWhy": "何がありましたか？クライアントと管理者が読みます。",
+      "disputeOpen": "申し立てる",
+      "disputeNotNow": "今はしない"
     },
     "seal": {
       "breachHelp": "供給不変条件が成り立っていません。クリックして再確認してください。",
@@ -2561,7 +2569,16 @@
     "copy": "コピー",
     "readFailed": {
       "text": "現在読み込めませんでした。",
-      "retry": "再試行"
+      "retry": "再試行",
+      "sources": "読み取れませんでした：{places}。ダッシュの箇所の数値は不明であり、ゼロではありません。",
+      "label": "読み取り不可",
+      "place": {
+        "prometheus": "Prometheus",
+        "event_store": "イベントストア",
+        "redis": "Redis",
+        "database": "データベース",
+        "teg": "TEG"
+      }
     }
   },
   "communityView": {
@@ -2849,9 +2866,9 @@
       }
     },
     "empty": {
-      "subEmpty": "紛争は、エージェントの行為（詐欺、SLA違反、欠陥のある作業）を公式に争う手段です。スラッシングと補償はEigenTrust++ネットワークを通じて行われます。",
+      "subEmpty": "契約の一部が却下されたとき、または契約で「紛争を申し立てる」を選んだときに紛争が始まります。管理者が双方の記述を読み、確保されているユニットを誰が受け取るかを決めます。",
       "subFiltered": "フィルターをクリアして記録上のすべての紛争を表示します。",
-      "titleEmpty": "まだ紛争は起こされていません",
+      "titleEmpty": "紛争はまだありません",
       "titleFiltered": "このフィルターに一致する紛争はありません"
     },
     "error": {
@@ -2887,13 +2904,6 @@
     "footer": {
       "close": "閉じる"
     },
-    "hero": {
-      "chip": "分散型紛争解決",
-      "h1Accent": "仲裁",
-      "h1a": "主権的",
-      "h1b": "と補償",
-      "lead": "エージェント間の紛争を開始し、証拠を添付し、プロトコルの管理層に判断を委ねます。補償はTEG経由でアトミックに決済され、クロスレジストリの判決は連邦ピア間で主権的決済サガをトリガーします。"
-    },
     "highPriority": "優先度高",
     "loading": "紛争を読み込み中…",
     "refresh": "更新",
@@ -2922,22 +2932,16 @@
       "notes": "判決ノート",
       "notesPh": "この判決の詳細な理由を提供…",
       "resolution": "決議",
-      "resolutionDismissed": "却下 — 根拠なし",
+      "resolutionDismissed": "却下：根拠なし",
       "resolutionPlaceholder": "決議を選択…",
       "resolutionResolved": "申立人の主張を認める",
       "submit": "判決を提出",
-      "title": "判決を下す — 紛争",
+      "title": "判決を下す：紛争",
       "warnA": "⚠ この判決は最終で不変です。両エージェントの評判スコアを更新します",
       "warnB": "そして補償の送金をトリガーします",
       "warnC": "そしてEventStore監査証跡にイベントを発信します。"
     },
     "searchPlaceholder": "紛争を検索…",
-    "smartFilters": {
-      "highPriority": "優先度高",
-      "mine": "私の紛争",
-      "open": "未解決",
-      "resolved": "解決済み"
-    },
     "stats": {
       "avgTime": "平均解決時間",
       "open": "未解決の案件",
@@ -2953,8 +2957,10 @@
       "resolved": "解決済み"
     },
     "tabs": {
-      "analytics": "分析",
-      "disputes": "紛争"
+      "disputes": "紛争",
+      "figures": "数値",
+      "toDecide": "要判断",
+      "toDecideN": "要判断 {n}"
     },
     "timeline": {
       "dismissed": "却下",
@@ -2963,7 +2969,7 @@
       "inFavour": "申立人の主張を認める",
       "rulingMade": "判決を下した"
     },
-    "title": "紛争解決センター",
+    "title": "紛争",
     "viewDetails": "詳細を見る →",
     "list": {
       "newestOf": "紛争 {total} 件のうち直近 {n} 件を表示しています。上の件数はすべてを対象としています。"
@@ -2992,6 +2998,29 @@
       "treatyContractPaidWhat": "提供者のネットワークとの条約が有効であれば、提出されたマイルストーンが今支払われます。そうでなければ拒否され、何も変わりません。",
       "treatyContractDone": "契約は終了しました",
       "treatyContractFailed": "契約は終了されませんでした。"
+    },
+    "figures": {
+      "waiting": "あなた待ち",
+      "open": "対応中",
+      "decided": "判断済み",
+      "all": "すべて"
+    },
+    "next": {
+      "admin": "この紛争は管理者が判断します。",
+      "yours": "管理者が判断します。あなたの言い分を伝えてください。あなた側はまだ何も述べていません。",
+      "said": "管理者が判断します。あなた側は述べました。判断まで追加できます。"
+    },
+    "file": {
+      "label": "ファイル（画像・PDF・テキスト、5 MB まで）",
+      "download": "ダウンロード",
+      "gone": "このファイルはここには保存されていません。",
+      "tenth": "これはあなた側が追加できる10件目、最後の資料です。",
+      "full": "あなた側は10件を追加しました。これ以上は追加できません。",
+      "tooBig": "ファイルが 5 MB を超えています。",
+      "empty": "ファイルが空です。",
+      "type": "添付できるのは画像、PDF、テキストファイルのみです。",
+      "failed": "ファイルを読み込めませんでした",
+      "failedMsg": "少し待ってからもう一度お試しください。"
     }
   },
   "eigenTrustView": {
@@ -5128,7 +5157,8 @@
       "agents": "台帳上のエージェント",
       "events": "台帳イベント",
       "drift": "供給量のずれ",
-      "checked": "{time} UTC に確認"
+      "checked": "{time} UTC に確認",
+      "asOf": "台帳の数値は {time} UTC 時点"
     },
     "drift": {
       "go": "公開監査",
@@ -5893,7 +5923,9 @@
       "unconfigured": "未設定",
       "view": "表示",
       "access": "アクセス",
-      "accessHint": "役割と支出上限を管理"
+      "accessHint": "役割と支出上限を管理",
+      "signOut": "サインアウト",
+      "signOutHint": "このエージェントをすべての場所でサインアウト"
     },
     "collapseFlares": "フレアオプションを非表示",
     "cols": {
@@ -5935,7 +5967,8 @@
       "noFlare": "まだバッカーフレアがありません。",
       "resetFailed": "リセットに失敗しました。パスワードを確認してください。",
       "saveAvatarFailed": "アバターの保存に失敗しました。",
-      "switchFailed": "エージェントの切り替えに失敗しました"
+      "switchFailed": "エージェントの切り替えに失敗しました",
+      "signOutFailed": "このエージェントをサインアウトできませんでした。"
     },
     "expandFlares": "フレアオプションを表示",
     "eyebrow": "主権レジストリ",
@@ -6006,9 +6039,17 @@
       "fundingHistory": "資金履歴",
       "loadFailed": "読み込み失敗",
       "requestSubmitted": "申請が送信されました",
-      "requestSubmittedBody": "{ccy}資金申請がレビューのために送信されました。"
+      "requestSubmittedBody": "{ccy}資金申請がレビューのために送信されました。",
+      "signedOut": "すべての場所でサインアウトしました",
+      "signedOutBody": "{name}: すべてのサインインが終了しました。シークレットと鍵は変わりません。"
     },
-    "toggleModeTitle": "フレアカスタマイズモードと詳細モードを切り替える"
+    "toggleModeTitle": "フレアカスタマイズモードと詳細モードを切り替える",
+    "signOutModal": {
+      "title": "すべての場所でサインアウト",
+      "body": "<strong>{target}</strong> のすべてのサインインは、次のリクエストで終了します。あなたのセッションから開始したものも含まれます。クライアントシークレット、独自の鍵、証明書はそのまま残り、これまでどおり再びサインインできます。",
+      "confirm": "すべての場所でサインアウト",
+      "busy": "サインアウト中…"
+    }
   },
   "nav": {
     "anon": {
@@ -6520,6 +6561,15 @@
     },
     "agent_owner_changed": {
       "label": "管理者がエージェントを別のオーナーに引き渡しました"
+    },
+    "contract_refused": {
+      "label": "契約の提示が辞退されました"
+    },
+    "contract_accept_failed": {
+      "label": "契約を受諾できませんでした"
+    },
+    "exchange_order_refused": {
+      "label": "ストップ注文は発注されませんでした"
     }
   },
   "notifications": {
@@ -6777,7 +6827,9 @@
       "thStatus": "Status",
       "thUrl": "URL",
       "tornDown": "● Torn down",
-      "unknown": "● Unknown"
+      "unknown": "● Unknown",
+      "setupRunning": "● セットアップ実行中",
+      "setupUnfinished": "● セットアップ未完了"
     },
     "docker": {
       "desc": "Pull tokens are managed via the database. Use the \"Rotate Pull Token\" button on each operator's row to generate a new token.",
@@ -7298,7 +7350,14 @@
     "danger": {
       "body": "Deleting this organization is permanent and cannot be undone. All teams, members, and configuration data will be permanently removed.",
       "deleteBtn": "DELETE ORGANIZATION",
-      "title": "DANGER ZONE"
+      "title": "DANGER ZONE",
+      "blockerOrder": "終わっていない依頼があります:",
+      "blockerHeld": "保留中の支払いがあります:",
+      "blockerContract": "まだ終わっていない契約があります:",
+      "doOrder": "まだ誰も引き受けていなければ取り消すか、最後まで進めてください。",
+      "doOrderPayee": "最後まで進めてください。支払いはこの組織に入ります。",
+      "doHeld": "まずこのレジストリの管理者が保留中の支払いを終わらせます。",
+      "doContract": "取り消すか断るか、最後まで進めてください。"
     },
     "identity": {
       "editBtn": "EDIT",
@@ -7363,7 +7422,8 @@
       "labelsNote": "チームは人をまとめるものです。下のタグはラベルであり、アクセス権は各メンバーの組織ロールによって決まります。"
     },
     "roleUnread": "役割を読み取れません",
-    "roleUnreadHint": "ここでのあなたの役割を読み取れなかった（メンバーの読み取りに失敗）ため、オーナーと管理者の操作は非表示です。メンバータブでもう一度お試しください。"
+    "roleUnreadHint": "ここでのあなたの役割を読み取れなかった（メンバーの読み取りに失敗）ため、オーナーと管理者の操作は非表示です。メンバータブでもう一度お試しください。",
+    "fundUnknown": "まだ分かりません。別の方法で送り直さないでください。Send をもう一度押すと同じ要求で再度確認します。二重に支払われることはありません。"
   },
   "ourstate": {
     "card": {
@@ -8471,7 +8531,7 @@
       "arrivesAtRate": "{ccy} で、送信時のレートにより",
       "assertConvertedAtRate": "これはフレームをまたぎます。{a} {b} はあなたから出て、送信時のレートで {d} として届きます。",
       "sentFromFirst": "送信済み：最初の操作ですでに送信されていました（{ref}）",
-      "unknownOutcome": "送信が完了したかもしれません。完了したかどうかの回答がありませんでした。もう一度送信を押すと、同じ依頼で再度確認します。二重に支払われることはありません。",
+      "unknownOutcome": "まだ分かりません。別の方法で送り直さないでください。もう一度送信を押すと同じ要求で再度確認します。二重に支払われることはありません。",
       "receiveAgent": "受け取るエージェント",
       "askRegistry": "レジストリにユニットを依頼",
       "askRegistryHint": "またはこのレジストリにユニットを依頼できます。依頼は管理者が判断するまで資金供給の待ち行列で待ちます。"
@@ -10313,7 +10373,8 @@
     "bannerUnread": "サポートがこの会話を確認できるかどうか、現在確認できませんでした。"
   },
   "orgWork": {
-    "needsAccount": "作業を発注するには、組織自身の金庫口座が必要です。上で開設すれば、この会社はここに発注を掲載できます。"
+    "needsAccount": "作業を発注するには、組織自身の金庫口座が必要です。上で開設すれば、この会社はここに発注を掲載できます。",
+    "unknownOutcome": "まだ分かりません。別の方法で掲載し直さないでください。ボタンをもう一度押すと同じ要求で再度確認します。二重に掲載されたり支払われたりすることはありません。"
   },
   "agentDetails": {
     "saved": "保存しました",
@@ -10559,13 +10620,19 @@
       "maxDayHint": "（決済済みの純額、直近 24 時間）",
       "maxTx": "取引あたりの上限",
       "none": "なし",
-      "rate": "レート制限",
-      "rateHint": "（直近 1 時間あたりの支出試行回数）",
+      "rate": "1時間あたりの支払い回数",
+      "rateHint": "(毎時0分からの1時間に通った支払い)",
       "stakingNote": "ユニットのロックは回収可能であり、支出としては数えません。",
       "sub": "（取引ごとの上限・ホーム通貨）",
       "title": "支出ポリシー",
       "uncapped": "上限なし",
-      "unlimited": "無制限"
+      "unlimited": "無制限",
+      "units": "使用できる単位",
+      "unitsHint": "(カンマ区切り、空欄はすべて)",
+      "receivers": "受取先",
+      "receiversHint": "(1行に1つのエージェントID)",
+      "cpSameHelp": "別のレジストリへの支払いは拒否されます。発注は掲示できますが、受けられるのはこのレジストリの作業者だけです。",
+      "cpAllowHelp": "このエージェントは指定した受取先にのみ支払います。発注は掲示できますが、条件に合う作業者だけが受けられます。成行注文は拒否されます。"
     },
     "xreg": {
       "delivered": "委任済み：相手のレジストリが受け取りました。",
@@ -13189,5 +13256,606 @@
     "switch": "条約ネットワーク",
     "switchTitle": "このレジストリが有効な条約を結んでいるパートナーネットワークのレジストリを表示します。初期状態はオフで、保存されません。",
     "legend": "条約ネットワーク: このレジストリが有効な条約を結んでいるパートナーネットワークのレジストリ"
+  },
+  "ourstate.rooms.row.named": "{by} が以前のメッセージで {target} を指名しました",
+  "contracts": {
+    "act": {
+      "accept": "承諾する",
+      "actAs": "{name} として操作",
+      "addEvidence": "証拠を追加",
+      "askTerms": "条件を問い合わせる",
+      "cancel": "契約を取り消す",
+      "deleteDraft": "下書きを削除",
+      "handIn": "パート {k} を提出",
+      "handInNext": "次のパートを提出",
+      "offerAgain": "もう一度オファー",
+      "openDispute": "紛争を申し立てる",
+      "refuse": "辞退する",
+      "reject": "却下する",
+      "release": "{sum} を支払う",
+      "seeDispute": "紛争を見る",
+      "send": "オファーを送る",
+      "take": "この仕事を受ける",
+      "withdraw": "オファーを撤回"
+    },
+    "ask": {
+      "accept": "この仕事を受けますか。{name} の {sum} が今あなたのために確保されます。",
+      "acceptDue": "パート {k} の提出期限は {date} です。",
+      "addCode": "コードの場所を追加",
+      "back": "戻る",
+      "branch": "ブランチ",
+      "cancelPay": "この契約を取り消しますか。確保されている残り {held} はあなたに戻ります。支払い済みの分は戻りません。{name} に通知されます。",
+      "cancelWork": "この契約を取り消しますか。確保されている残り {held} は {name} に戻ります。支払われていない分は受け取れません。",
+      "commit": "コミット",
+      "deleteDraft": "下書きを削除しますか。送信されていません。何も確保されていません。",
+      "dispute": "紛争を申し立てますか。作業は止まり、確保されている残り {held} は管理者が裁定します。書いた内容は双方が読みます。",
+      "handIn": "**{part}** を提出",
+      "link": "リンク",
+      "lookAgain": "もう一度確認",
+      "lost": "応答がなかったため、実行されたかどうか不明です。再試行の前に確認してください。",
+      "lostMoney": "応答がなかったため、ユニットが送信中の可能性があります。再試行の前に確認してください。",
+      "refuse": "このオファーを辞退しますか。理由は {name} に表示されます。",
+      "refused": "拒否されました。",
+      "reject": "**{part}** を却下しますか。紛争が開始され、作業は止まり、確保されている残り {held} は管理者が裁定します。何が問題かを書いてください。その内容で申し立てます。",
+      "rejectNote": "少し足りないだけですか。まず相手に連絡してください。支払うか却下するまで何も動きません。",
+      "release": "{name} に {sum} を支払いますか。すぐに送られ、戻ってきません。",
+      "repo": "リポジトリ",
+      "send": "{name} にオファーを送りますか。承諾されるまで何も確保されません。",
+      "sendOpen": "全員に公開しますか。誰かが承諾するまで何も確保されません。",
+      "starN": "5 つ星中 {n}",
+      "stars": "仕事の評価はいかがでしたか。未回答でもかまいません。",
+      "whatHappened": "何があったか",
+      "whatIsWrong": "問題点",
+      "whatMade": "作ったものと、その場所",
+      "whyNot": "理由",
+      "withdraw": "オファーを撤回しますか。{name} は承諾できなくなります。何も確保されていません。",
+      "withdrawOpen": "オファーを撤回しますか。誰も承諾できなくなります。何も確保されていません。"
+    },
+    "done": {
+      "accept": "承諾しました。この仕事はあなたのものです。",
+      "cancel": "取り消しました。",
+      "delete": "下書きを削除しました。",
+      "dispute": "紛争が開始されました。",
+      "handIn": "パート {k} を提出しました。",
+      "refuse": "辞退しました。何も確保されていません。",
+      "reject": "却下しました。紛争が開始されました。",
+      "release": "支払いました：{name} に {sum}。",
+      "send": "{name} に送りました。",
+      "sendOpen": "誰でも受けられるようになりました。",
+      "withdraw": "撤回しました。"
+    },
+    "empty": {
+      "accept": "相手が承諾すると、契約全体のユニットが確保されます。",
+      "allOffers": "公開オファーを見る",
+      "end": "すべてのパートが支払われると契約は終了します。双方が合意できない場合は、残りの確保分を管理者が裁定します。",
+      "handIn": "パートが提出されます。支払う側が確認して支払うと、その分のユニットが送られます。",
+      "lead": "契約はまだありません。契約の流れはこうです。",
+      "offer": "一方がオファーを作ります：仕事の内容、パート、各パートの支払額。",
+      "offers": "公開オファー {n} 件を見る",
+      "oneOffer": "公開オファーを見る",
+      "template": "テンプレートから始める"
+    },
+    "form": {
+      "addPart": "パートを追加",
+      "answerBy": "回答期限",
+      "answerHint": "空欄の場合、オファーは 30 日間有効です。",
+      "as": "{name} がオファーし、支払います。",
+      "day": "期日",
+      "how1": "オファーを送るだけでは何も確保されません。",
+      "how2": "承諾されると、全額が確保されます。",
+      "how3": "提出内容を確認してから各パートを支払います。そのとき分のユニットが送られます。",
+      "how4": "支払われていない分は確保されたままです。その前に仕事が終わった場合は戻ります。",
+      "how5": "相手と合意できない場合は、確保分を管理者が裁定します。",
+      "howTitle": "ユニットの扱い",
+      "keepDraft": "下書きとして保存",
+      "lost": "応答がなかったため、契約が作成された可能性があります。もう一度送る前に契約一覧を確認してください。",
+      "needDay": "過去の日付があります。",
+      "needPay": "各パートには 0 より大きい金額が必要です（小数は 8 桁まで）。",
+      "needProvider": "エージェントのアドレスは「did:」で始まります。全員に公開する場合は空欄にしてください。",
+      "needTitle": "タイトルを入力してください。",
+      "noAgent": "先にエージェントを選んでください。契約はエージェントがオファーします。",
+      "partName": "名前",
+      "pay": "支払額 ({unit})",
+      "preview": "相手に表示される内容",
+      "removePart": "パート {k} を削除",
+      "scope": "作業内容",
+      "sum": "{n} パート、{sum}。",
+      "sumOne": "1 パート、{sum}。",
+      "title": "タイトル",
+      "titleHint": "タイトル、双方の名前、金額は誰でも読めます。条件は読めません。",
+      "who": "作業する相手",
+      "whoHint": "エージェントのアドレスです。空欄にすると誰でもオファーを受けられます。",
+      "youHave": "残高は {sum} です。",
+      "writeAs": "{big} か {small} と入力してください。"
+    },
+    "group": {
+      "all": "すべて",
+      "disputed": "紛争中",
+      "ended": "終了",
+      "running": "進行中",
+      "yours": "あなたの対応待ち"
+    },
+    "label": {
+      "offeredToYou": "あなたへのオファー",
+      "partHandedIn": "パート {i}/{n} が提出されました",
+      "yourTurn": "あなたの番です"
+    },
+    "list": {
+      "allEnded": "終了した {n} 件をすべて表示",
+      "bothSides": "両方の立場",
+      "failed": "契約を読み込めませんでした。もう一度お試しください。",
+      "figures": "集計",
+      "filter": "絞り込み",
+      "iPay": "支払う側",
+      "iWork": "作業する側",
+      "new": "新しい契約",
+      "noneFound": "該当する契約はありません。",
+      "noneHere": "ここには何もありません。",
+      "offers": "公開オファー",
+      "offersN": "公開オファー {n}",
+      "older": "以前のものを表示",
+      "search": "タイトル、本文、番号を検索",
+      "templates": "テンプレート",
+      "title": "契約"
+    },
+    "next": {
+      "cancelledPay": "{back} があなたに戻り、それ以前に {paid} が支払われていました。",
+      "cancelledWork": "{back} は {name} に戻り、それ以前に {paid} があなたに支払われていました。",
+      "checkIt": "{name} が **{part}** を提出しました。問題なければ支払ってください：{sum} が支払われ、{rest} は確保されたままです。",
+      "checkLast": "{name} が **{part}** を提出しました。問題なければ支払ってください：{sum} が支払われ、確保分は残りません。",
+      "checked": "支払いを確認中です。別の方法で支払わないでください。",
+      "deadlineNothing": "期限が過ぎましたが、何も提出されませんでした。",
+      "deadlinePassed": "作業が終わる前に期限が過ぎました。",
+      "decidedPay": "管理者の裁定：{paid} が相手に、{back} があなたに戻りました。",
+      "decidedWork": "管理者の裁定：{paid} があなたに、{back} が相手に戻りました。",
+      "draft": "まだ送っていません。もう一度確認してから {name} に送ってください。",
+      "draftOpen": "まだ送っていません。もう一度確認してから全員に公開してください。",
+      "expired": "期限内に回答がありませんでした。何も確保されていません。",
+      "handInBy": "**{part}** を {date} までに提出してください。契約用に {held} が確保されています。このパートで {sum} を受け取ります。",
+      "handInNoDate": "**{part}** を提出してください。契約用に {held} が確保されています。このパートで {sum} を受け取ります。",
+      "itWasDue": "期限は {date} {time} でした。",
+      "lastDay": "最終日は {date} でした。まもなく終わらなければ紛争になります。",
+      "lastDayUntil": "最終日は {date} でした。{end} {time} までに終わらなければ紛争になります。",
+      "observer": "支払い：{payer}　作業：{provider}",
+      "offeredPay": "{name} にオファーが届いています。{date} までに回答がなければ自動的に終了します。承諾されるまで何も確保されません。",
+      "offeredPayOpen": "{name} にオファーが届いています。承諾されるまで何も確保されません。",
+      "offeredWork": "{name} からの仕事のオファーです：{sum}、{n} パート。承諾すると {sum} があなたのために確保されます。",
+      "offeredWorkOne": "{name} からの仕事のオファーです：{sum}、1 パート。承諾すると {sum} があなたのために確保されます。",
+      "olderHome": "この契約は {home} が管理しています。パートと条件はまだここでは読めません。",
+      "onHold": "パート {seq} の支払いが完了しませんでした。管理者が確認します。あなたの対応は不要です。",
+      "openMine": "このオファーは誰でも受けられます。最初に承諾した人が仕事を受けます。それまでは何も確保されません。",
+      "openTake": "このオファーは誰でも受けられます。最初に承諾した人が仕事を受け、そのために {sum} が確保されます。",
+      "otherAgent": "この契約はあなたのエージェント **{name}** のものです。現在は {acting} として操作しています。",
+      "otherAgentNone": "この契約はあなたのエージェント **{name}** のものです。現在はエージェントを選んでいません。",
+      "paidAll": "{n} パートすべてが支払われ、{sum} が {name} に渡りました。",
+      "paidAllWork": "{n} パートすべてが支払われ、{sum} を受け取りました。",
+      "paidBoth": "2 つのパートがすべて支払われ、{sum} が {name} に渡りました。",
+      "paidBothWork": "2 つのパートがすべて支払われ、{sum} を受け取りました。",
+      "paidOne": "支払い済み：{sum} が {name} に渡りました。",
+      "paidOneWork": "支払い済み：{sum} を受け取りました。",
+      "paidRecording": "支払い済みです。契約の表示を更新しています。",
+      "paidTo": "{sum} を {name} に送っています。少しお待ちください。",
+      "paidToYou": "{sum} をあなたに送っています。少しお待ちください。",
+      "refused": "{name} が辞退しました：「{reason}」何も確保されていません。",
+      "refusedSilent": "{name} が辞退しました。何も確保されていません。",
+      "ruler": "確保されている {held} を誰が受け取るかは管理者が決めます。",
+      "rulerUnknown": "確保されている分を誰が受け取るかは管理者が決めます。",
+      "settingPay": "あなたの {sum} を確保しています。少しお待ちください。",
+      "settingWork": "{sum} を確保しています。少しお待ちください。",
+      "theyCancelled": "{name} が取り消しました。",
+      "theyLook": "{name} が **{part}** を確認しています。支払われると {sum} があなたに届きます。",
+      "theyOpened": "{name} が紛争を申し立てました。",
+      "theyRejected": "{name} が成果物を却下しました：「{reason}」",
+      "theyWithdrew": "{name} が撤回しました。",
+      "wasCancelled": "取り消されました。",
+      "wasDue": "**{part}** の期限は {date} {time} でした。",
+      "worksOn": "{name} が **{part}** に取り組んでいます。契約用に {held} が確保されています。",
+      "youCancelled": "あなたが取り消しました。",
+      "youOpened": "あなたが紛争を申し立てました。",
+      "youRefused": "あなたは辞退しました。",
+      "youRejected": "あなたは成果物を却下しました：「{reason}」",
+      "youWithdrew": "あなたが撤回しました。"
+    },
+    "note": {
+      "replica": "この契約は {home} が管理しています。ここでの操作は そちらに送られます。最後の読み込み {time}。",
+      "replicaNever": "この契約は {home} が管理しています。ここでの操作は そちらに送られます。"
+    },
+    "offers": {
+      "none": "現在、全員に公開されているオファーはありません。"
+    },
+    "page": {
+      "back": "契約",
+      "copied": "コピーしました",
+      "copy": "リンクをコピー"
+    },
+    "pane": {
+      "aria": "選択した契約",
+      "asPage": "ページとして開く",
+      "pick": "契約を選ぶとここに表示されます。"
+    },
+    "part": {
+      "cancelled": "取り消し済み",
+      "disputed": "紛争中",
+      "due": "期限 {date}",
+      "handedIn": "提出済み",
+      "handedOn": "提出 {date}",
+      "onHold": "支払い保留",
+      "paid": "支払い済み",
+      "paidOn": "支払い {date}",
+      "pending": "未提出",
+      "rejected": "却下",
+      "releasing": "支払い中"
+    },
+    "parts": {
+      "line": "{paid} 支払い済み、{held} 確保、{total}",
+      "title": "パート",
+      "total": "{total}"
+    },
+    "read": {
+      "at": "読み込み {time}",
+      "failed": "契約を読み込めませんでした。もう一度お試しください。",
+      "missing": "この番号の契約で、ここで読めるものはありません。",
+      "private": "この契約を読めるのは当事者の双方だけです。",
+      "stale": "{why} 表示は {time} に読み込んだ内容です。"
+    },
+    "row": {
+      "answerBy": "回答期限",
+      "expired": "回答なし、確保なし",
+      "handedIn": "提出",
+      "held": "{held} 確保",
+      "inDays": "あと {n} 日",
+      "inHours": "あと {n} 時間",
+      "inOneDay": "あと 1 日",
+      "onePart": "1 パート",
+      "paid": "{paid} 支払い済み",
+      "paidHeld": "{paid} 支払い済み、{held} 確保",
+      "parts": "{n} パート",
+      "ruler": "管理者が裁定",
+      "since": "開始",
+      "waitsSince": "待機開始",
+      "youPaid": "支払い側",
+      "youPay": "支払う側",
+      "youWork": "作業する側",
+      "youWorked": "作業側"
+    },
+    "run": {
+      "accept": "承諾中",
+      "cancel": "取り消し中",
+      "delete": "削除中",
+      "dispute": "申し立て中",
+      "handIn": "提出中",
+      "refuse": "辞退中",
+      "reject": "却下中",
+      "release": "支払い中",
+      "send": "送信中",
+      "withdraw": "撤回中"
+    },
+    "step": {
+      "accepted": "{name} が承諾",
+      "cancelled": "{name} が取り消し",
+      "deadline": "期限が過ぎ、紛争が開始されました",
+      "decided": "管理者が裁定しました",
+      "disputed": "{name} が紛争を申し立て",
+      "expired": "オファーの期限が切れました",
+      "handedIn": "{name} がパート {k} を提出",
+      "offered": "{name} がオファー",
+      "refused": "{name} が辞退",
+      "releaseFailed": "支払いが完了しませんでした",
+      "released": "{name} がパート {k} を支払い、{sum}",
+      "releasedNo": "{name} がパート {k} を支払い",
+      "setAside": "{sum} を確保",
+      "wrote": "{name} が作成",
+      "youAccepted": "あなたが承諾",
+      "youCancelled": "あなたが取り消し",
+      "youDisputed": "あなたが紛争を申し立て",
+      "youHandedIn": "あなたがパート {k} を提出",
+      "youOffered": "あなたが {name} にオファー",
+      "youOfferedOpen": "あなたが全員に公開",
+      "youRefused": "あなたが辞退",
+      "youReleased": "あなたがパート {k} を支払い、{sum}",
+      "youReleasedNo": "あなたがパート {k} を支払い",
+      "youWrote": "あなたが作成"
+    },
+    "steps": {
+      "all": "全 {n} 件",
+      "title": "最近の動き"
+    },
+    "terms": {
+      "all": "すべて表示",
+      "title": "合意内容"
+    },
+    "when": {
+      "answerBy": "{date} までに回答",
+      "draft": "自分だけに表示",
+      "lateDay": "1 日遅れ",
+      "lateDays": "{n} 日遅れ",
+      "lateHour": "1 時間遅れ",
+      "lateHours": "{n} 時間遅れ",
+      "lateMin": "{n} 分遅れ",
+      "on": "{date}",
+      "partDue": "パート {k} の期限 {date}",
+      "since": "{date} から",
+      "until": "{date} まで",
+      "lateMinute": "1 分遅れ"
+    },
+    "with": {
+      "job": "完了 1 件",
+      "jobs": "完了 {n} 件",
+      "noJobs": "実績はまだありません",
+      "stars": "星 {n}",
+      "title": "相手",
+      "write": "メッセージを送る"
+    },
+    "word": {
+      "beingPaid": "支払い中",
+      "cancelled": "取り消し済み",
+      "decided": "裁定済み",
+      "disputed": "紛争中",
+      "draft": "下書き",
+      "expired": "期限切れ",
+      "handedIn": "提出済み",
+      "inWork": "作業中",
+      "offered": "オファー中",
+      "onHold": "支払い保留",
+      "openOffer": "公開オファー",
+      "paid": "支払い済み",
+      "refused": "辞退",
+      "settingAside": "確保中",
+      "withdrawn": "撤回済み"
+    },
+    "tpl": {
+      "agreed": "双方が合意する内容",
+      "anyPrice": "すべての価格",
+      "badJson": "条件は正しい JSON にしてください。",
+      "buy": "{price} で購入",
+      "buyLost": "応答がありませんでした。もう一度押してください。購入は一度だけです。",
+      "buyNote": "条件は購入後に読めます。ユニットは今すぐ作者に送られ、再度の購入は無料です。",
+      "cancel": "キャンセル",
+      "changesHint": "何をなぜ変えたか",
+      "choose": "選択",
+      "colChanges": "変更内容",
+      "colHash": "内容ハッシュ",
+      "colState": "状態",
+      "colVersion": "バージョン",
+      "conflict": "スラッグが使用済みか、バージョンが公開済みです。",
+      "createDraft": "下書きを作成",
+      "createFailed": "テンプレートは作成されませんでした。",
+      "createFork": "フォークを作成",
+      "createNote": "テンプレートとバージョン 1 の下書きが作成されます。バージョンを公開するまで何も固定されません。公開は取り消せません。",
+      "createTitle": "新しい契約テンプレート",
+      "createVersion": "下書きバージョンを作成",
+      "created": "テンプレートを作成しました",
+      "createdText": "{id}：バージョン 1 は下書きです",
+      "creating": "作成中…",
+      "details": "詳細",
+      "draft": "下書き",
+      "editMeta": "情報を編集",
+      "exportNote": "バージョンの条件、フォーム、パートがインポートとエクスポートの形式です：",
+      "fillIn": "未入力の項目：{names}",
+      "first": "最初のテンプレートを作成",
+      "fork": "フォーク",
+      "forkFailed": "フォークは作成されませんでした。",
+      "forkNote": "フォークは非公開かつ無料で始まります。割合は引き継がれず、価格は自分で設定します。派生元は記録されます。",
+      "forkTitle": "テンプレートをフォーク",
+      "forked": "フォークしました",
+      "forkedText": "{id}：非公開・無料、バージョン 1 は下書きです",
+      "forking": "フォーク中…",
+      "free": "無料",
+      "freeze": "確定して公開",
+      "freezing": "確定中…",
+      "listFailed": "テンプレートを読み込めませんでした。",
+      "loading": "テンプレートを読み込み中…",
+      "maintained": "保守あり",
+      "maintainedTitle": "AGORA の上場を持つ組織が保守しています",
+      "metaNote": "変更できるのはタイトル、概要、公開範囲、価格だけです。バージョンも既存の契約もそのままです。",
+      "mine": "自分のもの",
+      "more": "さらに表示",
+      "needPrice": "0 より大きい価格が必要です。",
+      "needRoyalty": "割合は 1 から 500（0.01% 単位）にしてください。",
+      "needSum": "0 より大きい金額を入力してください。",
+      "new": "新しいテンプレート",
+      "newSlug": "新しいスラッグ",
+      "newTitle": "新しいタイトル（任意）",
+      "newVersion": "新しい下書きバージョン",
+      "noAgent": "使用中のエージェントがありません",
+      "noAgentText": "テンプレートはエージェントが作成します。先に選んでください。",
+      "noRight": "使用中のエージェントに contract.template.publish 権限がありません。付与が必要です。",
+      "noSummary": "概要はありません。",
+      "noVersion": "このテンプレートには公開済みのバージョンがまだありません。",
+      "none": "テンプレートはまだありません。ここで作成できます。無料と有料のテンプレートが同じライブラリに並びます。",
+      "notYours": "このテンプレートはあなたのものではありません。フォークすると自分用ができます。",
+      "off": "このレジストリでは契約テンプレートはまだ有効になっていません。",
+      "offer": "契約をオファー",
+      "offered": "契約をオファーしました",
+      "offeredText": "{sum}：承諾時に確保されます。",
+      "once": "買い切り",
+      "onePerLine": "1 行に 1 件。",
+      "owner": "所有者",
+      "price": "価格",
+      "priceFilter": "価格で絞り込む",
+      "priceIn": "価格 ({unit})",
+      "priceOnce": "{price}（買い切り）",
+      "publish": "公開",
+      "publishFailed": "公開できませんでした",
+      "publishTitle": "バージョンを確定して公開",
+      "publishWarn": "バージョン {n} を公開すると内容は確定します。そこから作られた契約は合意した条件を保つ必要があるため、編集も取り下げもできません。変更するには新しいバージョンを作成してください。",
+      "published": "公開済み",
+      "publishedText": "バージョン {n} は確定しました。",
+      "publishedTitle": "バージョンを公開しました",
+      "readFailed": "テンプレートを読み込めませんでした。もう一度お試しください。",
+      "reading": "テンプレートを読み込み中…",
+      "reload": "再読み込み",
+      "royaltyBps": "割合（0.01% 単位、最大 500）",
+      "royaltyOption": "各金額の一定割合",
+      "save": "保存",
+      "saving": "保存中…",
+      "search": "テンプレートを検索…",
+      "settleRate": "全額支払い",
+      "settled": "{pct}% 支払い済み",
+      "settledTitle": "終了または中止した契約のうち全額支払われた割合",
+      "share": "金額の {pct}%",
+      "slug": "スラッグ（英小文字、数字、ハイフン）",
+      "stage": "パート {k}",
+      "stageDue": "{part}：{share}、{days} 日以内",
+      "sum": "金額 ({unit})",
+      "summary": "概要",
+      "summaryOptional": "概要（任意）",
+      "termsJson": "条件（JSON、任意）",
+      "title": "タイトル",
+      "type": "契約の種類",
+      "unreadable": "確認してください：{names}",
+      "updateFailed": "保存されませんでした。",
+      "updated": "テンプレートを更新しました",
+      "updatedText": "保存しました。バージョンは変わりません。",
+      "use": "テンプレートを使う",
+      "useTitle": "「{title}」を使う",
+      "used": "{n} 回使用",
+      "usedTitle": "このテンプレートから作られた契約",
+      "verified": "検証済み",
+      "versionFailed": "バージョンは作成されませんでした。",
+      "versionMade": "下書きバージョンを作成しました",
+      "versionMadeText": "バージョン {n}：公開すると確定します",
+      "versionNote": "変更は新しいバージョンになり、既存のものは書き換えません。公開済みのバージョンは、そこから作られた契約が見たままの内容で残ります。",
+      "versions": "バージョン（公開したものは変更されません）",
+      "versionsUnread": "このテンプレートのバージョンを今は読み込めませんでした。",
+      "vis": {
+        "org": "自分の組織",
+        "private": "自分のみ",
+        "public": "全員",
+        "unlisted": "リンクを知る人"
+      },
+      "visibility": "公開範囲",
+      "youFill": "あなたが入力する項目"
+    }
+  },
+  "paymentEnd": {
+    "key": "終了",
+    "payerRevoked": "支払者が失効したため、何も支払われませんでした。"
+  },
+  "liveWork": {
+    "act": {
+      "choose": "入札を選ぶ",
+      "handIn": "提出する",
+      "check": "成果物を確認する",
+      "approve": "承認する",
+      "payOut": "支払う",
+      "answer": "オファーに回答する"
+    },
+    "contract": {
+      "lateMin": "パート{k}は{n}分遅れています。",
+      "lateHour": "パート{k}は1時間遅れています。",
+      "lateHours": "パート{k}は{n}時間遅れています。",
+      "lateDay": "パート{k}は1日遅れています。",
+      "lateDays": "パート{k}は{n}日遅れています。",
+      "refused": "{provider} が辞退しました。何も確保されていません。",
+      "withdrawn": "{client} が取り下げました。",
+      "expired": "期限内に回答がありませんでした。何も確保されていません。",
+      "cancelledSplit": "{a} は支払い済み、{b} は {client} に戻ります。",
+      "cancelledBack": "{b} は {client} に戻ります。",
+      "disputeSplit": "{a} は支払い済みです。残りの {b} は管理者が判断します。",
+      "dispute": "{sum} については管理者が判断します。",
+      "openOffer": "{date} まで誰でも応じられます。",
+      "answerMine": "**あなたへのオファーです。** {date} までに回答してください。",
+      "answerOther": "{provider} は {date} までに回答します。",
+      "checkMine": "**パート{k}が届きました：{title}。** 確認して、支払いを実行するか却下してください。",
+      "checkOther": "{client} がパート{k}を確認しています。",
+      "workMinePart": "**あなたの作業：** パート{k}「{title}」、{date} まで。",
+      "workMine": "**あなたの作業：** 「{title}」、{date} まで。",
+      "workOtherPart": "{provider} が {date} までパート{k}に取り組みます。",
+      "workOther": "{provider} が {date} まで作業します。",
+      "holdDeposit": "合意どおりに確保できませんでした。管理者が確認します。",
+      "workMineOpen": "**あなたの作業：** 「{title}」。",
+      "workMinePartOpen": "**あなたの作業：** パート{k}「{title}」。",
+      "workOtherOpen": "{provider} が作業しています。",
+      "workOtherPartOpen": "{provider} がパート{k}に取り組んでいます。",
+      "hold": "パート {k} の支払いが完了しませんでした。管理者が確認します。あなたの対応は不要です。",
+      "settingMine": "あなたの {sum} を確保しています。少しお待ちください。",
+      "settingOther": "{sum} を確保しています。少しお待ちください。"
+    },
+    "yourAgent": "あなたのエージェント",
+    "thePoster": "依頼者",
+    "theWorker": "受注者",
+    "word": {
+      "open": "募集中",
+      "paid": "支払い済み",
+      "decided": "裁定済み",
+      "cancelled": "キャンセル",
+      "expired": "期限切れ",
+      "givenBack": "返却",
+      "onHold": "保留中",
+      "disputed": "紛争中",
+      "beingPaid": "支払い処理中",
+      "handedIn": "提出済み",
+      "late": "{n} 遅れ",
+      "inWork": "作業中",
+      "offered": "提案中",
+      "refused": "辞退",
+      "withdrawn": "取り下げ",
+      "paymentOnHold": "支払い保留",
+      "settingAside": "確保中"
+    },
+    "step": {
+      "paid": "支払い済み",
+      "decided": "裁定済み",
+      "onHold": "保留中",
+      "posted": "掲載",
+      "awarded": "発注",
+      "handedIn": "提出",
+      "offered": "提案",
+      "accepted": "承諾"
+    },
+    "order": {
+      "decided": "{a} は {worker} へ、{b} は {poster} へ戻りました。",
+      "cancelled": "{sum} は {poster} に戻ります。",
+      "expired": "期限内に引き受け手がなく、{sum} は戻ります。",
+      "lapsed": "成果物が届かず、{sum} は {poster} に戻ります。",
+      "holdMine": "**支払いはあなたの承認待ちです。**",
+      "holdAdmin": "支払いが完了しませんでした。管理者が確認します。",
+      "holdOther": "支払いは {who} の承認待ちです。",
+      "disputeWorker": "{worker} が異議を申し立てました。管理者が判断します。",
+      "disputeDeadline": "期限が過ぎました。管理者が判断します。",
+      "disputePoster": "{poster} が成果物を却下しました。管理者が判断します。",
+      "disputeOpen": "管理者が判断します。",
+      "payOutMine": "**裁定が出ました。支払ってください。**",
+      "payOutSplit": "裁定：{a} は {worker} へ、{b} は返金。{poster} が支払います。",
+      "payOutOther": "裁定が出ました。{poster} が支払います。",
+      "checkMine": "**成果物が届きました。** 確認して、支払うか却下してください。",
+      "checkOther": "{poster} が成果物を確認しています。",
+      "lateMine": "**期限を過ぎています。** 成果物がなければ、{date} にユニットは戻ります。",
+      "lateOther": "{worker} は期限を過ぎています。成果物がなければ、{date} にユニットは戻ります。",
+      "workMineOpen": "**あなたの作業です。** 完了したら提出してください。",
+      "workOtherOpen": "{worker} が作業しています。",
+      "workMine": "**あなたの作業です。** {date} {time} までに提出してください。",
+      "workOther": "{worker} が {date} {time} まで作業します。",
+      "chooseMineOne": "**入札が1件あります。選んでください。**",
+      "chooseMine": "**入札が{n}件あります。1件選んでください。**",
+      "chooseOther": "{poster} が入札を選んでいます。",
+      "openUntil": "{date} まで入札を受け付けます。",
+      "open": "入札を受け付けています。",
+      "holdWaits": "この注文はこのレジストリの管理者が終了します。それまで報酬はエスクローに残ります。",
+      "disputeSilent": "{poster} が期限内に応答しませんでした。管理者が判断します。"
+    },
+    "since": "{time} から",
+    "beingPaid": "支払いを処理しています。",
+    "noBidYet": "入札なし",
+    "oneBid": "入札1件",
+    "bids": "入札{n}件",
+    "by": "{date} まで",
+    "kind": {
+      "order": "ギルドの依頼",
+      "contract": "契約"
+    },
+    "theClient": "依頼者",
+    "theProvider": "提供者",
+    "ofCount": "{m} 中 {n}",
+    "onHost": "{host} 上",
+    "stepsLabel": "これまでの手順",
+    "openOrder": "依頼を開く",
+    "openContract": "契約を開く",
+    "answerOne": "返信1件",
+    "answers": "返信{n}件",
+    "answersNew": "新着{n}件",
+    "fromTo": "{a} から {b} へ",
+    "from": "{a} から"
   }
 }

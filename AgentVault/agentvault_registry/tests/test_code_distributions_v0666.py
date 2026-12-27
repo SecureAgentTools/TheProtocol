@@ -438,7 +438,7 @@ def _app(monkeypatch, store):
     from agentvault_registry.routers.utils import get_current_agent
     from agentvault_registry.security import get_current_developer
 
-    monkeypatch.setattr(cc, "store_for", lambda db, agent=None: store)
+    monkeypatch.setattr(cc, "store_for", lambda db, agent=None, request=None: store)
     app = FastAPI()
     app.include_router(cc_route.router)
     app.include_router(cd_route.router)

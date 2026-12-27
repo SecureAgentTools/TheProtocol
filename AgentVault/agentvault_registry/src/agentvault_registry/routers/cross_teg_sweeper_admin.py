@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Security
 
 from .. import models, security
 from ..es_ssl_helper import get_httpx_verify
+from ..core import unread
 
 
 logger = logging.getLogger(__name__)
@@ -62,20 +63,8 @@ _STATUS_CACHE_TTL_SEC = 5.0
 # ---------------------------------------------------------------------------
 
 
-async def _prom_instant(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
-    """Execute an instant PromQL query, return the `result` array (best-effort)."""
-    try:
-        r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query}, timeout=4.0)
-        if r.status_code != 200:
-            logger.debug(f"[CrossTegSweeperAdmin] prom query non-200: {r.status_code} for {query}")
-            return []
-        data = r.json()
-        if data.get("status") != "success":
-            return []
-        return data.get("data", {}).get("result", []) or []
-    except Exception as e:
-        logger.debug(f"[CrossTegSweeperAdmin] prom query failed: {e}")
-        return []
+async def _prom_instant(client: httpx.AsyncClient, query: str) -> Optional[List[Dict[str, Any]]]:
+    return await unread.prom_instant(client, PROMETHEUS_URL, query)
 
 
 def _result_to_teg_map(result: List[Dict[str, Any]]) -> Dict[str, float]:
@@ -132,11 +121,12 @@ async def _build_status() -> Dict[str, Any]:
             _prom_instant(client, pending_q),
         )
 
-    c_map = _result_to_teg_map(cycles)
-    a_map = _result_to_teg_map(aborted)
-    r_map = _result_to_teg_map(resumed)
-    e_map = _result_to_teg_map(errors)
-    p_map = _result_to_teg_map(pending)
+    # None: that query was not answered, and everything counted from it is null
+    c_map = unread.when_read(cycles, _result_to_teg_map)
+    a_map = unread.when_read(aborted, _result_to_teg_map)
+    r_map = unread.when_read(resumed, _result_to_teg_map)
+    e_map = unread.when_read(errors, _result_to_teg_map)
+    p_map = unread.when_read(pending, _result_to_teg_map)
 
     # Build a single (teg_id → job) index across ALL series so we can
     # disambiguate teg_ids whose literal value would otherwise collide
@@ -145,38 +135,41 @@ async def _build_status() -> Dict[str, Any]:
     # target and stable across rebuilds.
     job_map: Dict[str, str] = {}
     for series_list in (cycles, aborted, resumed, errors, pending):
-        for tid, job in _result_to_teg_job_map(series_list).items():
+        for tid, job in _result_to_teg_job_map(series_list or []).items():
             job_map.setdefault(tid, job)
 
-    # Union of TEG IDs observed across any series. Sort for stable UI order.
-    all_teg_ids = sorted(set(c_map) | set(a_map) | set(r_map) | set(e_map) | set(p_map))
+    maps = (c_map, a_map, r_map, e_map, p_map)
+    # Union of TEG IDs observed across any series. Sorted below for stable UI order.
+    teg_ids = unread.keys_of(*maps)
+    per_op: Optional[List[Dict[str, Any]]] = None
+    if teg_ids is not None:
+        per_op = []
+        for teg_id in sorted(teg_ids):
+            errors_24h = unread.total(e_map, lambda k: k == teg_id)
+            per_op.append({
+                "teg_id": teg_id,
+                "op_slug": _teg_id_to_op_slug(teg_id, job=job_map.get(teg_id)),
+                "cycles_24h": unread.total(c_map, lambda k: k == teg_id),
+                "aborted_24h": unread.total(a_map, lambda k: k == teg_id),
+                "resumed_24h": unread.total(r_map, lambda k: k == teg_id),
+                "errors_24h": errors_24h,
+                "pending": unread.total(p_map, lambda k: k == teg_id),
+                "healthy": None if errors_24h is None else errors_24h == 0,
+            })
 
-    per_op: List[Dict[str, Any]] = []
-    for teg_id in all_teg_ids:
-        errors_24h = int(e_map.get(teg_id, 0))
-        per_op.append({
-            "teg_id": teg_id,
-            "op_slug": _teg_id_to_op_slug(teg_id, job=job_map.get(teg_id)),
-            "cycles_24h": int(c_map.get(teg_id, 0)),
-            "aborted_24h": int(a_map.get(teg_id, 0)),
-            "resumed_24h": int(r_map.get(teg_id, 0)),
-            "errors_24h": errors_24h,
-            "pending": int(p_map.get(teg_id, 0)),
-            "healthy": errors_24h == 0,
-        })
-
-    return {
+    return unread.named({
         "summary": {
-            "cycles_24h": int(sum(c_map.values())),
-            "aborted_24h": int(sum(a_map.values())),
-            "resumed_24h": int(sum(r_map.values())),
-            "errors_24h": int(sum(e_map.values())),
-            "pending_total": int(sum(p_map.values())),
-            "teg_count": len(all_teg_ids),
+            "cycles_24h": unread.total(c_map),
+            "aborted_24h": unread.total(a_map),
+            "resumed_24h": unread.total(r_map),
+            "errors_24h": unread.total(e_map),
+            "pending_total": unread.total(p_map),
+            # a TEG may show in one series only, so the count needs all five
+            "teg_count": None if any(m is None for m in maps) else len(teg_ids),
         },
         "per_op": per_op,
         "snapshot_iso": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    }
+    }, prometheus=[cycles, aborted, resumed, errors, pending])
 
 
 def _teg_id_to_op_slug(teg_id: str, *, job: Optional[str] = None) -> str:
@@ -242,29 +235,10 @@ def _teg_id_to_op_slug(teg_id: str, *, job: Optional[str] = None) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def _es_fetch_type(
-    client: httpx.AsyncClient,
-    event_type: str,
-    limit: int,
-) -> List[Dict[str, Any]]:
+async def _es_fetch_type(client: httpx.AsyncClient, event_type: str, limit: int) -> Optional[List[Dict[str, Any]]]:
     headers = {"X-Internal-Key": EVENT_STORE_INTERNAL_KEY} if EVENT_STORE_INTERNAL_KEY else {}
-    try:
-        r = await client.get(
-            f"{EVENT_STORE_URL}/api/v1/events/",
-            params={"event_type": event_type, "limit": limit},
-            headers=headers,
-            timeout=4.0,
-        )
-        if r.status_code != 200:
-            logger.debug(
-                f"[CrossTegSweeperAdmin] EventStore non-200 ({r.status_code}) "
-                f"for event_type={event_type}"
-            )
-            return []
-        return r.json() or []
-    except Exception as e:
-        logger.debug(f"[CrossTegSweeperAdmin] EventStore fetch failed for {event_type}: {e}")
-        return []
+    return await unread.event_list(client, f"{EVENT_STORE_URL}/api/v1/events/",
+                                   params={"event_type": event_type, "limit": limit}, headers=headers, timeout=4.0)
 
 
 def _flatten_event(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -309,8 +283,8 @@ async def status_endpoint(
     """Fleet snapshot of sweeper health, sourced from Prometheus.
 
     Cached for 5s to avoid hammering Prometheus when the modal polls.
-    Returns 200 with empty arrays even when Prometheus is unreachable —
-    UI degrades gracefully.
+    A query Prometheus does not answer leaves its numbers null and names
+    "prometheus" under "unread" (core/unread.py).
     """
     now = time.monotonic()
     cached = _STATUS_CACHE.get("data")
@@ -350,26 +324,23 @@ async def events_endpoint(
             _es_fetch_type(client, et, per_type_limit) for et in SWEEPER_EVENT_TYPES
         ])
 
-    merged: List[Dict[str, Any]] = []
-    for raw_list in fetches:
-        for raw in raw_list:
-            merged.append(_flatten_event(raw))
+    raw = unread.merged(fetches)   # None: no event type could be read
+    events = None
+    if raw is not None:
+        merged = [_flatten_event(r) for r in raw]
+        if op:
+            merged = [e for e in merged if e.get("op_slug") == op]
+        if action:
+            merged = [e for e in merged if e.get("action") == action]
+        merged.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
+        events = merged[:limit]
 
-    # Apply filters
-    if op:
-        merged = [e for e in merged if e.get("op_slug") == op]
-    if action:
-        merged = [e for e in merged if e.get("action") == action]
-
-    # Sort DESC by timestamp (newest first). Missing timestamps fall to the bottom.
-    merged.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
-
-    return {
-        "events": merged[:limit],
-        "total_returned": min(len(merged), limit),
+    return unread.named({
+        "events": events,
+        "total_returned": None if events is None else len(events),
         "filters_applied": {
             "op": op,
             "action": action,
             "limit": limit,
         },
-    }
+    }, event_store=fetches)

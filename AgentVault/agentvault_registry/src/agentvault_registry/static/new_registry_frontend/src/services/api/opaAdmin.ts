@@ -14,10 +14,11 @@ export interface OpaDecision {
 }
 
 export interface OpaRingStats {
-  retained: number
+  /** null, like the two counts below, when the window could not be read (order 89-AN) */
+  retained: number | null
   capacity: number
-  mismatches: number
-  opa_errors: number
+  mismatches: number | null
+  opa_errors: number | null
   agreement_pct: number | null
   latency_ms_avg: number | null
   latency_ms_max: number | null
@@ -29,6 +30,7 @@ export interface OpaStatus {
   mode: 'off' | 'shadow' | 'enforce'
   sidecar: { reachable: boolean; url?: string; error?: string }
   divergence: OpaRingStats
+  unread?: string[]
 }
 
 export interface OpaPolicy {

@@ -79,7 +79,7 @@ class Side:
 
     # -- calls --------------------------------------------------------------------------------------------------------
     async def rest(self, method: str, path: str, *, body: Optional[Dict[str, Any]] = None, params: Optional[Dict[str, Any]] = None,
-                   jwt: Optional[str] = None) -> Answer:
+                   jwt: Optional[str] = None, headers: Optional[Dict[str, str]] = None) -> Answer:
         """One REST call through the registry's own admin bridge (adminRequest): as the frame's admin, or as the bearer in `jwt`."""
         args: Dict[str, Any] = {"method": method, "endpoint": path}
         if body is not None:
@@ -88,6 +88,8 @@ class Side:
             args["params"] = params
         if jwt:
             args["developer_jwt"] = jwt
+        if headers:
+            args["headers"] = headers
         try:
             r = await self.rig.mcp(self.admin).call("adminRequest", args, timeout=60)
         except Exception as e:  # noqa: BLE001 (a refusal with its words)

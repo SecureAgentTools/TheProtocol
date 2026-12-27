@@ -3477,6 +3477,7 @@ class FederationSyncWorker(BackgroundWorker):
                                 agent_card=card_data,
                                 peer_trust_domain=peer.trust_domain,
                                 from_origin=is_origin_copy(card_data, peer.name),
+                                presenter=peer,
                             )
                         if result == "created":
                             cards_created += 1

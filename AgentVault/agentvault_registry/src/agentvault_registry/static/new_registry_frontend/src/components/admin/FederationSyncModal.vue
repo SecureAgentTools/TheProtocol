@@ -28,6 +28,8 @@
           </div>
         </div>
 
+        <UnreadNotice :unread="status?.unread" :retry="loadStatus" />
+
         <!-- Top stats -->
         <div class="fsm-stats-row">
           <div class="fsm-stat">
@@ -50,7 +52,7 @@
           <div class="fsm-stat" :class="{ 'fsm-stat--bad': hasErrors }">
             <span class="fsm-stat-label">Errors 24h</span>
             <span class="fsm-stat-value">{{ status?.summary.errors_24h ?? '—' }}</span>
-            <span class="fsm-stat-sub">{{ !status ? '—' : hasErrors ? 'investigate' : 'all clean' }}</span>
+            <span class="fsm-stat-sub">{{ status?.summary.errors_24h == null ? '—' : hasErrors ? 'investigate' : 'all clean' }}</span>
           </div>
         </div>
 
@@ -68,7 +70,8 @@
             <Icon name="mdi:alert" /> {{ statusError }}
             <button class="fsm-btn fsm-btn--ghost" @click="loadStatus">Retry</button>
           </div>
-          <div v-else-if="status && status.per_registry.length === 0" class="fsm-empty fsm-empty--muted">
+          <ReadFailedNotice v-else-if="status && !status.per_registry" dense :retry="loadStatus" />
+          <div v-else-if="status && status.per_registry?.length === 0" class="fsm-empty fsm-empty--muted">
             <p>No registries reporting yet — first cycle may not have run.</p>
           </div>
           <div v-else-if="status" class="fsm-fleet-grid">
@@ -83,14 +86,14 @@
                 <span class="fsm-fleet-name">{{ r.registry_id }}</span>
               </div>
               <div class="fsm-fleet-card-body">
-                <div class="fsm-fleet-row"><span class="fsm-fleet-key">cycles 24h</span><span class="fsm-fleet-val">{{ r.cycles_24h }}</span></div>
-                <div class="fsm-fleet-row"><span class="fsm-fleet-key">errors 24h</span><span class="fsm-fleet-val" :class="r.errors_24h > 0 ? 'fsm-text-bad' : ''">{{ r.errors_24h }}</span></div>
-                <div class="fsm-fleet-row"><span class="fsm-fleet-key">last success</span><span class="fsm-fleet-val">{{ formatRel(r.last_success_iso) }}</span></div>
-                <div class="fsm-fleet-row"><span class="fsm-fleet-key">last duration</span><span class="fsm-fleet-val">{{ (r.last_duration_ms / 1000).toFixed(1) }}s</span></div>
+                <div class="fsm-fleet-row"><span class="fsm-fleet-key">cycles 24h</span><span class="fsm-fleet-val">{{ r.cycles_24h ?? '—' }}</span></div>
+                <div class="fsm-fleet-row"><span class="fsm-fleet-key">errors 24h</span><span class="fsm-fleet-val" :class="(r.errors_24h ?? 0) > 0 ? 'fsm-text-bad' : ''">{{ r.errors_24h ?? '—' }}</span></div>
+                <div class="fsm-fleet-row"><span class="fsm-fleet-key">last success</span><span class="fsm-fleet-val">{{ !r.last_success_iso && status.unread?.length ? '—' : formatRel(r.last_success_iso) }}</span></div>
+                <div class="fsm-fleet-row"><span class="fsm-fleet-key">last duration</span><span class="fsm-fleet-val">{{ r.last_duration_ms == null ? '—' : (r.last_duration_ms / 1000).toFixed(1) + 's' }}</span></div>
               </div>
             </div>
           </div>
-          <div v-if="status && Object.keys(status.errors_by_reason).length > 0" class="fsm-errors-summary">
+          <div v-if="status && Object.keys(status.errors_by_reason ?? {}).length > 0" class="fsm-errors-summary">
             <span class="fsm-errors-summary-label">Errors by reason (24h):</span>
             <span v-for="(n, rsn) in status.errors_by_reason" :key="rsn" class="fsm-err-pill">
               {{ rsn }}: {{ n }}
@@ -142,7 +145,7 @@
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="p in filteredPeers" :key="p.id" :class="{ 'fsm-row--stale': p.freshness !== 'fresh' && p.status === 'ACTIVE' }">
+                <tr v-for="p in filteredPeers" :key="p.id" :class="{ 'fsm-row--stale': !!p.freshness && p.freshness !== 'fresh' && p.status === 'ACTIVE' }">
                   <td class="fsm-mono" :title="p.base_url">{{ p.name }}</td>
                   <td class="fsm-mono">
                     <template v-if="p.is_chain_child">
@@ -157,7 +160,7 @@
                   <td>
                     <span class="fsm-state-pill" :class="statusPillClass(p.status)">{{ p.status }}</span>
                   </td>
-                  <td class="fsm-mono" :class="cardFreshClass(p)">{{ formatRel(p.last_card_received_iso) }}</td>
+                  <td class="fsm-mono" :class="cardFreshClass(p)">{{ p.card_count === null ? '—' : formatRel(p.last_card_received_iso) }}</td>
                   <td class="fsm-mono fsm-text-muted">
                     <template v-if="p.is_chain_child">
                       <span title="Chain children don't receive direct syncs by design — cards flow via parent peer">—</span>
@@ -166,12 +169,12 @@
                   </td>
                   <td>
                     <span class="fsm-freshness-pill" :class="freshnessPillClass(p.freshness)">
-                      {{ p.freshness }}
+                      {{ p.freshness ?? t('common.readFailed.label') }}
                     </span>
                   </td>
-                  <td class="fsm-mono">{{ p.card_count }}</td>
-                  <td class="fsm-mono">{{ p.attempts_24h.success }}</td>
-                  <td class="fsm-mono" :class="p.attempts_24h.error > 0 ? 'fsm-text-warn' : ''">{{ p.attempts_24h.error }}</td>
+                  <td class="fsm-mono">{{ p.card_count ?? '—' }}</td>
+                  <td class="fsm-mono">{{ p.attempts_24h?.success ?? '—' }}</td>
+                  <td class="fsm-mono" :class="(p.attempts_24h?.error ?? 0) > 0 ? 'fsm-text-warn' : ''">{{ p.attempts_24h?.error ?? '—' }}</td>
                 </tr>
               </tbody>
             </table>
@@ -223,6 +226,8 @@
 <script setup lang="ts">
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
+import { useI18n } from '@/composables/useI18n'
 import Icon from '@/components/Icon.vue'
 /**
  * FederationSyncModal — Tier 3 observability (§pass29 Phase 6).
@@ -249,6 +254,7 @@ dayjs.extend(relativeTime)
 interface Props { workerId?: string }
 const props = withDefaults(defineProps<Props>(), { workerId: 'federation_sync' })
 const emit = defineEmits<{ (e: 'close'): void }>()
+const { t } = useI18n()
 
 const status = ref<FedSyncStatusResponse | null>(null)
 const loadingStatus = ref(false)
@@ -270,7 +276,7 @@ const statusDotClass = computed(() => {
   if (!status.value) return 'fsm-status-dot--muted'
   if (hasErrors.value) return 'fsm-status-dot--bad'
   if (hasStalePeers.value) return 'fsm-status-dot--warn'
-  return 'fsm-status-dot--ok'
+  return status.value.unread?.length ? 'fsm-status-dot--muted' : 'fsm-status-dot--ok'
 })
 
 const statusLabel = computed(() => {
@@ -278,7 +284,7 @@ const statusLabel = computed(() => {
   if (!status.value) return 'Loading…'
   if (hasErrors.value) return `${status.value.summary.errors_24h} errors`
   if (hasStalePeers.value) return `${status.value.summary.stale_active_peers} stale peers`
-  return 'All peers fresh'
+  return status.value.unread?.length ? t('common.readFailed.label') : 'All peers fresh'
 })
 
 const filteredPeers = computed(() => {
@@ -286,14 +292,12 @@ const filteredPeers = computed(() => {
   let list = [...status.value.per_peer]
   if (statusFilter.value) list = list.filter(p => p.status === statusFilter.value)
   if (staleOnly.value) {
-    list = list.filter(p =>
-      ['stale', 'very_stale', 'never'].includes(p.freshness)
-      && p.status === 'ACTIVE'
-    )
+    // a peer whose freshness could not be told is not known to be fresh, so it stays
+    list = list.filter(p => p.freshness !== 'fresh' && p.status === 'ACTIVE')
   }
   const k = sortKey.value
   const dir = sortDir.value === 'asc' ? 1 : -1
-  // Freshness sort order: never > very_stale > stale > fresh (worst-first)
+  // Freshness sort order: not told > never > very_stale > stale > fresh (worst-first)
   const freshOrd: Record<PeerFreshness, number> = {
     fresh: 0, stale: 1, very_stale: 2, never: 3,
   } as Record<PeerFreshness, number>
@@ -301,8 +305,8 @@ const filteredPeers = computed(() => {
     let av: any = a[k]
     let bv: any = b[k]
     if (k === 'freshness') {
-      av = freshOrd[av as PeerFreshness] ?? 0
-      bv = freshOrd[bv as PeerFreshness] ?? 0
+      av = av === null ? 4 : freshOrd[av as PeerFreshness] ?? 0
+      bv = bv === null ? 4 : freshOrd[bv as PeerFreshness] ?? 0
     }
     if (av == null && bv == null) return 0
     if (av == null) return 1
@@ -363,9 +367,10 @@ function formatRel(iso?: string | null): string {
   return dayjs(iso).fromNow()
 }
 function registryCardClass(r: FedRegistryRow) {
-  return { 'fsm-fleet-card--bad': r.errors_24h > 0 }
+  return { 'fsm-fleet-card--bad': (r.errors_24h ?? 0) > 0 }
 }
 function registryDotClass(r: FedRegistryRow) {
+  if (r.errors_24h === null) return 'fsm-fleet-dot--muted'
   if (r.errors_24h > 0) return 'fsm-fleet-dot--warn'
   return 'fsm-fleet-dot--ok'
 }
@@ -377,7 +382,7 @@ function statusPillClass(s: string) {
     'fsm-state-pill--muted':  !['ACTIVE','INACTIVE','PENDING_APPROVAL','SUSPENDED','REJECTED','REVOKED'].includes(s),
   }
 }
-function freshnessPillClass(f: PeerFreshness) {
+function freshnessPillClass(f: PeerFreshness | null) {
   return {
     'fsm-freshness-pill--fresh':      f === 'fresh',
     'fsm-freshness-pill--stale':      f === 'stale',
@@ -405,9 +410,9 @@ function exportCsv() {
       { label: 'status',               value: p => p.status },
       { label: 'last_synced_iso',      value: p => p.last_synced_iso || '' },
       { label: 'seconds_since_sync',   value: p => p.seconds_since_sync?.toString() ?? '' },
-      { label: 'freshness',            value: p => p.freshness },
-      { label: 'success_24h',          value: p => p.attempts_24h.success.toString() },
-      { label: 'error_24h',            value: p => p.attempts_24h.error.toString() },
+      { label: 'freshness',            value: p => p.freshness ?? '' },
+      { label: 'success_24h',          value: p => p.attempts_24h?.success.toString() ?? '' },
+      { label: 'error_24h',            value: p => p.attempts_24h?.error.toString() ?? '' },
       { label: 'health_check_failures', value: p => p.health_check_failure_count.toString() },
       { label: 'last_health_check_iso', value: p => p.last_health_check_attempt_iso || '' },
     ],
@@ -526,6 +531,7 @@ useEscapeClose(() => true, () => emit('close'))
 .fsm-fleet-dot { width: 8px; height: 8px; border-radius: 50%; }
 .fsm-fleet-dot--ok   { background: #10b981; box-shadow: 0 0 4px #10b981; }
 .fsm-fleet-dot--warn { background: #f59e0b; box-shadow: 0 0 4px #f59e0b; }
+.fsm-fleet-dot--muted { background: #4b5563; }
 .fsm-fleet-name { font-weight: 600; font-size: 0.82rem; font-family: ui-monospace, monospace; }
 .fsm-fleet-card-body { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
 .fsm-fleet-row { display: flex; justify-content: space-between; font-size: 0.74rem; font-family: ui-monospace, monospace; }

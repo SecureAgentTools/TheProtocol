@@ -12,6 +12,7 @@ error instead of answered empty.
   POST /forensics/rows       the transactions named by id, or by their attached message; and (V0684 84-RR) the
                              two-phase transfers one account sent in a window under a named memo, with their rows; the
                              answer names this TEG's fee collector and each cap the read reached
+  GET  /forensics/cross-fee-rule  (89-PF) the fee this TEG takes from a cross-registry credit: rate, places, rounding
   POST /forensics/journal    per account: its balance before a window and its journal rows inside it, oldest first
   POST /forensics/arrived    (V0688) what other TEGs' transfers have credited here: the completed receiving rows, by transfer id, or
                              by receiver (and sender and memo) in a window; the registry pays out and emits events only from these;
@@ -28,6 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ...core.cross_teg.coordination_store import BOTH_COMMITTED, EXPIRED_IN_COMMIT
+from ...core.cross_teg.fee_rule import fee_rule
 from ...core.security import verify_admin_token
 from ...database.crud import SystemConfigCRUD
 from ...database.db_session import get_db
@@ -449,6 +451,14 @@ def forensic_arrived(req: ArrivedRequest, is_admin: Annotated[bool, Security(ver
     return {"arrived": list(rows.values()), "truncated": truncated, "limit": ARRIVED_LIMIT,
             **({"references": totals, "paged": True} if req.references else {}),
             "read_at": datetime.now(timezone.utc).isoformat()}
+
+
+@router.get("/forensics/cross-fee-rule")
+def forensic_cross_fee_rule(is_admin: Annotated[bool, Security(verify_admin_token)]) -> Dict[str, Any]:
+    """The fee this TEG takes from a credit that arrives from another registry (core/cross_teg/fee_rule): the rate in percent, the places
+    and the rounding, read from the same module the credit paths call. The registry in front of this TEG sizes a buyer's funding send
+    with it. Reads nothing from the database and writes nothing."""
+    return {**fee_rule(), "read_at": datetime.now(timezone.utc).isoformat()}
 
 
 @router.post("/forensics/journal")

@@ -78,6 +78,7 @@ class EnhancedTransferService(OriginalTransferService):
         entry_ref: Optional[str] = None,          # V0677: the fx mover's leg key (77-S1); the base sets it in its own transaction
         funds_hold_mark: Optional[str] = None,    # V0682 82-FH: the drain's escalation mark; the base sets it in its own transaction
         transaction_type: Optional[str] = None,   # V0686 86-DS: the deposit's type; the base writes it with the row
+        min_balance: Optional[Decimal] = None,    # V0689 89-HC: what the sender keeps; the base reads it under the row's lock
     ) -> TEGTransaction:
         """
         Execute atomic token transfer with validation and event emission.
@@ -100,6 +101,7 @@ class EnhancedTransferService(OriginalTransferService):
                                      # not is a TypeError at the route (teg0677: every fx/move leg answered 500)
             funds_hold_mark=funds_hold_mark,   # V0682 82-FH: forwarded for the same reason (treasury/receive passes it)
             transaction_type=transaction_type,   # V0686 86-DS: forwarded for the same reason (treasury/receive passes it)
+            min_balance=min_balance,   # V0689 89-HC: forwarded for the same reason (fx/move out of the reserve passes it)
         )
         
         # Emit event if transfer was successful

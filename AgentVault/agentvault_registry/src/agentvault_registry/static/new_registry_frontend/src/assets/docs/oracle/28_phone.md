@@ -90,7 +90,7 @@ Screenshots are the exception: they are returned only when requested (`?screensh
 
 ## Metering & Limits
 
-Starting a session and every action or observation debit the capability permit: one unit each by default (`PHONE_START_COST`, `PHONE_ACTION_COST`). This is the ordinary capability-permit debit: a counter on the token, flipping it to `exhausted` once its budget or its use count runs out.
+Starting a session and every action or observation debit the capability permit: one unit each by default (`PHONE_START_COST`, `PHONE_ACTION_COST`). This is the ordinary capability-permit debit: a counter on the token and on every token it was derived from, flipping it to `exhausted` once its budget or its use count runs out. It is taken before the phone does anything, so what cannot be metered is not done; an action that then fails has cost its unit.
 
 This metering is **not** money movement. Phone Fabric sits entirely on the deny side of the platform: budgets are bookkeeping *about* authority, and no units move as a result of a phone action. The [supply audit](/docs/07) has nothing to see here.
 

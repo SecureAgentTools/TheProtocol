@@ -28,8 +28,8 @@ SID = "pfs_test"
 
 
 class _Result:
-    def __init__(self, first=None, scalar=0):
-        self._first, self._scalar = first, scalar
+    def __init__(self, first=None, scalar=0, rowcount=0):
+        self._first, self._scalar, self.rowcount = first, scalar, rowcount
 
     def first(self):
         return self._first
@@ -53,6 +53,8 @@ class _Session:
 
     async def execute(self, stmt, params=None):
         sql, p = " ".join(str(stmt).split()), dict(params or {})
+        if "UPDATE agent_capability_tokens t SET budget_spent" in sql:   # the one permit debit, over the chain: it takes it
+            return _Result(rowcount=1)
         if sql.startswith("SELECT count(*) FROM phone_sessions"):
             return _Result(scalar=0)
         if sql.startswith("INSERT INTO phone_pool_instances"):

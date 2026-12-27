@@ -368,7 +368,8 @@ async def test_a_post_that_names_a_test_records_it_on_the_new_order_before_any_e
     g = post.guild
     db = _PostDb(post.log)
     out = await g._post_order(g.OrderPostIn(title="t", bounty=3), POSTER, db, acceptance=TEST, template=PROV)
-    assert _steps(post.log) == ["insert", "event", "template_version_id", "agree", "escrow", "commit"]
+    # the first commit is the spend gate's (89-LH): what it took stands before the escrow
+    assert _steps(post.log) == ["commit", "insert", "event", "template_version_id", "agree", "escrow", "commit"]
     assert ("template_version_id", "starter:proof-run/1") in post.log
     assert ("agree", "guild_work_order", POSTER.did, "attested") in post.log, "the payer is the poster"
     posted = [json.loads(p["p"]) for s, p in db.params if "INSERT INTO guild_order_events" in s and p.get("e") == "posted"]
@@ -383,7 +384,8 @@ async def test_a_refused_test_rolls_the_post_back_and_nothing_moves(post):
     with pytest.raises(HTTPException) as e:
         await g._post_order(g.OrderPostIn(title="t", bounty=3), POSTER, _PostDb(post.log), acceptance=TEST)
     assert e.value.status_code == 409 and e.value.detail.startswith("checker_related: ")
-    assert "escrow" not in post.log and "commit" not in post.log and _steps(post.log)[-1] == "rollback"
+    steps = _steps(post.log)
+    assert "escrow" not in steps and steps[0] == "commit" and "commit" not in steps[1:] and steps[-1] == "rollback"
 
 
 async def test_a_refused_escrow_after_the_test_rolls_both_back(post):
@@ -392,14 +394,14 @@ async def test_a_refused_escrow_after_the_test_rolls_both_back(post):
     with pytest.raises(HTTPException) as e:
         await g._post_order(g.OrderPostIn(title="t", bounty=3), POSTER, _PostDb(post.log), acceptance=TEST)
     assert e.value.status_code == 402
-    assert _steps(post.log) == ["insert", "event", "agree", "escrow", "rollback"]
+    assert _steps(post.log) == ["commit", "insert", "event", "agree", "escrow", "rollback"]
 
 
 async def test_control_a_post_without_a_test_escrows_first_exactly_as_before(post):
     g = post.guild
     db = _PostDb(post.log)
     out = await g._post_order(g.OrderPostIn(title="t", bounty=3), POSTER, db)
-    assert _steps(post.log) == ["escrow", "insert", "event", "commit"]
+    assert _steps(post.log) == ["commit", "escrow", "insert", "event", "commit"]
     assert "test" not in out and "template_version_id" not in out
     posted = [json.loads(p["p"]) for s, p in db.params if "INSERT INTO guild_order_events" in s and p.get("e") == "posted"]
     assert "template" not in posted[0]

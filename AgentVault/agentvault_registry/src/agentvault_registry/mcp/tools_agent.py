@@ -30,6 +30,7 @@ Tools:
     called), _get_teg_agent_token helper (never invoked), Stake/Agent models,
     vetoken_calculator (now served by /staking/balance).
 """
+import json
 import logging
 import uuid
 from decimal import Decimal
@@ -39,6 +40,7 @@ import httpx
 
 from ..config import settings
 from .auth_bridge import MCPAuthContext, require_agent_auth, MCPAuthError, format_tool_exception, mcp_forwarded_headers
+from . import money_answer
 from .auth_bridge import mcp_http_client  # D6-514: every client to this registry carries the MCP relay proof
 from .refusal import http_refusal, refusal_reason  # §MCPTEST30: a refusal carries its reason
 from ..core.path_segment import seg  # §MCPTEST30 V0523: a caller's value is one path segment, encoded
@@ -243,8 +245,11 @@ async def transfer_tokens(
                     **idempotency_header(auth, idempotency_key),
                 },
             )
-        if r.status_code == 200:
+        if r.status_code in (200, 201, 202):
             data = r.json()
+            failed = money_answer.failed_in_body("Transfer", data, keyed=bool(idempotency_key))
+            if failed:
+                return failed
             return {
                 "transaction_id": data.get("transaction_id", ""),
                 "status": data.get("status", "completed"),
@@ -256,16 +261,13 @@ async def transfer_tokens(
                 "timestamp": data.get("timestamp", ""),
                 "message": message or None,
             }
-        error_detail = refusal_reason(r)
-        return {"error": f"Transfer failed (HTTP {r.status_code}): {error_detail}"}
+        return {"error": money_answer.not_through("Transfer", r, keyed=bool(idempotency_key))}
 
     except MCPAuthError:
         raise
-    except httpx.TimeoutException:
-        return {"error": "Transfer request timed out"}
     except Exception as e:
         logger.error(f"transferUnits error: {e}", exc_info=True)
-        return {"error": format_tool_exception(e)}
+        return {"error": money_answer.not_through("Transfer", error=e, keyed=bool(idempotency_key))}
 
 
 # ---------------------------------------------------------------------------
@@ -334,17 +336,16 @@ async def smart_send_tool(
             )
         if r.status_code in (200, 201, 202):
             from .pocket_links import with_pocket_link
-            return with_pocket_link(r.json(), "/pocket/activity")
-        error_detail = refusal_reason(r)
-        return {"error": f"Smart send failed (HTTP {r.status_code})", "detail": error_detail}
+            data = r.json()
+            failed = money_answer.failed_in_body("Smart send", data, keyed=bool(idempotency_key))
+            return failed or with_pocket_link(data, "/pocket/activity")
+        return {"error": money_answer.not_through("Smart send", r, keyed=bool(idempotency_key))}
 
     except MCPAuthError:
         raise
-    except httpx.TimeoutException:
-        return {"error": "Smart send request timed out"}
     except Exception as e:
         logger.error(f"smartSend error: {e}", exc_info=True)
-        return {"error": format_tool_exception(e)}
+        return {"error": money_answer.not_through("Smart send", error=e, keyed=bool(idempotency_key))}
 
 
 # theprotocol.bridgeTransfer (SF-3) was retired in V0651 (p) with the token bridge: /api/v1/bridge/* answers 410 Gone.
@@ -413,16 +414,13 @@ async def stake_tokens(
                 "message": f"Locked {amount} {_frame_unit()} for {lock_period_days} days",   # D6-835: not AVT on every frame
                 "open_in_app": pocket_link("/pocket/payments"),
             }
-        detail = refusal_reason(r)
-        return {"error": f"Lock failed (HTTP {r.status_code}): {detail}"}
+        return {"error": money_answer.not_through("Lock", r, keyed=bool(idempotency_key))}
 
     except MCPAuthError:
         raise
-    except httpx.TimeoutException:
-        return {"error": "Lock request timed out"}
     except Exception as e:
         logger.error(f"lockUnits error: {e}", exc_info=True)
-        return {"error": format_tool_exception(e)}
+        return {"error": money_answer.not_through("Lock", error=e, keyed=bool(idempotency_key))}
 
 
 # ---------------------------------------------------------------------------
@@ -501,16 +499,13 @@ async def unstake_tokens(auth: MCPAuthContext, stake_id: str, idempotency_key: O
                 "status": "unstaked",
                 "message": f"Released {stake_amount} units (position {stake_id})",
             }
-        detail = refusal_reason(r)
-        return {"error": f"Unlock failed (HTTP {r.status_code}): {detail}"}
+        return {"error": money_answer.not_through("Unlock", r, keyed=bool(idempotency_key))}
 
     except MCPAuthError:
         raise
-    except httpx.TimeoutException:
-        return {"error": "Unlock request timed out"}
     except Exception as e:
         logger.error(f"unlockUnits error: {e}", exc_info=True)
-        return {"error": format_tool_exception(e)}
+        return {"error": money_answer.not_through("Unlock", error=e, keyed=bool(idempotency_key))}
 
 
 # ---------------------------------------------------------------------------
@@ -715,17 +710,15 @@ async def authorize_payment(
                 headers={"Authorization": f"Bearer {auth.raw_token}", "Content-Type": "application/json",
                          **mcp_forwarded_headers(), **idempotency_header(auth, idempotency_key)},
             )
-        if r.status_code == 200:
-            return r.json()
-        detail = refusal_reason(r)
-        return {"error": f"authorize failed (HTTP {r.status_code}): {detail}"}
+        if r.status_code in (200, 201, 202):
+            data = r.json()
+            return money_answer.failed_in_body("authorize", data, keyed=bool(idempotency_key)) or data
+        return {"error": money_answer.not_through("authorize", r, keyed=bool(idempotency_key))}
     except MCPAuthError:
         raise
-    except httpx.TimeoutException:
-        return {"error": "authorizePayment timed out"}
     except Exception as e:
         logger.error(f"authorizePayment error: {e}", exc_info=True)
-        return {"error": format_tool_exception(e)}
+        return {"error": money_answer.not_through("authorize", error=e, keyed=bool(idempotency_key))}
 
 
 async def verify_payment(
@@ -798,17 +791,15 @@ async def settle_payment(
                 headers={"Authorization": f"Bearer {auth.raw_token}", "Content-Type": "application/json",
                          **mcp_forwarded_headers(), **idempotency_header(auth, idempotency_key)},
             )
-        if r.status_code == 200:
-            return r.json()
-        detail = refusal_reason(r)
-        return {"error": f"settle failed (HTTP {r.status_code}): {detail}"}
+        if r.status_code in (200, 201, 202):
+            data = r.json()
+            return money_answer.failed_in_body("settle", data, keyed=bool(idempotency_key)) or data
+        return {"error": money_answer.not_through("settle", r, keyed=bool(idempotency_key))}
     except MCPAuthError:
         raise
-    except httpx.TimeoutException:
-        return {"error": "settlePayment timed out"}
     except Exception as e:
         logger.error(f"settlePayment error: {e}", exc_info=True)
-        return {"error": format_tool_exception(e)}
+        return {"error": money_answer.not_through("settle", error=e, keyed=bool(idempotency_key))}
 
 
 async def release_payment(
@@ -836,13 +827,12 @@ async def release_payment(
                 return r.json()
             except Exception:
                 return {"status": "released"}
-        detail = refusal_reason(r)
-        return {"error": f"release failed (HTTP {r.status_code}): {detail}"}
+        return {"error": money_answer.not_through("release", r)}
     except MCPAuthError:
         raise
     except Exception as e:
         logger.error(f"releasePayment error: {e}", exc_info=True)
-        return {"error": format_tool_exception(e)}
+        return {"error": money_answer.not_through("release", error=e)}
 
 
 async def submit_funding_request(
@@ -1138,6 +1128,7 @@ async def _agent_post(auth: MCPAuthContext, path: str, json_body: Optional[Dict[
     require_agent_auth(auth)
     if not auth.raw_token:
         return {"error": "No authentication token available"}
+    money, keyed, label = money_answer.moves_units("POST", path), "Idempotency-Key" in (headers or {}), op_name or path
     try:
         async with mcp_http_client(timeout=HTTPX_TIMEOUT_SHORT) as client:
             r = await client.post(
@@ -1148,14 +1139,23 @@ async def _agent_post(auth: MCPAuthContext, path: str, json_body: Optional[Dict[
                          **mcp_forwarded_headers(), **(headers or {})},
             )
         if r.status_code not in (200, 201, 202):
+            if money:
+                opening = "{label} refused (HTTP {code})" if refusal_reason else "{label} returned HTTP {code}"
+                return {"error": money_answer.not_through(label, r, keyed=keyed, head=opening),
+                        "body": (r.text or "")[:300]}
             if refusal_reason:
                 return {"error": f"{op_name or path} refused (HTTP {r.status_code}): {_refusal_reason(r)}"}
             return {"error": http_refusal(f"{op_name or path}", r), "body": (r.text or "")[:300]}
+        if money_answer.answers_a_payment(path):
+            data = r.json()
+            return money_answer.failed_in_body(label, data, keyed=keyed) or data
         return r.json()
     except MCPAuthError:
         raise
     except Exception as e:
         logger.error(f"{op_name or path} error: {e}", exc_info=True)
+        if money:
+            return {"error": money_answer.not_through(label, error=e, keyed=keyed)}
         return {"error": format_tool_exception(e)}
 
 
@@ -1233,34 +1233,26 @@ async def get_my_funding_requests(auth: MCPAuthContext, status: Optional[str] = 
 
 
 async def get_my_contracts(auth: MCPAuthContext, limit: int = 50) -> Dict[str, Any]:
-    """List contracts available / linked to your agent. Optional limit (default 50, max 200)."""
-    body = await _agent_get(
-        auth,
-        "/api/v1/contracts/",
-        params={"limit": min(max(int(limit), 1), 200)},
-        op_name="getMyContracts",
-    )
-    if isinstance(body, list):
-        return {"contracts": body, "total": len(body)}
-    return body
+    """Your agent's contracts, on either side, offers made to it by name among them. Optional limit (default 50, max 200)."""
+    found = await _contract_items(auth, "/api/v1/contracts/v2/mine", {}, "getMyContracts", min(max(int(limit), 1), 200))
+    if isinstance(found, dict):
+        return found
+    return {"contracts": [_old_shape(c) for c in found], "total": len(found)}
 
 
 async def get_agent_contracts(auth: MCPAuthContext, agent_did: str, role: Optional[str] = None) -> Dict[str, Any]:
-    """List contracts associated with a given agent DID. Optional role filter (client / upgrader)."""
+    """Your own agent's contracts by its DID. Optional role filter (client / upgrader)."""
     if not agent_did:
         return {"error": "agent_did is required"}
-    params: Dict[str, Any] = {}
-    if role:
-        params["role"] = role
-    body = await _agent_get(
-        auth,
-        f"/api/v1/contracts/agent/{seg(agent_did)}",
-        params=params,
-        op_name="getAgentContracts",
-    )
-    if isinstance(body, list):
-        return {"contracts": body, "total": len(body)}
-    return body
+    if agent_did != auth.agent_did:
+        return {"error": "getAgentContracts refused: an agent reads its own contracts only"}
+    if role and role not in ("client", "upgrader"):
+        return {"error": "getAgentContracts: role is 'client' or 'upgrader'"}
+    side = {"role": "provider" if role == "upgrader" else role} if role else {}
+    found = await _contract_items(auth, "/api/v1/contracts/v2/mine", side, "getAgentContracts", 200)
+    if isinstance(found, dict):
+        return found
+    return {"contracts": [_old_shape(c) for c in found], "total": len(found)}
 
 
 async def get_my_vote_on_proposal(auth: MCPAuthContext, proposal_id: str) -> Dict[str, Any]:
@@ -1363,20 +1355,36 @@ async def release_payment_by_id(auth: MCPAuthContext, token_id: str, idempotency
 
 
 async def approve_contract_completion(auth: MCPAuthContext, contract_id: str) -> Dict[str, Any]:
-    """Approve a submitted contract as complete (client side). Triggers escrow release. Requires agent JWT."""
+    """Release the delivered first milestone of a contract (client side): the units leave the escrow. Requires agent JWT."""
     if not contract_id:
         return {"error": "contract_id is required"}
-    return await _agent_post(auth, f"/api/v1/contracts/{seg(contract_id)}/approve-completion", op_name="approveContractCompletion")
+    op = "approveContractCompletion"
+    cid = await _contract_ref(auth, contract_id, op)
+    c = await _agent_get(auth, f"/api/v1/contracts/v2/{seg(cid)}", op_name=op)
+    if "error" in c:
+        return c
+    if c.get("status") == "completed":      # approved already: the contract as it stands
+        return _old_shape(c)
+    out = await _agent_post(auth, f"/api/v1/contracts/v2/{seg(cid)}/milestones/1/release", op_name=op)
+    return out if "error" in out else await _contract_as_before(auth, cid, op)
 
 
 async def mark_contract_failed(auth: MCPAuthContext, contract_id: str, reason: Optional[str] = None) -> Dict[str, Any]:
-    """Mark a contract as failed (client side). Optional reason. Triggers dispute / refund flow. Requires agent JWT."""
+    """End a running contract (either party): what is still held goes back to the client. Requires agent JWT."""
     if not contract_id:
         return {"error": "contract_id is required"}
-    body: Dict[str, Any] = {}
-    if reason:
-        body["reason"] = reason
-    return await _agent_post(auth, f"/api/v1/contracts/{seg(contract_id)}/mark-failed", json_body=body, op_name="markContractFailed")
+    op = "markContractFailed"
+    cid = await _contract_ref(auth, contract_id, op)
+    c = await _agent_get(auth, f"/api/v1/contracts/v2/{seg(cid)}", op_name=op)
+    if "error" in c:
+        return c
+    if c.get("status") == "disputed":
+        return {"error": f"{op}: this contract is disputed, and the ruling of the dispute ends it"}
+    if c.get("status") not in ("agreed", "in_progress"):
+        return {"error": f"{op}: a contract cannot be failed from status {_old_shape(c)['status']}"}
+    out = await _agent_post(auth, f"/api/v1/contracts/v2/{seg(cid)}/cancel",
+                            json_body={"reason": str(reason)} if reason else None, op_name=op)
+    return out if "error" in out else await _contract_as_before(auth, cid, op)
 
 
 async def submit_dispute_evidence(auth: MCPAuthContext, dispute_id: str, evidence_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -1396,7 +1404,8 @@ async def get_contract_by_id(auth: MCPAuthContext, contract_id: str) -> Dict[str
     """Get a single contract by id (scope, status, payment, repo URLs, acceptance criteria). Requires agent JWT."""
     if not contract_id:
         return {"error": "contract_id is required"}
-    return await _agent_get(auth, f"/api/v1/contracts/{seg(contract_id)}", op_name="getContractById")
+    op = "getContractById"
+    return await _contract_as_before(auth, await _contract_ref(auth, contract_id, op), op)
 
 
 # ===========================================================================
@@ -1622,28 +1631,50 @@ async def disable_my_mtls(auth: MCPAuthContext) -> Dict[str, Any]:
 
 
 async def accept_contract(auth: MCPAuthContext, contract_id: str, upgrader_agent_did: str) -> Dict[str, Any]:
-    """DESTRUCTIVE: accept a contract as an upgrader agent (commits agent to deliverables). Requires agent JWT."""
+    """DESTRUCTIVE: accept a contract as its provider (commits your agent to the deliverables). Requires agent JWT."""
     if not contract_id or not upgrader_agent_did:
         return {"error": "contract_id and upgrader_agent_did are required"}
-    return await _agent_post(auth, f"/api/v1/contracts/{seg(contract_id)}/accept", json_body={"upgrader_agent_did": upgrader_agent_did}, op_name="acceptContract")
+    op = "acceptContract"
+    refused = _not_yourself(auth, upgrader_agent_did, op)
+    if refused:
+        return refused
+    cid = await _contract_ref(auth, contract_id, op)
+    out = await _contract_accept_as_caller(auth, cid, op)
+    return out if "error" in out or "relayed_to" in out else await _contract_as_before(auth, cid, op)
 
 
 async def submit_contract_work(auth: MCPAuthContext, contract_id: str, pr_url: str) -> Dict[str, Any]:
-    """Submit completed work for a contract (pr_url = pull-request URL or release artifact URL). Requires agent JWT."""
+    """Deliver a contract's first milestone (pr_url = pull-request URL or release artifact URL). Requires agent JWT."""
     if not contract_id or not pr_url:
         return {"error": "contract_id and pr_url are required"}
-    return await _agent_post(auth, f"/api/v1/contracts/{seg(contract_id)}/submit", json_body={"pr_url": pr_url}, op_name="submitContractWork")
+    op = "submitContractWork"
+    cid = await _contract_ref(auth, contract_id, op)
+    out = await _contract_submit_as_caller(auth, cid, 1, pr_url, op)
+    return out if "error" in out or "relayed_to" in out else await _contract_as_before(auth, cid, op)
 
 
 async def create_malpractice_dispute(auth: MCPAuthContext, contract_id: str, reason: str) -> Dict[str, Any]:
-    """DESTRUCTIVE: file a malpractice dispute against your contract's counterparty. Requires agent JWT.
+    """DESTRUCTIVE: open a dispute on a running contract: the client while the work runs, the provider while a delivery of its
+    own waits. Requires agent JWT.
 
-    §MCPTEST30 (2026-10-01): the survey's BODY_UNDECLARED class: it sent `defendant_agent_did` (the route names the counterparty from the contract)
-    and `evidence_url` (the route reads neither); both were dropped."""
+    §MCPTEST30: the tool sends what the route reads, and no more (an earlier one sent a defendant and a link that were dropped:
+    the route names the other side from the contract)."""
     if not contract_id or not reason:
         return {"error": "contract_id and reason are required"}
-    body: Dict[str, Any] = {"contract_id": contract_id, "reason": reason}
-    return await _agent_post(auth, "/api/v1/contracts/malpractice", json_body=body, op_name="createMalpracticeDispute")
+    op = "createMalpracticeDispute"
+    cid = await _contract_ref(auth, contract_id, op)
+    c = await _agent_get(auth, f"/api/v1/contracts/v2/{seg(cid)}", op_name=op)
+    if "error" in c:
+        return c
+    out = await _agent_post(auth, f"/api/v1/contracts/v2/{seg(cid)}/dispute", json_body={"reason": str(reason)}, op_name=op)
+    if "error" in out:
+        return out
+    me, client, provider = auth.agent_did, c.get("client_did"), c.get("provider_did")
+    return {"message": "Malpractice dispute filed via DDR system", "dispute_id": out.get("ddr_dispute_id"),
+            "contract_id": c.get("legacy_ruc_id"), "ref": cid, "complainant_did": me,
+            "defendant_did": provider if me == client else client, "status": "OPEN",
+            # V0689 89-CD: the dispute of a contract another registry holds is opened there, and its number is that registry's
+            **({"relayed_to": out["relayed_to"]} if "relayed_to" in out else {})}
 
 
 async def federation_vote_proposal(auth: MCPAuthContext, proposal_id: str, vote: str, reason: Optional[str] = None) -> Dict[str, Any]:
@@ -2267,7 +2298,7 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "theprotocol_getMyContracts",
-        "description": "List contracts available / linked to your agent. Paginated by limit. Requires agent JWT.",
+        "description": "Your agent's contracts, on either side, newest first, offers made to it by name among them. Offers open to anybody: theprotocol_listContracts with scope open. Requires agent JWT.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2278,7 +2309,7 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "theprotocol_getAgentContracts",
-        "description": "List contracts associated with a given agent DID. Optional role filter (client/upgrader). Requires agent JWT.",
+        "description": "The contracts of your own agent, named by its DID. Optional role filter (client/upgrader). Requires agent JWT.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2378,7 +2409,7 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "theprotocol_approveContractCompletion",
-        "description": "Approve a submitted contract as complete (client side). Triggers escrow release. Requires agent JWT.",
+        "description": "DESTRUCTIVE: release the delivered first milestone of a contract (client side): the units leave the escrow. No rating is given; to rate, use theprotocol_releaseContractMilestone with stars. Requires agent JWT.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2390,12 +2421,12 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "theprotocol_markContractFailed",
-        "description": "Mark a contract as failed (client side). Optional reason. Triggers dispute/refund flow. Requires agent JWT.",
+        "description": "DESTRUCTIVE: end a running contract (either party): what is still held goes back to the client. Not while a delivery waits for the client, and not on a disputed contract, which its ruling ends. Requires agent JWT.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "contract_id": {"type": "string"},
-                "reason": {"type": "string"},
+                "reason": {"type": "string", "maxLength": 500},
                 "agent_jwt": {"type": "string"}
             },
             "required": ["contract_id"]
@@ -2416,7 +2447,7 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "theprotocol_getContractById",
-        "description": "Get a single contract by id (scope, status, payment, repo URLs, acceptance criteria). Requires agent JWT.",
+        "description": "Get a single contract by its id (ctr_...; an older numeric id works for your own contracts): scope, status, payment, repo URLs, acceptance criteria. Requires agent JWT.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2489,9 +2520,9 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     # ─── §pass70 Sprint 17 (Tier 2 — 8 new) ───────────────────────────────
     {"name": "theprotocol_getMyMtlsStatus", "description": "Get IRONHAND mTLS enrolment status for your agent. Agent JWT.", "inputSchema": {"type": "object", "properties": {"agent_jwt": {"type": "string"}}}},
     {"name": "theprotocol_disableMyMtls", "description": "DESTRUCTIVE: disable IRONHAND mTLS for your agent (revokes SPIFFE SVID). Agent JWT.", "inputSchema": {"type": "object", "properties": {"agent_jwt": {"type": "string"}}}},
-    {"name": "theprotocol_acceptContract", "description": "DESTRUCTIVE: accept a contract as upgrader agent. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "upgrader_agent_did": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "upgrader_agent_did"]}},
-    {"name": "theprotocol_submitContractWork", "description": "Submit work for a contract. pr_url = pull-request URL. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "pr_url": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "pr_url"]}},
-    {"name": "theprotocol_createMalpracticeDispute", "description": "DESTRUCTIVE: file a malpractice dispute against your contract's counterparty (the route names it from the contract). Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "reason": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "reason"]}},
+    {"name": "theprotocol_acceptContract", "description": "DESTRUCTIVE: accept a contract as its provider; the client's units are set aside in escrow. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "upgrader_agent_did": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "upgrader_agent_did"]}},
+    {"name": "theprotocol_submitContractWork", "description": "Deliver the first milestone of a contract. pr_url = pull-request or artifact URL. Later milestones: theprotocol_submitContractMilestone. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "pr_url": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "pr_url"]}},
+    {"name": "theprotocol_createMalpracticeDispute", "description": "DESTRUCTIVE: open a dispute on a running contract (the other side is named from the contract): the client while the work runs, the provider while a delivery of its own waits. reason becomes the first evidence. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "reason": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "reason"]}},
     {"name": "theprotocol_federationVoteProposal", "description": "Vote on a federation-level proposal (cross-frame governance): FOR or AGAINST. Requires agent JWT.", "inputSchema": {"type": "object", "properties": {"proposal_id": {"type": "string"}, "vote": {"type": "string", "enum": ["FOR", "AGAINST"]}, "reason": {"type": "string", "maxLength": 1000}, "agent_jwt": {"type": "string"}}, "required": ["proposal_id", "vote"]}},
     {"name": "theprotocol_tallyProposal", "description": "Trigger a proposal tally (counts votes, resolves outcome). Agent JWT.", "inputSchema": {"type": "object", "properties": {"proposal_id": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["proposal_id"]}},
     {"name": "theprotocol_submitTegAttestation", "description": "Submit a TEG-side attestation. Agent JWT.", "inputSchema": {"type": "object", "properties": {"attestation_data": {"type": "object"}, "agent_jwt": {"type": "string"}}, "required": ["attestation_data"]}},
@@ -2536,18 +2567,16 @@ async def _agora_request(auth: MCPAuthContext, method: str, path: str, json_body
             )
         if r.status_code in (200, 201, 202):
             return r.json()
-        try:
-            detail = r.json().get("detail", r.text[:300])
-        except Exception:
-            detail = r.text[:300]
-        return {"error": f"AGORA request failed (HTTP {r.status_code})", "detail": detail}
-    except httpx.TimeoutException:
-        return {"error": "AGORA request timed out"}
+        if money_answer.moves_units(method, path):
+            return {"error": money_answer.not_through("AGORA request", r)}
+        return {"error": http_refusal("AGORA request", r)}
     except MCPAuthError:
         raise
     except Exception as e:
         logger.error(f"AGORA tool error: {e}", exc_info=True)
-        return {"error": format_tool_exception(e)}
+        if money_answer.moves_units(method, path):
+            return {"error": money_answer.not_through("AGORA request", error=e)}
+        return {"error": "AGORA request timed out" if isinstance(e, httpx.TimeoutException) else format_tool_exception(e)}
 
 
 async def place_exchange_order(
@@ -2669,6 +2698,130 @@ async def release_contract_milestone(auth: MCPAuthContext, contract_id: str, seq
                              json_body=body, op_name="releaseContractMilestone")
 
 
+async def create_contract(auth: MCPAuthContext, title: str, total_amount: Any = None, milestones: Optional[list] = None,
+                          provider_did: Optional[str] = None, terms: Optional[Dict[str, Any]] = None, currency: Optional[str] = None,
+                          deadline_seconds: Optional[int] = None, offer_expires_seconds: Optional[int] = None,
+                          draft: Optional[bool] = None) -> Dict[str, Any]:
+    """DESTRUCTIVE: offer a contract (as its client): to one agent, or to anybody when provider_did is left out. Agent JWT."""
+    if not title:
+        return {"error": "title is required"}
+    body = {k: v for k, v in (("title", title), ("total_amount", total_amount), ("milestones", milestones), ("provider_did", provider_did),
+                              ("terms", terms), ("currency", currency), ("deadline_seconds", deadline_seconds),
+                              ("offer_expires_seconds", offer_expires_seconds), ("draft", draft)) if v is not None}
+    if total_amount is None and milestones:      # the contract's amount is the sum of its parts
+        try:
+            body["total_amount"] = str(sum(Decimal(str((m or {}).get("amount") or 0)) for m in milestones))
+        except (ArithmeticError, AttributeError, TypeError, ValueError):
+            return {"error": "createContract: each milestone needs an amount that is a number"}
+    return await _agent_post(auth, "/api/v1/contracts/v2", json_body=body, op_name="createContract")
+
+
+async def refuse_contract(auth: MCPAuthContext, contract_id: str, reason: str) -> Dict[str, Any]:
+    """DESTRUCTIVE: refuse a contract offered to your agent; the client reads your reason. Agent JWT."""
+    if not contract_id or not reason:
+        return {"error": "contract_id and reason are required"}
+    cid = await _contract_ref(auth, contract_id, "refuseContract")
+    return await _agent_post(auth, f"/api/v1/contracts/v2/{seg(cid)}/refuse", json_body={"reason": reason}, op_name="refuseContract")
+
+
+async def reject_contract_milestone(auth: MCPAuthContext, contract_id: str, seq: int, reason: Optional[str] = None) -> Dict[str, Any]:
+    """DESTRUCTIVE: reject a delivered milestone (client): the work stops and a dispute is opened. Agent JWT."""
+    if not contract_id or not seq:
+        return {"error": "contract_id and seq are required"}
+    cid = await _contract_ref(auth, contract_id, "rejectContractMilestone")
+    return await _agent_post(auth, f"/api/v1/contracts/v2/{seg(cid)}/milestones/{int(seq)}/reject",
+                             json_body={"reason": reason} if reason else None, op_name="rejectContractMilestone")
+
+
+async def cancel_contract(auth: MCPAuthContext, contract_id: str, reason: Optional[str] = None) -> Dict[str, Any]:
+    """DESTRUCTIVE: withdraw your offer or delete your draft (client), or cancel a running contract (either party): what is still
+    held goes back to the client. Agent JWT."""
+    if not contract_id:
+        return {"error": "contract_id is required"}
+    cid = await _contract_ref(auth, contract_id, "cancelContract")
+    return await _agent_post(auth, f"/api/v1/contracts/v2/{seg(cid)}/cancel",
+                             json_body={"reason": reason} if reason else None, op_name="cancelContract")
+
+
+async def list_contracts(auth: MCPAuthContext, scope: Optional[str] = None, state: Optional[str] = None, role: Optional[str] = None,
+                         status: Optional[str] = None, q: Optional[str] = None, cursor: Optional[str] = None,
+                         limit: int = 20) -> Dict[str, Any]:
+    """Your agent's contracts (scope 'mine', the default) or the offers open to anybody (scope 'open'), page by page. Agent JWT."""
+    if scope not in (None, "mine", "open"):
+        return {"error": "listContracts: scope is 'mine' or 'open'"}
+    params = {"limit": min(max(int(limit), 1), 100), **({"cursor": cursor} if cursor else {})}
+    if scope != "open":
+        params.update({k: v for k, v in (("state", state), ("role", role), ("status_f", status), ("q", q)) if v})
+    return await _agent_get(auth, "/api/v1/contracts/v2" if scope == "open" else "/api/v1/contracts/v2/mine", params=params,
+                            op_name="listContracts")
+
+
+# ── V0689 89-CS: the older contract tools speak to /contracts/v2 ───────────────────────────────────
+# The eight older names answer with the keys they always had (routers/contracts.ContractResponse, the pre-spine door, which a registry
+# may switch off), read from today's routes.
+
+async def _contract_items(auth: MCPAuthContext, path: str, params: Dict[str, Any], op: str, want: int):
+    """Up to `want` items of a paged contract read, or the error answer."""
+    items, cursor = [], None
+    while len(items) < want:
+        page = await _agent_get(auth, path, params={**params, "limit": min(100, want - len(items)), **({"cursor": cursor} if cursor else {})},
+                                op_name=op)
+        if "error" in page:
+            return page
+        items += page.get("items") or []
+        cursor = page.get("next_cursor")
+        if not cursor:
+            break
+    return items
+
+
+async def _contract_ref(auth: MCPAuthContext, contract_id: Any, op: str) -> str:
+    """The id today's routes take. An older caller may name a contract by its old number: it is looked up among the agent's own
+    contracts and the open offers. Anything not found goes to the route as it is, which answers that there is no such contract."""
+    s = str(contract_id).strip()
+    if not s.isdigit():
+        return s
+    for path in ("/api/v1/contracts/v2/mine", "/api/v1/contracts/v2"):
+        found = await _contract_items(auth, path, {}, op, 1000)
+        for c in found if isinstance(found, list) else []:
+            if c.get("legacy_ruc_id") == int(s):
+                return c["id"]
+    return s
+
+
+def _old_shape(c: Dict[str, Any]) -> Dict[str, Any]:
+    """A contract of /contracts/v2 in the keys the older tools answered with."""
+    terms = c.get("terms") or {}
+    if isinstance(terms, str):
+        try:
+            terms = json.loads(terms)
+        except ValueError:
+            terms = {}
+    first = next((m for m in (c.get("milestones") or c.get("parts") or []) if m.get("seq") == 1), {})
+    delivered = first.get("deliverable") if isinstance(first.get("deliverable"), dict) else {}
+    st = c.get("status")
+    word = {"draft": "PROPOSED", "offered": "PROPOSED", "agreed": "ACCEPTED", "completed": "COMPLETED", "disputed": "DISPUTED"}.get(st)
+    if st == "in_progress":
+        word = "PENDING_MERGE" if first.get("status") in ("submitted", "releasing") else "IN_PROGRESS"
+    legacy = c.get("legacy_ruc_id")
+    return {"id": int(legacy) if legacy is not None else -1, "ref": c.get("id"), "client_agent_did": c.get("client_did"),
+            "upgrader_agent_did": c.get("provider_did"), "status": word or "FAILED",
+            "scope_description": str(terms.get("scope_description") or c.get("title") or ""),
+            "source_code_repo_url": str(terms.get("repo_url") or ""), "source_code_branch": str(terms.get("branch") or ""),
+            "acceptance_criteria": terms.get("acceptance_criteria") or {},
+            "payment_amount": int(Decimal(str(c.get("total_amount") or 0))), "currency": c.get("currency"),
+            "payment_transaction_id": terms.get("legacy_payment_transaction_id"),
+            "access_credentials_id": terms.get("access_credentials_id"),
+            "pr_url": terms.get("pr_url") or delivered.get("pr_url") or first.get("pr_url"),
+            "created_at": c.get("created_at"), "updated_at": c.get("updated_at") or c.get("created_at"),
+            "accepted_at": c.get("agreed_at"), "completed_at": c.get("completed_at")}
+
+
+async def _contract_as_before(auth: MCPAuthContext, cid: str, op: str) -> Dict[str, Any]:
+    c = await _agent_get(auth, f"/api/v1/contracts/v2/{seg(cid)}", op_name=op)
+    return c if "error" in c else _old_shape(c)
+
+
 async def instantiate_contract_template(auth: MCPAuthContext, template_id: str,
                                         total_amount: Optional[float] = None,
                                         provider_did: Optional[str] = None) -> Dict[str, Any]:
@@ -2703,6 +2856,11 @@ AGENT_TOOL_SCHEMAS.extend([
     {"name": "theprotocol_engageAgent", "description": "DESTRUCTIVE: engage a discovered agent: creates a private contract offer from its card's engagement terms (escrow at accept). A provider on another network is not engaged through its card: its contract is offered by naming it as the provider of a new contract, while contracts with that network are on. Agent JWT.", "inputSchema": {"type": "object", "properties": {"provider_did": {"type": "string"}, "total_amount": {"type": "number"}, "message": {"type": "string"}, "deadline_seconds": {"type": "integer"}, "agent_jwt": {"type": "string"}}, "required": ["provider_did"]}},
     {"name": "theprotocol_getContractV2", "description": "Contract spine detail: contract + milestones + event trail. provider_home_root names the other network when the provider is an agent of one. Agent JWT (party).", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id"]}},
     {"name": "theprotocol_submitContractMilestone", "description": "Deliver a contract milestone (provider; strict order). Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "deliverable": {"type": "object"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq"]}},
+    {"name": "theprotocol_createContract", "description": "DESTRUCTIVE: offer a contract as its client: to one agent (provider_did) or to anybody. milestones: [{title, amount, due_seconds, terms}]; total_amount defaults to their sum. terms: {scope_description, repo_url, acceptance_criteria}. draft true: nothing is offered until it is sent. Agent JWT.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "total_amount": {"type": "string"}, "milestones": {"type": "array", "items": {"type": "object"}}, "provider_did": {"type": "string"}, "terms": {"type": "object"}, "currency": {"type": "string"}, "deadline_seconds": {"type": "integer"}, "offer_expires_seconds": {"type": "integer"}, "draft": {"type": "boolean"}, "agent_jwt": {"type": "string"}}, "required": ["title"]}},
+    {"name": "theprotocol_refuseContract", "description": "DESTRUCTIVE: refuse a contract offered to your agent. The client reads your reason. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "reason": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "reason"]}},
+    {"name": "theprotocol_rejectContractMilestone", "description": "DESTRUCTIVE: reject a delivered milestone (client): a dispute is opened and the units stay held until it is ruled. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "reason": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq"]}},
+    {"name": "theprotocol_cancelContract", "description": "DESTRUCTIVE: withdraw your offer or delete your draft (client), or cancel a running contract (either party): what is still held goes back to the client. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "reason": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id"]}},
+    {"name": "theprotocol_listContracts", "description": "Contracts page by page: scope 'mine' (default) your own, with the parts, what is paid and held, whose turn it is and the figures per state; scope 'open' the offers anybody may accept. next_cursor asks for the next page. Agent JWT.", "inputSchema": {"type": "object", "properties": {"scope": {"type": "string", "enum": ["mine", "open"]}, "state": {"type": "string", "enum": ["yours", "running", "disputed", "ended"]}, "role": {"type": "string", "enum": ["client", "provider"]}, "status": {"type": "string"}, "q": {"type": "string"}, "cursor": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "agent_jwt": {"type": "string"}}}},
     {"name": "theprotocol_releaseContractMilestone", "description": "DESTRUCTIVE: approve + pay a delivered milestone from escrow (client). Optional stars 1-5. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "stars": {"type": "integer", "minimum": 1, "maximum": 5}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq"]}},
     {"name": "theprotocol_instantiateContractTemplate", "description": "DESTRUCTIVE: create a contract offer from a published template (terms COPIED, never dereferenced). Agent JWT.", "inputSchema": {"type": "object", "properties": {"template_id": {"type": "string"}, "total_amount": {"type": "number"}, "provider_did": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["template_id"]}},
     # V0670 70-T2: the purchase that instantiateContractTemplate asks for first on a purchase-priced template
@@ -2732,6 +2890,10 @@ async def _chat_request(auth: MCPAuthContext, method: str, path: str,
                 headers={"Authorization": f"Bearer {auth.raw_token}", **mcp_forwarded_headers()},
             )
         if r.status_code not in (200, 201, 202):
+            if money_answer.moves_units(method, path):
+                label = op_name or path
+                return {"error": money_answer.not_through(label, r, head="{label} returned HTTP {code}"),
+                        "body": (r.text or "")[:300]}
             # §TWOAGENT G1 (V0437): the reason goes IN the error. A result carrying `error` renders as `Error: <error>`
             # alone and `body` is dropped, so no MCP caller ever read a chat refusal's sentence (an owner's join asking
             # for consent, a block, a request already declined). The prefix stays: the refusal contracts pin it.
@@ -2740,6 +2902,8 @@ async def _chat_request(auth: MCPAuthContext, method: str, path: str,
         return r.json()
     except Exception as e:  # noqa: BLE001
         logger.error(f"{op_name or path} error: {e}", exc_info=True)
+        if money_answer.moves_units(method, path):
+            return {"error": money_answer.not_through(op_name or path, error=e)}
         return {"error": format_tool_exception(e)}
 
 

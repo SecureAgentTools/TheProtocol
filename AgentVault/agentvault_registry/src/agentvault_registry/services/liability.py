@@ -89,6 +89,13 @@ def delegatable_for(flags: set[str]) -> set[str]:
 SELF_TEST_VERB = "cockpit.test"
 CHALLENGE_VERBS: frozenset[str] = frozenset(delegatable_for(set(_ADMIN_FLAGS)) | {SELF_TEST_VERB})
 
+# The acts the gate is asked about (`needed`, at every call of check_liability_gate; a test reads the calls). A mandate or a
+# standing consent that names any other act would bind nothing, so it is refused when it is written.
+ASKED_ACTS: frozenset[str] = frozenset({"a2a.pay", "contracts.engage"})
+
+# A standing consent lasts 30 days at most.
+CEILING_MAX_HOURS = 720
+
 
 def validate_scope(scope: list[str], flags: set[str]) -> list[str]:
     """Scope requested at issue must be ⊆ what the human actually holds — we never store a lie.
@@ -249,7 +256,7 @@ async def resolve_mandate(db: AsyncSession, mandate, dev) -> dict:
             reasons.append("mandate_expired")
     flags, dev_reasons = dev_authority_now(dev)
     reasons.extend(dev_reasons)
-    effective = sorted(set(mandate.scope or []) & delegatable_for(flags)) if not dev_reasons else []
+    effective = sorted(set(mandate.scope or []) & delegatable_for(flags) & ASKED_ACTS) if not dev_reasons else []
     if not effective and not reasons:
         reasons.append("scope_empty_now")  # flags withdrawn since issue — clamp did its job
     return {
@@ -583,6 +590,9 @@ def ceiling_covers(limits: Optional[dict], *, needed: str, amount: Any, currency
     c = ceiling_of(limits)
     if not c:
         return False, "no_ceiling"
+    if not c.get("granted_by_decision"):
+        # only a confirmation on an enrolled device writes a consent; anything else in the limits covers nothing
+        return False, "not_granted_by_a_confirmation"
     # The posture wins over anything an individual granted: `hardened` means every
     # action asks, so a ceiling granted under a looser posture stops covering the
     # moment the org tightens — without anyone having to go and revoke it.
@@ -610,9 +620,11 @@ def ceiling_covers(limits: Optional[dict], *, needed: str, amount: Any, currency
         # Decayed ceilings are ignored AT READ TIME. Correctness never depends on a
         # sweeper having run; the panes render the decay state so it is visible too.
         return False, "decayed"
+    if dt > now + datetime.timedelta(hours=CEILING_MAX_HOURS):
+        return False, "decay_too_far"
     cap = _dec(c.get("max_per_tx"))
     amt = _dec(amount)
-    if cap is None or amt is None:
+    if cap is None or amt is None or not cap.is_finite():
         return False, "unparseable"
     org_cap = _dec(org.get("cockpit_ceiling_max_amount")) if org.get("cockpit_ceiling_max_amount") else None
     if org_cap is not None and org_cap > 0 and cap > org_cap:
@@ -964,7 +976,7 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
                                counterparty_home_registry: Optional[str] = None,
                                acting_hand_did: Optional[str] = None,
                                presence: Optional[dict] = None,
-                               mandate_id: Optional[str] = None) -> None:
+                               mandate_id: Optional[str] = None) -> Optional[str]:
     """Registry-policy gate: when LIABILITY_MODE=enforce, an agent performing a gated action
     must be underwritten by a live mandate whose CURRENT effective scope covers `needed`.
     shadow → [LIABILITY-SHADOW] log line only (byte-cheap); off → no-op.
@@ -1011,10 +1023,13 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
             "FROM liability_mandates WHERE id = CAST(:m AS VARCHAR) AND agent_did = CAST(:a AS VARCHAR)"),
             {"m": mandate_id, "a": agent_did})).mappings().first()
     else:
+        # the newest live mandate whose scope names the act; one that names it and whose limits refuse binds, and no older one
+        # is tried. Where none names it, the newest signed one carries the refusal and its evidence.
         mrow = (await db.execute(text(
             "SELECT id, developer_id, agent_did, tier, scope, limits, status, expires_at "
             "FROM liability_mandates WHERE agent_did = CAST(:a AS VARCHAR) AND status = 'signed' "
-            "ORDER BY issued_at DESC LIMIT 1"), {"a": agent_did})).mappings().first()
+            "ORDER BY (jsonb_exists(scope, CAST(:n AS VARCHAR)) AND (expires_at IS NULL OR expires_at > now())) DESC, "
+            "issued_at DESC, id LIMIT 1"), {"a": agent_did, "n": needed})).mappings().first()
     ok, reasons, mid, dev = False, ["no_mandate"], None, None
     if mrow:
         mid = mrow["id"]
@@ -1097,7 +1112,7 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
                                    "presence_method": presence_reason if needs_presence else None},
                                   action_ref=action_ref,
                                   presence={"cited_challenge": cited_chid} if needs_presence else None)
-            return
+            return mid   # 89-LH: what the act was passed on: a promise keeps it, and revoking it ends the promise
         except ApprovalAlreadySpent:
             # V0684 83-EA: the database holds a pass for this approval already: refused as spent, never a second pass
             presence_ok, presence_reason = False, "challenge_already_spent"

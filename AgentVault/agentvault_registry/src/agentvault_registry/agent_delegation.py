@@ -141,6 +141,8 @@ def child_budget_within_parent(child_budget: Any, parent_total: Any, parent_spen
     cb = _to_decimal(child_budget)
     if child_budget is not None and (cb is None or not cb.is_finite()):
         return False, "budget_total_not_a_number", None
+    if cb is not None and cb < 0:
+        return False, "budget_total_negative", None
     pt = _to_decimal(parent_total)
     if pt is None and parent_total is None:
         return True, None, cb
@@ -190,7 +192,76 @@ async def resolve_capability(
 
 
 _CAP_COLUMNS = ("id, issuer_agent_did, holder_agent_did, status, caveats, "
-                "budget_total, budget_spent, currency, max_uses, uses, expires_at, depth")
+                "budget_total, budget_spent, currency, max_uses, uses, expires_at, depth, parent_token_id")
+
+# 89-LH: a permit and every permit it was derived from, nearest first
+_CHAIN = ("WITH RECURSIVE chain AS ("
+          "SELECT id, parent_token_id, 0 AS step FROM agent_capability_tokens WHERE id = :i "
+          "UNION ALL SELECT p.id, p.parent_token_id, c.step + 1 FROM agent_capability_tokens p "
+          "JOIN chain c ON p.id = c.parent_token_id WHERE c.step < 32) ")
+
+
+async def _above(db: AsyncSession, token_id: int) -> tuple[list, Optional[str]]:
+    """The permits ``token_id`` was derived from, nearest first, or why one of them no longer stands: ended by its status or its
+    date, or its budget or uses all spent. A parent is judged by the same numbers as the permit itself."""
+    rows = (await db.execute(text(
+        _CHAIN + "SELECT t.id, t.issuer_agent_did, t.status, t.expires_at <= now() AS expired, t.budget_total, t.budget_spent, "
+        "t.max_uses, t.uses, t.caveats FROM agent_capability_tokens t JOIN chain c ON t.id = c.id WHERE c.step > 0 ORDER BY c.step"
+    ), {"i": int(token_id)})).fetchall()
+    for r in rows:
+        if r.status not in ("issued", "active"):
+            return [], f"parent_status_{r.status}"
+        if r.expired:
+            return [], "parent_expired"
+        if r.budget_total is not None and (r.budget_spent or 0) >= r.budget_total:
+            return [], "parent_budget_exhausted"
+        if r.max_uses is not None and (r.uses or 0) >= r.max_uses:
+            return [], "parent_uses_exhausted"
+    return list(rows), None
+
+
+async def debit_chain(db: AsyncSession, token_id: int, amount) -> bool:
+    """One spend of ``amount`` counted against a permit and every permit above it, all or nothing, in one statement: False,
+    and nothing written, where one of them is no longer active or cannot take it (its budget or its uses). The rows are
+    locked first, lowest id first, and read as they are under the lock (89-LH). It rides the caller's transaction."""
+    res = await db.execute(text(
+        _CHAIN + ", held AS ("
+        "SELECT t.id, (t.status IN ('issued', 'active') AND t.revoked_at IS NULL AND t.expires_at > now() "
+        "AND (t.budget_total IS NULL OR t.budget_spent + :a <= t.budget_total) "
+        "AND (t.max_uses IS NULL OR t.uses < t.max_uses)) AS takes "
+        "FROM agent_capability_tokens t WHERE t.id IN (SELECT id FROM chain) ORDER BY t.id FOR UPDATE) "
+        "UPDATE agent_capability_tokens t SET budget_spent = t.budget_spent + :a, uses = t.uses + 1 "
+        "FROM held h WHERE t.id = h.id AND (SELECT bool_and(takes) FROM held)"
+    ), {"i": int(token_id), "a": amount})
+    return getattr(res, "rowcount", 0) > 0
+
+
+async def give_back_permit(db: AsyncSession, token_id: int, amount) -> None:
+    """The one give-back of a debit (89-LH: the send it was taken for moved nothing): the amount and one use return to the permit and to
+    every permit above it, and one that read 'exhausted' through it reads live again unless it was revoked or has run out in time.
+    The rows are locked lowest id first, as debit_chain locks them. It rides the caller's transaction."""
+    await db.execute(text(
+        _CHAIN + ", held AS (SELECT t.id FROM agent_capability_tokens t WHERE t.id IN (SELECT id FROM chain) ORDER BY t.id FOR UPDATE) "
+        "UPDATE agent_capability_tokens t SET budget_spent = GREATEST(COALESCE(t.budget_spent, 0) - :a, 0), "
+        "uses = GREATEST(COALESCE(t.uses, 0) - 1, 0) FROM held h WHERE t.id = h.id"), {"i": int(token_id), "a": amount})
+    await db.execute(text(
+        _CHAIN + "UPDATE agent_capability_tokens t SET status = 'active' FROM chain c WHERE t.id = c.id AND t.status = 'exhausted' "
+        "AND t.revoked_at IS NULL AND t.expires_at > now() AND (t.budget_total IS NULL OR t.budget_spent < t.budget_total) "
+        "AND (t.max_uses IS NULL OR t.uses < t.max_uses)"), {"i": int(token_id)})
+
+
+async def debit_permit(db: AsyncSession, token_id: int, amount) -> bool:
+    """The one debit of a permit, for the spend gate, /consume and the phone: the whole chain takes the amount and one use, or
+    nothing is written and False. A permit that then has nothing left reads 'exhausted'. It rides the caller's transaction."""
+    if not await debit_chain(db, token_id, amount):
+        return False
+    await db.execute(text("UPDATE agent_capability_tokens SET status = 'active' WHERE id = :i AND status = 'issued'"),
+                     {"i": int(token_id)})
+    await db.execute(text(
+        "UPDATE agent_capability_tokens SET status = 'exhausted' WHERE id = :i AND status IN ('issued', 'active') "
+        "AND ((budget_total IS NOT NULL AND budget_spent >= budget_total) OR (max_uses IS NOT NULL AND uses >= max_uses))"
+    ), {"i": int(token_id)})
+    return True
 
 
 async def resolve_capability_id(
@@ -233,16 +304,28 @@ async def _capability_answer(
     if row.max_uses is not None and (row.uses or 0) >= row.max_uses:
         return None, "uses_exhausted"
     caveats = row.caveats or {}
+    if caveats.get("operations"):   # 89-LH: nothing reads this bound, so a permit that carries it is not honoured
+        return None, "caveat_not_read:operations"
     cav_perms = {p for p in (caveats.get("permissions") or []) if p in ALL_PERMISSIONS}
-    # Intersection with the issuer's CURRENT authority — the confused-deputy killer.
-    iss = await issuer_effective(db, row.issuer_agent_did)
-    effective = cav_perms & iss
+    # Intersection with the CURRENT authority of every issuer in the chain: the confused-deputy killer (89-LH: of all of
+    # them, not of the last one only; a permit whose parent no longer stands conveys nothing)
+    effective = cav_perms & await issuer_effective(db, row.issuer_agent_did)
+    above: list = []
+    if getattr(row, "parent_token_id", None) is not None:
+        above, why = await _above(db, row.id)
+        if why:
+            return None, why
+        for issuer in dict.fromkeys(r.issuer_agent_did for r in above):
+            effective &= await issuer_effective(db, issuer)
+    # the hourly bound of this permit and of each one above it that names one: a payment counts in every such window
+    hourly = [(row.id, caveats.get("rate_per_hour"))] + [(r.id, (r.caveats or {}).get("rate_per_hour")) for r in above]
     budget_remaining = (bt - bs) if bt is not None else None
     return {
         "id": row.id,
         "issuer_did": row.issuer_agent_did,
         "permissions": effective,
         "caveats": caveats,
+        "rates": [(i, int(n)) for i, n in hourly if n is not None],
         "budget_remaining": budget_remaining,
         "currency": row.currency,
         "depth": row.depth,
@@ -262,11 +345,15 @@ async def revoke_subtree(db: AsyncSession, token_id: int, reason: str) -> int:
             SELECT c.id FROM agent_capability_tokens c
             JOIN subtree s ON c.parent_token_id = s.id
         )
+        , before AS (
+            SELECT a.id, (a.status IN ('issued','active') AND a.expires_at > now()) AS usable
+            FROM agent_capability_tokens a JOIN subtree s ON s.id = a.id
+        )
         UPDATE agent_capability_tokens t
         SET status = 'revoked', revoked_at = now(), revoke_reason = :reason
-        FROM subtree s
-        WHERE t.id = s.id AND t.status IN ('issued','active')
-        RETURNING t.id, t.holder_agent_did, t.caveats
+        FROM before b
+        WHERE t.id = b.id AND t.status <> 'revoked'   -- 89-LH: a used-up permit too: what was promised under it ends
+        RETURNING t.id, t.holder_agent_did, t.caveats, b.usable
     """), {"root": token_id, "reason": reason[:200]})
     revoked = [dict(r) for r in res.mappings().all()]
     # PHONE FABRIC (2026-07-07): revoking a token instantly kills any phone session it
@@ -289,7 +376,8 @@ async def revoke_subtree(db: AsyncSession, token_id: int, reason: str) -> int:
     # V0683 83-PH: a revoked permit that names a machine asks that machine to park, where its owner chose it
     # (services/safe_park): open until the machine reports parked once; the webhook is the faster path
     from agentvault_registry.services import safe_park
-    asked = await safe_park.note_permits_revoked(db, revoked)
+    # 89-LH: only a permit that could still be used: a spent one revoked along with its parent stops no machine at work
+    asked = await safe_park.note_permits_revoked(db, [r for r in revoked if r.get("usable", True)])
     if asked:
         import asyncio
         for did in asked:

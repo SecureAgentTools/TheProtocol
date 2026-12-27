@@ -176,9 +176,11 @@ export const useDisputesStore = defineStore('disputes', {
     async submitEvidence(disputeId: string, data: SubmitEvidenceData, asOwner?: { agentDid?: string }) {
       const uiStore = useUIStore()
       try {
-        const evidence = asOwner
-          ? await disputesApi.submitEvidenceAsOwner(disputeId, data, asOwner.agentDid)
-          : await disputesApi.submitEvidence(disputeId, data)
+        const evidence = data.file
+          ? await disputesApi.submitEvidenceFile(disputeId, data.file, data.content, asOwner)
+          : asOwner
+            ? await disputesApi.submitEvidenceAsOwner(disputeId, data, asOwner.agentDid)
+            : await disputesApi.submitEvidence(disputeId, data)
         const dispute = this.disputes.find(d => d.id === disputeId)
         if (dispute) dispute.evidence.push(evidence)
         if (this.selectedDispute?.id === disputeId) this.selectedDispute.evidence.push(evidence)

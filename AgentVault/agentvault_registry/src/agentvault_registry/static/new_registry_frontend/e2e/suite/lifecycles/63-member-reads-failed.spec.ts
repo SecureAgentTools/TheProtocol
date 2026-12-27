@@ -8,7 +8,7 @@
  * drew its old sentence, or said neither (the case did not reach its place).
  *
  *   staking-positions     /staking/balance + my-positions  "No Active Positions · Stake Now" and 0 staked
- *   contracts-list        the list, the agent's and the rail  "No contracts match your filters." (or the rail's "none yet")
+ *   contracts-list        /contracts/v2/owned               "Nothing here." or the first-contract card ("No contracts yet.")
  *   profile-metrics       /agent-metrics                   0 requests at a red 0.00% success rate (Performance tab)
  *   details-bond          /agents/{did}/reputation          "Reading the bond…" for good
  *   pocket-blocks         /chat/blocks                      0 and "Nobody is blocked."
@@ -49,12 +49,13 @@ const CASES: Case[] = [
     claim: (p) => p.getByText('No Active Positions'), claimText: '"No Active Positions"',
   },
   {
-    // V0677 77-W4: the contracts list is the work desk's Contracts tab, read from the work items
+    // V0689 89-CP: the Contracts tab is components/contracts/ContractList.vue, read from the owner's v2 list; a failed read is
+    // its cl-failed notice, and the empty note (cl-none) or the first-contract card is drawn only once figures arrived
     name: 'contracts-list', path: () => '/guild/contracts',
-    fail: /^\/api\/v1\/work-items$/,
-    says: (p) => p.locator('[data-testid="wd-error"]'),
-    claim: (p) => p.getByText('No work here.'),
-    claimText: '"No work here."',
+    fail: /^\/api\/v1\/contracts\/v2\/owned$/,
+    says: (p) => p.locator('[data-testid="cl-failed"]'),
+    claim: (p) => p.locator('[data-testid="cl-none"], [data-testid="contracts-empty"]').or(p.getByText('Nothing here.', { exact: true })),
+    claimText: 'the empty note ("Nothing here.") or the first-contract card',
   },
   {
     name: 'profile-metrics', path: (did) => `/agent-profile/${did}`,

@@ -204,8 +204,11 @@ export const liabilityApi = {
                           tier?: string; expires_in_days?: number | null; totp_code: string }) =>
     askIfLiabilityRuns(() => apiClient.post<LiabilityMandate>('/liability/mandates', body).then(r => r.data)),
 
-  myMandates: () => askIfLiabilityRuns(() =>
-    apiClient.get<{ mandates: LiabilityMandate[]; count: number }>('/liability/mandates/mine').then(r => r.data)),
+  myMandates: (filter?: { status?: 'signed' | 'revoked' | 'expired'; agent_did?: string }) => askIfLiabilityRuns(() => {
+    const path = '/liability/mandates/mine'
+    type Mine = { mandates: LiabilityMandate[]; count: number }
+    return (filter ? apiClient.get<Mine>(path, { params: filter }) : apiClient.get<Mine>(path)).then(r => r.data)
+  }),
 
   getMandate: (id: string) => askIfLiabilityRuns(() =>
     apiClient.get<LiabilityMandate>(`/liability/mandates/${id}`).then(r => r.data)),

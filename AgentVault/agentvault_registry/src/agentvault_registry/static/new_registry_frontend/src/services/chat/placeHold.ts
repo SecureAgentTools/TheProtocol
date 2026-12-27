@@ -67,3 +67,18 @@ export function holdDistance(a: { before: number; box: ScrollBox; nearBottom: bo
   if (a.maxGrowth != null && now - a.before > a.maxGrowth + 1) return null
   return Math.max(0, a.box.scrollHeight - a.box.clientHeight - a.before)
 }
+
+/**
+ * V0689 89-OC: a card moves to its new step while the reader is higher up: what they read stays where it is. The anchor is the
+ * first row in view that does not move (when the card they look at is the one that moves, the line below it). Call before the
+ * list changes; what it returns puts the anchor back at the same offset, after the page has drawn the change.
+ */
+export function holdRows(sc: HTMLElement | null | undefined, moving: ReadonlySet<number>): () => void {
+  if (!sc) return () => {}
+  const top = () => sc.getBoundingClientRect().top
+  const anchor = (Array.from(sc.querySelectorAll('.ost-msg[data-seq]')) as HTMLElement[])
+    .find((row) => row.getBoundingClientRect().bottom > top() && !moving.has(Number(row.getAttribute('data-seq'))))
+  if (!anchor) return () => {}
+  const at = anchor.getBoundingClientRect().top - top()
+  return () => { if (anchor.isConnected) sc.scrollTop += anchor.getBoundingClientRect().top - top() - at }
+}

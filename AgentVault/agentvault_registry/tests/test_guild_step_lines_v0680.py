@@ -27,7 +27,7 @@ def test_refresh_soon_asks_for_a_step_line_after_the_four_steps_only(monkeypatch
     monkeypatch.setattr(cs, "spawn", spawn)
     glc.refresh_soon("gwo_x", 3, etype)
     assert len([w for w in asked if w and "step line" in w]) == steps
-    assert len([w for w in asked if w and "room card" in w]) == (1 if etype in glc.REFRESH_EVENT_TYPES else 0)
+    assert len([w for w in asked if w and "room card" in w]) == 1           # V0689: every event asks for the card
 
 
 def test_step_of_names_whom_each_step_hands_the_order_to():

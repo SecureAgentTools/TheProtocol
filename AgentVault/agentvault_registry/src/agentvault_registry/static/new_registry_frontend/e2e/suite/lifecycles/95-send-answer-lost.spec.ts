@@ -4,7 +4,8 @@
  * since V0606 the registry keeps every answer that may have been the payment under its key and gives it again. A member
  * sends 0.5 between two of its own agents from Pocket's sheet. The registry answers the first press, but the answer never
  * reaches the page: the suite sends the page's own request itself and then drops the page's side of it, which is what a
- * tunnel or a restarting proxy does to an answer. The sheet must say the send may have gone through and never
+ * tunnel or a restarting proxy does to an answer. The sheet must say the outcome is not known yet (89-NE's words: the send may
+ * have gone through) and never
  * that it failed; the second press must ask with the same key and get the same transaction back; the sender pays once,
  * the receiver is paid once.
  * From §REPATLANE-7 (fix/after-v0606) the second answer also carries Idempotent-Replayed and the sheet says the first
@@ -67,14 +68,15 @@ test('a_send_whose_answer_is_lost_is_answered_again_once @phone-only', async ({ 
     await page.locator('.ps-sheet .ps-actions .ps-send').click()
     const unknown = page.locator('[data-testid="ps-unknown-outcome"]')
     await expect(unknown, 'the sheet says what it knows').toBeVisible({ timeout: 60_000 })
-    await expect(unknown).toContainText(/may have gone through/i)
+    // 89-NE: "Not known yet. Do not send it again another way." (pocket.send.unknownOutcome): the send may have gone through
+    await expect(unknown).toContainText(/not known yet\. do not send it again another way/i)
     await expect(page.locator('.ps-sheet .ps-result.bad'), 'never "failed"').toHaveCount(0)
     await page.unroute('**/api/v1/teg/send', lose)
     expect(first, 'the registry was asked').not.toBeNull()
     expect(first!.status, `the registry answered the first press (${first!.tx || 'no transaction'})`).toBe(200)
     expect(first!.key, 'the first press carried a key').not.toBe('')
     expect(first!.tx, 'the first answer names its transaction').not.toBe('')
-    return `the registry paid the first press (${first!.tx.slice(0, 8)}); the page never heard it and says the send may have gone through`
+    return `the registry paid the first press (${first!.tx.slice(0, 8)}); the page never heard it and says the outcome is not known yet`
   })
 
   await steps.run('the-second-press-is-the-same-payment', 'ui:agent', async () => {

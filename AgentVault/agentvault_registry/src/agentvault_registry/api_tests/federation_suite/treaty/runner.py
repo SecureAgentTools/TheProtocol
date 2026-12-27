@@ -142,6 +142,8 @@ async def run_treaty_suite(*, checks: bool = True, run_rows: bool = True, names:
     ok, why = relation.offered(card_a, card_b, tt.test_genesis_domains(), ended=ended or phase == "state")
     header = {"side A": f"{a.name} ({relation.root_of(card_a)})", "side B": f"{b.name} ({relation.root_of(card_b)})",
               "relation": relation.relation(card_a, card_b)[1], "treaty": relation.treaty_between(card_a, card_b)[1], "phase": phase}
+    if not host_verdicts:       # a console run: it has no Docker socket, so the page says what only the host can measure
+        header["not measured by this run"] = "the doors, what arrives, what stays and the lost answer (89-VL): they need the host"
     if not ok:
         return _refusal(why, header)
     if phase == "state":

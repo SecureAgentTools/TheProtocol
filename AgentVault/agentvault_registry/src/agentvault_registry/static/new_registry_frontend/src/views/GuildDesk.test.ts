@@ -22,7 +22,7 @@ const row = (key: string, over: Record<string, any> = {}) => ({
   my_role: 'payer', my_parties: [], test: null, relation: null, dispute: null, hold: { state: 'none' }, ...over })
 const page = (items: any[], over: Record<string, any> = {}) => ({ scope: 'mine', items, next_cursor: null, filters: { applied: {}, not_applied: [] }, served: { tests: false }, ...over })
 const refusal = (status: number, detail: string) => Object.assign(new Error(detail), { response: { status, data: { detail } } })
-const mountIt = () => mount(GuildDesk, { global: { stubs: { Icon: true, WorkDetail: { props: ['item'], template: '<div data-testid="stub-detail" />' }, TemplatesTab: { emits: ['minted'], template: '<div data-testid="stub-templates" @click="$emit(\'minted\', { id: \'ctr_9\' })" />' }, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } } } })
+const mountIt = () => mount(GuildDesk, { global: { stubs: { Icon: true, WorkDetail: { props: ['item'], template: '<div data-testid="stub-detail" />' }, ContractPane: { props: ['id'], template: '<div data-testid="stub-contract-pane">{{ id }}</div>' }, TemplatesTab: { emits: ['minted'], template: '<div data-testid="stub-templates" @click="$emit(\'minted\', { id: \'ctr_9\' })" />' }, ContractsDesk: { template: '<div data-testid="stub-contracts-desk" />' }, ContractForm: { template: '<div data-testid="stub-contract-form" />' }, OpenOffers: { template: '<div data-testid="stub-open-offers" />' }, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } } } })
 const tid = (w: any, id: string) => w.find(`[data-testid="${id}"]`)
 
 describe('the work desk', () => {
@@ -76,7 +76,9 @@ describe('the work desk', () => {
     h.route.query = { item: 'ctr_9' }
     await flushPromises()
     expect(h.one).toHaveBeenCalledWith('ctr_9')
-    expect(tid(w, 'wd-pane').text()).toContain('A direct contract')
+    // V0689 89-CP: a contract among the work shows the contract's own body, not the order drawer
+    expect(tid(w, 'stub-contract-pane').text()).toBe('ctr_9')
+    expect(tid(w, 'stub-detail').exists()).toBe(false)
   })
 
   it('pages by the cursor the read gave', async () => {
@@ -88,24 +90,32 @@ describe('the work desk', () => {
     expect(tid(w, 'wd-more').exists()).toBe(false)
   })
 
-  it('the Contracts tab holds the contracts and the templates, each its own address (V0677 77-W4)', async () => {
-    h.route = reactive({ name: 'guild-tab', params: { tab: 'contracts' }, query: {} as Record<string, any>, hash: '' })
-    let w = mountIt(); await flushPromises()
-    expect(h.list).toHaveBeenCalledWith(expect.objectContaining({ scope: 'mine', kind: 'contract' }))
-    expect(tid(w, 'wd-view-templates').attributes('data-to')).toContain('templates')
-    expect(tid(w, 'wd-view-templates').attributes('data-tour')).toBe('contracts-tab-templates')
-    expect(tid(w, 'stub-templates').exists()).toBe(false)
-    h.route = reactive({ name: 'guild-tab', params: { tab: 'contracts' }, query: { view: 'templates' } as Record<string, any>, hash: '' })
-    w = mountIt(); await flushPromises()
-    expect(tid(w, 'stub-templates').exists()).toBe(true)
+  it('the Contracts tab is the contracts\' own views, each its own address, and reads no work list (V0689 89-CP)', async () => {
+    const at = async (query: Record<string, any>) => {
+      h.route = reactive({ name: 'guild-tab', params: { tab: 'contracts' }, query, hash: '' })
+      const w = mountIt(); await flushPromises()
+      return w
+    }
+    h.list = vi.fn(async () => page([]))
+    let w = await at({})
+    expect(tid(w, 'stub-contracts-desk').exists()).toBe(true)
     expect(tid(w, 'wd-rows').exists()).toBe(false)
+    w = await at({ view: 'new' })
+    expect(tid(w, 'stub-contract-form').exists()).toBe(true)
+    w = await at({ view: 'offers' })
+    expect(tid(w, 'stub-open-offers').exists()).toBe(true)
+    w = await at({ view: 'templates' })
+    expect(tid(w, 'stub-templates').exists()).toBe(true)
+    expect(tid(w, 'stub-contracts-desk').exists()).toBe(false)
+    expect(tid(w, 'wd-view-contracts').exists()).toBe(true)
+    expect(h.list).not.toHaveBeenCalled()
     h.replace = vi.fn()
-    await tid(w, 'stub-templates').trigger('click')                              // a template instantiated: its contract's row opens
+    await tid(w, 'stub-templates').trigger('click')                              // a template instantiated: its contract opens
     expect(h.replace).toHaveBeenCalledWith(expect.objectContaining({ params: { tab: 'contracts' }, query: { item: 'ctr_9' } }))
   })
 
   it("prints a row's amount as the console prints money, never the server's decimal string (V0677 77-W4)", async () => {
-    h.route = reactive({ name: 'guild-tab', params: { tab: 'contracts' }, query: {} as Record<string, any>, hash: '' })
+    h.route = reactive({ name: 'guild-tab', params: { tab: 'my-orders' }, query: {} as Record<string, any>, hash: '' })
     h.list = vi.fn(async () => ({ items: [{ ...row('ctr_a'), kind: 'contract', amount: '1234.50000', currency: 'ECU' }, { ...row('ctr_b'), kind: 'contract', amount: '0', currency: 'ECU' }],
       next_cursor: null, applied: {}, served: {} }))
     const w = mountIt(); await flushPromises()

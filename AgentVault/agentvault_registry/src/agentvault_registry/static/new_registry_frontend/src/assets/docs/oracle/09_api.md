@@ -216,6 +216,7 @@ A key is kept per caller and per endpoint: only the account or agent that sent i
 
 - a success, or an answer that may already have moved money, is kept for 24 hours and given again with the header `Idempotent-Replayed: true`;
 - an answer that proves nothing moved frees the key, so the same key can run again;
+- a request whose key the registry cannot keep at that moment is not sent: `503` with `(not sent)`, or with `(outcome not known)` when it cannot tell what became of an earlier one. Send the same request again;
 - a request that ended without an answer leaves the key held: a later request under it answers `409` ("outcome not known"). Read the balance and the transactions before you pay again, under a new key.
 
 `POST /a2a-payment/settle` needs no key: a settled payment authorization answers its settled state again, and a settle already in flight answers `409`. The lock routes keep keys per agent for 24 hours in its own table.

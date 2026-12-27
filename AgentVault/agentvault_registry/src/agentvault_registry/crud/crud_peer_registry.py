@@ -1140,6 +1140,7 @@ async def upsert_agent_cards_from_peer(
     agent_card: Dict[str, Any],
     peer_trust_domain: Optional[str] = None,
     from_origin: bool = False,
+    presenter: Any = None,
 ) -> str:
     """Upsert an agent card received from a federation peer.
     
@@ -1151,6 +1152,7 @@ async def upsert_agent_cards_from_peer(
         db: Database session
         peer_svid: SPIFFE ID of the peer sending the card
         agent_card: Agent card data from the peer
+        presenter: the peer row of the registry that sends it, for the origin rule (V0689 89-AH)
         
     Returns:
         "created" if a new card was created, "updated" if existing was updated
@@ -1500,7 +1502,12 @@ async def upsert_agent_cards_from_peer(
             if _home.mode() == _home.ENFORCE:
                 _believe_origin_word = False
         _newer = bool(_believe_origin_word) or bool(peer_updated_at and peer_updated_at > existing_card.updated_at)
-        if has_new_fields or _newer:
+        # V0689 89-AH: the family's correction of a card's origin is taken whatever the clocks say, and brings the origin keys only
+        _incoming_block = incoming_card_data.get('federation_metadata') if isinstance(incoming_card_data, dict) else None
+        _fix_keys, _fix_why = _home.settle_update_origin(_card_did, _presenter_td, peer_svid, existing_fed_meta, _incoming_block,
+                                                         claimed=agent_card.get('source_registry'), presenter=presenter)
+        _corrects = _fix_why == _home.ORIGIN_CORRECTED and _home.mode() == _home.ENFORCE
+        if has_new_fields or _newer or _corrects:
             if _newer:
                 # a newer copy replaces ours, as it always has
                 updated_card_data = agent_card.get('card_data', {})
@@ -1573,7 +1580,9 @@ async def upsert_agent_cards_from_peer(
             _origin_keys, _origin_why = ({}, "")
             if isinstance(updated_card_data, dict):
                 _origin_keys, _origin_why = _home.settle_update_origin(
-                    _card_did, _presenter_td, peer_svid, existing_fed_meta, updated_card_data.get('federation_metadata'))
+                    _card_did, _presenter_td, peer_svid, existing_fed_meta, updated_card_data.get('federation_metadata'), presenter=presenter)
+            if _corrects:
+                _origin_keys, _origin_why = _fix_keys, _fix_why
             if _origin_why:
                 _home.count_origin(_origin_why)
                 logger.warning("[AGENT-HOME] card %s from %s: %s (%s)", card_uuid, peer_svid, _origin_why,

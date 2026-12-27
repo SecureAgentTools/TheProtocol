@@ -24,8 +24,11 @@ from agentvault_registry.api_tests.federation_suite.tests import test_reputation
 
 # the reasons as nt261031x5's federation run recorded them (2026-10-31 10:13-10:20Z), one per class
 SEEN = {
-    "fixture_sidecar_retired": "fixture agent container 'sandbox-a-fed-test-agent' does not exist on this tier (set "
-                               "API_TEST_FED_AGENT_A/B to name the ones that do)",
+    "fixture_sidecar_retired": ["fixture agent container 'sandbox-a-fed-test-agent' does not exist on this tier (set "
+                                "API_TEST_FED_AGENT_A/B to name the ones that do)",
+                                # 89-MT4: what a tier without the two fixture agents says since
+                                "this tier declares no fixture agent (API_TEST_FED_AGENT_A is not set) and sandbox-A "
+                                "has none named 'Federation Test Agent (a)'"],
     "young_frame": ["no updated_at is shared by two cards in 14 rows — a walk here passes with or without a tiebreak",
                     "only 13 types have rows — too thin to assert on",
                     "EventStore is readable and holds NO events yet — no amounts exist to check",

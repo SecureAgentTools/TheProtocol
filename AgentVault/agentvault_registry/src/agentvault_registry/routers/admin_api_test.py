@@ -30,6 +30,7 @@ from agentvault_registry.core import ledger_names   # W4: an event's old and new
 from agentvault_registry.core.sandbox_creds import (  # §SBROTATE 2026-08-08
     SANDBOX_ADMIN_EMAIL, SANDBOX_ADMIN_PASSWORD,
     SANDBOX_TUTORIAL_EMAIL, SANDBOX_TUTORIAL_PASSWORD,
+    SANDBOX_DEVELOPER_EMAIL, SANDBOX_DEVELOPER_PASSWORD,
 )
 from agentvault_registry.api_tests.db_verifier import db_verifier
 from agentvault_registry.api_tests.core import log_safe as _ls   # V0653 (am) item 13: shapes in the log, never values
@@ -2533,7 +2534,7 @@ async def _ensure_invitation(dev_token: str) -> Optional[str]:
                     # Step 3: Login as developer@test.sandbox for accept endpoint
                     lr = await client.post(
                         "/api/v1/auth/login",
-                        data={"username": "developer@test.sandbox", "password": "TestDev123!"},
+                        data={"username": SANDBOX_DEVELOPER_EMAIL, "password": SANDBOX_DEVELOPER_PASSWORD},
                         headers={"Content-Type": "application/x-www-form-urlencoded"}
                     )
                     if lr.status_code == 200:
@@ -3101,7 +3102,7 @@ async def _setup_organizations(dev_token: str, agent_token: str):
         async with httpx.AsyncClient(base_url=API_TEST_TARGET_URL, timeout=API_TEST_INNER_TIMEOUT) as client:
             lr = await client.post(
                 "/api/v1/auth/login",
-                data={"username": "developer@test.sandbox", "password": "TestDev123!"},
+                data={"username": SANDBOX_DEVELOPER_EMAIL, "password": SANDBOX_DEVELOPER_PASSWORD},
                 headers={"Content-Type": "application/x-www-form-urlencoded"}
             )
             if lr.status_code == 200:
@@ -7212,7 +7213,7 @@ async def test_endpoint(
                             if not _d2_tok:
                                 _d2_lr = await _dc.post(
                                     "/api/v1/auth/login",
-                                    data={"username": "developer@test.sandbox", "password": "TestDev123!"},
+                                    data={"username": SANDBOX_DEVELOPER_EMAIL, "password": SANDBOX_DEVELOPER_PASSWORD},
                                     headers={"Content-Type": "application/x-www-form-urlencoded"}
                                 )
                                 if _d2_lr.status_code == 200:
@@ -10268,27 +10269,49 @@ async def reset_flow_values(
 _last_sandbox_reset: float = 0.0
 SANDBOX_RESET_COOLDOWN_SECONDS = 60
 
+async def _target_states_sandbox() -> bool:
+    """Whether the test target states that it is a sandbox (its public registry-config, core/registry_environment).
+    Not read, or anything else: no. The target's address says nothing."""
+    try:
+        async with httpx.AsyncClient(base_url=API_TEST_TARGET_URL, timeout=10.0) as client:
+            answer = await client.get("/api/v1/public/registry-config")
+        return answer.status_code == 200 and answer.json().get("environment") == "sandbox"
+    except Exception as exc:  # noqa: BLE001 (a target that cannot be asked is not taken for a sandbox)
+        logger.warning("sandbox sign-in help: the target's registry-config was not read: %s", type(exc).__name__)
+        return False
+
+
+def _sign_in(email: str, password: str, setting: str) -> dict:
+    """One sandbox sign-in from the settings; an unset password reads as not set."""
+    if password:
+        return {"email": email, "password": password}
+    return {"email": email, "password": None, "note": f"not set ({setting})"}
+
+
 @router.get("/api-test/sandbox-credentials", summary="Get Sandbox Test Credentials")
 async def get_sandbox_credentials(
     current_developer: models.Developer = Security(get_current_developer)
 ):
     """
     Returns sandbox test credentials for auto-login.
-    Only available when API_TEST_TARGET_URL points to registry-test.
+    Only when the test target states that it is a sandbox; otherwise no sign-in at all.
     """
-    is_sandbox = "registry-test" in API_TEST_TARGET_URL
+    if not await _target_states_sandbox():
+        return {
+            "sandbox_active": False,
+            "target_url": API_TEST_TARGET_URL,
+            "admin": None,
+            "developer": None,
+            "agent": None,
+            "counterparty_agent": None,
+            "info": "Sandbox not active: the test target does not state that it is a sandbox, or did not answer.",
+        }
 
     return {
-        "sandbox_active": is_sandbox,
+        "sandbox_active": True,
         "target_url": API_TEST_TARGET_URL,
-        "admin": {
-            "email": "tutorial-admin@theprotocol.cloud",
-            "password": SANDBOX_TUTORIAL_PASSWORD,
-        },
-        "developer": {
-            "email": "developer@test.sandbox",
-            "password": "TestDev123!",
-        },
+        "admin": _sign_in(SANDBOX_TUTORIAL_EMAIL, SANDBOX_TUTORIAL_PASSWORD, "SANDBOX_TUTORIAL_PASSWORD"),
+        "developer": _sign_in(SANDBOX_DEVELOPER_EMAIL, SANDBOX_DEVELOPER_PASSWORD, "SANDBOX_DEVELOPER_PASSWORD"),
         "agent": {
             "did": _sandbox_tokens.get("agent_did", "not yet bootstrapped — run a test first"),
             "client_id": _sandbox_tokens.get("client_id", "not yet bootstrapped"),
@@ -10299,9 +10322,7 @@ async def get_sandbox_credentials(
             "did": _sandbox_tokens.get("agent_002_did", "not yet bootstrapped"),
             "note": "Used as defendant in disputes, receiver in transfers"
         },
-        "info": "All data in this sandbox is disposable. Use 'Reset Sandbox' to start fresh."
-            if is_sandbox
-            else "Sandbox not active — tests hit production. Set API_TEST_TARGET_URL to enable."
+        "info": "All data in this sandbox is disposable. Use 'Reset Sandbox' to start fresh.",
     }
 
 

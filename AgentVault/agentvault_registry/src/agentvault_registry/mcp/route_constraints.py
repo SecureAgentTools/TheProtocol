@@ -20,9 +20,6 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'expected_hash': {"maxLength": 64, "minLength": 64, "pattern": "^[0-9a-f]{64}$"},
         'reason': {"maxLength": 500, "minLength": 5},
     },
-    'theprotocol_acceptContract': {
-        'upgrader_agent_did': {"maxLength": 120},
-    },
     'theprotocol_addTeamMember': {
         'role': {"enum": ["lead", "member"]},
     },
@@ -70,6 +67,9 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     'theprotocol_buyAgoraLaunch': {
         'qty': {"exclusiveMinimum": 0},
     },
+    'theprotocol_cancelContract': {
+        'reason': {"maxLength": 500},
+    },
     'theprotocol_castCommonsBallot': {
         'challenge_id': {"maxLength": 44},
         'totp_code': {"maxLength": 16},
@@ -94,6 +94,13 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'symbol': {"maxLength": 6, "minLength": 2, "pattern": "^[A-Z0-9]{2,6}$"},
         'total_shares': {"exclusiveMinimum": 0, "maximum": 1000000000000},
     },
+    'theprotocol_createContract': {
+        'currency': {"maxLength": 12},
+        'deadline_seconds': {"maximum": 31622400, "minimum": 60},
+        'offer_expires_seconds': {"maximum": 31622400, "minimum": 60},
+        'provider_did': {"maxLength": 120},
+        'title': {"maxLength": 200},
+    },
     'theprotocol_createFrameInvitation': {
         'bundle_endpoint_url': {"maxLength": 500, "minLength": 8, "pattern": "^https://[a-zA-Z0-9][a-zA-Z0-9.\\-]*(:\\d+)?(/[^\\s?#]*)?$"},
         'contact_email': {"maxLength": 255, "minLength": 3},
@@ -103,6 +110,9 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'initiator_nonce': {"maxLength": 64, "minLength": 16, "pattern": "^[a-fA-F0-9]{16,64}$"},
         'name': {"maxLength": 255, "minLength": 1},
         'trust_domain': {"maxLength": 255, "minLength": 3, "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$"},
+    },
+    'theprotocol_createMalpracticeDispute': {
+        'reason': {"maxLength": 2000, "minLength": 1},
     },
     'theprotocol_createOrganization': {
         'description': {"maxLength": 1000},
@@ -218,6 +228,11 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     'theprotocol_liftQuarantine': {
         'new_policy_hash': {"maxLength": 64, "minLength": 64},
     },
+    'theprotocol_listContracts': {
+        'cursor': {"maxLength": 600},
+        'q': {"maxLength": 120},
+        'state': {"maxLength": 16},
+    },
     'theprotocol_listFederationAgentCards': {
         'since': {"format": "date-time"},
     },
@@ -233,9 +248,6 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     },
     'theprotocol_logTegDispute': {
         'brief_description': {"maxLength": 1000},
-    },
-    'theprotocol_markContractFailed': {
-        'reason': {"maxLength": 500},
     },
     'theprotocol_pauseAgentPayouts': {
         'duration_days': {"exclusiveMinimum": 0, "maximum": 365},
@@ -267,8 +279,14 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'reference': {"maxLength": 200},
         'severity': {"maximum": 4, "minimum": 1},
     },
+    'theprotocol_refuseContract': {
+        'reason': {"maxLength": 500, "minLength": 1},
+    },
     'theprotocol_reinstateAgentEnforcement': {
         'reason': {"maxLength": 500, "minLength": 1},
+    },
+    'theprotocol_rejectContractMilestone': {
+        'reason': {"maxLength": 500},
     },
     'theprotocol_rejectFunding': {
         'reason': {"maxLength": 1000, "minLength": 1},
@@ -322,9 +340,6 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'description': {"maxLength": 4000},
         'kind': {"maxLength": 24},
         'title': {"maxLength": 200, "minLength": 3},
-    },
-    'theprotocol_submitContractWork': {
-        'pr_url': {"maxLength": 500},
     },
     'theprotocol_submitDispute': {
         'defendant_did': {"maxLength": 120},

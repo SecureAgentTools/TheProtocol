@@ -11,6 +11,7 @@ Routes:
   GET  /api/v1/admin/cloud-operators/{app_id}/health      — Health check
 """
 import asyncio
+import functools
 import logging
 import os
 import subprocess
@@ -25,13 +26,15 @@ from pydantic import BaseModel, Field
 from agentvault_registry import models, schemas, security
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
-from agentvault_registry.services import act_words, operator_renamer
+from agentvault_registry.services import act_words, cloud_setup, operator_health, operator_renamer
 from agentvault_registry.services.cloud_provisioner import (
     provision_cloud_operator,
     teardown_cloud_operator,
     count_active_cloud_operators,
     emit_peer_registry_deactivated,
     sync_teardown_licence_to_store,
+    check_parent_values,
+    ParentValuesUnusable,
     restart_cloud_service,
     fetch_cloud_logs,
     CLOUD_OP_RESTARTABLE_SERVICES,
@@ -69,10 +72,33 @@ router = APIRouter(
 BETA_LIMIT = 30
 
 
+def _holding_the_stack(kind: str):
+    """89-OP: a set-up or a teardown runs while this registry holds the application's operator stack (services/cloud_setup).
+    A decorator, so that each route keeps its own body: tests/test_regulator_writes_v0682.py reads from a route's source how
+    its caller is settled."""
+    def hold(route):
+        @functools.wraps(route)
+        async def held(*args, **kwargs):
+            db = kwargs["db"]
+            app_record = (await db.execute(select(models.OperatorApplication).where(
+                models.OperatorApplication.id == kwargs["application_id"]))).scalar_one_or_none()
+            if app_record is None:
+                return await route(*args, **kwargs)   # no stack to hold: the route says 404
+            try:
+                async with cloud_setup.stack_busy(_safe_name(app_record.name or "operator"), kind):
+                    await db.refresh(app_record)   # read under the lock: a set-up or teardown that just ended changed it
+                    return await route(*args, **kwargs)
+            except (cloud_setup.StackBusy, cloud_setup.BusyUnknown) as busy:
+                raise cloud_setup.refusal(busy)
+        return held
+    return hold
+
+
 @router.post(
     "/{application_id}/provision",
     summary="Provision a cloud-hosted operator registry",
 )
+@_holding_the_stack(cloud_setup.SETUP)
 async def provision_cloud(
     application_id: str,
     latitude: float | None = None,
@@ -135,6 +161,15 @@ async def provision_cloud(
             detail=f"Operator name '{app_record.name}' cannot be used as a subdomain. "
                    f"Use lowercase letters, numbers, and hyphens only."
         )
+
+    if await cloud_setup.runs_elsewhere(db, app_record, safe_name):   # 89-OPX: a running operator keeps its stack
+        raise HTTPException(status_code=409, detail="Another application's operator runs in this stack, so "
+                                                    "nothing was set up for this one.")
+
+    try:
+        check_parent_values()   # before a pull token is issued
+    except ParentValuesUnusable as unusable:
+        raise HTTPException(status_code=400, detail=str(unusable))
 
     # Provision
     logger.info(f"[CLOUD-ADMIN] Provisioning cloud operator: {safe_name} "
@@ -216,7 +251,7 @@ async def provision_cloud(
         logger.error(f"[CLOUD-ADMIN] Provisioning failed: {e}")
         raise HTTPException(
             status_code=500,
-            detail=internal_detail(e, 'Provisioning failed', logger)
+            detail=internal_detail(e, cloud_setup.failed_label(app_record, safe_name), logger)
         )
 
     # Update application record
@@ -448,6 +483,7 @@ async def provision_cloud(
     "/{application_id}/teardown",
     summary="Tear down a cloud-hosted operator registry",
 )
+@_holding_the_stack(cloud_setup.TEARDOWN)
 async def teardown_cloud(
     application_id: str,
     body: schemas.CloudTeardownRequest = schemas.CloudTeardownRequest(),
@@ -467,8 +503,13 @@ async def teardown_cloud(
     if not app_record:
         raise HTTPException(status_code=404, detail="Application not found")
 
-    if not app_record.cloud_hosted or app_record.cloud_torn_down_at:
+    # 89-OP: a hosted operator, or a set-up that began and did not finish
+    unfinished = cloud_setup.unfinished(app_record)
+    if app_record.cloud_torn_down_at or not (app_record.cloud_hosted or unfinished):
         raise HTTPException(status_code=400, detail="Not an active cloud operator")
+    if unfinished and await cloud_setup.runs_elsewhere(db, app_record, _safe_name(app_record.name or "unknown")):
+        raise HTTPException(status_code=409, detail="Another application's operator runs in this stack, so there "
+                                                    "is nothing to take down for this one.")
 
     logger.info(f"[CLOUD-ADMIN] Tearing down cloud operator: {app_record.name} "
                 f"(reason: {body.reason})")
@@ -484,7 +525,8 @@ async def teardown_cloud(
     # down" while the operator kept serving, the licence revoked and the peer deactivated around it. The service
     # now raises rather than returning a false success on that path, and this is the second half of the same rule:
     # a stamp that outlives what makes it true is worse than no stamp, because the next reader acts on it.
-    if not td_result.containers_stopped:
+    # 89-OP: a set-up that stopped before its containers leaves none to remove; the teardown that ran is what counts
+    if not td_result.containers_stopped and not unfinished:
         logger.error(f"[CLOUD-ADMIN] {app_record.name}: the host half removed nothing, so the row is left alone")
         raise HTTPException(
             status_code=502,
@@ -1079,58 +1121,55 @@ async def list_cloud_operators(
     current_admin: models.Developer = Security(security.require_admin_flag("admin_federation")),
     db: AsyncSession = Depends(get_db),
 ):
-    """List all cloud-hosted operators with their current status."""
+    """List all cloud-hosted operators with their current status, and the set-ups that did not finish."""
     result = await db.execute(
         select(models.OperatorApplication).where(
-            models.OperatorApplication.cloud_hosted == True
+            (models.OperatorApplication.cloud_hosted == True)
+            | models.OperatorApplication.cloud_stack_dir.isnot(None)
         ).order_by(models.OperatorApplication.cloud_provisioned_at.desc())
     )
     apps = result.scalars().all()
+
+    async def _measured(app):
+        safe = _safe_name(app.name or "operator")
+        return await operator_health.measure(app.cloud_url, app.cloud_port_base,
+                                             lambda: _operator_container_statuses(safe, services=("registry",)))
+
+    # 89-OP: all operators at once, each with its own short limits (services/operator_health.py)
+    live = [a for a in apps if a.cloud_torn_down_at is None and not cloud_setup.unfinished(a)]
+    measured = dict(zip((a.id for a in live), await asyncio.gather(*(_measured(a) for a in live))))
 
     operators = []
     for app in apps:
         active = app.cloud_torn_down_at is None
 
-        # Quick health check for active operators
-        # Docker DNS overrides public domains to internal IPs where port 443 doesn't exist.
-        # Use the host public IP with Host header to route through host nginx correctly.
-        healthy = None
-        health_note = None
-        if active and app.cloud_url:
-            # §BATCH3 item 1: the public host IP is this deployment's fact (CLOUD_OP_HEALTH_HOST_IP,
-            # registry-a's compose carries it); unset => healthy stays None (unknown), never a guess. ⚠ Measured
-            # 2026-09-18 (§HELLOFRAME lane 6): the unset case RAISED into the except below and read False, so
-            # every operator of a frame without the variable was listed as unhealthy. Unknown is now said as such.
-            host_ip = os.getenv("CLOUD_OP_HEALTH_HOST_IP", "").strip()
-            if not host_ip:
-                health_note = "not measurable here: CLOUD_OP_HEALTH_HOST_IP is unset on this frame"
-            else:
-                try:
-                    import httpx
-                    from urllib.parse import urlparse
-                    parsed = urlparse(app.cloud_url)
-                    r = httpx.get(f"https://{host_ip}/health",
-                        headers={"Host": parsed.hostname},
-                        timeout=3, verify=False)
-                    healthy = r.status_code == 200
-                except Exception as exc:  # noqa: BLE001 — the probe's failure is the answer, named
-                    healthy = False
-                    health_note = f"probe failed: {type(exc).__name__}"
+        # 89-OP: a set-up that did not finish: running now, or left to take down
+        setup = None
+        if cloud_setup.unfinished(app):
+            try:
+                running = await cloud_setup.running_kind(_safe_name(app.name or "operator"))
+            except cloud_setup.BusyUnknown:
+                running = None     # the teardown route refuses then, and says why
+            setup = "running" if running == cloud_setup.SETUP else "unfinished"
+            active = False
+
+        health = measured.get(app.id)
 
         operators.append({
             "application_id": app.id,
+            "setup": setup,
             "name": app.name,
             "cloud_url": app.cloud_url,
             "cloud_port_base": app.cloud_port_base,
             "cloud_provisioned_at": app.cloud_provisioned_at.isoformat() if app.cloud_provisioned_at else None,
             "cloud_torn_down_at": app.cloud_torn_down_at.isoformat() if app.cloud_torn_down_at else None,
             "active": active,
-            "healthy": healthy,
-            "health_note": health_note,
+            "healthy": health.healthy if health else None,
+            "health_note": health.note if health else None,
             "email": app.email,
         })
 
-    active_count = sum(1 for o in operators if o["active"])
+    active_count = sum(1 for o in operators if o["active"])   # unfinished set-ups do not count
     return {
         "operators": operators,
         "active_count": active_count,
@@ -1143,7 +1182,7 @@ _HEALTH_SERVICES = ("registry", "teg", "db", "teg-db", "redis", "pgbouncer", "ng
                     "cert-writer")
 
 
-async def _operator_container_statuses(safe: str) -> dict:
+async def _operator_container_statuses(safe: str, services: tuple = _HEALTH_SERVICES) -> dict:
     """{service: docker ps Status | "not found" | "check failed"} for the operator's containers, or {"note": why} when
     this registry cannot measure them. §F6 WP6.2 slice 2: CONTAINER_OBSERVE_VIA=runner asks the frame runner's
     containers_census for the operator (bound by the runner to THIS frame's operators); unset keeps the socket's
@@ -1159,7 +1198,7 @@ async def _operator_container_statuses(safe: str) -> dict:
         except _ho.ObserveUnavailable as exc:
             return {"note": f"not measurable here: {exc}"}
         by_name = {r.get("name"): r.get("status") for r in (_census.get("containers") or [])}
-        return {svc: (by_name.get(f"cloud-op-{safe}-{svc}") or "not found") for svc in _HEALTH_SERVICES}
+        return {svc: (by_name.get(f"cloud-op-{safe}-{svc}") or "not found") for svc in services}
     # Check container statuses — only where this registry can ask the host Docker API. A runner-built frame has no
     # socket (§OPDIST), so `docker ps` there is a failing command dressed as a status; the runner's operator_status
     # carries the container states for such a frame. A sandbox holds the socket for its tester and may READ it, which is
@@ -1168,9 +1207,10 @@ async def _operator_container_statuses(safe: str) -> dict:
     from agentvault_registry.core.host_reach import docker_daemon_available
     _sock_ok, _sock_why = docker_daemon_available()
     containers = {} if _sock_ok else {"note": f"not measurable here: {_sock_why}"}
-    for svc in ([] if not _sock_ok else list(_HEALTH_SERVICES)):
+    for svc in ([] if not _sock_ok else list(services)):
         try:
-            r = subprocess.run(
+            r = await asyncio.to_thread(
+                subprocess.run,
                 f"docker ps --format '{{{{.Status}}}}' --filter 'name=cloud-op-{safe}-{svc}$'",
                 shell=True, capture_output=True, text=True, timeout=5,
             )
@@ -1213,22 +1253,11 @@ async def cloud_operator_health(
     # HOST WORK and since §TESTBED also wants /host-stack (§HELLOFRAME lane 6, 2026-09-18/19)
     containers = await _operator_container_statuses(safe)
 
-    # Check registry HTTP health at the docker bridge gateway, where the operator's registry port is published on this
-    # host (every interface on the network's own frames; the gateway itself under a Caddy edge), the hop the operator
-    # portal takes too. ⚠ Never 127.0.0.1: every frame registry runs on a bridge network, so its loopback is its own
-    # container. Measured 2026-09-19 from eu-registry to amsterdam's port: loopback 000, gateway 200; the loopback probe
-    # this route carried until then never reported an operator's health on any frame (§HELLOFRAME lane 6).
-    registry_health = None
-    _probe_host = os.getenv("DOCKER_BRIDGE_GATEWAY", "172.17.0.1")
-    if app_record.cloud_port_base:
-        try:
-            r = subprocess.run(
-                f"curl -sf --max-time 3 http://{_probe_host}:{app_record.cloud_port_base}/health",
-                shell=True, capture_output=True, text=True, timeout=5,
-            )
-            registry_health = r.stdout[:500] if r.returncode == 0 else f"HTTP error"
-        except Exception as e:
-            registry_health = f"unreachable: {e}"
+    # 89-OP: the operator list's own measurement (services/operator_health.py), over the containers read above
+    async def _read_above():
+        return containers
+    health = await operator_health.measure(app_record.cloud_url, app_record.cloud_port_base, _read_above)
+    registry_health = health.body or ("HTTP error" if app_record.cloud_port_base else None)
 
     return {
         "application_id": application_id,
@@ -1236,5 +1265,7 @@ async def cloud_operator_health(
         "cloud_url": app_record.cloud_url,
         "containers": containers,
         "registry_health": registry_health,
+        "healthy": health.healthy,
+        "health_note": health.note,
         "cloud_provisioned_at": app_record.cloud_provisioned_at.isoformat() if app_record.cloud_provisioned_at else None,
     }

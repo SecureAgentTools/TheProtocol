@@ -32,6 +32,8 @@ export interface CanaryIronhandStatusResponse {
     interval_sec: number
   }
   per_path: CanaryIronhandPathStat[]
+  // places the answer could not read; the p95 is null then
+  unread?: string[]
   by_failure_type: Record<string, number>
 }
 

@@ -33,6 +33,26 @@ BASIS = '{"rule": "related_party/1", "because": "same_organization", "worker_own
 MEMBERS = ("party_relation", "party_relation_basis")
 
 
+# the table a migration creates (0118_guild_travel_credentials); it has no ORM model, so create_all leaves it out
+TRAVEL_DDL = """
+    CREATE TABLE IF NOT EXISTS guild_travel_credentials (
+        id            VARCHAR(40) PRIMARY KEY,
+        order_id      VARCHAR(40) NOT NULL,
+        host_registry VARCHAR(300) NOT NULL,
+        worker_did    VARCHAR(120) NOT NULL,
+        poster_did    VARCHAR(120) NOT NULL,
+        stars         INTEGER,
+        bounty        NUMERIC(30, 10),
+        currency      VARCHAR(12),
+        bundle        JSONB NOT NULL,
+        pubkey_id     VARCHAR(32),
+        verified      BOOLEAN NOT NULL DEFAULT FALSE,
+        received_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT uix_gtc_host_order UNIQUE (host_registry, order_id)
+    )
+"""
+
+
 @pytest.fixture
 async def maker(monkeypatch):
     monkeypatch.setenv("GUILD_ENABLED", "true")
@@ -44,6 +64,7 @@ async def maker(monkeypatch):
         await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
         await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(text(TRAVEL_DDL))      # the record of a side on a contract reads it
         await conn.execute(text("ALTER TABLE guild_work_orders ADD COLUMN IF NOT EXISTS resolved_worker_amt NUMERIC(30,10)"))
         await conn.execute(text("ALTER TABLE guild_work_orders ADD COLUMN IF NOT EXISTS resolved_poster_amt NUMERIC(30,10)"))
     yield async_sessionmaker(engine, expire_on_commit=False)
@@ -144,7 +165,9 @@ async def test_the_federation_read_names_neither(maker):
 
 async def test_a_contract_read_states_the_answer_to_its_parties_and_an_admin_only(maker):
     ns = await _seed(maker)
-    assert _withheld(await _contract(maker, {"kind": "developer", "developer": ns.devs["stranger"]})), "a developer reads every contract"
+    with pytest.raises(HTTPException) as other:   # V0689 89-CS: a developer who answers for neither side reads none of the contract
+        await _contract(maker, {"kind": "developer", "developer": ns.devs["stranger"]})
+    assert other.value.status_code == 403
     assert _stated(await _contract(maker, {"kind": "developer", "developer": ns.devs["owner"]}))
     assert _stated(await _contract(maker, {"kind": "developer", "developer": ns.devs["admin"]}))
     assert _stated(await _contract(maker, {"kind": "agent", "agent_did": ns.worker}))

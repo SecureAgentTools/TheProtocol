@@ -48,11 +48,27 @@ async def _sweep_outbox(db) -> int:
     return sent
 
 
+async def _store_one(db, env, what: str) -> bool:
+    """Verify one envelope and store it, in a savepoint of its own: V0689 89-CS, one the table refuses (a title too long, a number that is none)
+    must not end the pass for every other contract and registry. True when the copy changed."""
+    try:
+        async with db.begin_nested():
+            if not await xf.verify_envelope(db, env):
+                logger.warning("[XFRAME] %s: unverifiable envelope, skipped", what)
+                return False
+            return await xf.upsert_replica(db, env, verified=True)
+    except Exception as e:  # noqa: BLE001
+        said = env.get("payload") if isinstance(env, dict) else None
+        logger.warning("[XFRAME] %s: the envelope of cid=%.80s is not stored: %.200s", what, (said or {}).get("cid") if isinstance(said, dict) else None, e)
+        return False
+
+
 async def _reconcile_replicas(db) -> tuple:
     """Compare each open replica against home's digest; re-pull the ones that disagree."""
     from ..services.exchange_passport import peer_request  # peer mTLS, name-resolved
 
     checked = healed = stale = 0
+    marked = await xf.remark_blocks(db)      # V0689 89-CS: before the open ones are read, so a block that only lost its mark is not asked for
     for r in await xf.open_replicas(db, BATCH):
         checked += 1
         try:
@@ -67,19 +83,21 @@ async def _reconcile_replicas(db) -> tuple:
             continue
         if body.get("digest") == r["digest"]:
             # Agreed with home — record the check itself, not a content change.
+            env = body.get("envelope")
+            if r.get("bare") and env and "agreed" in (env.get("payload") or {}):
+                await _store_one(db, env, "reconcile")      # V0689 89-CX: the same contract, and now with what was agreed
             await xf.touch_replica(db, r["cid"])
             continue
 
         # Home disagrees. Take home's signed envelope as truth, or mark stale so the surface
         # can say so rather than presenting a figure we can no longer stand behind.
         env = body.get("envelope")
-        if env and await xf.verify_envelope(db, env):
-            if await xf.upsert_replica(db, env, verified=True):
-                healed += 1
-                continue
+        if env and await _store_one(db, env, "reconcile"):
+            healed += 1
+            continue
         await xf.mark_stale(db, r["cid"], True)
         stale += 1
-    if checked or healed or stale:
+    if marked or checked or healed or stale:
         await db.commit()
     return checked, healed, stale
 
@@ -107,11 +125,8 @@ async def _bootstrap_from_peers(db) -> int:
         if code != 200 or not isinstance(body, dict):
             continue
         for env in (body.get("contracts") or []):
-            if await xf.verify_envelope(db, env):
-                if await xf.upsert_replica(db, env, verified=True):
-                    adopted += 1
-            else:
-                logger.warning("[XFRAME] bootstrap: unverifiable envelope from %s — skipped", name)
+            if await _store_one(db, env, f"bootstrap from {name}"):
+                adopted += 1
     if adopted:
         await db.commit()
     return adopted
@@ -138,11 +153,8 @@ async def _pull_from_partners(db) -> int:
             if why is not None:
                 logger.warning("[XFRAME] partner pull: an envelope from %s is not stored: %s", name, why)
                 continue
-            if await xf.verify_envelope(db, env):
-                if await xf.upsert_replica(db, env, verified=True):
-                    adopted += 1
-            else:
-                logger.warning("[XFRAME] partner pull: unverifiable envelope from %s, skipped", name)
+            if await _store_one(db, env, f"partner pull from {name}"):
+                adopted += 1
     if adopted:
         await db.commit()
     return adopted

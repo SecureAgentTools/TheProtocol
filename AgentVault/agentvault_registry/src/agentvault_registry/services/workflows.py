@@ -428,6 +428,14 @@ async def require_org_reader(db: AsyncSession, org_id: str, agent) -> None:
     await _door()._commissioner_or_raise(db, str(org_id), agent, require_switch=False)
 
 
+async def _read_own_permit(db: AsyncSession, agent, w: dict, request: Any) -> None:
+    """89-LH: an agent's own run posts from its purse, so a permit presented with the call is read before anything is written.
+    An organization's run posts under the authority it was started with (_advance_org)."""
+    if request is not None and not w.get("organization_id"):
+        from agentvault_registry.security import read_presented_permit
+        await read_presented_permit(db, request, agent.did, "contracts.engage")
+
+
 def _owned(w: dict, agent_did: str) -> None:
     if w["owner_did"] != agent_did:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the workflow's owner can do this")
@@ -598,15 +606,17 @@ def _step_spec(w: dict, nxt: dict, steps: list[dict]) -> str:
     return spec
 
 
-async def advance(db: AsyncSession, agent, wid: str, *, permit: Optional[str] = None) -> dict:
+async def advance(db: AsyncSession, agent, wid: str, *, permit: Optional[str] = None, request: Any = None) -> dict:
     """Owner only. Record the settled steps' output hashes and receipts, then post the NEXT step's Guild order (one at a time).
     Idempotent: calling it again with nothing new changes nothing. An organization's workflow (V0677 77-WF1): `_advance_org`.
     `permit` (78-CF): the permit the caller presents (X-Capability-Token), which only the run's first advance reads: a hand starts the
-    run under it, and the run keeps its id."""
+    run under it, and the run keeps its id. `request`: the call itself, for an agent's own run: a permit it presents bounds
+    the post as at the Guild's door (89-LH)."""
     w = await _load_workflow(db, wid)
     if w.get("organization_id"):
         return await _advance_org(db, agent, w, permit=permit)
     _owned(w, agent.did)
+    await _read_own_permit(db, agent, w, request)
     if w["status"] == "cancelled":
         raise _bad("The workflow is cancelled", status.HTTP_409_CONFLICT)
     steps = await _load_steps(db, wid)
@@ -646,7 +656,7 @@ async def advance(db: AsyncSession, agent, wid: str, *, permit: Optional[str] = 
             try:
                 res = await _g._post_order(_g.OrderPostIn(
                     title=f"[{w['title']}] {nxt['role']}"[:200], spec=spec[:8000], bounty=float(nxt["budget"]),
-                    currency=w["currency"], deadline_seconds=nxt["deadline_seconds"]), agent, db, order_id=oid)
+                    currency=w["currency"], deadline_seconds=nxt["deadline_seconds"]), agent, db, order_id=oid, request=request)
             except Exception:
                 await db.rollback()
                 await db.execute(text("UPDATE agent_workflow_steps SET order_id=NULL WHERE id=:i AND order_id=:o"),
@@ -1045,13 +1055,14 @@ async def _acting_on(db: AsyncSession, agent, wid: str, step_key: str) -> tuple[
     return w, steps, orders, s
 
 
-async def post_again(db: AsyncSession, agent, wid: str, step_key: str) -> dict:
+async def post_again(db: AsyncSession, agent, wid: str, step_key: str, *, request: Any = None) -> dict:
     """Post a step that waits for an act again. A parked step that keeps an order id (an earlier try's deposit may be held under it) is
     posted under that same id and key, so a deposit that went through is answered and never taken twice; every other one takes a new
     attempt: its order link is cleared and its next post takes a new id and the door a new key (door_key's attempt). Then the run
     advances as `advance` does. An organization's step is posted within this request, so a pack's hold reads this request's
     Idempotency-Key and X-Approval-Id (middleware/request_facts.py): a step an enforced threshold holds is posted again with them."""
     w, steps, orders, s = await _acting_on(db, agent, wid, step_key)
+    await _read_own_permit(db, agent, w, request)
     if w.get("organization_id") and s.get("parked_reason") and _keeps_an_id(s, orders):
         await db.execute(text("UPDATE agent_workflow_steps SET parked_reason=NULL, parked_at=NULL WHERE id=:i AND receipt IS NULL"),
                          {"i": s["id"]})
@@ -1059,22 +1070,23 @@ async def post_again(db: AsyncSession, agent, wid: str, step_key: str) -> dict:
         await db.execute(text("UPDATE agent_workflow_steps SET order_id=NULL, parked_reason=NULL, parked_at=NULL, "
                               "attempt=COALESCE(attempt, 1) + 1 WHERE id=:i AND receipt IS NULL AND skipped_at IS NULL"), {"i": s["id"]})
     await db.commit()
-    out = await advance(db, agent, wid)
+    out = await advance(db, agent, wid, request=request)
     out["acted"] = {"step": step_key, "act": "post_again"}
     return out
 
 
-async def skip(db: AsyncSession, agent, wid: str, step_key: str) -> dict:
+async def skip(db: AsyncSession, agent, wid: str, step_key: str, *, request: Any = None) -> dict:
     """Skip a step that waits for an act: it is recorded with a receipt over SKIPPED_OUTPUT (the chain says it was skipped, by whom, with no
     output), and the steps that depend on it go on. A parked step that keeps an order id is never skipped (KEPT_NO_SKIP). Then the run
     advances as `advance` does."""
     w, steps, orders, s = await _acting_on(db, agent, wid, step_key)
+    await _read_own_permit(db, agent, w, request)
     if s.get("parked_reason") and _keeps_an_id(s, orders):
         raise _bad(KEPT_NO_SKIP.format(step=step_key, oid=s["order_id"]), status.HTTP_409_CONFLICT)
     await db.execute(text("UPDATE agent_workflow_steps SET skipped_at=now(), skipped_by=:a, parked_reason=NULL, parked_at=NULL "
                           "WHERE id=:i AND receipt IS NULL AND skipped_at IS NULL"), {"a": agent.did, "i": s["id"]})
     await db.commit()
-    out = await advance(db, agent, wid)
+    out = await advance(db, agent, wid, request=request)
     out["acted"] = {"step": step_key, "act": "skip"}
     return out
 

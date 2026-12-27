@@ -19,7 +19,8 @@ from ...database.models import AgentTEGProfile, TEGTransaction, TransactionType,
 from ...database.crud import SystemConfigCRUD, AgentCRUD
 from ...database.row_locks import for_update, lock_profiles
 from ..cross_teg_security import cross_teg_security_monitor
-from .coordination_store import DebitShort
+from .coordination_store import DECIDED, DebitShort
+from .fee_rule import cross_registry_fee
 from .messages import (
     CrossTEGTransferRequest,
     CrossTEGTransferResponse,
@@ -252,7 +253,7 @@ class CrossTEGTransferProtocol:
                     select(TEGTransaction).where(TEGTransaction.transaction_id == request.transfer_id)
                 ).scalar_one_or_none()
                 if _prior is not None:
-                    _fee = (request.amount * Decimal('0.5') / Decimal('100')).quantize(Decimal('0.000001'))
+                    _fee = cross_registry_fee(request.amount)
                     logger.info(f"[ACCEPT] idempotent replay — transfer {request.transfer_id} already accepted")
                     return TransferAcceptResponse(
                         transfer_id=request.transfer_id, accepted=True,
@@ -293,9 +294,8 @@ class CrossTEGTransferProtocol:
                 profile = _by_id[request.recipient_agent_id]
                 fee_collector_profile = _by_id[fee_collector_address]
 
-                # Calculate cross-registry fee (0.5% base rate)
-                cross_reg_fee_rate = Decimal('0.5')  # percent
-                fee_amount = (request.amount * cross_reg_fee_rate / Decimal('100')).quantize(Decimal('0.000001'))
+                # the cross-registry fee: one rule for every credit that arrives from another registry (core/cross_teg/fee_rule.py)
+                fee_amount = cross_registry_fee(request.amount)
                 credited_amount = request.amount - fee_amount
 
                 # Credit receiver (net) + fee_collector (fee) from the locked rows. If
@@ -427,6 +427,9 @@ class CrossTEGTransferProtocol:
                         locked=True,
                         lock_transaction_hash=str(xfer.lock_transaction_id),
                     )
+                if xfer is not None and xfer.status != CrossTEGTransferStatus.INITIATED:
+                    # 89-HC: ended meanwhile (the sweep, another request's abort): nothing would release this lock
+                    return TransferLockResponse(transfer_id=transfer_id, locked=False, error="the transfer has ended")
 
                 # Get agent profile
                 result = for_update(session, select(AgentTEGProfile).where(
@@ -557,6 +560,14 @@ class CrossTEGTransferProtocol:
         transfer: transfer_id, source_agent_id, target_agent_id, amount. DebitShort when the payer no longer has the
         amount: the lock is no reservation, so another transfer may have spent it since the lock was set (V0688 88-OS).
         The balance is read under the row's lock."""
+        booked = session.execute(
+            select(TEGTransaction).where(TEGTransaction.transaction_id == move.transfer_id)
+        ).scalar_one_or_none()
+        if booked is not None:
+            return booked
+        # The record first, then the payer (the one order)
+        record = for_update(session, select(CrossTEGTransfer).where(
+            CrossTEGTransfer.transfer_id == move.transfer_id, CrossTEGTransfer.role == "source")).scalar_one_or_none()
         profile = for_update(session, select(AgentTEGProfile).where(
             AgentTEGProfile.agent_id == move.source_agent_id)).scalar_one()
         if profile.token_balance < move.amount:
@@ -571,7 +582,9 @@ class CrossTEGTransferProtocol:
         # (the token debit itself is unchanged): never underflow locked_balance.
         profile.token_balance -= move.amount
         _cur_locked = Decimal(str(profile.locked_balance or 0))
-        if _cur_locked - move.amount < 0:
+        if record is not None and record.lock_transaction_id is None:
+            pass   # 89-HC: this transfer set no lock, so it releases none (it would be a stake's or another transfer's)
+        elif _cur_locked - move.amount < 0:
             logger.warning(
                 f"[LOCKED-FLOOR] complete {move.transfer_id}: releasing {move.amount} "
                 f"would underflow locked_balance {_cur_locked} for {move.source_agent_id} "
@@ -580,6 +593,8 @@ class CrossTEGTransferProtocol:
             profile.locked_balance = Decimal("0")
         else:
             profile.locked_balance = _cur_locked - move.amount
+        if record is not None:
+            record.lock_transaction_id = None   # released with the debit: nothing releases it a second time
         # Keep audited_balance in sync (cross-TEG debit is legitimate)
         profile.audited_balance = profile.token_balance
 
@@ -599,21 +614,28 @@ class CrossTEGTransferProtocol:
         transfer_id: str,
         agent_id: str,
         amount: Decimal,
-        reason: str
+        reason: str,
+        left_behind: bool = False,
     ):
-        """Compensate (rollback) a failed transfer by unlocking funds."""
+        """Compensate (rollback) a failed transfer by unlocking funds. ``left_behind``: see the inner step; True when it
+        released."""
         agent_lock = await self._acquire_agent_lock(agent_id)
         async with agent_lock:
-            await self._compensate_transfer_inner(transfer_id, agent_id, amount, reason)
+            return await self._compensate_transfer_inner(transfer_id, agent_id, amount, reason, left_behind)
 
     async def _compensate_transfer_inner(
         self,
         transfer_id: str,
         agent_id: str,
         amount: Decimal,
-        reason: str
+        reason: str,
+        left_behind: bool = False,
     ):
         """Inner compensate — called under per-agent lock.
+
+        89-HD ``left_behind``: the record was marked failed long ago and still carries its mark. It is taken only as it
+        still is under the row lock, and only as much is released as the balance journal says is still locked for it
+        (nothing, when the lock was released and the mark stayed). Answers True when the record was closed here.
 
         §pass48 F1 (2026-05-19) — idempotency guard. Re-fetch the row INSIDE
         the per-agent lock + skip if already COMPENSATED. Without this guard,
@@ -659,6 +681,29 @@ class CrossTEGTransferProtocol:
                         )
                         self.transfer_locks.pop(transfer_id, None)
                         return
+                    # 89-HC: a decided transfer is never undone, whatever its status says
+                    if pre_row.phase in DECIDED:
+                        logger.warning(f"Compensate skipped for {transfer_id}: the transfer is decided")
+                        self.transfer_locks.pop(transfer_id, None)
+                        return
+
+                if left_behind:
+                    if pre_row is None or pre_row.status != CrossTEGTransferStatus.FAILED or pre_row.lock_transaction_id is None:
+                        return False
+                    held = session.execute(text(
+                        "SELECT coalesce(sum(delta_locked), 0) FROM balance_ledger_journal WHERE entry_ref = :r AND agent_id = :a"
+                    ), {"r": str(transfer_id), "a": agent_id}).scalar()
+                    amount = max(Decimal("0"), min(Decimal(str(amount)), Decimal(str(held))))
+
+                # 89-HC: only what this transfer locked is released. Without its mark it locked nothing, and releasing the
+                # amount would take the lock of something else (a stake, another transfer).
+                if pre_row is None or pre_row.lock_transaction_id is None:
+                    if pre_row is not None:
+                        pre_row.status = CrossTEGTransferStatus.COMPENSATED
+                        pre_row.error_message = reason
+                        session.commit()
+                    self.transfer_locks.pop(transfer_id, None)
+                    return
 
                 # Get agent profile
                 result = for_update(session, select(AgentTEGProfile).where(
@@ -701,6 +746,7 @@ class CrossTEGTransferProtocol:
                     cross_teg_record.status = CrossTEGTransferStatus.COMPENSATED
                     cross_teg_record.error_message = reason
                     cross_teg_record.compensation_transaction_id = compensation_transaction.transaction_id
+                    cross_teg_record.lock_transaction_id = None   # released: nothing releases it a second time
 
                 session.commit()
 
@@ -708,11 +754,14 @@ class CrossTEGTransferProtocol:
                     f"Compensated transfer {transfer_id}: "
                     f"Unlocked {amount} for {agent_id}"
                 )
-                
+                return True
+
         except Exception as e:
             logger.error(
                 f"Failed to compensate transfer {transfer_id}: {str(e)}"
             )
+            if left_behind:
+                raise
             # In production, this would trigger an alert as manual intervention
             # might be needed to unlock the funds
     

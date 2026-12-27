@@ -33,6 +33,10 @@ class _Script:
                                      "against": 0, "abstain": 0, "quorum_met": True, "participation_met": True,
                                      "multi_registry_met": True, "two_thirds_met": True, "not_counted": []})
         self.can_vote, self.elevate_ballot = can_vote, elevate_ballot
+        self.vetoes: list = []
+        self.veto_answers = [({"status": "VETOED"}, None),
+                             ({"status_code": 400}, "HTTP 400: Can only veto PASSED proposals (current: VETOED)")]
+        self.raised = ({"id": "99999999-0000-0000-0000-000000000000", "ballot_mode": elevate_ballot}, None)
 
     async def rest(self, rig, method, endpoint, *, label="sandbox-A-admin", body=None, jwt=None):
         self.calls.append((method, endpoint, label, json.dumps(body, sort_keys=True) if body is not None else None))
@@ -62,6 +66,12 @@ class _Script:
 
     async def call(self, rig, label, tool, args):
         self.calls.append(("MCP", tool, label, None))
+        if tool == "federationProposeRaise":
+            self.calls.append(("MCPARGS", json.dumps(args, sort_keys=True), label, None))
+            return self.raised
+        if tool == "federationVetoProposal":
+            self.vetoes.append((label, args["proposal_id"]))
+            return self.veto_answers[min(len(self.vetoes), len(self.veto_answers)) - 1]
         return {"client_id": "c", "client_secret": "s", "did": "did:theprotocol:voter"}, None
 
     def asked(self, needle):
@@ -159,6 +169,37 @@ async def test_a_failed_tally_is_red_with_the_ballots_in_the_sentence(script):
     assert not r.passed and "FAILED" in r.failure_detail and FID in r.failure_detail
 
 
+_PASSED_TALLY = {"ballot_mode": True, "status": "PASSED", "cast": 2, "eligible": 3, "for": 2, "against": 0, "abstain": 0,
+                 "quorum_met": True, "participation_met": True, "multi_registry_met": True, "two_thirds_met": True,
+                 "not_counted": []}
+
+
+@pytest.mark.parametrize("http,wrong", [(200, {"status": "FAILED"}), (200, {"status": "VOTING"}), (200, {"ballot_mode": False}),
+                                        (200, {"multi_registry_met": False}), (200, {"cast": 1}), (500, {})],
+                         ids=["failed", "still-voting", "not-a-ballot-tally", "one-registry", "one-ballot", "http-500"])
+async def test_one_wrong_thing_in_the_tally_is_enough_to_turn_the_row_red(script, http, wrong):
+    """Everything else right: each condition of the verdict has to hold by itself."""
+    script(open_=[_open()], tally=(http, {**_PASSED_TALLY, **wrong}))
+    r = await _run()
+    assert not r.passed and FID in r.failure_detail, r.failure_detail
+
+
+async def test_the_same_tally_with_nothing_wrong_is_green(script):
+    script(open_=[_open()], tally=(200, dict(_PASSED_TALLY)))
+    r = await _run()
+    assert r.passed, r.failure_detail
+
+
+async def test_a_home_with_members_whose_ballot_was_its_operators_is_red(script, monkeypatch):
+    script(open_=[_open()], tally=(200, dict(_PASSED_TALLY)))
+
+    async def both(rig, label):
+        return {"governance_weight_mode": "member"}
+    monkeypatch.setattr(drv, "target_switches", both)
+    r = await _run()
+    assert not r.passed and "the home's ballot was not its members' result" in r.failure_detail
+
+
 async def test_a_peer_ballot_no_member_voted_in_is_not_its_members_result(script):
     script(open_=[_open()], cast=(201, {"recorded": True, "choice": "abstain",
                                         "basis": {"mode": "members", "voters": 0, "points_for": 0.0}}))
@@ -189,3 +230,135 @@ async def test_a_developer_that_is_no_member_bonds_once_from_the_agents_own_wall
     bond = sc.asked("reputation-bond")
     assert len(bond) == 1 and '"funder_did": "did:theprotocol:voter"' in bond[0][3]
     assert sc.asked("/teg/treasury/fund-agent")
+
+
+# -- 89-MT4: a target torn down after its run finishes the cycle it starts -------------------------------------------------
+
+NEW_FID = "99999999-0000-0000-0000-000000000000"
+
+
+@pytest.fixture()
+def torn_down(script, monkeypatch):
+    """The scripted rig on a torn-down target, with a record of what was written into the frames' databases."""
+    def use(written=None, **kw):
+        sc = script(**kw)
+        monkeypatch.setenv("MCP_TESTER_EPHEMERAL_TARGET", "true")
+
+        def psql(container, sql):
+            sc.calls.append(("SQL", sql, container, None))
+            return (0, f"{LID}\nUPDATE 1\n") if written is None else written
+        monkeypatch.setattr(drv, "run_psql_in_db_container", psql)
+        monkeypatch.setattr(drv, "REG_DB_A", "a-db")
+        monkeypatch.setattr(drv, "REG_DB_B", "b-db")
+        return sc
+    return use
+
+
+async def test_without_a_teardown_no_vote_is_ended_and_the_row_says_why(script, monkeypatch):
+    monkeypatch.delenv("MCP_TESTER_EPHEMERAL_TARGET", raising=False)
+    sc = script(open_=[])
+    monkeypatch.setattr(drv, "run_psql_in_db_container", lambda *a: pytest.fail("a database was written"))
+    with pytest.raises(PreconditionUnmet, match="cycle_started.*only where the target is torn down"):
+        await _run()
+    assert not sc.asked("/tally")
+
+
+async def test_a_torn_down_target_ends_the_vote_and_finishes_the_cycle_it_started(torn_down):
+    sc = torn_down(open_=[])
+    r = await _run()
+    assert r.passed, r.failure_detail
+    said = "the run ended the members' vote by moving its end time in the pair's databases; the hour of waiting is not measured"
+    assert said in r.description and r.last_state["waiting"] == said
+    (sql,) = [c for c in sc.calls if c[0] == "SQL"]
+    assert sql[2] == "a-db" and f"WHERE id = {LID} " in sql[1] and f"federation_ref LIKE '%/{NEW_FID}'" in sql[1]
+    assert sql[1].startswith("UPDATE governance_proposals SET end_timestamp ")
+    order = [c[1] for c in sc.calls if c[0] == "SQL" or c[1] == "/api/v1/admin/federation/ballots" or c[1].endswith("/tally")]
+    assert order == [sql[1], "/api/v1/admin/federation/ballots", "/api/v1/admin/federation/ballots",
+                     f"/api/v1/governance/federation/proposals/{NEW_FID}/tally"]
+
+
+async def test_both_members_votes_are_ended_where_both_frames_count_members(torn_down, monkeypatch):
+    sc = torn_down(open_=[])
+
+    async def both(rig, label):
+        return {"governance_weight_mode": "member"}
+    monkeypatch.setattr(drv, "target_switches", both)
+    sc.tally = (200, {"ballot_mode": True, "status": "PASSED", "cast": 2, "multi_registry_met": True})
+
+    async def rest(rig, method, endpoint, **kw):
+        st, body = await _Script.rest(sc, rig, method, endpoint, **kw)
+        if endpoint == "/api/v1/admin/federation/ballots":
+            body = {**body, "basis": {"mode": "members", "voters": 1}}
+        return st, body
+    monkeypatch.setattr(drv, "_rest", rest)
+    r = await _run()
+    assert r.passed, r.failure_detail
+    assert [c[2] for c in sc.calls if c[0] == "SQL"] == ["b-db", "a-db"], "the home's vote, then the peer's"
+    assert "the two members' votes by moving their end time" in r.description
+
+
+async def test_a_wrong_tally_still_turns_the_row_red_on_a_torn_down_target(torn_down):
+    torn_down(open_=[], tally=(200, {"ballot_mode": True, "status": "FAILED", "cast": 1, "multi_registry_met": False}))
+    r = await _run()
+    assert not r.passed and "FAILED" in r.failure_detail and NEW_FID in r.failure_detail
+
+
+async def test_a_refused_ballot_is_red_on_a_torn_down_target(torn_down):
+    torn_down(open_=[], cast=(403, {"error": "not_eligible"}))
+    r = await _run()
+    assert not r.passed and "was refused: HTTP 403" in r.failure_detail
+
+
+@pytest.mark.parametrize("written", [(0, "UPDATE 0\n"), (2, "psql: error"), (-1, "")], ids=["no-row", "psql", "no-docker"])
+async def test_a_vote_that_cannot_be_ended_is_not_measured(torn_down, written):
+    sc = torn_down(written=written, open_=[])
+    with pytest.raises(PreconditionUnmet, match="could not be ended early"):
+        await _run()
+    assert not sc.asked("/tally") and not [c for c in sc.calls if c[1] == "/api/v1/admin/federation/ballots"]
+
+
+# -- 89-MT5: raised through its tool, and vetoed once it passed, only where the target is torn down ------------------------
+
+async def test_a_torn_down_target_raises_through_the_tool_and_vetoes_what_passed(torn_down):
+    sc = torn_down(open_=[])
+    r = await _run()
+    assert r.passed, r.failure_detail
+    assert not sc.asked("/federation/propose"), "raised through the tool, not the route"
+    assert [(c[1], c[2]) for c in sc.calls if c[0] == "MCPARGS"] == [('{"proposal_id": 77}', "sandbox-B-admin")]
+    assert sc.vetoes == [("sandbox-B-admin", NEW_FID)] * 2
+    assert "a second veto was refused" in r.description and r.last_state["veto"]["first"] == "VETOED"
+
+
+@pytest.mark.parametrize("answers,says", [
+    ([({"status": "PASSED"}, None)], "did not take"),
+    ([(None, "HTTP 403: not the commander")], "did not take"),
+    ([({"status": "VETOED"}, None), ({"status": "VETOED"}, None)], "was not refused"),
+    ([({"status": "VETOED"}, None), ({}, "HTTP 500: boom")], "was not refused"),
+], ids=["still-passed", "refused", "vetoed-twice", "refused-for-another-reason"])
+async def test_a_veto_that_is_not_once_turns_the_row_red(torn_down, answers, says):
+    sc = torn_down(open_=[])
+    sc.veto_answers = answers
+    r = await _run()
+    assert not r.passed and says in r.failure_detail and NEW_FID in r.failure_detail, r.failure_detail
+
+
+async def test_a_refused_raise_is_said(torn_down):
+    sc = torn_down(open_=[])
+    sc.raised = (None, "HTTP 400: Local proposal must be PASSED")
+    with pytest.raises(PreconditionUnmet, match="the elevation answered HTTP 0 .*must be PASSED"):
+        await _run()
+    assert not sc.vetoes and not sc.asked("/tally")
+
+
+async def test_a_red_cycle_is_not_vetoed(torn_down):
+    sc = torn_down(open_=[], tally=(200, {"ballot_mode": True, "status": "FAILED", "cast": 1}))
+    r = await _run()
+    assert not r.passed and sc.vetoes == []
+
+
+async def test_a_standing_target_is_neither_raised_through_the_tool_nor_vetoed(script, monkeypatch):
+    monkeypatch.delenv("MCP_TESTER_EPHEMERAL_TARGET", raising=False)
+    sc = script(open_=[_open()])
+    r = await _run()
+    assert r.passed and sc.vetoes == [] and not [c for c in sc.calls if c[0] == "MCPARGS"]
+    assert len(sc.asked("/federation/propose")) == 1

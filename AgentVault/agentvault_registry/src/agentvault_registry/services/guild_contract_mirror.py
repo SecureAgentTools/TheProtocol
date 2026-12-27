@@ -66,6 +66,10 @@ async def sync_from_order(db: AsyncSession, oid: str) -> None:
         if not mapped:            # 'open' etc. — nothing to mirror yet
             return
         cst, mst = mapped
+        # V0689 89-CS: an order ended by a ruling's split is not "paid": its part is closed unpaid and the step "resolved" says what each side got
+        ruled = o["status"] == "settled" and o.get("resolved_worker_amt") is not None
+        if ruled:
+            mst = "cancelled"
         cid = o.get("contract_id")
         if not cid:
             cid = await _ensure_contract(db, o)
@@ -91,6 +95,14 @@ async def sync_from_order(db: AsyncSession, oid: str) -> None:
             WHERE contract_id=:c AND seq=1 AND status != :m
         """), {"m": mst, "c": cid,
                "d": json.dumps(o["deliverable"]) if o.get("deliverable") else None})
+        if ruled:
+            await db.execute(text("""
+                INSERT INTO contract_events (contract_id, seq, event_type, actor_did, payload)
+                SELECT CAST(:c AS VARCHAR), COALESCE(MAX(seq), 0) + 1, 'resolved', NULL, CAST(:p AS JSONB) FROM contract_events
+                WHERE contract_id = CAST(:c AS VARCHAR)
+                HAVING NOT COALESCE(BOOL_OR(event_type = 'resolved'), FALSE)
+            """), {"c": cid, "p": json.dumps({"provider_amt": str(o["resolved_worker_amt"]),
+                                            "client_amt": str(o.get("resolved_poster_amt") or 0), "mirror": True})})
         await db.commit()
     except Exception:  # noqa: BLE001 — the mirror must never break a guild flow
         # WARNING, not debug — a silently-broken mirror is exactly what the P3b gate must see
@@ -177,4 +189,13 @@ async def convergence_scan(db: AsyncSession, limit: int = 20) -> int:
         if mapped and c_st != mapped[0]:
             await sync_from_order(db, oid)
             touched += 1
+    # a ruled order whose contract still reads "paid in full" (mirrored before this rule)
+    rows = (await db.execute(text("""
+        SELECT o.id FROM guild_work_orders o JOIN contracts c ON c.id = o.contract_id
+        WHERE o.status = 'settled' AND to_jsonb(o) ->> 'resolved_worker_amt' IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM contract_events e WHERE e.contract_id = c.id AND e.event_type = 'resolved') LIMIT :l
+    """), {"l": limit})).fetchall()
+    for (oid,) in rows:
+        await sync_from_order(db, oid)
+        touched += 1
     return touched

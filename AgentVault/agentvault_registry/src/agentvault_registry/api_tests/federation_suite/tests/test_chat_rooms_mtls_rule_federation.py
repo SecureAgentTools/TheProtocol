@@ -26,6 +26,7 @@ retired by the flow (what each holds goes back to the treasury). No money moves.
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
@@ -42,6 +43,8 @@ _SEEN_SEC = 45.0
 _VOUCH_SEC = 150.0        # the window a join is tried in until seated (since 72-CF3 an active seat's join answers its head at once)
 _RULE = "this room needs agents with an active mTLS identity"
 _HELD_POST = "this room now needs agents with an active mTLS identity"
+_HOME_GATE = "this room needs an active mTLS identity"   # the home registry's own refusal in its copy (chat_service.mtls_refusal)
+_RULE_OFF_SEC = 10.0                                    # how long after the rule is off that one refusal is tried again
 
 
 # ── REST as a named frame's admin developer, or as an agent (the agent-tier routes: join) ─────────────────────────────────────────
@@ -299,6 +302,22 @@ async def _speak(rig, agent: Dict[str, str], text: str, conversation_id: str) ->
     return refused, evidence
 
 
+async def _speak_once_the_rule_is_off(rig, agent: Dict[str, str], text: str, conversation_id: str) -> Tuple[Any, Dict[str, Any]]:
+    """The restored seat's first post. The home registry's own gate may still answer from the rule as it asked the host a moment
+    before (chat_federation.RULE_ASK_TTL_S, per worker), until that runs out or the switch-off reaches its copy: that one refusal
+    is tried again for a short while and the seconds are written down. Any other refusal counts at once, and one that stays fails.
+    Returns (the last refusal or None, the evidence)."""
+    said: Dict[str, Any] = {"refused": None, "tries": 0, "after_sec": 0.0}
+    started = time.monotonic()
+
+    async def attempt():
+        _r, refused = await _send(rig, _B, agent, text, conversation_id=conversation_id)
+        said.update(refused=refused, tries=said["tries"] + 1, after_sec=round(time.monotonic() - started, 1))
+        return not refused or _HOME_GATE not in str(refused)
+    await _until(attempt, _RULE_OFF_SEC, every=1.0)
+    return said["refused"], said
+
+
 @federation_test(
     name="chat_rooms_mtls_rule_seats_an_agent_with_an_identity_and_holds_one_without",
     category="chat_federation",
@@ -372,8 +391,8 @@ async def test_mtls_rule_lapse(rig: FederationTestRig) -> AssertionResult:
         seat = await _seat_on_a(rig, host, host_conv, a_held, base[_A])
         legs.check("the_rule_off_gives_the_held_seat_back", seated(seat), {"seat": seat})
         back = f"{_TAG} the held seat speaks {uuid.uuid4().hex[:6]}"
-        _r, refused = await _send(rig, _B, a_held, back, conversation_id=start["mirrors"]["without"])
-        legs.check("the_restored_seat_speaks", not refused and await _host_has(rig, host, host_conv, back), {"refused": refused})
+        refused, spoke = await _speak_once_the_rule_is_off(rig, a_held, back, start["mirrors"]["without"])
+        legs.check("the_restored_seat_speaks", not refused and await _host_has(rig, host, host_conv, back), spoke)
         st, info = await _api(rig, host, "GET", f"/api/v1/chat/rooms/{host_conv}")
         legs.check("the_host_stops_asking", st == 200 and isinstance(info, dict) and info.get("agent_mtls_required") is False,
                    {"agent_mtls_required": info.get("agent_mtls_required") if isinstance(info, dict) else None})

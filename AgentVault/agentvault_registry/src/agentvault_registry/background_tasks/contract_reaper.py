@@ -13,9 +13,9 @@
      and closes the contract's milestones (V0686 86-DS).
   5. `agreed`/`in_progress` past deadline + CONTRACT_DEADLINE_GRACE_HOURS
                                                 → disputed           (NEVER auto-refund mid-work —
-       a split is a judgment call; mirrors the guild's abandoned-submitted sweep). The status and
-       its audit row only: no dispute record is filed (D6-443). A contract whose release is under way
-       is passed over.
+       a split is a judgment call; mirrors the guild's abandoned-submitted sweep). Since V0689 (89-CS)
+       the dispute gets its record (services/dispute_queue.file_record), which tells the parties and the
+       rulers. A contract whose release is under way is passed over.
 
 A move that may have been sent before is never sent again on its key alone: the TEG forgets a key after 24
 hours, so sweeps 2, 3 and 4 ask its rows first, and while they cannot be read nothing is sent.
@@ -270,6 +270,24 @@ async def _sweep_owed_payouts(db) -> int:
     return n
 
 
+async def _deadline_record(db, cid: str) -> None:
+    """V0689 89-CS: the dispute a passed deadline opened gets its record, which tells the defendant, the complainant and the rulers
+    (crud_disputes.create_dispute), and both parties hear that the contract is disputed. A record that cannot be filed stops nothing:
+    the administrators' queue lists a disputed contract without one and files it there."""
+    from agentvault_registry.services.dispute_queue import file_record
+    rid = None
+    try:
+        rid = await file_record(db, "contract", cid)
+    except Exception as e:  # noqa: BLE001
+        logger.error("[CONTRACT-REAPER] %s: disputed, and no record was filed: %s", cid, e)
+        await db.rollback()
+    try:
+        cs.webhook("contract.disputed", await cs.load_contract(db, cid), {"ddr_dispute_id": rid, "via": "reaper"})
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[CONTRACT-REAPER] %s: the parties were not told: %s", cid, e)
+        await db.rollback()
+
+
 async def _sweep_deadline_disputes(db) -> int:
     # V0658 (e): one grace rule with the Guild's (services/deadline_grace), a bound parameter, not text in the SQL
     from agentvault_registry.services.deadline_grace import grace_hours
@@ -316,6 +334,7 @@ async def _sweep_deadline_disputes(db) -> int:
             cs.emit("ContractDisputed", cid, {"by": "reaper", "reason": "deadline"})
             logger.warning("[CONTRACT-REAPER] %s past deadline → disputed", cid)
             n += 1
+            await _deadline_record(db, cid)
     return n
 
 
@@ -391,6 +410,16 @@ _task = None
 _stop = False
 
 
+# V0689 89-OC: how far back the cards are asked for again (minutes): a day in the first round after a start, then five minutes
+_CARDS_SINCE_FIRST, _CARDS_SINCE = 24 * 60, 5
+
+
+async def _mend_cards(minutes: int) -> int:
+    """Ask again for the cards that may have been missed; returns how far back the next round looks."""
+    from ..services import contract_live_card
+    return _CARDS_SINCE if await contract_live_card.mend_missed(minutes) >= 0 else minutes
+
+
 async def _loop():
     """Redis leader-elected (guild reaper twin): 1 worker fleet-wide runs the sweeps; the leader
     library is fail-CLOSED when REDIS_URL is set (CLAUDE.md doctrine)."""
@@ -400,6 +429,7 @@ async def _loop():
     from . import vitals as _vitals
     await _vitals.register("contract_reaper", module=__name__,
                            pattern="hand-rolled", interval_sec=_INTERVAL, enabled=True)
+    cards_since = _CARDS_SINCE_FIRST
     while not _stop:
         try:
             if await try_acquire_leadership("contract_reaper"):
@@ -407,6 +437,7 @@ async def _loop():
                     n = await _sweep_once()
                     _ctx.note(touched=n)
                 await remind_deadlines()   # V0652 (af)
+                cards_since = await _mend_cards(cards_since)
                 if n:
                     logger.info("[CONTRACT-REAPER] sweep touched %d row(s)", n)
         except Exception as e:  # noqa: BLE001

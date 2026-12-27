@@ -180,7 +180,7 @@ async def _new_developer(rig, tag: str) -> Dict[str, Any]:
     marker = uuid.uuid4().hex[:10]
     name = f"fedsuite-ev-{tag}-{marker}"
     email = f"{name}@fedsuite-probe.dev"
-    pw = f"FedSuiteEv!{marker}"
+    pw = f"Fse!{uuid.uuid4().hex}"   # a password of its own
     code, resp = await _rest(rig, "POST", "/api/v1/auth/register", label="sandbox-A-admin",
                              body={"name": name, "email": email, "password": pw,
                                    "tos_accepted": True})
@@ -269,7 +269,9 @@ async def test_developer_admin_lifecycle_events(rig: FederationTestRig) -> Asser
             rig, expect, state, budget_sec=120.0,
             description="nine developer-administration acts each reach the EventStore")
     finally:
-        pass  # the fixture deletes itself as the last driven step
+        # 89-AM: the right given above is taken back (this account stays on the registry)
+        await _rest(rig, "PUT", f"/api/v1/admin/developers/{did_i}/admin-flags", label=_ADMIN,
+                    body={"admin_support": False, "reason": reason})
 
 
 # ─── agent self-service ────────────────────────────────────────────────────

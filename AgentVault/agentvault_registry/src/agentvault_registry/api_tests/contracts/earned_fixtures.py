@@ -153,6 +153,35 @@ def unmeasured(outcomes: Dict[str, dict], name: str, tier: str, why: str) -> Non
     outcomes[name] = lc()._not_measured(name, tier, _named(why))
 
 
+# ── a claim that something is refused has three answers: a crash or a timeout is not a refusal ───────────────────
+DONE, REFUSED, UNKNOWN = "done", "refused", "unknown"
+_NO_RULE = (408, 422, 429)          # a timeout, arguments that did not fit, a rate limit: no answer about the rule
+_MISSING_ROUTE = re.compile(r'HTTP 404: Not Found(?=["\\]|$)|"detail": ?"Not Found"')
+
+
+def rest_verdict(status: int, answer: Any) -> str:
+    """What a REST answer says about a rule: DONE (2xx), REFUSED (the route's own 4xx) or UNKNOWN."""
+    if 200 <= status < 300:
+        return DONE
+    if not 400 <= status < 500 or status in _NO_RULE:
+        return UNKNOWN
+    missing = status == 404 and _MISSING_ROUTE.search(json.dumps(answer, default=str))
+    return UNKNOWN if missing else REFUSED
+
+
+def call_verdict(took: bool, body: Any, answer: Any, code: Any) -> str:
+    """The same for a tool call. The MCP layer's own error is a refusal only for the credential (-32001)."""
+    error = body.get("error") if isinstance(body, dict) else None
+    if isinstance(error, dict):
+        return REFUSED if error.get("code") == -32001 else UNKNOWN
+    if took and isinstance(answer, dict) and not (answer.get("error") or answer.get("upstream_error")):
+        return DONE
+    status = int(code) if str(code or "").isdigit() else 0
+    if status == 400 and "HTTP 400" not in json.dumps(answer, default=str):
+        return UNKNOWN              # a tool's own check of its arguments, which the rig files as 400
+    return UNKNOWN if 200 <= status < 300 else rest_verdict(status, answer)
+
+
 def effect_unmeasured(outcomes: Dict[str, dict], tool: str, why: str) -> None:
     """The `admin_effect: <tool>` row, NOT MEASURED with the reason."""
     name = effect_name(tool)

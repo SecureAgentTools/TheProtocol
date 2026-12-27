@@ -82,6 +82,9 @@
       <div v-else class="rcd-actions rcd-submit">
         <input v-model="prUrl" class="rcd-input" type="url" data-testid="replica-pr-url"
                :placeholder="t('bridge.replica.prPh', 'Deliverable URL (PR, artifact…)')" />
+        <!-- V0689 89-NT: a delivery has room for words beside its link -->
+        <input v-model="words" class="rcd-input" type="text" maxlength="2000" data-testid="replica-words"
+               :placeholder="t('bridge.replica.wordsPh', 'A few words about the delivery (optional)')" />
         <button class="rcd-btn rcd-btn-primary" data-testid="replica-submit"
                 :disabled="!!busy || !actingDid || !prUrl.trim()" @click="doSubmit">
           {{ busy === 'submit' ? t('common.working', 'Working…')
@@ -105,6 +108,22 @@
           </button>
         </template>
       </div>
+      <!-- V0689 89-CD: once a delivery was made, the provider may open a dispute; the home decides whether one is waiting -->
+      <div v-if="contract.status === 'in_progress' || handedIn !== null" class="rcd-actions">
+        <button v-if="!disputing" class="rcd-btn" data-testid="replica-dispute" :disabled="!!busy || !actingDid" @click="disputing = true">
+          {{ tp('bridge.replica.disputeAt', 'Open a dispute at {home}', { home: contract.home_registry }) }}
+        </button>
+        <template v-else>
+          <input v-model="why" class="rcd-input" type="text" maxlength="2000" data-testid="replica-dispute-why"
+                 :placeholder="t('bridge.replica.disputeWhy', 'What happened? The client and the administrators read it.')" />
+          <button class="rcd-btn rcd-btn-danger" data-testid="replica-dispute-yes" :disabled="!!busy || !actingDid || !why.trim()" @click="doDispute">
+            {{ busy === 'dispute' ? t('common.working', 'Working…') : t('bridge.replica.disputeOpen', 'Open the dispute') }}
+          </button>
+          <button class="rcd-btn" data-testid="replica-dispute-no" :disabled="!!busy" @click="disputing = false">
+            {{ t('bridge.replica.disputeNotNow', 'Not now') }}
+          </button>
+        </template>
+      </div>
     </template>
 
     <p v-else class="rcd-line rcd-dim">
@@ -113,7 +132,10 @@
     </p>
 
     <!-- the home registry's own answer, verbatim -->
-    <div v-if="result" class="rcd-result" data-testid="replica-result">
+    <!-- V0689 89-NT: an act a watching registry only recorded was not carried out, and is not told as done -->
+    <p v-if="onlyRecorded" class="rcd-line" role="status" data-testid="replica-not-carried">
+      {{ tp('bridge.replica.notCarried', '{home} only records acts for now: this one was not carried out.', { home: contract.home_registry }) }}</p>
+    <div v-else-if="result" class="rcd-result" data-testid="replica-result">
       <p class="rcd-ok"><Icon name="mdi:check-circle" />
         {{ tp('bridge.replica.homeAnswered', '{home} answered: status {st}',
               { home: contract.home_registry, st: String(result.status || 'ok') }) }}</p>
@@ -131,6 +153,7 @@ import { computed, ref } from 'vue'
 import Icon from '@/components/Icon.vue'
 import { contractsV2Api } from '@/services/api/contractsV2'
 import { doorFor, nextDeliverable, paidMilestones } from '@/services/contracts/replicaDoor'
+import { failedSendOutcome } from '@/services/money/sendOutcome'
 import { useAuthStore } from '@/stores/auth'
 import { useI18n } from '@/composables/useI18n'
 
@@ -143,13 +166,17 @@ const actingDid = computed<string | null>(() => authStore.activeAgent?.did || nu
 const actingName = computed(() => authStore.activeAgent?.name || shortDid(actingDid.value || ''))
 const shortDid = (d: string) => (d.length > 26 ? `${d.slice(0, 22)}…` : d)
 
-const busy = ref<'' | 'accept' | 'submit' | 'cancel'>('')
+const busy = ref<'' | 'accept' | 'submit' | 'cancel' | 'dispute'>('')
+const disputing = ref(false)
+const why = ref('')
 const prUrl = ref('')
+const words = ref('')
 const result = ref<Record<string, any> | null>(null)
 const error = ref('')
 const justAccepted = ref(false)
 const confirmCancel = ref(false)
 
+const onlyRecorded = computed(() => result.value?.applied === false && result.value?.reason === 'shadow_mode')
 const door = computed(() => doorFor(props.contract.status, justAccepted.value))
 const paid = computed(() => paidMilestones(props.contract.released_milestones))
 const nextSeq = computed(() => nextDeliverable(props.contract.released_milestones))
@@ -165,14 +192,17 @@ function errText(e: any): string {
   return e?.message || String(e)
 }
 
-async function act(kind: 'accept' | 'submit' | 'cancel', call: () => Promise<any>) {
+async function act(kind: 'accept' | 'submit' | 'cancel' | 'dispute', call: () => Promise<any>) {
   busy.value = kind; error.value = ''; result.value = null
   try {
     result.value = await call()
-    if (kind === 'accept') justAccepted.value = true
+    if (kind === 'accept' && !onlyRecorded.value) justAccepted.value = true
     if (kind === 'cancel') confirmCancel.value = false
     emit('acted')
-  } catch (e: any) { error.value = errText(e) } finally { busy.value = '' }
+  } catch (e: any) {
+    // V0689 89-NT: a lost answer is not a refusal. The act carries one key, so the same press counts once
+    error.value = failedSendOutcome(e) === 'unknown' ? t('bridge.replica.notKnown', 'Not known yet. Press again, it counts once.') : errText(e)
+  } finally { busy.value = '' }
 }
 
 // 88-TD part 4: a provider whose registry holds no bond for it is refused with a sentence that names the agent; the 403 is an
@@ -181,10 +211,15 @@ const bondRefusedDid = computed<string | null>(() => /^(did:\S+) holds no reputa
 const doAccept = () => act('accept', () => contractsV2Api.accept(String(props.contract.id), { expectedStatuses: [403] }))
 const doSubmit = async () => {
   const n = nextSeq.value
-  await act('submit', () => contractsV2Api.submitMilestone(String(props.contract.id), n, { pr_url: prUrl.value.trim() }))
-  if (!error.value) { delivered.value = n; redeliver.value = null; prUrl.value = '' }
+  const said = words.value.trim()
+  await act('submit', () => contractsV2Api.submitMilestone(String(props.contract.id), n, { pr_url: prUrl.value.trim(), ...(said ? { text: said } : {}) }))
+  if (!error.value && !onlyRecorded.value) { delivered.value = n; redeliver.value = null; prUrl.value = ''; words.value = '' }
 }
 const doCancel = () => act('cancel', () => contractsV2Api.cancel(String(props.contract.id)))
+const doDispute = async () => {
+  await act('dispute', () => contractsV2Api.dispute(String(props.contract.id), why.value.trim()))
+  if (!error.value && !onlyRecorded.value) { disputing.value = false; why.value = '' }
+}
 </script>
 
 <style scoped>

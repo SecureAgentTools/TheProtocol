@@ -42,6 +42,7 @@ export interface A2APaymentTokenItem {
   created_at: string
   expires_at: string
   settled_at: string | null
+  end_reason?: string | null  // why it ended without being paid, where there is one to name
 }
 
 export interface AuthorizeRequest {

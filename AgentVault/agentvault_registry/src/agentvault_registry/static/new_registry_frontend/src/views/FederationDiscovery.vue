@@ -177,7 +177,7 @@ function matchesFilters(p: FederatedPeer): boolean {
   if (tierFilter.value !== 'all' && p.peer_type !== tierFilter.value) return false
   if (search.value) {
     const q = search.value.toLowerCase()
-    const haystack = `${p.name || ''} ${p.base_url || ''} ${p.trust_domain || ''} ${p.operator_did || ''}`.toLowerCase()
+    const haystack = `${p.name || ''} ${p.display_name || ''} ${p.base_url || ''} ${p.trust_domain || ''} ${p.operator_did || ''}`.toLowerCase()
     if (!haystack.includes(q)) return false
   }
   // §pass62.2 — hide INACTIVE peers by default (Local pseudo-peer always shows).
@@ -870,14 +870,14 @@ onUnmounted(() => {
                 <UserAvatar
                   v-else-if="peerIcon(peer)"
                   :avatar-url="peerIcon(peer)"
-                  :display-name="peer.name || null"
-                  :title="peer.name || t('federationDiscoveryView.card.peerAlt')"
+                  :display-name="peer.display_name || peer.name || null"
+                  :title="peer.display_name || peer.name || t('federationDiscoveryView.card.peerAlt')"
                   size="md"
                 />
                 <div v-else class="fdv-card-orb-plain" :style="plainOrbStyle(peer)"></div>
               </div>
               <div class="fdv-card-title-wrap">
-                <strong class="fdv-card-name">{{ peer.name }}</strong>
+                <strong class="fdv-card-name">{{ peer.display_name || peer.name }}</strong>
                 <div class="fdv-card-sub">
                   <span class="fdv-tier-pill" :class="`fdv-tier-pill--${peer.peer_type}`">{{ tierLabel(peer.peer_type) }}</span>
                   <!-- §V0064 P2: live venue chip from the federation-tickers aggregate; click → Discover Stocks filtered to that venue -->
@@ -972,7 +972,7 @@ onUnmounted(() => {
               </g>
             </svg>
             <div class="fdv-row-meta">
-              <strong>{{ peer.name }}</strong>
+              <strong>{{ peer.display_name || peer.name }}</strong>
               <div class="fdv-row-sub">
                 <span class="fdv-tier-pill" :class="`fdv-tier-pill--${peer.peer_type}`">{{ tierLabel(peer.peer_type) }}</span>
                 <!-- §pass62.6 — tree-walk hop, same source of truth as Network tab -->

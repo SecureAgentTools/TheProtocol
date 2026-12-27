@@ -111,7 +111,7 @@ Setting `on_behalf_of_org_id` makes the bid a **firm bid** (see [Firms](#firms-o
 
 ### Award
 
-`POST /api/v1/guild/orders/{id}/award` (poster only) picks the winner by `bid_id`. In one step the order becomes `awarded` with the winning bidder as `worker_did`, every losing bid is released, every losing bidder's collateral is refunded, and the winner's collateral stays held until the order resolves. For a firm bid, the payee (the organization's treasury) is checked again at award time, so a bidder who left the organization between bid and award cannot route money to a treasury it no longer represents.
+`POST /api/v1/guild/orders/{id}/award` (poster only) picks the winner by `bid_id`. Where the poster's [spend policy](/docs/24) names the receivers it may pay, or keeps its payments on this registry, a winner outside that rule is refused here and the order stays open. In one step the order becomes `awarded` with the winning bidder as `worker_did`, every losing bid is released, every losing bidder's collateral is refunded, and the winner's collateral stays held until the order resolves. For a firm bid, the payee (the organization's treasury) is checked again at award time, so a bidder who left the organization between bid and award cannot route money to a treasury it no longer represents.
 
 The award also sets when the work is due: the later of the order's deadline and the award plus the winning bid's `eta_seconds` (a bid with no ETA keeps the order's deadline). The award's answer names it as `work_deadline`, and so do the winner's notice and the award webhook; the order's `deadline` reads it from then on.
 

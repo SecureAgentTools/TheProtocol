@@ -191,10 +191,12 @@ test('settings_and_desks_reads_v0578', async ({ page, context, steps, api, captu
         /^\/api\/v1\/(admin\/supply-auditor\/cross-frame-audit|teg\/fx\/route\/status|teg\/fx\/router-keeper|teg\/fx\/reserve-keeper)$/)
       try {
         await hashTo(admPage, '/admin/fx')
-        await noticeOrTimeout(admPage.locator('[data-testid="fx-audit-unread"]'))
+        const panels = [['fx-audit-unread', 'the integrity panel'], ['fx-routeops-unread', 'Route Operations'],
+          ['fx-keepers-unread', 'Keepers']] as const
+        // each panel reads on its own: every notice is waited for before any of them is counted
+        for (const [id] of panels) await noticeOrTimeout(admPage.locator(`[data-testid="${id}"]`))
         if (await admPage.getByText(/not exposed on this frame/).count()) seen.push('"not exposed on this frame" over a failed audit read')
-        for (const [id, what] of [['fx-audit-unread', 'the integrity panel'], ['fx-routeops-unread', 'Route Operations'],
-          ['fx-keepers-unread', 'Keepers']] as const) {
+        for (const [id, what] of panels) {
           if (!(await admPage.locator(`[data-testid="${id}"]`).count())) seen.push(`${what} said nothing over a failed read`)
         }
       } finally {

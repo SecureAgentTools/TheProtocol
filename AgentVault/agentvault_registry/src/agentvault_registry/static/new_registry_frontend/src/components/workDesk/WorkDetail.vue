@@ -161,7 +161,8 @@ async function load() {
       sections.value = orderSections(r, null)
     }).catch((e) => { if (mine === seq) orderError.value = sentenceOf(e, t('guildDesk.detail.orderError', 'The order could not be read.')) }) : null,
     it.contract_id ? contractsV2Api.get(it.contract_id).then((c) => { if (mine === seq) contract.value = c })
-      .catch((e) => { if (mine === seq) contractError.value = sentenceOf(e, t('guildDesk.detail.contractError', 'The contract could not be read.')) }) : null,
+      // whoever reads the order but is no side of its contract is shown no contract part: that is not an error
+      .catch((e) => { if (mine === seq && e?.response?.status !== 403) contractError.value = sentenceOf(e, t('guildDesk.detail.contractError', 'The contract could not be read.')) }) : null,
   ])
   if (mine === seq) loading.value = false
 }
@@ -198,10 +199,14 @@ const moneyLines = computed<string[]>(() => {
   }
   const c = contract.value
   if (c) {
-    if (['agreed', 'in_progress', 'disputed'].includes(c.status)) return [tp('guildDesk.detail.held', '{amount} {cur} held in escrow', { amount: amt(c.total_amount), cur: c.currency })]
-    if (c.status === 'completed') return [tp('guildDesk.detail.paidContract', 'Paid {amount} {cur}', { amount: amt(c.total_amount), cur: c.currency }),
+    // V0689 89-CS: what is still held and what is paid are the registry's figures, never the whole amount once a part is released
+    const paid = (amount: string) => tp('guildDesk.detail.paidContract', 'Paid {amount} {cur}', { amount: amt(amount), cur: c.currency })
+    if (['agreed', 'in_progress', 'disputed'].includes(c.status)) return [tp('guildDesk.detail.held', '{amount} {cur} held in escrow', { amount: amt(c.held ?? c.total_amount), cur: c.currency }),
+      ...(Number(c.paid) > 0 ? [paid(c.paid as string)] : [])]
+    if (c.status === 'completed') return [paid(c.paid ?? c.total_amount),
       ...(c.fee_charged ? [tp('guildDesk.detail.fee', 'Fee {fee} {cur}', { fee: amt(c.fee_charged), cur: c.currency })] : [])]
-    if (c.status === 'cancelled' || c.status === 'expired') return [t('guildDesk.detail.refundedContract', 'Nothing is held: it ended before it was paid')]
+    if (c.status === 'cancelled' || c.status === 'expired') return Number(c.paid) > 0 ? [paid(c.paid as string)]
+      : [t('guildDesk.detail.refundedContract', 'Nothing is held: it ended before it was paid')]
     return [tp('guildDesk.detail.amount', '{amount} {cur}', { amount: amt(c.total_amount), cur: c.currency })]
   }
   return props.item.amount ? [tp('guildDesk.detail.amount', '{amount} {cur}', { amount: amt(props.item.amount), cur })] : []

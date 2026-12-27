@@ -31,7 +31,7 @@ from ...core.structured_logging import get_logger, LogContext, log_performance, 
 from ...core.error_handling import TEGException, ErrorCode
 from ...core.ledger_gate import require_ledger
 from ...core.move_replay import same_move, refuse_other_move, write_down_stale
-from ...core.suspension import refuse_if_suspended  # V0682 82-S1
+from ...core.suspension import DRAIN_REASONS, refuse_if_suspended  # V0682 82-S1
 from ...core import funds_hold as _funds_hold  # V0682 82-FH
 from ...core import fx_peers  # V0682 82-S1 (D32 B)
 from ...core import fx_reservations  # V0686 86-TX
@@ -276,6 +276,9 @@ class TreasuryReceiveRequest(BaseModel):
         None, max_length=200,
         description="V0683 83-FE: the slash this drain belongs to; an escalation lets only the slash it was recorded "
                     "for take a held source's units")
+    returns_stage: bool = Field(
+        False, description="89-LH: the units were staged on this account for a transfer that did not happen and go back to "
+                           "where they came from; a suspension does not keep them on the account")
 
     @field_validator('amount')
     def validate_amount(cls, v):
@@ -560,7 +563,11 @@ async def treasury_receive(
 
             # Verify source agent exists
             source = AgentCRUD.get_or_create(db, request.source_agent_id)
-            
+
+            # 89-LH: a suspended account's units leave it this way only for a sanction, the end of the account or a return
+            if not (request.returns_stage or request.reason in DRAIN_REASONS):
+                refuse_if_suspended(db, request.source_agent_id, "/api/v1/admin/treasury/receive")
+
             # Check source balance
             if source.token_balance < request.amount:
                 raise TEGException(
@@ -2105,10 +2112,16 @@ async def treasury_cross_teg_fund_send(
                 )
 
         # ── Step 4: Phase 3a — peer success → mark completed ──
-        tx_completed = db.query(TEGTransaction).filter(
-            TEGTransaction.transaction_id == correlation_id
-        ).first()
+        # 89-HC: under the record's lock, so it sees what another attempt of this id did meanwhile
+        tx_completed = _sent()
         if tx_completed is not None:
+            if tx_completed.status == "reversed":
+                # another attempt was refused and returned the debit, and this one was accepted: the debit is taken again
+                logger.warning(f"[CROSS-TEG-FUND-SEND] corr={correlation_id}: accepted after another attempt's refusal "
+                               f"returned the debit; debiting {request.amount} again")
+                treasury_again = lock_profile(db, treasury_did)
+                treasury_again.token_balance -= request.amount
+                treasury_again.audited_balance = treasury_again.token_balance
             tx_completed.status = "completed"
             # Same VARCHAR(256) ceiling as the rollback path: on a retry the
             # message already carries the prior ROLLBACK note, so appending
@@ -2401,10 +2414,13 @@ async def fx_move(
     AgentCRUD.get_or_create(db, from_did)
     AgentCRUD.get_or_create(db, to_did)
 
-    # Solvency / floor — only meaningful when the reserve is the SOURCE.
+    # Solvency / floor, only meaningful when the reserve is the SOURCE. Asked here to refuse early; the transfer asks
+    # again under the row's lock (89-HC), where another move cannot get in between.
+    floor_under_lock: Dict[str, Decimal] = {}
     if from_did == _FX_RESERVE_DID:
         reserve_bal = AgentCRUD.get_balance(db, _FX_RESERVE_DID)
         floor = request.floor if request.floor is not None else Decimal("0")
+        floor_under_lock["min_balance"] = floor
         if (reserve_bal - request.amount) < floor:
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,
@@ -2431,6 +2447,7 @@ async def fx_move(
             fee_amount=Decimal("0"),
             attached_message=ref,
             entry_ref=request.idempotency_key,   # V0677 77-S1: the leg's own key is its journal reference (LBC `ref`)
+            **floor_under_lock,
         )
     except IntegrityError:
         # uq_teg_tx_fxref_live (migration 0006): a concurrent attempt with the same

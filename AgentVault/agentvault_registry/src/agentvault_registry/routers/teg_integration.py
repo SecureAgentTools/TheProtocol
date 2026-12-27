@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import contextlib
 import re
 import time
 import uuid
@@ -36,6 +37,7 @@ from sqlalchemy import bindparam, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 # Import get_current_agent for agent authentication
 from agentvault_registry.security import get_current_agent, require_agent_permission, enforce_agent_spend  # IRONKEY
+from agentvault_registry.services import spend_taken
 from agentvault_registry.security import own_act_of_the_caller
 from agentvault_registry.core.federation_auth import require_peer_registry_identity
 from agentvault_registry.core import peer_reader
@@ -68,6 +70,10 @@ from ..services.cross_root_reservations import TransferCommitment  # V0686 86-TX
 # core/cross_teg/coordinator.coordinate_transfer: PREPARE_FAILED, REMOTE_PREPARE_FAILED) or refused before preparing
 # (api/cross_teg_router: this TEG is not the source). A partial commit, a timeout or an unexpected error is not here.
 _TEG_CLEAN_ABORTS = ("Failed to lock funds", "Target TEG rejected transfer", "This TEG (")
+# V0689 89-NT: how long the ledger is given to finish a two-phase send (its expires_at), and how long before that end a
+# send whose answer is not known stops being repeated: a repeat is only sent while the ledger still holds the first
+_XREG_LEDGER_WAIT_S = 300
+_XREG_REPEAT_MARGIN_S = 60
 
 
 class _LegError(str):
@@ -1776,9 +1782,16 @@ class TEGAttestationRequest(BaseModel):
     """Request model for submitting attestation"""
     target_agent_did: str = Field(..., description="Target agent DID")
     attestation_type: str = Field(..., description="Type of attestation")
-    attestation_data: dict = Field(..., description="Attestation data as JSON")
+    attestation_data: dict = Field(..., description="Attestation data as JSON; at least one field")
     evidence_url: Optional[str] = Field(None, description="Evidence URL")
     metadata: Optional[dict] = Field(None, description="Additional metadata")
+
+    @field_validator("attestation_data")
+    @classmethod
+    def _something_to_attest(cls, value: dict) -> dict:
+        if not value:
+            raise ValueError("there is nothing to attest: attestation_data is empty")
+        return value
 
 class TEGAttestationResponse(BaseModel):
     """Response model for attestation"""
@@ -2297,6 +2310,9 @@ async def transfer_teg_tokens(
     from agentvault_registry.services.idempotency.cache import agent_caller, begin_attempt, mark_replayed, run_kept
 
     body_for_idem = transfer_request.model_dump(mode="json")
+    # 89-LH: whether this is a settlement of an earlier commitment (this registry's own marker over this key and body)
+    from agentvault_registry.services import regulated_transfers as _rt
+    _rt.mark_settles(request, await _rt.request_settles(request, idempotency_key))
     # D6-777: the key is the calling agent's (the anchored hand's own, whichever purse pays)
     attempt = await begin_attempt("teg.transfer", idempotency_key, body_for_idem,
                                   principal=agent_caller(current_agent.did))
@@ -2305,7 +2321,9 @@ async def transfer_teg_tokens(
         return attempt.replay
     return await run_kept(
         attempt,
-        lambda: _teg_transfer_run(transfer_request, request, current_agent, db, attempt),
+        lambda: spend_taken.run_giving_back(
+            attempt, request, lambda: _teg_transfer_run(transfer_request, request, current_agent, db, attempt),
+            moved_nothing=_local_transfer_error_moved_nothing),
         error_moved_nothing=_local_transfer_error_moved_nothing,
     )
 
@@ -2318,6 +2336,11 @@ def _local_transfer_error_moved_nothing(status_code: int, detail) -> bool:
     if _po.error_moved_nothing(status_code, detail):
         return True
     return int(status_code or 0) < 500 and not _po.says_moved(detail)
+
+
+def _settles_earlier_commitment(request) -> bool:
+    """Whether the route found this registry's own settlement marker on the request (regulated_transfers.mark_settles)."""
+    return getattr(getattr(request, "state", None), "regauth_settles", False) is True
 
 
 async def _teg_transfer_run(transfer_request: TEGTransferRequest, request: Request, current_agent: models.Agent,
@@ -2333,8 +2356,11 @@ async def _teg_transfer_run(transfer_request: TEGTransferRequest, request: Reque
     # child's own caveats bind BEFORE any purse redirect.
     # counterparty_did is passed so the policy's ALLOWLIST axis is not inert here:
     # check_spend_policy only denies when it knows who is being paid (§SHOWCASEFED).
-    await enforce_agent_spend(db, sender_agent_did, transfer_request.amount, same_registry=True,
-                              counterparty_did=transfer_request.receiver_agent_id, request=request)
+    taken = None
+    if not _settles_earlier_commitment(request):
+        taken = await enforce_agent_spend(
+            db, sender_agent_did, transfer_request.amount, currency=_local_frame_currency(),
+            same_registry=True, counterparty_did=transfer_request.receiver_agent_id, request=request)
 
     # §SPAWN-ANCHOR (2026-08-12): an anchored (walletless) child funds this transfer from
     # its parent's purse. Default off / non-anchored ⇒ (purse_agent, purse_did) ==
@@ -2345,6 +2371,10 @@ async def _teg_transfer_run(transfer_request: TEGTransferRequest, request: Reque
     from agentvault_registry.services.spawn_anchor import resolve_spend_purse_agent
     purse_agent, purse_did = await resolve_spend_purse_agent(db, current_agent, request)
     sender_agent_did = purse_did
+    # 89-LH: what the gate took (the permit's debit, the day's row) and the wallet's evidence row stand before anything leaves,
+    # and no lock of theirs is held through the ledger's call
+    await db.commit()
+    spend_taken.keep(request, taken)    # only now is there something to give back: a commit that fails wrote no debit
 
     # Get proper TEG JWT token (for the PURSE — the funding account)
     teg_token = await get_teg_token_for_agent(purse_agent.id, purse_did, purpose=_own_act_purpose(request, purse_agent))
@@ -2624,10 +2654,16 @@ async def transfer_teg_to_system(
     # sender's balance but skipped enforce_agent_spend; close it so a delegate acting-as-
     # issuer cannot exceed the issuer's max_per_tx via /teg/system-transfer. Δ-safe (pre-proxy).
     # (http_request carries the resolved L4 capability for the S1 caveat/budget gate.)
-    await enforce_agent_spend(db, sender_agent_did, request.amount, request=http_request)
+    taken = await enforce_agent_spend(db, sender_agent_did, request.amount, currency=_local_frame_currency(),
+                                      counterparty_did=settings.TEG_SYSTEM_TREASURY_DID, same_registry=True, request=http_request)
+    await db.commit()      # 89-LH: what the gate took stands before anything leaves, and is given back below when nothing moved
     
     # Get proper TEG JWT token
-    teg_token = await get_teg_token_for_agent(current_agent.id, sender_agent_did)
+    try:
+        teg_token = await get_teg_token_for_agent(current_agent.id, sender_agent_did)
+    except Exception:
+        await spend_taken.give_back(taken)
+        raise
     
     async with httpx.AsyncClient(verify=get_httpx_verify()) as client:
         try:
@@ -2648,6 +2684,11 @@ async def transfer_teg_to_system(
                 timeout=10.0
             )
             
+            if response.status_code != 200:
+                from agentvault_registry.services.payout_outcome import refused_first
+                from agentvault_registry.services.ledger_unavailable import ledger_refusal
+                if refused_first(response.status_code) or ledger_refusal(response) is not None:
+                    await spend_taken.give_back(taken)     # the ledger refused: nothing moved
             if response.status_code == 200:
                 data = response.json()
                 return TEGSystemTransferResponse(
@@ -2680,6 +2721,8 @@ async def transfer_teg_to_system(
                 
         except httpx.RequestError as e:
             logger.error(f"TEG API connection error: {e}")
+            if _never_sent(e):
+                await spend_taken.give_back(taken)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="TEG service unavailable"
@@ -5409,6 +5452,8 @@ async def cross_teg_balance_sync(
 
     if not agent_did:
         raise HTTPException(status_code=400, detail="agent_did is required")
+    if not notification.get("sender_did"):   # V0689 89-AH: the sender is what places the notice; every sender names it
+        raise HTTPException(status_code=400, detail="sender_did is required")
     # V0688 88-WA (F15): the event this notice may write is in the SENDER's name, so the sender is an agent of the registry that calls (or of its
     # operator): nobody else's word puts an event under another registry's agent. The credited agent is ours (looked up below), as before.
     from agentvault_registry.services import agent_home as _home
@@ -5504,7 +5549,7 @@ async def cross_teg_balance_sync(
                     except Exception as emit_err:
                         logger.warning(f"[CROSS-TEG-SYNC] Event emission failed (non-fatal): {emit_err}")
 
-                return {"status": "synced", "agent_did": agent_did, "new_balance": agent.liquid_balance,
+                return {"status": "synced", "agent_did": agent_did,    # V0689 89-AH: no balance: the caller asked for none
                         "event": "emitted" if (sender_did and amount) else arrival.why}
             else:
                 logger.error(f"[CROSS-TEG-SYNC] TEG balance query failed: {bal_resp.status_code}")
@@ -6468,6 +6513,51 @@ async def _fx_price(db: AsyncSession, *, amount_in: Decimal, source_currency: st
                    split_source=_split_src, reserves=_priced_reserves)
 
 
+@contextlib.asynccontextmanager
+async def _order_swap_guard(db: AsyncSession, swap_id: Optional[str]):
+    """(89-PB) One send of an order's swap at a time, from the look for an earlier one until its source lock is known (and held, when it
+    is not): a second send meanwhile is refused, nothing moved. The lock lives in its own session, so the request's commits do not end
+    it, and that session stays idle in its transaction for the whole leg, so the database's idle timeout is off for it. None: no guard."""
+    if swap_id is None or not isinstance(db, AsyncSession):  # (a test's stand-in session has no database to hold a lock in)
+        yield
+        return
+    side = AsyncSession(bind=db.bind)
+    try:
+        await side.execute(text("SET LOCAL idle_in_transaction_session_timeout = 0"))
+        taken = (await side.execute(text("SELECT pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
+                                    {"k": f"fx-order-swap:{swap_id}"})).scalar()
+        if not taken:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=f"The payment of this order is being sent right now (swap {swap_id}) {NO_FUNDS_MOVED}")
+        yield
+    finally:
+        try:
+            await side.close()
+        except Exception as e:  # noqa: BLE001  the lock ends with its connection; the swap's own answer stands
+            logger.warning("[FX-SWAP %s] the order's lock session did not close cleanly: %s", swap_id, type(e).__name__)
+
+
+async def _refuse_if_order_swap_ran(db: AsyncSession, local_teg_base: str, swap_id: str, leg1_key: str) -> None:
+    """(89-PB) An order's swap moves once. A swap held under this id (in any state) means an earlier send's legs are being read or were
+    decided: a second send under the same keys would be read as the first one's. Then its source lock is read on this registry's TEG (a
+    read that moves nothing): held by a move that did not fail, an earlier send ran, and this one is refused; a read that cannot be done
+    refuses too, since running the legs again under used keys could credit or refund a second time."""
+    from agentvault_registry.services.fx_held_close import read_teg_leg
+    if isinstance(db, AsyncSession) and (await db.execute(
+            select(models.FxRouteDeadLetter.id).where(models.FxRouteDeadLetter.route_id == swap_id).limit(1))).first():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=(f"An earlier payment of this order with an exchange is held for a ledger read (swap {swap_id}): "
+                                    f"an order's payment runs once {NO_FUNDS_MOVED}"))
+    read = await read_teg_leg(local_teg_base, leg1_key)
+    if read["answer"] == "unreadable":
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail=f"Whether this order was already paid could not be read ({read['why']}) {NO_FUNDS_MOVED}")
+    if any(str(x.get("status") or "").lower() != "failed" for x in read.get("executions") or []):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=(f"This order was already paid with an exchange (swap {swap_id}): an order's payment runs once "
+                                    f"{NO_FUNDS_MOVED}"))
+
+
 async def _fx_cross_currency_swap(
     *,
     xfer_req: "CrossRegistryTransferRequest",
@@ -6549,6 +6639,15 @@ async def _fx_cross_currency_swap(
 
     dest_floor = _fx_reserve_floor(dest_currency)
 
+    # (89-PB) a send that pays a passport order (`agdep:<order id>`) with an exchange runs under an id made from the order and the payer,
+    # so the venue can read the credit in its own ledger. Its keys are used once: a second send under them is refused before a leg moves.
+    order_bound = False
+    if swap_id is None:
+        from agentvault_registry.services import exchange_passport as _passport
+        reference = deposit_reference(xfer_req.message)
+        if reference and _passport.funding_mode() != "off":
+            swap_id = _passport.order_swap_id(reference[len("agdep:"):], sender_did)
+            order_bound = True
     swap_id = swap_id or str(uuid.uuid4())
     leg1_key   = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fx:{swap_id}:leg1-lock"))
     credit_key = str(uuid.uuid5(uuid.NAMESPACE_URL, f"fx:{swap_id}:leg2-credit"))
@@ -6596,8 +6695,19 @@ async def _fx_cross_currency_swap(
                  f"from {sender_did} into the local fx_reserve; memo {xfer_req.message or ''}")[:470]
     if starting is not None:
         await starting()
-    st1, r1, why1 = await _fx_move_until_known(local_teg_base, admin_key, from_did=sender_did, to_did="@fx_reserve",
-                                               amount=amount_in, reason="fx_swap_lock", idem_key=leg1_key)
+    async with _order_swap_guard(db, swap_id if order_bound else None):
+        if order_bound:
+            await _refuse_if_order_swap_ran(db, local_teg_base, swap_id, leg1_key)
+        st1, r1, why1 = await _fx_move_until_known(local_teg_base, admin_key, from_did=sender_did, to_did="@fx_reserve",
+                                                   amount=amount_in, reason="fx_swap_lock", idem_key=leg1_key)
+        if st1 == "unknown":   # (89-PB) held before an order's lock is let go: a later send of the same order finds the row
+            await _record_fx_dead_letter(db, route_id=swap_id, origin_did=sender_did, amount=amount_in,
+                                         currency=source_currency, parked_at_did="@fx_reserve", phase="swap_unknown",
+                                         origin_teg_id=local_teg_id, origin_registry_id=_get_local_registry_id(),
+                                         receiver_did=xfer_req.receiver_did,
+                                         note=f"the source lock's outcome is not known ({why1}); {_src_held}",
+                                         swap_stage="lock", dest_teg_id=target_teg_id, dest_registry_id=target_registry_id,
+                                         cross_root=partner_leg)
     if st1 == "refused":
         if r1 is not None and r1.status_code == 423:
             # V0683 83-FE: the sender's funds are held: the TEG refused the source lock before anything moved. 423 with
@@ -6607,13 +6717,6 @@ async def _fx_cross_currency_swap(
                                          else status.HTTP_503_SERVICE_UNAVAILABLE),
                             detail=f"FX leg1 (source lock) failed {NO_FUNDS_MOVED}: {why1}")
     if st1 == "unknown":
-        await _record_fx_dead_letter(db, route_id=swap_id, origin_did=sender_did, amount=amount_in,
-                                     currency=source_currency, parked_at_did="@fx_reserve", phase="swap_unknown",
-                                     origin_teg_id=local_teg_id, origin_registry_id=_get_local_registry_id(),
-                                     receiver_did=xfer_req.receiver_did,
-                                     note=f"the source lock's outcome is not known ({why1}); {_src_held}",
-                                     swap_stage="lock", dest_teg_id=target_teg_id, dest_registry_id=target_registry_id,
-                                     cross_root=partner_leg)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail=(f"FX leg1 (source lock) {OUTCOME_UNKNOWN}: held for a ledger read, nothing "
                                     f"refunded (swap {swap_id}, key={leg1_key}): {why1}"))
@@ -6630,6 +6733,10 @@ async def _fx_cross_currency_swap(
         dest_teg_base, dest_key, from_did="@fx_reserve", to_did=xfer_req.receiver_did, amount=amount_out_net,
         reason="fx_swap_credit", idem_key=credit_key, floor=(dest_floor + _fee_to_collector),
         **({"reservation_id": reservation_id} if reservation_id else {}))
+    if st2 == "refused" and order_bound and r2 is not None and r2.status_code == 422:
+        # (89-PB) an order's keys come from the order: 422 says another move is under the credit's key, so it cannot be told that this
+        # order was not credited. Held for a ledger read, never refunded here.
+        st2, credit_detail = "unknown", f"the credit's key already holds another move: {credit_detail}"
     if st2 == "unknown":
         await _record_fx_dead_letter(db, route_id=swap_id, origin_did=sender_did, amount=amount_in,
                                      currency=source_currency, parked_at_did="@fx_reserve", phase="swap_unknown",
@@ -6759,21 +6866,28 @@ async def fx_quote(
     preferred) and prices source→dest via the FX_RATE_MODE seam. A same-currency
     counterparty returns rate 1.0 (the 1:1 rail handles the actual transfer).
     """
+    return await price_fx(db, req.receiver_did, req.amount, current_agent.did)
+
+
+async def price_fx(db: AsyncSession, receiver_did: str, amount: str, actor_did: str) -> FxQuoteResponse:
+    """What ``/fx/quote`` answers, for a caller inside the registry (89-LH): the passport sizes a purchase with it, so a
+    presented permit is not asked for a right to quote that the purchase does not need. No permission is asked here, no
+    funds move, and the route's refusals are raised as they are."""
     # Jurisdiction Profiles (SPEC 2026-07-31): operator-declared feature restriction.
     # Deny-only, pre-escrow, before any money moves. Byte-inert while JURISDICTION_MODE=off.
     from agentvault_registry.services import jurisdiction as _juris
-    await _juris.check_jurisdiction(db, "fx", actor=current_agent.did)
+    await _juris.check_jurisdiction(db, "fx", actor=actor_did)
     try:
-        amount_in = Decimal(str(req.amount))
+        amount_in = Decimal(str(amount))
     except (InvalidOperation, ValueError):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid amount")
     if amount_in <= 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="amount must be positive")
 
-    target_teg_id, target_registry_id = await _resolve_receiver_registry(db, req.receiver_did)
+    target_teg_id, target_registry_id = await _resolve_receiver_registry(db, receiver_did)
     if not target_teg_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=f"Cannot resolve the home frame for receiver {req.receiver_did}")
+                            detail=f"Cannot resolve the home frame for receiver {receiver_did}")
 
     # Find the resolved peer (exact slug match, mirroring cross_registry_transfer).
     _tgt = (target_registry_id or "").lower()
@@ -7459,7 +7573,9 @@ async def cross_registry_transfer(
     another unit is reached through the FX route where the registry enables it. The cross-registry fee applies.
 
     An `Idempotency-Key` header is kept for 24 hours: a retry answers the first result instead of moving units
-    twice. Needs an agent token with the `teg.transfer_xreg` permission.
+    twice. While the ledger's answer is not known (503 "(outcome not known)"), the same request under the same key
+    asks the ledger about the same transfer again, for the first four minutes; after that it repeats the answer.
+    Needs an agent token with the `teg.transfer_xreg` permission.
 
     \f
     OWL-BRIDGE: Transfer AVT tokens to an agent on a different registry/TEG.
@@ -7505,7 +7621,9 @@ async def cross_registry_transfer(
         return attempt.replay
     return await run_kept(
         attempt,
-        lambda: _cross_registry_transfer_run(xfer_req, request, backend, current_agent, db, attempt),
+        lambda: spend_taken.run_giving_back(
+            attempt, request, lambda: _cross_registry_transfer_run(xfer_req, request, backend, current_agent, db, attempt),
+            moved_nothing=_po.error_moved_nothing, answer_moved_nothing=_po.answer_moved_nothing),
         error_moved_nothing=_po.error_moved_nothing,
         answer_moved_nothing=_po.answer_moved_nothing,
     )
@@ -7529,9 +7647,29 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
     # is dispatched, and says so (NO_FUNDS_MOVED): a payout staged through this sender (the Guild's verify and dispute
     # payout, a contract's release) then goes back to escrow and can run again, instead of being held for an
     # administrator as an answer that proves nothing (services/payout_outcome.stage_failure_outcome).
+    # V0689 89-NT: an earlier send under this key whose answer is not known (IdempotentAttempt.repeat)
+    _again = getattr(attempt, "repeat", None)
+    stood = False
+    if _again is not None and datetime.now(timezone.utc).timestamp() >= float(_again["until"]):
+        # V0689 89-NE: the ledger no longer takes this send from us: its record says what became of it
+        outcome = await ledger_record_outcome(_again["transfer_id"], _again.get("expires_at"))
+        if outcome == "nothing_moved":
+            attempt.repeat = attempt.earlier = _again = None     # this same request runs as a first one, under the same key
+            stood = True      # 89-LH: what the first send took and was counted with stands for it
+        elif outcome == "not_known":
+            raise HTTPException(status_code=503, detail=attempt.earlier.get("detail"))      # nothing is sent; the kept answer stands
+        else:      # arrived: what its own answer would have done, then that answer, kept
+            from agentvault_registry.services.spawn_anchor import resolve_spend_purse_agent
+            payer, payer_did = await resolve_spend_purse_agent(db, current_agent, request)
+            if payer_did != _again["payer"]:
+                payer = (await db.execute(select(models.Agent).where(models.Agent.did == _again["payer"]))).scalar_one()
+            return await _two_phase_send(xfer_req, payer, _again["payer"], db, attempt, _again, arrived=True, request=request)
+    taken = None
     try:
-        await enforce_agent_spend(db, sender_did, xfer_req.amount, same_registry=False,
-                                  counterparty_did=xfer_req.receiver_did, request=request)
+        if not _settles_earlier_commitment(request):   # 89-LH: a settlement asked the gate when it was committed
+            taken = await enforce_agent_spend(
+                db, sender_did, xfer_req.amount, currency=_local_frame_currency(), same_registry=False,
+                counterparty_did=xfer_req.receiver_did, request=request, approval_used=stood or _again is not None)
     except HTTPException as exc:
         if exc.status_code == 403 and isinstance(exc.detail, str) and NO_FUNDS_MOVED not in exc.detail:
             raise HTTPException(status_code=403, detail=f"{exc.detail} {NO_FUNDS_MOVED}", headers=exc.headers) from exc
@@ -7547,6 +7685,21 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
     from agentvault_registry.services.spawn_anchor import resolve_spend_purse_agent
     purse_agent, purse_did = await resolve_spend_purse_agent(db, current_agent, request)
     sender_did = purse_did
+    # 89-LH: what the gate took and the wallet's evidence row stand before anything leaves, whichever rail takes it
+    await db.commit()
+    spend_taken.keep(request, taken)    # after the commit, as in /transfer
+
+    # V0689 89-NT: an earlier send under this key has no known answer: the same send goes to the ledger again (the ledger
+    # carries one transfer_id out once) and nothing is routed anew, since another rail would pay a second time
+    if _again is not None:
+        # the same send is paid by the same purse: a repeat that resolves another one sends nothing, and the earlier answer stands
+        if _again.get("payer") != sender_did:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=f"The first attempt under this Idempotency-Key was paid from another wallet. {NO_FUNDS_MOVED}")
+        from agentvault_registry.services.federation_license_gate import assert_registry_not_quarantined
+        await assert_registry_not_quarantined(db, _again["target_registry_id"], context="cross_registry_transfer",
+                                              actor_agent_did=current_agent.did)
+        return await _two_phase_send(xfer_req, purse_agent, sender_did, db, attempt, _again, request=request)
 
     # V0685 85-B2: a receiver homed on a frame of a partner root (its DID names that frame as its issuer, and this
     # registry holds a row of it) is paid by the FX swap alone, one hop, and only while the treaty holds that frame
@@ -7983,12 +8136,132 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
         logger.error(f"[CROSS-REG 2PC] refuse-on-null: {e}")
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{e} {NO_FUNDS_MOVED}")
 
+    _expires = datetime.now(timezone.utc) + timedelta(seconds=_XREG_LEDGER_WAIT_S)
+    return await _two_phase_send(xfer_req, purse_agent, sender_did, db, attempt, {
+        "transfer_id": str(uuid.uuid4()), "expires_at": _expires.isoformat(),
+        "until": _expires.timestamp() - _XREG_REPEAT_MARGIN_S,
+        "payer": sender_did,
+        "target_teg_id": target_teg_id, "target_registry_id": target_registry_id,
+        "source_frame": local_trust_domain, "target_frame": target_trust_domain,
+    }, request=request)
+
+
+# V0689 89-NE: the ledger ends a send it was given in one of three ways; its record says which (GET /cross-teg/record/<id>, admin sign-in):
+# arrived (both sides booked) / on_its_way (debited here, the other side not confirmed yet) / open (not decided) / nothing (ended without a
+# debit) / no_record. It decides nothing after the send's end time, so "nothing" and "no_record" count only this long after it.
+_XREG_SETTLED_AFTER_S = 60
+
+
+async def ledger_record_outcome(transfer_id: str, expires_at: Optional[str]) -> str:
+    """What became of a two-phase send of ours, asked of our own ledger's record: "arrived" (the units are on both sides), "nothing_moved"
+    (the record says it ended without a debit, or there is none, and the send's end time `expires_at` is past by _XREG_SETTLED_AFTER_S), or
+    "not_known" for everything else: not decided or on its way, a ledger that has no such route (an older one), an error, no answer. One rule
+    for a repeat under the same Idempotency-Key and for the A2A sweep."""
+    try:
+        r = await _get_teg_client().get(f"{TEG_API_BASE_URL}/api/v1/cross-teg/record/{seg(transfer_id)}",
+                                        headers={"Authorization": f"Bearer {os.environ.get('TEG_ADMIN_API_KEY', '')}"}, timeout=8.0)
+        body = r.json() if r.status_code == 200 else {}
+        said = body.get("outcome") if isinstance(body, dict) and body.get("transfer_id") == transfer_id else None
+    except Exception as e:  # noqa: BLE001 — no answer is not known
+        logger.warning(f"[CROSS-REG] the ledger's record of {transfer_id} could not be read: {type(e).__name__}")
+        return "not_known"
+    if said == "arrived":
+        return "arrived"
+    if said in ("nothing", "no_record") and expires_at:
+        try:
+            ended = datetime.fromisoformat(expires_at).timestamp()
+        except (TypeError, ValueError):
+            return "not_known"
+        if datetime.now(timezone.utc).timestamp() > ended + _XREG_SETTLED_AFTER_S:
+            return "nothing_moved"
+    return "not_known"
+
+
+async def record_two_phase_success(client, headers, purse_agent, sender_did: str, receiver_did: str, amount: str,
+                                   message: Optional[str], send: dict, xfer_tx_id: str, db: AsyncSession) -> None:
+    """What a two-phase send that arrived owes beyond the units: the events (each under its own idempotency key, so doing this twice adds
+    nothing), the cross-frame notice and the balance rows. Run by the send itself, and by whoever learns later that it arrived."""
+    transfer_id, target_teg_id = send["transfer_id"], send["target_teg_id"]
+    target_registry_id = send["target_registry_id"]
+    local_trust_domain, target_trust_domain = send["source_frame"], send["target_frame"]
+    local_teg_id = _get_local_teg_id()
+    # Step 5: Emit EventStore events
+    try:
+        await _emit_cross_registry_events(sender_did, receiver_did, amount, message, transfer_id, xfer_tx_id,
+                                          local_teg_id, target_teg_id)
+    except Exception as e:
+        logger.warning(f"[CROSS-REG] EventStore event emission failed (non-fatal): {e}")
+
+    # §TRUSTWIRE (2026-09-10) — the peer-trust observation is NOT recorded here.
+    # This was the first of three hand-wired call sites and it only ever ran on the
+    # synchronous same-currency branch; `background_tasks/reactor_peer_trust_observed`
+    # now takes it from the `CrossRegistryTransferCompleted` event emitted just above,
+    # together with the async and FX paths this branch cannot see.
+
+    # Phase 7.5: emit CrossFrameTransferSettled for cross-frame 2pc so
+    # Frame A's validator sees the transfer via SF-4 broadcast.
+    # TokensTransferred is replicated to foreign_events but NOT
+    # WS-broadcast (cross_frame_replicator.CROSS_FRAME_BROADCAST_TYPES
+    # excludes it); Settled IS broadcast. Skipped for intra-frame —
+    # the local TokensTransferred is already visible to the local
+    # validator. Settled has skip_in_projection=true (audit-only)
+    # and the sender-frame CrossFrameSettledReactor's UPDATE on
+    # cross_frame_transfers is a 0-row no-op for 2pc (2pc uses the
+    # cross_teg_transfers table). Receiver-frame reactor filters
+    # source_frame != local_frame and skips.
+    if local_trust_domain != target_trust_domain:
+        try:
+            from agentvault_registry.event_emitter import get_event_emitter
+            _settled_emitter = get_event_emitter()
+            if _settled_emitter is not None:
+                # 2026-05-16: propagate the message as memo so the
+                # canary validator's memo fallback can resolve test_id
+                # when canary_xfer:<transfer_id> reverse-index hasn't
+                # been written yet (race with HTTP response). Symmetric
+                # with the async-path Settled emit in
+                # reactor_cross_frame_initiated.py.
+                _settled_emitter.emit_background(
+                    event_type="CrossFrameTransferSettled",
+                    aggregate_id=sender_did,
+                    data={
+                        "transfer_id": transfer_id,
+                        "sender_did": sender_did,
+                        "receiver_did": receiver_did,
+                        "source_frame": local_trust_domain,
+                        "target_frame": target_trust_domain,
+                        "amount": amount,
+                        "memo": message,
+                    },
+                    idempotency_key=f"settled-{transfer_id}",
+                )
+        except Exception as e:
+            logger.warning(f"[CROSS-REG 2PC] Settled emit failed (non-fatal): {e}")
+
+    # Steps 6-7: Sync sender balance + notify target registry
+    try:
+        await _sync_cross_registry_balances(
+            client, headers, purse_agent, sender_did,  # §V3: sync the PURSE's balance row
+            receiver_did, xfer_tx_id, amount, target_registry_id, db,
+        )
+    except Exception as e:
+        logger.warning(f"[CROSS-REG] Balance sync failed (non-fatal): {e}")
+
+
+async def _two_phase_send(xfer_req: CrossRegistryTransferRequest, purse_agent, sender_did: str, db: AsyncSession, attempt,
+                          send: dict, *, arrived: bool = False, request: Any = None):
+    """The two-phase rail's send to this registry's ledger, and what its answer means. `send` is all of a send that a
+    repeat of it must be the same in; an answer that is not known is kept with it (IdempotentAttempt.repeatable), so the
+    same Idempotency-Key asks the ledger about the same transfer_id again instead of starting another transfer. `arrived`: the
+    ledger's record already says that it arrived, so nothing is sent and this is its success."""
+    transfer_id = send["transfer_id"]
+    target_teg_id, target_registry_id = send["target_teg_id"], send["target_registry_id"]
+    local_trust_domain, target_trust_domain = send["source_frame"], send["target_frame"]
+
     # Step 2: Get TEG auth token
     teg_token = await get_teg_token_for_agent(purse_agent.id, sender_did,  # §V3: cache-key on the purse
                                               purpose=_own_act_purpose(request, purse_agent))
 
     # Step 3: Build cross-TEG transfer request
-    transfer_id = str(uuid.uuid4())
     local_teg_id = _get_local_teg_id()
     local_registry_id = _get_local_registry_id()
 
@@ -8011,7 +8284,7 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
         # (verified above), so _local_frame_currency() is the one true currency of the
         # move. Hardcoding 'AVT' here mislabeled every BVT/JDAY cross-registry leg. (#26)
         "currency": _local_frame_currency(),
-        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+        "expires_at": send["expires_at"],
         # OWL-BRIDGE R2: Required by CrossTEGTransferRequest Pydantic model
         "authorization_token": _extract_bearer_token(teg_token),  # Resolved auth token
         "idempotency_key": transfer_id,    # UUID ensures retry safety
@@ -8022,7 +8295,16 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
     # Step 4: Proxy to TEG cross-teg/transfer (with retry for transient failures)
     # §REPATLANE (V0603): whether any attempt may have reached the TEG's 2PC (a 5xx, or a connection that was made and
     # then lost). Only while none did may a refusal below say that nothing moved.
-    _maybe_reached = False
+    # (a repeat starts with an attempt that may have reached it: the earlier one)
+    _maybe_reached = getattr(attempt, "repeat", None) is not None
+    attempt.repeatable = send
+
+    def _lost(why: str) -> HTTPException:
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Cross-registry transfer service unavailable {OUTCOME_UNKNOWN}: {why} (transfer_id={transfer_id}). "
+                   f"Do not send it again another way.")
+
     attempt.mark_dispatched()
     async with httpx.AsyncClient(verify=get_httpx_verify()) as client:
         try:
@@ -8032,7 +8314,9 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
             import asyncio as _asyncio, random as _random
             response = None
             _max_retries = 2
-            for _attempt in range(1, _max_retries + 1):
+            if arrived:     # what the ledger's own 200 says: its transaction hash is the transfer_id
+                response = httpx.Response(200, json={"success": True, "transaction_hash": transfer_id})
+            for _attempt in (() if arrived else range(1, _max_retries + 1)):
                 try:
                     response = await client.post(
                         f"{TEG_API_BASE_URL}/api/v1/cross-teg/transfer",
@@ -8074,70 +8358,9 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
                 data = response.json()
                 xfer_tx_id = data.get("transaction_hash") or transfer_id
 
-                # Step 5: Emit EventStore events
-                try:
-                    await _emit_cross_registry_events(
-                        sender_did, xfer_req.receiver_did, xfer_req.amount,
-                        xfer_req.message, transfer_id, xfer_tx_id,
-                        local_teg_id, target_teg_id,
-                    )
-                except Exception as e:
-                    logger.warning(f"[CROSS-REG] EventStore event emission failed (non-fatal): {e}")
-
-                # §TRUSTWIRE (2026-09-10) — the peer-trust observation is NOT recorded here.
-                # This was the first of three hand-wired call sites and it only ever ran on the
-                # synchronous same-currency branch; `background_tasks/reactor_peer_trust_observed`
-                # now takes it from the `CrossRegistryTransferCompleted` event emitted just above,
-                # together with the async and FX paths this branch cannot see.
-
-                # Phase 7.5: emit CrossFrameTransferSettled for cross-frame 2pc so
-                # Frame A's validator sees the transfer via SF-4 broadcast.
-                # TokensTransferred is replicated to foreign_events but NOT
-                # WS-broadcast (cross_frame_replicator.CROSS_FRAME_BROADCAST_TYPES
-                # excludes it); Settled IS broadcast. Skipped for intra-frame —
-                # the local TokensTransferred is already visible to the local
-                # validator. Settled has skip_in_projection=true (audit-only)
-                # and the sender-frame CrossFrameSettledReactor's UPDATE on
-                # cross_frame_transfers is a 0-row no-op for 2pc (2pc uses the
-                # cross_teg_transfers table). Receiver-frame reactor filters
-                # source_frame != local_frame and skips.
-                if local_trust_domain != target_trust_domain:
-                    try:
-                        from agentvault_registry.event_emitter import get_event_emitter
-                        _settled_emitter = get_event_emitter()
-                        if _settled_emitter is not None:
-                            # 2026-05-16: propagate xfer_req.message as memo so the
-                            # canary validator's memo fallback can resolve test_id
-                            # when canary_xfer:<transfer_id> reverse-index hasn't
-                            # been written yet (race with HTTP response). Symmetric
-                            # with the async-path Settled emit in
-                            # reactor_cross_frame_initiated.py.
-                            _settled_emitter.emit_background(
-                                event_type="CrossFrameTransferSettled",
-                                aggregate_id=sender_did,
-                                data={
-                                    "transfer_id": transfer_id,
-                                    "sender_did": sender_did,
-                                    "receiver_did": xfer_req.receiver_did,
-                                    "source_frame": local_trust_domain,
-                                    "target_frame": target_trust_domain,
-                                    "amount": xfer_req.amount,
-                                    "memo": xfer_req.message,
-                                },
-                                idempotency_key=f"settled-{transfer_id}",
-                            )
-                    except Exception as e:
-                        logger.warning(f"[CROSS-REG 2PC] Settled emit failed (non-fatal): {e}")
-
-                # Steps 6-7: Sync sender balance + notify target registry
-                try:
-                    await _sync_cross_registry_balances(
-                        client, headers, purse_agent, sender_did,  # §V3: sync the PURSE's balance row
-                        xfer_req.receiver_did, xfer_tx_id, xfer_req.amount,
-                        target_registry_id, db,
-                    )
-                except Exception as e:
-                    logger.warning(f"[CROSS-REG] Balance sync failed (non-fatal): {e}")
+                await record_two_phase_success(
+                    client, headers, purse_agent, sender_did, xfer_req.receiver_did, xfer_req.amount, xfer_req.message, send,
+                    xfer_tx_id, db)
 
                 logger.info(
                     f"[CROSS-REG TRANSFER] SUCCESS: {xfer_req.amount} AVT "
@@ -8172,29 +8395,35 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
                 logger.error(f"[CROSS-REG] TEG rejected transfer: {error_msg}")
                 if "cross_teg_partner_refused" in str(error_msg):
                     _forget_partner(target_teg_id)   # the TEG holds no such partner: the next transfer adds it again
-                # §REPATLANE (V0603): the coordinator answers these two only after it aborted the transfer_id cleanly
+                # §REPATLANE (V0603): the coordinator answers these only after it aborted the transfer_id cleanly
                 # (its replay guard makes the answer this transfer_id's own), so the failed answer says nothing moved;
                 # every other refusal (a partial commit, a timeout, an unexpected error) may have moved money
+                # V0689 89-NT: and is therefore never "failed", which a caller reads as free to send again another way: it is not known
                 if not _maybe_reached and any(str(error_msg).startswith(_m) for _m in _TEG_CLEAN_ABORTS):
                     error_msg = f"{error_msg} {NO_FUNDS_MOVED}"
-                return CrossRegistryTransferResponse(
-                    transfer_id=transfer_id,
-                    status="failed",
-                    sender_did=sender_did,
-                    receiver_did=xfer_req.receiver_did,
-                    amount=xfer_req.amount,
-                    source_teg=local_teg_id,
-                    target_teg=target_teg_id,
-                    error_message=error_msg,
-                    timestamp=datetime.now(timezone.utc).isoformat()
-                )
+                    return CrossRegistryTransferResponse(
+                        transfer_id=transfer_id,
+                        status="failed",
+                        sender_did=sender_did,
+                        receiver_did=xfer_req.receiver_did,
+                        amount=xfer_req.amount,
+                        source_teg=local_teg_id,
+                        target_teg=target_teg_id,
+                        error_message=error_msg,
+                        timestamp=datetime.now(timezone.utc).isoformat()
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=f"Cross-registry transfer {OUTCOME_UNKNOWN}: the ledger could not say whether it went through "
+                           f"(transfer_id={transfer_id}). Do not send it again another way.")
             elif response.status_code == 401:
                 _teg_token_cache.pop(purse_agent.id, None)  # §V3: evict the purse's cached token
                 # §REPATLANE (V0603): the TEG refused before its 2PC; nothing moved unless an earlier attempt reached it
+                if _maybe_reached:
+                    raise _lost("the ledger refused this registry's sign-in after an attempt that may have reached it")
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="TEG authentication failed for cross-registry transfer"
-                           + ("" if _maybe_reached else f" {NO_FUNDS_MOVED}")
+                    detail=f"TEG authentication failed for cross-registry transfer {NO_FUNDS_MOVED}"
                 )
             elif response.status_code == 402:
                 # §AGORASIM-2 (2026-09-22): the TEG refused a sender that cannot pay. That is the sender's state, not an
@@ -8229,6 +8458,9 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
                     f"[CROSS-REG] TEG cross-teg/transfer failed: "
                     f"{response.status_code} - {response.text[:300]}"
                 )
+                # V0689 89-NT: a 5xx can follow a commit: it says nothing about the units
+                if _maybe_reached or response.status_code >= 500:
+                    raise _lost("the ledger did not say whether it went through")
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="Cross-registry transfer service unavailable"
@@ -8237,9 +8469,11 @@ async def _cross_registry_transfer_run(xfer_req: CrossRegistryTransferRequest, r
         except httpx.RequestError as e:
             logger.error(f"[CROSS-REG] TEG connection error: {e}")
             # §REPATLANE (V0603): only when no attempt's connection was ever made did nothing move
+            if _maybe_reached:
+                raise _lost("the ledger did not answer")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="TEG cross-transfer service unreachable" + ("" if _maybe_reached else f" {NO_FUNDS_MOVED}")
+                detail=f"TEG cross-transfer service unreachable {NO_FUNDS_MOVED}"
             )
 
 
@@ -9250,7 +9484,7 @@ async def _fx_route_hop_execute_inner(
             receiver_did=final_receiver_did, memo=deposit_reference(memo))
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail=(f"FX route: egress delegation to {gd_reg} failed post-conversion; "
-                                    f"{fx_credited} {dest_ccy} parked at {gd_router} (route_id={route_id})"))
+                                    f"{fx_credited} {dest_ccy} parked at {gd_router} (route_id={route_id}). It is delivered from there: do not send it again"))
     hops = [{"role": "fxcore", "frame": local_ccy, "event": "FxSwapSettled",
              "ccy": f"{local_ccy}->{dest_ccy}", "swap_id": fx_swap_id,
              "amount_in": amount, "credited": fx_credited}] + onward.get("hops", [])
@@ -9453,7 +9687,7 @@ async def _fx_route_origin(db: AsyncSession, current_agent: "models.Agent",
                 refund_dest = "?"
         _ingress_hop = {"role": "ingress", "frame": local_ccy, "event": "TokensTransferred", "ccy": local_ccy,
                         "tid": ing_tx, "amount_in": amount, "credited": ing_credited}
-        _why = str((onward or {}).get("detail") or "gateway unreachable")[:300]
+        _why = str((onward or {}).get("detail") or "gateway unreachable")[:400]   # V0689 89-MW: the sentence's end says what to do
         # NOT_DELIVERED is relayed only when the gateway said it beside its refund: the payment reached nobody
         _undelivered = bool((onward or {}).get("not_delivered"))
         # §REPATLANE-4 (V0606, the fee back after a refund): a payment the gateway returned, having reached nobody,
@@ -9672,7 +9906,7 @@ async def _fx_route_origin_reserve(
                        gd_reg, _st, _fx_egress_breaker_threshold())
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail=(f"FX route egress to {gd_reg} failed post-conversion; "
-                                    f"{fx_credited} {dest_ccy} parked at {gd_router} (route_id={route_id})"))
+                                    f"{fx_credited} {dest_ccy} parked at {gd_router} (route_id={route_id}). It is delivered from there: do not send it again"))
 
     # §FXEGRESS — a settled egress clears the streak, so a gateway that recovers resumes
     # immediately and no operator action is needed.

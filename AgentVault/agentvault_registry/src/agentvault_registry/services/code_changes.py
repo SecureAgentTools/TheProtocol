@@ -1377,8 +1377,9 @@ class DbStore:
         from .code_authority import require_governing_async
         await require_governing_async(self.db)
 
-    def __init__(self, db: Any, agent: Any = None) -> None:
+    def __init__(self, db: Any, agent: Any = None, request: Any = None) -> None:
         self.db, self.agent = db, agent
+        self.request = request      # 89-LH: a bounty's post reads the permit the request presented
         self._agent_names: Dict[str, Optional[str]] = {}     # V0665: remembered for this request (a miss is remembered too)
         self._agent_gone: Dict[str, bool] = {}
         self._dev_names: Dict[int, Optional[str]] = {}
@@ -1470,7 +1471,7 @@ class DbStore:
         await self.check_governing()     # V0666: the governing registry only (services/code_authority)
         from ..routers.guild import OrderPostIn, post_order
         out = await post_order(OrderPostIn(title=title, spec=spec, bounty=bounty, currency=currency),
-                               agent=self.agent, db=self.db)
+                               agent=self.agent, db=self.db, request=self.request)
         return out["order_id"]
 
     async def settle_order(self, oid: str, *, actor: str) -> Dict[str, Any]:
@@ -1885,5 +1886,5 @@ class DbStore:
         return dt.datetime.now(dt.timezone.utc)
 
 
-def store_for(db: Any, agent: Any = None) -> DbStore:
-    return DbStore(db, agent)
+def store_for(db: Any, agent: Any = None, request: Any = None) -> DbStore:
+    return DbStore(db, agent, request)

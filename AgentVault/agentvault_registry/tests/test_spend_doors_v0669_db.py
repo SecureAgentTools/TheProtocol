@@ -8,7 +8,8 @@ routes' own functions (asyncpg).
   2. POST /api/v1/workflow-templates/{tid}/purchase (services/workflow_templates.py::Library.purchase, DbStore.spend_check): the
      buyer's policy, a first-attempt gate before the purchase's record exists, so a refusal leaves no record.
   3. POST /api/v1/contracts/{cid}/accept (routers/contracts.py::_do_accept): the escrow draws on the CLIENT at the provider's
-     accept, so the client's policy, after the claim and right before the escrow; a refusal unwinds the claim and says why.
+     accept. 89-LH: the amount was asked when the offer was made (contracts_v2.mint_contract); the accept asks only what
+     the client's policy says about this receiver, before anything is claimed.
 
 Each door: a capped agent above its cap is refused 403 before the escrow; within its cap it goes through (the control); with
 no policy it is unchanged; with AGENT_RBAC_MODE=off it is byte-inert. The escrow's legs are recorded, every row is real SQL.
@@ -67,6 +68,12 @@ async def world(monkeypatch):
         await c.execute(text("ALTER TABLE contract_milestones ALTER COLUMN status SET DEFAULT 'pending'"))
         for ddl in WORKFLOW_DDL:
             await c.execute(text(ddl))
+        # the table migration 0118 creates (no ORM model): the offers' list reads a client's record from it
+        await c.execute(text(
+            "CREATE TABLE IF NOT EXISTS guild_travel_credentials (id VARCHAR(40) PRIMARY KEY, order_id VARCHAR(40) NOT NULL, "
+            "host_registry VARCHAR(300) NOT NULL, worker_did VARCHAR(120) NOT NULL, poster_did VARCHAR(120) NOT NULL, stars INTEGER, "
+            "bounty NUMERIC(30, 10), currency VARCHAR(12), bundle JSONB NOT NULL, pubkey_id VARCHAR(32), "
+            "verified BOOLEAN NOT NULL DEFAULT FALSE, received_at TIMESTAMPTZ NOT NULL DEFAULT now())"))
     maker = async_sessionmaker(engine, expire_on_commit=False)
     then = NOW - dt.timedelta(days=60)
     async with maker() as s:
@@ -432,19 +439,31 @@ async def _accept(maker, cid, monkeypatch):
                                        db=s, current_agent=provider)
 
 
-async def test_a_capped_client_is_not_drawn_on_above_its_cap_and_the_contract_stays_offered(world, money, monkeypatch):
-    """RED before: the provider's accept escrowed 20 of the client's units with the client capped at 10."""
+async def test_the_accept_does_not_ask_the_amount_a_second_time(world, money, monkeypatch):
+    """89-LH: the amount counts once, when the offer is made (a day's limit counts commitments, routers/contracts_v2.py::
+    mint_contract); the accept asks only whether the client may commit units to this receiver."""
     monkeypatch.setenv("AGENT_RBAC_MODE", "enforce")
     await _cap(world, "did:theprotocol:buyer-0669", 10)
-    await _contract(world, "ctr_a", 20)
+    await _contract(world, "ctr_a", 20)                  # an offer that stands: its amount was asked when it was made
+    await _accept(world, "ctr_a", monkeypatch)
+    assert [d[:2] for d in money.deposits] == [("did:theprotocol:buyer-0669", Decimal("20"))]
+
+
+async def test_a_client_that_allows_other_receivers_only_is_not_drawn_on_and_the_offer_stays(world, money, monkeypatch):
+    """The provider is told no more than that the client cannot."""
+    monkeypatch.setenv("AGENT_RBAC_MODE", "enforce")
+    async with world() as s:
+        await s.execute(text("INSERT INTO agent_spend_policies (agent_did, counterparty_mode, counterparty_allow) "
+                             "VALUES ('did:theprotocol:buyer-0669', 'allowlist', ARRAY['did:theprotocol:author-0669'])"))
+        await s.commit()
+    await _contract(world, "ctr_a", 4)
     with pytest.raises(HTTPException) as e:
         await _accept(world, "ctr_a", monkeypatch)
-    assert e.value.status_code == 403 and "Agent spend policy violation" in str(e.value.detail), e.value.detail
+    assert (e.value.status_code, e.value.detail) == (403, "The client cannot commit units to this provider.")
     assert money.deposits == []
     assert await _count(world, "SELECT status FROM contracts WHERE id = 'ctr_a'") == "offered"
     assert await _count(world, "SELECT provider_did FROM contracts WHERE id = 'ctr_a'") is None
-    trail = await _count(world, "SELECT string_agg(event_type, ',' ORDER BY seq) FROM contract_events WHERE contract_id = 'ctr_a'")
-    assert trail == "agreed,spend_refused", trail                     # the claim, then why it was unwound
+    assert await _count(world, "SELECT count(*) FROM contract_events WHERE contract_id = 'ctr_a'") == 0     # nothing was claimed
 
 
 async def test_control_within_the_clients_cap_the_accept_escrows_once(world, money, monkeypatch):

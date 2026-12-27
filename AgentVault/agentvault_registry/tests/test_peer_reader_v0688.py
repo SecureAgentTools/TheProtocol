@@ -468,7 +468,7 @@ def test_every_class_has_a_cap_or_a_page_and_a_total_time_and_says_where_they_co
     for name, spec in peer_reader.CLASSES.items():
         assert spec.total_seconds > 0 and spec.reads and spec.derivation, name
         assert spec.max_bytes is None or spec.max_bytes > 0, name
-    assert [n for n, s in peer_reader.CLASSES.items() if s.max_bytes is None] == ["D2"]
+    assert [n for n, s in peer_reader.CLASSES.items() if s.max_bytes is None] == ["D2", "R1"]     # derived per page
     for name, page in peer_reader.PAGES.items():
         assert page.per_item > 0 and (page.items is None or page.items > 0) and page.derivation, name
 

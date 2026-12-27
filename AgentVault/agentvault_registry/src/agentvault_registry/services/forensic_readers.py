@@ -98,6 +98,27 @@ class FrameReaders:
             raise ReadFailed("the TEG's list of arrivals reached its cap: narrow the window")
         return list(got.get("arrived") or [])
 
+    async def cross_fee_rule(self, timeout: Optional[float] = None) -> Dict[str, Any]:
+        """(89-PF) The fee this frame's TEG takes from a credit that arrives from another registry, as the TEG states it: {rate_pct, places,
+        rounding}. A failed or unreadable answer raises ReadFailed: a rule nobody could read is not a rule of zero."""
+        self.calls += 1
+        url = f"{self.teg.base_url}{self.teg.api_prefix}/admin/forensics/cross-fee-rule"
+        headers = {"Authorization": f"Bearer {os.getenv('TEG_ADMIN_API_KEY', '')}"}
+        try:
+            client = self._http or self.teg._client
+            r = await client.get(url, headers=headers, timeout=TEG_TIMEOUT if timeout is None else max(0.5, min(TEG_TIMEOUT, float(timeout))))
+        except httpx.HTTPError as e:
+            raise ReadFailed(f"the TEG did not answer ({type(e).__name__})") from e
+        if r.status_code != 200:
+            raise ReadFailed(f"the TEG answered HTTP {r.status_code}")
+        try:
+            got = r.json() or {}
+        except ValueError as e:
+            raise ReadFailed("the TEG answered no JSON") from e
+        if not isinstance(got, dict) or not {"rate_pct", "places", "rounding"} <= set(got):
+            raise ReadFailed("the TEG's answer holds no fee rule")
+        return {k: got[k] for k in ("rate_pct", "places", "rounding")}
+
     async def arrived_page(self, *, receiver: str, since: Optional[datetime], until: Optional[datetime], ref: str, senders: List[str],
                            after: str = "", timeout: Optional[float] = None) -> Tuple[List[Dict[str, Any]], bool]:
         """(F8) One page of the rows that arrived at `receiver` under one reference from `senders`, in transfer id order, starting after

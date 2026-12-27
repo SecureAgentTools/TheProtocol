@@ -36,6 +36,7 @@ from ..background_tasks.canary_rebalancer import (
 )
 from ..database import get_db
 from ..es_ssl_helper import get_httpx_verify
+from ..core import unread
 
 logger = logging.getLogger(__name__)
 
@@ -62,18 +63,8 @@ REBALANCER_EVENT_TYPES = (
 # Prometheus helpers
 # ---------------------------------------------------------------------------
 
-async def _prom_instant(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
-    try:
-        r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query}, timeout=4.0)
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        if data.get("status") != "success":
-            return []
-        return data.get("data", {}).get("result", []) or []
-    except Exception as e:
-        logger.debug(f"[CanaryRebalancerAdmin] prom query failed: {e}")
-        return []
+async def _prom_instant(client: httpx.AsyncClient, query: str) -> Optional[List[Dict[str, Any]]]:
+    return await unread.prom_instant(client, PROMETHEUS_URL, query)
 
 
 def _sum_value(result: List[Dict[str, Any]]) -> float:
@@ -123,13 +114,13 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             _prom_instant(client, errors_by_home_q),
         )
 
-    cycles_24h = int(_sum_value(cyc))
-    funded_24h = int(_sum_value(fnd))
-    errors_24h = int(_sum_value(err))
-    avt_disbursed_24h = _sum_value(disb)
-
-    funded_by_home = {k: int(v) for k, v in _sum_by(fnd_by_home, "home_kind").items()}
-    errors_by_home = {k: int(v) for k, v in _sum_by(err_by_home, "home_kind").items()}
+    # None: that query was not answered
+    cycles_24h = unread.when_read(cyc, lambda r: int(_sum_value(r)))
+    funded_24h = unread.when_read(fnd, lambda r: int(_sum_value(r)))
+    errors_24h = unread.when_read(err, lambda r: int(_sum_value(r)))
+    avt_disbursed_24h = unread.when_read(disb, _sum_value)
+    funded_by_home = unread.when_read(fnd_by_home, lambda r: {k: int(v) for k, v in _sum_by(r, "home_kind").items()})
+    errors_by_home = unread.when_read(err_by_home, lambda r: {k: int(v) for k, v in _sum_by(r, "home_kind").items()})
 
     # Per-agent: canary_agents JOIN live state cache.
     agents_q = await db.execute(
@@ -172,12 +163,12 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             "state": state,
         })
 
-    return {
+    return unread.named({
         "summary": {
             "cycles_24h": cycles_24h,
             "funded_24h": funded_24h,
             "errors_24h": errors_24h,
-            "avt_disbursed_24h": str(int(avt_disbursed_24h)) if avt_disbursed_24h else "0",
+            "avt_disbursed_24h": None if avt_disbursed_24h is None else str(int(avt_disbursed_24h)),
             "agents_active": len(agents),
             "agents_under_floor": agents_under_floor,
         },
@@ -188,28 +179,17 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
         "config": get_runtime_config(),
         "per_agent": per_agent,
         "snapshot_iso": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    }
+    }, prometheus=[cyc, fnd, err, disb, fnd_by_home, err_by_home])
 
 
 # ---------------------------------------------------------------------------
 # EventStore feed
 # ---------------------------------------------------------------------------
 
-async def _es_fetch_type(client: httpx.AsyncClient, event_type: str, limit: int) -> List[Dict[str, Any]]:
+async def _es_fetch_type(client: httpx.AsyncClient, event_type: str, limit: int) -> Optional[List[Dict[str, Any]]]:
     headers = {"X-Internal-Key": EVENT_STORE_INTERNAL_KEY} if EVENT_STORE_INTERNAL_KEY else {}
-    try:
-        r = await client.get(
-            f"{EVENT_STORE_URL}/api/v1/events/",
-            params={"event_type": event_type, "limit": limit},
-            headers=headers,
-            timeout=4.0,
-        )
-        if r.status_code != 200:
-            return []
-        return r.json() or []
-    except Exception as e:
-        logger.debug(f"[CanaryRebalancerAdmin] EventStore fetch {event_type} failed: {e}")
-        return []
+    return await unread.event_list(client, f"{EVENT_STORE_URL}/api/v1/events/",
+                                   params={"event_type": event_type, "limit": limit}, headers=headers, timeout=4.0)
 
 
 def _flatten_event(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -270,27 +250,26 @@ async def events_endpoint(
             _es_fetch_type(client, et, per_type_limit) for et in REBALANCER_EVENT_TYPES
         ])
 
-    merged: List[Dict[str, Any]] = []
-    for raw_list in fetches:
-        for raw in raw_list:
-            merged.append(_flatten_event(raw))
+    raw = unread.merged(fetches)   # None: no event type could be read
+    events = None
+    if raw is not None:
+        merged = [_flatten_event(r) for r in raw]
+        if agent_did:
+            merged = [e for e in merged if e.get("agent_did") == agent_did]
+        if action:
+            merged = [e for e in merged if e.get("action") == action]
+        if home_kind:
+            merged = [e for e in merged if e.get("home_kind") == home_kind]
+        merged.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
+        events = merged[:limit]
 
-    if agent_did:
-        merged = [e for e in merged if e.get("agent_did") == agent_did]
-    if action:
-        merged = [e for e in merged if e.get("action") == action]
-    if home_kind:
-        merged = [e for e in merged if e.get("home_kind") == home_kind]
-
-    merged.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
-
-    return {
-        "events": merged[:limit],
-        "total_returned": min(len(merged), limit),
+    return unread.named({
+        "events": events,
+        "total_returned": None if events is None else len(events),
         "filters_applied": {
             "agent_did": agent_did,
             "action": action,
             "home_kind": home_kind,
             "limit": limit,
         },
-    }
+    }, event_store=fetches)

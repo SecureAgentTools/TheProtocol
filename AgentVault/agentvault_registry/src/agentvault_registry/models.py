@@ -2776,6 +2776,18 @@ class AgentSpendPolicy(Base):
         return f"<AgentSpendPolicy(agent_did='{self.agent_did}', per_tx={self.max_per_tx}, per_day={self.max_per_day})>"
 
 
+class AgentSpendAdmitted(Base):
+    """89-LH (mig 0337): a payment that passed the spend gate, for an agent whose policy bounds the day. `max_per_day` is read from
+    these rows of the last 24 hours; a payment that is proven to have moved nothing takes its row away (services/spend_taken)."""
+    __tablename__ = "agent_spend_admitted"
+    __table_args__ = (Index("ix_agent_spend_admitted_agent_at", "agent_did", "admitted_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    agent_did: Mapped[str] = mapped_column(String, ForeignKey("agents.did", ondelete="CASCADE"), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(36, 18), nullable=False)
+    admitted_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 
 class AgentStatusLine(Base):
     """V0650 (a) (mig 0199): an agent's one-line status, set by the agent and expiring on its own. A line past
@@ -4713,6 +4725,11 @@ class A2APaymentAuthorization(Base):
     cross_root: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
     fx_route_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     fx_transaction_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    # 89-LH: the mandate and the permit the payment was authorized under, and why it ended when its payer can no longer pay
+    mandate_id: Mapped[Optional[str]] = mapped_column(String(44), nullable=True)
+    permit_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    end_reason: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    purse_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=False)   # 89-LH: the wallet that pays, where it is not the caller's own
 
     # Timestamps
     created_at: Mapped[datetime.datetime] = mapped_column(
@@ -5968,6 +5985,12 @@ class ExchangeOrder(Base):
     display_qty: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     ttl_expires_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     reject_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # 89-PF (migration 0336): the account that paid for a passport buy when it is not the buyer (a walletless subagent's holder); NULL: the buyer paid
+    payer_did: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    # 89-LH: the most a stop order may reserve when it fires, and the agent that asked the spend gate for it
+    admitted_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(36, 18), nullable=True)
+    admitted_agent_did: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    admitted_permit_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)   # the permit it was armed under
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -6514,6 +6537,10 @@ class Contract(Base):
     # V0688 87-TC (migration 0331): the treaty a contract was accepted under, {home_root, host_root, treaty, governing_policy}, written by the accept that kept
     # room for its milestones on the provider's ledger (services/contract_cross_root); NULL on every other contract
     cross_root: Mapped[Optional[dict]] = mapped_column(PG_JSONB(none_as_null=True), nullable=True)
+    # V0689 89-OC (mig 0338): the chat its card stands in (the room its offer named, else the two sides' direct chat) and the card
+    announce_conversation_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="SET NULL", name="fk_contracts_announce_conversation_id"), nullable=True)
+    announce_message_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     agreed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -6522,6 +6549,10 @@ class Contract(Base):
     # V0677 77-R1 (0262): the related-party answer recorded at the accept (services/related_party.py), and what it rested on
     party_relation: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
     party_relation_basis: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+    # 89-LH (0337): the mandate and the permit the offer was made under; revoking either ends it while it is only an offer
+    mandate_id: Mapped[Optional[str]] = mapped_column(String(44), nullable=True)
+    permit_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    hand_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)   # 89-LH: a hand that made the offer for the client
 
 
 class ContractMilestone(Base):

@@ -8,8 +8,9 @@ Behavior:
 - No key provided → (None, None) → caller proceeds normally (no dedup)
 - Key exists, same body hash → returns cached response → caller returns it directly
 - Key exists, DIFFERENT body hash → raises IdempotencyError → caller raises 422
-- Redis unavailable → fail-open (caller proceeds normally) — sandbox-friendly,
-  matches the existing bundles pattern.
+- No store (REDIS_URL unset) → the caller proceeds normally — sandbox-friendly.
+- A store that cannot keep the key just now → the request is NOT carried out (V0689
+  89-NT): the durable copy's record answers, else 503.
 
 TTL: 24h by default (Stripe convention), configurable via env.
 
@@ -258,6 +259,8 @@ async def _durable(op: str, call):
 
 async def _put_back(redis, ck: str, record: dict, left_s: float) -> None:
     """The durable record back into Redis for the rest of its life (best effort: the copy answers again otherwise)."""
+    if redis is None:
+        return
     try:
         await redis.set(ck, json.dumps(record, default=str), ex=max(1, int(left_s)))
     except Exception as e:  # noqa: BLE001
@@ -324,19 +327,22 @@ async def idempotency_lookup(
                                     HTTPException(422, error) (the in-flight message
                                     tells the client to retry shortly).
 
-    Fail-open on Redis errors / no Redis (matches bundles service behavior —
-    sandboxes often run without Redis). No key → no dedup (Stripe opt-in).
+    A registry without a store (no REDIS_URL; sandboxes often run so) keeps no key and the request runs. V0689 89-NT: where there is a
+    store and it cannot keep this key, the request is not carried out (_without_store: 503, or what the durable copy kept). No key → no
+    dedup (Stripe opt-in).
     """
     if not idempotency_key:
         return None, None
     _caller(principal)
+    bh = _record_hash(principal, body)
+    held = False       # another request holds the key
+    redis = claim = ck = None
     try:
         from agentvault_registry.background_tasks.leader import get_redis
         redis = await get_redis()
         if redis is None:
-            return None, None
+            return (None, None) if not _has_store() else await _lookup_without_store(scope, idempotency_key, principal, bh)
         ck = _cache_key(scope, idempotency_key, principal)
-        bh = _record_hash(principal, body)
         _mismatch = _mismatch_message(idempotency_key)
         # Atomic claim. Winner writes a PENDING placeholder (carries body_hash so a
         # different-body collision is caught even while in-flight). NX guarantees
@@ -350,6 +356,7 @@ async def idempotency_lookup(
 
         # Lost the claim — another request owns this key. Replay its result, or
         # wait (bounded) if it is still executing.
+        held = True
         deadline = time.monotonic() + IDEMPOTENCY_INFLIGHT_WAIT_SECONDS
         while True:
             cached_raw = await redis.get(ck)
@@ -369,9 +376,17 @@ async def idempotency_lookup(
             if time.monotonic() >= deadline:
                 return None, unresolved_claim_message(idempotency_key, await _claim_seconds_left(redis, ck))
             await asyncio.sleep(IDEMPOTENCY_INFLIGHT_POLL_SECONDS)
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.warning(f"[idempotency] lookup failed (fail-open): {e}")
-        return None, None
+        logger.warning(f"[idempotency] lookup failed: {e}")
+        if not _has_store():
+            return None, None
+        if held:      # never run past a key another request holds
+            raise HTTPException(status_code=503, detail=_store_unreadable_message(idempotency_key))
+        if redis is not None and claim is not None:
+            await _take_back(redis, ck, claim)
+        return await _lookup_without_store(scope, idempotency_key, principal, bh)
 
 
 async def idempotency_answer(
@@ -409,6 +424,48 @@ async def idempotency_answer(
     except Exception as e:  # noqa: BLE001 — no answer read is no answer: the route checks as before
         logger.warning(f"[idempotency] answer read failed ({type(e).__name__}); the route checks as before")
         return None
+
+
+def _has_store() -> bool:
+    """This registry is set up with a store (background_tasks/leader.get_redis). Without one no key is kept and a request runs unkeyed."""
+    return bool(os.getenv("REDIS_URL"))
+
+
+def _store_away_message(idempotency_key: str, copy_read: bool) -> str:
+    if copy_read:      # neither "(no funds moved)" nor "(outcome not known)": the caller keeps the key, and the next press finds any earlier one
+        return f"This request was not sent, because its key could not be kept. Press again in a minute, it counts once {_NOT_SENT}."
+    return (f"The idempotency store cannot keep the Idempotency-Key '{idempotency_key}' just now, so this request was not sent, and what "
+            f"became of an earlier request under this key cannot be read {_OUTCOME_UNKNOWN}. Send the same request again shortly.")
+
+
+async def _without_store(scope: str, idempotency_key: str, principal: str) -> dict:
+    """V0689 89-NT: the registry has a store and it cannot keep this key just now. The request is not carried out: run without its key,
+    a second press could not be told from the first and would pay again. Returns the record the durable copy holds for the key, which
+    then answers. Otherwise 503, in words that follow the copy: nothing there, "(not sent)"; not readable, "(outcome not known)"."""
+    from . import durable
+    rec, read = None, False
+    if durable.enabled():
+        try:
+            rec = await durable.get(scope, _durable_key(idempotency_key, principal), unscoped_key=idempotency_key)
+            read = True
+        except Exception as e:  # noqa: BLE001
+            durable.count("read", "error")
+            logger.warning(f"[idempotency] neither the store nor its copy could be read ({type(e).__name__}: {e})")
+    if rec is not None:
+        return rec
+    raise HTTPException(status_code=503, detail=_store_away_message(idempotency_key, read), headers={"Retry-After": "5"})
+
+
+async def _lookup_without_store(scope: str, idempotency_key: str, principal: str, bh: str) -> Tuple[Optional[dict], Optional[str]]:
+    """idempotency_lookup's answer while the store cannot keep the key (_without_store)."""
+    rec = await _without_store(scope, idempotency_key, principal)
+    if rec.get("unscoped"):
+        return None, unscoped_record_message(idempotency_key)
+    if rec.get("body_hash") != bh:
+        return None, _mismatch_message(idempotency_key)
+    if rec.get("state") == "answer":
+        return rec.get("payload"), None
+    return None, unresolved_claim_message(idempotency_key, None)
 
 
 async def _legacy_from_durable(redis, ck: str, claim: str, rec: dict, bh: str, idempotency_key: str,
@@ -470,7 +527,7 @@ async def idempotency_store(
     try:
         from agentvault_registry.background_tasks.leader import get_redis
         redis = await get_redis()
-        if redis is None:
+        if redis is None and not _has_store():
             return
 
         # §pass57.5: type-aware serialization. Order matters — check dict FIRST
@@ -505,11 +562,12 @@ async def idempotency_store(
             {"body_hash": bh, "response": redacted},
             default=str,
         )
-        await redis.set(
-            _cache_key(scope, idempotency_key, principal),
-            payload,
-            ex=IDEMPOTENCY_TTL_SECONDS,
-        )
+        if redis is not None:      # V0689 89-NT: with the store away the durable copy below still takes the answer
+            await redis.set(
+                _cache_key(scope, idempotency_key, principal),
+                payload,
+                ex=IDEMPOTENCY_TTL_SECONDS,
+            )
     except Exception as e:
         logger.warning(f"[idempotency] store failed (non-fatal): {e}")
     if redacted is None:
@@ -546,6 +604,7 @@ REPLAYED_HEADER = "Idempotent-Replayed"
 # that these are the same text)
 _OUTCOME_UNKNOWN = "(outcome not known)"
 _NO_FUNDS_MOVED = "(no funds moved)"
+_NOT_SENT = "(not sent)"
 
 _CLAIM_LUA = """
 if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', ARGV[2]) then
@@ -554,6 +613,27 @@ if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', ARGV[2]) then
 end
 return 0
 """
+
+
+# V0689 89-NT: a kept error that names a send to repeat becomes this request's claim, if it is still the one that was read
+_REPEAT_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+  redis.call('SET', KEYS[2], ARGV[4], 'EX', ARGV[5])
+  return 1
+end
+return 0
+"""
+
+
+def _repeat_of(err: Any) -> Optional[dict]:
+    """The two-phase send a kept error names, else None. A request under the key takes such an answer over: the endpoint sends it
+    again while it still may ("until"), and afterwards asks the ledger's record what became of it (V0689 89-NE)."""
+    send = err.get("repeat") if isinstance(err, dict) else None
+    try:
+        return send if isinstance(send, dict) and send.get("transfer_id") and float(send.get("until") or 0) > 0 else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _beat_key(ck: str) -> str:
@@ -580,8 +660,8 @@ def ended_without_answer_message(idempotency_key: str) -> str:
 
 def _store_unreadable_message(idempotency_key: str) -> str:
     return (
-        f"Idempotency-Key '{idempotency_key}' is held by an earlier request and the idempotency store could not be read, "
-        f"so this request was not sent {_NO_FUNDS_MOVED}. Try again shortly."
+        f"Idempotency-Key '{idempotency_key}' is held by an earlier request and the idempotency store could not be read, so this request "
+        f"was not sent. What became of the earlier one cannot be read {_OUTCOME_UNKNOWN}: send the same request again shortly."
     )
 
 
@@ -617,8 +697,13 @@ class IdempotentAttempt:
                  answer proves nothing moved
     dispatched   the endpoint sets it (mark_dispatched) right before its first call that may move money: any answer
                  before that moved nothing
-    Without a key, or with a store that cannot be used, nothing is claimed and the request runs unkeyed (fail-open, as
-    idempotency_lookup)."""
+    Without a key, or on a registry without a store, nothing is claimed and the request runs unkeyed (as idempotency_lookup). A store
+    that cannot keep the key runs nothing (V0689 89-NT, _without_store).
+
+    V0689 89-NT, for a send that the far side refuses to carry out twice under one id:
+    repeatable   the endpoint sets it before it sends: what the same key may send AGAIN while the answer is not known, and
+                 until when ("until", epoch seconds). The kept error carries it.
+    repeat       begin_attempt took such a kept error over: this is what the endpoint sends again, instead of routing anew"""
 
     def __init__(self, scope: str, idempotency_key: Optional[str], body: dict, principal: str):
         self.scope = scope
@@ -627,6 +712,9 @@ class IdempotentAttempt:
         self.principal = _caller(principal)   # D6-777: whose record this attempt keeps
         self.replay: Optional[dict] = None
         self.dispatched = False
+        self.repeatable: Optional[dict] = None
+        self.repeat: Optional[dict] = None
+        self.earlier: Optional[dict] = None   # the kept error this request took over: it stands until a new answer does
         self._claim: Optional[str] = None
         self._token: Optional[str] = None
 
@@ -674,13 +762,27 @@ class IdempotentAttempt:
         ra = next((v for k, v in (headers or {}).items() if str(k).lower() == "retry-after"), None)
         if ra:
             err["retry_after"] = str(ra)
+        if self.repeatable is not None:
+            err["repeat"] = self.repeatable
+        await self._keep(err)
+
+    async def give_back(self) -> None:
+        """This request moved nothing: the key is given back. A request that took over an earlier send whose answer is not
+        known gives nothing back: that send's record stands."""
+        if self.earlier is None:
+            await self.release()
+        elif self._claim is not None:
+            await self._keep(self.earlier)
+
+    async def _keep(self, err: dict) -> None:
         try:
             redis = await _redis()
-            if redis is None:
+            if redis is None and not _has_store():
                 return
-            record = {"body_hash": _record_hash(self.principal, self.body), "error": err}
-            await redis.set(_cache_key(self.scope, self.key, self.principal), json.dumps(record, default=str),
-                            ex=IDEMPOTENCY_TTL_SECONDS)
+            if redis is not None:      # V0689 89-NT: with the store away the durable copy below still takes the answer
+                record = {"body_hash": _record_hash(self.principal, self.body), "error": err}
+                await redis.set(_cache_key(self.scope, self.key, self.principal), json.dumps(record, default=str),
+                                ex=IDEMPOTENCY_TTL_SECONDS)
         except Exception as e:  # noqa: BLE001
             logger.error(f"[idempotency] could not keep the answer for key {self.key!r} on scope={self.scope!r} "
                          f"(the claim stays: a request under it answers that this one ended without an answer): {e}")
@@ -768,7 +870,7 @@ async def _attempt_from_durable(a: "IdempotentAttempt", redis, ck: str, rec: dic
         raise HTTPException(status_code=422, detail=_mismatch_message(idempotency_key))
     state = rec.get("state")
     durable.count("claim", state or "unknown")
-    logger.warning(f"[idempotency] Redis had no record of key {idempotency_key!r} on scope={a.scope!r}; the durable "
+    logger.warning(f"[idempotency] Redis gave no record of key {idempotency_key!r} on scope={a.scope!r}; the durable "
                    f"copy kept one ({state}, {int(rec.get('age_s') or 0)} s old) and answers for it")
     if state == "answer":
         await _put_back(redis, ck, {"body_hash": bh, "response": rec.get("payload")}, rec.get("left_s") or 0)
@@ -788,25 +890,31 @@ async def begin_attempt(scope: str, idempotency_key: Optional[str], body: dict, 
 
     `principal` is the caller the route acts for (D6-777, as idempotency_lookup): only that caller's records answer.
 
+    V0689 89-NT: where the registry has a store and it cannot keep this key, the request is not carried out: what the durable copy
+    holds answers, else 503 (_without_store). Without a store (no REDIS_URL) the request runs unkeyed.
+
     Returns an attempt that is claimed (run it), or carries `replay` (return it). Raises HTTPException for:
       422  the key with another body, or an earlier request still in progress past IDEMPOTENCY_INFLIGHT_WAIT_SECONDS, or
            a record of the key written before records were the caller's (unscoped_record_message)
       409  an earlier request ended without an answer (outcome not known)
-      503  the key is held and the store could not be read (nothing sent)
+      503  the store cannot keep the key, or the key is held and the store could not be read (nothing sent)
       the earlier request's own error answer, replayed (Idempotent-Replayed: true)
     A claim written by an endpoint that is not kept (an older image during a roll) is read as idempotency_lookup reads
     it."""
     a = IdempotentAttempt(scope, idempotency_key, body, principal)
     if not idempotency_key:
         return a
+    ck, bh = _cache_key(scope, idempotency_key, principal), _record_hash(principal, body)
     try:
         redis = await _redis()
     except Exception as e:  # noqa: BLE001
-        logger.warning(f"[idempotency] attempt lookup failed (fail-open): {e}")
-        return a
+        logger.warning(f"[idempotency] attempt lookup failed: {e}")
+        redis = None
     if redis is None:
-        return a
-    ck, bh = _cache_key(scope, idempotency_key, principal), _record_hash(principal, body)
+        if not _has_store():
+            return a
+        kept = await _without_store(scope, idempotency_key, principal)
+        return await _attempt_from_durable(a, None, ck, kept, bh, idempotency_key)
     bk = _beat_key(ck)
     token = secrets.token_hex(8)
     claim = json.dumps({"body_hash": bh, "pending": True, "kept": True, "owner": token})
@@ -842,14 +950,26 @@ async def begin_attempt(scope: str, idempotency_key: Optional[str], body: dict, 
         if rec is None:
             a._claim, a._token = claim, token
             return True
+        if rec.get("state") == "error" and rec.get("body_hash") == bh and _repeat_of(rec.get("payload")) is not None:
+            a._claim, a._token = claim, token
+            a.earlier, a.repeat = rec["payload"], _repeat_of(rec["payload"])
+            return True
         await _give_back()
         return rec
 
     try:
         got = await _claim_it()
-    except Exception as e:  # noqa: BLE001 — the store cannot be used at all: the request runs unkeyed (fail-open)
-        logger.warning(f"[idempotency] attempt claim failed (fail-open): {e}")
-        return a
+    except Exception as e:  # noqa: BLE001 — the store cannot be used at all
+        logger.warning(f"[idempotency] attempt claim failed: {e}")
+        if not _has_store():
+            return a
+        try:      # the claim may have been written although its answer was lost: this request's own goes, if it can
+            if await redis.get(ck) == claim:
+                await redis.delete(ck, bk)
+        except Exception:  # noqa: BLE001 — its beat stops, and a request under the key then says that this one ended without an answer
+            pass
+        kept = await _without_store(scope, idempotency_key, principal)
+        return await _attempt_from_durable(a, None, ck, kept, bh, idempotency_key)
     if got is True:
         return a
     if isinstance(got, dict):
@@ -889,7 +1009,21 @@ async def begin_attempt(scope: str, idempotency_key: Optional[str], body: dict, 
             a.replay = cached.get("response")
             return a
         if "error" in cached:
-            raise _replayed_error(cached.get("error") or {})
+            err = cached.get("error") or {}
+            send = _repeat_of(err)
+            if send is None:
+                raise _replayed_error(err)
+            try:
+                won = await redis.eval(_REPEAT_LUA, 2, ck, bk, raw, claim, IDEMPOTENCY_TTL_SECONDS, token,
+                                       IDEMPOTENCY_BEAT_TTL_SECONDS)
+            except Exception as e:  # noqa: BLE001 — the record stays as it is, and the earlier answer is what is known
+                logger.warning(f"[idempotency] could not take over key {idempotency_key!r}: {e}")
+                raise _replayed_error(err)
+            if won:
+                a._claim, a._token = claim, token
+                a.earlier, a.repeat = err, send
+                return a
+            continue   # another request took it: read what is there now
         if cached.get("kept") and not running:
             raise HTTPException(status_code=409, detail=ended_without_answer_message(idempotency_key))
         if time.monotonic() >= deadline:
@@ -919,15 +1053,25 @@ async def run_kept(
       an HTTPException before dispatch   the key is given back (nothing moved)
       an HTTPException after dispatch    the key is given back if error_moved_nothing(status, detail), else kept
       any other error after dispatch     a 500 "(outcome not known)" is kept and raised instead (logged with its cause)
+    A request that took over an earlier send whose answer is not known (attempt.earlier) never gives the key back: when
+    it moved nothing itself, the earlier answer stands and is what it answers.
     A request without a claim (no key, no store) just runs."""
     if not attempt.claimed:
         return await run()
+
+    def _earlier() -> HTTPException:
+        return _replayed_error(attempt.earlier)
+
     try:
         async with attempt.alive():
             answer = await run()
     except _AnyHTTPException as exc:
         if not attempt.dispatched or error_moved_nothing(exc.status_code, exc.detail):
-            await _settled(attempt.release())
+            await _settled(attempt.give_back())
+            if attempt.earlier is not None:
+                logger.warning(f"[idempotency] scope={attempt.scope!r} key={attempt.key!r}: a repeat was refused "
+                               f"({exc.status_code}: {str(exc.detail)[:200]}); the earlier answer stands")
+                raise _earlier() from exc
         else:
             await _settled(attempt.keep_error(exc.status_code, exc.detail, getattr(exc, "headers", None)))
         raise
@@ -935,11 +1079,15 @@ async def run_kept(
         # cancelled before it sent anything: give the key back; after, the claim stays and its beat stops, so a request
         # under the key answers that this one ended without an answer
         if not attempt.dispatched:
-            await _settled(attempt.release())
+            await _settled(attempt.give_back())
         raise
     except Exception as exc:  # noqa: BLE001
         if not attempt.dispatched:
-            await _settled(attempt.release())
+            await _settled(attempt.give_back())
+            if attempt.earlier is not None:
+                logger.exception(f"[idempotency] scope={attempt.scope!r} key={attempt.key!r}: a repeat failed before it "
+                                 f"sent; the earlier answer stands")
+                raise _earlier() from exc
             raise
         logger.exception(f"[idempotency] scope={attempt.scope!r} key={attempt.key!r}: an error after dispatch, kept as "
                          f"an answer whose outcome is not known")
@@ -949,7 +1097,9 @@ async def run_kept(
         await _settled(attempt.keep_error(held.status_code, held.detail))
         raise held from exc
     if answer_moved_nothing(answer):
-        await _settled(attempt.release())
+        await _settled(attempt.give_back())
+        if attempt.earlier is not None:
+            raise _earlier()
     else:
         await _settled(attempt.keep_answer(answer))
     return answer

@@ -37,10 +37,11 @@ GUILD_EVENTS_MAX = 20
 # that asked takes it back, and is closed from then on
 UPDATABLE = {"progress": "author", "guild.order.live": "rail", "approval.decided": "rail",
              "approval.request": "rail", "choice.request": "rail", "code.change.live": "rail",
-             "content.change.live": "rail"}
+             "content.change.live": "rail", "contract.live": "rail"}
 UPDATE_RAILS = {"guild.order.live": "the Guild rail", "approval.decided": "the chat approval rail",
                 "approval.request": "the chat approval rail", "choice.request": "the chat approval rail",
-                "code.change.live": "the code changes rail", "content.change.live": "the code changes rail"}
+                "code.change.live": "the code changes rail", "content.change.live": "the code changes rail",
+                "contract.live": "the contract rail"}
 
 # A card takes at most this many updates (a progress card of a long roll stays far below it).
 CARD_REV_MAX = 200
@@ -83,6 +84,43 @@ def validate_progress(data: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+ACTS = ("choose", "hand_in", "check", "approve", "pay_out")
+ENDINGS = ("paid", "decided", "cancelled", "expired", "lapsed")
+DISPUTE_REASONS = ("deadline_missed", "poster_silent", "stuck_payout")   # why the registry itself brought a dispute
+STEPS = ("posted", "awarded", "submitted", "paid")
+
+
+def _bounded(v: Any, hi: int) -> bool:
+    return isinstance(v, str) and 0 < len(v) <= hi
+
+
+def validate_standing(data: Dict[str, Any]) -> Optional[str]:
+    """V0689 89-OC: where the order stands (guild_live_card.standing), each part of the shape it is written in or absent. A copy
+    takes a card of another registry only through this check, so nothing else passes under these names."""
+    def part(key: str, needed: set, optional: set = frozenset()) -> bool:
+        v = data.get(key)
+        return v is None or (isinstance(v, dict) and needed <= set(v) <= needed | set(optional)
+                             and all(x is None or _bounded(x, 200) for x in v.values()))
+
+    for key in ("deadline", "back_at"):
+        if data.get(key) is not None and not _bounded(data[key], 40):
+            return f"guild.order.live: data.{key} must be a time"
+    if not part("acts", {"did", "what"}, {"name"}) or (data.get("acts") and data["acts"].get("what") not in ACTS):
+        return "guild.order.live: data.acts must be {did, what, name?}: who has to act"
+    if not part("hold", {"since", "who"}, {"name", "why"}) or (data.get("hold") or {}).get("why") not in (None, "waits"):
+        return "guild.order.live: data.hold must be {since, who, name?, why?}"
+    if not part("dispute", {"since", "by"}, {"why"}) or (data.get("dispute") or {}).get("why") not in (None,) + DISPUTE_REASONS:
+        return "guild.order.live: data.dispute must be {since, by, why?}"
+    if not part("ended", {"as", "at", "to_worker", "to_poster"}) or (data.get("ended") and data["ended"].get("as") not in ENDINGS):
+        return "guild.order.live: data.ended must be {as, at, to_worker, to_poster}: how the order ended"
+    if not part("decision", {"to_worker", "to_poster"}):
+        return "guild.order.live: data.decision must be {to_worker, to_poster}: what a ruling gave"
+    steps = data.get("steps")
+    if steps is not None and not (isinstance(steps, dict) and set(steps) <= set(STEPS) and all(_bounded(x, 40) for x in steps.values())):
+        return "guild.order.live: data.steps must name the time of each step"
+    return None
+
+
 def validate_guild_live(data: Dict[str, Any]) -> Optional[str]:
     """A refusal reason for a `guild.order.live` card's data (the Guild rail writes it), or None."""
     oid = data.get("order_id")
@@ -109,6 +147,57 @@ def validate_guild_live(data: Dict[str, Any]) -> Optional[str]:
         from .acceptance import KINDS
         if not isinstance(a, dict) or set(a) != {"kind", "state"} or a.get("kind") not in KINDS or a.get("state") not in ACCEPTANCE_STATES:
             return "guild.order.live: data.acceptance must be {kind, state}: the order's agreed test and where it stands"
+    return validate_standing(data)
+
+
+CONTRACT_STATES = ("offered", "agreed", "in_progress", "disputed", "completed", "cancelled", "expired", "settled", "failed")
+CONTRACT_ACTS = ("answer", "hand_in", "check")
+CONTRACT_ENDINGS = ("paid", "decided", "cancelled", "withdrawn", "refused", "expired")
+
+
+def validate_contract_live(data: Dict[str, Any]) -> Optional[str]:
+    """A refusal reason for a `contract.live` card's data (the contract rail writes it), or None. A copy takes a card of another
+    registry only through this check, so nothing else passes under these names."""
+    if not isinstance(data.get("contract_id"), str) or not data["contract_id"].startswith("ctr_") or len(data["contract_id"]) > 64:
+        return "contract.live: data.contract_id must name a contract (ctr_...)"
+    if not _is_text(data.get("title"), 1, TITLE_MAX):
+        return "contract.live: data.title is required"
+    if data.get("status") not in CONTRACT_STATES:
+        return "contract.live: data.status must be a contract status"
+    for key in ("amount", "paid", "currency", "client_did", "provider_did", "client_name", "provider_name", "deadline"):
+        if data.get(key) is not None and not _bounded(data[key], 200):
+            return f"contract.live: data.{key} must be a short text"
+    parts = data.get("parts")
+    if (not isinstance(parts, list) or type(data.get("parts_total")) is not int or len(parts) > 20
+            or not all(isinstance(p, dict) and set(p) == {"seq", "title", "amount", "status", "due_at"} and type(p["seq"]) is int
+                       and all(p[k] is None or (isinstance(p[k], str) and len(p[k]) <= 80) for k in ("title", "amount", "status", "due_at"))
+                       for p in parts)):
+        return "contract.live: data.parts must be a list of its parts, with data.parts_total"
+    acts = data.get("acts")
+    if acts is not None and not (isinstance(acts, dict) and {"did", "what"} <= set(acts) <= {"did", "what", "part", "name", "title"}
+                                 and acts["what"] in CONTRACT_ACTS and _bounded(acts["did"], 200)
+                                 and type(acts.get("part", 0)) is int
+                                 and all(acts.get(k) is None or _bounded(acts[k], 200) for k in ("name", "title"))):
+        return "contract.live: data.acts must be {did, what, part?, name?, title?}: who has to act"
+    hold = data.get("hold")
+    if hold is not None and not (isinstance(hold, dict) and {"since", "who"} <= set(hold) <= {"since", "who", "part", "why"}
+                                 and hold["who"] == "admin" and (hold["since"] is None or _bounded(hold["since"], 40))
+                                 and type(hold.get("part", 0)) is int and hold.get("why") in (None, "deposit")):
+        return "contract.live: data.hold must be {since, who: admin, part?, why?}"
+    if data.get("setting_aside") not in (None, True):
+        return "contract.live: data.setting_aside must be true or absent"
+    for key in ("handed_in", "released"):
+        if data.get(key) is not None and (type(data[key]) is not int or data[key] < 0):
+            return f"contract.live: data.{key} must be a count"
+    for key, needed, words in (("dispute", {"since", "by"}, None), ("ended", {"as", "at", "to_worker", "to_poster"}, CONTRACT_ENDINGS)):
+        v = data.get(key)
+        if v is not None and not (isinstance(v, dict) and set(v) == needed and all(x is None or _bounded(x, 200) for x in v.values())
+                                  and (words is None or v["as"] in words)):
+            return f"contract.live: data.{key} has the wrong shape"
+    steps = data.get("steps")
+    if steps is not None and not (isinstance(steps, dict) and set(steps) <= {"offered", "accepted", "submitted", "paid"}
+                                  and all(_bounded(x, 40) for x in steps.values())):
+        return "contract.live: data.steps must name the time of each step"
     return None
 
 
@@ -121,6 +210,8 @@ def closed_reason(card: Any) -> Optional[str]:
         return f"its verdict is {data.get('state')}"
     if ctype == "guild.order.live" and data.get("status") in GUILD_TERMINAL:
         return f"the order is {data.get('status')}"
+    if ctype == "contract.live" and data.get("status") in ("completed", "cancelled", "expired", "settled", "failed"):
+        return f"the contract is {data.get('status')}"
     if ctype == "approval.decided" and data.get("used"):
         return "the approval was used"
     if ctype in ("approval.request", "choice.request") and data.get("withdrawn"):   # V0654 (aq), item 18
@@ -184,7 +275,7 @@ ACCEPTANCE_STATES = ("agreed", "passed", "failed", "no_control", "not_measured")
 
 
 def guild_order_card(order: Dict[str, Any], events: List[Dict[str, Any]], *, bid_count: int,
-                     worker_name: Optional[str] = None) -> Dict[str, Any]:
+                     worker_name: Optional[str] = None, stands: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The `guild.order.live` card of an order: its title, bounty, status, worker and its lifecycle (the last
     GUILD_EVENTS_MAX of the events the card shows, oldest first)."""
     shown = [e for e in events if e.get("event_type") in GUILD_EVENT_TYPES]
@@ -209,10 +300,12 @@ def guild_order_card(order: Dict[str, Any], events: List[Dict[str, Any]], *, bid
     if isinstance(mu, dict) and mu:
         data["model_usage"] = {k: mu[k] for k in ("amount", "unit", "model", "effort") if k in mu}
     # V0677 77-A6: the order's agreed test, its kind and where it stands (the order's own copy of its events: an order with none has no
-    # such key); the test's events redraw the card (77-A3c: guild_live_card.TEST_EVENT_TYPES, in its REFRESH_EVENT_TYPES)
+    # such key); the test's events redraw the card, as every event of an order does (77-A3c)
     kind, state = order.get("acceptance_kind"), order.get("acceptance_state")
     if kind and state in ACCEPTANCE_STATES:
         data["acceptance"] = {"kind": str(kind)[:16], "state": state}
+    # V0689 89-OC: where the order stands (guild_live_card.standing); a part that says nothing is left out
+    data.update({k: v for k, v in (stands or {}).items() if v})
     return {"v": 1, "type": "guild.order.live", "data": data, "refs": {"order_id": str(order.get("id"))}}
 
 

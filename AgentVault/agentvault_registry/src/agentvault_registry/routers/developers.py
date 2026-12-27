@@ -28,6 +28,7 @@ from agentvault_registry.middleware.rate_limiter import shared_limiter as limite
 import httpx
 from ..es_ssl_helper import get_httpx_verify
 from ..core.path_segment import seg  # §MCPTEST30 V0526: a value in a store/TEG URL path is one encoded segment (round 9: a malformed id read as an outage)
+from ..services import contract_views
 import asyncio
 
 # TEG integration imports - moved to module level for proper initialization
@@ -2566,11 +2567,12 @@ async def my_work(
     dev_id = current_developer.id
     mine = "(SELECT did FROM agents WHERE creator_developer_id = :dev)"
 
+    # V0689 89-CS: a draft never sent has only the client's side (the contract's read rule): it is not the named provider's work
     contracts = (await db.execute(text(f"""
-        SELECT status, COUNT(*) AS n, MAX(created_at) AS last
-        FROM contracts
-        WHERE provider_did IN {mine} OR client_did IN {mine}
-        GROUP BY status ORDER BY COUNT(*) DESC
+        SELECT c.status, COUNT(*) AS n, MAX(c.created_at) AS last
+        FROM contracts c
+        WHERE c.client_did IN {mine} OR (c.provider_did IN {mine} AND c.status <> 'draft' AND NOT {contract_views.DELETED_DRAFT})
+        GROUP BY c.status ORDER BY COUNT(*) DESC
     """), {"dev": dev_id})).mappings().all()
 
     disputes = (await db.execute(text(f"""

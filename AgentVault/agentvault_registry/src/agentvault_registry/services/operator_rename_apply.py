@@ -45,6 +45,7 @@ won't match). `dry_run=True` computes the would-change counts then ROLLS BACK
 the audit log.
 """
 import logging
+import re
 from typing import Any, Dict, Optional
 
 from sqlalchemy import delete, func, select, text, update
@@ -52,6 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from agentvault_registry import models
+from agentvault_registry.services import agent_home as _home
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +74,7 @@ def _reslug_value(val: Optional[str], old: str, new: str) -> Optional[str]:
     out = val.replace(f"/operator/{old}/", f"/operator/{new}/")
     if out.endswith(f"/operator/{old}"):
         out = out[: -len(old)] + new
-    out = out.replace(f"registry-{old}", f"registry-{new}")
-    return out
+    return re.sub(rf"registry-{re.escape(old)}(?=/|$)", lambda _m: f"registry-{new}", out)
 
 
 async def apply_operator_rename_local(
@@ -93,7 +94,7 @@ async def apply_operator_rename_local(
     out: Dict[str, Any] = {
         "old_slug": old_slug, "new_slug": new_slug, "dry_run": bool(dry_run),
         "peer_rows": 0, "deactivated_stale": 0, "card_rows": 0,
-        "canary_remote_paths": 0, "exchange_participants": 0, "actor": actor,
+        "canary_remote_paths": 0, "exchange_participants": 0, "contract_replicas": 0, "contracts": 0, "actor": actor,
     }
     if not old_slug or not new_slug or old_slug == new_slug:
         out["error"] = "old_slug/new_slug invalid or identical"
@@ -107,6 +108,10 @@ async def apply_operator_rename_local(
     new_row = (await db.execute(
         select(models.PeerRegistry).where(models.PeerRegistry.name == new_slug)
     )).scalar_one_or_none()
+    # V0689 89-AH: only the cards of the renamed row's own family are rewritten (their recorded origin, else the DID's issuer);
+    # the same name in another trust domain is another registry's
+    renamed = old_row if old_row is not None else new_row
+    family = _home.row_trust_domain(renamed) if renamed is not None else ""
     if old_row is not None and new_row is not None and old_row.id != new_row.id:
         # Dedup: federation_sync (or a prior partial run) already inserted a `new`
         # row alongside the `old` one. Collapse to one — keep `new`, drop the stale
@@ -163,6 +168,8 @@ async def apply_operator_rename_local(
     for c in rows:
         cd = dict(c.card_data or {})
         fm = dict(cd.get("federation_metadata") or {})
+        if family and (_home.recorded_origin_domain(fm) or _home.did_issuer(c.agent_did)) != family:
+            continue
         changed = False
         if fm.get("origin_registry_name") == old_slug:
             fm["origin_registry_name"] = new_slug
@@ -215,15 +222,25 @@ async def apply_operator_rename_local(
     )
     out["exchange_participants"] = int(ep_upd.rowcount or 0)
 
+    # 5) V0689 89-CX: the copies of contracts held on the renamed registry. A copy keeps the home it was first given
+    #    (contract_xframe.upsert_replica), so the home moves with the name here.
+    rep_upd = await db.execute(text("UPDATE contract_replicas SET home_registry = :new WHERE LOWER(home_registry) = :old"),
+                               {"new": new_slug, "old": old_slug.lower()})
+    out["contract_replicas"] = int(rep_upd.rowcount or 0)
+    #    The other half: a contract kept HERE names the registry of its other side, and the pull and command doors compare that name.
+    own_upd = await db.execute(text("UPDATE contracts SET counterparty_home_registry = :new WHERE LOWER(counterparty_home_registry) = :old"),
+                               {"new": new_slug, "old": old_slug.lower()})
+    out["contracts"] = int(own_upd.rowcount or 0)
+
     if dry_run:
         await db.rollback()
     else:
         await db.commit()
     logger.info(
         "[OperatorRenameApply]%s %s → %s : peer_rows=%s deactivated_stale=%s "
-        "card_rows=%s canary_remote_paths=%s exchange_participants=%s (actor=%s)",
+        "card_rows=%s canary_remote_paths=%s exchange_participants=%s contract_replicas=%s contracts=%s (actor=%s)",
         " DRY-RUN" if dry_run else "", old_slug, new_slug, out["peer_rows"],
         out["deactivated_stale"], out["card_rows"], out["canary_remote_paths"],
-        out["exchange_participants"], actor,
+        out["exchange_participants"], out["contract_replicas"], out["contracts"], actor,
     )
     return out

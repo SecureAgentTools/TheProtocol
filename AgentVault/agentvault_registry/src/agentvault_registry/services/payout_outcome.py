@@ -52,6 +52,9 @@ NOT_DELIVERED = "(nothing reached the receiver)"
 # A failure that may have moved money (a leg that timed out, a 5xx, an "in flight" answer). Checked before every proof:
 # an answer that quotes a far side's refusal can carry a proof sentence that is not this payout's.
 OUTCOME_UNKNOWN = "(outcome not known)"
+# V0689 89-NT: this request was not sent because its key could not be kept (services/idempotency/cache). It is no proof about an earlier
+# request under the key: the same key is sent again later, and finds it.
+NOT_SENT = "(not sent)"
 
 # Sentences written only when the payout reached nobody (matched lower-cased, anywhere in the answer).
 _NO_MOVE = (
@@ -142,7 +145,7 @@ def permission_refused(response: Any) -> Optional[str]:
     return m.group(1) if m else None
 
 
-def _failed_message(body: dict) -> Optional[str]:
+def failed_message(body: dict) -> Optional[str]:
     """The error_message of a 2xx body whose status is "failed" (the dispatcher's, or the inner endpoint's), else None."""
     if str(body.get("status", "") or "").strip().lower() != "failed":
         return None
@@ -158,7 +161,7 @@ def answer_moved_nothing(answer: Any) -> bool:
             answer = answer.model_dump(mode="json")
         except Exception:  # noqa: BLE001
             return False
-    msg = _failed_message(answer) if isinstance(answer, dict) else None
+    msg = failed_message(answer) if isinstance(answer, dict) else None
     low = (msg or "").lower()
     return msg is not None and NO_FUNDS_MOVED in low and OUTCOME_UNKNOWN not in low
 
@@ -167,6 +170,21 @@ def says_moved(detail: Any) -> bool:
     """An answer that says money moved, is parked, or that nobody knows (_MOVED): never a proof of anything."""
     low = (detail if isinstance(detail, str) else json.dumps(detail, default=str)).lower()
     return any(s in low for s in _MOVED)
+
+
+def held(detail: Any) -> bool:
+    """An answer that says money moved or that nobody knows, or that an earlier send still holds the key."""
+    low = (detail if isinstance(detail, str) else json.dumps(detail, default=str)).lower()
+    return says_moved(low) or any(s in low for s in _CLAIMED)
+
+
+def not_known(status_code: int, detail: Any) -> bool:
+    """V0689 89-NE: a transfer endpoint's error answer after which the payment may yet prove to have been made: it says money moved or
+    that nobody knows, an earlier send still holds the key or this press's key could not be kept, or it is a 5xx that proves nothing."""
+    low = (detail if isinstance(detail, str) else json.dumps(detail, default=str)).lower()
+    if held(low) or NOT_SENT in low:
+        return True
+    return int(status_code or 0) >= 500 and not error_moved_nothing(status_code, low)
 
 
 def quoted(words: Any) -> str:
@@ -197,7 +215,7 @@ def _from_body(body: dict, where: str) -> Outcome:
     st = str(body.get("status", "") or "").strip().lower()
     if st in _SUCCESS:
         return Outcome(PAID, st, _tx_of(body))
-    msg = _failed_message(body)
+    msg = failed_message(body)
     if msg is not None:
         if answer_moved_nothing(body):
             return Outcome(RETRY, f"{where}:failed, nothing moved")
@@ -224,6 +242,8 @@ def classify(response: Any, error: Optional[BaseException]) -> Outcome:
             return Outcome(HOLD, f"http {code}: {s.strip('()')}", route_named(text) or "")
     if permission_refused(response):
         return Outcome(SENDER_REFUSED, "IRONKEY refused the gateway")
+    if NOT_SENT in low:
+        return Outcome(WAIT, "the registry could not keep the key, nothing was sent")
     if code == 422:
         if any(s in low for s in _CLAIMED):
             return Outcome(WAIT, "the key is claimed by an earlier send")

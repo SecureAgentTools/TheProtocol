@@ -24,7 +24,7 @@ from agentvault_registry.background_tasks import exchange_settlement as worker_m
 from agentvault_registry.services import exchange_passport as passport_mod
 from agentvault_registry.services import exchange_service as svc_mod
 
-LIGHTER = ("sweep_funding_orders", "sweep_funding_ipo", "refund_terminal_buys", "settle_ipo_purchases",
+LIGHTER = ("sweep_funding_orders", "sweep_funding_ipo", "end_stopped_buys", "refund_terminal_buys", "settle_ipo_purchases",
            "process_dividends", "settle_listing_fees", "expire_ttl_orders", "expire_stale_orders",
            "step_active_campaign", "run_peg_keeper", "repatriate_gateway_credits",
            "repatriate_gateway_credits_aggregated", "resume_expired_circuit_breakers", "trigger_armed_stops")
@@ -92,7 +92,7 @@ async def test_refunds_run_when_trades_fill_their_share(monkeypatch):
     assert "refund_terminal_buys" in called, (
         f"the trades batch filled the cycle and the refunds batch never ran (lighter batches called: {called})")
     # every lighter batch had its turn in this cycle, in the worker's order
-    assert called[:3] == ["sweep_funding_orders", "sweep_funding_ipo", "refund_terminal_buys"]
+    assert called[:4] == ["sweep_funding_orders", "sweep_funding_ipo", "end_stopped_buys", "refund_terminal_buys"]
     assert "trigger_armed_stops" in called
 
 

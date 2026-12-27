@@ -57,7 +57,7 @@ def _env():
 def _fake_post(db_holder):
     """The Guild's post: inserts the order under the id it is GIVEN (agent workflows choose it first, security read W1); the ids
     the service asks for are gwo_fake1, gwo_fake2 ..., patched in by `_patch_posting`."""
-    async def post_order(body, agent, db, *, order_id=None):
+    async def post_order(body, agent, db, *, order_id=None, request=None):
         oid = order_id
         await db.execute(text("INSERT INTO guild_work_orders (id, poster_did, status) VALUES (:i,:p,'open')"),
                          {"i": oid, "p": agent.did})

@@ -273,6 +273,10 @@
                   <span class="pt-meta-key">Status</span>
                   <span class="pt-meta-val">{{ t.status }}</span>
                 </div>
+                <div v-if="t.end_reason === 'payer_revoked'" class="pt-meta-pair">
+                  <span class="pt-meta-key">{{ endedWords.key }}</span>
+                  <span class="pt-meta-val">{{ endedWords.payerRevoked }}</span>
+                </div>
                 <div class="pt-meta-pair">
                   <span class="pt-meta-key">Created</span>
                   <span class="pt-meta-val">{{ formatAbs(t.created_at) }}</span>
@@ -410,6 +414,11 @@ const props = defineProps<{
 const uiStore = useUIStore()
 const router = useRouter()
 const { t } = useI18n()
+// (the token rows below are named `t` too, so their words are read here)
+const endedWords = computed(() => ({
+  key: t('paymentEnd.key', 'Ended'),
+  payerRevoked: t('paymentEnd.payerRevoked', 'The payer was revoked. Nothing was paid.'),
+}))
 import { useCurrency } from '@/composables/useCurrency'
 const { localCurrency } = useCurrency()
 

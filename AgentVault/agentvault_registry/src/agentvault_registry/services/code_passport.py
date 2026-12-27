@@ -47,6 +47,7 @@ ACTS = ("propose", "review", "repo_status", "repo_link", "backlog_read", "backlo
 # what a contributor whose home says it is not in good standing still does: read the backlog (DESIGN_2026-11-25_BACKLOG_TAB.md, B1: a paused
 # link reads and cannot act); every other act waits for its home's word
 READ_ACTS = ("backlog_read",)
+READ_PAGES = {"backlog_read": "backlog_read"}     # act -> the page of its answer (core/peer_reader.PAGES)
 STANDING_PATH = "/api/v1/federation/code-passport/standing"
 STANDING_PULL_LIMIT = 200
 FEDERATION_PATH = "/api/v1/federation/code-passport"
@@ -287,8 +288,9 @@ async def signed_card(db: Any, dev: Any, agent: Any, *, requested_by: str, issue
 async def send_to_governing(db: Any, path: str, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     """The wire: the governing registry over the federation lane (the Passport's mTLS channel)."""
     from .exchange_passport import PassportError, peer_request
+    reads = READ_PAGES.get(path.rsplit("/", 1)[-1])      # an act that fetches data names its page; the others get a receipt
     try:
-        return await peer_request(db, _governing(), "POST", path, body)
+        return await peer_request(db, _governing(), "POST", path, body, **({"reads": reads} if reads else {}))
     except PassportError as e:
         return 502, {"code": "governing_unreachable", "detail": str(getattr(e, "detail", e))}
 

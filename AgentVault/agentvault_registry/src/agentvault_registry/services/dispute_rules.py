@@ -29,6 +29,18 @@ REASONS = {
 }
 FILED_BY = ("party", "system")
 
+# V0689 89-CS: a contract's sides are the provider and the client; REASONS speaks of a Guild order's worker and poster
+CONTRACT_REASONS = {
+    "deadline_missed": "The provider handed nothing in by the deadline",
+    "rejected_by_poster": "The client rejected the work",
+    "poster_silent": "The client did not check the delivery in time",
+}
+
+
+def reason_words(reason: Optional[str], *, contract: bool = False) -> Optional[str]:
+    """Why a dispute opened, as a person reads it: in a contract's words for a contract's record. None for a reason nobody knows."""
+    return (CONTRACT_REASONS.get(reason or "") if contract else None) or REASONS.get(reason or "")
+
 RULING_WORDS = {
     "IN_FAVOR_OF_COMPLAINANT": "in favour of the complainant",
     "IN_FAVOR_OF_DEFENDANT": "in favour of the defendant",

@@ -7,13 +7,15 @@ between agents in the decentralized justice system.
 
 from decimal import Decimal
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Security
+from fastapi import APIRouter, Depends, File, Form, HTTPException, status, Security, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, Field, field_validator
 
 from ..database import get_db
 from ..crud import crud_disputes
 from ..models import Dispute, Evidence, Agent
+from ..services import chat_media, dispute_files
 from ..event_emitter import get_event_emitter
 from ..security import get_current_agent, get_current_developer, get_current_actor_for_read
 import asyncio
@@ -27,7 +29,7 @@ def _serialize_dispute(dispute, parties: Optional[Dict[str, Dict[str, Any]]] = N
     """Shared serialization for dispute + evidence. V0657 (a): the parties' names, owners and homes (`parties`, from
     services/dispute_parties), why it opened, who ruled and why, and what the ruling did; a single read adds `detail`
     (the linked Guild order's evidence and the corrections)."""
-    from ..services.dispute_rules import REASONS
+    from ..services.dispute_rules import reason_words
     parties = parties or {}
     c = parties.get(dispute.complainant_did) or {}
     d_ = parties.get(dispute.defendant_did) or {}
@@ -37,7 +39,7 @@ def _serialize_dispute(dispute, parties: Optional[Dict[str, Dict[str, Any]]] = N
             id=e.id,
             dispute_id=e.dispute_id,
             submitter_did=e.submitter_did,
-            evidence_data=e.evidence_data,
+            evidence_data=dispute_files.shown(e.dispute_id, e.evidence_data),
             created_at=e.created_at.isoformat()
         )
         for e in (dispute.evidence or [])
@@ -56,7 +58,8 @@ def _serialize_dispute(dispute, parties: Optional[Dict[str, Dict[str, Any]]] = N
         contract_ref=getattr(dispute, "contract_ref", None),
         guild_order_id=getattr(dispute, "guild_order_id", None),
         reason=getattr(dispute, "reason", None),
-        reason_text=REASONS.get(getattr(dispute, "reason", None) or ""),
+        reason_text=reason_words(getattr(dispute, "reason", None),
+                                 contract=bool(getattr(dispute, "contract_ref", None)) and not getattr(dispute, "guild_order_id", None)),
         filed_by=getattr(dispute, "filed_by", None),
         amount_claimed=(str(dispute.amount_claimed) if getattr(dispute, "amount_claimed", None) is not None else None),
         ruled_by=getattr(dispute, "ruled_by", None),
@@ -109,6 +112,8 @@ class EvidenceSubmit(BaseModel):
     def _cap_size(cls, v):
         """D3: cap serialized size at 100KB to prevent DoS via huge JSON."""
         import json as _json
+        if dispute_files.KEY in v:
+            raise ValueError(f"{dispute_files.KEY} is written by the registry: send the file to /evidence/file")
         try:
             blob = _json.dumps(v)
         except Exception:
@@ -418,6 +423,12 @@ async def get_dispute(
       - agent JWT: only a dispute the agent is a PARTY to (complainant or
         respondent) → 403 otherwise.
     """
+    dispute = await _read_by(db, actor, dispute_id)
+    return _serialize_dispute(dispute, await _parties_of(db, [dispute]), await _detail(db, dispute))
+
+
+async def _read_by(db: AsyncSession, actor: dict, dispute_id: int):
+    """The dispute, for one who may read it (the rule of the single read, and of its files): 404 when there is none, 403 otherwise."""
     dispute = await crud_disputes.get_dispute_by_id(db=db, dispute_id=dispute_id)
     if not dispute:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Dispute with id {dispute_id} not found")
@@ -436,7 +447,7 @@ async def get_dispute(
                 db, getattr(dev, "id", None), [dispute.complainant_did, dispute.defendant_did]):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                                 detail="Only the owners of a dispute's parties, and administrators, may read it")
-    return _serialize_dispute(dispute, await _parties_of(db, [dispute]), await _detail(db, dispute))
+    return dispute
 
 
 @router.post("/{dispute_id}/evidence", response_model=EvidenceResponse, status_code=status.HTTP_201_CREATED)
@@ -474,7 +485,7 @@ async def submit_evidence(
 
 
 async def _record_evidence(db: AsyncSession, dispute, submitter_did: str, evidence_data: Dict[str, Any],
-                           owner_developer_id: Optional[int] = None) -> "EvidenceResponse":
+                           owner_developer_id: Optional[int] = None, under_lock=None) -> "EvidenceResponse":
     """Record one piece of evidence as `submitter_did`, a party already checked by the caller: the open-dispute rule,
     the per-submitter cap, the ledger event and the webhook. One recording for the agent's route and the owner's
     (V0658 (d)), so the two cannot drift. `owner_developer_id` names the owner who filed it for the party."""
@@ -492,7 +503,8 @@ async def _record_evidence(db: AsyncSession, dispute, submitter_did: str, eviden
             db=db,
             dispute_id=dispute_id,
             submitter_did=submitter_did,
-            evidence_data=evidence_data
+            evidence_data=evidence_data,
+            under_lock=under_lock,
         )
     except ValueError as cap_err:
         # D9: Per-submitter cap reached
@@ -539,9 +551,82 @@ async def _record_evidence(db: AsyncSession, dispute, submitter_did: str, eviden
         id=evidence.id,
         dispute_id=evidence.dispute_id,
         submitter_did=evidence.submitter_did,
-        evidence_data=evidence.evidence_data,
+        evidence_data=dispute_files.shown(evidence.dispute_id, evidence.evidence_data),
         created_at=evidence.created_at.isoformat()
     )
+
+
+async def _record_file(db: AsyncSession, dispute, submitter_did: str, file: UploadFile, description: Optional[str],
+                       owner_developer_id: Optional[int] = None) -> "EvidenceResponse":
+    """V0689 89-CS: a file as evidence, under the rules of files in a room (services/dispute_files), recorded as every evidence is."""
+    if dispute.status == "CLOSED":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot submit evidence to a closed dispute")
+    data = await file.read(chat_media.MAX_BYTES + 1)
+    if len(data) > chat_media.MAX_BYTES:
+        raise HTTPException(status_code=413, detail=f"files are limited to {chat_media.MAX_BYTES // (1024 * 1024)} MB")
+    stored = await dispute_files.checked(db, submitter_did, file.filename or "", file.content_type or "", data)
+    words = (description or "").strip()
+    return await _record_evidence(db, dispute, submitter_did,
+                                  {"type": "file", dispute_files.KEY: stored, **({"description": words} if words else {})},
+                                  owner_developer_id=owner_developer_id, under_lock=lambda: dispute_files.write(dispute.id, stored, data))
+
+
+@router.post("/{dispute_id}/evidence/file", response_model=EvidenceResponse, status_code=status.HTTP_201_CREATED)
+async def submit_evidence_file(
+    dispute_id: int,
+    file: UploadFile = File(..., description="A picture, PDF or text file, as a room takes it"),
+    description: Optional[str] = Form(None, max_length=dispute_files.DESCRIPTION_MAX),
+    db: AsyncSession = Depends(get_db),
+    current_agent: Agent = Security(get_current_agent)
+):
+    """
+    Attach a file to a dispute your agent is a party to: the same types, size and daily limits as a file in a room. It
+    counts as one of the pieces of evidence the party may add.
+    """
+    dispute = await crud_disputes.get_dispute_by_id(db=db, dispute_id=dispute_id)
+    if not dispute:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Dispute with id {dispute_id} not found")
+    if current_agent.did not in [dispute.complainant_did, dispute.defendant_did]:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only agents involved in the dispute can submit evidence")
+    return await _record_file(db, dispute, current_agent.did, file, description)
+
+
+@router.post("/{dispute_id}/evidence/file/as-owner", response_model=EvidenceResponse, status_code=status.HTTP_201_CREATED)
+async def submit_evidence_file_as_owner(
+    dispute_id: int,
+    file: UploadFile = File(..., description="A picture, PDF or text file, as a room takes it"),
+    description: Optional[str] = Form(None, max_length=dispute_files.DESCRIPTION_MAX),
+    agent_did: Optional[str] = Form(None, max_length=512, description="the owned party to file as"),
+    db: AsyncSession = Depends(get_db),
+    current_developer=Security(get_current_developer),
+):
+    """The same, filed by the owner of a party, AS that party (as /evidence/as-owner does for words)."""
+    dispute = await crud_disputes.get_dispute_by_id(db=db, dispute_id=dispute_id)
+    if not dispute:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Dispute with id {dispute_id} not found")
+    submitter_did = await _owned_party(db, dispute, getattr(current_developer, "id", None), agent_did)
+    return await _record_file(db, dispute, submitter_did, file, description,
+                              owner_developer_id=getattr(current_developer, "id", None))
+
+
+@router.get("/{dispute_id}/evidence/{evidence_id}/file")
+async def download_evidence_file(
+    dispute_id: int,
+    evidence_id: int,
+    actor: dict = Depends(get_current_actor_for_read),
+    db: AsyncSession = Depends(get_db)
+):
+    """Download the file of one piece of evidence: for whoever may read the dispute, and only as a download."""
+    dispute = await _read_by(db, actor, dispute_id)
+    row = next((e for e in (dispute.evidence or []) if e.id == evidence_id), None)
+    path = dispute_files.path_of(dispute_id, row.evidence_data) if row is not None else None
+    if path is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This dispute has no such file")
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="this file is no longer stored here")
+    return FileResponse(path, media_type="application/octet-stream", filename=row.evidence_data[dispute_files.KEY].get("filename") or "file",
+                        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
+                                 "Cache-Control": "private, no-store"})
 
 
 class OwnerEvidenceSubmit(EvidenceSubmit):
@@ -566,25 +651,29 @@ async def submit_evidence_as_owner(
     dispute = await crud_disputes.get_dispute_by_id(db=db, dispute_id=dispute_id)
     if not dispute:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Dispute with id {dispute_id} not found")
+    submitter_did = await _owned_party(db, dispute, getattr(current_developer, "id", None), body.agent_did)
+    return await _record_evidence(db, dispute, submitter_did, body.evidence_data,
+                                  owner_developer_id=getattr(current_developer, "id", None))
+
+
+async def _owned_party(db: AsyncSession, dispute, developer_id: Optional[int], named: Optional[str]) -> str:
+    """The party an owner files as: the one they name, or the one party they own."""
     parties = [d for d in (dispute.complainant_did, dispute.defendant_did) if d]
     from sqlalchemy import select as _select
     owned = set((await db.execute(_select(Agent.did).where(
-        Agent.creator_developer_id == getattr(current_developer, "id", None), Agent.did.in_(parties)))).scalars())
-    if body.agent_did:
-        if body.agent_did not in parties or body.agent_did not in owned:
+        Agent.creator_developer_id == developer_id, Agent.did.in_(parties)))).scalars())
+    if named:
+        if named not in parties or named not in owned:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                                 detail="agent_did must be a party to this dispute that you own")
-        submitter_did = body.agent_did
-    elif not owned:
+        return named
+    if not owned:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only the owners of a dispute's parties may add evidence for them")
-    elif len(owned) > 1:
+    if len(owned) > 1:
         raise HTTPException(status_code=422,
                             detail="You own both parties: name the one you file for in agent_did")
-    else:
-        submitter_did = next(iter(owned))
-    return await _record_evidence(db, dispute, submitter_did, body.evidence_data,
-                                  owner_developer_id=getattr(current_developer, "id", None))
+    return next(iter(owned))
 
 
 @router.get("/agent/{agent_did}", response_model=List[DisputeResponse])

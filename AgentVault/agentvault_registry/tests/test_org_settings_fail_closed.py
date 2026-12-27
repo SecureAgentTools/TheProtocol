@@ -38,6 +38,19 @@ class _Savepoint:
     async def __aexit__(self, *exc):
         return False          # a real SAVEPOINT is rolled back here; the error goes on to the caller
 
+    is_active = True
+
+    def __await__(self):      # 89-LH: the spend gate awaits its savepoint and ends it itself
+        async def _it():
+            return self
+        return _it().__await__()
+
+    async def commit(self):
+        pass
+
+    async def rollback(self):
+        pass
+
 
 class _Rows:
     def __init__(self, row):
@@ -45,6 +58,9 @@ class _Rows:
 
     def first(self):
         return self._row
+
+    def scalar(self):          # no spend policy row, so no day is bounded
+        return None
 
 
 class _Db:
@@ -119,33 +135,41 @@ async def test_control_an_agent_without_an_organization_passes_a_gate_the_regist
                                            counterparty_did=None) is None
 
 
-# ── an anchored payment's purse: the organization's spend ceiling ──────────────────────────────────────────────
+# ── a payment's organization spend ceiling, asked by the spend gate (89-LH: for the caller and for the wallet it spends from) ──
+
+class _OrgDownDb(_Db):
+    """Only the organization's settings cannot be read."""
+
+    async def execute(self, stmt, params=None):
+        if "o.settings FROM agents" in " ".join(str(stmt).split()):
+            raise OperationalError(str(stmt), params, ConnectionResetError("server closed the connection"))
+        return await super().execute(stmt, params)
+
 
 @pytest.fixture()
 def purse(monkeypatch):
-    from agentvault_registry import agent_authz
-    from agentvault_registry.routers import a2a_payment
-
-    async def _perms(*_a, **_k):
-        return {"teg.transfer"}
+    from agentvault_registry import agent_authz, security
 
     async def _policy(*_a, **_k):
         return True, None
 
-    async def _local(*_a, **_k):
-        return True
-
     monkeypatch.setenv("AGENT_RBAC_MODE", "enforce")
-    monkeypatch.setattr(agent_authz, "resolve_agent_permissions", _perms)
     monkeypatch.setattr(agent_authz, "check_spend_policy", _policy)
-    monkeypatch.setattr(a2a_payment, "_is_local_agent", _local)
-    return lambda db: a2a_payment._purse_refusal(db, AGENT, Decimal("5"), TARGET)
+
+    async def ask(db):
+        await security.enforce_agent_spend(db, AGENT, Decimal("5"), currency="AVT", counterparty_did=TARGET, same_registry=True,
+                                           request=None)
+    return ask
 
 
 async def test_an_unreadable_organization_refuses_the_purse(purse):
-    assert await purse(_Db(fails=True)) == "its organization's spend ceiling could not be read"   # base: None
+    with pytest.raises(HTTPException) as e:
+        await purse(_OrgDownDb())
+    assert e.value.status_code == 503 and "org ceiling" in e.value.detail, e.value.detail
 
 
 async def test_control_the_organizations_ceiling_refuses_the_purse(purse):
-    assert "spend ceiling" in (await purse(_Db(HARDENED_ORG)) or "")
-    assert await purse(_Db(None)) is None
+    with pytest.raises(HTTPException) as e:
+        await purse(_Db(HARDENED_ORG))
+    assert e.value.status_code == 403 and "ceiling" in e.value.detail, e.value.detail
+    await purse(_Db(None))

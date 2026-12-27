@@ -375,6 +375,12 @@ async def lifecycle_earned_contracts(rpc: RpcCall, parse: ParseResult, bag: Any,
                         _check(outcomes, "theprotocol_createMalpracticeDispute",
                                None if (dispute_id and _d(r2).get("defendant_did") == P_did) else
                                "the answer names no dispute against the provider")
+                    if dispute_id:
+                        okr, rr = await ef.step(rpc, parse, "theprotocol_getDisputeById", "2",
+                                                {"dispute_id": str(dispute_id)},
+                                                bag.developer_jwt, {}, record_as_separate=False)
+                        _check(outcomes, "theprotocol_createMalpracticeDispute",
+                               _dispute_read_back(_d(r2), _d(rr) if okr else None, P_did))
                     # cleanup: the provider withdraws (the 1 comes back to the client), then the admin dismisses
                     await ef.step(rpc, parse, "theprotocol_markContractFailed", "2",
                                   {"agent_jwt": P_jwt, "contract_id": ref, "reason": "MCP tester cleanup: refund"},
@@ -391,6 +397,24 @@ async def lifecycle_earned_contracts(rpc: RpcCall, parse: ParseResult, bag: Any,
 
 
 # ── engagement terms, milestones and a template (contracts v2) ───────────────────────────────────────────────────
+
+def _dispute_read_back(made: dict, read: Optional[dict], defendant: str) -> Optional[str]:
+    """createMalpracticeDispute, 89-MT3: the dispute read by its id is there, against that agent."""
+    if not read:
+        return f"it answered dispute {made.get('dispute_id')!r} and reading that dispute by id gives nothing"
+    if str(read.get("id")) != str(made.get("dispute_id")) or read.get("defendant_did") != defendant:
+        return "read by its id, the dispute is another one or is not against the provider"
+    return None
+
+
+def _contract_read_back(made_id: Any, read: Optional[dict], client: str) -> Optional[str]:
+    """instantiateContractTemplate, 89-MT3: the offer read by its id is there, with that client."""
+    if not read:
+        return f"it answered offer {made_id!r} and reading that contract by id gives nothing"
+    if str(read.get("id")) != str(made_id) or (read.get("client_did") or read.get("client_agent_did")) != client:
+        return "read by its id, the contract is another one or has another client"
+    return None
+
 
 ENGAGE_TOOLS = (("theprotocol_engageAgent", "2"), ("theprotocol_submitContractMilestone", "2"),
                 ("theprotocol_releaseContractMilestone", "2"), ("theprotocol_instantiateContractTemplate", "2"))
@@ -518,6 +542,12 @@ async def lifecycle_earned_engagement(rpc: RpcCall, parse: ParseResult, bag: Any
                 _check(outcomes, "theprotocol_instantiateContractTemplate",
                        None if (_d(r).get("origin_surface") == "template" and _d(prov).get("template_id") == tpl)
                        else "the offer does not carry the template it was made from")
+                if template_offer:
+                    okr, rr = await ef.step(rpc, parse, "theprotocol_getContractV2", "2",
+                                            {"agent_jwt": S_jwt, "contract_id": template_offer}, bag.developer_jwt, {},
+                                            record_as_separate=False)
+                    _check(outcomes, "theprotocol_instantiateContractTemplate",
+                           _contract_read_back(template_offer, _d(rr) if okr else None, bag.sentinel_did))
     finally:
         await _cancel_v2(bag, parse, template_offer, S_jwt)
         if tpl and A.get("agent_jwt"):
@@ -579,6 +609,12 @@ async def lifecycle_earned_disputes(rpc: RpcCall, parse: ParseResult, bag: Any, 
                                     bag.developer_jwt, outcomes, expect_events=["DisputeFiled"], event_verifier=_ev(bag))
             if ok3 and _d(r3).get("id"):
                 to_dismiss.append(str(_d(r3).get("id")))
+                # 89-MT13: the dispute itself, read in its table, beside its event
+                await ef.lc()._read_back(
+                    bag, outcomes, "theprotocol_logEnhancedDispute",
+                    "SELECT json_build_object('complainant', complainant_did, 'defendant', defendant_did, 'status', "
+                    "status)::text FROM disputes WHERE id = CAST(:id AS INTEGER)", {"id": str(_d(r3).get("id"))},
+                    {"complainant": A["did"], "defendant": B["did"], "status": "OPEN"}, "dispute")
         # the TEG dispute phase 4 filed with the sentinel as its claimant (its id is a UUID in flow_values). §MCPTEST30
         # (V0644): a cloud operator's run has no phase 4, so logTegDispute read "refusal only" there (a defendant no
         # registry knows) and this read went unmeasured; there A files the same dispute against B and reads it back.
@@ -761,7 +797,7 @@ async def lifecycle_earned_teg_attestation(rpc: RpcCall, parse: ParseResult, bag
         def _listed(inner: dict) -> Optional[str]:
             rows = inner.get("attestations") or inner.get("items") or inner.get("submissions") or []
             ids = [str(_d(x).get("attestation_id") or _d(x).get("id") or _d(x).get("submission_id")) for x in rows]
-            return None if (not aid or not rows or str(aid) in ids) else (
+            return None if (not aid or str(aid) in ids) else (
                 f"getTegAttestations does not list the attestation {aid} its agent just submitted")
         if ok:
             await ef.step(rpc, parse, "theprotocol_getTegAttestations", "2", {"agent_jwt": A["agent_jwt"]},
@@ -2346,29 +2382,29 @@ async def lifecycle_earned_by_design(rpc: RpcCall, parse: ParseResult, bag: Any,
 # target's database (a cloud operator's since V0638, in its own database container); "peer": _Peer, the target's
 # second frame (API_TEST_FED_B_*), which a cloud operator does not have.
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "earned_contracts",          "runner": lifecycle_earned_contracts},
-    {"name": "earned_engagement",         "runner": lifecycle_earned_engagement},
-    {"name": "earned_disputes",           "runner": lifecycle_earned_disputes},
-    {"name": "earned_reputation_signals", "runner": lifecycle_earned_reputation_signals},
-    {"name": "earned_teg_attestation",    "runner": lifecycle_earned_teg_attestation},
-    {"name": "earned_staking",            "runner": lifecycle_earned_staking},
-    {"name": "earned_bond",               "runner": lifecycle_earned_bond},
+    {"name": "earned_contracts", "makes": True,          "runner": lifecycle_earned_contracts},
+    {"name": "earned_engagement", "makes": True,         "runner": lifecycle_earned_engagement},
+    {"name": "earned_disputes", "makes": True,           "runner": lifecycle_earned_disputes, "needs": ("target_db",)},
+    {"name": "earned_reputation_signals", "makes": True, "runner": lifecycle_earned_reputation_signals},
+    {"name": "earned_teg_attestation", "makes": True,    "runner": lifecycle_earned_teg_attestation},
+    {"name": "earned_staking", "makes": True,            "runner": lifecycle_earned_staking},
+    {"name": "earned_bond", "makes": True,               "runner": lifecycle_earned_bond},
     {"name": "earned_tally",              "runner": lifecycle_earned_tally},
     {"name": "earned_public_reads",       "runner": lifecycle_earned_public_reads, "needs": ("target_db",)},
-    {"name": "earned_auth_chain",         "runner": lifecycle_earned_auth_chain, "needs": ("target_db",)},
+    {"name": "earned_auth_chain", "makes": True,         "runner": lifecycle_earned_auth_chain, "needs": ("target_db",)},
     {"name": "earned_forge_eval",         "runner": lifecycle_earned_forge_eval},
     {"name": "earned_by_design",          "runner": lifecycle_earned_by_design},
-    {"name": "earned_guild_cross_registry", "runner": lifecycle_earned_guild_cross_registry,
+    {"name": "earned_guild_cross_registry", "makes": True, "runner": lifecycle_earned_guild_cross_registry,
      "needs": ("target_db", "peer")},
-    {"name": "earned_guild_local",        "runner": lifecycle_earned_guild_local},
+    {"name": "earned_guild_local", "makes": True,        "runner": lifecycle_earned_guild_local},
     # V0670 70-T1: the organization's agent door, its five success legs
-    {"name": "earned_guild_org_door",     "runner": lifecycle_earned_guild_org_door},
+    {"name": "earned_guild_org_door", "makes": True,     "runner": lifecycle_earned_guild_org_door},
     # V0669 C6b: the main line's code-change rail (propose and withdraw for real on the governing sandbox)
-    {"name": "earned_code_changes",       "runner": lifecycle_earned_code_changes},
+    {"name": "earned_code_changes", "makes": True,       "runner": lifecycle_earned_code_changes},
     # V0670 70-T3: an organization's release line (the four code-distribution tools)
-    {"name": "earned_code_distributions", "runner": lifecycle_earned_code_distributions},
+    {"name": "earned_code_distributions", "makes": True, "runner": lifecycle_earned_code_distributions},
     # V0670 70-T2: the contract-template purchase (the tool that buys a template, once)
-    {"name": "earned_contract_template_purchase", "runner": lifecycle_earned_contract_template_purchase},
-    {"name": "earned_system_transfer",    "runner": lifecycle_earned_system_transfer},
-    {"name": "earned_onboard_bundle",     "runner": lifecycle_earned_onboard_bundle},
+    {"name": "earned_contract_template_purchase", "makes": True, "runner": lifecycle_earned_contract_template_purchase},
+    {"name": "earned_system_transfer", "makes": True,    "runner": lifecycle_earned_system_transfer},
+    {"name": "earned_onboard_bundle", "makes": True,     "runner": lifecycle_earned_onboard_bundle},
 ]

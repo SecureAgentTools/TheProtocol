@@ -7,6 +7,12 @@ the states it cannot decide.
 """
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
 import pytest
 
 from agentvault_registry.api_tests.federation_suite.decorator import REGISTRY
@@ -69,3 +75,33 @@ def test_the_row_is_a_regression_guard_now_and_reads_only():
     assert "read-only" in spec[0].tags
     assert all(path.startswith("/api/v1/admin/") for _n, path, _d in P.CALLS) and "c.get(" in P._PROBE
     assert "c.post(" not in P._PROBE and "c.request(" not in P._PROBE, "the probe only reads"
+
+
+def _probe(sidecars, keys):
+    env = {**os.environ, "TEG_SIDECAR_MAP": json.dumps(sidecars)}
+    r = subprocess.run([sys.executable, "-c", P._PROBE, json.dumps(P.CALLS), json.dumps(keys)], env=env,
+                       capture_output=True, text=True, timeout=60)      # no certificates here: it stops after the target
+    return P.read_answers(r.stdout)["_target"]
+
+
+def test_a_pairs_map_names_the_home_teg_by_its_frame(monkeypatch):
+    """89-MT4: a pair's map carries the home TEG under the frame's own name, which the row did not ask for, so no pair
+    ever measured it."""
+    monkeypatch.setitem(P.SANDBOX_REGISTRIES, "sandbox-A", SimpleNamespace(container="nt1a-registry"))
+    keys = P._home_teg_keys()
+    assert keys == ["teg-layer-sandbox-alpha", "teg-layer-nt1a"]
+    pair = {"teg-layer-nt1a": "nt1a-nginx-teg", "registry-nt1a": "nt1a-nginx-teg"}
+    assert _probe(pair, keys)["target"] == "https://nt1a-nginx-teg:8443"
+
+
+def test_the_sandboxes_own_name_comes_first():
+    both = {"teg-layer-sandbox-alpha": "sbx-alpha-nginx-teg", "teg-layer-sbx-alpha": "another"}
+    keys = ["teg-layer-sandbox-alpha", "teg-layer-sbx-alpha"]
+    assert _probe(both, keys)["target"] == "https://sbx-alpha-nginx-teg:8443"
+
+
+def test_a_map_with_neither_name_is_still_not_measured():
+    got = _probe({"teg-layer-other": "x"}, ["teg-layer-sandbox-alpha", "teg-layer-nt1a"])
+    assert got["error"] == "no sidecar" and "teg-layer-nt1a" in got["msg"]
+    with pytest.raises(PreconditionUnmet, match="sidecar address is unknown"):
+        P.verdict({"_target": got})

@@ -30,6 +30,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models, security
+from ..core import unread
 from ..database import get_db
 
 logger = logging.getLogger(__name__)
@@ -80,23 +81,9 @@ def _parse_node_path(notes: Optional[str]) -> List[str]:
 # Prom helpers
 # ---------------------------------------------------------------------------
 
-async def _prom_instant(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
-    try:
-        r = await client.get(
-            f"{PROMETHEUS_URL}/api/v1/query",
-            params={"query": query},
-            timeout=4.0,
-            auth=_prom_auth(),
-        )
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        if data.get("status") != "success":
-            return []
-        return data.get("data", {}).get("result", []) or []
-    except Exception as e:
-        logger.debug(f"[CanaryIronhandAdmin] prom query failed: {e}")
-        return []
+async def _prom_instant(client: httpx.AsyncClient, query: str) -> Optional[List[Dict[str, Any]]]:
+    """An instant query with this registry's Prometheus sign-in. None: it could not be asked."""
+    return await unread.prom_instant(client, PROMETHEUS_URL, query, auth=_prom_auth())
 
 
 def _sum_by_label(result: List[Dict[str, Any]], label: str) -> Dict[str, float]:
@@ -193,18 +180,21 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
     # back to the shared Prom histogram (fleet aggregate) only when the local ring is empty.
     revoc_p95_ms: Optional[int] = None
     revoc_p95_source = "none"
+    # None: that place could not be asked. Each is named only when no p95 came out of either
+    ring: Optional[List[Any]] = None
+    revoc_p95: Optional[List[Dict[str, Any]]] = []
     try:
         from ..background_tasks.leader import get_redis
         _r = await get_redis()
         if _r is not None:
-            raw = await _r.lrange("canary:ironhand:revoc_lag_ms", 0, 499)
-            samples = sorted(int(x) for x in raw)
+            ring = await _r.lrange("canary:ironhand:revoc_lag_ms", 0, 499)
+            samples = sorted(int(x) for x in ring)
             if len(samples) >= 5:  # enough for a meaningful p95
                 idx = min(len(samples) - 1, int(round(0.95 * (len(samples) - 1))))
                 revoc_p95_ms = samples[idx]
                 revoc_p95_source = "local"
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"[CanaryIronhandAdmin] revocation ring not read: {type(e).__name__}: {e}")
     if revoc_p95_ms is None:
         # Prom fallback (this registry's own series, sel()) — used until local drill samples accumulate.
         revoc_p95_q = (
@@ -219,8 +209,9 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
                 if sec == sec:  # not NaN
                     revoc_p95_ms = int(sec * 1000)
                     revoc_p95_source = "prometheus"
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[CanaryIronhandAdmin] revocation p95 not read: {type(e).__name__}: {e}")
+            revoc_p95 = None
 
     # ---- DB query: active paths with transport='ironhand_mtls' ----
     paths_q = await db.execute(
@@ -284,7 +275,7 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             "p95_latency_ms": p95_ms,
         })
 
-    return {
+    answer = {
         "snapshot_iso": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "summary": {
             "active_paths": len(per_path),
@@ -301,6 +292,9 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             sorted(by_failure_type.items(), key=lambda kv: -kv[1])
         ),
     }
+    if revoc_p95_ms is not None:
+        return answer
+    return unread.named(answer, redis=[ring], prometheus=[revoc_p95])
 
 
 @router.get("/status", summary="Canary IRONHAND mTLS status (Tier-3 modal feed)")

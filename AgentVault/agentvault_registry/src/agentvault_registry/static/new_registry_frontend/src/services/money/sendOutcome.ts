@@ -8,7 +8,11 @@ import { isLedgerRefusalAsItCame, routeCameBackSentence } from '@/services/api/l
  * "Send failed" presses again, and a second press with a new Idempotency-Key is a second payment. An unknown outcome keeps
  * the request's key, so pressing again asks once more and the server answers from its claim instead of paying twice.
  */
-export type FailedSendOutcome = 'refused' | 'unknown'
+export type FailedSendOutcome = 'refused' | 'unknown' | 'not_sent'
+
+/** V0689 89-NT: the registry could not keep this press's key and did not send it (services/payout_outcome.py NOT_SENT). It says nothing
+ *  about an earlier press: the key stays, and pressing again counts once. */
+export const NOT_SENT = '(not sent)'
 
 /**
  * §REPATLANE-5 (V0606): an answer below 500 that is no refusal. The registry answers some sends whose money may have moved
@@ -39,9 +43,11 @@ function answerText(e: unknown): string {
 
 export function failedSendOutcome(e: unknown): FailedSendOutcome {
   const status = (e as { response?: { status?: unknown } } | null)?.response?.status
+  const low = answerText(e).toLowerCase()
+  const held = [...MAY_HAVE_MOVED, ...STILL_CLAIMED].some(s => low.includes(s))
+  if (!held && low.includes(NOT_SENT)) return 'not_sent'
   if (typeof status === 'number' && status >= 400 && status < 500) {
-    const low = answerText(e).toLowerCase()
-    return [...MAY_HAVE_MOVED, ...STILL_CLAIMED].some(s => low.includes(s)) ? 'unknown' : 'refused'
+    return held ? 'unknown' : 'refused'
   }
   // §LEDGERGATE: the TEG's ledger gate answered, and its answer is that nothing moved (a 503 passed on whole); or the
   // route's own answer that the payment came back (V0605)
@@ -64,26 +70,98 @@ export function unknownOutcomeText(base: string, e: unknown): string {
   return said && !base.includes(said) ? `${base} ${said}` : base
 }
 
+/** V0689 89-NT: a 2xx answer that says the send failed (/teg/send passes a rail's "failed" on, the rail's answer under `detail`); null
+ *  for any other answer. It is a refusal only where the rail says that nothing moved. */
+export function failedAnswer(answer: unknown): { outcome: FailedSendOutcome; said: string } | null {
+  const a = answer as { status?: unknown; detail?: unknown } | null | undefined
+  if (!a || typeof a !== 'object' || String(a.status ?? '').toLowerCase() !== 'failed') return null
+  const d = (a.detail && typeof a.detail === 'object' ? a.detail : a) as { error_message?: unknown }
+  const said = typeof d.error_message === 'string' ? d.error_message : ''
+  const low = said.toLowerCase()
+  return { outcome: low.includes('(no funds moved)') && !low.includes('(outcome not known)') ? 'refused' : 'unknown', said }
+}
+
 /** One key per request: the same recipient, amount and memo keep it until the server has answered (a success or a
- *  refusal); anything else gets a new one. */
+ *  refusal); anything else gets a new one.
+ *  V0689 89-NT: once an answer under a key was not known, that request keeps its key until an answer says what became of it (`answered`);
+ *  a later refusal is about the later press only. With a `name`, the keys not answered yet are kept for this tab and survive a reload. */
 export class SendKey {
-  private key: string | null = null
   private intent = ''
+  /** request -> [its key, whether an earlier answer under it was not known] */
+  private open: Record<string, [string, boolean]>
 
-  constructor(private readonly mint: () => string) {}
-
-  for(intent: string): string {
-    if (!this.key || this.intent !== intent) {
-      this.key = this.mint()
-      this.intent = intent
-    }
-    return this.key
+  constructor(private readonly mint: () => string, private readonly name = '') {
+    this.open = this.load()
   }
 
-  /** the server answered (a success or a refusal): the next press is a new request */
+  for(intent: string): string {
+    this.intent = intent
+    const kept = this.open[intent]
+    if (kept) return kept[0]
+    // a key that was never answered "not known" belongs to the request on the screen alone
+    for (const [other, [, lost]] of Object.entries(this.open)) if (!lost) delete this.open[other]
+    const key = this.mint()
+    this.open[intent] = [key, false]
+    this.save()
+    return key
+  }
+
+  /** the server answered what became of the request (a success, or a proven refusal of it): the next press is a new request */
   answered(): void {
-    this.key = null
+    delete this.open[this.intent]
     this.intent = ''
+    this.save()
+  }
+
+  /** A press under the current key failed; `now` is what its own answer says (failedSendOutcome). 'unknown' as soon as any answer under
+   *  this key was; a 'refused' returned here ends the key; 'not_sent' leaves it as it was. */
+  failed(now: FailedSendOutcome): FailedSendOutcome {
+    const kept = this.open[this.intent]
+    if (now === 'not_sent') return kept?.[1] ? 'unknown' : 'not_sent'
+    if (now === 'refused' && !kept?.[1]) {
+      this.answered()
+      return 'refused'
+    }
+    if (kept) {
+      kept[1] = true
+      this.save()
+    }
+    return 'unknown'
+  }
+
+  private load(): Record<string, [string, boolean]> {
+    const out: Record<string, [string, boolean]> = {}
+    if (!this.name) return out
+    try {
+      const kept: unknown = JSON.parse(window.sessionStorage.getItem(`tp.send.${this.name}`) || '{}')
+      // what is still here was never answered (the page went before it was): not known
+      for (const [intent, key] of Object.entries(kept as Record<string, unknown>)) if (typeof key === 'string') out[intent] = [key, true]
+    } catch {
+      /* no storage, or nothing readable in it: the keys live as long as the page */
+    }
+    return out
+  }
+
+  private save(): void {
+    if (!this.name) return
+    try {
+      const keys = Object.fromEntries(Object.entries(this.open).map(([intent, [key]]) => [intent, key]))
+      if (Object.keys(keys).length) window.sessionStorage.setItem(`tp.send.${this.name}`, JSON.stringify(keys))
+      else window.sessionStorage.removeItem(`tp.send.${this.name}`)
+    } catch {
+      /* no storage: the keys live as long as the page */
+    }
+  }
+}
+
+/** V0689 89-NT: the send keys this tab keeps (their entries name receiver, amount and memo) go when the person signs out, so the next person
+ *  in the same tab finds none. A session that ends by itself keeps them: the same person signs in again and presses once more, and it must
+ *  count once. */
+export function forgetSendKeys(): void {
+  try {
+    for (const name of Object.keys(window.sessionStorage)) if (name.startsWith('tp.send.')) window.sessionStorage.removeItem(name)
+  } catch {
+    /* no storage: nothing was kept */
   }
 }
 

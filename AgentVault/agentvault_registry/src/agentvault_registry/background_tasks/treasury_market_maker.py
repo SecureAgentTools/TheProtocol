@@ -335,7 +335,8 @@ class TreasuryMarketMaker(BackgroundWorker):
                     await svc.cancel_order(db, listing.treasury_agent_did, cur_bid.id)
                 except Exception as e:
                     _note_skip("bid_cancel_1sided", listing.symbol, e)
-        elif not _fresh(cur_bid, bid_px):
+        elif not _fresh(cur_bid, bid_px) and (cur_bid is None or cur_bid.status != "funding"):
+            # 89-LH: a bid whose deposit is on its way is neither cancelled nor doubled; it opens or ends by itself
             if cur_bid is not None:
                 try:
                     await svc.cancel_order(db, listing.treasury_agent_did, cur_bid.id)

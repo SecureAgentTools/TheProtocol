@@ -3,7 +3,8 @@
 The v2 detail's own comment said "open offers are browsable; concluded/private agreements are party-only" while its code
 let any agent read every OFFERED contract, so a private offer naming another provider (engageAgent's, §XHIRE's) was
 readable by any agent holding its id (spine ids are 96 random bits, so the id had to leak first). One rule now,
-contracts_v2.agent_may_read, asked by GET /contracts/v2/{cid} and by the legacy GET /contracts/{id}.
+contracts_v2.may_read_contract, asked by GET /contracts/v2/{cid} and by the legacy GET /contracts/{id}. V0689 89-CS: it holds for developers as
+for agents (the two sides and whoever answers for them; tests/test_contract_read_rule_v0689_db.py has the owners on a real database).
 """
 from __future__ import annotations
 
@@ -32,14 +33,17 @@ MATRIX = [
     (agent(STRANGER), DONE, False),
     (agent(PROVIDER), DONE, True),
     (agent(STRANGER), {**OPEN, "status": "draft"}, False),
-    ({"kind": "developer", "developer_id": 8}, PRIVATE, True),   # a developer JWT reads as before
+    (agent(PROVIDER), {**PRIVATE, "status": "draft"}, False),    # a draft is its client's alone until it is sent
+    (agent(CLIENT), {**PRIVATE, "status": "draft"}, True),
+    ({"kind": "developer", "developer_id": 8}, PRIVATE, False),  # a developer who answers for neither side
+    ({"kind": "developer", "developer_id": 8}, OPEN, True),
 ]
 
 
 @pytest.mark.parametrize("actor,row,may", MATRIX)
-def test_one_rule_for_both_views(actor, row, may):
-    assert v2.agent_may_read(actor, row) is may
-    assert legacy._agent_may_read(actor, row) is may
+async def test_one_rule_for_both_views(actor, row, may):
+    assert legacy.may_read_contract is v2.may_read_contract
+    assert await v2.may_read_contract(_Db(), row, actor) is may
 
 
 class _Rows:
@@ -84,4 +88,5 @@ async def test_the_v2_detail_still_shows_an_open_offer_and_the_parties_their_own
     for row, who in ((OPEN, STRANGER), (PRIVATE, PROVIDER), (PRIVATE, CLIENT)):
         detail(row)
         out = await v2.get_contract_v2("ctr_test", actor=agent(who), db=_Db())
-        assert out == {"id": "ctr_test", "status": "offered", "milestones": [], "events": []}, (row, who)
+        # the page's own fields (V0689 89-CS: paid, held, turn, parties) come on top of the contract
+        assert {k: out[k] for k in ("id", "status", "milestones", "events")} == {"id": "ctr_test", "status": "offered", "milestones": [], "events": []}, (row, who)

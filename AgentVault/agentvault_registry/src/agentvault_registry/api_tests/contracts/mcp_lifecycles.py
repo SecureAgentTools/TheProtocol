@@ -661,9 +661,16 @@ async def lifecycle_webhook_full_crud(rpc: RpcCall, parse: ParseResult,
                               verify_against_check=_verify_enabled)
 
         # the delivery is written either way: the sink takes it where it runs, else it fails at a reserved .test host
-        await _admin_effect(rpc_admin, parse, "theprotocol_testWebhookAdmin", {"webhook_id": wid}, dev_jwt, outcomes,
-                            check=lambda a: None if a.get("delivery_id") is not None
-                            else f"the answer names no delivery (it carries {sorted(a)[:8]})")
+        ok_t, sent = await _admin_effect(rpc_admin, parse, "theprotocol_testWebhookAdmin", {"webhook_id": wid}, dev_jwt,
+                                         outcomes, check=lambda a: None if a.get("delivery_id") is not None
+                                         else f"the answer names no delivery (it carries {sorted(a)[:8]})")
+        if ok_t:
+            # 89-MT13: the delivery it names, read in its table: of this webhook, the test event
+            await _read_back(bag, outcomes, "theprotocol_testWebhookAdmin",
+                             "SELECT json_build_object('webhook', webhook_id, 'event', event_type)::text "
+                             "FROM webhook_deliveries WHERE id = CAST(:id AS TEXT)", {"id": str(sent.get("delivery_id"))},
+                             {"webhook": wid, "event": "webhook.test"}, "delivery",
+                             row=admin_effect_row("theprotocol_testWebhookAdmin"))
 
     # 7. delete — verify the webhook is GONE from getMyWebhooks
     await _exec_step(rpc, parse, "theprotocol_deleteWebhook", "3",
@@ -713,6 +720,8 @@ async def lifecycle_organization_full_crud(rpc: RpcCall, parse: ParseResult,
     if not ok or "id" not in r:
         return
     oid = str(r["id"])
+    sql, want = _org_read(bag, "phase4-lifecycle-org")
+    await _read_back(bag, outcomes, "theprotocol_createOrganization", sql, {"id": oid}, want, "organization")
 
     # 2026-06-02: full_crud's org is DELETED below, so it must NOT clobber the shared
     # `organization_slug` fixture. Phase-3 sets that fixture from its PERSISTENT org
@@ -792,6 +801,8 @@ async def lifecycle_org_team_full_crud(rpc: RpcCall, parse: ParseResult,
     if not ok or "id" not in r:
         return
     oid = str(r["id"])
+    sql, want = _org_read(bag, "phase4-lifecycle-team-org")
+    await _read_back(bag, outcomes, "theprotocol_createOrganization", sql, {"id": oid}, want, "organization")
 
     # Create team
     ok, r = await _exec_step(rpc, parse,
@@ -953,11 +964,19 @@ async def lifecycle_bundle_full_crud(rpc: RpcCall, parse: ParseResult,
     # reason its tool requires). Hiding resolves the report this run filed above.
     rpc_admin = _admin_bridge(bag)
     if rpc_admin is not None:
+        # 89-MT13: each read in the bundle's own row too: hidden with no report of it left open, then shown again
+        hidden = ("SELECT json_build_object('hidden', b.is_hidden, 'open_reports', (SELECT count(*) FROM bundle_reports r "
+                  "WHERE r.bundle_id = b.id AND r.resolved_at IS NULL))::text FROM agent_bundles b "
+                  "WHERE b.id = CAST(:id AS UUID)")
         await _admin_effect(rpc_admin, parse, "theprotocol_hideBundle",
                             {"bundle_id": bid, "reason": "MCP tester: its own bundle, hidden and shown again"},
                             dev_jwt, outcomes, check=_says("hidden", "already_hidden"))
+        await _read_back(bag, outcomes, "theprotocol_hideBundle", hidden, {"id": bid},
+                         {"hidden": True, "open_reports": 0}, "bundle", row=admin_effect_row("theprotocol_hideBundle"))
         await _admin_effect(rpc_admin, parse, "theprotocol_unhideBundle", {"bundle_id": bid}, dev_jwt, outcomes,
                             check=_says("unhidden", "already_visible"))
+        await _read_back(bag, outcomes, "theprotocol_unhideBundle", hidden, {"id": bid}, {"hidden": False}, "bundle",
+                         row=admin_effect_row("theprotocol_unhideBundle"))
 
     # delete — verify the bundle is removed from active getMyAgentBundles
     await _exec_step(rpc, parse, "theprotocol_deleteBundle", "3",
@@ -1368,8 +1387,6 @@ async def lifecycle_funding_approve_reject(rpc: RpcCall, parse: ParseResult,
                     if isinstance(v, list):
                         reqs = v
                         break
-            if not reqs:
-                return None
             for fr in reqs:
                 if isinstance(fr, dict) and (
                     fr.get("id") == approve_rid or
@@ -1383,7 +1400,7 @@ async def lifecycle_funding_approve_reject(rpc: RpcCall, parse: ParseResult,
                             f"getMyFundingRequests (expected 'funded'/'approved')"
                         )
                     return None
-            return None  # request not in list — sandbox cleanup, tolerate
+            return f"approveFunding returned 2xx but getMyFundingRequests does not list the request {approve_rid}"
 
         if ok_approve:
             await _exec_step(rpc, parse, "theprotocol_getMyFundingRequests", "2",
@@ -1421,8 +1438,6 @@ async def lifecycle_funding_approve_reject(rpc: RpcCall, parse: ParseResult,
                     if isinstance(v, list):
                         reqs = v
                         break
-            if not reqs:
-                return None
             for fr in reqs:
                 if isinstance(fr, dict) and (
                     fr.get("id") == reject_rid or
@@ -1436,7 +1451,7 @@ async def lifecycle_funding_approve_reject(rpc: RpcCall, parse: ParseResult,
                             f"getMyFundingRequests (expected 'rejected')"
                         )
                     return None
-            return None
+            return f"rejectFunding returned 2xx but getMyFundingRequests does not list the request {reject_rid}"
 
         if ok_reject:
             await _exec_step(rpc, parse, "theprotocol_getMyFundingRequests", "2",
@@ -1484,8 +1499,6 @@ async def lifecycle_support_ticket(rpc: RpcCall, parse: ParseResult,
                 if isinstance(v, list):
                     messages = v
                     break
-        if not messages:
-            return None
         found = any(
             isinstance(m, dict) and user_reply_msg in (m.get("message") or m.get("text") or m.get("body") or "")
             for m in messages
@@ -1521,8 +1534,6 @@ async def lifecycle_support_ticket(rpc: RpcCall, parse: ParseResult,
                 if isinstance(v, list):
                     messages = v
                     break
-        if not messages:
-            return None
         found = any(
             isinstance(m, dict) and admin_reply_msg in (m.get("message") or m.get("text") or m.get("body") or "")
             for m in messages
@@ -1543,14 +1554,17 @@ async def lifecycle_support_ticket(rpc: RpcCall, parse: ParseResult,
 
     await _admin_effect(rpc_admin, parse, "theprotocol_updateSupportTicketStatus", {"ticket_id": tid, "status": "open"},
                         dev_jwt, outcomes, check=_reads("status", "open"))
+    # 89-MT13: the status read in the ticket's own row
+    await _read_back(bag, outcomes, "theprotocol_updateSupportTicketStatus",
+                     "SELECT json_build_object('status', status)::text FROM support_tickets WHERE id = CAST(:id AS INTEGER)",
+                     {"id": str(tid)}, {"status": "open"}, "ticket",
+                     row=admin_effect_row("theprotocol_updateSupportTicketStatus"))
     ok_close, _ = await _admin_effect(rpc_admin, parse, "theprotocol_supportCloseTicket",
                                       {"ticket_id": tid, "status": "resolved", "message": "phase-4 close"},
                                       dev_jwt, outcomes)
 
     def _verify_closed(inner: dict) -> Optional[str]:
         status = str(inner.get("status") or "").lower()
-        if not status:
-            return None
         if status not in ("resolved", "closed"):
             return f"supportCloseTicket returned 2xx but getSupportTicketDetail reads status={status!r}"
         return None
@@ -2251,6 +2265,10 @@ async def lifecycle_auth_register_and_logout(rpc: RpcCall, parse: ParseResult,
     ok, _r = await _exec_step(rpc, parse, "theprotocol_authRegister", "1", reg_args,
         bag.developer_jwt, outcomes, expect_status="success")
     if ok:
+        # 89-MT13: the developer it made, read in its table by the email it registered: the name asked, one row
+        await _read_back(bag, outcomes, "theprotocol_authRegister",
+                         "SELECT json_build_object('name', max(name), 'rows', count(*))::text FROM developers "
+                         "WHERE email = :e", {"e": email}, {"name": reg_args["name"], "rows": 1}, "developer")
         await _schedule_own_deletion(rpc, bag, email, password, "authRegister's throwaway")
 
 
@@ -2347,6 +2365,38 @@ def _bugfind(outcomes: Dict[str, dict], tool: str, tier: str, reason: str) -> No
     row["healthy"] = False
     prev = row.get("fail_reason")
     row["fail_reason"] = f"{prev}; BUG-FIND: {reason}" if prev else f"BUG-FIND: {reason}"
+
+
+async def _read_back(bag: Any, outcomes: Dict[str, dict], tool: str, sql: str, params: Dict[str, Any],
+                     want: Dict[str, Any], what: str, *, row: str = "") -> None:
+    """89-MT13: the thing a 2xx step made, read in the target's own rows (`sql` answers one JSON object or nothing): it is
+    there and holds what was asked, or the step's row is a BUG-FIND. A row that failed already keeps its own reason; where
+    the rows cannot be read the row says so beside its own verdict (read_back) and gains no pass from it. `row` names
+    the outcome row where it is not the tool's own (an admin_effect row)."""
+    name = row or tool
+    held = outcomes.get(name)
+    if held is None or not held.get("healthy"):
+        return
+    val, why = await _target_db(bag, sql, params)
+    if why:
+        held["read_back"] = f"the {what} was not read in its table: {why}"
+        return
+    got = json.loads(val) if isinstance(val, str) else val
+    if not isinstance(got, dict):
+        return _bugfind(outcomes, name, "3", f"{tool} returned 2xx but the {what} it names is not in its table")
+    off = sorted(k for k, v in want.items() if str(got.get(k)) != str(v))
+    if off:
+        _bugfind(outcomes, name, "3", f"{tool} returned 2xx but the {what} it names does not hold what was asked in "
+                                      f"{', '.join(off)}")
+
+
+def _org_read(bag: Any, name: str) -> Tuple[str, Dict[str, Any]]:
+    """89-MT13: the statement and the values an organization the run's developer made must hold."""
+    want: Dict[str, Any] = {"name": name, "active": True}
+    if str(getattr(bag, "developer_id", "") or "").isdigit():
+        want["owner"] = str(bag.developer_id)
+    return ("SELECT json_build_object('name', name, 'active', is_active, 'owner', owner_id)::text FROM organizations "
+            "WHERE id = :id"), want
 
 
 def _not_measured(tool: str, tier: str, why: str) -> dict:
@@ -6064,7 +6114,10 @@ async def lifecycle_pagination_partition(rpc: RpcCall, parse: ParseResult, bag: 
     page of 2n? The public and agent tools through the sweep's own transport, the admin ones through the raw JSON-RPC
     transport on the admin bridge (api_tests/contracts/pagination_partition.py holds the judge)."""
     from agentvault_registry.api_tests.contracts import pagination_partition as PP
+    from agentvault_registry.api_tests.contracts import probe_seeds as SEEDS
+    unfilled = await SEEDS.make_rows((SEEDS.QUANTUM, SEEDS.FIAT), rpc, parse, bag)   # 89-MT5: rows first, on a torn-down target
     await PP.run_paged(rpc, parse, bag, outcomes, PP.PAGED_PUBLIC, _make_outcome, _answered)
+    SEEDS.say_why(outcomes, PP.PREFIX, unfilled)
     raw = getattr(bag, "rpc_raw", None)
     if raw is None:
         for tool, _tier, _x in PP.PAGED_ADMIN:
@@ -6080,6 +6133,7 @@ async def lifecycle_pagination_partition(rpc: RpcCall, parse: ParseResult, bag: 
         ok = str(code).startswith("2") and isinstance(res, dict) and not res.get("isError")
         return ok, parsed if isinstance(parsed, dict) else {}, str(code)
     await PP.run_paged(_admin, parse, bag, outcomes, PP.PAGED_ADMIN, _make_outcome, _answered)
+    SEEDS.say_why(outcomes, PP.PREFIX, unfilled)
 
 
 async def lifecycle_page_bounds(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
@@ -6208,7 +6262,10 @@ async def lifecycle_filter_honesty(rpc: RpcCall, parse: ParseResult, bag: Any, o
     that returns rows: no rows (or a refusal) is right, rows mean the filter was dropped (api_tests/contracts/
     filter_honesty.py). Read only."""
     from agentvault_registry.api_tests.contracts import filter_honesty as FH
+    from agentvault_registry.api_tests.contracts import probe_seeds as SEEDS
+    unfilled = await SEEDS.make_rows((SEEDS.QUANTUM, SEEDS.TEMPLATES), rpc, parse, bag)   # 89-MT5
     await FH.run_filters(getattr(bag, "rpc_raw", None), bag, outcomes, _make_outcome)
+    SEEDS.say_why(outcomes, FH.PREFIX, unfilled)
 
 
 async def lifecycle_a2a_settle_race(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
@@ -7274,34 +7331,35 @@ async def lifecycle_commons_season(rpc: RpcCall, parse: ParseResult, bag: Any, o
 
 
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "webhook_full_crud",      "runner": lifecycle_webhook_full_crud},
-    {"name": "organization_full_crud", "runner": lifecycle_organization_full_crud},
-    {"name": "org_team_full_crud",     "runner": lifecycle_org_team_full_crud},
-    {"name": "bundle_full_crud",       "runner": lifecycle_bundle_full_crud},
+    {"name": "webhook_full_crud",      "runner": lifecycle_webhook_full_crud, "needs": ("target_db",)},
+    {"name": "organization_full_crud", "runner": lifecycle_organization_full_crud, "needs": ("target_db",)},
+    {"name": "org_team_full_crud",     "runner": lifecycle_org_team_full_crud, "needs": ("target_db",)},
+    {"name": "bundle_full_crud",       "runner": lifecycle_bundle_full_crud, "needs": ("target_db",)},
     {"name": "pipeline_full_crud",     "runner": lifecycle_pipeline_full_crud},
     {"name": "api_key_full_crud",      "runner": lifecycle_api_key_full_crud},
-    {"name": "a2a_payment",            "runner": lifecycle_a2a_payment_settle},
-    {"name": "funding_approve_reject", "runner": lifecycle_funding_approve_reject},
-    {"name": "support_ticket",         "runner": lifecycle_support_ticket},
+    {"name": "a2a_payment", "makes": True,            "runner": lifecycle_a2a_payment_settle},
+    {"name": "funding_approve_reject", "makes": True, "runner": lifecycle_funding_approve_reject},
+    {"name": "support_ticket",         "runner": lifecycle_support_ticket, "needs": ("target_db",)},
     {"name": "attestation_schedule",   "runner": lifecycle_attestation_schedule},
     {"name": "flare",                  "runner": lifecycle_flare},
     {"name": "notifications_2fa",      "runner": lifecycle_notifications_2fa},
     {"name": "teg_policy",             "runner": lifecycle_teg_policy},
     {"name": "auto_compound",          "runner": lifecycle_auto_compound},
     {"name": "dev_profile_update",     "runner": lifecycle_dev_profile_update},
-    {"name": "stake_response_shape",   "runner": lifecycle_stake_response_shape},
+    {"name": "stake_response_shape", "makes": True,   "runner": lifecycle_stake_response_shape},
     # ── Sprint 5.7 batch — coverage expansion ──
-    {"name": "agent_clone_export_delete", "runner": lifecycle_agent_clone_export_delete},
+    {"name": "agent_clone_export_delete", "makes": True, "runner": lifecycle_agent_clone_export_delete},
     # §pass73.3.19: close the 4 destructive skips with genuine 2xx coverage.
-    {"name": "agent_self_delete",         "runner": lifecycle_agent_self_delete},
-    {"name": "auth_register_and_logout",  "runner": lifecycle_auth_register_and_logout},
+    {"name": "agent_self_delete", "makes": True,         "runner": lifecycle_agent_self_delete},
+    {"name": "auth_register_and_logout", "makes": True,  "runner": lifecycle_auth_register_and_logout,
+     "needs": ("target_db",)},
     # §MCPTEST30 2026-09-30: the caller's-own-account tools on the run's own throwaway; it replaced
     # account_deletion_safe (which scheduled the RUNNER's deletion), 2fa_setup_only, change_password_safe and
     # auth_refresh_safe (refusals only, under expect_status="any").
     {"name": "self_account_on_throwaway", "runner": lifecycle_self_account_on_throwaway},
     {"name": "mcp_protocol_conformance", "runner": lifecycle_mcp_protocol_conformance},
     # §MCPTEST30 2026-10-01: a second developer and a second agent ask for the runner's objects
-    {"name": "owner_scoping",            "runner": lifecycle_owner_scoping},
+    {"name": "owner_scoping", "makes": True,            "runner": lifecycle_owner_scoping},
     # §MCPTEST30 2026-10-01: are two pages of a paged tool a partition of one page of twice the size?
     {"name": "pagination_partition",     "runner": lifecycle_pagination_partition},
     # §MCPTEST30 2026-10-01: a page of 0, of -1, from offset -1 and of 5000 must be refused or clamped, never a 500
@@ -7343,19 +7401,19 @@ LIFECYCLES: List[Dict[str, Any]] = [
     # ── Sprint 5.7 final batch — state-flow verifiers + economic asserts ──
     {"name": "mtls_toggle",               "runner": lifecycle_mtls_toggle},
     {"name": "flare_celebration_ack",     "runner": lifecycle_flare_celebration_ack},
-    {"name": "a2a_payment_balance",       "runner": lifecycle_a2a_payment_settle_balance},
+    {"name": "a2a_payment_balance", "makes": True,       "runner": lifecycle_a2a_payment_settle_balance},
     # ── Sprint 5.8 batch — governance + auth + dispute ──
     {"name": "governance_proposal",       "runner": lifecycle_governance_proposal_vote_tally},
     # §MEMBERSHIP phase B (V0551): a commons season from open to cancel, where the commons is on
-    {"name": "commons_season",            "runner": lifecycle_commons_season, "needs": ("target_db",)},
+    {"name": "commons_season", "makes": True,            "runner": lifecycle_commons_season, "needs": ("target_db",)},
     {"name": "log_enhanced_dispute",      "runner": lifecycle_log_enhanced_dispute},
     {"name": "safe_invalid_input_paths",  "runner": lifecycle_safe_invalid_input_paths},
     # ── Sprint 5.9 mega-batch — coverage extension ──
     {"name": "federation_safe_paths",     "runner": lifecycle_federation_safe_paths},
     {"name": "contract_safe_paths",       "runner": lifecycle_contract_safe_paths},
     {"name": "deployment_safe_paths",     "runner": lifecycle_deployment_safe_paths},
-    {"name": "bundle_download_safe",      "runner": lifecycle_bundle_download_safe},
-    {"name": "agent_admin_paths",         "runner": lifecycle_agent_admin_paths},
+    {"name": "bundle_download_safe", "makes": True,      "runner": lifecycle_bundle_download_safe},
+    {"name": "agent_admin_paths", "makes": True,         "runner": lifecycle_agent_admin_paths},
     {"name": "org_member_invite",         "runner": lifecycle_org_member_invite},
     {"name": "self_revocation_safe",      "runner": lifecycle_self_revocation_safe},
     {"name": "create_teg_policies_batch", "runner": lifecycle_create_teg_policies_batch},
@@ -7364,12 +7422,12 @@ LIFECYCLES: List[Dict[str, Any]] = [
     #  found" and measured nothing; the phase-6 admin lifecycles and the admin contracts cover all 136 tools.)
     # ── Sprint 5.12 mega-batch — TEG direct / attestation / contract /
     #     dispute / agent card / circuit / OAuth / misc ──
-    {"name": "transfer_direct",           "runner": lifecycle_transfer_direct},
+    {"name": "transfer_direct", "makes": True,           "runner": lifecycle_transfer_direct},
     # §MCPTEST30 2026-10-01: a keyed money call retried moves money once
-    {"name": "money_idempotent_replay",   "runner": lifecycle_money_idempotent_replay},
+    {"name": "money_idempotent_replay", "makes": True,   "runner": lifecycle_money_idempotent_replay},
     # §MCPTEST30 2026-10-01: a negative, zero, NaN, infinite, sub-precision and scientific amount to transferUnits
-    {"name": "amount_bounds",             "runner": lifecycle_amount_bounds},
-    {"name": "teg_direct_paths",          "runner": lifecycle_teg_direct_paths},
+    {"name": "amount_bounds", "makes": True,             "runner": lifecycle_amount_bounds},
+    {"name": "teg_direct_paths", "makes": True,          "runner": lifecycle_teg_direct_paths},
     {"name": "attestation_full",          "runner": lifecycle_attestation_full},
     {"name": "contract_submit_paths",     "runner": lifecycle_contract_submit_paths},
     {"name": "dispute_paths",             "runner": lifecycle_dispute_paths},
@@ -7377,14 +7435,14 @@ LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "circuit_reads",             "runner": lifecycle_circuit_reads},
     # §MCPTEST30 (V0612): attestations v2 on a throwaway prover, every rule of §ZKV2 through the tools
     {"name": "zk_v2_attestations",        "runner": lifecycle_zk_v2_attestations},
-    {"name": "misc_safe",                 "runner": lifecycle_misc_safe},
+    {"name": "misc_safe", "makes": True,                 "runner": lifecycle_misc_safe},
     # §FEDPROOF 2026-09-13 — the settlement row moved into the tester (his rule: traces live here)
-    {"name": "transfer_settlement",       "runner": lifecycle_transfer_settlement},
+    {"name": "transfer_settlement", "makes": True,       "runner": lifecycle_transfer_settlement},
     # §TWOAGENT 2026-09-23 (V0437) — a knock answered three ways, a block, an unblock and a leave, locally
-    {"name": "chat_requests_blocks_and_leave",
+    {"name": "chat_requests_blocks_and_leave", "makes": True,
                                           "runner": lifecycle_chat_requests_blocks_and_leave},
     # ── Phase C (2026-05-26) — cross-registry coverage via canaries ──
-    {"name": "cross_registry_canary_recipient",
+    {"name": "cross_registry_canary_recipient", "makes": True,
                                           "runner": lifecycle_cross_registry_canary_recipient,
      # §MCPTEST30 (V0638): reads the target's database (_target_db); its receiver is a canary of one of the TARGET's
      # operators on a frame, and since V0641 (d6's word) its parent frame's canary on an operator, so it needs no frame
@@ -7392,7 +7450,7 @@ LIFECYCLES: List[Dict[str, Any]] = [
     # ── Phase D (2026-05-26 evening) — eigentrust seed for getTrustScore /
     #     getAgentReputation. Must run BEFORE per-tool sweep so the GTV row
     #     exists by the time the sweep exercises trust/reputation reads.
-    {"name": "reputation_eigentrust_setup",
+    {"name": "reputation_eigentrust_setup", "makes": True,
                                           "runner": lifecycle_reputation_eigentrust_setup,
      # §MCPTEST30 (V0638): a frame run's; its peer agent becomes the run's second agent and outlives the run, which
      # an operator sweep (whose retire step knows only its own cloudop-* agents) must not take

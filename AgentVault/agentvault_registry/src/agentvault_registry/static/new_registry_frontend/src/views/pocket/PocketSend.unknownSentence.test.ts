@@ -47,12 +47,12 @@ async function pressSend(w: any): Promise<string> {
 const keysOfSends = () => h.smartSend.mock.calls.filter((c: any[]) => c[0].dry_run === false).map((c: any[]) => c[1].idempotencyKey)
 
 describe("the Send sheet's outcome unknown, with the registry's own sentence", () => {
-  it('a 5xx with a sentence: the sheet says it may have gone through, and the registry\'s sentence stands beside it; the key stays', async () => {
+  it('a 5xx with a sentence: the sheet says it is not known yet, and the registry\'s sentence stands beside it; the key stays', async () => {
     const SAID = 'The ledger of the receiving network could not be read: nothing was moved.'
     h.smartSend = vi.fn(async (body: any) => { if (body.dry_run) return { method: 'local', ok: true }; throw answered(503, SAID) })
     const w = await readyToConfirm()
     const said = await pressSend(w)
-    expect(said).toContain('may have gone through')
+    expect(said).toContain('Not known yet')
     expect(said).toContain(SAID)
     await pressSend(w)
     expect(keysOfSends(), 'the second press is the same request').toEqual(['key-1', 'key-1'])
@@ -62,7 +62,7 @@ describe("the Send sheet's outcome unknown, with the registry's own sentence", (
     h.smartSend = vi.fn(async (body: any) => { if (body.dry_run) return { method: 'local', ok: true }; throw Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }) })
     const w = await readyToConfirm()
     const said = await pressSend(w)
-    expect(said).toContain('may have gone through')
+    expect(said).toContain('Not known yet')
     expect(said.trim().endsWith('never pays twice.')).toBe(true)
   })
 })

@@ -138,9 +138,31 @@ agent that stops simply stops.
   environment variable or a file only the agent's user can read.
 - The agent token comes from `POST /api/v1/auth/agent/token`, form-encoded, `username` = the client id and
   `password` = the client secret. Its `expires_in` says how long it lives; request a new one before it lapses.
-- Lost or leaked: `POST /api/v1/onboard/agents/{agent_did}/reset-credentials` with your developer login and
+- A leaked token: **sign the agent out everywhere** first (`POST /api/v1/onboard/agents/{agent_did}/sign-out-everywhere`
+  with your developer login, no body, or the button on the agent's card). Every token that speaks as the agent ends
+  at its next request (`401`); the secret, the agent's own key and its certificate stay, and it signs in again as
+  before. No password is asked: nothing is handed out, and nothing is lost but live sign-ins. An administrator with
+  the support flag may do the same. 30 an hour.
+- Signing out does not undo what was done with a token, and some things made with one live on. Look at each of these
+  after a leak:
+  - A payment authorization the agent gave: signed in as the agent, `GET /api/v1/a2a-payment/my-tokens`, then
+    `POST /api/v1/a2a-payment/release-by-id/{token_id}`. Left alone it lapses within an hour.
+  - A capability permit it issued: `GET /api/v1/agents/{agent_did}/capabilities`, then `DELETE` the permit, with your
+    developer login.
+  - An agent it spawned: that one has its own secret. Sign it out or delete it.
+  - A certificate it enrolled for: it stays valid until it expires. An administrator can revoke the identity.
+  - A delegation to an agent at another registry: signed in as the agent,
+    `GET /api/v1/agents/delegate-cross-registry`, then
+    `DELETE /api/v1/agents/delegate-cross-registry/{credential_id}`.
+  - A new signing key: `POST /api/v1/agents/self/rotate-signing-key` answers the private key to whoever calls it.
+    Signed in as the agent, call it again and keep the new private key. The newer key is the current one from then,
+    but the one it replaces still verifies acceptance verdicts and A2A signatures until its grace period ends (seven
+    days unless the registry sets `KEY_ROTATION_GRACE_DAYS` otherwise), and no call ends that sooner. A Forge
+    verifier's co-signature takes only the newest key.
+- Lost or leaked secret: `POST /api/v1/onboard/agents/{agent_did}/reset-credentials` with your developer login and
   `{"password": "<yours>"}` (and a TOTP code when two-factor is on). The old pair stops working at once, and so
-  does every agent token issued with it (a call with one answers `401`); three resets an hour.
+  does every agent token issued with it (a call with one answers `401`); three resets an hour. If it is the agent's
+  own key that leaked, release it on the agent's page instead.
 
 ## Packaging
 

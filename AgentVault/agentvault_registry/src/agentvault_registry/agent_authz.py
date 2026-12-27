@@ -300,7 +300,8 @@ async def resolve_agent_roles(db: AsyncSession, agent_did: str) -> list[str]:
 # (stateless, implemented here); (b) daily cap = rolling-24h NET SETTLED outflow via
 # Redis reserved/settled counters + settle/refund hooks (the deferred half). "Outflow"
 # EXCLUDES staking (self-lock), fees, and refunded escrow. Deny-only, pre-escrow →
-# Δ-irrelevant. `require_approval_above` (step-up) is a deny HERE; under enforce the gate
+# Δ-irrelevant. The day counts commitments (agent_spend_admitted), not settled volume.
+# `require_approval_above` (step-up) is a deny HERE; under enforce the gate
 # (security.py, B3) parks it in the approval queue (services/spend_approvals.py).
 
 async def check_spend_policy(
@@ -308,26 +309,33 @@ async def check_spend_policy(
     agent_did: str,
     amount,
     *,
-    currency: str | None = None,
-    counterparty_did: str | None = None,
-    same_registry: bool | None = None,
+    currency: str | None,
+    counterparty_did: str | None,
+    same_registry: bool | None,
+    repeat: bool = False,
+    receiver_later: bool = False,
+    windows: list | None = None,
 ) -> tuple[bool, str | None]:
-    """Spend admission. Returns ``(allowed, reason)``. No policy row = uncapped.
+    """Spend admission. Returns ``(allowed, reason)``. No policy row = uncapped. ``counterparty_did`` None says that the
+    receiver is not named yet, ``same_registry`` None that it may sit on another registry.
 
-    Enforces BOTH axes: (a) per-tx exposure cap + currency/counterparty scope (stateless);
-    (b) the rolling-24h NET SETTLED daily cap, summed from ``velocity_metrics`` (the
-    registry-local settled-transfer reconciliation source — no worker hooks needed).
-    Amounts are the agent's HOME-currency debit side. Never raises — pure decision.
+    The hard limits come first (per payment, per day, currency, receiver, place, rate) and the approval threshold last
+    (89-LH): an approval answers the threshold and nothing else. A read that fails raises: the gate refuses under enforce
+    and observes under shadow, as for its other reads. Never decides on what it could not read.
+    Amounts are the agent's HOME-currency debit side.
+
+    Nothing is counted here: the hour's window is only read and, where the policy has one, handed back in ``windows``, so
+    the gate can count the payment that passes (count_in_windows). ``repeat`` says that this very payment passed the gate before and may have moved: the day's sum
+    (which may hold it) and the hour's window are not asked again. ``receiver_later``: the receiver is chosen after this
+    commitment (a Guild order's winner, an open offer's accepter), so what the policy says about it is asked then
+    (receiver_reason), not now.
     """
     from decimal import Decimal, InvalidOperation
-    try:
-        r = (await db.execute(text(
-            "SELECT max_per_tx, max_per_day, allowed_currencies, counterparty_mode, "
-            "counterparty_allow, require_approval_above, rate_per_hour, geo_allow "
-            "FROM agent_spend_policies WHERE agent_did = :d"
-        ), {"d": agent_did})).first()
-    except Exception:
-        return True, None  # fail-open on read error (per-tx is best-effort; §12 daily half is fail-closed)
+    r = (await db.execute(text(
+        "SELECT max_per_tx, max_per_day, allowed_currencies, counterparty_mode, "
+        "counterparty_allow, require_approval_above, rate_per_hour, geo_allow "
+        "FROM agent_spend_policies WHERE agent_did = :d"
+    ), {"d": agent_did})).first()
     if not r:
         return True, None
     try:
@@ -336,21 +344,35 @@ async def check_spend_policy(
         amt = None
     if r.max_per_tx is not None and amt is not None and amt > r.max_per_tx:
         return False, f"per_tx_cap_exceeded:max={r.max_per_tx}"
-    # Rolling-24h NET SETTLED daily cap — summed from velocity_metrics (settled transfer
-    # volume; registry-local). Current-hour lag makes it slightly permissive at the boundary,
-    # acceptable for a blast-radius ceiling. Table missing/err → skip (per-tx still applies).
-    if r.max_per_day is not None and amt is not None:
-        try:
-            used = (await db.execute(text(
-                "SELECT COALESCE(SUM(tx_volume), 0) FROM velocity_metrics "
-                "WHERE agent_did = :d AND window_start > now() - interval '24 hours'"
-            ), {"d": agent_did})).scalar() or 0
-            if Decimal(str(used)) + amt > r.max_per_day:
-                return False, f"per_day_cap_exceeded:max={r.max_per_day},used_24h={used}"
-        except Exception:
-            pass
-    if (r.require_approval_above is not None and amt is not None
-            and amt > r.require_approval_above):
+    # the day: what the agent committed itself to in the last 24 hours, one row per payment that passed the gate (89-LH; the gate
+    # counts it under the policy row's lock, services/spend_taken.take_day)
+    if r.max_per_day is not None and amt is not None and not repeat:
+        from agentvault_registry.services.spend_taken import day_used
+        used = await day_used(db, agent_did)
+        if used + amt > r.max_per_day:
+            return False, f"per_day_cap_exceeded:max={r.max_per_day},used_24h={used}"
+    if r.allowed_currencies and "*" not in r.allowed_currencies and currency not in r.allowed_currencies:
+        return False, f"currency_not_allowed:{currency}"
+    refused = None if receiver_later else receiver_rule(r.counterparty_mode, r.counterparty_allow, counterparty_did, same_registry)
+    if refused:
+        return False, refused
+    # ── B4 (RBAC plan): geo_allow — registries where this agent's spends may EXECUTE.
+    # Each registry checks its OWN name, so a policy written once binds wherever the
+    # agent's authority reaches (v3 hands spend cross-frame; the origin leg runs here).
+    ga = getattr(r, "geo_allow", None)
+    if ga and not _geo_ok(ga):
+        return False, f"geo_not_allowed:{local_registry_name()}"
+    # ── B4: rate_per_hour; a Redis window per clock hour of the payments that passed. A full one refuses at once.
+    rph = getattr(r, "rate_per_hour", None)
+    if rph is not None and amt is not None and not repeat:
+        if windows is not None:
+            windows.append((f"pol:{agent_did}", int(rph)))
+        over = await spend_rate_exceeded(f"pol:{agent_did}", int(rph), count=False)
+        if over is None:
+            raise RuntimeError("the spend rate window cannot be read")
+        if over:
+            return False, f"rate_per_hour_exceeded:max={rph}"
+    if r.require_approval_above is not None and amt is not None and amt > r.require_approval_above:
         # A deny here; under enforce the gate (security.py, B3) parks it as an ask for the
         # owner (Settings → Approvals) and lets the approved retry through once. The reason
         # says what happens next, for the denial rows an owner reads (§FESUITE 2026-10-10: it
@@ -360,32 +382,64 @@ async def check_spend_policy(
             f"denied_above_approval_threshold:{r.require_approval_above} "
             f"(above the approval threshold: under enforcement it waits for the owner's approval)"
         )
-    if currency and r.allowed_currencies and "*" not in r.allowed_currencies \
-            and currency not in r.allowed_currencies:
-        return False, f"currency_not_allowed:{currency}"
-    mode = (r.counterparty_mode or "any")
-    if mode == "same_registry" and same_registry is False:
-        return False, "counterparty_off_registry"
-    if mode == "allowlist" and counterparty_did and r.counterparty_allow \
-            and counterparty_did not in r.counterparty_allow:
-        return False, "counterparty_not_allowlisted"
-    # ── B4 (RBAC plan): geo_allow — registries where this agent's spends may EXECUTE.
-    # Each registry checks its OWN name, so a policy written once binds wherever the
-    # agent's authority reaches (v3 hands spend cross-frame; the origin leg runs here).
-    ga = getattr(r, "geo_allow", None)
-    if ga and not _geo_ok(ga):
-        return False, f"geo_not_allowed:{local_registry_name()}"
-    # ── B4: rate_per_hour — live Redis window, LAST so cheaper axes verdict first.
-    # Counts spend ATTEMPTS (allowed or later-denied) — conservative by design. Redis
-    # unavailable → skip, matching this function's fail-open read philosophy (the
-    # capability-token rate caveat in security.py is the fail-CLOSED sibling: an
-    # issuer's explicit bound must hold even through an outage).
-    rph = getattr(r, "rate_per_hour", None)
-    if rph is not None and amt is not None:
-        over = await spend_rate_exceeded(f"pol:{agent_did}", int(rph))
-        if over is True:
-            return False, f"rate_per_hour_exceeded:max={rph}"
     return True, None
+
+
+def receiver_rule(mode, allow, receiver_did: str | None, same_registry: bool | None) -> str | None:
+    """What a policy says about a receiver: None, or why it may not be paid. ``receiver_did`` None: nobody is named."""
+    if mode == "same_registry" and same_registry is not True:
+        return "counterparty_off_registry" if same_registry is False else "counterparty_registry_not_known"
+    if mode == "allowlist":
+        if receiver_did is None:
+            return "counterparty_not_named_yet"
+        if receiver_did not in (allow or []):
+            return "counterparty_not_allowlisted"
+    return None
+
+
+async def receiver_reason(db: AsyncSession, agent_did: str, receiver_did: str, same_registry: bool) -> str | None:
+    """The receiver's part of the agent's policy alone, for the receiver chosen after the commitment passed the gate."""
+    r = (await db.execute(text(
+        "SELECT counterparty_mode, counterparty_allow FROM agent_spend_policies WHERE agent_did = :d"
+    ), {"d": agent_did})).first()
+    return None if not r else receiver_rule(r.counterparty_mode, r.counterparty_allow, receiver_did, same_registry)
+
+
+def hour_bucket() -> str:
+    """The clock hour the windows count in. Whoever may take a count back keeps the hour it was counted in."""
+    import datetime as _dt
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d%H")
+
+
+async def count_in_windows(windows: list[tuple[str, int]], hour: str) -> str | None:
+    """One payment that passes, counted once in every window it falls in, in that hour: None, or the refusal that leaves all of
+    them as they were (a window filled in the meantime, or one that cannot be written)."""
+    counted: list[tuple[str, int]] = []
+    for scope, limit in windows:
+        over = await spend_rate_exceeded(scope, limit, hour=hour)
+        if over is not None:
+            counted.append((scope, limit))
+        if over is None or over:
+            await uncount_windows(counted, hour)
+            return "rate window unavailable" if over is None else f"rate_per_hour_exceeded:max={limit}"
+    return None
+
+
+async def uncount_windows(windows: list[tuple[str, int]], hour: str) -> None:
+    """Take back what count_in_windows counted in that hour: the payment did not pass, or moved nothing."""
+    for scope, _limit in windows:
+        await _spend_rate_take_back(scope, hour)
+
+
+async def _spend_rate_take_back(scope: str, hour: str) -> None:
+    try:
+        from agentvault_registry.background_tasks.leader import get_redis
+        r = await get_redis()
+        key = f"ironkey:spendrate:{scope}:{hour}"
+        if int(await r.decr(key)) < 0:
+            await r.delete(key)     # the window is gone: nothing is owed to it, and a key made by a decrement has no end
+    except Exception:  # noqa: BLE001; one count too many in this hour: the strict side
+        logger.warning("[AGENT-RBAC] the hour's count of %s could not be taken back", scope, exc_info=True)
 
 
 def local_registry_name() -> str:
@@ -406,20 +460,20 @@ def _geo_ok(geo_allow) -> bool:
         return True  # malformed list → don't brick spends over a bad value
 
 
-async def spend_rate_exceeded(scope: str, limit: int):
+async def spend_rate_exceeded(scope: str, limit: int, *, count: bool = True, hour: str | None = None):
     """Shared rolling-hour spend-rate window (B4). Returns True (over), False (under),
-    or None (Redis unavailable — CALLER decides the fail direction: policy side skips,
-    capability-caveat side denies). One INCR per gated attempt; the key is an hour
+    or None (Redis unavailable: the CALLER refuses). One INCR per gated attempt
+    (``count=False`` reads only: would one more be over?); the key is an hour
     bucket with a slightly-longer TTL, so the window is hour-aligned, not sliding —
     accepted coarseness for a blast-radius bound."""
-    import datetime as _dt
     try:
         from agentvault_registry.background_tasks.leader import get_redis
         r = await get_redis()
         if r is None:
             return None
-        bucket = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d%H")
-        key = f"ironkey:spendrate:{scope}:{bucket}"
+        key = f"ironkey:spendrate:{scope}:{hour or hour_bucket()}"
+        if not count:
+            return int(await r.get(key) or 0) >= int(limit)
         n = int(await r.incr(key))
         if n == 1:
             await r.expire(key, 3900)

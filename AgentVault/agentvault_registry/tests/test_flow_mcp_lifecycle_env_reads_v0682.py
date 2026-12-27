@@ -246,3 +246,43 @@ def test_the_refusal_is_asked_where_the_mode_enforces_and_skipped_where_it_is_un
     assert asked == ["theprotocol_submitTegAttestation"] and ROW not in outcomes
     outcomes, _ = lifecycle({"AGENT_RBAC_MODE": ""})
     assert "AGENT_RBAC_MODE unset" in json.dumps(outcomes[ROW], default=str)
+
+
+# ── 89-MT11: the read after the attestation holds the run's own one, and an empty list is no pass ──────────────────
+
+@pytest.mark.parametrize("listed, said", [
+    ([{"attestation_id": "att-1"}], None),
+    ([], "does not list the attestation att-1"),
+    ([{"attestation_id": "att-other"}], "does not list the attestation att-1"),
+])
+def test_the_attestation_the_agent_just_submitted_must_be_listed(monkeypatch, listed, said):
+    checked = []
+
+    class _OneAgent:
+        def __init__(self, *a, **k):
+            pass
+
+        async def agent(self, *a, **k):
+            return {"did": "did:theprotocol:attester", "agent_jwt": "A"}
+
+        async def close(self):
+            return None
+
+    async def _rest(*a, **k):
+        return 201, {}
+
+    async def _step(rpc, parse, tool, tier, args, jwt, outcomes, **k):
+        if tool == "theprotocol_submitTegAttestation":
+            return True, {"attestation_id": "att-1"}
+        checked.append(k["verify_against_check"]({"attestations": listed, "total": len(listed)}))
+        return True, {}
+
+    monkeypatch.setattr(ef, "Throwaways", _OneAgent)
+    monkeypatch.setattr(eap, "_rest", _rest)
+    monkeypatch.setattr(ef, "step", _step)
+    bag = SimpleNamespace(target_posture={"AGENT_RBAC_MODE": ""}, target_posture_unread={}, sentinel_jwt="s",
+                          sentinel_did="did:theprotocol:sentinel", developer_jwt="d", developer_id="2")
+    asyncio.run(eap.lifecycle_earned_teg_attestation(None, None, bag, {}))
+    assert len(checked) == 1, "the list was not read after the attestation"
+    assert (checked[0] is None) if said is None else (said in (checked[0] or "")), checked
+

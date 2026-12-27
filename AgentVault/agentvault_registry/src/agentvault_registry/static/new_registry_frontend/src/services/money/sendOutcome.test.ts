@@ -67,7 +67,43 @@ describe('an answer below 500 that may be the payment (V0606)', () => {
   })
 })
 
+describe('a press the registry did not send', () => {
+  const said = (status: number, detail: unknown) => Object.assign(new Error('x'), { response: { status, data: { detail } } })
+  const SAID = 'This request was not sent, because its key could not be kept. Press again in a minute, it counts once (not sent).'
+  it('V0689 89-NT: is neither refused nor not known: the key stays, and a later refusal of a new request still ends it', () => {
+    expect(failedSendOutcome(said(503, SAID))).toBe('not_sent')
+    expect(failedSendOutcome(said(503, { smart_send_method: '2pc', inner: SAID }))).toBe('not_sent')
+    let n = 0
+    const k = new SendKey(() => `k${++n}`)
+    k.for('did:a|5|')
+    expect(k.failed('not_sent')).toBe('not_sent')
+    expect(k.for('did:a|5|')).toBe('k1')
+    expect(k.failed('refused'), 'nothing left, so this refusal is the whole answer').toBe('refused')
+  })
+  it('after an answer that was not known it stays not known', () => {
+    const k = new SendKey(() => 'k')
+    k.for('did:a|5|')
+    k.failed('unknown')
+    expect(k.failed('not_sent')).toBe('unknown')
+    expect(k.failed('refused')).toBe('unknown')
+  })
+})
+
 describe('the send key', () => {
+  it('V0689 89-NT: once not known, a later refusal keeps the key and stays not known until the server answers', () => {
+    let n = 0
+    const k = new SendKey(() => `k${++n}`)
+    k.for('did:a|5|')
+    expect(k.failed('unknown')).toBe('unknown')
+    expect(k.for('did:a|5|')).toBe('k1')
+    expect(k.failed('refused'), 'a refusal of the second press says nothing about the first').toBe('unknown')
+    expect(k.for('did:a|6|'), 'another request').toBe('k2')
+    expect(k.failed('refused'), 'its own first refusal ends it').toBe('refused')
+    expect(k.for('did:a|5|'), 'the first request still asks with its key').toBe('k1')
+    k.answered()
+    expect(k.for('did:a|5|')).toBe('k3')
+  })
+
   it('stays for the same request until the server answered, and is new for another request', () => {
     let n = 0
     const k = new SendKey(() => `k${++n}`)

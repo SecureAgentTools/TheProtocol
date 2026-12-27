@@ -984,6 +984,16 @@ def network_posture_lines(args):
     return [(k, v) for k, v, _where, _name in NETWORK_POSTURE] if network_posture_applies(args) else []
 
 
+def operator_profile_lines(args):
+    """89-OP: which operator switch list profile the frame's new operators are born with. A network production frame:
+    `production`; a sandbox-posture frame: none (empty); anyone else (the kit's standup) keeps the template's `own-root`. Pure."""
+    if network_posture_applies(args):
+        return [("FT_REG_OPERATOR_SWITCH_PROFILE", "production")]
+    if getattr(args, "posture", "") == "sandbox":
+        return [("FT_REG_OPERATOR_SWITCH_PROFILE", "")]
+    return []
+
+
 def mutate_rendered(ctx, args):
     env_path = os.path.join(ctx.stack_dir_container, ".env.frame-test")
     compose_path = os.path.join(ctx.stack_dir_container, "docker-compose.frame-test.yml")
@@ -1240,6 +1250,8 @@ def mutate_rendered(ctx, args):
     # V0683 83-ST item 3: the network's production posture, at birth (network_posture_applies says for whom)
     for k, v in network_posture_lines(args):
         env = upsert_env_line(env, k, v)
+    for k, v in operator_profile_lines(args):
+        env = upsert_env_line(env, k, v)
     # §FRAMEKIT P3.1 (2026-09-12) — where the frame reads its own observability. PROMETHEUS_URL (the
     # status page's history, eight admin panels) and VICTORIA_METRICS_URL (the degradation panel) come
     # from sidecars/sidecars.json under --wire-prod; without it the template's placeholders stay
@@ -1335,7 +1347,9 @@ def mutate_rendered(ctx, args):
         # And leaving it UNSET is worse still — `REGISTRY_A_PUBLIC_URL` defaults to
         # **https://api.theprotocol.cloud**, so a demo op would peer with PRODUCTION
         # Frame A (same cross-frame contamination class as the EventStore URL).
-        ("BILATERAL_PEER_NAME", f'"{args.frame_label}"'),
+        # 89-OP: the SHORT name. It is written into each new operator's database as its parent's row name, where a
+        # display name with brackets or a comma cannot go; people see the display name from the parent's card
+        ("BILATERAL_PEER_NAME", f'"{args.name}"'),
         ("BILATERAL_PEER_URL", f'"{args.federation_public_url}"'),  # §BATCH5: the mTLS address, never the 443 console
         # standalone frame: no cross-TEG partner (kept empty on purpose)
         ("PARTNER_TEG_URL", '""'),

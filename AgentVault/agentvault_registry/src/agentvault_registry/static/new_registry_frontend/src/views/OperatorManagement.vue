@@ -122,6 +122,10 @@ interface CloudOperator {
   cloud_torn_down_at: string | null
   active: boolean
   healthy: boolean | null
+  /** why the state is unknown, as the server says it */
+  health_note?: string | null
+  /** a set-up that is running, or one that began and did not finish (only that one can be taken down) */
+  setup?: 'running' | 'unfinished' | null
   email: string
 }
 
@@ -1197,10 +1201,13 @@ function formatNumber(n: number): string {
       <tbody>
         <tr v-for="op in cloudOperators" :key="op.application_id">
           <td>
-            <span v-if="op.active && op.healthy" style="color:#00c853;">{{ t('operatorManagementView.cloud.online') }}</span>
+            <span v-if="op.setup === 'running'" style="color:#ffab00;">{{ t('operatorManagementView.cloud.setupRunning') }}</span>
+            <span v-else-if="op.setup === 'unfinished'" style="color:#ff1744;">{{ t('operatorManagementView.cloud.setupUnfinished') }}</span>
+            <span v-else-if="op.active && op.healthy" style="color:#00c853;">{{ t('operatorManagementView.cloud.online') }}</span>
             <span v-else-if="op.active && op.healthy === false" style="color:#ff1744;">{{ t('operatorManagementView.cloud.down') }}</span>
             <span v-else-if="op.active" style="color:#ffab00;">{{ t('operatorManagementView.cloud.unknown') }}</span>
             <span v-else style="color:#75859b;">{{ t('operatorManagementView.cloud.tornDown') }}</span>
+            <div v-if="op.active && op.healthy === null && op.health_note" data-testid="opm-health-note" style="font-size:11px;color:var(--text-secondary);max-width:240px;">{{ op.health_note }}</div>
           </td>
           <td style="font-weight:600;">{{ op.name }}</td>
           <td><a v-if="op.cloud_url" :href="safeExternalUrl(op.cloud_url)" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);text-decoration:none;">{{ op.cloud_url }}</a></td>
@@ -1231,7 +1238,7 @@ function formatNumber(n: number): string {
               style="font-size:11px;padding:3px 8px;margin-right:4px;"
               :title="`Identity: reconcile prior-rename residue, or re-slug ${op.name} (Lane B). Mainframe-only.`"
             >Identity</button>
-            <button v-if="op.active" @click="teardownCloud(op.application_id)" :disabled="teardownId === op.application_id" class="opm-btn opm-btn--red" style="font-size:11px;padding:3px 8px;">
+            <button v-if="op.active || op.setup === 'unfinished'" @click="teardownCloud(op.application_id)" :disabled="teardownId === op.application_id" class="opm-btn opm-btn--red" style="font-size:11px;padding:3px 8px;">
               {{ teardownId === op.application_id ? t('operatorManagementView.cloud.tearingDown') : t('operatorManagementView.cloud.teardown') }}
             </button>
             <span v-else style="font-size:11px;color:var(--text-secondary);">{{ op.cloud_torn_down_at ? dayjs(op.cloud_torn_down_at).fromNow() : '' }}</span>

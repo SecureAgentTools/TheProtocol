@@ -43,6 +43,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.config import settings
 from agentvault_registry.core.peer_credentials import is_partner
+from agentvault_registry.services.contract_views import (AGREED, CHECKED, DELETED_DRAFT, agreed_of, checked_block, checked_mark, clean,
+                                                         well_formed as agreed_well_formed)
 
 logger = logging.getLogger(__name__)
 
@@ -332,7 +334,10 @@ async def _resolve_peer_name(db: AsyncSession, value: Optional[str], *, licence_
     _ACTIVE_FIRST = ("ORDER BY CASE WHEN UPPER(COALESCE(status, '')) = 'ACTIVE' "
                      "THEN 0 ELSE 1 END, name")
 
-    row = (await db.execute(text(
+    # An address is looked up as an address, an identity as an identity: a name, the row's or the one a peer's own card says,
+    # answers only a value that is no URI.
+    uri = "://" in v
+    row = None if uri else (await db.execute(text(
         "SELECT name, status FROM peer_registries WHERE LOWER(name) = LOWER(:v) "
         + _ACTIVE_FIRST + " LIMIT 1"), {"v": v})).first()
     if row and str(row[1] or "").upper() == "ACTIVE":
@@ -341,7 +346,7 @@ async def _resolve_peer_name(db: AsyncSession, value: Optional[str], *, licence_
     # ACTIVE row even where the row is named by a slug (sbx-alpha's 'sandbox-g' for 'Sandbox Gallery'; EU's 'rosa' for 'Rosa
     # Regulator', whose card-named twin is inactive). Asked BEFORE the inactive row of that name, which answered here alone before.
     from agentvault_registry.services.peer_identity import peer_for_name
-    peer = await peer_for_name(db, v)
+    peer = None if uri else await peer_for_name(db, v)
     if peer is not None:
         return peer.name
     if row:
@@ -671,13 +676,61 @@ async def released_milestone_seqs(db: AsyncSession, cid: str) -> List[int]:
     return [int(r[0]) for r in rows]
 
 
-async def signed_envelope_for(db: AsyncSession, row: Dict[str, Any], seq: int) -> Dict[str, Any]:
+async def signed_envelope_for(db: AsyncSession, row: Dict[str, Any], seq: int, *, agreed: bool = False) -> Dict[str, Any]:
     """THE envelope builder: every place that hands a peer a contract (the push mirror, the digest a reconciler pulls,
-    the bootstrap list) goes through here, so none of them can forget the released milestones."""
+    the bootstrap list) goes through here, so none of them can forget the released milestones.
+
+    `agreed` (V0689 89-CX) adds what was agreed, terms, parts and record, under its own signature. Only the two signed-in pull routes
+    ask for it: the push mirror is an event, and whoever asks the registry may read an event."""
     cid = row.get("id") or row.get("cid")
     snap = snapshot_of({**dict(row), "seq": seq}, self_federation_name(),
                        released=await released_milestone_seqs(db, cid))
-    return await sign_snapshot(db, snap)
+    env = await sign_snapshot(db, snap)
+    view = await agreed_of(db, cid) if agreed else None
+    if view is not None:
+        await _sign_agreed(db, env, view)
+    return env
+
+
+async def _sign_agreed(db: AsyncSession, env: Dict[str, Any], view: Dict[str, Any]) -> None:
+    from agentvault_registry.services.registry_card_builder import _build_spiffe_id
+    from agentvault_registry.services.registry_card_keystore import get_or_mint_signing_key
+    from agentvault_registry.services.registry_card_signer_impl import sign_with_keypair
+
+    spiffe_id = _build_spiffe_id()
+    key_row = await get_or_mint_signing_key(db, spiffe_id)
+    core = {k: env["payload"].get(k) for k in DIGEST_FIELDS}
+    env["payload"][AGREED] = view
+    env["signature_agreed"] = {"alg": "EdDSA", "kid": f"{spiffe_id}#{key_row.rotation_seq}", "covers": AGREED,
+                               "value": sign_with_keypair({**core, AGREED: view}, key_row)}
+
+
+def _check_agreed(env: Dict[str, Any], core: Dict[str, Any], key: Dict[str, Any], verify) -> None:
+    """Keep the terms and parts only if THEIR signature verifies with the key that verified the core and the values can be read;
+    otherwise remove them from the payload, so nothing stores them. The replica itself stands on the core."""
+    payload = env.get("payload") or {}
+    if AGREED not in payload:
+        return
+    view = payload.get(AGREED)
+    sig = (env.get("signature_agreed") or {}).get("value")
+    if agreed_well_formed(view) and sig and verify({**core, AGREED: view}, sig, key):
+        return
+    payload.pop(AGREED, None)
+    logger.warning("[XFRAME] the terms and parts of cid=%s did not verify; dropped (the replica stands on the core signature)",
+                   payload.get("cid"))
+
+
+async def fetch_from_home(db: AsyncSession, home: str, cid: str) -> Optional[Dict[str, Any]]:
+    """The home's verified envelope of one contract, with what was agreed, over the signed-in pull; None when it cannot be had."""
+    from agentvault_registry.services.exchange_passport import peer_request
+    try:
+        code, body = await peer_request(db, home, "GET", f"/api/v1/federation/contract-digest?cid={cid}")
+        env = body.get("envelope") if code == 200 and isinstance(body, dict) else None
+        if env and await verify_envelope(db, env) and (env.get("payload") or {}).get("cid") == cid:
+            return env
+    except Exception as e:  # noqa: BLE001 - the reconciler asks again
+        logger.info("[XFRAME] %s could not be read from %s: %s", cid, home, e)
+    return None
 
 
 async def verify_envelope(db: AsyncSession, env: Dict[str, Any]) -> bool:
@@ -720,6 +773,7 @@ async def verify_envelope(db: AsyncSession, env: Dict[str, Any]) -> bool:
         if good is None:
             return False
         _check_extension(env, core, good, verify_with_jwk)
+        _check_agreed(env, core, good, verify_with_jwk)
         return True
     except Exception:
         logger.warning("[XFRAME] signature verification errored for home=%s", home, exc_info=True)
@@ -735,11 +789,12 @@ async def pending_mirrors(db: AsyncSession, limit: int = 100) -> List[dict]:
     Reads only COMMITTED rows, so a transition that rolled back is never mirrored — which is
     why this is a worker over an outbox rather than a hook inside `audit()`.
     """
+    # V0689 89-CS: a draft, sent or deleted unsent, is its client's alone: the other side gets its first copy with the offer
     rows = (await db.execute(text("""
         SELECT c.id AS cid, c.mirrored_seq, MAX(e.seq) AS max_seq, c.counterparty_home_registry AS home
         FROM contracts c
         JOIN contract_events e ON e.contract_id = c.id
-        WHERE c.counterparty_home_registry IS NOT NULL
+        WHERE c.counterparty_home_registry IS NOT NULL AND c.status <> 'draft' AND NOT """ + DELETED_DRAFT + """
         GROUP BY c.id, c.mirrored_seq, c.counterparty_home_registry
         HAVING MAX(e.seq) > c.mirrored_seq
         ORDER BY MAX(e.seq) DESC
@@ -818,7 +873,26 @@ async def upsert_replica(db: AsyncSession, env: Dict[str, Any], *, verified: boo
     cid = p.get("cid")
     if not cid:
         return False
-    prev = (await db.execute(text("SELECT status FROM contract_replicas WHERE cid = :c"), {"c": cid})).scalar()
+    from agentvault_registry.services.peer_identity import same_peer
+    held = (await db.execute(text("SELECT status, home_registry FROM contract_replicas WHERE cid = :c"), {"c": cid})).mappings().first()
+    prev = held["status"] if held else None
+    home = held["home_registry"] if held else p.get("home_registry")
+    if held and not await same_peer(db, home, p.get("home_registry")):
+        # V0689 89-CX: a copy keeps the home it was first given; another registry's word about the same number is never stored
+        logger.warning("[XFRAME] a mirror of cid=%s names the home %r, the copy here is %r's; not stored", cid, p.get("home_registry"), home)
+        return False
+    p = {k: v for k, v in p.items() if k != CHECKED}      # the mark is this registry's own, never taken from an envelope
+    if AGREED not in p and prev is not None:
+        # V0689 89-CX: the event carries no terms. At the same step of the record what this copy already holds of them stays.
+        p = await _keeping_agreed(db, cid, p)
+    if AGREED in p:
+        if agreed_well_formed(p[AGREED]):
+            p[CHECKED] = checked_mark()
+        else:
+            p.pop(AGREED)
+    if not clean(p):
+        logger.warning("[XFRAME] a mirror of cid=%s holds what cannot be stored; not stored", cid)
+        return False
     # The released milestones this replica already knew. Only asked when the envelope carries a verified list (the
     # verifier drops an unverified one), and only for a replica that exists: first sight has nothing to compare with.
     prev_released = await _stored_released(db, cid) if (EXT_FIELD in p and prev is not None) else None
@@ -838,12 +912,16 @@ async def upsert_replica(db: AsyncSession, env: Dict[str, Any], *, verified: boo
         -- EQUAL seq too, so every bootstrap pass rewrote all 8 unchanged rows and the
         -- worker logged 'adopted 8' forever — a count that read as 'new' and meant
         -- 'accepted'. Still monotonic: a lower seq can never win.
-        WHERE contract_replicas.seq < EXCLUDED.seq
+        WHERE LOWER(contract_replicas.home_registry) = LOWER(EXCLUDED.home_registry) AND (contract_replicas.seq < EXCLUDED.seq
            OR (contract_replicas.seq = EXCLUDED.seq
                AND (contract_replicas.digest IS DISTINCT FROM EXCLUDED.digest
-                    OR contract_replicas.stale))   -- re-clear a stale row at equal seq
+                    OR contract_replicas.stale   -- re-clear a stale row at equal seq
+                    OR CAST(contract_replicas.payload AS JSONB) -> 'agreed'
+                       IS DISTINCT FROM CAST(EXCLUDED.payload AS JSONB) -> 'agreed'
+                    OR CAST(contract_replicas.payload AS JSONB) ->> 'agreed_checked'
+                       IS DISTINCT FROM CAST(EXCLUDED.payload AS JSONB) ->> 'agreed_checked')))
     """), {
-        "cid": cid, "home": p.get("home_registry"), "client": p.get("client_did"),
+        "cid": cid, "home": home, "client": p.get("client_did"),
         "provider": p.get("provider_did"), "title": p.get("title"), "cur": p.get("currency"),
         "amt": p.get("total_amount"), "st": p.get("status"), "seq": int(p.get("seq") or 0),
         "dg": env.get("digest"), "sig": ((env.get("signature") or {}).get("value")),
@@ -855,6 +933,20 @@ async def upsert_replica(db: AsyncSession, env: Dict[str, Any], *, verified: boo
     if changed and p.get("status") != prev:
         _notify_replica_transition(p, prev)
     return changed
+
+
+async def _keeping_agreed(db: AsyncSession, cid: str, p: Dict[str, Any]) -> Dict[str, Any]:
+    row = (await db.execute(text("SELECT seq, payload FROM contract_replicas WHERE cid = :c"), {"c": cid})).mappings().first()
+    if row is None or int(row["seq"]) != int(p.get("seq") or 0):
+        return p
+    raw = row["payload"]
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return p
+    held = raw.get(AGREED) if isinstance(raw, dict) and raw.get(CHECKED) == checked_mark() else None
+    return {**p, AGREED: held} if held else p
 
 
 async def _stored_released(db: AsyncSession, cid: str) -> Optional[List[int]]:
@@ -929,9 +1021,27 @@ async def active_peer_names(db: AsyncSession) -> List[str]:
     return [r.name for r in rows if not is_partner(r)]
 
 
+async def remark_blocks(db: AsyncSession, limit: int = 200) -> int:
+    """V0689 89-CS: a stored block is read only with this registry's mark, which is made from its key. When the key is changed, and for blocks an
+    older release stored, each is checked again where it lies, then marked or dropped. Nothing is fetched, so ended copies keep their terms.
+    The rows are locked as they are read, and a row somebody is writing is left for the next pass: the older payload must not land on a newer one."""
+    rows = (await db.execute(text(
+        "SELECT cid, payload FROM contract_replicas WHERE payload -> 'agreed' IS NOT NULL AND payload ->> 'agreed_checked' IS DISTINCT FROM :m "
+        "ORDER BY cid LIMIT :l FOR UPDATE SKIP LOCKED"), {"m": checked_mark(), "l": limit})).mappings().all()
+    for r in rows:
+        p = json.loads(r["payload"]) if isinstance(r["payload"], str) else dict(r["payload"])
+        if agreed_well_formed(p.get(AGREED)):
+            p[CHECKED] = checked_mark()
+        else:
+            p.pop(AGREED, None)
+            p.pop(CHECKED, None)
+        await db.execute(text("UPDATE contract_replicas SET payload = CAST(:pl AS JSONB) WHERE cid = :c"), {"pl": json.dumps(p, default=str), "c": r["cid"]})
+    return len(rows)
+
+
 async def open_replicas(db: AsyncSession, limit: int = 200) -> List[dict]:
     rows = (await db.execute(text(f"""
-        SELECT cid, home_registry, digest, seq FROM contract_replicas
+        SELECT cid, home_registry, digest, seq, {checked_block('contract_replicas')} IS NULL AS bare FROM contract_replicas
         WHERE status NOT IN {TERMINAL}
         ORDER BY last_synced_at ASC LIMIT :l
     """), {"l": limit})).mappings().all()

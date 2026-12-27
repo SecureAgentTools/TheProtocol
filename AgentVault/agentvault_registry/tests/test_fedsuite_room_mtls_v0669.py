@@ -311,6 +311,63 @@ def test_CONTROL_a_host_that_still_refuses_on_its_copy_fails_the_leg_after_one_p
     assert w.refused_posts == 1, "one post, no retry"
 
 
+# ── V0689: the restored seat's post and the home registry's memory of the rule ─────────────────
+
+def _lagging(world, monkeypatch, refusals, sentence=None):
+    """The scripted pair, whose home registry refuses the restored seat's post `refusals` times after the rule is off."""
+    from agentvault_registry.services import chat_service as cs
+    w = world(attempts=6)
+    calls = []
+
+    async def send(rig, label, speaker, body, **target):
+        if "the held seat speaks" in body:
+            calls.append(body)
+            if len(calls) <= refusals:
+                return None, sentence or f"Error: sendChatMessage returned HTTP 403: {cs.mtls_refusal(None)}"
+        return await w.send(rig, label, speaker, body, **target)
+    monkeypatch.setattr(K, "_send", send)
+    return calls
+
+
+def test_the_home_registrys_late_refusal_after_the_rule_is_off_is_tried_again_and_timed(world, monkeypatch):
+    from types import SimpleNamespace
+    calls = _lagging(world, monkeypatch, 2)
+    ticks = iter(range(100))
+    monkeypatch.setattr(K, "time", SimpleNamespace(monotonic=lambda: float(next(ticks))))     # one second a look at the clock
+    waits, until = [], K._until
+
+    async def recorded(fn, budget, every=3.0):
+        waits.append((budget, every))
+        return await until(fn, budget, every)
+    monkeypatch.setattr(K, "_until", recorded)
+    res = _run(K.test_mtls_rule_lapse)
+    assert res.passed, res.failure_detail or res.last_state
+    said = res.last_state["evidence"]["the_restored_seat_speaks"]
+    assert (said["tries"], said["refused"], said["after_sec"]) == (3, None, 3.0) and len(calls) == 3
+    assert (10.0, 1.0) in waits, "up to ten seconds, a try a second"
+
+
+def test_CONTROL_a_refusal_that_stays_fails_the_restored_seats_leg(world, monkeypatch):
+    calls = _lagging(world, monkeypatch, 99)
+    res = _run(K.test_mtls_rule_lapse)
+    ev = _failed_evidence(res, "the_restored_seat_speaks")
+    assert ev["tries"] == 6 and len(calls) == 6 and "needs an active mTLS identity" in ev["refused"]
+
+
+def test_CONTROL_any_other_refusal_of_the_restored_seat_counts_at_once(world, monkeypatch):
+    calls = _lagging(world, monkeypatch, 1, "a room operator muted you here; you can read, not post")
+    res = _run(K.test_mtls_rule_lapse)
+    assert _failed_evidence(res, "the_restored_seat_speaks")["tries"] == 1 and len(calls) == 1
+
+
+def test_the_sentence_that_is_tried_again_is_the_products_own():
+    import datetime as _dt
+    from agentvault_registry.services import chat_service as cs
+    for said in (cs.mtls_refusal(None), cs.mtls_refusal(_dt.datetime(2026, 12, 26, tzinfo=_dt.timezone.utc))):
+        assert K._HOME_GATE in said
+    assert K._HOME_GATE not in HELD_POST and K._HOME_GATE not in RULE, "the host's own refusals are never waited out"
+
+
 def test_a_refused_post_is_one_attempt_whatever_the_refusal(world, monkeypatch):
     """A post refused for any reason (here the rule's own sentence for a held seat) is one attempt: retrying it for a window would only hide it."""
     world(attempts=5)

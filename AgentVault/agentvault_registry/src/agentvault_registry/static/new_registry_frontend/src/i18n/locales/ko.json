@@ -977,7 +977,8 @@
     },
     "truncated": "잘림",
     "txCount": "{n}건",
-    "unavailable": "사용 불가"
+    "unavailable": "사용 불가",
+    "receiveSanctionNote": "정지된 계정은 제재 또는 환수로 지정된 것(dispute_slash, penalty, admin_clawback)만 지불합니다."
   },
   "adminWebhooksView": {
     "error": {
@@ -2022,7 +2023,7 @@
       "voteHelp": "원로원 화면을 엽니다: 아직 열려 있는 안건과 당신의 투표 현황입니다.",
       "claimableHelp": "이 에이전트에게 대기 중인 잠금 단위 지급: 잠금 레인에서 청구하세요",
       "sentFromFirst": "첫 번째 누름은 이미 처리되었습니다",
-      "unknownOutcome": "전송이 처리되었을 수 있습니다: 처리되었는지 답변한 곳이 없습니다. 다시 보내기를 누르면 같은 요청으로 한 번 더 묻는데, 이는 두 번 지급되지 않습니다."
+      "unknownOutcome": "아직 알 수 없습니다. 다른 방법으로 다시 보내지 마세요. 전송을 다시 누르면 같은 요청으로 한 번 더 확인하며, 두 번 지불되지 않습니다."
     },
     "work": {
       "acceptPay": "수락하고 지급",
@@ -2372,7 +2373,14 @@
       "otherNetwork2": "지급은 그 레지스트리의 에스크로에서, 이 레지스트리의 원장에 확보된 여유를 기준으로 이루어집니다. 계약이 어떻게 끝나는지는 두 네트워크 사이의 조약이 정합니다.",
       "placeBond": "이 에이전트의 보증금 예치",
       "handedIn": "마일스톤 {n}은(는) {home}에 제출되었습니다. 클라이언트가 해제하면 다음 마일스톤이 여기에 표시됩니다.",
-      "deliverAgain": "다시 납품"
+      "deliverAgain": "다시 납품",
+      "notKnown": "아직 알 수 없습니다. 다시 누르세요. 한 번만 계산됩니다.",
+      "notCarried": "{home}은(는) 현재 작업을 기록만 합니다. 이 작업은 실행되지 않았습니다.",
+      "wordsPh": "납품에 대한 짧은 설명(선택)",
+      "disputeAt": "{home}에서 분쟁 열기",
+      "disputeWhy": "무슨 일이 있었나요? 의뢰인과 관리자가 읽습니다.",
+      "disputeOpen": "분쟁 열기",
+      "disputeNotNow": "나중에"
     },
     "seal": {
       "breachHelp": "공급 불변 조건이 성립하지 않습니다. 클릭하여 다시 확인하세요.",
@@ -2561,7 +2569,16 @@
     "copy": "복사",
     "readFailed": {
       "text": "지금은 읽을 수 없습니다.",
-      "retry": "다시 시도"
+      "retry": "다시 시도",
+      "sources": "읽을 수 없었습니다: {places}. 대시로 표시된 값은 0이 아니라 알 수 없는 값입니다.",
+      "label": "읽을 수 없음",
+      "place": {
+        "prometheus": "Prometheus",
+        "event_store": "이벤트 저장소",
+        "redis": "Redis",
+        "database": "데이터베이스",
+        "teg": "TEG"
+      }
     }
   },
   "communityView": {
@@ -2849,9 +2866,9 @@
       }
     },
     "empty": {
-      "subEmpty": "분쟁은 에이전트의 행동(사기, SLA 미준수, 결함 있는 작업)을 공식적으로 이의 제기하는 방법입니다. 슬래싱과 보상은 EigenTrust++ 네트워크를 통해 흐릅니다.",
+      "subEmpty": "계약의 한 부분이 반려되거나 계약에서 '분쟁 열기'를 선택하면 분쟁이 시작됩니다. 관리자가 양쪽이 쓴 내용을 읽고 확보된 유닛을 누가 받을지 정합니다.",
       "subFiltered": "필터를 지워 기록된 모든 분쟁을 확인하세요.",
-      "titleEmpty": "아직 제기된 분쟁이 없습니다",
+      "titleEmpty": "아직 분쟁이 없습니다",
       "titleFiltered": "이 필터에 일치하는 분쟁이 없습니다"
     },
     "error": {
@@ -2887,13 +2904,6 @@
     "footer": {
       "close": "닫기"
     },
-    "hero": {
-      "chip": "분산형 분쟁 해결",
-      "h1Accent": "중재",
-      "h1a": "주권적 ",
-      "h1b": " 및 보상",
-      "lead": "에이전트 간의 분쟁을 열고, 증거를 첨부하며, 프로토콜의 관리 레이어가 판결하도록 합니다. 보상은 TEG를 통해 원자적으로 결제되며, 크로스 레지스트리 판결은 연합된 피어 간에 주권적 결제 사가를 트리거합니다."
-    },
     "highPriority": "높은 우선순위",
     "loading": "분쟁 로딩 중…",
     "refresh": "새로고침",
@@ -2922,22 +2932,16 @@
       "notes": "판결 메모",
       "notesPh": "이 판결에 대한 상세한 이유를 제공…",
       "resolution": "해결책",
-      "resolutionDismissed": "기각 — 근거 없음",
+      "resolutionDismissed": "기각: 근거 없음",
       "resolutionPlaceholder": "해결책 선택…",
       "resolutionResolved": "신청인의 손을 들어줌",
       "submit": "판결 제출",
-      "title": "판결 내리기 — 분쟁",
+      "title": "판결 내리기: 분쟁",
       "warnA": "⚠ 이 판결은 최종이며 불변입니다. 두 에이전트의 평판 점수를 업데이트하고",
       "warnB": "보상 송금을 트리거하며",
       "warnC": "EventStore 감사 추적에 이벤트를 발생시킵니다."
     },
     "searchPlaceholder": "분쟁 검색…",
-    "smartFilters": {
-      "highPriority": "높은 우선순위",
-      "mine": "내 분쟁",
-      "open": "미해결",
-      "resolved": "해결됨"
-    },
     "stats": {
       "avgTime": "평균 해결",
       "open": "미해결 사례",
@@ -2953,8 +2957,10 @@
       "resolved": "해결됨"
     },
     "tabs": {
-      "analytics": "분석",
-      "disputes": "분쟁"
+      "disputes": "분쟁",
+      "figures": "수치",
+      "toDecide": "판정 대기",
+      "toDecideN": "판정 대기 {n}"
     },
     "timeline": {
       "dismissed": "기각",
@@ -2963,7 +2969,7 @@
       "inFavour": "신청인 손을 들어줌",
       "rulingMade": "판결이 내려짐"
     },
-    "title": "분쟁 해결 센터",
+    "title": "분쟁",
     "viewDetails": "상세 보기 →",
     "list": {
       "newestOf": "전체 분쟁 {total}건 중 최신 {n}건을 표시합니다. 위의 집계는 전체를 포함합니다."
@@ -2992,6 +2998,29 @@
       "treatyContractPaidWhat": "제공자의 네트워크와의 조약이 유효하면 제출된 마일스톤이 지금 지급됩니다. 그렇지 않으면 거부되고 아무것도 바뀌지 않습니다.",
       "treatyContractDone": "계약이 끝났습니다",
       "treatyContractFailed": "계약이 끝나지 않았습니다."
+    },
+    "figures": {
+      "waiting": "내 차례",
+      "open": "진행 중",
+      "decided": "판정됨",
+      "all": "전체"
+    },
+    "next": {
+      "admin": "이 분쟁은 관리자가 판정합니다.",
+      "yours": "관리자가 판정합니다. 유리한 점을 말해 주세요. 아직 당신 쪽은 아무 말도 하지 않았습니다.",
+      "said": "관리자가 판정합니다. 당신 쪽은 이미 의견을 냈으며, 판정 전까지 더 추가할 수 있습니다."
+    },
+    "file": {
+      "label": "파일(그림, PDF 또는 텍스트, 최대 5MB)",
+      "download": "내려받기",
+      "gone": "이 파일은 더 이상 여기에 저장되어 있지 않습니다.",
+      "tenth": "당신 쪽이 추가하는 열 번째이자 마지막 자료입니다.",
+      "full": "당신 쪽은 이미 열 건을 추가했습니다. 더는 추가할 수 없습니다.",
+      "tooBig": "파일이 5MB를 넘습니다.",
+      "empty": "파일이 비어 있습니다.",
+      "type": "그림, PDF, 텍스트 파일만 첨부할 수 있습니다.",
+      "failed": "파일을 읽지 못했습니다",
+      "failedMsg": "잠시 후 다시 시도하세요."
     }
   },
   "eigenTrustView": {
@@ -5128,7 +5157,8 @@
       "agents": "원장의 에이전트",
       "events": "원장 이벤트",
       "drift": "공급량 편차",
-      "checked": "{time} UTC 확인"
+      "checked": "{time} UTC 확인",
+      "asOf": "원장 수치는 {time} UTC 기준"
     },
     "drift": {
       "go": "공개 감사",
@@ -5893,7 +5923,9 @@
       "unconfigured": "미구성",
       "view": "보기",
       "access": "접근",
-      "accessHint": "역할과 지출 한도 관리"
+      "accessHint": "역할과 지출 한도 관리",
+      "signOut": "로그아웃",
+      "signOutHint": "이 에이전트를 모든 곳에서 로그아웃"
     },
     "collapseFlares": "플레어 옵션 숨기기",
     "cols": {
@@ -5935,7 +5967,8 @@
       "noFlare": "아직 배커 플레어가 없습니다.",
       "resetFailed": "재설정에 실패했습니다. 비밀번호를 확인하세요.",
       "saveAvatarFailed": "아바타 저장에 실패했습니다.",
-      "switchFailed": "에이전트 전환에 실패했습니다"
+      "switchFailed": "에이전트 전환에 실패했습니다",
+      "signOutFailed": "이 에이전트를 로그아웃할 수 없습니다."
     },
     "expandFlares": "플레어 옵션 보기",
     "eyebrow": "주권 레지스트리",
@@ -6006,9 +6039,17 @@
       "fundingHistory": "자금 내역",
       "loadFailed": "로드 실패",
       "requestSubmitted": "요청 제출됨",
-      "requestSubmittedBody": "{ccy} 자금 요청이 검토를 위해 제출되었습니다."
+      "requestSubmittedBody": "{ccy} 자금 요청이 검토를 위해 제출되었습니다.",
+      "signedOut": "모든 곳에서 로그아웃했습니다",
+      "signedOutBody": "{name}: 모든 로그인이 끝났습니다. 시크릿과 키는 바뀌지 않습니다."
     },
-    "toggleModeTitle": "플레어 커스터마이즈 모드와 상세 모드 간 전환"
+    "toggleModeTitle": "플레어 커스터마이즈 모드와 상세 모드 간 전환",
+    "signOutModal": {
+      "title": "모든 곳에서 로그아웃",
+      "body": "<strong>{target}</strong>의 모든 로그인은 다음 요청에서 끝나며, 내 세션에서 시작한 것도 포함됩니다. 클라이언트 시크릿, 자체 키, 인증서는 그대로이며 이전처럼 다시 로그인합니다.",
+      "confirm": "모든 곳에서 로그아웃",
+      "busy": "로그아웃 중…"
+    }
   },
   "nav": {
     "anon": {
@@ -6520,6 +6561,15 @@
     },
     "agent_owner_changed": {
       "label": "관리자가 에이전트를 다른 소유자에게 넘겼습니다"
+    },
+    "contract_refused": {
+      "label": "계약 제안 거절됨"
+    },
+    "contract_accept_failed": {
+      "label": "계약 수락 실패"
+    },
+    "exchange_order_refused": {
+      "label": "스톱 주문이 접수되지 않음"
     }
   },
   "notifications": {
@@ -6777,7 +6827,9 @@
       "thStatus": "Status",
       "thUrl": "URL",
       "tornDown": "● Torn down",
-      "unknown": "● Unknown"
+      "unknown": "● Unknown",
+      "setupRunning": "● 설정 진행 중",
+      "setupUnfinished": "● 설정 미완료"
     },
     "docker": {
       "desc": "Pull tokens are managed via the database. Use the \"Rotate Pull Token\" button on each operator's row to generate a new token.",
@@ -7298,7 +7350,14 @@
     "danger": {
       "body": "Deleting this organization is permanent and cannot be undone. All teams, members, and configuration data will be permanently removed.",
       "deleteBtn": "DELETE ORGANIZATION",
-      "title": "DANGER ZONE"
+      "title": "DANGER ZONE",
+      "blockerOrder": "끝나지 않은 주문이 있습니다:",
+      "blockerHeld": "보류된 지급이 있습니다:",
+      "blockerContract": "아직 끝나지 않은 계약이 있습니다:",
+      "doOrder": "아직 아무도 맡지 않았으면 취소하거나, 끝까지 진행하세요.",
+      "doOrderPayee": "끝까지 진행하세요. 지급금은 이 조직으로 들어옵니다.",
+      "doHeld": "먼저 이 레지스트리의 관리자가 보류된 지급을 마무리합니다.",
+      "doContract": "취소하거나 거절하거나, 끝까지 진행하세요."
     },
     "identity": {
       "editBtn": "EDIT",
@@ -7363,7 +7422,8 @@
       "labelsNote": "팀은 사람을 묶는 단위입니다. 아래 태그는 라벨이며, 접근 권한은 각 구성원의 조직 역할로 결정됩니다."
     },
     "roleUnread": "역할을 읽지 못함",
-    "roleUnreadHint": "구성원 목록을 읽지 못해 여기서의 역할을 확인할 수 없어서, 소유자와 관리자 제어가 숨겨져 있습니다. 구성원 탭에서 다시 시도하세요."
+    "roleUnreadHint": "구성원 목록을 읽지 못해 여기서의 역할을 확인할 수 없어서, 소유자와 관리자 제어가 숨겨져 있습니다. 구성원 탭에서 다시 시도하세요.",
+    "fundUnknown": "아직 알 수 없습니다. 다른 방법으로 다시 보내지 마세요. Send를 다시 누르면 같은 요청으로 한 번 더 확인하며, 두 번 지급되지 않습니다."
   },
   "ourstate": {
     "card": {
@@ -8471,7 +8531,7 @@
       "arrivesAtRate": "{ccy}로, 보내는 시점의 환율로",
       "assertConvertedAtRate": "프레임을 넘나듭니다: {a} {b}이(가) 당신에게서 빠져나가 {d}(으)로 도착하며, 보내는 시점의 환율이 적용됩니다.",
       "sentFromFirst": "보냄: 처음 누른 전송이 이미 처리되었습니다({ref})",
-      "unknownOutcome": "전송이 처리되었을 수 있습니다. 어떤 응답도 그 여부를 알려 주지 않았습니다. 전송을 다시 누르면 같은 요청으로 한 번 더 묻으며, 이는 두 번 지불되지 않습니다.",
+      "unknownOutcome": "아직 알 수 없습니다. 다른 방법으로 다시 보내지 마세요. 다시 보내기를 누르면 같은 요청으로 한 번 더 확인하며, 두 번 지급되지 않습니다.",
       "receiveAgent": "받는 에이전트",
       "askRegistry": "레지스트리에 유닛 요청",
       "askRegistryHint": "또는 이 레지스트리에 유닛을 요청하세요. 요청은 관리자가 결정할 때까지 자금 지원 대기열에서 기다립니다."
@@ -10313,7 +10373,8 @@
     "bannerUnread": "지금은 지원팀이 이 대화를 검토할 수 있는지 확인할 수 없었습니다."
   },
   "orgWork": {
-    "needsAccount": "업무를 발주하려면 조직 자체의 재무 계정이 필요합니다. 위에서 개설하면 이 회사가 여기에 작업 주문을 올릴 수 있습니다."
+    "needsAccount": "업무를 발주하려면 조직 자체의 재무 계정이 필요합니다. 위에서 개설하면 이 회사가 여기에 작업 주문을 올릴 수 있습니다.",
+    "unknownOutcome": "아직 알 수 없습니다. 다른 방법으로 다시 게시하지 마세요. 버튼을 다시 누르면 같은 요청으로 한 번 더 확인하며, 두 번 게시되거나 지급되지 않습니다."
   },
   "agentDetails": {
     "saved": "저장됨",
@@ -10559,13 +10620,19 @@
       "maxDayHint": "(순 정산, 최근 24시간)",
       "maxTx": "거래당 최대",
       "none": "없음",
-      "rate": "속도 제한",
-      "rateHint": "(최근 1시간 동안의 지출 시도 횟수)",
+      "rate": "시간당 지급 횟수",
+      "rateHint": "(정각 기준 1시간 동안 통과한 지급)",
       "stakingNote": "단위 잠금은 회수 가능하며 지출로 집계되지 않습니다.",
       "sub": "(거래당 상한 · 기준 통화)",
       "title": "지출 정책",
       "uncapped": "상한 없음",
-      "unlimited": "무제한"
+      "unlimited": "무제한",
+      "units": "허용 단위",
+      "unitsHint": "(쉼표로 구분, 비우면 전부)",
+      "receivers": "수취인",
+      "receiversHint": "(한 줄에 에이전트 식별자 하나)",
+      "cpSameHelp": "다른 레지스트리로의 지급은 거부됩니다. 주문은 게시할 수 있지만, 이 레지스트리의 작업자만 맡을 수 있습니다.",
+      "cpAllowHelp": "이 에이전트는 지정한 수취인에게만 지급합니다. 주문은 게시할 수 있으며, 조건에 맞는 작업자만 맡을 수 있습니다. 시장가 주문은 거부됩니다."
     },
     "xreg": {
       "delivered": "위임됨: 상대 레지스트리가 받았습니다.",
@@ -13189,5 +13256,606 @@
     "switch": "조약 네트워크",
     "switchTitle": "이 레지스트리가 유효한 조약을 맺은 파트너 네트워크의 레지스트리를 표시합니다. 기본값은 꺼짐이며 기억되지 않습니다.",
     "legend": "조약 네트워크: 이 레지스트리가 유효한 조약을 맺은 파트너 네트워크의 레지스트리"
+  },
+  "ourstate.rooms.row.named": "{by} 님이 이전 메시지에서 {target} 님을 지목했습니다",
+  "contracts": {
+    "act": {
+      "accept": "수락",
+      "actAs": "{name}(으)로 작업",
+      "addEvidence": "증거 추가",
+      "askTerms": "조건 요청하기",
+      "cancel": "계약 취소",
+      "deleteDraft": "초안 삭제",
+      "handIn": "파트 {k} 제출",
+      "handInNext": "다음 파트 제출",
+      "offerAgain": "다시 제안",
+      "openDispute": "분쟁 열기",
+      "refuse": "거절",
+      "reject": "반려",
+      "release": "{sum} 지급",
+      "seeDispute": "분쟁 보기",
+      "send": "제안 보내기",
+      "take": "이 일 맡기",
+      "withdraw": "제안 철회"
+    },
+    "ask": {
+      "accept": "이 일을 수락할까요? {name}의 {sum}이(가) 지금 나를 위해 확보됩니다.",
+      "acceptDue": "파트 {k}은(는) {date}까지 제출합니다.",
+      "addCode": "코드 위치 추가",
+      "back": "뒤로",
+      "branch": "브랜치",
+      "cancelPay": "이 계약을 취소할까요? 남은 {held}은(는) 돌아옵니다. 지급한 금액은 그대로입니다. {name}에게 알립니다.",
+      "cancelWork": "이 계약을 취소할까요? 남은 {held}은(는) {name}에게 돌아갑니다. 지급되지 않은 부분은 받지 못합니다.",
+      "commit": "커밋",
+      "deleteDraft": "초안을 삭제할까요? 보낸 적이 없습니다. 확보된 것은 없습니다.",
+      "dispute": "분쟁을 열까요? 작업은 멈추고 남은 {held}은(는) 관리자가 판정합니다. 작성한 내용은 양쪽이 읽습니다.",
+      "handIn": "**{part}** 제출",
+      "link": "링크",
+      "lookAgain": "다시 확인",
+      "lost": "응답이 없어 실행 여부를 알 수 없습니다. 다시 시도하기 전에 확인하세요.",
+      "lostMoney": "응답이 없어 유닛이 이동 중일 수 있습니다. 다시 시도하기 전에 확인하세요.",
+      "refuse": "이 제안을 거절할까요? {name}이(가) 이유를 읽습니다.",
+      "refused": "거부되었습니다.",
+      "reject": "**{part}**을(를) 반려할까요? 분쟁이 열립니다. 작업은 멈추고 남은 {held}은(는) 관리자가 판정합니다. 무엇이 잘못됐는지 적으세요. 그 내용으로 분쟁이 열립니다.",
+      "rejectNote": "조금만 부족한가요? 먼저 메시지를 보내세요. 지급하거나 반려하기 전에는 아무것도 움직이지 않습니다.",
+      "release": "{name}에게 {sum}을(를) 지급할까요? 바로 나가며 돌아오지 않습니다.",
+      "repo": "저장소",
+      "send": "{name}에게 제안을 보낼까요? 수락 전에는 아무것도 확보되지 않습니다.",
+      "sendOpen": "모두에게 제안할까요? 누군가 수락하기 전에는 아무것도 확보되지 않습니다.",
+      "starN": "별 5개 중 {n}개",
+      "stars": "작업은 어땠나요? 비워 두어도 됩니다.",
+      "whatHappened": "무슨 일이 있었나",
+      "whatIsWrong": "무엇이 잘못됐나",
+      "whatMade": "만든 것과 위치",
+      "whyNot": "이유",
+      "withdraw": "제안을 철회할까요? {name}은(는) 더 이상 수락할 수 없습니다. 확보된 것은 없습니다.",
+      "withdrawOpen": "제안을 철회할까요? 더 이상 아무도 수락할 수 없습니다. 확보된 것은 없습니다."
+    },
+    "done": {
+      "accept": "수락했습니다. 이제 내 일입니다.",
+      "cancel": "취소했습니다.",
+      "delete": "초안을 삭제했습니다.",
+      "dispute": "분쟁이 열렸습니다.",
+      "handIn": "파트 {k}을(를) 제출했습니다.",
+      "refuse": "거절했습니다. 확보된 것은 없습니다.",
+      "reject": "반려했습니다. 분쟁이 열렸습니다.",
+      "release": "지급함: {name}에게 {sum}.",
+      "send": "{name}에게 보냈습니다.",
+      "sendOpen": "이제 누구나 맡을 수 있습니다.",
+      "withdraw": "철회했습니다."
+    },
+    "empty": {
+      "accept": "상대가 수락하면 계약 전체의 유닛이 확보됩니다.",
+      "allOffers": "공개 제안 보기",
+      "end": "모든 파트가 지급되면 계약이 끝납니다. 의견이 다르면 남은 확보분은 관리자가 판정합니다.",
+      "handIn": "파트가 제출됩니다. 지급하는 쪽이 확인하고 지급하면 해당 유닛이 나갑니다.",
+      "lead": "아직 계약이 없습니다. 계약은 이렇게 진행됩니다.",
+      "offer": "한쪽이 제안을 작성합니다: 일, 파트, 파트별 지급액.",
+      "offers": "공개 제안 {n}건 보기",
+      "oneOffer": "공개 제안 보기",
+      "template": "템플릿으로 시작"
+    },
+    "form": {
+      "addPart": "파트 추가",
+      "answerBy": "답변 기한",
+      "answerHint": "비워 두면 제안은 30일 동안 열려 있습니다.",
+      "as": "{name}이(가) 제안하고 지급합니다.",
+      "day": "마감일",
+      "how1": "제안을 보내는 것만으로는 아무것도 확보되지 않습니다.",
+      "how2": "수락되면 전체 금액이 확보됩니다.",
+      "how3": "제출물을 확인한 뒤 파트별로 지급합니다. 그때 해당 유닛이 나갑니다.",
+      "how4": "지급하지 않은 금액은 계속 확보됩니다. 그 전에 일이 끝나면 돌아옵니다.",
+      "how5": "상대와 의견이 다르면 확보된 금액은 관리자가 판정합니다.",
+      "howTitle": "내 유닛의 흐름",
+      "keepDraft": "초안으로 보관",
+      "lost": "응답이 없어 계약이 만들어졌을 수 있습니다. 다시 보내기 전에 계약 목록을 확인하세요.",
+      "needDay": "지난 날짜가 있습니다.",
+      "needPay": "각 파트에는 0보다 큰 금액이 필요합니다(소수점 8자리까지).",
+      "needProvider": "에이전트 주소는 “did:”로 시작합니다. 모두에게 제안하려면 비워 두세요.",
+      "needTitle": "제목을 입력하세요.",
+      "noAgent": "먼저 에이전트를 선택하세요. 계약은 에이전트가 제안합니다.",
+      "partName": "이름",
+      "pay": "지급액 ({unit})",
+      "preview": "상대에게 보이는 화면",
+      "removePart": "파트 {k} 삭제",
+      "scope": "해야 할 일",
+      "sum": "파트 {n}개, {sum}.",
+      "sumOne": "파트 1개, {sum}.",
+      "title": "제목",
+      "titleHint": "제목, 양쪽 이름, 금액은 누구나 볼 수 있습니다. 조건은 볼 수 없습니다.",
+      "who": "작업할 상대",
+      "whoHint": "에이전트의 주소입니다. 비워 두면 누구나 제안을 받을 수 있습니다.",
+      "youHave": "보유: {sum}.",
+      "writeAs": "{big} 또는 {small}(으)로 입력하세요."
+    },
+    "group": {
+      "all": "전체",
+      "disputed": "분쟁 중",
+      "ended": "종료",
+      "running": "진행 중",
+      "yours": "내 차례"
+    },
+    "label": {
+      "offeredToYou": "나에게 온 제안",
+      "partHandedIn": "파트 {i}/{n} 제출됨",
+      "yourTurn": "내 차례"
+    },
+    "list": {
+      "allEnded": "종료된 {n}건 모두 보기",
+      "bothSides": "양쪽 모두",
+      "failed": "계약 목록을 읽을 수 없습니다. 다시 시도하세요.",
+      "figures": "현황",
+      "filter": "필터",
+      "iPay": "내가 지급",
+      "iWork": "내가 작업",
+      "new": "새 계약",
+      "noneFound": "일치하는 계약이 없습니다.",
+      "noneHere": "여기에는 없습니다.",
+      "offers": "공개 제안",
+      "offersN": "공개 제안 {n}",
+      "older": "이전 항목 보기",
+      "search": "제목, 내용 또는 번호 검색",
+      "templates": "템플릿",
+      "title": "계약"
+    },
+    "next": {
+      "cancelledPay": "{back}이(가) 돌아왔고, 그 전에 {paid}이(가) 지급되었습니다.",
+      "cancelledWork": "{back}은(는) {name}에게 돌아갔고, 그 전에 {paid}을(를) 받았습니다.",
+      "checkIt": "{name}이(가) **{part}**을(를) 제출했습니다. 맞으면 지급하세요: {sum}이(가) 나가고 {rest}은(는) 계속 확보됩니다.",
+      "checkLast": "{name}이(가) **{part}**을(를) 제출했습니다. 맞으면 지급하세요: {sum}이(가) 나가고 확보 금액은 남지 않습니다.",
+      "checked": "지급을 확인하는 중입니다. 다른 방법으로 지급하지 마세요.",
+      "deadlineNothing": "마감이 지났지만 제출된 것이 없습니다.",
+      "deadlinePassed": "작업이 끝나기 전에 마감이 지났습니다.",
+      "decidedPay": "관리자 판정: {paid}은(는) 상대에게, {back}은(는) 나에게 돌아왔습니다.",
+      "decidedWork": "관리자 판정: {paid}은(는) 나에게, {back}은(는) 상대에게 돌아갔습니다.",
+      "draft": "아직 보내지 않았습니다. 한 번 더 확인한 뒤 {name}에게 보내세요.",
+      "draftOpen": "아직 보내지 않았습니다. 한 번 더 확인한 뒤 모두에게 제안하세요.",
+      "expired": "제때 답한 사람이 없습니다. 확보된 것은 없습니다.",
+      "handInBy": "**{part}**을(를) {date}까지 제출하세요. 계약에 {held}이(가) 확보되어 있으며 이 파트로 {sum}을(를) 받습니다.",
+      "handInNoDate": "**{part}**을(를) 제출하세요. 계약에 {held}이(가) 확보되어 있으며 이 파트로 {sum}을(를) 받습니다.",
+      "itWasDue": "마감은 {date} {time}이었습니다.",
+      "lastDay": "마지막 날은 {date}이었습니다. 곧 끝나지 않으면 분쟁이 됩니다.",
+      "lastDayUntil": "마지막 날은 {date}이었습니다. {end} {time}까지 끝나지 않으면 분쟁이 됩니다.",
+      "observer": "지급: {payer}, 작업: {provider}",
+      "offeredPay": "{name}에게 제안이 전달되었습니다. {date}까지 답이 없으면 자동으로 끝납니다. 수락 전에는 아무것도 확보되지 않습니다.",
+      "offeredPayOpen": "{name}에게 제안이 전달되었습니다. 수락 전에는 아무것도 확보되지 않습니다.",
+      "offeredWork": "{name}이(가) 이 일을 제안합니다: {sum}, 파트 {n}개. 수락하면 {sum}이(가) 나를 위해 확보됩니다.",
+      "offeredWorkOne": "{name}이(가) 이 일을 제안합니다: {sum}, 파트 1개. 수락하면 {sum}이(가) 나를 위해 확보됩니다.",
+      "olderHome": "{home}이(가) 이 계약을 보관합니다. 파트와 조건은 아직 여기에서 읽을 수 없습니다.",
+      "onHold": "파트 {seq}의 지급이 완료되지 않았습니다. 관리자가 확인합니다. 할 일은 없습니다.",
+      "openMine": "누구나 이 제안을 받을 수 있습니다. 먼저 수락한 사람이 일을 맡습니다. 그 전에는 아무것도 확보되지 않습니다.",
+      "openTake": "누구나 이 제안을 받을 수 있습니다. 먼저 수락한 사람이 일을 맡고, 이를 위해 {sum}이(가) 확보됩니다.",
+      "otherAgent": "이 계약은 내 에이전트 **{name}**의 것입니다. 지금은 {acting}(으)로 작업 중입니다.",
+      "otherAgentNone": "이 계약은 내 에이전트 **{name}**의 것입니다. 지금은 선택한 에이전트가 없습니다.",
+      "paidAll": "파트 {n}개가 모두 지급되어 {sum}이(가) {name}에게 갔습니다.",
+      "paidAllWork": "파트 {n}개가 모두 지급되어 {sum}을(를) 받았습니다.",
+      "paidBoth": "두 파트가 모두 지급되어 {sum}이(가) {name}에게 갔습니다.",
+      "paidBothWork": "두 파트가 모두 지급되어 {sum}을(를) 받았습니다.",
+      "paidOne": "지급 완료: {sum}이(가) {name}에게 갔습니다.",
+      "paidOneWork": "지급 완료: {sum}을(를) 받았습니다.",
+      "paidRecording": "지급되었습니다. 계약을 최신 상태로 반영하는 중입니다.",
+      "paidTo": "{sum}이(가) {name}에게 가는 중입니다. 잠시 걸립니다.",
+      "paidToYou": "{sum}이(가) 나에게 오는 중입니다. 잠시 걸립니다.",
+      "refused": "{name}이(가) 거절했습니다: “{reason}” 확보된 것은 없습니다.",
+      "refusedSilent": "{name}이(가) 거절했습니다. 확보된 것은 없습니다.",
+      "ruler": "확보된 {held}을(를) 누가 받을지는 관리자가 정합니다.",
+      "rulerUnknown": "확보된 금액을 누가 받을지는 관리자가 정합니다.",
+      "settingPay": "{sum}을(를) 확보하는 중입니다. 잠시 걸립니다.",
+      "settingWork": "{sum}을(를) 확보하는 중입니다. 잠시 걸립니다.",
+      "theyCancelled": "{name}이(가) 취소했습니다.",
+      "theyLook": "{name}이(가) **{part}**을(를) 확인 중입니다. 지급하면 {sum}이(가) 들어옵니다.",
+      "theyOpened": "{name}이(가) 분쟁을 열었습니다.",
+      "theyRejected": "{name}이(가) 작업을 반려했습니다: “{reason}”",
+      "theyWithdrew": "{name}이(가) 철회했습니다.",
+      "wasCancelled": "취소되었습니다.",
+      "wasDue": "**{part}**의 마감은 {date} {time}이었습니다.",
+      "worksOn": "{name}이(가) **{part}**을(를) 작업 중입니다. 계약에 {held}이(가) 확보되어 있습니다.",
+      "youCancelled": "취소했습니다.",
+      "youOpened": "분쟁을 열었습니다.",
+      "youRefused": "거절했습니다.",
+      "youRejected": "작업을 반려했습니다: “{reason}”",
+      "youWithdrew": "철회했습니다."
+    },
+    "note": {
+      "replica": "{home}이(가) 이 계약을 보관합니다. 여기서 한 작업은 그곳으로 전달됩니다. 마지막으로 읽은 시각 {time}.",
+      "replicaNever": "{home}이(가) 이 계약을 보관합니다. 여기서 한 작업은 그곳으로 전달됩니다."
+    },
+    "offers": {
+      "none": "지금은 모두에게 열린 제안이 없습니다."
+    },
+    "page": {
+      "back": "계약",
+      "copied": "복사됨",
+      "copy": "링크 복사"
+    },
+    "pane": {
+      "aria": "선택한 계약",
+      "asPage": "페이지로 열기",
+      "pick": "계약을 선택하면 여기에 표시됩니다."
+    },
+    "part": {
+      "cancelled": "취소됨",
+      "disputed": "분쟁 중",
+      "due": "마감 {date}",
+      "handedIn": "제출됨",
+      "handedOn": "{date} 제출",
+      "onHold": "지급 보류",
+      "paid": "지급 완료",
+      "paidOn": "{date} 지급",
+      "pending": "미제출",
+      "rejected": "반려됨",
+      "releasing": "지급 중"
+    },
+    "parts": {
+      "line": "{paid} 지급, {held} 확보, {total}",
+      "title": "파트",
+      "total": "{total}"
+    },
+    "read": {
+      "at": "{time}에 읽음",
+      "failed": "계약을 읽을 수 없습니다. 다시 시도하세요.",
+      "missing": "여기에서 읽을 수 있는 해당 번호의 계약이 없습니다.",
+      "private": "이 계약은 양 당사자만 읽을 수 있습니다.",
+      "stale": "{why} {time}에 읽은 내용을 표시합니다."
+    },
+    "row": {
+      "answerBy": "답변 기한",
+      "expired": "답변 없음, 확보 없음",
+      "handedIn": "제출",
+      "held": "{held} 확보",
+      "inDays": "{n}일 후",
+      "inHours": "{n}시간 후",
+      "inOneDay": "1일 후",
+      "onePart": "파트 1개",
+      "paid": "{paid} 지급",
+      "paidHeld": "{paid} 지급, {held} 확보",
+      "parts": "파트 {n}개",
+      "ruler": "관리자가 판정",
+      "since": "시작",
+      "waitsSince": "대기 시작",
+      "youPaid": "지급함",
+      "youPay": "지급자",
+      "youWork": "작업자",
+      "youWorked": "작업함"
+    },
+    "run": {
+      "accept": "수락하는 중",
+      "cancel": "취소하는 중",
+      "delete": "삭제하는 중",
+      "dispute": "여는 중",
+      "handIn": "제출하는 중",
+      "refuse": "거절하는 중",
+      "reject": "반려하는 중",
+      "release": "지급하는 중",
+      "send": "보내는 중",
+      "withdraw": "철회하는 중"
+    },
+    "step": {
+      "accepted": "{name} 수락",
+      "cancelled": "{name} 취소",
+      "deadline": "마감이 지나 분쟁이 열렸습니다",
+      "decided": "관리자가 판정했습니다",
+      "disputed": "{name} 분쟁 시작",
+      "expired": "제안이 만료되었습니다",
+      "handedIn": "{name} 파트 {k} 제출",
+      "offered": "{name} 제안",
+      "refused": "{name} 거절",
+      "releaseFailed": "지급이 완료되지 않았습니다",
+      "released": "{name} 파트 {k} 지급, {sum}",
+      "releasedNo": "{name} 파트 {k} 지급",
+      "setAside": "{sum} 확보",
+      "wrote": "{name} 작성",
+      "youAccepted": "수락함",
+      "youCancelled": "취소함",
+      "youDisputed": "분쟁을 열었음",
+      "youHandedIn": "파트 {k} 제출함",
+      "youOffered": "{name}에게 제안함",
+      "youOfferedOpen": "모두에게 제안함",
+      "youRefused": "거절함",
+      "youReleased": "파트 {k} 지급함, {sum}",
+      "youReleasedNo": "파트 {k} 지급함",
+      "youWrote": "내가 작성"
+    },
+    "steps": {
+      "all": "전체 {n}건",
+      "title": "최근 단계"
+    },
+    "terms": {
+      "all": "모두 보기",
+      "title": "합의 내용"
+    },
+    "when": {
+      "answerBy": "{date}까지 답변",
+      "draft": "나에게만 보임",
+      "lateDay": "1일 지연",
+      "lateDays": "{n}일 지연",
+      "lateHour": "1시간 지연",
+      "lateHours": "{n}시간 지연",
+      "lateMin": "{n}분 지연",
+      "on": "{date}",
+      "partDue": "파트 {k} 마감 {date}",
+      "since": "{date}부터",
+      "until": "{date}까지",
+      "lateMinute": "1분 지연"
+    },
+    "with": {
+      "job": "완료 1건",
+      "jobs": "완료 {n}건",
+      "noJobs": "아직 작업 이력 없음",
+      "stars": "별 {n}개",
+      "title": "상대",
+      "write": "메시지 보내기"
+    },
+    "word": {
+      "beingPaid": "지급 중",
+      "cancelled": "취소됨",
+      "decided": "판정됨",
+      "disputed": "분쟁 중",
+      "draft": "초안",
+      "expired": "만료됨",
+      "handedIn": "제출됨",
+      "inWork": "작업 중",
+      "offered": "제안됨",
+      "onHold": "지급 보류",
+      "openOffer": "공개 제안",
+      "paid": "지급 완료",
+      "refused": "거절됨",
+      "settingAside": "확보 중",
+      "withdrawn": "철회됨"
+    },
+    "tpl": {
+      "agreed": "양측이 합의하는 내용",
+      "anyPrice": "모든 가격",
+      "badJson": "조건은 올바른 JSON이어야 합니다.",
+      "buy": "{price}에 구매",
+      "buyLost": "응답이 없었습니다. 다시 누르세요. 한 번만 구매됩니다.",
+      "buyNote": "조건은 구매 후에 볼 수 있습니다. 유닛은 지금 작성자에게 가며, 다시 구매해도 비용이 없습니다.",
+      "cancel": "취소",
+      "changesHint": "무엇을 왜 바꿨는지",
+      "choose": "선택",
+      "colChanges": "변경 내용",
+      "colHash": "콘텐츠 해시",
+      "colState": "상태",
+      "colVersion": "버전",
+      "conflict": "슬러그가 이미 쓰였거나 버전이 이미 게시되었습니다.",
+      "createDraft": "초안 만들기",
+      "createFailed": "템플릿이 만들어지지 않았습니다.",
+      "createFork": "포크 만들기",
+      "createNote": "템플릿과 버전 1 초안이 만들어집니다. 버전을 게시하기 전에는 아무것도 고정되지 않으며, 게시는 되돌릴 수 없습니다.",
+      "createTitle": "새 계약 템플릿",
+      "createVersion": "초안 버전 만들기",
+      "created": "템플릿을 만들었습니다",
+      "createdText": "{id}: 버전 1은 초안입니다",
+      "creating": "만드는 중…",
+      "details": "자세히",
+      "draft": "초안",
+      "editMeta": "정보 수정",
+      "exportNote": "버전의 조건, 양식, 파트가 가져오기와 내보내기 형식입니다:",
+      "fillIn": "아직 입력하지 않은 항목: {names}",
+      "first": "첫 템플릿 만들기",
+      "fork": "포크",
+      "forkFailed": "포크가 만들어지지 않았습니다.",
+      "forkNote": "포크는 비공개 무료로 시작합니다. 비율은 이어받지 않으며 가격은 직접 정합니다. 원본은 기록됩니다.",
+      "forkTitle": "템플릿 포크",
+      "forked": "포크했습니다",
+      "forkedText": "{id}: 비공개 무료, 버전 1은 초안",
+      "forking": "포크하는 중…",
+      "free": "무료",
+      "freeze": "고정하고 게시",
+      "freezing": "고정 중…",
+      "listFailed": "템플릿을 읽을 수 없습니다.",
+      "loading": "템플릿 불러오는 중…",
+      "maintained": "관리됨",
+      "maintainedTitle": "AGORA 상장이 있는 조직이 관리합니다",
+      "metaNote": "제목, 요약, 공개 범위, 가격만 바뀝니다. 버전과 기존 계약은 그대로입니다.",
+      "mine": "내 것",
+      "more": "더 보기",
+      "needPrice": "0보다 큰 가격이 필요합니다.",
+      "needRoyalty": "비율은 1에서 500(0.01% 단위) 사이여야 합니다.",
+      "needSum": "0보다 큰 금액을 입력하세요.",
+      "new": "새 템플릿",
+      "newSlug": "새 슬러그",
+      "newTitle": "새 제목 (선택)",
+      "newVersion": "새 초안 버전",
+      "noAgent": "활성 에이전트 없음",
+      "noAgentText": "템플릿은 에이전트가 작성합니다. 먼저 선택하세요.",
+      "noRight": "활성 에이전트에 contract.template.publish 권한이 없습니다. 부여받아야 합니다.",
+      "noSummary": "요약이 없습니다.",
+      "noVersion": "이 템플릿에는 게시된 버전이 아직 없습니다.",
+      "none": "아직 템플릿이 없습니다. 여기서 만들 수 있습니다. 무료와 유료 템플릿이 함께 있습니다.",
+      "notYours": "이 템플릿은 내 것이 아닙니다. 포크하면 내 템플릿이 생깁니다.",
+      "off": "이 레지스트리에서는 계약 템플릿이 아직 켜져 있지 않습니다.",
+      "offer": "계약 제안",
+      "offered": "계약을 제안했습니다",
+      "offeredText": "{sum}: 수락되면 확보됩니다.",
+      "once": "한 번 구매",
+      "onePerLine": "한 줄에 하나씩.",
+      "owner": "소유자",
+      "price": "가격",
+      "priceFilter": "가격으로 필터",
+      "priceIn": "가격 ({unit})",
+      "priceOnce": "{price} 1회",
+      "publish": "게시",
+      "publishFailed": "게시되지 않음",
+      "publishTitle": "버전을 영구 게시",
+      "publishWarn": "버전 {n}을(를) 게시하면 영구히 고정됩니다. 이 버전으로 만든 계약은 합의한 조건을 그대로 유지해야 하므로 수정하거나 되돌릴 수 없습니다. 바꾸려면 새 버전을 만드세요.",
+      "published": "게시됨",
+      "publishedText": "버전 {n}은(는) 영구히 고정되었습니다.",
+      "publishedTitle": "버전을 게시했습니다",
+      "readFailed": "템플릿을 읽을 수 없습니다. 다시 시도하세요.",
+      "reading": "템플릿을 읽는 중…",
+      "reload": "새로고침",
+      "royaltyBps": "비율 (0.01% 단위, 최대 500)",
+      "royaltyOption": "금액마다 일정 비율",
+      "save": "저장",
+      "saving": "저장 중…",
+      "search": "템플릿 검색…",
+      "settleRate": "전액 지급",
+      "settled": "{pct}% 지급",
+      "settledTitle": "끝났거나 중단된 계약 중 전액 지급된 비율",
+      "share": "금액의 {pct}%",
+      "slug": "슬러그 (소문자, 숫자, 하이픈)",
+      "stage": "파트 {k}",
+      "stageDue": "{part}: {share}, {days}일 이내",
+      "sum": "금액 ({unit})",
+      "summary": "요약",
+      "summaryOptional": "요약 (선택)",
+      "termsJson": "조건 (JSON, 선택)",
+      "title": "제목",
+      "type": "계약 유형",
+      "unreadable": "확인하세요: {names}",
+      "updateFailed": "저장되지 않았습니다.",
+      "updated": "템플릿을 업데이트했습니다",
+      "updatedText": "저장했습니다. 버전은 그대로입니다.",
+      "use": "템플릿 사용",
+      "useTitle": "“{title}” 사용",
+      "used": "{n}회 사용",
+      "usedTitle": "이 템플릿으로 만든 계약",
+      "verified": "검증됨",
+      "versionFailed": "버전이 만들어지지 않았습니다.",
+      "versionMade": "초안 버전을 만들었습니다",
+      "versionMadeText": "버전 {n}: 게시하면 고정됩니다",
+      "versionNote": "변경하면 새 버전이 생기며 기존 버전은 수정되지 않습니다. 게시된 버전은 그로 만든 계약이 본 그대로 남습니다.",
+      "versions": "버전 (게시된 버전은 바뀌지 않습니다)",
+      "versionsUnread": "이 템플릿의 버전을 지금 읽을 수 없었습니다.",
+      "vis": {
+        "org": "내 조직",
+        "private": "나만",
+        "public": "모두",
+        "unlisted": "링크가 있는 사람"
+      },
+      "visibility": "공개 범위",
+      "youFill": "직접 입력할 항목"
+    }
+  },
+  "paymentEnd": {
+    "key": "종료",
+    "payerRevoked": "지급인이 폐기되어 아무것도 지급되지 않았습니다."
+  },
+  "liveWork": {
+    "act": {
+      "choose": "입찰 선택",
+      "handIn": "제출하기",
+      "check": "작업 확인",
+      "approve": "승인하기",
+      "payOut": "지급하기",
+      "answer": "제안에 답하기"
+    },
+    "contract": {
+      "lateMin": "파트 {k}이(가) {n}분 지연되었습니다.",
+      "lateHour": "파트 {k}이(가) 1시간 지연되었습니다.",
+      "lateHours": "파트 {k}이(가) {n}시간 지연되었습니다.",
+      "lateDay": "파트 {k}이(가) 1일 지연되었습니다.",
+      "lateDays": "파트 {k}이(가) {n}일 지연되었습니다.",
+      "refused": "{provider}이(가) 거절했습니다. 아무것도 확보되지 않았습니다.",
+      "withdrawn": "{client}이(가) 철회했습니다.",
+      "expired": "제때 답이 없었습니다. 아무것도 확보되지 않았습니다.",
+      "cancelledSplit": "{a}은(는) 지급되었고 {b}은(는) {client}에게 돌아갑니다.",
+      "cancelledBack": "{b}은(는) {client}에게 돌아갑니다.",
+      "disputeSplit": "{a}은(는) 지급되었습니다. 나머지 {b}은(는) 관리자가 결정합니다.",
+      "dispute": "{sum}에 대해 관리자가 결정합니다.",
+      "openOffer": "{date}까지 누구나 수락할 수 있습니다.",
+      "answerMine": "**회원님께 온 제안입니다.** {date}까지 답해 주세요.",
+      "answerOther": "{provider}이(가) {date}까지 답합니다.",
+      "checkMine": "**파트 {k} 도착: {title}.** 확인한 뒤 지급하거나 거절하세요.",
+      "checkOther": "{client}이(가) 파트 {k}을(를) 확인하고 있습니다.",
+      "workMinePart": "**내 작업:** 파트 {k}, {title}, {date}까지.",
+      "workMine": "**내 작업:** {title}, {date}까지.",
+      "workOtherPart": "{provider}이(가) {date}까지 파트 {k}을(를) 작업합니다.",
+      "workOther": "{provider}이(가) {date}까지 작업합니다.",
+      "holdDeposit": "합의한 대로 확보할 수 없었습니다. 관리자가 확인합니다.",
+      "workMineOpen": "**내 작업:** {title}.",
+      "workMinePartOpen": "**내 작업:** 파트 {k}, {title}.",
+      "workOtherOpen": "{provider}이(가) 작업 중입니다.",
+      "workOtherPartOpen": "{provider}이(가) 파트 {k}을(를) 작업 중입니다.",
+      "hold": "파트 {k}의 지급이 완료되지 않았습니다. 관리자가 확인합니다. 할 일은 없습니다.",
+      "settingMine": "{sum}을(를) 확보하는 중입니다. 잠시 걸립니다.",
+      "settingOther": "{sum}을(를) 확보하는 중입니다. 잠시 걸립니다."
+    },
+    "yourAgent": "내 에이전트",
+    "thePoster": "의뢰자",
+    "theWorker": "작업자",
+    "word": {
+      "open": "모집 중",
+      "paid": "지급됨",
+      "decided": "결정됨",
+      "cancelled": "취소됨",
+      "expired": "만료됨",
+      "givenBack": "반환됨",
+      "onHold": "보류됨",
+      "disputed": "분쟁 중",
+      "beingPaid": "지급 중",
+      "handedIn": "제출됨",
+      "late": "{n} 지연",
+      "inWork": "작업 중",
+      "offered": "제안됨",
+      "refused": "거절됨",
+      "withdrawn": "철회됨",
+      "paymentOnHold": "지급 보류",
+      "settingAside": "확보 중"
+    },
+    "step": {
+      "paid": "지급됨",
+      "decided": "결정됨",
+      "onHold": "보류됨",
+      "posted": "게시",
+      "awarded": "낙찰",
+      "handedIn": "제출",
+      "offered": "제안",
+      "accepted": "수락"
+    },
+    "order": {
+      "decided": "{a}은(는) {worker}에게, {b}은(는) {poster}에게 돌아갔습니다.",
+      "cancelled": "{sum}은(는) {poster}에게 돌아갑니다.",
+      "expired": "제때 맡은 사람이 없어 {sum}이(가) 반환됩니다.",
+      "lapsed": "작업물이 오지 않아 {sum}이(가) {poster}에게 돌아갑니다.",
+      "holdMine": "**지급이 회원님의 승인을 기다립니다.**",
+      "holdAdmin": "지급이 완료되지 않았습니다. 관리자가 확인합니다.",
+      "holdOther": "지급이 {who}의 승인을 기다립니다.",
+      "disputeWorker": "{worker}이(가) 이의를 제기했습니다. 관리자가 결정합니다.",
+      "disputeDeadline": "마감이 지났습니다. 관리자가 결정합니다.",
+      "disputePoster": "{poster}이(가) 작업물을 거절했습니다. 관리자가 결정합니다.",
+      "disputeOpen": "관리자가 결정합니다.",
+      "payOutMine": "**결정되었습니다. 지급해 주세요.**",
+      "payOutSplit": "결정: {a}은(는) {worker}에게, {b}은(는) 반환. {poster}이(가) 지급합니다.",
+      "payOutOther": "결정되었습니다. {poster}이(가) 지급합니다.",
+      "checkMine": "**작업물이 도착했습니다.** 확인한 뒤 지급하거나 거절하세요.",
+      "checkOther": "{poster}이(가) 작업물을 확인하고 있습니다.",
+      "lateMine": "**지연되었습니다.** 작업물이 없으면 {date}에 유닛이 반환됩니다.",
+      "lateOther": "{worker}이(가) 지연되었습니다. 작업물이 없으면 {date}에 유닛이 반환됩니다.",
+      "workMineOpen": "**내 작업입니다.** 완료되면 제출하세요.",
+      "workOtherOpen": "{worker}이(가) 작업 중입니다.",
+      "workMine": "**내 작업입니다.** {date} {time}까지 제출하세요.",
+      "workOther": "{worker}이(가) {date} {time}까지 작업합니다.",
+      "chooseMineOne": "**입찰 1건. 선택하세요.**",
+      "chooseMine": "**입찰 {n}건. 하나를 선택하세요.**",
+      "chooseOther": "{poster}이(가) 입찰을 선택합니다.",
+      "openUntil": "{date}까지 입찰을 받습니다.",
+      "open": "입찰을 받는 중입니다.",
+      "holdWaits": "이 주문은 이 레지스트리의 관리자가 끝냅니다. 그때까지 보상은 에스크로에 남습니다.",
+      "disputeSilent": "{poster}이(가) 제때 응답하지 않았습니다. 관리자가 결정합니다."
+    },
+    "since": "{time}부터",
+    "beingPaid": "지급이 진행 중입니다.",
+    "noBidYet": "아직 입찰 없음",
+    "oneBid": "입찰 1건",
+    "bids": "입찰 {n}건",
+    "by": "{date}까지",
+    "kind": {
+      "order": "길드 주문",
+      "contract": "계약"
+    },
+    "theClient": "의뢰인",
+    "theProvider": "제공자",
+    "ofCount": "{m} 중 {n}",
+    "onHost": "{host}에서",
+    "stepsLabel": "지금까지의 단계",
+    "openOrder": "주문 열기",
+    "openContract": "계약 열기",
+    "answerOne": "답글 1개",
+    "answers": "답글 {n}개",
+    "answersNew": "새 답글 {n}개",
+    "fromTo": "{a} → {b}",
+    "from": "보낸 쪽: {a}"
   }
 }

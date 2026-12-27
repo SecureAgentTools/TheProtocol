@@ -86,7 +86,8 @@ async def _no_org(db, did):
 
 def _spend(db=None, request=None):
     return _run(security.enforce_agent_spend(db or types.SimpleNamespace(execute=_boom), AGENT, "1",
-                                             currency="SBXA", request=request))
+                                             currency="SBXA", counterparty_did=security.NO_COUNTERPARTY,
+                                             same_registry=True, request=request))
 
 
 def test_a_spend_policy_read_that_raises_refuses_under_enforce(monkeypatch):
@@ -150,7 +151,7 @@ def test_a_delegation_caveat_read_that_raises_refuses_under_enforce(monkeypatch)
 
 
 async def _budget_ok(*a, **k):
-    return types.SimpleNamespace(rowcount=1)
+    return types.SimpleNamespace(rowcount=1, scalar=lambda: None, first=lambda: None)
 
 
 def _cap_request(caveats):
@@ -171,8 +172,8 @@ def test_a_budget_is_never_debited_with_an_unreadable_amount(monkeypatch):
     monkeypatch.setattr(authz, "check_spend_policy", _policy_ok)
     monkeypatch.setattr(org_policy, "get_org_settings", _no_org)
     with pytest.raises(HTTPException) as e:
-        _run(security.enforce_agent_spend(types.SimpleNamespace(execute=_budget_ok), AGENT, "not-a-number",
-                                          currency="SBXA", request=_cap_request({})))
+        _run(security.enforce_agent_spend(types.SimpleNamespace(execute=_budget_ok), AGENT, "not-a-number", currency="SBXA",
+                                          counterparty_did=security.NO_COUNTERPARTY, same_registry=True, request=_cap_request({})))
     assert e.value.status_code == 403 and "could not be read" in e.value.detail
 
 
@@ -203,7 +204,12 @@ def test_control_a_clean_spend_passes_under_enforce(monkeypatch):
     _modes(monkeypatch, "enforce")
     monkeypatch.setattr(authz, "check_spend_policy", _policy_ok)
     monkeypatch.setattr(org_policy, "get_org_settings", _no_org)
-    assert _spend(db=types.SimpleNamespace(execute=_budget_ok), request=_cap_request({"max_per_tx": "5"})) is None
+    async def savepoint():      # 89-LH: what the payment takes is written inside a savepoint, and the gate answers what it took
+        async def done():
+            pass
+        return types.SimpleNamespace(commit=done, rollback=done, is_active=True)
+    taken = _spend(db=types.SimpleNamespace(execute=_budget_ok, begin_nested=savepoint), request=_cap_request({"max_per_tx": "5"}))
+    assert taken.permit[1] == 1
 
 
 def test_control_off_never_reads_anything(monkeypatch):

@@ -59,7 +59,7 @@ class _Db:
 def shop(monkeypatch):
     calls = types.SimpleNamespace(charged=[], granted=[])
 
-    async def _charge(*, buyer, amount, purchase_id, tier, db, row):
+    async def _charge(*, buyer, amount, purchase_id, tier, db, row, taken=None):
         calls.charged.append((tier, amount))
         return "tx-1", None
 

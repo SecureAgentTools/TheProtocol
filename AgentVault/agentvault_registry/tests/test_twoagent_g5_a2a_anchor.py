@@ -40,9 +40,10 @@ def _no_funds_holds(monkeypatch):
     # V0683 83-FF: a payout asks the funds holds in every mode; the stand-in session holds no hold table, and no hold
     # binds anyone here (the holds' own tests: test_funds_hold_*_db.py)
     # V0686 86-TX: nor is a payee here homed on another network's frame
-    from tests._doubles import no_funds_holds, no_partner_frames
+    from tests._doubles import no_funds_holds, no_partner_frames, no_payer_rows
     no_funds_holds(monkeypatch)
     no_partner_frames(monkeypatch)
+    no_payer_rows(monkeypatch)
 
 
 def _run(coro):
@@ -126,6 +127,10 @@ def _wire_authorize(monkeypatch):
 
     async def _emit(emitter, **kw):
         received.append(kw)
+
+    async def _not_here(db, did):   # 89-LH: authorize tells the spend gate whether the payee is on this registry
+        return False
+    monkeypatch.setattr(a2a, "_is_local_agent", _not_here)
     monkeypatch.setattr(a2a._rb, "gate", _none)
     monkeypatch.setattr(a2a._ep, "gate", _none)
     monkeypatch.setattr(a2a, "enforce_agent_spend", _none)
@@ -195,9 +200,11 @@ def test_the_purses_own_spend_policy_is_asked_at_authorize(monkeypatch):
     monkeypatch.setattr(authz, "resolve_agent_permissions", _perms)
     monkeypatch.setattr(authz, "check_spend_policy", _policy)
     monkeypatch.setattr(a2a, "_is_local_agent", _local)
+    monkeypatch.setattr(a2a, "enforce_agent_spend", security.enforce_agent_spend)    # 89-LH: the gate asks the wallet's limits
     with pytest.raises(HTTPException) as e:
         _authorize(_request(cap=BIRTH))
     assert e.value.status_code == 403 and "counterparty_not_allowlisted" in e.value.detail
+    assert PARENT in e.value.detail
 
 
 # ── settle ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -230,7 +237,7 @@ def _settle(monkeypatch, request):
     monkeypatch.setattr(a2a._ep, "propagation_mode", lambda: "off")
     monkeypatch.setattr(a2a, "_A2A_PROM_AVAILABLE", False)
     auth = types.SimpleNamespace(id="tok-0001", caller_did=CHILD, target_agent_did=SELLER, amount=Decimal("2.041529"),
-                                 status="consumed", settlement_tx_id=None, contract_id=None, task_id=None)
+                                 purse_did=None, status="consumed", settlement_tx_id=None, contract_id=None, task_id=None)
     out = _run(a2a.settle_payment(a2a.SettleRequest(token="apt_x", success=True), request,
                                   current_agent=child, db=_SettleDB(auth), idempotency_key=None))
     return out, fired
@@ -272,12 +279,19 @@ def _spend(monkeypatch, *, counterparty, caveats):
     import agentvault_registry.services.admin_audit as aa
     monkeypatch.setattr(aa, "log_ironkey_action", _audit)
     req = types.SimpleNamespace(state=types.SimpleNamespace(ironkey_capability={"id": 41, "caveats": caveats}))
-    db = types.SimpleNamespace(execute=_budget_ok)
-    return _run(security.enforce_agent_spend(db, CHILD, "1", counterparty_did=counterparty, request=req))
+    db = types.SimpleNamespace(execute=_budget_ok, begin_nested=_savepoint)
+    return _run(security.enforce_agent_spend(db, CHILD, "1", currency="SBXA", counterparty_did=counterparty, same_registry=True,
+                                             request=req))
 
 
 async def _budget_ok(*a, **k):
-    return types.SimpleNamespace(rowcount=1)
+    return types.SimpleNamespace(rowcount=1, scalar=lambda: None, first=lambda: None)
+
+
+async def _savepoint():      # 89-LH: what the payment takes is written inside a savepoint of the request's transaction
+    async def _done():
+        pass
+    return types.SimpleNamespace(commit=_done, rollback=_done, is_active=True)
 
 
 def test_a_counterparty_bound_token_cannot_pay_anyone_else(monkeypatch):
@@ -308,8 +322,9 @@ def test_control_an_ordinary_payers_settlement_uses_its_own_bearer(monkeypatch):
 
 
 def test_control_the_allowed_counterparty_is_paid(monkeypatch):
-    assert _spend(monkeypatch, counterparty=SELLER, caveats={"counterparty_allow": [SELLER]}) is None
+    taken = _spend(monkeypatch, counterparty=SELLER, caveats={"counterparty_allow": [SELLER]})
+    assert taken.permit == (41, Decimal("1"))      # 89-LH: the gate answers what it took
 
 
 def test_control_a_token_without_the_caveat_is_unchanged(monkeypatch):
-    assert _spend(monkeypatch, counterparty=None, caveats={"max_per_tx": "5"}) is None
+    assert _spend(monkeypatch, counterparty=None, caveats={"max_per_tx": "5"}).permit == (41, Decimal("1"))

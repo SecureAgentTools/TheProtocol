@@ -31,6 +31,7 @@ class FederatedOrderRequest(BaseModel):
     qty: int = Field(..., gt=0)
     price: str = Field(..., description="decimal string (limit only)")
     dev_card: Optional[Dict[str, Any]] = Field(default=None, description="home-signed DevCard envelope (pushed consent)")
+    payer_did: Optional[str] = Field(default=None, max_length=120, description="89-PF: the account that pays for the order when it is not agent_did (a walletless subagent's holder); an account of the relaying registry")
 
 
 class FundedNotice(BaseModel):
@@ -101,7 +102,7 @@ async def federated_order_funded(
     if owner is None:        # no such order here: nothing places an agent, and a notice about nothing is not written into the audit trail
         agent_home.refuse_unplaced(route="agora-order-funded", who=peer_spiffe, subject=f"order {body.order_id}")
     else:
-        await agent_home.require(db, peer_spiffe, owner, route="agora-order-funded")
+        await agent_home.require(db, peer_spiffe, owner, route="agora-order-funded", placed=True)   # V0689 89-AH: it can cancel an order
     # The sweeper settles against gateway solvency regardless; this notice is
     # the audit breadcrumb tying home-side send → venue order.
     if body.failed is True:
@@ -168,7 +169,7 @@ async def federated_certificate(
     claim about books it does not keep. 404 while the relayed order has not
     filled yet — the home polls, and "not yet" is an honest answer.
     """
-    await agent_home.require(db, peer_spiffe, body.agent_did, route="agora-certificate")   # V0688 88-WA
+    await agent_home.require(db, peer_spiffe, body.agent_did, route="agora-certificate", placed=True)   # V0688 88-WA; V0689 89-AH: placed
     try:
         return await passport.federated_certificate(db, peer_spiffe, body.model_dump())
     except svc.ExchangeError as e:

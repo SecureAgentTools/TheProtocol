@@ -375,10 +375,11 @@ async def test_a_door_permit_is_not_attenuated_and_a_generic_permit_carries_no_d
         why = await _refused(api.attenuate_capability(permit["id"], api.AttenuateIn(caveats=api.CaveatsIn(permissions=[])),
                                                       holder=_agent(seed.hand), db=db))
     assert "re-delegation" in why
-    async with maker() as db:                                                     # the generic issue path drops a door block
+    with pytest.raises(ValueError):                                               # 89-LH: a request body cannot name a door block
+        api.CaveatsIn(**{"permissions": [], "org_door": {"org_id": seed.org, "rights": ["read"]}})
+    async with maker() as db:                                                     # and the generic issue path writes none
         generic = await api._issue_root_token(db, seed.lead, api.IssueIn(
-            holder_agent_did=seed.hand, caveats=api.CaveatsIn(**{"permissions": [], "org_door": {"org_id": seed.org,
-                                                                                                    "rights": ["read"]}})))
+            holder_agent_did=seed.hand, caveats=api.CaveatsIn(permissions=[])))
     async with maker() as s:
         cav = (await s.execute(text("SELECT caveats FROM agent_capability_tokens WHERE id = :i"), {"i": generic["id"]})).scalar()
     assert "org_door" not in cav

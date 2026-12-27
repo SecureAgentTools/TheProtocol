@@ -24,9 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.database import get_db
 from agentvault_registry.models import Agent, Developer, ExchangeListing
-from agentvault_registry.security import get_current_agent, get_current_developer, require_admin_flag, require_agent_permission, enforce_agent_spend
+from agentvault_registry.security import (NO_COUNTERPARTY, enforce_agent_spend, get_current_agent, get_current_developer,
+                                          permit_listings_refuse, require_admin_flag, require_agent_permission)
+from agentvault_registry.core.frame_currency import frame_currency
 from agentvault_registry.services import exchange_service as svc
 from agentvault_registry.services.exchange_passport import passport_enabled as _passport_enabled
+from agentvault_registry.services.promise_stop import presented_permit_id
 from agentvault_registry.services.idempotency import idempotency_lookup, idempotency_store
 from agentvault_registry.services.idempotency.cache import agent_caller, developer_caller  # D6-777
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
@@ -59,6 +62,18 @@ def _dec(v: str, name: str) -> Decimal:
     except (InvalidOperation, TypeError):
         raise HTTPException(status_code=422, detail=f"{name} must be a decimal string")
     return d
+
+
+async def _permit_trades(db: AsyncSession, request: Request, listing_ref: str) -> None:
+    """89-LH: a presented permit that names listings trades those alone (security.permit_listings_refuse)."""
+    cap = getattr(getattr(request, "state", None), "ironkey_capability", None)
+    if not (isinstance(cap, dict) and (cap.get("caveats") or {}).get("resources_listings")):
+        return
+    try:
+        listing = await svc._get_listing(db, listing_ref)
+    except svc.ExchangeError as e:
+        raise _err(e)
+    permit_listings_refuse(request, listing.id, listing.symbol)
 
 
 def _listing_public(l: ExchangeListing, stats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -997,24 +1012,17 @@ async def place_order(
     # cleanly (Δ-safe).
     from agentvault_registry.services.spawn_anchor import resolve_spend_purse_agent
     purse_agent, purse_did = await resolve_spend_purse_agent(db, current_agent, request)
-    _anchored_spend = purse_did != current_agent.did
 
-    # IRONKEY L2 spend gate (pre-escrow, Δ-safe): a limit-BUY order's notional (qty×price) is
-    # exposure. Market/sell skip (no known notional / no outflow). 403 must propagate — compute
-    # in a guarded block, then enforce outside it. For an ANCHORED spend we pass `request` so the
-    # child's L4 capability budget/max_per_tx caveat binds the draw on the parent's purse (scoped:
-    # a non-anchored order passes request=None → today's behaviour exactly). NOTE: a MARKET buy
-    # has no known notional so this gate does not fire — an anchored market buy is bounded by the
-    # parent's live balance, not the token budget (documented v2 limitation).
-    if body.side == "buy" and body.price is not None:
-        try:
-            _notional = Decimal(str(body.qty)) * Decimal(str(body.price))
-        except (InvalidOperation, ValueError, TypeError):
-            _notional = None
-        if _notional is not None:
-            await enforce_agent_spend(db, current_agent.did, _notional, same_registry=True,
-                                      request=request if _anchored_spend else None)
+    # IRONKEY L2 spend gate: every agent buy asks it, a limit, a market and a stop order alike (89-LH), with the very
+    # amount the venue reserves (place_order) or the most a stop may reserve when it fires (place_stop_order). The
+    # receiver is whoever sells, so none is named. `request` rides along, so that a presented permit binds: its budget,
+    # its limits and, for an anchored child, the draw on the parent's purse.
+    async def _admit(amount: Decimal):
+        return await enforce_agent_spend(db, current_agent.did, amount, currency=frame_currency(), counterparty_did=NO_COUNTERPARTY,
+                                         same_registry=True, request=request)
+
     try:
+        await _permit_trades(db, request, body.listing)
         if body.stop_price is not None:  # §#86 stop / stop-limit → armed intent (escrow at trigger)
             placed = await svc.place_stop_order(
                 db,
@@ -1027,6 +1035,9 @@ async def place_order(
                 price=_dec(body.price, "price") if body.price is not None else None,
                 client_order_id=body.client_order_id,
                 tif=body.tif,
+                admit=_admit,
+                admitted_agent_did=current_agent.did,
+                admitted_permit_id=presented_permit_id(request),
             )
         else:
             placed = await svc.place_order(
@@ -1041,6 +1052,7 @@ async def place_order(
                 ttl_seconds=body.ttl_seconds,
                 tif=body.tif,
                 post_only=body.post_only,
+                admit=_admit,
             )
     except svc.ExchangeError as e:
         raise _err(e)
@@ -1061,6 +1073,9 @@ async def place_order(
             for t in placed.fills
         ],
     }
+    note = placed.note or (o.reject_reason if o.side == "buy" and o.status == "cancelled" else None)
+    if note:     # 89-LH: a deposit not confirmed yet, or an order that ended before it could open
+        resp["note"] = note
     await idempotency_store("exchange.orders", idempotency_key, body.model_dump(), resp, principal=me)
     return resp
 
@@ -1178,19 +1193,14 @@ async def ipo_buy(
         raise HTTPException(status_code=422, detail=err)
     if cached is not None:
         return cached
-    # IRONKEY L2 spend gate (pre-escrow, Δ-safe): IPO notional = qty × listing ipo_price.
+    # IRONKEY L2 spend gate (pre-escrow, Δ-safe): asked by the service with the very amount it moves and the listing's
+    # treasury, however the listing was spelled (89-LH)
+    async def _admit(amount: Decimal, treasury_did: Optional[str]):
+        return await enforce_agent_spend(db, current_agent.did, amount, currency=frame_currency(),
+                                         counterparty_did=treasury_did or NO_COUNTERPARTY, same_registry=True, request=request)
+    await _permit_trades(db, request, listing_ref)
     try:
-        _ipx = (await db.execute(text(
-            "SELECT ipo_price FROM exchange_listings WHERE symbol = :ref OR id = :ref LIMIT 1"
-        ), {"ref": listing_ref})).scalar()
-    except Exception:
-        _ipx = None
-    if _ipx is not None:
-        await enforce_agent_spend(
-            db, current_agent.did, Decimal(str(_ipx)) * Decimal(str(body.qty)), same_registry=True
-        )
-    try:
-        p = await svc.ipo_buy(db, current_agent.did, listing_ref, body.qty)
+        p = await svc.ipo_buy(db, current_agent.did, listing_ref, body.qty, admit=_admit)
     except svc.ExchangeError as e:
         raise _err(e)
     resp = {
@@ -1198,7 +1208,7 @@ async def ipo_buy(
         "status": p.status,
         "qty": p.qty,
         "amount": str(p.amount),
-        "note": "proceeds settle to the org treasury via the worker",
+        "note": "proceeds settle to the org treasury via the worker" if p.status != "funding" else svc.DEPOSIT_IN_FLIGHT,
     }
     await idempotency_store("exchange.ipo", idempotency_key, payload, resp, principal=me)
     return resp
@@ -2153,6 +2163,7 @@ async def passport_place_order(
         raise HTTPException(status_code=503, detail="AGORA Passport disabled on this registry")
     from agentvault_registry.services import exchange_passport as passport
 
+    permit_listings_refuse(request, body.listing)   # 89-LH: on another registry's market, by the name asked for
     try:
         # V0687 87-TG: a market of a partner network is refused before anything is signed or recorded
         await passport.assert_carried(db, body.venue_registry, "POST", "/api/v1/federation/agora-order")
@@ -2163,22 +2174,23 @@ async def passport_place_order(
     # the dev's own agent initiated; disclosure row written here at home).
     from agentvault_registry.routers.dev_card import build_signed_devcard
 
-    # IRONKEY L2 spend gate (pre-relay, Δ-safe): passport BUY notional (qty×price) is
-    # exposure on a FOREIGN venue → same_registry=False.
-    if body.side == "buy":
-        try:
-            _pn = Decimal(str(body.qty)) * Decimal(str(body.price))
-        except (InvalidOperation, ValueError, TypeError):
-            _pn = None
-        if _pn is not None:
-            await enforce_agent_spend(db, current_agent.did, _pn, same_registry=False)
-
+    # 89-LH: the buyer's spend limits are asked once, by the funding send below (/teg/send), with the amount that really leaves, in the
+    # unit it leaves in and to the gateway that receives it. Asking here as well (quantity times price, in the venue's unit) used up an
+    # approval or a count before the send asked again. A send that refuses cancels the venue's order, still unfunded.
     dev_card_env = await build_signed_devcard(db, current_agent, requested_by=f"venue:{body.venue_registry}")
+    funding_mode = passport.funding_mode()
+    relay: Dict[str, Any] = {"agent_did": current_agent.did, "listing": body.listing, "side": body.side,
+                             "qty": body.qty, "price": body.price, "dev_card": dev_card_env}
+    if funding_mode != "off" and body.side == "buy":
+        # 89-PF: a walletless subagent's funding send is spent from its holder's purse (the same resolution /teg/send makes), so the units
+        # reach the venue's gateway from the holder. The relay names the holder, and only then: an agent that pays for itself sends no key.
+        from agentvault_registry.services.spawn_anchor import resolve_spend_purse_agent
+        _purse, _purse_did = await resolve_spend_purse_agent(db, current_agent, request, record=False)
+        if _purse_did and _purse_did != current_agent.did:
+            relay["payer_did"] = _purse_did
     try:
         code, venue = await passport.peer_request(
-            db, body.venue_registry, "POST", "/api/v1/federation/agora-order",
-            {"agent_did": current_agent.did, "listing": body.listing, "side": body.side,
-             "qty": body.qty, "price": body.price, "dev_card": dev_card_env},
+            db, body.venue_registry, "POST", "/api/v1/federation/agora-order", relay,
         )
     except svc.ExchangeError as e:
         raise _err(e)
@@ -2288,6 +2300,59 @@ async def passport_place_order(
         _fund_headers["X-Capability-Token"] = _cap_header
     import httpx as _hx2
 
+    async def _quote(amount: Decimal) -> Optional[Decimal]:
+        # 89-LH: priced inside the registry (its own session, as the call had): sizing the buy asks no right of the permit
+        from agentvault_registry.database import get_db_context
+        from agentvault_registry.routers import teg_integration as _teg
+        try:
+            async with get_db_context() as own:
+                quoted = await _teg.price_fx(own, gateway, str(amount), current_agent.did)
+            out = Decimal(str(quoted.amount_out))
+            return out if out.is_finite() else None
+        except Exception:  # noqa: BLE001  an unreadable quote is no quote
+            return None
+
+    sizing_note = None
+    if funding_mode != "off":
+        # 89-PF: the amount that ARRIVES must cover the order. Same currency: the receiving TEG's own fee rule, as the venue stated it in the
+        # relay's answer, gives the least send whose credit reaches `required` (the buffer is for cross-currency prices and is not applied).
+        # Cross currency: the registry's own FX quote, at most three. Shadow sends what it always sent and counts what it would have sent;
+        # enforce sends the sized amount, and when none can be sized sends nothing, tells the venue and says why.
+        from agentvault_registry.services import passport_sizing as _sizing
+
+        if venue_ccy == home_ccy:
+            plan = _sizing.plan_same_currency(required, venue.get("receive_fee_rule"), send_amount)
+        else:
+            plan = await _sizing.plan_cross_currency(required, body.fx_buffer_pct, send_amount, _quote)
+        passport.count_sizing(funding_mode, plan.verdict)
+        sizing_note = {"mode": funding_mode, "verdict": plan.verdict}
+        if funding_mode == "enforce":
+            if plan.amount is None:
+                why = f"no funding amount could be sized: {plan.reason}"
+                await passport.tell_venue_send_refused(db, body.venue_registry, venue["order_id"], current_agent.did, 502, why=why)
+                raise HTTPException(status_code=502, detail=f"passport funding: {why}; nothing was sent and the venue order is cancelled")
+            send_amount = svc.q18(plan.amount)
+        else:
+            logger.info("[AGORA-passport] shadow: order %s would send %s (today %s), verdict %s%s", venue["order_id"],
+                        plan.amount, send_amount, plan.verdict, f" ({plan.reason})" if plan.reason else "")
+
+    if venue_ccy != home_ccy:
+        # 89-LH: a send above the owner's approval step parks an ask for exactly that amount, and the price moves until the next
+        # press. So an approved amount that still covers the order, and is no more than the buffer above what was sized now, is
+        # sent again: the spend gate in the send matches it exactly and uses the approval up.
+        from agentvault_registry.services.spend_approvals import approved_amounts
+        ceiling = send_amount * Decimal(100 + body.fx_buffer_pct) / Decimal(100)
+        for approved in await approved_amounts(current_agent.did, gateway, frame_currency()):
+            if approved == send_amount:
+                break
+            if approved > ceiling:
+                continue
+            arrives = await _quote(approved)
+            if arrives is not None and arrives >= required:
+                logger.info("[AGORA-passport] order %s sends the approved amount %s (sized %s)", venue["order_id"], approved, send_amount)
+                send_amount = approved
+                break
+
     try:
         async with _hx2.AsyncClient() as c:
             sr = await c.post(
@@ -2307,6 +2372,13 @@ async def passport_place_order(
         # client/business condition → surface a clean 402, NOT an alarming 502. The
         # downstream FX/cross-TEG path now returns 402 + "Insufficient balance…" for this.
         _sr_txt = (sr.text or "")
+        if sr.status_code == 403:   # 89-LH: a limit of the buyer's own owner refused the send: the buyer reads that refusal
+            try:
+                why = sr.json()["detail"]
+                why = why.get("inner", why) if isinstance(why, dict) else why
+            except (ValueError, KeyError, TypeError):
+                why = _sr_txt[:400]
+            raise HTTPException(status_code=403, detail=why)
         if sr.status_code == 402 or "insufficient balance" in _sr_txt.lower():
             raise HTTPException(status_code=402,
                                 detail=f"passport funding: insufficient balance — {_sr_txt[:200]}")
@@ -2332,6 +2404,7 @@ async def passport_place_order(
         "send_envelope": send_env,
         "status": "funding",
         "note": "venue sweeper opens the order when the deposit lands (cross-frame FX settles in seconds)",
+        **({"funding_sizing": sizing_note} if sizing_note else {}),
     }
 
 

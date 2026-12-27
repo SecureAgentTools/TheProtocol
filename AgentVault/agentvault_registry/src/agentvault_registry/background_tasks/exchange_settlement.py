@@ -98,6 +98,7 @@ class ExchangeSettlementWorker:
             for name, fn in (
                 ("funding", svc.sweep_funding_orders),
                 ("ipo_funding", svc.sweep_funding_ipo),  # §2026-07-02 heal IPO rows stuck in 'funding' (deposit landed, allocate died) — exref replay-idempotent
+                ("stopped_buys", svc.end_stopped_buys),  # 89-LH: a freeze ends the agent's resting buys; before the refunds
                 ("refunds", svc.refund_terminal_buys),
                 ("ipo", svc.settle_ipo_purchases),
                 ("dividends", svc.process_dividends),

@@ -58,6 +58,8 @@ async function desk(challenges: unknown[]): Promise<VueWrapper> {
 const shown = (w: VueWrapper) =>
   w.findAll('[data-testid="dq-lines"] .dq-line').map(l => `${l.find('dt').text()}: ${l.find('dd').text()}`)
 const acksOf = (id: string) => h.ack.mock.calls.filter(c => c[0] === id).map(c => c[1])
+/** The card's acknowledgement goes out after a digest, which can take longer than one tick: wait for the one call. */
+const acked = (id: string) => vi.waitFor(() => { expect(acksOf(id).length).toBe(1); return acksOf(id) }, { timeout: 4000 })
 /** The lines the card must show for these facts in the language now set, and their hash under that language's name. */
 async function expected(facts: Record<string, unknown>, locale: string) {
   const lines = buildPresentation(facts, useI18n().t as any)
@@ -87,13 +89,13 @@ describe('the decision card after a change of language', () => {
     const B = ask('ch-b', { ...MONEY, amount: '30', action_ref: 'ref-b' }, 10_000)
     const w = await desk([A, B])
     expect(w.findAll('[data-testid="dq-queued-row"]').length).toBe(1)     // B waits; the queue reads its amount
-    expect(acksOf('ch-a').map(a => a.locale)).toEqual(['en'])
+    expect((await acked('ch-a')).map(a => a.locale)).toEqual(['en'])
     await setLocale('fr'); await flushPromises()
     h.pending.mockResolvedValue({ challenges: [B] })                         // A was answered
     await (w.vm as any).reload(); await flushPromises()
     const want = await expected(B.facts, 'fr')
     expect(shown(w)).toEqual(want.lines.map(l => `${l.label}: ${l.value}`))
-    const [ackB] = acksOf('ch-b')
+    const [ackB] = await acked('ch-b')
     expect(ackB.locale).toBe('fr')
     expect(want.hash).toBeTruthy()
     expect(ackB.presentation_hash).toBe(want.hash)
@@ -120,7 +122,7 @@ describe("a challenge's facts as the registry sent them", () => {
     const proposal = shown(w).find(l => l.startsWith('Proposal'))
     expect(proposal).toBe(`Proposal: ${want.lines.find(l => l.key === 'proposal')!.value}`)
     expect(proposal).not.toContain('Lower the fee')
-    expect(acksOf('ch-v')[0].presentation_hash).toBe(want.hash)
+    expect((await acked('ch-v'))[0].presentation_hash).toBe(want.hash)
   })
 
   it('shows a plain title as the title (the control)', async () => {

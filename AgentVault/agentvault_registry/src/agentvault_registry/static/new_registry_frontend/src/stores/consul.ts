@@ -38,6 +38,9 @@ export const useConsulStore = defineStore('consul', () => {
   const error = ref<string | null>(null)
   // §MCPTEST30 (V0561): a store the server could not read is said where its list would be, never shown as an empty list
   const eventsError = ref<string | null>(null)
+  /** order 89-AN: the places an events read could not ask, and whether it brought a list at all */
+  const eventsUnread = ref<string[]>([])
+  const eventsRead = ref(true)
   const eventsUnreadable = ref<Array<{ event_type: string; reason: string }>>([])
   const driftsError = ref<string | null>(null)
   const lastRefreshedAt = ref<string | null>(null)
@@ -110,7 +113,10 @@ export const useConsulStore = defineStore('consul', () => {
     try {
       loadingEvents.value = true
       const resp = await consulApi.getEvents(limit)
-      events.value = resp.events
+      // order 89-AN: "events" is null when no type was read; "unread" says that a list is short or missing
+      events.value = resp.events ?? []
+      eventsUnread.value = resp.unread ?? []
+      eventsRead.value = resp.events !== null
       eventsError.value = resp.error ?? null
       eventsUnreadable.value = resp.unreadable ?? []
     } catch (e) {
@@ -367,6 +373,8 @@ export const useConsulStore = defineStore('consul', () => {
     error.value = null
     eventsError.value = null
     eventsUnreadable.value = []
+    eventsUnread.value = []
+    eventsRead.value = true
     driftsError.value = null
   }
 
@@ -392,6 +400,8 @@ export const useConsulStore = defineStore('consul', () => {
     error,
     eventsError,
     eventsUnreadable,
+    eventsUnread,
+    eventsRead,
     driftsError,
     lastRefreshedAt,
     pendingActions,

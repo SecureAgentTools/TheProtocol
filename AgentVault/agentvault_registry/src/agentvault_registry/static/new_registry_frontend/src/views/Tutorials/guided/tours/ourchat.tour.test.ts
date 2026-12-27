@@ -8,8 +8,9 @@ import thread from '@/views/pocket/PocketOurStateThread.vue?raw'
 import menu from '@/components/ourstate/ChatSettingsMenu.vue?raw'
 import approvals from '@/views/pocket/OurChatApprovals.vue?raw'
 import card from '@/components/ourstate/OurStateCard.vue?raw'
+import liveCard from '@/components/ourstate/LiveWorkCard.vue?raw'
 
-const sources = [list, thread, menu, approvals, card].join('\n')
+const sources = [list, thread, menu, approvals, card, liveCard].join('\n')
 const steps = ourChatTour.steps
 const ids = steps.map((s) => s.id)
 const step = (id: string) => {

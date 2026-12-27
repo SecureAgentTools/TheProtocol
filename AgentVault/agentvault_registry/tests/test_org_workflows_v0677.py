@@ -139,7 +139,7 @@ def rig(monkeypatch):
         r.ids.append(f"gwo_wf{len(r.ids) + 1}")
         return r.ids[-1]
 
-    async def _post(body, agent, db, *, order_id=None, room_principal=None, actor_did=None):
+    async def _post(body, agent, db, *, order_id=None, room_principal=None, actor_did=None, request=None):
         r.posted.append((body, agent.did, {k: getattr(v, "did", v) for k, v in
                                            (("order_id", order_id), ("room_principal", room_principal), ("actor_did", actor_did)) if v is not None}))
         if len(r.posted) in r.fail_post:

@@ -553,16 +553,19 @@ async def sweep_org_treasury(
 async def org_treasury_blockers(db: AsyncSession, org_id: str) -> list[dict]:
     """E1b — everything that must be resolved before this org may be deleted.
 
-    Returns [] when deletion is money-safe. Two classes:
+    Returns [] when deletion is money-safe. Four classes:
       * a non-delisted AGORA listing (its purse is governed by AGORA's own rails —
         corporate death with live securities is refused outright);
-      * a funded OWN treasury (sweep it first via the sweep rail).
+      * a funded OWN treasury (sweep it first via the sweep rail);
+      * V0689 89-NT: a Guild order that has not ended, as its poster or as the firm it pays (a payout that is held among them);
+      * V0689 89-NT: a contract that is offered or runs, with the organization's treasury on a side or the firm as its payee.
+        A later refund or payout would land on an account nobody holds.
     Read-only; the delete route turns a non-empty answer into a 409 whose detail
     the FE can render as a checklist.
     """
     from agentvault_registry.services.exchange_service import mover
 
-    blockers: list[dict] = []
+    blockers: list[dict] = await _open_work(db, str(org_id))
     rows = (await db.execute(text(
         "SELECT symbol, status FROM exchange_listings "
         "WHERE organization_id = :o AND status != 'delisted'"
@@ -580,6 +583,53 @@ async def org_treasury_blockers(db: AsyncSession, org_id: str) -> list[dict]:
                                  "balance": str(bal),
                                  "action": "sweep the treasury to one of your agents first"})
     return blockers
+
+
+# a contract that holds or may come to hold units: a draft holds nothing and is its author's alone, an ended one is done
+_LIVE_CONTRACT = ("offered", "agreed", "in_progress", "disputed")
+
+
+async def _open_work(db: AsyncSession, org_id: str) -> list[dict]:
+    """The organization's work that has not ended: its orders (posted from its treasury, or won by it as a firm) and its contracts."""
+    from agentvault_registry.services import held_payout
+    from agentvault_registry.services.chat_live_cards import GUILD_TERMINAL
+
+    treasuries = list((await db.execute(text(
+        "SELECT treasury_agent_did FROM organizations WHERE id = :o AND treasury_agent_did IS NOT NULL "
+        "UNION SELECT treasury_agent_did FROM exchange_listings WHERE organization_id = :o AND treasury_agent_did IS NOT NULL"
+    ), {"o": org_id})).scalars().all())
+    args = {"o": org_id, "t": treasuries, "ended": sorted(GUILD_TERMINAL), "live": list(_LIVE_CONTRACT)}
+    out: list[dict] = []
+    orders = (await db.execute(text(
+        "SELECT id, title, status, bounty, currency, poster_did FROM guild_work_orders "
+        "WHERE status <> ALL(:ended) AND (poster_did = ANY(:t) OR payee_org_id = :o OR payee_did = ANY(:t)) ORDER BY created_at, id"
+    ), args)).mappings().all()
+    for o in orders:
+        held = o["status"] in ("disputed", "settling", "resolving") and await held_payout.read(db, o["id"]) is not None
+        posted = o["poster_did"] in treasuries
+        out.append({"kind": "held_payout" if held else "open_order", "order_id": o["id"], "title": o["title"], "status": o["status"],
+                    "amount": str(o["bounty"]), "currency": o["currency"], "side": "poster" if posted else "payee",
+                    "action": ("an administrator ends the held payout first" if held else
+                               "cancel it, or see it through to its end" if posted else "see it through to its end")})
+    listed = [o["id"] for o in orders]      # an order's own contract is the same work: it is named once
+    contracts = (await db.execute(text(
+        "SELECT id, title, status, total_amount, currency, client_did FROM contracts "
+        "WHERE status = ANY(:live) AND (client_did = ANY(:t) OR provider_did = ANY(:t) OR payee_org_id = :o) "
+        "AND NOT (origin_surface = 'guild' AND origin_ref = ANY(:listed)) ORDER BY created_at, id"
+    ), {**args, "listed": listed})).mappings().all()
+    for c in contracts:
+        out.append({"kind": "open_contract", "contract_id": c["id"], "title": c["title"], "status": c["status"],
+                    "amount": str(c["total_amount"]), "currency": c["currency"], "side": "client" if c["client_did"] in treasuries else "provider",
+                    "action": "cancel or refuse it, or see it through to its end"})
+    held_elsewhere = (await db.execute(text(
+        "SELECT cid, title, status, total_amount, currency, client_did FROM contract_replicas "
+        "WHERE status = ANY(:live) AND (client_did = ANY(:t) OR provider_did = ANY(:t)) ORDER BY cid"
+    ), args)).mappings().all()
+    for c in held_elsewhere:
+        out.append({"kind": "open_contract", "contract_id": c["cid"], "title": c["title"], "status": c["status"],
+                    "amount": str(c["total_amount"]), "currency": c["currency"], "side": "client" if c["client_did"] in treasuries else "provider",
+                    "action": "cancel or refuse it, or see it through to its end"})
+    return out
 
 
 def _emit_org_money_event(event_type: str, org_id: str, data: dict, key: str) -> None:

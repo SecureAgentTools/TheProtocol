@@ -98,6 +98,7 @@
             <span class="lp-hero-stat-label">{{ hs.label }}</span>
           </div>
         </div>
+        <p v-if="lpAsOf" class="lp-hero-asof" data-static="omit" data-testid="lp-stats-as-of">{{ tp('landingStory.stats.asOf', 'Ledger figures as of {time} UTC', { time: lpAsOf }) }}</p>
         <div class="lp-hero-actions">
           <button @click="getStarted" class="lp-cta">
             <span>{{ t('landingPage.hero.getStarted') }}</span>
@@ -1506,6 +1507,8 @@ import LandingSurfaces from '@/components/landing/LandingSurfaces.vue'
 import LandingWhatsNew from '@/components/landing/LandingWhatsNew.vue'
 import atlas from '@/data/landingAtlas.generated.json'  // V0685 85-LA5: the blueprint band's index and numbers, generated from the data; 85-LA1: and the doc counts
 import { landingNumbers, servicesUp, formatCount, formatPercent, feeRates, NOT_READ } from '@/services/landing/liveCounts'  // V0685 85-LA1: every live number, from its source
+import { statsAsOf } from '@/services/landing/liveCounts'
+import { utcClock } from '@/services/landing/story'
 import LandingSdkLine from '@/components/landing/LandingSdkLine.vue'
 import { GITHUB_REPO_URL } from '@/components/landing/projectLinks'  // V0685 85-LC5: the footer links to the public code base
 import { safeExternalUrl } from '@/utils/safeUrl'
@@ -1786,6 +1789,8 @@ let healthPoll: ReturnType<typeof setInterval> | null = null
 const nums = computed(() => landingNumbers({
   stack: stackAnswer.value, stats: ledgerRead.value ? ledgerStats.value : null, policies: policiesAnswer.value, supply: supplyAnswer.value,
 }, appLocale()))
+// the ledger figures that are an earlier reading say from when
+const lpAsOf = computed(() => ledgerRead.value ? utcClock(statsAsOf(ledgerStats.value), appLocale()) : null)
 const lpUp = computed(() => servicesUp(stackAnswer.value))
 const overallHealthy = computed(() => !!lpUp.value && lpUp.value.up === lpUp.value.total)
 const heroStats = computed(() => [
@@ -1879,8 +1884,9 @@ async function checkAll() {
 // ═══════════════ EVENT FEED ═══════════════
 
 interface LedgerStats {
-  total_events: number; unique_agents: number
-  event_counts: Record<string, number>
+  total_events: number | null; unique_agents: number | null
+  event_counts: Record<string, number> | null
+  unread?: string[]; as_of?: string
 }
 
 /* §LPSTRIPS — the embedded globe draws its arcs from this list (`:external-events`). It used to be filled by
@@ -1914,6 +1920,7 @@ function lpFeedGlobe(frameKey: string, inner: any): void {
 // Initialise to a real object so the live counter increments from event #1
 // instead of waiting for the (previously 45s-blocking) /eventstore-stats fetch.
 const ledgerStats = ref<LedgerStats>({ total_events: 0, unique_agents: 0, event_counts: {} })
+let ledgerReadAt = ''   // when the store's stats last answered
 /**
  * Returns TRUE only when this event was actually ADDED.
  *
@@ -1929,8 +1936,10 @@ async function fetchStats() {
   try {
     const statsUrl = esStatsUrl('')   // this frame's own ledger (an operator console: its parent's)
     const res = await fetch(statsUrl, { cache: 'no-store' })
-    if (res.ok) { ledgerStats.value = await res.json(); ledgerRead.value = true }
-  } catch { /* stats are optional */ }
+    if (res.ok) { ledgerStats.value = await res.json(); ledgerRead.value = true; ledgerReadAt = new Date().toISOString(); return }
+  } catch { /* said below */ }
+  // no answer: what stands on the page is an earlier reading, and says from when
+  if (ledgerRead.value && ledgerStats.value.event_counts) ledgerStats.value = { ...ledgerStats.value, unread: ['registry'], as_of: ledgerStats.value.as_of ?? ledgerReadAt }
 }
 /* V0685 85-LA1: the two reads the events counter and the drift tile need besides the stats, from THIS registry (the frame the stats come from):
  * its emission policy and the supply audit. A read that fails leaves the slot as the dash; the next poll asks again. */
@@ -2970,6 +2979,7 @@ const flow = computed(() => [
 .lp-lead { font-size: 1.05rem; line-height: 1.75; color: #7a8a9a; max-width: 600px; margin-bottom: 2rem; text-shadow: 0 2px 16px rgba(0,0,0,0.8); }
 .lp-hero-stats { display: flex; gap: 2.5rem; margin-bottom: 2.5rem; padding: 1rem 0; border-top: 1px solid rgba(var(--nc-primary-rgb),0.06); border-bottom: 1px solid rgba(var(--nc-primary-rgb),0.06); }
 .lp-hero-stat { display: flex; flex-direction: column; }
+.lp-hero-asof { font-family: 'IBM Plex Mono', monospace; font-size: 0.6rem; letter-spacing: 0.08em; color: var(--lp-caption-dim, #7d8c9e); margin: -2rem 0 1.8rem; }
 .lp-hero-stat-val { font-size: 1.15rem; font-weight: 500; color: var(--nc-primary); font-family: 'IBM Plex Mono', monospace; }
 .lp-hero-stat-label { font-size: 0.55rem; letter-spacing: 0.14em; color: var(--lp-caption-dim, #7d8c9e); margin-top: 0.2rem; font-family: 'IBM Plex Mono', monospace; }
 .lp-hero-actions { display: flex; align-items: center; gap: 2rem; }

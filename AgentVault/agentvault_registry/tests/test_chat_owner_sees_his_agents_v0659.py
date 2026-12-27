@@ -90,6 +90,9 @@ def card(ctype: str) -> dict:
                            "chosen": {"index": 0, "label": "morning"}},
         "guild.order.live": {"order_id": ORDER, "title": "Write the proxy's MQTT source", "status": "open",
                              "events": []},
+        # V0689 89-OC: a contract's card
+        "contract.live": {"contract_id": "ctr_v0659", "title": "Translate the handbook", "status": "offered", "parts": [],
+                          "parts_total": 0},
         # V0666 D3: a code distribution's change, live in its organization's room
         "code.change.live": {"change_id": "cc_000000000000000000000003", "title": "A seating chart", "state": "proposed",
                              "line": {"slug": "lyceum", "release_name": "V0666_lyceum"}, "checker": {"state": "none"},

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -58,6 +59,8 @@ async def net(monkeypatch):
         await c.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
         await c.execute(text("CREATE SCHEMA public"))
         await c.run_sync(models.Base.metadata.create_all)
+        # no model: migration 0136 makes it, and a rename moves the home of the copies it holds (89-CX)
+        await c.execute(text("CREATE TABLE contract_replicas (cid VARCHAR(80) PRIMARY KEY, home_registry VARCHAR(300) NOT NULL)"))
     mk = async_sessionmaker(engine, expire_on_commit=False)
     seen = Seen()
 
@@ -344,6 +347,9 @@ async def test_the_frame_of_an_operator_blocks_its_agents(net):
     await _present(net, ALPHAOP_ID, A, d)
     await bl.federation_block_agent(d, None, None, ALPHA_ID, net.db)
     assert net.seen.teg == [("block", d)]
+    with pytest.raises(HTTPException):                               # and another family's frame does not
+        await bl.federation_block_agent(d, None, None, BETA_ID, net.db)
+    assert net.seen.teg == [("block", d)]
 
 
 async def test_in_shadow_the_same_calls_go_through_and_are_counted(net, caplog):
@@ -373,6 +379,251 @@ async def test_an_operator_is_renamed_only_by_its_own_frame_and_never_onto_anoth
     assert out["status"] == "applied" and [r["new_slug"] for r in net.seen.renames] == ["alphaop-new"]
 
 
+async def _sister(net, name, slug):
+    """A second operator of the alpha family whose row carries `name` and whose certificate carries `slug`."""
+    host = "sister" if slug == "sisterop" else slug
+    net.db.add(P(name=name, base_url=f"https://{host}.example.org:8443", admin_contact_email="ops@example.org", status="ACTIVE",
+                 discovery_auth_info={}, peer_type="cloud_operator", trust_domain=A, owner_developer_id=net.owner.id,
+                 spiffe_id=f"spiffe://{A}/operator/{slug}/registry", licence_state="licensed"))
+    await net.db.commit()
+
+
+@pytest.mark.parametrize("old,status_code", [("sbx-beta/registry", 422), (f"spiffe://{B}/service/registry", 422),
+                                             ("sisterop", 409), ("Sister Op", 409), ("sister_op", 409)])
+async def test_a_rename_rewrites_nothing_under_a_name_another_registry_answers_to(net, old, status_code):
+    """89-AH: with no row of the very old name the door asks about the new name's row, the caller's own, while the act rewrites what
+    stands under the old one. So the old name is a plain name, and no other row answers to it in any spelling."""
+    await _sister(net, "Sister Display", "sisterop")
+    await _sister(net, "sister-op", "other-slug")
+    body = ren.OperatorRenameApplyBody(old_slug=old, new_slug="alphaop")
+    with pytest.raises(HTTPException) as e:
+        await ren.federation_apply_operator_rename(body, ALPHAOP_ID, net.db)
+    assert e.value.status_code == status_code and net.seen.renames == [], e.value.detail
+
+
+async def test_a_rename_rewrites_only_the_cards_of_the_renamed_rows_family(net):
+    from agentvault_registry.services.operator_rename_apply import apply_operator_rename_local
+    ours, theirs = did(A, "1"), did(B, "2")
+    assert await _present(net, ALPHAOP_ID, A, ours) == "created"
+    assert await _present(net, BETA_ID, B, theirs) == "created"
+    for d, td in ((ours, A), (theirs, B)):
+        (card,) = await _cards(net, d)
+        meta = {**card.card_data["federation_metadata"], "origin_registry_name": "alphaop",
+                "source_registry": f"spiffe://{td}/operator/alphaop/registry"}
+        card.card_data = {**card.card_data, "federation_metadata": meta}
+    await net.db.commit()
+    out = await apply_operator_rename_local(net.db, old_slug="alphaop", new_slug="alphaop-new")
+    net.db.expire_all()
+    assert out["card_rows"] == 1, out
+    assert (await _meta(net, ours))["origin_registry_name"] == "alphaop-new"
+    assert (await _meta(net, ours))["source_registry"] == f"spiffe://{A}/operator/alphaop-new/registry"
+    assert (await _meta(net, theirs))["origin_registry_name"] == "alphaop"
+
+
+def test_a_slug_is_rewritten_as_a_whole_word_only():
+    from agentvault_registry.services.operator_rename_apply import _reslug_value
+    assert _reslug_value("spiffe://x/ns/a/sa/registry-london", "london", "paris") == "spiffe://x/ns/a/sa/registry-paris"
+    assert _reslug_value("spiffe://x/ns/a/sa/registry-londonderry", "london", "paris") == "spiffe://x/ns/a/sa/registry-londonderry"
+
+
+SISTER_ID = f"spiffe://{A}/operator/sisterop/registry"
+LETTERED = f"did:theprotocol:{A}:00000000-0000-4000-8000-0000000000ab"
+
+
+async def test_a_chat_key_is_judged_in_the_form_the_act_uses(net):
+    """89-AH: the seat code strips `agt:` and lower-cases before it looks for a seat, so the question is asked about that same DID."""
+    await _sister(net, "Sister Display", "sisterop")
+    assert await _present(net, ALPHAOP_ID, A, LETTERED) == "created"
+    at_beta = "https://sbx-beta.example.org"
+    for caller, key in ((BETA_ID, f"agt:{net.native}@{at_beta}"), (BETA_ID, f"@agt:{net.native}@{at_beta}"),
+                        (BETA_ID, f" AGT:{net.native}@{at_beta}"), (SISTER_ID, f"{LETTERED.upper()}@https://sister.example.org")):
+        with pytest.raises(HTTPException) as e:
+            await ah.require_key(net.db, caller, key, route="chat-join")
+        assert e.value.status_code == 403, key
+    verdict = await ah.require_key(net.db, ALPHAOP_ID, f"agt:{LETTERED.upper()}@https://alphaop.example.org", route="chat-join")
+    assert verdict.allowed and verdict.why == ah.CALLER_IS_HOME
+    assert await ah.require_key(net.db, BETA_ID, f"somebody@{at_beta}", route="chat-join") is None
+
+
+async def test_a_home_that_is_only_a_family_does_not_open_a_strict_door(net):
+    """89-AH: a stored card whose recorded origin no row answers to places the agent at a family, not at a registry."""
+    assert await _present(net, ALPHAOP_ID, A, LETTERED) == "created"
+    (card,) = await _cards(net, LETTERED)
+    meta = {**card.card_data["federation_metadata"], "first_synced_from": f"spiffe://{A}/registry/unknown",
+            "source_registry": f"spiffe://{A}/registry/unknown"}
+    card.card_data = {**card.card_data, "federation_metadata": meta}
+    await net.db.commit()
+    assert (await ah.require(net.db, ALPHAOP_ID, LETTERED, route="guild-bid")).why == ah.FAMILY_WORD
+    with pytest.raises(HTTPException) as e:
+        await ah.require(net.db, ALPHAOP_ID, LETTERED, route="guild-bid", placed=True)
+    assert e.value.status_code == 403 and e.value.detail == ah.SENTENCES[ah.NOT_PLACED]
+
+
+async def test_a_record_that_names_the_frame_agrees_with_a_card_that_names_its_operator(net):
+    """89-AH: a frame passed on its operator's bid and the record kept the frame's name; the operator's own delivery is taken."""
+    await _sister(net, "Sister Display", "sisterop")
+    d = did(A, "7")
+    assert await _present(net, ALPHAOP_ID, A, d) == "created"
+    for who, why in ((ALPHAOP_ID, ah.CALLER_IS_HOME), (ALPHA_ID, ah.FRAME_FOR_OPERATOR)):
+        verdict = await ah.require(net.db, who, d, route="guild-submit", recorded=["sbx-alpha"], placed=True)
+        assert verdict.why == why, who
+    for who in (SISTER_ID, BETA_ID):
+        with pytest.raises(HTTPException):
+            await ah.require(net.db, who, d, route="guild-submit", recorded=["sbx-alpha"])
+    for record in (["sbx-beta"], ["Sister Display"], ["sbx-alpha", "Sister Display"]):   # anything else that differs stays a conflict
+        with pytest.raises(HTTPException) as e:
+            await ah.require(net.db, ALPHAOP_ID, d, route="guild-submit", recorded=record)
+        assert e.value.detail == ah.SENTENCES[ah.CONFLICTING_HOME], record
+
+
+async def _given(net, identity, td, card, claim):
+    """The card as `identity` presents it, naming `claim` as its origin, and older by the clock than anything stored here."""
+    return await crud.upsert_agent_cards_from_peer(net.db, identity, {**card, "source_registry": claim,
+                                                                      "updated_at": "2000-01-01T00:00:00+00:00"}, peer_trust_domain=td)
+
+
+@pytest.mark.parametrize("same_id", [True, False])
+async def test_an_origin_an_outsider_passed_on_gives_way_to_the_familys_own_presentation(net, same_id):
+    """89-AH: another network's registry can hand in the first card of an agent and name an operator of the family on it."""
+    await _sister(net, "sisterop", "sisterop")      # a claim finds an operator's row by its name
+    card = _card(LETTERED)
+    assert await _given(net, BETA_ID, B, card, SISTER_ID) == "created"
+    with pytest.raises(HTTPException):
+        await ah.require(net.db, ALPHAOP_ID, LETTERED, route="t")
+    await _given(net, ALPHAOP_ID, A, card if same_id else _card(LETTERED), ALPHAOP_ID)
+    assert (await ah.require(net.db, ALPHAOP_ID, LETTERED, route="t", placed=True)).why == ah.CALLER_IS_HOME
+    with pytest.raises(HTTPException):
+        await ah.require(net.db, SISTER_ID, LETTERED, route="t")
+
+
+PULLED_A = f"spiffe://{A}/registry/sbx-alpha"          # the frame as this registry's pull names it
+
+
+async def _pulls(net, name, card, claim):
+    """The registry of row `name` presents the card through this registry's own pull."""
+    from agentvault_registry.background_tasks import federation_sync as fs
+    net.mp.setattr(fs, "AsyncSessionLocal", net.mk)
+    await net.db.commit()
+    peer = (await net.db.execute(select(P).where(P.name == name))).scalar_one()
+    sent = {**card, "source_registry": claim, "updated_at": "2000-01-01T00:00:00+00:00"}
+    assert await fs.FederationSyncWorker()._process_peer_cards(peer, [sent]) is True
+
+
+async def _pushes(net, identity, card, claim):
+    """The registry with the certificate `identity` sends the card to POST /federation/sync-request."""
+    from agentvault_registry.routers.federation_sync import FederationSyncRequest, receive_sync_request
+    await net.db.commit()
+    old = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    sent = {**card, "developer_name": "d", "developer_verified": True, "description": "d", "created_at": old, "updated_at": old,
+            "source_registry": claim}
+    async with net.mk() as s:
+        await receive_sync_request(FederationSyncRequest(source_registry=identity, agent_cards=[sent], sync_timestamp=old), s, identity)
+
+
+async def _first_from(net, d):
+    async with net.mk() as s:
+        cards = (await s.execute(select(models.AgentCard).where(models.AgentCard.agent_did == d))).scalars().all()
+        return sorted(c.card_data["federation_metadata"]["first_synced_from"] for c in cards)
+
+
+async def _asks(net, who, d):
+    async with net.mk() as s:
+        return (await ah.require(s, who, d, route="t", placed=True)).why
+
+
+@pytest.mark.parametrize("how", ["pull", "push"])
+@pytest.mark.parametrize("same_id", [True, False])
+async def test_a_sister_operators_first_card_is_corrected_by_the_frames_own_presentation(net, same_id, how):
+    """89-AH: the pull names the frame /registry/<name>, the push by its certificate: the frame corrects in both forms."""
+    await _sister(net, "Sister Display", "sisterop")
+    card = _card(LETTERED)
+    assert await _given(net, SISTER_ID, A, card, SISTER_ID) == "created"
+    theirs = card if same_id else _card(LETTERED)
+    if how == "pull":
+        await _pulls(net, "sbx-alpha", theirs, ALPHAOP_ID)
+    else:
+        await _pushes(net, ALPHA_ID, theirs, ALPHAOP_ID)
+    assert await _asks(net, ALPHAOP_ID, LETTERED) == ah.CALLER_IS_HOME
+    with pytest.raises(HTTPException):
+        await _asks(net, SISTER_ID, LETTERED)
+
+
+async def test_the_frames_push_leaves_what_its_pull_gave(net):
+    card = _card(LETTERED)
+    await _pulls(net, "sbx-alpha", card, PULLED_A)
+    await _pushes(net, ALPHA_ID, card, ALPHA_ID)
+    assert await _first_from(net, LETTERED) == [PULLED_A]
+
+
+@pytest.mark.parametrize("how", ["pull", "push"])
+async def test_a_did_that_names_no_issuer_is_taken_home_by_the_registry_its_claim_names(net, how):
+    """89-AH: a relay gave it first (stored while the node was in shadow), and its own registry presents it again and again."""
+    d = _plain(2)
+    card = _card(d)
+    net.mp.setenv(ah.MODE_ENV, "shadow")
+    assert await _given(net, BETA_ID, B, card, PULLED_A) == "created"
+    await net.db.commit()
+    net.mp.setenv(ah.MODE_ENV, "enforce")
+    assert await _first_from(net, d) == [BETA_ID]
+    with pytest.raises(HTTPException):
+        await _asks(net, ALPHA_ID, d)
+    if how == "pull":
+        await _pulls(net, "sbx-alpha", card, PULLED_A)
+    else:
+        await _pushes(net, ALPHA_ID, card, PULLED_A)
+    assert await _first_from(net, d) == [PULLED_A if how == "pull" else ALPHA_ID]
+    assert await _asks(net, ALPHA_ID, d) == ah.CALLER_IS_HOME
+
+
+@pytest.mark.parametrize("same_id", [True, False])
+async def test_a_sister_operators_first_card_is_corrected_by_the_frame_and_not_by_another_operator(net, same_id):
+    """89-AH: an operator can hand in a sister's agent as its own. Only the frame's word sets that right."""
+    await _sister(net, "Sister Display", "sisterop")
+    card = _card(LETTERED)
+    assert await _given(net, SISTER_ID, A, card, SISTER_ID) == "created"
+    if same_id:
+        await _given(net, ALPHAOP_ID, A, card, ALPHAOP_ID)
+        assert (await ah.require(net.db, SISTER_ID, LETTERED, route="t")).why == ah.CALLER_IS_HOME   # an operator does not correct an operator
+    await _given(net, ALPHA_ID, A, card if same_id else _card(LETTERED), ALPHAOP_ID)
+    assert (await ah.require(net.db, ALPHAOP_ID, LETTERED, route="t", placed=True)).why == ah.CALLER_IS_HOME
+    with pytest.raises(HTTPException):
+        await ah.require(net.db, SISTER_ID, LETTERED, route="t")
+
+
+async def test_the_listing_of_stored_origins_names_what_enforce_would_keep(net):
+    """89-AH: the read-only listing run before the switch: a card the rule places nowhere, at a family only or not where the card says it
+    comes from; one another family passed on and that is placed at its own is only counted; and an old row type."""
+    from agentvault_registry.services import agent_home_stored_origins as listing
+    good, passed_on, family_only, nowhere, elsewhere = (did(A, n) for n in "12345")
+
+    async def stored_as(d, **keys):
+        (card,) = await _cards(net, d)
+        card.card_data = {**card.card_data, "federation_metadata": {**card.card_data["federation_metadata"], **keys}}
+        await net.db.commit()
+
+    for d in (good, family_only, nowhere, elsewhere):
+        assert await _present(net, ALPHA_ID, A, d) == "created"
+    assert await _given(net, BETA_ID, B, _card(passed_on), ALPHAOP_ID) == "created"
+    await stored_as(good, origin_registry_name="sbx-alpha")
+    unknown = f"spiffe://{A}/registry/unknown"
+    await stored_as(family_only, first_synced_from=unknown, source_registry=unknown)
+    await stored_as(nowhere, first_synced_from=BETA_ID, source_registry=BETA_ID)        # an outside family: no home at all
+    await stored_as(elsewhere, origin_registry_name="sbx-beta")
+    result = await listing.reading(net.db)
+    assert {f["did"]: f["why"] for f in result["findings"]} == {
+        family_only: listing.FAMILY_ONLY, nowhere: listing.PLACED_NOWHERE, elsewhere: listing.ANOTHER_REGISTRY}, result
+    assert result["cards_with_an_origin"] == 5 and result["passed_on_and_placed"] == 1 and result["rows_typed_direct_peer"] == []
+    assert any("placed at their own: 1" in line for line in listing.lines(result))
+    with pytest.raises(Exception, match="read-only"):           # the listing's transaction writes nothing
+        await net.db.execute(text("UPDATE peer_registries SET name = name"))
+    await net.db.rollback()
+    await net.db.refresh(net.owner)      # the rollback let go of what was loaded
+    await _peer_row(net, "oldpeer", "direct_peer", B, f"spiffe://{B}/registry/oldpeer")
+    result = await listing.reading(net.db)
+    assert result["rows_typed_direct_peer"] == ["oldpeer"]
+    assert any("direct_peer: 1 (oldpeer)" in line for line in listing.lines(result))
+
+
 async def _renamed_already(net, old="alphaop", new="alphaop-new"):
     row = (await net.db.execute(select(P).where(P.name == old))).scalar_one()
     row.name = new
@@ -388,6 +639,9 @@ async def test_a_rename_sent_again_after_it_was_applied_is_answered_as_applied(n
     assert out["status"] == "applied" and [r["new_slug"] for r in net.seen.renames] == ["alphaop-new"]
     again = await ren.federation_apply_operator_rename(body, ALPHA_ID, net.db)
     assert again["status"] == "applied" and len(net.seen.renames) == 2
+    with pytest.raises(HTTPException):
+        await ren.federation_apply_operator_rename(body, BETA_ID, net.db)
+    assert len(net.seen.renames) == 2
 
 
 async def test_a_rename_replay_is_still_asked_of_the_registry_that_was_renamed_or_its_frame(net):
@@ -419,6 +673,8 @@ async def test_a_rename_replay_with_the_operators_did_is_not_a_rename_onto_anoth
     other = ren.OperatorRenameApplyBody(old_slug="alphaop", new_slug="alphaop-new", new_operator_did=did(B, "5"))
     out = await ren.federation_apply_operator_rename(other, ALPHA_ID, net.db)       # a DID no other row holds
     assert out["status"] == "applied"
+    with pytest.raises(HTTPException):
+        await ren.federation_apply_operator_rename(body, BETA_ID, net.db)
 
 
 async def test_in_shadow_a_rename_replay_is_answered_as_applied_too(net):
@@ -426,6 +682,9 @@ async def test_in_shadow_a_rename_replay_is_answered_as_applied_too(net):
     await _renamed_already(net)
     body = ren.OperatorRenameApplyBody(old_slug="alphaop", new_slug="alphaop-new")
     assert (await ren.federation_apply_operator_rename(body, ALPHA_ID, net.db))["status"] == "applied"
+    net.mp.setenv(ah.MODE_ENV, "enforce")
+    with pytest.raises(HTTPException):
+        await ren.federation_apply_operator_rename(body, BETA_ID, net.db)
 
 
 async def test_a_balance_notice_names_a_sender_of_the_registry_that_sends_it(net):
@@ -440,6 +699,12 @@ async def test_a_balance_notice_names_a_sender_of_the_registry_that_sends_it(net
         await ti.cross_teg_balance_sync({**notice, "sender_did": net.native}, net.db, BETA_ID)     # or under ours
     unknown = {"agent_did": did(OURS, "9"), "sender_did": beta_agent, "transfer_id": "t2"}
     assert await ti.cross_teg_balance_sync(unknown, net.db, BETA_ID) == {"status": "skipped", "reason": "agent_not_local"}
+    for mode in ("enforce", "shadow"):                  # 89-AH: a notice that names no sender places nothing and is not read, in either mode
+        net.mp.setenv(ah.MODE_ENV, mode)
+        for none in ({"agent_did": net.native, "transfer_id": "t3"}, {"agent_did": net.native, "sender_did": "", "transfer_id": "t3"}):
+            with pytest.raises(HTTPException) as e:
+                await ti.cross_teg_balance_sync(none, net.db, BETA_ID)
+            assert e.value.status_code == 400, (mode, none)
 
 
 async def test_a_payment_abroad_goes_to_the_registry_of_the_receivers_family_only(net):
@@ -556,6 +821,36 @@ async def test_a_frame_that_relayed_its_operators_bid_does_not_lock_the_operator
     assert await bid(BETA_ID, "sbx-beta", d, labels=[ALPHA_LABEL]) == 403
 
 
+async def test_the_operator_delivers_work_its_frame_bid_for(net, bid, monkeypatch):
+    """89-AH: the award kept the frame's address (the frame placed the bid), the card names the operator: both deliver, nobody else."""
+    from agentvault_registry.routers import guild as g
+    await _sister(net, "Sister Display", "sisterop")
+    d = did(A, "7")
+    await _present(net, ALPHAOP_ID, A, d)
+
+    async def order(db, oid):
+        return {"status": "awarded", "worker_did": d, "worker_home_registry": label}
+
+    def past(*a):
+        raise _PastTheHomeQuestion()
+    monkeypatch.setattr(g, "_load", order)
+    monkeypatch.setattr(g, "_refuse_test_result", past)
+
+    async def deliver(identity):
+        try:
+            await g.submit_federated("gwo_x", g.FederatedSubmitIn(worker_did=d, deliverable={"text": "done"}), db=net.db, peer_spiffe_id=identity)
+        except _PastTheHomeQuestion:
+            return "in"
+        except HTTPException as e:
+            return e.status_code
+    label = ALPHA_LABEL
+    assert await deliver(ALPHAOP_ID) == "in"
+    assert await deliver(ALPHA_ID) == "in"
+    assert await deliver(SISTER_ID) == 403 and await deliver(BETA_ID) == 403
+    label = BETA_LABEL                                  # a record of another family's registry admits nobody new
+    assert await deliver(ALPHAOP_ID) == 403
+
+
 # ── frame status is the row's type, and a caller's family is its certificate's ──────────────────────────────────────────────────────
 
 LIAR_ID = f"spiffe://{A}/operator/liarop/registry"
@@ -649,6 +944,100 @@ async def test_a_delegation_credential_is_not_taken_for_an_issuer_no_card_or_rec
     await _present(net, ALPHAOP_ID, A, issuer)
     with pytest.raises(Reached):                                                 # the card places it: the call goes on to the signature
         await dele.receive_delegation_credential(body, net.db, ALPHAOP_ID)
+
+
+async def test_a_delegation_credential_signed_for_another_registry_than_the_one_asked_about_is_refused(net):
+    """89-AH: the rule asks about the body's issuer registry and the signed one is what gets stored, so they are one address."""
+    from agentvault_registry.routers import agent_delegation_api as dele
+    from agentvault_registry.routers import guild
+    from agentvault_registry.services import attestation_signer
+
+    async def pubkey(*a, **k):
+        return {"pubkey_id": "pk1", "pubkey_b64": "x"}
+
+    net.mp.setenv("AGENT_XREG_DELEGATION_ENABLED", "true")
+    net.mp.setattr(guild, "_fetch_peer_pubkey", pubkey)
+    net.mp.setattr(attestation_signer, "verify_bundle_signature", lambda b, issuer_pubkey_b64=None: (True, ""))
+    issuer = did(A, "7")
+    await _present(net, ALPHAOP_ID, A, issuer)
+    await net.db.execute(text(      # migration 0123's table, which the models do not declare
+        "CREATE TABLE agent_delegation_credentials (id VARCHAR(48) PRIMARY KEY, credential_id VARCHAR(64), host_registry VARCHAR(300))"))
+    await net.db.commit()
+    claim = {"kind": "ironkey.delegation.v1", "credential_id": "c1", "issuer_registry": BETA_LABEL, "issuer_did": issuer,
+             "delegate_did": net.native, "permissions": [], "signature_pubkey_id": "pk1"}
+    body = dele._FedDelegationIn(credential_id="c1", issuer_registry="https://alphaop.example.org:8443", issuer_did=issuer,
+                                 delegate_did=net.native, permissions=[], credential=claim)
+    with pytest.raises(HTTPException) as e:
+        await dele.receive_delegation_credential(body, net.db, ALPHAOP_ID)
+    assert e.value.status_code == 422 and "issuer_registry" in str(e.value.detail), e.value.detail
+    assert (await net.db.execute(text("SELECT count(*) FROM agent_delegation_credentials"))).scalar_one() == 0
+
+
+class _OrderOwner:
+    """The real database, with the one question about a market order's agent answered here."""
+
+    def __init__(self, db, owner):
+        self._db, self.owner = db, owner
+
+    async def execute(self, stmt, params=None):
+        if "exchange_orders" in str(stmt):
+            return SimpleNamespace(scalar_one_or_none=lambda: self.owner)
+        return await (self._db.execute(stmt) if params is None else self._db.execute(stmt, params))
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
+async def test_the_market_notices_and_the_certificate_ask_for_a_placing(net, monkeypatch):
+    """89-AH: a funded notice can cancel an order and a certificate is signed here: the family its DID names is not enough."""
+    from agentvault_registry.routers import exchange_federation as ef
+
+    async def signed(db, peer, body):
+        return {"signed": True}
+    monkeypatch.setattr(ef.passport, "federated_certificate", signed)
+    holder = did(A, "8")                                        # a new agent of alpha: its card is not here yet
+    notice = ef.FundedNotice(order_id="o1", agent_did=holder)
+    ask = ef.FederatedCertificateRequest(agent_did=holder, symbol="ABC")
+    for door in (lambda: ef.federated_order_funded(notice, ALPHA_ID, _OrderOwner(net.db, holder)),
+                 lambda: ef.federated_certificate(ask, ALPHA_ID, net.db)):
+        with pytest.raises(HTTPException) as e:
+            await door()
+        assert e.value.status_code == 403 and e.value.detail == ah.SENTENCES[ah.NOT_PLACED]
+    await _present(net, ALPHA_ID, A, holder)
+    assert (await ef.federated_order_funded(notice, ALPHA_ID, _OrderOwner(net.db, holder)))["ok"] is True
+    assert await ef.federated_certificate(ask, ALPHA_ID, net.db) == {"signed": True}
+
+
+@pytest.mark.parametrize("name,holder_has_card,why", [
+    ("nobody", True, ah.NO_CALLER),            # no peer row answers to the trust entry: nothing is placed there
+    ("sbx-alpha", False, ah.NOT_PLACED),       # a peer row, but only the DID's family says the agent lives there
+])
+async def test_a_token_is_exchanged_only_for_an_agent_placed_at_a_known_registry(net, monkeypatch, name, holder_has_card, why):
+    from agentvault_registry.routers import oauth_federation as oauth
+    url = f"https://{name}.example.org:8443"
+    entry = SimpleNamespace(registry_name=name, registry_url=url, issuer=name, jwks_uri=url + "/jwks", client_id=name, client_secret="s",
+                            allowed_operations=["token_exchange"], max_amount=5, source="db")
+    holder = did(A, "8")
+    if holder_has_card:
+        await _present(net, ALPHA_ID, A, holder)
+
+    async def trusted(db):
+        return [entry]
+
+    async def nothing(*a, **k):
+        return None
+
+    async def verified(token, **k):
+        return {"sub": holder}
+    monkeypatch.setattr(oauth, "_require_oauth_federation_enabled", trusted)
+    monkeypatch.setattr(oauth, "_authenticate_client", lambda *a: entry)
+    monkeypatch.setattr(oauth, "_enforce_exchange_rate_limit", nothing)
+    monkeypatch.setattr(oauth, "verify_peer_token", verified)
+    request = oauth.TokenExchangeRequest(grant_type="urn:ietf:params:oauth:grant-type:token-exchange", subject_token="t",
+                                         subject_token_type="urn:ietf:params:oauth:token-type:access_token", client_id=name, client_secret="s")
+    with pytest.raises(HTTPException) as e:
+        await oauth.exchange_token(request, db=net.db)
+    assert e.value.status_code == 403 and e.value.detail == ah.SENTENCES[why], e.value.detail
 
 
 async def test_a_discovered_row_whose_own_card_calls_it_a_frame_does_not_speak_for_its_siblings_agents_on_a_real_database(net):

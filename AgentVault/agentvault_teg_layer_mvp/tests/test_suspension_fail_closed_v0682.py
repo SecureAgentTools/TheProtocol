@@ -397,6 +397,37 @@ def test_control_deactivate_and_reactivate_still_work_on_an_account_that_is_not_
     assert status_and_record(OK)[0] == "active"
 
 
+def _drain(reason, **extra):
+    call(tr.treasury_receive, is_admin=True, idempotency_key=None,
+         request=tr.TreasuryReceiveRequest(source_agent_id=SUSP, amount=Decimal("10"), reason=reason,
+                                           reference_id=f"drain-{reason}", **extra))
+
+
+def test_a_suspended_account_pays_into_the_treasury_for_nothing_it_chose():
+    for reason in ("contract_escrow", "guild_escrow", "reputation_bond", "flare_shop", "cicd_template", "canary_sweep",
+                   "fee_collection"):
+        seed()
+        before = balances()
+        try:
+            _drain(reason)
+        except Exception as e:  # noqa: BLE001
+            assert getattr(e, "status_code", None) == 403, (reason, e)
+        else:
+            raise AssertionError(f"{reason} took a suspended account's units")
+        assert balances() == before, reason
+
+
+def test_a_sanction_the_end_of_an_account_and_a_returned_stage_still_pass():
+    for reason, extra in (("dispute_slash", {}), ("enforcement_slash", {}), ("force_unstake_penalty", {}),
+                          ("account_deletion_forfeit", {}), ("showcase_visitor_expired", {}), ("admin_clawback", {}),
+                          ("penalty", {}), ("contract_escrow", {"returns_stage": True}), ("guild_escrow", {"returns_stage": True})):
+        treasury = seed()
+        before = balances()
+        _drain(reason, **extra)
+        after = balances()
+        assert after[SUSP] == before[SUSP] - Decimal("10") and after[treasury] == before[treasury] + Decimal("10"), (reason, after)
+
+
 def test_exempt_the_slash_drain_takes_a_suspended_agents_units():
     treasury = seed()
     before = balances()
@@ -445,6 +476,8 @@ TESTS = [
     test_control_an_active_source_passes_the_check_and_meets_the_partner_rule,
     test_deactivate_and_reactivate_never_overwrite_a_suspension,
     test_control_deactivate_and_reactivate_still_work_on_an_account_that_is_not_suspended,
+    test_a_suspended_account_pays_into_the_treasury_for_nothing_it_chose,
+    test_a_sanction_the_end_of_an_account_and_a_returned_stage_still_pass,
     test_exempt_the_slash_drain_takes_a_suspended_agents_units,
     test_exempt_a_reverse_takes_a_suspended_receivers_credit_back,
 ]

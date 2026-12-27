@@ -207,6 +207,51 @@ def _row_for_claim(rows: Sequence[Any], claim: Any) -> Optional[Any]:
         return None
 
 
+def _is_frame_identity(identity: Any, td: str) -> bool:
+    """The registry identity of the frame of `td`, never an operator's."""
+    from ..core.federation_auth import _s3_canonical
+    canonical = _s3_canonical(str(identity or ""))
+    return canonical is not None and bool(td) and canonical[0] == td and canonical[1] == "frame"
+
+
+def _frames_row(rows: Sequence[Any], identity: Any, td: str) -> bool:
+    """Is `identity` the frame of `td` under the name a pull gives it (/registry/<its name>)? Only this registry's row can say that."""
+    row = _row_for_identity(rows, identity) if identity else None
+    return row is not None and bool(td) and row_trust_domain(row) == td and _is_frame(canon(rows, row))
+
+
+def _presented_by(identity: Any, presenter_svid: str, presenter: Any) -> bool:
+    """Is `identity` the registry that presents? The same certificate identity, or one the presenter's own peer row answers to: a frame's
+    /service/registry and its /registry/<name> are one."""
+    from ..core.federation_auth import _s3_canonical, identity_is_peer_row
+    canonical = _s3_canonical(str(identity or ""))
+    if canonical is not None and canonical == _s3_canonical(str(presenter_svid or "")):
+        return True
+    if presenter is None or not identity:
+        return False
+    return identity_is_peer_row(str(identity), presenter) or (_is_frame(presenter) and _is_frame_identity(identity, row_trust_domain(presenter)))
+
+
+def _card_word(meta: Any, issuer: str, rows: Sequence[Any] = ()) -> int:
+    """V0689 89-AH: whose word a stored card's origin is: 2 the family's frame presented it, 0 it came through a registry outside
+    the family, 1 the rest (an operator of the family, or a DID that names no family)."""
+    first = (meta if isinstance(meta, dict) else {}).get("first_synced_from")
+    if not issuer:
+        return 1
+    if _is_frame_identity(first, issuer) or _frames_row(rows, first, issuer):
+        return 2
+    return 0 if source_trust_domain(first) not in ("", issuer) else 1
+
+
+def _homes_from_cards(cards: Sequence[Any], did: Any, rows: Sequence[Any]) -> List[Home]:
+    """The homes the stored cards place. Where cards disagree the frame's word stands over an operator's, and an operator's over an
+    outsider's (V0689 89-AH); two of the same standing stay a conflict."""
+    found = [(_card_word(meta, did_issuer(did), rows), home_from_card(meta, did, rows)) for meta in cards]
+    found = [(word, home) for word, home in found if home is not None]
+    top = max((word for word, home in found if home.kind == "row"), default=None)
+    return [home for word, home in found if top is None or home.kind != "row" or word == top]
+
+
 def home_from_card(meta: Any, did: Any, rows: Sequence[Any]) -> Optional[Home]:
     """What the stored card's federation block places, or None when it places nothing (no origin recorded, or an origin that is not
     of the family the DID names: a card stored before the origin rule can still name a relay outside it, and that relay is no home)."""
@@ -323,11 +368,7 @@ def decide(did: Any, caller: Any, caller_why: Optional[str], rows: Sequence[Any]
         return _refuse(NO_CALLER if caller_why in (None, "no_identity", "unbound", "licence") else AMBIGUOUS_CALLER)
     if _is_partner(caller):
         return _refuse(PARTNER_CALLER, caller)
-    homes: List[Home] = []
-    for meta in cards:
-        h = home_from_card(meta, did, rows)
-        if h is not None:
-            homes.append(h)
+    homes = _homes_from_cards(cards, did, rows)
     for row in recorded:
         if row is not None:
             homes.append(Home("row", row, row_trust_domain(row), "route_record"))
@@ -338,14 +379,30 @@ def decide(did: Any, caller: Any, caller_why: Optional[str], rows: Sequence[Any]
         if word == FAMILY_WORD and placed:
             return _refuse(NOT_PLACED, caller, family)
         return Verdict(True, word, caller, family, "") if word else _refuse(OTHER_REGISTRY if issuer else UNKNOWN_HOME, caller, family)
-    placed = [h for h in homes if h.kind == "row" and h.row is not None]
-    if len({_key(canon(rows, h.row)) for h in placed}) > 1:
-        return _refuse(CONFLICTING_HOME, caller, placed[0])
-    chosen = placed[0] if placed else homes[0]
+    in_rows = _agreeing([h for h in homes if h.kind == "row" and h.row is not None], rows)
+    if len({_key(canon(rows, h.row)) for h in in_rows}) > 1:
+        return _refuse(CONFLICTING_HOME, caller, in_rows[0])
+    chosen = in_rows[0] if in_rows else homes[0]
     word = _against(rows, caller, chosen, caller_td)
     if word is None:
         return _refuse(OTHER_REGISTRY, caller, chosen)
+    if placed and not in_rows:     # V0689 89-AH: a home that is only a family places the agent at no registry
+        return _refuse(NOT_PLACED, caller, chosen)
     return Verdict(True, word, caller, chosen, "")
+
+
+def _agreeing(found: List[Home], rows: Sequence[Any]) -> List[Home]:
+    """V0689 89-AH: a route's record that names a frame and cards that name an operator of that frame agree (the frame wrote its own
+    name on work it passed on): the operator is the home, and its frame speaks for it as a frame does. The record is left out."""
+    by_card = [h for h in found if h.how != "route_record"]
+
+    def of_its_operator(record: Home) -> bool:
+        frame = canon(rows, record.row)
+        td = row_trust_domain(frame)
+        return bool(by_card and td and _is_frame(frame)
+                    and all(not _is_frame(canon(rows, c.row)) and row_trust_domain(c.row) == td for c in by_card))
+
+    return [h for h in found if h.how != "route_record" or not of_its_operator(h)]
 
 
 def canon(rows: Sequence[Any], row: Any) -> Any:
@@ -399,6 +456,19 @@ async def _row_for_name(db: Any, rows: Sequence[Any], name_or_address: Any) -> O
     except Exception:  # noqa: BLE001 - a record that cannot be placed names no home
         return None
     return next((r for r in rows if _low(getattr(r, "name", "")) == _low(name)), None) if name else None
+
+
+async def operator_behind_frame_label(db: Any, peer_identity: Optional[str], did: Any, label: Any) -> bool:
+    """V0689 89-AH: the record names a frame and the cards name the caller, an operator of that frame, as the agent's home. They agree
+    (see _agreeing), so a door that compares its record with the caller lets the operator in as well."""
+    native, cards, rows = await _load(db, str(did))
+    caller, why = await bind_caller(db, peer_identity, rows)
+    named = await _row_for_name(db, rows, label)
+    if caller is None or named is None or not _is_frame(canon(rows, named)) or _is_frame(canon(rows, caller)):
+        return False
+    verdict = decide(did, caller, why, rows, native_here=native, cards=cards, recorded=[named],
+                     caller_td=_presented_family(peer_identity), placed=True)
+    return verdict.why == CALLER_IS_HOME
 
 
 def decide_registry(caller: Any, caller_why: Optional[str], rows: Sequence[Any], named: Any, caller_td: Optional[str] = None) -> Verdict:
@@ -461,11 +531,11 @@ async def require(db: Any, peer_identity: Optional[str], did: Any, *, route: str
     return _settle(verdict, route=route, who=peer_identity, subject=did)
 
 
-def refuse_unplaced(*, route: str, who: Any, subject: Any) -> Verdict:
+def refuse_unplaced(*, route: str, who: Any, subject: Any, why: str = UNKNOWN_SUBJECT) -> Verdict:
     """For a route whose DID is not in the request but in a record the route looks up (an order's agent), when that record is not here: no agent is
     placed, so no registry speaks for it. Counted and logged like every answer; refused in enforce (a DID that is simply not carried asks nothing,
     but a record that is missing is not a DID that is not carried)."""
-    return _settle(_refuse(UNKNOWN_SUBJECT), route=route, who=who, subject=subject)
+    return _settle(_refuse(why), route=route, who=who, subject=subject)
 
 
 async def refusal_for(db: Any, peer_identity: Optional[str], did: Any, *, route: str, recorded: Iterable[Any] = ()) -> Optional[Tuple[int, str, str]]:
@@ -539,11 +609,14 @@ async def require_key(db: Any, peer_identity: Optional[str], participant_key: An
     """A chat participant key is `id@https://their.registry`. When the id is an agent's DID, the calling registry must be that agent's home (or the
     frame of its operator). The address in the key is the request's own word and is never used to place the agent; `recorded` is what this
     registry stored when the seat was taken (a room's seat). A key of a person names no agent and asks nothing."""
-    from .chat_federation import parse_remote_key
+    from .chat_federation import parse_remote_key, remote_key
     parsed = parse_remote_key(str(participant_key or ""))
-    if not parsed or not parsed[0].lower().startswith("did:"):
+    if not parsed:
         return None
-    return await require(db, peer_identity, parsed[0], route=route, recorded=recorded)
+    did = remote_key(*parsed).rpartition("@")[0]   # V0689 89-AH: the form the acts use: lower case, no `agt:` before a DID
+    if not did.startswith("did:"):
+        return None
+    return await require(db, peer_identity, did, route=route, recorded=recorded)
 
 
 # ── the origin a stored card records (F10: the door that writes what the function reads) ───────────────────────────────────────────────
@@ -645,10 +718,31 @@ def presenter_is_the_family(did: Any, presenter_td: Any, stored_meta: Any) -> bo
     return pt == (issuer or recorded_origin_domain(stored_meta))
 
 
-def settle_update_origin(did: Any, presenter_td: Any, presenter_svid: str, stored_meta: Any, incoming_meta: Any) -> Tuple[dict, str]:
+def _on_anothers_word(stored: dict, issuer: str, presenter_svid: str, presenter: Any = None) -> bool:
+    """V0689 89-AH: may the family's presentation replace the stored origin? Yes when it names another family, when it came through a
+    registry outside the family, or when the family's frame now presents what one of its operators gave."""
+    if recorded_origin_domain(stored) not in ("", issuer):
+        return True
+    first = stored.get("first_synced_from")
+    if source_trust_domain(first) not in ("", issuer):
+        return True
+    if not first or _is_frame_identity(first, issuer):
+        return False
+    frame = presenter is not None and _is_frame(presenter) and row_trust_domain(presenter) == issuer
+    if frame and _presented_by(first, presenter_svid, presenter):
+        return False             # the frame's own, under its other name
+    return frame or _is_frame_identity(presenter_svid, issuer)
+
+
+def settle_update_origin(did: Any, presenter_td: Any, presenter_svid: str, stored_meta: Any, incoming_meta: Any,
+                         claimed: Any = None, presenter: Any = None) -> Tuple[dict, str]:
     """The origin keys an updated card records: (the keys, the verdict word), pure. `stored_meta` is the federation block we hold,
     `incoming_meta` the one the new copy carries (it replaces the block as a whole, so what it says about the origin is read here and not
-    believed). Returns the stored values unless the DID's own family presents the copy and the stored origin names another family."""
+    believed). Returns the stored values unless the DID's own family presents the copy and the stored origin is another's word
+    (_on_anothers_word). `claimed` is the origin the envelope names: as for a card we did not hold, the block's own word is never
+    the claim (it can be an older copy's). `presenter` is the peer row of the registry that presents, which the caller of the ingest
+    holds: a pull names a frame /registry/<name>, and only the row says that this is the frame. A DID that names no issuer has no
+    family to speak for it; there the registry the STORED claim already names becomes the presenter in place of a relay."""
     stored = stored_meta if isinstance(stored_meta, dict) else {}
     incoming = incoming_meta if isinstance(incoming_meta, dict) else {}
     keep = {k: stored[k] for k in ORIGIN_KEYS if stored.get(k)}
@@ -656,9 +750,13 @@ def settle_update_origin(did: Any, presenter_td: Any, presenter_svid: str, store
         return {}, ""        # nothing is recorded: nothing to keep (an old native-shaped card is the ingest's own business)
     issuer = did_issuer(did)
     pt = _low(presenter_td)
-    if issuer and pt == issuer and recorded_origin_domain(stored) not in ("", issuer):
+    named = stored.get("source_registry")
+    if not issuer and pt and source_trust_domain(named) == pt and _presented_by(named, presenter_svid, presenter):
+        if not _presented_by(stored.get("first_synced_from"), presenter_svid, presenter):
+            return {**keep, "first_synced_from": presenter_svid}, ORIGIN_CORRECTED
+    if issuer and pt == issuer and _on_anothers_word(stored, issuer, presenter_svid, presenter):
         fixed = {"first_synced_from": presenter_svid}
-        claim = incoming.get("source_registry")
+        claim = claimed
         fixed["source_registry"] = claim if claim and source_trust_domain(claim) == issuer and claim_is_a_registry(claim) else presenter_svid
         return fixed, ORIGIN_CORRECTED
     changed = any(incoming.get(k) not in (None, "", stored.get(k)) for k in ORIGIN_KEYS)

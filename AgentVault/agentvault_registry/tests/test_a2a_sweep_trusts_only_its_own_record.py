@@ -284,6 +284,7 @@ def settle(monkeypatch):
     """POST /api/v1/a2a-payment/settle over an ORM session on SQLite, as the payer."""
     eng = sa.create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     T.__table__.create(eng)
+    sw.hold_table(eng)   # 89-LH: the claim names the payer's living rows, so their tables stand here too
     session = Session(eng)
     started = []
 

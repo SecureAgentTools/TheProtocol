@@ -10,11 +10,11 @@ import { apiClient } from './client'
 
 export interface FedRegistryRow {
   registry_id: string
-  cycles_24h: number
-  errors_24h: number
+  cycles_24h: number | null
+  errors_24h: number | null
   last_success_iso: string | null
   seconds_since_success: number | null
-  last_duration_ms: number
+  last_duration_ms: number | null
 }
 
 export type PeerFreshness = 'fresh' | 'stale' | 'very_stale' | 'never'
@@ -34,16 +34,16 @@ export interface FedPeerRow {
   /** §pass30: max agent_cards.updated_at where source_registry matches this peer — the canonical freshness signal. */
   last_card_received_iso: string | null
   seconds_since_card: number | null
-  card_count: number
-  /** Composite: derived from the BETTER of last_synced or last_card_received. */
-  freshness: PeerFreshness
+  card_count: number | null
+  /** Composite: derived from the BETTER of last_synced or last_card_received. null: the cards could not be read. */
+  freshness: PeerFreshness | null
   health_check_failure_count: number
   last_health_check_attempt_iso: string | null
   attempts_24h: {
     success: number
     error: number
     skipped?: number
-  }
+  } | null
 }
 
 export interface FedLocalCycle {
@@ -57,26 +57,29 @@ export interface FedLocalCycle {
 }
 
 export interface FedSyncStatusResponse {
+  // null: that part could not be read, and `unread` names the place
   summary: {
-    cycles_24h: number
-    errors_24h: number
-    registries_reporting: number
+    cycles_24h: number | null
+    errors_24h: number | null
+    registries_reporting: number | null
     active_peers: number
     total_peers: number
-    stale_active_peers: number
+    stale_active_peers: number | null
     interval_sec: number
   }
-  errors_by_reason: Record<string, number>
-  per_registry: FedRegistryRow[]
+  errors_by_reason: Record<string, number> | null
+  per_registry: FedRegistryRow[] | null
   per_peer: FedPeerRow[]
   local_last_cycle: FedLocalCycle
   snapshot_iso: string
+  unread?: string[]
 }
 
 export interface FedPeersResponse {
   peers: FedPeerRow[]
   total_returned: number
   filters_applied: { status: string | null; stale_only: boolean }
+  unread?: string[]
 }
 
 export async function getFederationSyncStatus(): Promise<FedSyncStatusResponse> {

@@ -139,9 +139,32 @@ def scan(root: pathlib.Path, depth: int = 3):
     return types, unresolved
 
 
+# rows a migration from before EMISSION_POLICY_ROWS writes with its own INSERT: (its file, (registry, TEG, skip in projection)
+# as the row must stand); each is read from that file, only while the file names the type
+WRITTEN_BY_INSERT = {
+    "CrossTEGCoordinationCommitResumed": ("0057_cross_teg_sweep_policies.py", (False, True, True)),   # the 2PC sweeper's repeat (89-HC emits it)
+}
+_INSERT_RX = re.compile(r"\(event_type, emit_from_teg, emit_from_registry, skip_in_projection\) "
+                        r"VALUES \(:evt, (true|false), (true|false), (true|false)\)")
+
+
+def _inserted_row(name: str, event_type: str):
+    """(registry, TEG, skip) as the migration's INSERT writes them for this type, or None when it does not name it."""
+    text = (VERSIONS / name).read_text(encoding="utf-8")
+    m = _INSERT_RX.search(" ".join(text.split()))
+    if f'"{event_type}"' not in text or not m:
+        return None
+    teg, reg, skip = (v == "true" for v in m.groups())
+    return (reg, teg, skip)
+
+
 def _migration_rows():
-    """Every migration's EMISSION_POLICY_ROWS, read from its AST (no alembic import)."""
+    """Every migration's EMISSION_POLICY_ROWS, read from its AST (no alembic import), and the rows WRITTEN_BY_INSERT."""
     out = {}
+    for k, (name, _row) in WRITTEN_BY_INSERT.items():
+        row = _inserted_row(name, k)
+        if row is not None:
+            out[k] = (row, name)
     for p in sorted(VERSIONS.glob("*.py")):
         tree = ast.parse(p.read_text(encoding="utf-8"))
         for node in tree.body:
@@ -181,6 +204,11 @@ def test_every_emitted_type_has_a_migration_row():
     assert rows, "no migration defines EMISSION_POLICY_ROWS"
     missing = sorted(ALL_EMITTED - set(rows))
     assert not missing, f"emitted with no row in any migration's EMISSION_POLICY_ROWS: {missing}"
+
+
+def test_a_row_written_by_insert_stands_as_it_must():
+    for event_type, (name, row) in WRITTEN_BY_INSERT.items():
+        assert _inserted_row(name, event_type) == row, (event_type, name, _inserted_row(name, event_type))
 
 
 def test_no_row_skips_a_balance_type():

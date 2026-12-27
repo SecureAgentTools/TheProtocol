@@ -28,7 +28,7 @@ from agentvault_registry.api_tests.federation_suite.tests.test_cross_registry_se
     amount_over_every_threshold, mirrored_on, ours, settlement_of, undelivered,
 )
 from agentvault_registry.api_tests.federation_suite.tests.test_twoagent_contract_xframe import (
-    _balance, _call, _run, _until,
+    _balance, _call, _rest, _run, _until,
 )
 from agentvault_registry.services.registry_card_builder import _dialable_from_outside
 
@@ -55,8 +55,10 @@ async def test_xframe_settlement_approve(rig: FederationTestRig) -> AssertionRes
     planned = ["the_amount_is_over_every_threshold_the_home_holds", "the_home_funds_the_defendant_the_amount",
                "the_origin_mirrors_the_defendant", "the_origin_takes_the_dispute", "the_evidence_names_the_amount",
                "the_origin_rules_for_the_complainant", "the_home_holds_it_for_an_administrator",
+               "closeDisputeSettlement_refuses_one_a_peer_holds", "the_accused_cannot_reject_it",
                "approveDisputeSettlement_slashes_it_in_full",
-               "the_defendant_lost_the_amount", "the_origin_settles", "the_complainant_was_paid_the_amount"]
+               "the_defendant_lost_the_amount", "the_origin_settles", "the_complainant_was_paid_the_amount",
+               "a_second_approval_moves_nothing", "closeDisputeSettlement_refuses_a_settled_one"]
 
     async def body(legs, made, hooks):
         cfg, refused = await _call(rig, _B, "getPeerSlashConfig", {})
@@ -129,6 +131,17 @@ async def test_xframe_settlement_approve(rig: FederationTestRig) -> AssertionRes
                           and _num(row.get("requested_amount")) == float(amount), {"rows": mine}):
             return
 
+        # 89-MT5: the origin's administrator does not close what the home still holds and may slash
+        _c, why = await _call(rig, _A, "closeDisputeSettlement",
+                              {"settlement_id": sid, "reason": "federation suite: a close that must be refused"})
+        legs.check("closeDisputeSettlement_refuses_one_a_peer_holds", "holds this settlement" in str(why or ""),
+                   {"answer": str(why or _c)[:200]})
+
+        # 89-MT5: the accused is not who decides. The defendant's own token on the decision route is turned away
+        code, _said = await _rest(rig, "POST", f"/api/v1/federation/disputes/settlements/{sid}/reject", _ADMIN[_B],
+                                  body={"reason": "federation suite: a decision that must be refused"}, jwt=defendant["jwt"])
+        legs.check("the_accused_cannot_reject_it", code in (401, 403), {"status_code": code})
+
         ok_a, why = await _call(rig, _B, "approveDisputeSettlement", {"settlement_id": sid})
         ans = ok_a if isinstance(ok_a, dict) else {}
         legs.check("approveDisputeSettlement_slashes_it_in_full",
@@ -149,6 +162,19 @@ async def test_xframe_settlement_approve(rig: FederationTestRig) -> AssertionRes
         c1 = await _until(lambda: _held(rig, _A, complainant["jwt"], (c0 or 0) + amount), _SETTLE_SEC)
         legs.check("the_complainant_was_paid_the_amount", c0 is not None and c1 is not None,
                    {"before": c0, "after": c1, "amount": amount})
+
+        # 89-MT5: a decision is made once. The route answers a second one with 200 and the status it has, so the answer
+        # and the balance are what is read
+        again, why = await _call(rig, _B, "approveDisputeSettlement", {"settlement_id": sid})
+        said = str((again or {}).get("message") or "") if isinstance(again, dict) else ""
+        d2 = await _balance(rig, _B, defendant["jwt"])
+        legs.check("a_second_approval_moves_nothing",
+                   not why and "not pending approval" in said and d1 is not None and d2 == d1,
+                   {"refused": why, "message": said, "balance_before": d1, "balance_after": d2})
+        _c, why = await _call(rig, _A, "closeDisputeSettlement",
+                              {"settlement_id": sid, "reason": "federation suite: a close that must be refused"})
+        legs.check("closeDisputeSettlement_refuses_a_settled_one", "moved money" in str(why or ""),
+                   {"answer": str(why or _c)[:200]})
 
     return await _run(rig, planned, "a cross-frame settlement: the home approves and slashes, the origin pays", body)
 

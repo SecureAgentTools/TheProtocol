@@ -73,11 +73,11 @@ watch(built, (v) => emit('change', v), { immediate: true, deep: true })
 </script>
 
 <style scoped>
-.acf { border: 1px solid var(--nc-border, rgba(127, 127, 127, 0.3)); border-radius: 6px; padding: 0.5rem 0.75rem; margin: 0.5rem 0 }
+.acf { border: 1px solid var(--nc-border, rgba(127, 127, 127, 0.3)); border-radius: 6px; padding: 0.5rem 0.75rem; margin: 0.5rem 0; min-width: 0 }
 .acf-legend { font-weight: 600; padding: 0 0.25rem }
 .acf-hint { margin: 0 0 0.4rem; opacity: 0.75; font-size: 0.85rem }
 .acf-row { display: flex; flex-direction: column; gap: 0.2rem; margin: 0.35rem 0; font-size: 0.88rem }
-.acf-row input, .acf-row textarea, .acf-row select { font: inherit; padding: 0.3rem 0.4rem }
+.acf-row input, .acf-row textarea, .acf-row select { font: inherit; padding: 0.3rem 0.4rem; width: 100%; min-width: 0; box-sizing: border-box }
 .acf-row textarea { font-family: var(--nc-font-mono, monospace); font-size: 0.82rem }
 .acf-row--short input { max-width: 8rem }
 .acf-problems { margin: 0.35rem 0 0; padding-left: 1.1rem; color: var(--nc-danger, #c62828); font-size: 0.85rem }

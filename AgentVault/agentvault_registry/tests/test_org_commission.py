@@ -432,7 +432,7 @@ def stage(monkeypatch):
     async def _payout(db, did, amount, oid, ref):
         s.payouts.append((did, str(amount), ref))
 
-    async def _deposit(did, amount, oid, leg=None):
+    async def _deposit(did, amount, oid, leg=None, returns_stage=False):
         s.deposits.append((did, str(amount), leg))
 
     class _Client:

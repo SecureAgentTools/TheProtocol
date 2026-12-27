@@ -141,7 +141,7 @@ def _setup(monkeypatch, response=None, error=None):
     async def _payout(db, did, amount, ref, reason=None):
         rec.moves.append("payout")
 
-    async def _deposit(did, amount, ref, reason=None):
+    async def _deposit(did, amount, ref, reason=None, returns_stage=False):
         rec.moves.append("deposit")
 
     async def _audit(db, cid, seq, etype, actor, data):

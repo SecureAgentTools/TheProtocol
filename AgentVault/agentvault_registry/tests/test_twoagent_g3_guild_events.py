@@ -47,6 +47,9 @@ class _Result:
     def all(self):   # V0652 (af): the award reads the declined bids it releases (UPDATE ... RETURNING)
         return list(self._rows)
 
+    def scalars(self):   # 89-AH: a refused submit reads the peer rows for the operator behind a frame label
+        return self
+
     def scalar(self):
         r = self.first()
         if r is None:

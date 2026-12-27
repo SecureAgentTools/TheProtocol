@@ -107,6 +107,23 @@ async def test_attenuate_path_and_omits_unset_optionals():
 
 
 @pytest.mark.asyncio
+async def test_attenuate_sends_the_parents_token_and_the_childs_holder():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["token"] = request.headers.get("x-capability-token")
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"id": 43, "token": "att_child", "depth": 1})
+
+    c = _client_with(handler)
+    await c.attenuate("jwt-clerk", 41, ["exchange.trade"], holder_agent_did="did:theprotocol:helper", parent_token="att_parent")
+    await c.close()
+
+    assert captured["token"] == "att_parent"
+    assert captured["body"] == {"caveats": {"permissions": ["exchange.trade"]}, "holder_agent_did": "did:theprotocol:helper"}
+
+
+@pytest.mark.asyncio
 async def test_my_capabilities_and_revoke_subtree():
     calls = []
 

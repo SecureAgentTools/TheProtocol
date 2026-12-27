@@ -370,5 +370,5 @@ async def _instantiate(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]
 
 
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "earn_workflow_templates", "runner": lifecycle_earn_workflow_templates},
+    {"name": "earn_workflow_templates", "makes": True, "runner": lifecycle_earn_workflow_templates},
 ]

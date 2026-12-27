@@ -307,8 +307,9 @@ async def _emitted_types() -> Set[str]:
 # What is left are types that nothing emits and that the ledger keeps as history. Each is named here with its reason; a type is added to this
 # list only with a reason someone can check, and the check below refuses an entry the code emits again.
 _RETIRED_IN_HISTORY: Dict[str, str] = {
-    "AgentHeartbeat": "its emitter left with 77-HB2 (core/event_catalog.py names it: \"AgentHeartbeat left with 77-HB2; its row stays as history\")",
-    "BalanceCorrected": "no emitter: the reactor that consumes it (background_tasks/reactor_balance_corrected.py, \"Today's emitter: NONE\") ships ahead "
+    "AgentHeartbeat": "nothing emits it since V0677 (77-HB2, 2026-11-25; core/event_catalog.py names it: \"AgentHeartbeat left with 77-HB2; "
+                      "its row stays as history\")",
+    "BalanceCorrected": "never had an emitter (none since this repository begins, 2026-08-05): the reactor that consumes it (background_tasks/reactor_balance_corrected.py, \"Today's emitter: NONE\") ships ahead "
                         "of an admin correction endpoint; the rows in a sandbox ledger are the reactor tests' own synthetic emit",
 }
 

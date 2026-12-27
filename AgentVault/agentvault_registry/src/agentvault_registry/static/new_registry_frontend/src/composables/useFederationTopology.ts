@@ -62,6 +62,7 @@ export interface PeerBundleFreshness {
 }
 
 export interface FederatedPeer {
+  display_name?: string | null
   id: number
   name: string
   base_url: string

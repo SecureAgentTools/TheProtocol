@@ -42,14 +42,14 @@ export interface PullsyncSnapshot {
 }
 
 export interface PullsyncSummary {
-  cycles_24h: number
-  pulls_200_24h: number
-  pulls_304_24h: number
-  pulls_4xx_24h: number
-  pulls_5xx_24h: number
-  pulls_timeout_24h: number
-  pulls_skipped_24h: number
-  drift_events_24h: number
+  cycles_24h: number | null
+  pulls_200_24h: number | null
+  pulls_304_24h: number | null
+  pulls_4xx_24h: number | null
+  pulls_5xx_24h: number | null
+  pulls_timeout_24h: number | null
+  pulls_skipped_24h: number | null
+  drift_events_24h: number | null
 }
 
 export interface PullsyncDbBuckets {
@@ -68,9 +68,11 @@ export interface PullsyncStatusResponse {
   worker_snapshot: PullsyncSnapshot | null
   summary: PullsyncSummary
   db_buckets: PullsyncDbBuckets
-  drift_24h_by_field: Record<string, number>
-  cycles_24h_by_registry: Record<string, number>
+  drift_24h_by_field: Record<string, number> | null
+  cycles_24h_by_registry: Record<string, number> | null
   banner: PullsyncBanner | null
+  /** what the route could not read; absent when it read everything (core/unread.py) */
+  unread?: string[]
 }
 
 export async function getPullsyncStatus(): Promise<PullsyncStatusResponse> {
@@ -90,8 +92,10 @@ export interface PullsyncEvent {
 }
 
 export interface PullsyncEventsResponse {
-  events: PullsyncEvent[]
-  total_returned: number
+  events: PullsyncEvent[] | null
+  total_returned: number | null
+  /** what the route could not read; absent when it read everything (core/unread.py) */
+  unread?: string[]
 }
 
 export async function getPullsyncEvents(opts: {

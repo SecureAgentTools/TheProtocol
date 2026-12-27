@@ -72,17 +72,13 @@ async def _resolve_phone_cap(db: AsyncSession, token: Optional[str], agent_did: 
 
 
 async def _debit(db: AsyncSession, token_id: int, amount: Decimal) -> None:
-    """Meter one unit of phone use against the L4 token budget (the exact L4 consume debit).
-    Δ-irrelevant: a counter on the capability token, pre-escrow, deny-only. No AVT moves."""
-    await db.execute(text(
-        "UPDATE agent_capability_tokens SET budget_spent = budget_spent + :a, uses = uses + 1, "
-        "status = 'active' WHERE id = :i"
-    ), {"a": amount, "i": token_id})
-    await db.execute(text(
-        "UPDATE agent_capability_tokens SET status = 'exhausted' WHERE id = :i "
-        "AND ((budget_total IS NOT NULL AND budget_spent >= budget_total) "
-        "     OR (max_uses IS NOT NULL AND uses >= max_uses))"
-    ), {"i": token_id})
+    """Meter one unit of phone use against the L4 token's budget, with the one permit debit (89-LH): refused, and nothing
+    written, where the permit or one above it cannot take it. Asked and committed before the phone does anything: the
+    debit holds the rows of the whole permit chain, and a device takes its time. An action that then fails has cost its
+    unit. No units move."""
+    if not await capmod.debit_permit(db, token_id, amount):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Capability rejected: capability_exhausted")
+    await db.commit()
 
 
 async def _audit(db: AsyncSession, session_id: str, action_type: str,
@@ -186,6 +182,7 @@ async def start_session(
     if live >= cap_conc:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail="Phone pool at capacity")
 
+    await _debit(db, cap["id"], _START_COST)   # first: a permit that cannot take it leases nothing
     backend = _backend()
     # lease an instance (mock = synthesize a handle; redroid pool would pick an idle row)
     handle = f"{backend}-{secrets.token_hex(4)}"
@@ -208,7 +205,6 @@ async def start_session(
            "aa": json.dumps(allowed_apps), "ma": max_actions, "ns": no_screenshot,
            "cur": cap.get("currency"), "capp": cur_app, "cscr": cur_screen, "exp": exp})
     await db.execute(text("UPDATE phone_pool_instances SET leased_by=:s WHERE id=:i"), {"s": sid, "i": inst.id})
-    await _debit(db, cap["id"], _START_COST)
     await _audit(db, sid, "start", None, {"backend": backend, "allowed_apps": allowed_apps}, _START_COST, "ok")
     await db.commit()
     _emit_push("PhoneSessionStarted", agent.did, {"session_id": sid, "backend": backend, "allowed_apps": allowed_apps})
@@ -296,10 +292,10 @@ async def _do_act(db, sid, agent_did, token_id, action_type, target, text_arg,
                 await _audit(db, sid, action_type, target, None, Decimal(0), "denied", why)
                 await db.commit()
                 raise HTTPException(status.HTTP_403_FORBIDDEN, detail=detail)
+    await _debit(db, token_id, _ACTION_COST)   # before the action: nothing is done that cannot be metered
     result = await driver.act(action_type, target=target, text=text_arg)
     new_app, new_screen = driver.state if hasattr(driver, "state") else (result.package, result.screen)
 
-    await _debit(db, token_id, _ACTION_COST)
     await db.execute(text(
         "UPDATE phone_sessions SET actions_used=actions_used+1, current_app=:a, current_screen=:sc, "
         "budget_spent=budget_spent+:c WHERE id=:s"
@@ -328,8 +324,8 @@ async def observe(
     driver = make_driver(s["backend"], f"{s['backend']}-restored")
     if hasattr(driver, "restore"):
         driver.restore(s.get("current_app"), s.get("current_screen"))
-    obs = await driver.observe(want_screenshot=want_shot)
     await _debit(db, cap["id"], _ACTION_COST)
+    obs = await driver.observe(want_screenshot=want_shot)
     await db.execute(text("UPDATE phone_sessions SET budget_spent=budget_spent+:c WHERE id=:s"), {"c": _ACTION_COST, "s": sid})
     await _audit(db, sid, "observe", None, {"screenshot": want_shot}, _ACTION_COST, "ok")
     await db.commit()

@@ -14,7 +14,7 @@ sandbox/prod operator onboarding uses, minus the heavy cloud-op
 container spin-up (which is 90-180s — covered separately by
 the retired `sandboxProvisionerLifecycleTest`).
 
-ALL TESTS ARE IDEMPOTENT — sentinel dev email is fixed; reruns reuse
+ALL TESTS ARE IDEMPOTENT — sentinel dev email is fixed per tester node; reruns reuse
 existing dev + application records.
 """
 from __future__ import annotations
@@ -36,13 +36,13 @@ def _decode_jwt_sub(jwt: str) -> Optional[int]:
         return None
 
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
+from agentvault_registry.api_tests.federation_suite import standing_accounts as standing
 from agentvault_registry.api_tests.federation_suite.rig import (
     FederationTestRig, AssertionResult, jwt_usable,
 )
 
 
-CANDIDATE_EMAIL = "rbac_operator_candidate@test.sandbox"
-CANDIDATE_PASSWORD = "OperatorCandidate2026!"
+CANDIDATE_EMAIL = standing.email_for("rbac_operator_candidate")
 CANDIDATE_NAME = "RBAC Operator Candidate"
 
 # Module-level cache shared across tests in this file.
@@ -92,7 +92,7 @@ async def _ensure_candidate_dev(rig: FederationTestRig, fresh: bool = False) -> 
         try:
             tok = await admin.call(
                 "adminGetDeveloperToken",
-                {"email": CANDIDATE_EMAIL, "password": CANDIDATE_PASSWORD},
+                {"email": CANDIDATE_EMAIL, "password": standing.password_for(CANDIDATE_EMAIL)},
             )
             if isinstance(tok, dict) and tok.get("access_token"):
                 jwt = tok["access_token"]
@@ -115,7 +115,7 @@ async def _ensure_candidate_dev(rig: FederationTestRig, fresh: bool = False) -> 
                     "body": {
                         "name": CANDIDATE_NAME,
                         "email": CANDIDATE_EMAIL,
-                        "password": CANDIDATE_PASSWORD,
+                        "password": standing.password_for(CANDIDATE_EMAIL),
                     },
                 },
             )
@@ -125,7 +125,7 @@ async def _ensure_candidate_dev(rig: FederationTestRig, fresh: bool = False) -> 
         # Login post-register
         tok = await admin.call(
             "adminGetDeveloperToken",
-            {"email": CANDIDATE_EMAIL, "password": CANDIDATE_PASSWORD},
+            {"email": CANDIDATE_EMAIL, "password": standing.password_for(CANDIDATE_EMAIL)},
         )
         if not isinstance(tok, dict) or not tok.get("access_token"):
             raise RuntimeError(

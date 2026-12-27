@@ -47,6 +47,12 @@ PRODUCTION_SET = {   # what the V0673 production roll's helpers apply (sync_env,
     "CHAT_SESSION_INVITES_ENABLED": "true", "DECLARED_LINKS_ENABLED": "true", "WORK_ITEMS_ENABLED": "true", "AUDIT_GRANTS_MODE": "on",
     "GUILD_ACCEPTANCE_MODE": "on", "TRACK_RECORD_SPLIT_MODE": "on", "TRUST_FOLD_MODE": "on", "GUILD_MINTS_CONTRACTS": "true",
     "ORG_AGENT_COMMISSION_ENABLED": "true", "ORG_WORKFLOWS_ENABLED": "true", "ORG_DOOR_PERMITS_ENABLED": "true", "CHAT_APPROVAL_PLANS": "on",
+    # 89-OPX: the eleven words that stand on all four production operators and that no roll list named (three are the ledger service's)
+    "OPA_ENFORCE": "true", "FUNDS_HOLD_MODE": "enforce", "TEG_FUNDS_HOLD_MODE": "enforce", "TEG_LEDGER_GATE_MODE": "enforce",
+    "CROSS_TEG_PARTNER_RULE_MODE": "enforce", "OWNER_SUSPEND_MODE": "on", "REGULATOR_WRITE_MODE": "enforce",
+    "REGULATORY_CERTIFICATES_MODE": "shadow", "PHYSICAL_PROFILES_MODE": "on", "COMPUTE_WORKLOADS_MODE": "on", "MACHINE_PROXY_MODE": "on",
+    # 89-TX: an operator takes no projection snapshot (the packages wrote it on until then)
+    "ENABLE_PROJECTION_SNAPSHOTS": "false",
 }
 
 
@@ -65,7 +71,7 @@ def _clean_env(monkeypatch):
 
 def test_the_list_is_valid_and_names_its_profiles(doc):
     assert osw.validate(doc) == []
-    assert set(doc["profiles"]) == {"production", "sandbox-parity", "sandbox-membership"}
+    assert set(doc["profiles"]) == {"production", "sandbox-parity", "sandbox-membership", "own-root"}
     assert all(p["about"].strip() for p in doc["profiles"].values())
 
 

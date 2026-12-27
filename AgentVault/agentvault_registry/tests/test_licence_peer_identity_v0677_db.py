@@ -117,8 +117,8 @@ async def _mint(monkeypatch, maker, key=KEY):
 def _mirror(monkeypatch):
     from agentvault_registry.services import contract_xframe as xf
 
-    async def _envelope(_db, row, seq):
-        return {"cid": row["id"], "seq": seq, "digest": "digest-of-" + row["id"]}
+    async def _envelope(_db, row, seq, *, agreed=False):
+        return {"cid": row["id"], "seq": seq, "digest": "digest-of-" + row["id"], "payload": {}}
 
     monkeypatch.setattr(xf, "enabled", lambda: True)
     monkeypatch.setattr(xf, "signed_envelope_for", _envelope)
@@ -257,3 +257,27 @@ async def test_contract_command_refuses_a_frame_licence_and_takes_its_frames_svi
         out = await cf.contract_command(body, peer_spiffe="spiffe://sandbox-r.theprotocol.cloud/service/registry", db=s)
     assert out["applied"] is False and out["reason"] == "shadow_mode", out
     assert unresolved == [], unresolved
+
+
+async def test_an_address_is_looked_up_as_an_address_whatever_a_peer_calls_itself(mk, monkeypatch, unresolved):
+    """V0689 89-CX: peer C's card says its registry name is another registry's address. A contract homed at that address stays
+    that registry's, and C's pull gets nothing of it."""
+    from agentvault_registry.routers import contract_federation as cf
+    from agentvault_registry.services import contract_xframe as xf
+    _mirror(monkeypatch)
+    home = "https://op-b.example"
+    op_b, peer_c = "spiffe://b.example/service/registry-op-b", "spiffe://c.example/service/registry-peer-c"
+    async with mk() as s:
+        b = _peer("op-b", "b.example", kind="cloud_operator", url=home)
+        c = _peer("peer-c", "c.example", kind="cloud_operator", url="https://peer-c.example")
+        b.spiffe_id, c.spiffe_id = op_b, peer_c
+        c.cached_registry_card = {"identity": {"registry_name": home, "trust_domain": "c.example"}}
+        s.add_all([b, c])
+        s.add(models.Contract(id="ctr_addr", client_did="did:a:client", provider_did="did:b:provider", title="op-b's",
+                              currency="SBXA", total_amount=3, status="agreed", counterparty_home_registry=home))
+        await s.commit()
+        assert await xf.resolve_peer_name(s, home, licence_ok=True) == "op-b"
+        theirs = await cf.contracts_for_peer(since_seq=0, limit=50, peer_spiffe=peer_c, db=s)
+        own = await cf.contracts_for_peer(since_seq=0, limit=50, peer_spiffe=op_b, db=s)
+    assert theirs["caller"] == "peer-c" and theirs["contracts"] == [], theirs
+    assert own["caller"] == "op-b" and [e["cid"] for e in own["contracts"]] == ["ctr_addr"], own

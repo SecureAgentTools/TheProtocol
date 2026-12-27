@@ -98,6 +98,9 @@
  "api_tests/http_road.py": {
   "_manifest_doc": "tester"
  },
+ "api_tests/second_person.py": {
+  "_client": "tester"
+ },
  "background_tasks/auto_tally.py": {
   "AutoTallyWorker._federation_cycle": "own_service"
  },
@@ -275,6 +278,7 @@
   "_sweep_device_id": "tester",
   "_sweep_mandate": "tester",
   "_sweep_schedule_id": "tester",
+  "_target_states_sandbox": "tester",
   "_template_purchase_row": "tester",
   "_two_factor_row": "tester",
   "get_sandbox_tokens": "tester",
@@ -381,7 +385,6 @@
   "_get_buy_client": "own_service"
  },
  "routers/cloud_operators.py": {
-  "list_cloud_operators": "admin_probe",
   "provision_cloud": "own_service"
  },
  "routers/collusion_admin.py": {
@@ -503,6 +506,7 @@
   "_fx_route_local_egress": "own_service",
   "_get_teg_client": "own_service",
   "_submit_attestation_run": "own_service",
+  "_two_phase_send": "own_service",
   "apply_reputation_signal": "own_service",
   "claim_rewards_proxy": "own_service",
   "create_teg_policies_batch": "own_service",
@@ -642,6 +646,9 @@
  "services/local_trust_updater.py": {
   "backfill_from_event_store": "own_service"
  },
+ "services/operator_health.py": {
+  "_get": "admin_probe"
+ },
  "services/operator_renamer.py": {
   "_phase0_quiesce": "own_service",
   "_phase6_restamp_cards": "own_service",
@@ -688,5 +695,8 @@
  },
  "routers/exchange.py": {
   "passport_place_order": "own_service"
+ },
+ "background_tasks/a2a_payment_expiry.py": {
+  "_ask_the_ledger": "own_service"
  }
 }

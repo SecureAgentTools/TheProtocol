@@ -27,7 +27,7 @@ from .core.logging import (
     setup_logging, get_logger, log_request_middleware,
     SecurityLogger, request_id_var
 )
-from .database.db_session import engine, get_db
+from .database.db_session import engine, get_db, open_session
 from .database.models import Base
 # Import the master router - OPERATION ARCHITECT'S RAZOR
 from .api.v1.api import api_router
@@ -121,7 +121,7 @@ async def lifespan(app: FastAPI):
     
     # Verify database connection (sync engine)
     try:
-        db = next(get_db())
+        db = next(open_session())
         result = db.execute(text("SELECT 1"))
         db.close()
         logger.info("database_connection_verified")
@@ -210,7 +210,7 @@ async def lifespan(app: FastAPI):
     # (ESCROW_RECONCILER_ENABLED) and DRY_RUN by default. Releases phantom locked_balance left
     # by the cross-TEG 2PC escrow path — pure-escrow agents only (skips stakers + bridge), Δ-safe.
     try:
-        await start_escrow_reconciler(settings.teg_id, get_db)
+        await start_escrow_reconciler(settings.teg_id, open_session)
     except Exception as e:
         logger.error(f"escrow_reconciler_start_failed - error: {str(e)} (continuing)")
 
@@ -253,7 +253,7 @@ async def lifespan(app: FastAPI):
             # Create Cross-TEG components
             transfer_protocol = CrossTEGTransferProtocol(
                 teg_id=settings.teg_id,
-                db_session_factory=get_db
+                db_session_factory=open_session
             )
             
             teg_client_factory = CrossTEGClientFactory()
@@ -694,7 +694,7 @@ async def health_check():
     # Database health check
     try:
         start = time.time()
-        db = next(get_db())
+        db = next(open_session())
         db.execute(text("SELECT 1"))
         db.close()
         db_latency = int((time.time() - start) * 1000)

@@ -32,6 +32,7 @@ from fastapi.testclient import TestClient
 from agentvault_registry.database import get_db
 from agentvault_registry.routers import contracts_v2 as C
 from agentvault_registry.routers import guild as G
+from agentvault_registry.services import owner_reads
 from agentvault_registry.security import (
     get_current_actor_for_read_optional, get_current_developer, get_current_developer_optional,
 )
@@ -148,8 +149,10 @@ def test_the_contracts_owned_list_is_its_own_route_and_names_the_owners_parties(
     replicas = [{"cid": "ctr_r", "home_registry": "https://asia.example", "client_did": STRANGER,
                  "provider_did": ORG_AGENT, "title": "There", "currency": "ACU", "total_amount": Decimal("4"),
                  "status": "offered", "stale": False, "updated_at": None, "released_milestones": None}]
-    db = _Db([("FROM contracts c WHERE", contracts), ("FROM contract_replicas r WHERE", replicas)]
-             + PARTY_HANDLERS)
+    # V0689 89-CS: the list picks its page and its figures from one statement over both kinds, then reads the picked rows
+    picked = [{"id": i, "replica": far, "paid": None, "held": None, "wants": None, "created_at": None} for i, far in (("ctr_1", False), ("ctr_r", True))]
+    db = _Db([("SELECT id, replica, paid, held, wants, created_at FROM w", picked), ("SELECT status, wants, currency", []),
+              ("SELECT * FROM contracts WHERE id = ANY", contracts), ("WHERE r.cid = ANY", replicas)] + PARTY_HANDLERS)
     r = _app(db, monkeypatch).get("/api/v1/contracts/v2/owned")
     assert r.status_code == 200, r.text
     items = {i["id"]: i for i in r.json()["items"]}
@@ -159,11 +162,13 @@ def test_the_contracts_owned_list_is_its_own_route_and_names_the_owners_parties(
     assert items["ctr_r"]["my_parties"] == [{"role": "provider", "agent_did": ORG_AGENT, "name": "session-code",
                                              "via": "organization", "organization_id": ORG,
                                              "organization_name": "TheProtocol Sessions"}]
-    for needle, alias in (("FROM contracts c WHERE", "c"), ("FROM contract_replicas r WHERE", "r")):
-        (sql, params), = db.statements(needle)
+    listed = db.statements("WITH w AS")
+    assert len(listed) == 2, "the page and its figures"
+    for sql, params in listed:
         assert params["dev"] == OWNER and "org.owner_id = :dev" in sql
-        assert f"{alias}.client_did = ANY(ARRAY(" in sql and f"{alias}.provider_did = ANY(ARRAY(" in sql
-        assert "EXISTS" not in sql, "no probe per row (HEAD 2862d4121: a correlated EXISTS)"
+        for alias in ("c", "r"):
+            assert f"{alias}.client_did = ANY(ARRAY(" in sql and f"{alias}.provider_did = ANY(ARRAY(" in sql
+    assert "EXISTS" not in owner_reads.owned_by_sql("c.client_did"), "no probe per row (HEAD 2862d4121: a correlated EXISTS)"
 
 
 def test_control_the_contracts_owned_list_needs_a_developer_token(monkeypatch):

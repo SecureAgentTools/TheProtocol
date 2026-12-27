@@ -813,12 +813,14 @@ useEscapeClose(showPost, () => { showPost.value = false })
 .gld-list { display: flex; flex-direction: column; gap: 0.5rem; }
 .gld-skel { height: 4.5rem; border-radius: 12px; background: linear-gradient(90deg, rgba(255,255,255,0.05), rgba(255,255,255,0.11), rgba(255,255,255,0.05)); background-size: 200% 100%; animation: gld-shim 1.3s ease-in-out infinite; }
 @keyframes gld-shim { to { background-position: -200% 0; } }
-.gld-modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.6); backdrop-filter: blur(3px); display: grid; place-items: center; z-index: 200; padding: 1rem; }
-.gld-modal { background: #0d1117; border: 1px solid rgba(251,191,36,0.25); border-radius: 16px; padding: 1.3rem; width: 100%; max-width: 460px; }
+.gld-modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.6); backdrop-filter: blur(3px); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; z-index: 200; padding: 1rem; }
+.gld-modal { background: #0d1117; border: 1px solid rgba(251,191,36,0.25); border-radius: 16px; padding: 1.3rem; width: 100%; max-width: 460px; min-width: 0; box-sizing: border-box; max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); overflow-y: auto; }
 .gld-modal h3 { margin: 0 0 0.3rem; display: flex; align-items: center; gap: 0.4rem; } .gld-modal h3 :deep(svg) { width: 1.1rem; height: 1.1rem; color: #fbbf24; }
 .gld-modal-sub { font-size: 0.78rem; opacity: 0.7; margin: 0 0 0.8rem; }
 .gld-lab { display: block; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.55; margin: 0.6rem 0 0.25rem; }
-.gld-modal-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+/* V0689 89-CL: the dialog never grows with what it holds, so a phone shows the whole form; a taller form scrolls inside it */
+.gld-modal-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.6rem; }
+.gld-modal-row .gld-in { width: 100%; box-sizing: border-box; }
 .gld-modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
 @media (prefers-reduced-motion: reduce) { .gld-skel, .spin { animation: none; } }
 </style>

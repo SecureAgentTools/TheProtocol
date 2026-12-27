@@ -37,6 +37,7 @@ the settlement's own request (_own).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import json
 import types
@@ -80,11 +81,17 @@ def hold_table(eng) -> None:
     """V0683 83-FE: the sweep's keeper reads the funds holds in every mode of the switch; an empty table (no hold binds
     anyone here, so it keeps nothing). Every test that runs the sweep over SQLite stands it up.
     V0686 86-TX: and the sweep reads the reservations of payments to another network; an empty table, too (no payment here is one:
-    test_a2a_cross_root_v0686_db.py)."""
+    test_a2a_cross_root_v0686_db.py).
+    89-LH: and it asks the living row of a verified token's payer, as the settle's claim does: the tests' payer is live, and no
+    mandate or permit stands behind a token here (the stopped payer: test_stop_89lh_db.py)."""
     with eng.begin() as c:
         c.exec_driver_sql("CREATE TABLE agent_funds_holds (id INTEGER PRIMARY KEY, purse_did TEXT, mode TEXT, "
                           "released_at TIMESTAMP, teg_released_at TIMESTAMP)")
-        c.exec_driver_sql("CREATE TABLE cross_root_reservations (id TEXT PRIMARY KEY, act TEXT)")
+        c.exec_driver_sql("CREATE TABLE cross_root_reservations (id TEXT PRIMARY KEY, act TEXT, reference TEXT, state TEXT, reason TEXT)")
+        c.exec_driver_sql("CREATE TABLE agents (did TEXT PRIMARY KEY, status TEXT, enforcement_status TEXT)")
+        c.exec_driver_sql("CREATE TABLE liability_mandates (id TEXT PRIMARY KEY, status TEXT)")
+        c.exec_driver_sql("CREATE TABLE agent_capability_tokens (id INTEGER PRIMARY KEY, status TEXT, issuer_agent_did TEXT)")
+        c.exec_driver_sql(f"INSERT INTO agents VALUES ('{PAYER}', 'active', 'active')")
 
 
 # ── an async session over SQLite, so the sweep's own SQL decides ───────────────────────────────────────────────────
@@ -92,6 +99,10 @@ def hold_table(eng) -> None:
 class _Db:
     def __init__(self, conn):
         self.conn = conn
+
+    @contextlib.asynccontextmanager
+    async def begin_nested(self):
+        yield self
 
     async def __aenter__(self):
         return self
@@ -104,6 +115,9 @@ class _Db:
 
     async def commit(self):
         self.conn.commit()
+
+    async def rollback(self):
+        self.conn.rollback()
 
 
 LOCAL = set()   # payees on this registry (the test's agents table); every other payee is remote
@@ -318,7 +332,7 @@ def _background(monkeypatch, *, status, body, key=None):
     async def _remote(db, did):
         return False
     client = _Client(body)
-    auth = types.SimpleNamespace(id="tok-1", caller_did=PAYER, target_agent_did=PAYEE, amount=Decimal("2"),
+    auth = types.SimpleNamespace(purse_did=None, id="tok-1", caller_did=PAYER, target_agent_did=PAYEE, amount=Decimal("2"),
                                  status=status, settlement_tx_id=None, settled_at=None, task_id=None)
     monkeypatch.setattr(helpers, "dispatch_webhook_for_agents", _dispatch)
     monkeypatch.setattr(a2a, "_get_settle_client", lambda: client)
@@ -346,7 +360,7 @@ def test_settle_keys_its_transfer_with_a_key_only_the_tokens_holders_can_derive(
     def _process(**kw):
         handed.append(kw)
         return asyncio.sleep(0)
-    auth = types.SimpleNamespace(id="tok-1", caller_did=PAYER, target_agent_did=PAYEE, amount=Decimal("2"),
+    auth = types.SimpleNamespace(purse_did=None, id="tok-1", caller_did=PAYER, target_agent_did=PAYEE, amount=Decimal("2"),
                                  status="consumed", token_hash=a2a._hash_token("apt_" + "ab" * 32), contract_id=None,
                                  task_id=None, settlement_tx_id=None)
 

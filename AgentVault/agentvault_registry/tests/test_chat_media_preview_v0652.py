@@ -336,7 +336,7 @@ def test_the_router_grounds_a_media_card_before_any_send(monkeypatch):
         seen["inserted"] = card
         raise RuntimeError("stop")
 
-    async def _relay(db, conv, my_row, actor, kind, body, card, client_ref):
+    async def _relay(db, conv, my_row, actor, kind, body, card, client_ref, reply_to=None):
         seen["relayed"] = card
         return {"relayed": True}
     monkeypatch.setattr(cs, "_rate_gate", _gate)

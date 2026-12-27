@@ -35,6 +35,7 @@ from agentvault_registry.core.prom_self import sel  # this registry's own series
 from fastapi import APIRouter, Depends, HTTPException, Query, Security
 
 from .. import models, security
+from ..core import unread
 from ..background_tasks.supply_auditor import get_last_cycle_stats
 from ..es_ssl_helper import get_httpx_verify
 
@@ -58,18 +59,8 @@ _STATUS_CACHE_TTL_SEC = 5.0
 # Prometheus helpers
 # ---------------------------------------------------------------------------
 
-async def _prom_instant(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
-    try:
-        r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query}, timeout=4.0)
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        if data.get("status") != "success":
-            return []
-        return data.get("data", {}).get("result", []) or []
-    except Exception as e:
-        logger.debug(f"[SupplyAuditorAdmin] prom query failed: {e}")
-        return []
+async def _prom_instant(client: httpx.AsyncClient, query: str) -> Optional[List[Dict[str, Any]]]:
+    return await unread.prom_instant(client, PROMETHEUS_URL, query)
 
 
 def _sum_by(result: List[Dict[str, Any]], label: str) -> Dict[str, float]:
@@ -162,21 +153,11 @@ async def _fetch_cross_frame_audit_live(client: httpx.AsyncClient) -> Optional[D
         return None
 
 
-async def _es_fetch_breaches(client: httpx.AsyncClient, limit: int) -> List[Dict[str, Any]]:
+async def _es_fetch_breaches(client: httpx.AsyncClient, limit: int) -> Optional[List[Dict[str, Any]]]:
     headers = {"X-Internal-Key": EVENT_STORE_INTERNAL_KEY} if EVENT_STORE_INTERNAL_KEY else {}
-    try:
-        r = await client.get(
-            f"{EVENT_STORE_URL}/api/v1/events/",
-            params={"event_type": "SupplyInvariantBreach", "limit": limit},
-            headers=headers,
-            timeout=4.0,
-        )
-        if r.status_code != 200:
-            return []
-        return r.json() or []
-    except Exception as e:
-        logger.debug(f"[SupplyAuditorAdmin] EventStore breach fetch failed: {e}")
-        return []
+    return await unread.event_list(client, f"{EVENT_STORE_URL}/api/v1/events/",
+                                   params={"event_type": "SupplyInvariantBreach", "limit": limit},
+                                   headers=headers, timeout=4.0)
 
 
 def _flatten_breach(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -221,64 +202,76 @@ async def _build_status() -> Dict[str, Any]:
             _fetch_supply_audit_live(client),
         )
 
-    cycles_by_registry  = _sum_by(cycles, "registry_id")
-    breach_by_registry  = _sum_by(breaches, "registry_id")
-    delta_by_registry   = _max_by(last_delta, "registry_id")
-    supply_by_registry  = _max_by(net_supply, "registry_id")
-    circ_by_registry    = _max_by(circulating, "registry_id")
+    # None: that query was not answered, and everything counted from it is null. A delta that was not read is never 0
+    cycles_by_registry  = unread.when_read(cycles, _sum_by, "registry_id")
+    breach_by_registry  = unread.when_read(breaches, _sum_by, "registry_id")
+    delta_by_registry   = unread.when_read(last_delta, _max_by, "registry_id")
+    supply_by_registry  = unread.when_read(net_supply, _max_by, "registry_id")
+    circ_by_registry    = unread.when_read(circulating, _max_by, "registry_id")
 
     # Group errors_by_registry (sum across reasons).
-    errors_by_registry: Dict[str, float] = {}
-    errors_by_reason: Dict[str, float] = {}
-    for s in errs:
-        labels = s.get("metric", {})
-        v = s.get("value")
-        try:
-            val = float(v[1])
-        except (TypeError, ValueError, IndexError):
-            continue
-        rid = labels.get("registry_id") or "_"
-        rsn = labels.get("reason") or "_"
-        errors_by_registry[rid] = errors_by_registry.get(rid, 0.0) + val
-        errors_by_reason[rsn] = errors_by_reason.get(rsn, 0.0) + val
+    errors_by_registry: Optional[Dict[str, float]] = None
+    errors_by_reason: Optional[Dict[str, float]] = None
+    if errs is not None:
+        errors_by_registry, errors_by_reason = {}, {}
+        for s in errs:
+            labels = s.get("metric", {})
+            v = s.get("value")
+            try:
+                val = float(v[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            rid = labels.get("registry_id") or "_"
+            rsn = labels.get("reason") or "_"
+            errors_by_registry[rid] = errors_by_registry.get(rid, 0.0) + val
+            errors_by_reason[rsn] = errors_by_reason.get(rsn, 0.0) + val
 
-    registries = (
-        set(cycles_by_registry) | set(breach_by_registry) | set(errors_by_registry)
-        | set(delta_by_registry) | set(supply_by_registry) | set(circ_by_registry)
-    )
-    registries = {r for r in registries if r and r != "_"}
+    rollups = (cycles_by_registry, breach_by_registry, errors_by_registry,
+               delta_by_registry, supply_by_registry, circ_by_registry)
+    registries = unread.keys_of(*rollups)
 
-    per_registry: List[Dict[str, Any]] = []
-    for rid in sorted(registries):
-        per_registry.append({
-            "registry_id": rid,
-            "cycles_24h": int(cycles_by_registry.get(rid, 0)),
-            "breaches_24h": int(breach_by_registry.get(rid, 0)),
-            "errors_24h": int(errors_by_registry.get(rid, 0)),
-            "last_delta": delta_by_registry.get(rid),
-            "net_supply": supply_by_registry.get(rid),
-            "total_circulating": circ_by_registry.get(rid),
-            "healthy": breach_by_registry.get(rid, 0) == 0 and delta_by_registry.get(rid, 0) == 0,
-        })
+    per_registry: Optional[List[Dict[str, Any]]] = None
+    if registries is not None:
+        per_registry = []
+        for rid in sorted(r for r in registries if r and r != "_"):
+            breached = unread.total(breach_by_registry, lambda k: k == rid)
+            delta = (delta_by_registry or {}).get(rid)
+            # healthy takes both reads: without a delta, or without the breach count, there is no verdict
+            per_registry.append({
+                "registry_id": rid,
+                "cycles_24h": unread.total(cycles_by_registry, lambda k: k == rid),
+                "breaches_24h": breached,
+                "errors_24h": unread.total(errors_by_registry, lambda k: k == rid),
+                "last_delta": delta,
+                "net_supply": (supply_by_registry or {}).get(rid),
+                "total_circulating": (circ_by_registry or {}).get(rid),
+                "healthy": None if delta is None or breached is None else breached == 0 and delta == 0,
+            })
 
-    return {
+    # This registry's own recorded cycle. Before the first audit succeeds its figures are placeholders, not readings
+    local = get_last_cycle_stats()
+    if not local.get("last_audit_iso"):
+        for key in ("delta", "net_supply", "total_circulating", "tokens_issued", "tokens_destroyed", "tokens_fees"):
+            local[key] = None
+
+    return unread.named({
         "summary": {
-            "cycles_24h": int(sum(cycles_by_registry.values())),
-            "breaches_24h": int(sum(breach_by_registry.values())),
-            "errors_24h": int(sum(errors_by_registry.values())),
-            "registries_reporting": len(per_registry),
+            "cycles_24h": unread.total(cycles_by_registry),
+            "breaches_24h": unread.total(breach_by_registry),
+            "errors_24h": unread.total(errors_by_registry),
+            "registries_reporting": None if any(r is None for r in rollups) else len(per_registry),
             # Live ground-truth from EventStore /supply-audit (may be None if ES unreachable):
             "live_status": (live or {}).get("status"),
             "live_delta": (live or {}).get("delta"),
             "live_net_supply": (live or {}).get("net_supply"),
             "live_total_circulating": (live or {}).get("total_circulating"),
         },
-        "errors_by_reason": {k: int(v) for k, v in errors_by_reason.items()},
+        "errors_by_reason": None if errors_by_reason is None else {k: int(v) for k, v in errors_by_reason.items()},
         "per_registry": per_registry,
         "live_audit": live,                          # Full EventStore payload for the modal Live tab
-        "local_last_cycle": get_last_cycle_stats(),  # This registry's most-recent recorded cycle
+        "local_last_cycle": local,                   # This registry's most-recent recorded cycle
         "snapshot_iso": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    }
+    }, prometheus=[cycles, breaches, errs, last_delta, net_supply, circulating], event_store=[live])
 
 
 # ---------------------------------------------------------------------------
@@ -308,13 +301,13 @@ async def events_endpoint(
     """SupplyInvariantBreach event feed (rare in healthy steady state)."""
     async with httpx.AsyncClient(timeout=6.0, verify=get_httpx_verify()) as client:  # §SOVKIT T5: the store's TLS context
         raw = await _es_fetch_breaches(client, limit)
-    events = [_flatten_breach(r) for r in raw]
-    events.sort(key=lambda e: e.get("timestamp") or "", reverse=True)
-    return {
-        "events": events[:limit],
-        "total_returned": min(len(events), limit),
+    events = unread.when_read(raw, lambda rows: sorted((_flatten_breach(r) for r in rows),
+                                                       key=lambda e: e.get("timestamp") or "", reverse=True))
+    return unread.named({
+        "events": None if events is None else events[:limit],
+        "total_returned": None if events is None else min(len(events), limit),
         "filters_applied": {"limit": limit},
-    }
+    }, event_store=[raw])
 
 
 @router.get("/cross-frame-audit")

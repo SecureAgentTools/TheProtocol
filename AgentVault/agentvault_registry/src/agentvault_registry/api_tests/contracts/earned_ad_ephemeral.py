@@ -512,6 +512,12 @@ def _drained(row: Optional[Dict[str, Any]]) -> bool:
         row.get("fail_reason") or "").lower()
 
 
+def _failed_unnamed(row: Optional[Dict[str, Any]]) -> bool:
+    """Whether a payout row carries the TEG's unnamed refusal. An account emptied between the TEG's first look and its look under the row lock is answered with
+    these words, and so is any other failure of the move: the words alone never say "drained"."""
+    return bool(row) and not row.get("healthy") and "fee_collector distribute failed" in str(row.get("fail_reason") or "").lower()
+
+
 async def _pay_a_fee(rpc: Any, parse: Any, bag: Any, t: Any, dev: Dict[str, Any], ag: Dict[str, Any],
                      tag: str, ag2: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """§MCPTEST30 (V0651, tester batch 3 item 3, Guild order gwo_5b6bc38b2e17c317754d6e29): a fresh pair's fee account
@@ -614,11 +620,16 @@ async def lifecycle_earn_ephemeral_value(rpc: Any, parse: Any, bag: Any, outcome
             if ok:
                 ended = "paid"
                 break
-            if not _drained(outcomes.get(effect_name(DISTRIBUTE))):
+            row = outcomes.get(effect_name(DISTRIBUTE))
+            unnamed = _failed_unnamed(row)
+            if not (_drained(row) or unnamed):
                 ended = "refused"              # refused for another reason: the row says which, and stays red
                 break
-            drained += 1                       # drawn on between the run's fee and its payout: pay again
             now = await _fee_held(bag, parse)
+            if unnamed and (now is None or now >= FEE_UNIT):
+                ended = "refused"              # the unnamed refusal counts as a draw only when the account read right after it is short
+                break
+            drained += 1                       # drawn on between the run's fee and its payout: pay again
             reads.append(now)
             if now is not None and now >= FEE_UNIT:
                 enough += 1
@@ -648,5 +659,5 @@ async def lifecycle_earn_ephemeral_value(rpc: Any, parse: Any, bag: Any, outcome
 LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "earn_ephemeral_licences", "runner": lifecycle_earn_ephemeral_licences},
     {"name": "earn_ephemeral_peers", "runner": lifecycle_earn_ephemeral_peers},
-    {"name": "earn_ephemeral_value", "runner": lifecycle_earn_ephemeral_value},
+    {"name": "earn_ephemeral_value", "makes": True, "runner": lifecycle_earn_ephemeral_value},
 ]

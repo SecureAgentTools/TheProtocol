@@ -287,27 +287,78 @@ async def _status(rpc: Any, parse: Any, jwt: str) -> Tuple[bool, Dict[str, Any],
     return bool(ok), inner if isinstance(inner, dict) else {}, str(code)
 
 
-async def _invite_code(bag: Any, parse: Any, outcomes: Dict[str, dict]) -> None:
-    tool = "theprotocol_revokeInviteCode"
-    note = "MCP tester: generated to be revoked"
+CODE_STAND_IN = "<invite code>"
 
-    def _one_code(a: Dict[str, Any]) -> Optional[str]:
-        codes = a.get("codes") if isinstance(a.get("codes"), list) else []
-        if len(codes) == 1 and isinstance(codes[0], dict) and codes[0].get("code"):
-            return None if codes[0].get("note") in (None, note) else f"the code's note reads {codes[0].get('note')!r}"
-        return f"the answer carries {len(codes)} codes, not the one asked for"
-    ok, ans = await effect(bag, parse, "theprotocol_generateInviteCodes", {"count": 1, "note": note}, outcomes,
-                           check=_one_code)
-    codes = ans.get("codes") if isinstance(ans, dict) and isinstance(ans.get("codes"), list) else []
-    first = codes[0] if codes else None
-    value = (first.get("code") if isinstance(first, dict) else first) if first else None
-    if not isinstance(value, str) or not value:
+
+def _without_codes(v: Any, codes: List[str]) -> Any:
+    """89-MT5: an invitation's code never stays in a row, wherever an answer or a refusal repeats it."""
+    if isinstance(v, str):
+        for code in codes:
+            v = v.replace(code, CODE_STAND_IN)
+        return v
+    if isinstance(v, dict):
+        return {k: _without_codes(x, codes) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_without_codes(x, codes) for x in v]
+    return v
+
+
+def _new_invite_fault(a: Dict[str, Any], note: str) -> Optional[str]:
+    """One single-use code with the run's note, unused, granting nothing: what was asked for and no more."""
+    codes = a.get("codes") if isinstance(a.get("codes"), list) else []
+    if len(codes) != 1 or a.get("count") != 1 or not isinstance(codes[0], dict) or not codes[0].get("code"):
+        return f"the answer carries {len(codes)} codes and count={a.get('count')!r}, not the one asked for"
+    want = {"note": note, "status": "active", "use_count": 0, "max_uses": 1, "grants_admin": False, "admin_flags": []}
+    wrong = [f"{k}={codes[0].get(k)!r} (expected {v!r})" for k, v in want.items() if codes[0].get(k) != v]
+    return f"the new code reads {', '.join(wrong)}" if wrong else None
+
+
+async def _listed_as(bag: Any, parse: Any, code: str) -> Optional[List[Dict[str, Any]]]:
+    """The list's entries for this code; None when the list cannot be read. It is newest first, so a code made a
+    moment ago stands on its first page."""
+    ok, ans, _status = await _admin_read(bag, parse, "theprotocol_getInviteCodes", {"limit": 500})
+    rows = ans.get("invite_codes") if ok else None
+    if not isinstance(rows, list):
+        return None
+    return [r for r in rows if isinstance(r, dict) and r.get("code") == code]
+
+
+async def _invite_code(bag: Any, parse: Any, outcomes: Dict[str, dict]) -> None:
+    make, tool = "theprotocol_generateInviteCodes", "theprotocol_revokeInviteCode"
+    note = "MCP tester: generated to be revoked"
+    ok, ans = await effect(bag, parse, make, {"count": 1, "note": note}, outcomes,
+                           check=lambda a: _new_invite_fault(a, note))
+    entries = ans.get("codes") if isinstance(ans, dict) and isinstance(ans.get("codes"), list) else []
+    values = [v for v in ((e.get("code") if isinstance(e, dict) else e) for e in entries) if isinstance(v, str) and v]
+    row = outcomes.get(effect_name(make))
+    if row is not None and row.get("result_excerpt"):
+        row["result_excerpt"] = lc().result_excerpt(ans, shape_only=True)      # the shape, also when the row fails
+    if not values:
         effect_unmeasured(outcomes, tool, "no invite code of the run's own could be generated")
         return
-    ok, _ = await effect(bag, parse, tool, {"code": value}, outcomes)
-    if ok:
-        await refusal_step(bag.rpc_admin, parse, tool, ADMIN, {"code": value}, bag.developer_jwt, outcomes,
-                           "a code already revoked", codes=(404,), text="not found")
+    value = values[0]
+    try:
+        if _passed(outcomes, make):
+            listed = await _listed_as(bag, parse, value)
+            if listed is None:
+                _bug(outcomes, make, "the list of invite codes could not be read after one was made")
+            elif len(listed) != 1 or listed[0].get("status") != "active" or listed[0].get("note") != note:
+                _bug(outcomes, make, f"the list holds the new code {len(listed)} times" + (
+                    f", reading status={listed[0].get('status')!r} note={listed[0].get('note')!r}" if listed else ""))
+        ok, _ = await effect(bag, parse, tool, {"code": value}, outcomes)
+        if ok:
+            listed = await _listed_as(bag, parse, value)
+            if listed is None:
+                _bug(outcomes, tool, "the list of invite codes could not be read after the revoke")
+            elif listed:
+                _bug(outcomes, tool, "the revoked code is still listed")
+            await refusal_step(bag.rpc_admin, parse, tool, ADMIN, {"code": value}, bag.developer_jwt, outcomes,
+                               "a code already revoked", codes=(404,), text="not found")
+    finally:
+        for extra in values[1:]:                        # more than the one asked for is red above, and cleared here
+            await bag.rpc_admin(tool, {"code": extra}, jwt=bag.developer_jwt, timeout=20)
+        for name, kept in list(outcomes.items()):
+            outcomes[name] = _without_codes(kept, values)
 
 
 async def lifecycle_earn_flare(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
@@ -387,6 +438,6 @@ async def _flare_steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]
 
 
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "earn_developer_admin", "runner": lifecycle_earn_developer_admin, "needs": ("target_db",)},
-    {"name": "earn_flare", "runner": lifecycle_earn_flare},
+    {"name": "earn_developer_admin", "makes": True, "runner": lifecycle_earn_developer_admin, "needs": ("target_db",)},
+    {"name": "earn_flare", "makes": True, "runner": lifecycle_earn_flare},
 ]

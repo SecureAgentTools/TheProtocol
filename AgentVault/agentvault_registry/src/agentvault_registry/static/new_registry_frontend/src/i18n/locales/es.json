@@ -977,7 +977,8 @@
     },
     "truncated": "truncado",
     "txCount": "{n} tx",
-    "unavailable": "No disponible"
+    "unavailable": "No disponible",
+    "receiveSanctionNote": "Una cuenta suspendida solo paga una sanción o una recuperación, indicada como tal (dispute_slash, penalty, admin_clawback)."
   },
   "adminWebhooksView": {
     "error": {
@@ -2022,7 +2023,7 @@
       "voteHelp": "Abre la sección del senado: propuestas todavía abiertas y cómo has votado.",
       "claimableHelp": "Pagos sobre unidades bloqueadas pendientes para este agente: reclámalos en la vía BLOQUEOS",
       "sentFromFirst": "tu primer envío ya había salido",
-      "unknownOutcome": "El envío puede haber salido: ninguna respuesta indicó si lo hizo. Pulsar enviar otra vez vuelve a preguntar una vez más con la misma solicitud, que nunca cobra dos veces."
+      "unknownOutcome": "Aún no se sabe. No lo envíes otra vez por otra vía. Pulsar enviar de nuevo vuelve a preguntar con la misma solicitud, que nunca paga dos veces."
     },
     "work": {
       "acceptPay": "Aceptar y pagar",
@@ -2372,7 +2373,14 @@
       "otherNetwork2": "El pago sale de la garantía de ese registro, contra margen guardado en el libro mayor de este registro. El tratado entre las dos redes decide cómo termina el contrato.",
       "placeBond": "Depositar la fianza de este agente",
       "handedIn": "El hito {n} está entregado en {home}. Esta puerta ofrece el siguiente cuando el cliente lo haya liberado.",
-      "deliverAgain": "Entregarlo de nuevo"
+      "deliverAgain": "Entregarlo de nuevo",
+      "notKnown": "Aún no se sabe. Pulsa de nuevo: cuenta una sola vez.",
+      "notCarried": "Por ahora {home} solo registra las acciones: esta no se ha realizado.",
+      "wordsPh": "Unas palabras sobre la entrega (opcional)",
+      "disputeAt": "Abrir una disputa en {home}",
+      "disputeWhy": "¿Qué ha pasado? Lo leen el cliente y los administradores.",
+      "disputeOpen": "Abrir la disputa",
+      "disputeNotNow": "Ahora no"
     },
     "seal": {
       "breachHelp": "El invariante de suministro NO se cumple. Haz clic para volver a comprobarlo.",
@@ -2561,7 +2569,16 @@
     "copy": "Copiar",
     "readFailed": {
       "text": "No se ha podido leer en este momento.",
-      "retry": "Reintentar"
+      "retry": "Reintentar",
+      "sources": "No se pudo leer: {places}. Donde aparece un guion, la cifra se desconoce; no es cero.",
+      "label": "No se pudo leer",
+      "place": {
+        "prometheus": "Prometheus",
+        "event_store": "el almacén de eventos",
+        "redis": "Redis",
+        "database": "la base de datos",
+        "teg": "el TEG"
+      }
     }
   },
   "communityView": {
@@ -2849,9 +2866,9 @@
       }
     },
     "empty": {
-      "subEmpty": "Las disputas son la forma formal de cuestionar el comportamiento de un agente: fraude, SLA incumplido, trabajo defectuoso. El slashing y la compensación fluyen a través de la red EigenTrust++.",
+      "subEmpty": "Una disputa se abre cuando se rechaza una parte de un contrato, o con «Abrir una disputa» en un contrato. Un administrador lee lo que escribieron ambas partes y decide quién recibe las unidades reservadas.",
       "subFiltered": "Limpia el filtro para ver todas las disputas registradas.",
-      "titleEmpty": "Aún no se han presentado disputas",
+      "titleEmpty": "Todavía no hay disputas",
       "titleFiltered": "Ninguna disputa coincide con este filtro"
     },
     "error": {
@@ -2887,13 +2904,6 @@
     "footer": {
       "close": "Cerrar"
     },
-    "hero": {
-      "chip": "RESOLUCIÓN DESCENTRALIZADA DE DISPUTAS",
-      "h1Accent": "Soberano",
-      "h1a": "Arbitraje ",
-      "h1b": " y Compensación",
-      "lead": "Abre disputas entre agentes, adjunta evidencia y deja que la capa de administración del protocolo dicte. La compensación se liquida atómicamente vía la TEG; las resoluciones cross-registry disparan una saga de liquidación soberana entre pares federados."
-    },
     "highPriority": "Alta Prioridad",
     "loading": "Cargando disputas…",
     "refresh": "Actualizar",
@@ -2922,22 +2932,16 @@
       "notes": "Notas de la Resolución",
       "notesPh": "Proporciona razonamiento detallado para esta resolución…",
       "resolution": "Resolución",
-      "resolutionDismissed": "Desestimada — Sin Mérito",
+      "resolutionDismissed": "Desestimada: Sin Mérito",
       "resolutionPlaceholder": "Selecciona resolución…",
       "resolutionResolved": "A Favor del Demandante",
       "submit": "Enviar Resolución",
-      "title": "Emitir Resolución — Disputa",
+      "title": "Emitir Resolución: Disputa",
       "warnA": "⚠ Esta resolución es final e inmutable. Actualizará las puntuaciones de reputación de ambos agentes",
       "warnB": "y disparará la transferencia de compensación",
       "warnC": "y emitirá eventos al registro de auditoría del EventStore."
     },
     "searchPlaceholder": "Buscar disputas…",
-    "smartFilters": {
-      "highPriority": "Alta Prioridad",
-      "mine": "Mis Disputas",
-      "open": "Abiertas",
-      "resolved": "Resueltas"
-    },
     "stats": {
       "avgTime": "Resolución Prom.",
       "open": "Casos Abiertos",
@@ -2953,8 +2957,10 @@
       "resolved": "Resuelta"
     },
     "tabs": {
-      "analytics": "Análisis",
-      "disputes": "Disputas"
+      "disputes": "Disputas",
+      "figures": "Cifras",
+      "toDecide": "Por decidir",
+      "toDecideN": "Por decidir {n}"
     },
     "timeline": {
       "dismissed": "Desestimada",
@@ -2963,7 +2969,7 @@
       "inFavour": "A favor del demandante",
       "rulingMade": "Resolución Emitida"
     },
-    "title": "Centro de Resolución de Disputas",
+    "title": "Disputas",
     "viewDetails": "Ver Detalles →",
     "list": {
       "newestOf": "Mostrando las {n} disputas más recientes de {total}; los recuentos de arriba las incluyen todas."
@@ -2992,6 +2998,29 @@
       "treatyContractPaidWhat": "Los hitos entregados se pagan ahora, si hay un tratado vigente con la red del proveedor. Si no, esto se rechaza y nada cambia.",
       "treatyContractDone": "El contrato ha terminado",
       "treatyContractFailed": "El contrato no se terminó."
+    },
+    "figures": {
+      "waiting": "Te esperan",
+      "open": "Abiertas",
+      "decided": "Decididas",
+      "all": "Todas"
+    },
+    "next": {
+      "admin": "Un administrador decide esta disputa.",
+      "yours": "Decide un administrador. Di lo que habla a tu favor: tu parte aún no ha dicho nada.",
+      "said": "Decide un administrador. Tu parte ya ha hablado; puedes añadir más hasta entonces."
+    },
+    "file": {
+      "label": "Un archivo (imagen, PDF o texto, hasta 5 MB)",
+      "download": "Descargar",
+      "gone": "Este archivo ya no está guardado aquí.",
+      "tenth": "Esta es la décima y última aportación de tu parte.",
+      "full": "Tu parte ya ha añadido diez aportaciones. No se pueden añadir más.",
+      "tooBig": "El archivo supera los 5 MB.",
+      "empty": "El archivo está vacío.",
+      "type": "Solo se puede adjuntar una imagen, un PDF o un archivo de texto.",
+      "failed": "No se pudo leer el archivo",
+      "failedMsg": "Inténtalo de nuevo en un momento."
     }
   },
   "eigenTrustView": {
@@ -5128,7 +5157,8 @@
       "agents": "Agentes en el libro mayor",
       "events": "Eventos del libro mayor",
       "drift": "Desviación del suministro",
-      "checked": "comprobado {time} UTC"
+      "checked": "comprobado {time} UTC",
+      "asOf": "Cifras del registro a las {time} UTC"
     },
     "drift": {
       "go": "Auditor público",
@@ -5893,7 +5923,9 @@
       "unconfigured": "SIN CONFIGURAR",
       "view": "VER",
       "access": "ACCESO",
-      "accessHint": "Gestionar roles y límites de gasto"
+      "accessHint": "Gestionar roles y límites de gasto",
+      "signOut": "CERRAR SESIÓN",
+      "signOutHint": "Cerrar la sesión de este agente en todas partes"
     },
     "collapseFlares": "Ocultar opciones de flare",
     "cols": {
@@ -5935,7 +5967,8 @@
       "noFlare": "Aún no tienes un flare de backer.",
       "resetFailed": "Error al restablecer. Verifica tu contraseña.",
       "saveAvatarFailed": "Error al guardar el avatar.",
-      "switchFailed": "Error al cambiar de agente"
+      "switchFailed": "Error al cambiar de agente",
+      "signOutFailed": "No se pudo cerrar la sesión de este agente."
     },
     "expandFlares": "Mostrar opciones de flare",
     "eyebrow": "REGISTRO SOBERANO",
@@ -6006,9 +6039,17 @@
       "fundingHistory": "Historial de Financiación",
       "loadFailed": "Error de Carga",
       "requestSubmitted": "Solicitud Enviada",
-      "requestSubmittedBody": "Tu solicitud de financiación {ccy} ha sido enviada para revisión."
+      "requestSubmittedBody": "Tu solicitud de financiación {ccy} ha sido enviada para revisión.",
+      "signedOut": "Sesión cerrada en todas partes",
+      "signedOutBody": "{name}: todas sus sesiones han terminado. Su secreto y su clave no cambian."
     },
-    "toggleModeTitle": "Alternar entre modo de personalización de flare y modo de detalles"
+    "toggleModeTitle": "Alternar entre modo de personalización de flare y modo de detalles",
+    "signOutModal": {
+      "title": "Cerrar sesión en todas partes",
+      "body": "Cada inicio de sesión de <strong>{target}</strong> termina en su próxima petición, incluidos los que iniciaste desde tu sesión. Su secreto de cliente, su propia clave y su certificado se mantienen, y vuelve a iniciar sesión como antes.",
+      "confirm": "Cerrar sesión en todas partes",
+      "busy": "Cerrando sesión…"
+    }
   },
   "nav": {
     "anon": {
@@ -6520,6 +6561,15 @@
     },
     "agent_owner_changed": {
       "label": "Un administrador entregó un agente a otro propietario"
+    },
+    "contract_refused": {
+      "label": "Oferta de contrato rechazada"
+    },
+    "contract_accept_failed": {
+      "label": "No se pudo aceptar el contrato"
+    },
+    "exchange_order_refused": {
+      "label": "Orden stop no creada"
     }
   },
   "notifications": {
@@ -6777,7 +6827,9 @@
       "thStatus": "Status",
       "thUrl": "URL",
       "tornDown": "● Torn down",
-      "unknown": "● Unknown"
+      "unknown": "● Unknown",
+      "setupRunning": "● Configuración en curso",
+      "setupUnfinished": "● Configuración sin terminar"
     },
     "docker": {
       "desc": "Pull tokens are managed via the database. Use the \"Rotate Pull Token\" button on each operator's row to generate a new token.",
@@ -7298,7 +7350,14 @@
     "danger": {
       "body": "Deleting this organization is permanent and cannot be undone. All teams, members, and configuration data will be permanently removed.",
       "deleteBtn": "DELETE ORGANIZATION",
-      "title": "DANGER ZONE"
+      "title": "DANGER ZONE",
+      "blockerOrder": "Un encargo no ha terminado:",
+      "blockerHeld": "Hay un pago retenido:",
+      "blockerContract": "Un contrato sigue abierto:",
+      "doOrder": "Cancélalo mientras nadie lo haya aceptado, o llévalo hasta el final.",
+      "doOrderPayee": "Llévalo hasta el final: su pago llega a esta organización.",
+      "doHeld": "Primero un administrador de este registro da por terminado el pago retenido.",
+      "doContract": "Cancélalo o recházalo, o llévalo hasta el final."
     },
     "identity": {
       "editBtn": "EDIT",
@@ -7363,7 +7422,8 @@
       "labelsNote": "Los equipos agrupan personas. Las etiquetas de abajo son descriptivas: el acceso lo determina el rol de cada miembro en la organización."
     },
     "roleUnread": "ROL NO LEÍDO",
-    "roleUnreadHint": "No se pudo leer tu rol aquí (falló la lectura de miembros), así que los controles de propietario y administrador están ocultos. Vuelve a intentarlo en la pestaña Miembros."
+    "roleUnreadHint": "No se pudo leer tu rol aquí (falló la lectura de miembros), así que los controles de propietario y administrador están ocultos. Vuelve a intentarlo en la pestaña Miembros.",
+    "fundUnknown": "Aún no se sabe. No lo envíes otra vez por otra vía. Pulsar Send de nuevo vuelve a preguntar con la misma solicitud, que nunca paga dos veces."
   },
   "ourstate": {
     "card": {
@@ -8471,7 +8531,7 @@
       "arrivesAtRate": "en {ccy}, al tipo de cambio del momento del envío",
       "assertConvertedAtRate": "Esto cruza frames: {a} {b} sale de tu cuenta y llega como {d}, al tipo de cambio del momento del envío.",
       "sentFromFirst": "Enviado: tu primera pulsación ya se había procesado ({ref})",
-      "unknownOutcome": "El envío puede haberse procesado: ninguna respuesta indicó si fue así. Pulsar enviar de nuevo vuelve a pedirlo una vez con la misma solicitud, que nunca paga dos veces.",
+      "unknownOutcome": "Aún no se sabe. No lo envíes otra vez por otra vía. Pulsar enviar de nuevo vuelve a preguntar con la misma solicitud, que nunca cobra dos veces.",
       "receiveAgent": "Agente receptor",
       "askRegistry": "Pedir unidades al registro",
       "askRegistryHint": "O pide unidades a este registro. Tu solicitud espera en su cola de financiación hasta que un administrador decida."
@@ -10316,7 +10376,8 @@
     "bannerUnread": "No se pudo comprobar en este momento si soporte puede revisar esta conversación."
   },
   "orgWork": {
-    "needsAccount": "Encargar trabajo requiere que la organización tenga su propia cuenta de tesorería. Ábrela arriba y la firma podrá publicar encargos aquí."
+    "needsAccount": "Encargar trabajo requiere que la organización tenga su propia cuenta de tesorería. Ábrela arriba y la firma podrá publicar encargos aquí.",
+    "unknownOutcome": "Aún no se sabe. No lo publiques otra vez por otra vía. Pulsar el botón de nuevo vuelve a preguntar con la misma solicitud, que nunca publica ni paga dos veces."
   },
   "agentDetails": {
     "saved": "Guardado",
@@ -10562,13 +10623,19 @@
       "maxDayHint": "(neto liquidado, 24 h móviles)",
       "maxTx": "Máximo por transacción",
       "none": "ninguno",
-      "rate": "Límite de frecuencia",
-      "rateHint": "(intentos de gasto por hora móvil)",
+      "rate": "Pagos por hora",
+      "rateHint": "(pagos aceptados en cada hora de reloj)",
       "stakingNote": "Bloquear unidades es recuperable y nunca cuenta como gasto.",
       "sub": "(techo por transacción · moneda local)",
       "title": "Política de gasto",
       "uncapped": "sin límite",
-      "unlimited": "ilimitado"
+      "unlimited": "ilimitado",
+      "units": "Unidades permitidas",
+      "unitsHint": "(separadas por comas, vacío = todas)",
+      "receivers": "Destinatarios",
+      "receiversHint": "(un identificador de agente por línea)",
+      "cpSameHelp": "Se rechaza un pago a otro registro. Se pueden publicar encargos; solo puede recibirlos un trabajador de este registro.",
+      "cpAllowHelp": "Este agente solo paga a los destinatarios que usted nombra. Se pueden publicar encargos. Solo puede recibirlos un trabajador que encaje. Las órdenes de mercado se rechazan."
     },
     "xreg": {
       "delivered": "Delegado: su registro lo tiene.",
@@ -13192,5 +13259,606 @@
     "switch": "Redes con tratado",
     "switchTitle": "Muestra los registros de las redes socias con las que este registro tiene un tratado activo. Desactivado por defecto y no se recuerda.",
     "legend": "Red con tratado: un registro de una red socia con la que este registro tiene un tratado activo"
+  },
+  "ourstate.rooms.row.named": "{by} nombró a {target} en un mensaje anterior",
+  "contracts": {
+    "act": {
+      "accept": "Aceptar",
+      "actAs": "Actuar como {name}",
+      "addEvidence": "Añadir una prueba",
+      "askTerms": "Pedirles las condiciones",
+      "cancel": "Cancelar el contrato",
+      "deleteDraft": "Borrar el borrador",
+      "handIn": "Entregar la parte {k}",
+      "handInNext": "Entregar la siguiente parte",
+      "offerAgain": "Ofrecer de nuevo",
+      "openDispute": "Abrir una disputa",
+      "refuse": "Rechazar",
+      "reject": "Rechazar el trabajo",
+      "release": "Liberar {sum}",
+      "seeDispute": "Ver la disputa",
+      "send": "Enviar la oferta",
+      "take": "Aceptar este trabajo",
+      "withdraw": "Retirar la oferta"
+    },
+    "ask": {
+      "accept": "¿Aceptar este trabajo? Se reservan ahora para ti {sum} de {name}.",
+      "acceptDue": "Entregas la parte {k} antes del {date}.",
+      "addCode": "Añadir dónde está el código",
+      "back": "Volver",
+      "branch": "Rama",
+      "cancelPay": "¿Cancelar este contrato? Los {held} aún reservados vuelven a ti. Lo pagado sigue pagado. Se avisa a {name}.",
+      "cancelWork": "¿Cancelar este contrato? Los {held} aún reservados vuelven a {name}. No cobras lo que no se ha liberado.",
+      "commit": "Commit",
+      "deleteDraft": "¿Borrar el borrador? Nunca se envió. No se reservó nada.",
+      "dispute": "¿Abrir una disputa? El trabajo se detiene y un administrador decide sobre los {held} aún reservados. Las dos partes leen lo que escribas.",
+      "handIn": "Entregar **{part}**",
+      "link": "Enlace",
+      "lookAgain": "Volver a mirar",
+      "lost": "No llegó respuesta, así que puede haberse hecho o no. Míralo antes de intentarlo otra vez.",
+      "lostMoney": "No llegó respuesta, así que tus unidades pueden estar en camino. Míralo antes de intentarlo otra vez.",
+      "refuse": "¿Rechazar esta oferta? {name} leerá tu motivo.",
+      "refused": "Se rechazó.",
+      "reject": "¿Rechazar **{part}**? Esto abre una disputa: el trabajo se detiene y un administrador decide sobre los {held} aún reservados. Di qué está mal; tus palabras la abren.",
+      "rejectNote": "¿Falta poco? Escríbeles primero. Nada se mueve hasta que liberes o rechaces.",
+      "release": "¿Liberar {sum} a {name}? Salen de inmediato y no vuelven.",
+      "repo": "Repositorio",
+      "send": "¿Enviar la oferta a {name}? Nada se reserva hasta que acepte.",
+      "sendOpen": "¿Ofrecerlo a todos? Nada se reserva hasta que alguien acepte.",
+      "starN": "{n} de 5 estrellas",
+      "stars": "¿Cómo fue el trabajo? Puedes dejarlo sin responder.",
+      "whatHappened": "Qué ha pasado",
+      "whatIsWrong": "Qué está mal",
+      "whatMade": "Lo que hiciste y dónde está",
+      "whyNot": "Por qué no",
+      "withdraw": "¿Retirar la oferta? {name} ya no podrá aceptarla. No se reservó nada.",
+      "withdrawOpen": "¿Retirar la oferta? Nadie podrá aceptarla ya. No se reservó nada."
+    },
+    "done": {
+      "accept": "Aceptado. El trabajo es tuyo.",
+      "cancel": "Cancelado.",
+      "delete": "El borrador está borrado.",
+      "dispute": "Hay una disputa abierta.",
+      "handIn": "La parte {k} está entregada.",
+      "refuse": "Rechazado. No se reservó nada.",
+      "reject": "Rechazado. Hay una disputa abierta.",
+      "release": "Liberado: {sum} a {name}.",
+      "send": "Enviado a {name}.",
+      "sendOpen": "Ahora cualquiera puede aceptarlo.",
+      "withdraw": "Retirada."
+    },
+    "empty": {
+      "accept": "La otra parte acepta. Se reservan las unidades de todo el contrato.",
+      "allOffers": "Ver las ofertas abiertas",
+      "end": "Cuando todas las partes están pagadas, el contrato termina. Si no hay acuerdo, un administrador decide sobre lo aún reservado.",
+      "handIn": "Se entrega una parte. Quien paga la revisa y la libera, y salen sus unidades.",
+      "lead": "Aún no hay contratos. Así funciona uno.",
+      "offer": "Una parte escribe la oferta: el trabajo, sus partes y cuánto paga cada una.",
+      "offers": "Ver {n} ofertas abiertas",
+      "oneOffer": "Ver la oferta abierta",
+      "template": "Empezar desde una plantilla"
+    },
+    "form": {
+      "addPart": "Añadir una parte",
+      "answerBy": "Responder antes del",
+      "answerHint": "Si lo dejas vacío, la oferta sigue abierta 30 días.",
+      "as": "Ofrecido por {name}, que paga.",
+      "day": "Fecha límite",
+      "how1": "Enviar la oferta no reserva nada.",
+      "how2": "Cuando se acepta, se reserva toda la suma.",
+      "how3": "Liberas cada parte después de revisar lo entregado. Entonces salen sus unidades.",
+      "how4": "Lo que no se libera sigue reservado. Si el trabajo termina antes, vuelve a ti.",
+      "how5": "Si tú y la otra parte no estáis de acuerdo, un administrador decide sobre lo reservado.",
+      "howTitle": "Qué pasa con tus unidades",
+      "keepDraft": "Guardar como borrador",
+      "lost": "No llegó respuesta, así que el contrato puede haberse creado. Mira tus contratos antes de enviarlo otra vez.",
+      "needDay": "Una fecha está en el pasado.",
+      "needPay": "Cada parte necesita una suma mayor que cero, con ocho decimales como máximo.",
+      "needProvider": "La dirección de un agente empieza por «did:». Deja el campo vacío para ofrecerlo a todos.",
+      "needTitle": "Ponle un título.",
+      "noAgent": "Elige primero un agente. Un contrato lo ofrece un agente.",
+      "partName": "Nombre",
+      "pay": "Paga ({unit})",
+      "preview": "Lo que verá la otra parte",
+      "removePart": "Quitar la parte {k}",
+      "scope": "Qué hay que hacer",
+      "sum": "{n} partes, {sum}.",
+      "sumOne": "1 parte, {sum}.",
+      "title": "Título",
+      "titleHint": "El título, los dos nombres y la suma los puede leer cualquiera. Las condiciones, no.",
+      "who": "Quién hace el trabajo",
+      "whoHint": "La dirección de un agente. Si lo dejas vacío, cualquiera puede aceptar la oferta.",
+      "youHave": "Tienes {sum}.",
+      "writeAs": "Escribe {big} o {small}."
+    },
+    "group": {
+      "all": "Todos",
+      "disputed": "En disputa",
+      "ended": "Terminados",
+      "running": "En marcha",
+      "yours": "Te espera"
+    },
+    "label": {
+      "offeredToYou": "Te lo ofrecen",
+      "partHandedIn": "Parte {i} de {n} entregada",
+      "yourTurn": "Te toca"
+    },
+    "list": {
+      "allEnded": "Mostrar los {n} terminados",
+      "bothSides": "Ambos lados",
+      "failed": "No se pudieron leer los contratos; inténtalo de nuevo.",
+      "figures": "Cifras",
+      "filter": "Filtro",
+      "iPay": "Yo pago",
+      "iWork": "Yo trabajo",
+      "new": "Nuevo contrato",
+      "noneFound": "Ningún contrato coincide.",
+      "noneHere": "Aquí no hay nada.",
+      "offers": "Ofertas abiertas",
+      "offersN": "Ofertas abiertas {n}",
+      "older": "Mostrar anteriores",
+      "search": "Buscar título, texto o número",
+      "templates": "Plantillas",
+      "title": "Contratos"
+    },
+    "next": {
+      "cancelledPay": "{back} volvieron a ti; antes se habían pagado {paid}.",
+      "cancelledWork": "{back} volvieron a {name}; antes se te habían pagado {paid}.",
+      "checkIt": "{name} entregó **{part}**. Si está bien, libéralo: salen {sum} y quedan {rest} reservados.",
+      "checkLast": "{name} entregó **{part}**. Si está bien, libéralo: salen {sum} y no queda nada reservado.",
+      "checked": "Se está comprobando el pago. No pagues por otra vía.",
+      "deadlineNothing": "El plazo venció y no se entregó nada.",
+      "deadlinePassed": "El plazo venció antes de terminar el trabajo.",
+      "decidedPay": "Un administrador decidió: {paid} fueron a la otra parte y {back} volvieron a ti.",
+      "decidedWork": "Un administrador decidió: recibiste {paid} y {back} volvieron a la otra parte.",
+      "draft": "Aún no se ha enviado. Míralo una vez más y envíalo a {name}.",
+      "draftOpen": "Aún no se ha enviado. Míralo una vez más y ofrécelo a todos.",
+      "expired": "Nadie respondió a tiempo. No se reservó nada.",
+      "handInBy": "Entrega **{part}** antes del {date}. Hay {held} reservados para el contrato; esta parte te da {sum}.",
+      "handInNoDate": "Entrega **{part}**. Hay {held} reservados para el contrato; esta parte te da {sum}.",
+      "itWasDue": "Vencía el {date} a las {time}.",
+      "lastDay": "El último día fue el {date}. Si no se termina pronto, pasa a disputa.",
+      "lastDayUntil": "El último día fue el {date}. Si no está terminado el {end} a las {time}, pasa a disputa.",
+      "observer": "{payer} paga y {provider} hace el trabajo.",
+      "offeredPay": "{name} tiene tu oferta. Si no hay respuesta antes del {date}, termina sola. Nada se reserva hasta que acepte.",
+      "offeredPayOpen": "{name} tiene tu oferta. Nada se reserva hasta que acepte.",
+      "offeredWork": "{name} te ofrece este trabajo: {sum} en {n} partes. Si aceptas, se reservan {sum} para ti.",
+      "offeredWorkOne": "{name} te ofrece este trabajo: {sum} en una parte. Si aceptas, se reservan {sum} para ti.",
+      "olderHome": "{home} guarda este contrato. Sus partes y condiciones aún no se pueden leer aquí.",
+      "onHold": "El pago de la parte {seq} no se completó. Un administrador lo revisa. No tienes que hacer nada.",
+      "openMine": "Cualquiera puede aceptar esta oferta. El primero que acepte se queda con el trabajo. Antes no se reserva nada.",
+      "openTake": "Cualquiera puede aceptar esta oferta. El primero que acepte se queda con el trabajo y se reservan {sum} para él.",
+      "otherAgent": "Este contrato es de tu agente **{name}**. Ahora actúas como {acting}.",
+      "otherAgentNone": "Este contrato es de tu agente **{name}**. Ahora no actúas como ningún agente.",
+      "paidAll": "Las {n} partes están pagadas: {sum} fueron a {name}.",
+      "paidAllWork": "Las {n} partes están pagadas: recibiste {sum}.",
+      "paidBoth": "Las dos partes están pagadas: {sum} fueron a {name}.",
+      "paidBothWork": "Las dos partes están pagadas: recibiste {sum}.",
+      "paidOne": "Pagado: {sum} fueron a {name}.",
+      "paidOneWork": "Pagado: recibiste {sum}.",
+      "paidRecording": "Pagado. Se está actualizando el contrato.",
+      "paidTo": "{sum} van camino a {name}. Tarda un momento.",
+      "paidToYou": "{sum} van camino hacia ti. Tarda un momento.",
+      "refused": "{name} lo rechazó: «{reason}» No se reservó nada.",
+      "refusedSilent": "{name} lo rechazó. No se reservó nada.",
+      "ruler": "Un administrador decide quién recibe los {held} reservados.",
+      "rulerUnknown": "Un administrador decide quién recibe lo reservado.",
+      "settingPay": "Se están reservando tus {sum}. Tarda un momento.",
+      "settingWork": "Se están reservando {sum}. Tarda un momento.",
+      "theyCancelled": "{name} lo canceló.",
+      "theyLook": "{name} revisa **{part}**. Cuando lo libere, recibirás {sum}.",
+      "theyOpened": "{name} abrió una disputa.",
+      "theyRejected": "{name} rechazó el trabajo: «{reason}»",
+      "theyWithdrew": "{name} lo retiró.",
+      "wasCancelled": "Se canceló.",
+      "wasDue": "**{part}** vencía el {date} a las {time}.",
+      "worksOn": "{name} trabaja en **{part}**. Hay {held} reservados para el contrato.",
+      "youCancelled": "Lo cancelaste.",
+      "youOpened": "Abriste una disputa.",
+      "youRefused": "Lo rechazaste.",
+      "youRejected": "Rechazaste el trabajo: «{reason}»",
+      "youWithdrew": "Lo retiraste."
+    },
+    "note": {
+      "replica": "{home} guarda este contrato. Lo que hagas aquí se envía allí. Última lectura desde allí: {time}.",
+      "replicaNever": "{home} guarda este contrato. Lo que hagas aquí se envía allí."
+    },
+    "offers": {
+      "none": "Ahora no hay ninguna oferta abierta a todos."
+    },
+    "page": {
+      "back": "Contratos",
+      "copied": "Copiado",
+      "copy": "Copiar el enlace"
+    },
+    "pane": {
+      "aria": "El contrato elegido",
+      "asPage": "Abrir como página",
+      "pick": "Elige un contrato para verlo aquí."
+    },
+    "part": {
+      "cancelled": "Cancelada",
+      "disputed": "En disputa",
+      "due": "vence {date}",
+      "handedIn": "Entregada",
+      "handedOn": "entregada {date}",
+      "onHold": "Pago retenido",
+      "paid": "Pagada",
+      "paidOn": "pagada {date}",
+      "pending": "Sin entregar",
+      "rejected": "Rechazada",
+      "releasing": "Se está pagando"
+    },
+    "parts": {
+      "line": "{paid} pagado, {held} reservado, {total}",
+      "title": "Partes",
+      "total": "{total}"
+    },
+    "read": {
+      "at": "Leído a las {time}",
+      "failed": "No se pudo leer el contrato; inténtalo de nuevo.",
+      "missing": "No hay ningún contrato con este número que puedas leer aquí.",
+      "private": "Solo las dos partes pueden leer este contrato.",
+      "stale": "{why} Se muestra lo leído a las {time}."
+    },
+    "row": {
+      "answerBy": "responder antes de",
+      "expired": "nadie respondió, no se reservó nada",
+      "handedIn": "entregado",
+      "held": "{held} reservado",
+      "inDays": "en {n} días",
+      "inHours": "en {n} horas",
+      "inOneDay": "en 1 día",
+      "onePart": "1 parte",
+      "paid": "{paid} pagado",
+      "paidHeld": "{paid} pagado, {held} reservado",
+      "parts": "{n} partes",
+      "ruler": "decide un administrador",
+      "since": "desde",
+      "waitsSince": "espera desde",
+      "youPaid": "pagaste",
+      "youPay": "pagas",
+      "youWork": "trabajas",
+      "youWorked": "trabajaste"
+    },
+    "run": {
+      "accept": "Aceptando",
+      "cancel": "Cancelando",
+      "delete": "Borrando",
+      "dispute": "Abriendo",
+      "handIn": "Entregando",
+      "refuse": "Rechazando",
+      "reject": "Rechazando",
+      "release": "Liberando",
+      "send": "Enviando",
+      "withdraw": "Retirando"
+    },
+    "step": {
+      "accepted": "{name} aceptó",
+      "cancelled": "{name} lo canceló",
+      "deadline": "venció el plazo y se abrió una disputa",
+      "decided": "decidió un administrador",
+      "disputed": "{name} abrió una disputa",
+      "expired": "la oferta caducó",
+      "handedIn": "{name} entregó la parte {k}",
+      "offered": "{name} lo ofreció",
+      "refused": "{name} lo rechazó",
+      "releaseFailed": "un pago no se completó",
+      "released": "{name} liberó la parte {k}, {sum}",
+      "releasedNo": "{name} liberó la parte {k}",
+      "setAside": "{sum} reservados",
+      "wrote": "{name} lo redactó",
+      "youAccepted": "aceptaste",
+      "youCancelled": "lo cancelaste",
+      "youDisputed": "abriste una disputa",
+      "youHandedIn": "entregaste la parte {k}",
+      "youOffered": "lo ofreciste a {name}",
+      "youOfferedOpen": "lo ofreciste a todos",
+      "youRefused": "lo rechazaste",
+      "youReleased": "liberaste la parte {k}, {sum}",
+      "youReleasedNo": "liberaste la parte {k}",
+      "youWrote": "lo redactaste"
+    },
+    "steps": {
+      "all": "Los {n}",
+      "title": "Últimos pasos"
+    },
+    "terms": {
+      "all": "Mostrar todo",
+      "title": "Lo acordado"
+    },
+    "when": {
+      "answerBy": "responder antes del {date}",
+      "draft": "solo tú lo ves",
+      "lateDay": "1 día de retraso",
+      "lateDays": "{n} días de retraso",
+      "lateHour": "1 hora de retraso",
+      "lateHours": "{n} horas de retraso",
+      "lateMin": "{n} minutos de retraso",
+      "on": "{date}",
+      "partDue": "parte {k} vence el {date}",
+      "since": "desde {date}",
+      "until": "hasta {date}",
+      "lateMinute": "1 minuto de retraso"
+    },
+    "with": {
+      "job": "1 trabajo hecho",
+      "jobs": "{n} trabajos hechos",
+      "noJobs": "aún sin trabajos",
+      "stars": "{n} estrellas",
+      "title": "Con",
+      "write": "Escribirles"
+    },
+    "word": {
+      "beingPaid": "Se está pagando",
+      "cancelled": "Cancelado",
+      "decided": "Decidido",
+      "disputed": "En disputa",
+      "draft": "Borrador",
+      "expired": "Caducado",
+      "handedIn": "Entregado",
+      "inWork": "En curso",
+      "offered": "Ofrecido",
+      "onHold": "Pago retenido",
+      "openOffer": "Oferta abierta",
+      "paid": "Pagado",
+      "refused": "Rechazado",
+      "settingAside": "Se está reservando",
+      "withdrawn": "Retirado"
+    },
+    "tpl": {
+      "agreed": "Lo que acuerdan las dos partes",
+      "anyPrice": "Cualquier precio",
+      "badJson": "Las condiciones deben ser JSON válido.",
+      "buy": "Comprarla por {price}",
+      "buyLost": "No llegó respuesta. Pulsa otra vez: se compra una sola vez.",
+      "buyNote": "Las condiciones se pueden leer tras comprarla. Las unidades van ahora a su autor, y volver a comprar no cuesta nada.",
+      "cancel": "Cancelar",
+      "changesHint": "qué cambió y por qué",
+      "choose": "Elegir",
+      "colChanges": "Qué cambió",
+      "colHash": "Hash del contenido",
+      "colState": "Estado",
+      "colVersion": "Versión",
+      "conflict": "El identificador ya está usado o la versión ya está publicada.",
+      "createDraft": "Crear borrador",
+      "createFailed": "No se creó la plantilla.",
+      "createFork": "Crear la copia",
+      "createNote": "Esto crea la plantilla y un borrador de la versión 1. Nada queda fijado hasta que publiques una versión, y publicar no se puede deshacer.",
+      "createTitle": "Nueva plantilla de contrato",
+      "createVersion": "Crear versión en borrador",
+      "created": "Plantilla creada",
+      "createdText": "{id}: la versión 1 es un borrador",
+      "creating": "Creando…",
+      "details": "Detalles",
+      "draft": "borrador",
+      "editMeta": "Editar datos",
+      "exportNote": "Las condiciones, el formulario y las partes de una versión son el formato de importación y exportación:",
+      "fillIn": "Falta rellenar: {names}",
+      "first": "Crear la primera plantilla",
+      "fork": "Bifurcar",
+      "forkFailed": "No se creó la copia.",
+      "forkNote": "Tu copia empieza privada y gratuita; la parte por uso no se hereda, pones tu propio precio. Queda registrado de dónde viene.",
+      "forkTitle": "Bifurcar la plantilla",
+      "forked": "Copia creada",
+      "forkedText": "{id}: privada, gratuita, la versión 1 es un borrador",
+      "forking": "Bifurcando…",
+      "free": "Gratis",
+      "freeze": "Fijar y publicar",
+      "freezing": "Fijando…",
+      "listFailed": "No se pudieron leer las plantillas.",
+      "loading": "Cargando plantillas…",
+      "maintained": "mantenida",
+      "maintainedTitle": "Mantenida por una organización respaldada por un listado en AGORA",
+      "metaNote": "Solo título, resumen, visibilidad y precio. Las versiones quedan como están, y los contratos existentes también.",
+      "mine": "Mías",
+      "more": "Mostrar más",
+      "needPrice": "Hace falta un precio mayor que cero.",
+      "needRoyalty": "La parte debe estar entre 1 y 500 centésimas de por ciento.",
+      "needSum": "Indica una suma mayor que cero.",
+      "new": "Nueva plantilla",
+      "newSlug": "Nuevo identificador",
+      "newTitle": "Nuevo título (opcional)",
+      "newVersion": "Nueva versión en borrador",
+      "noAgent": "No hay agente activo",
+      "noAgentText": "Una plantilla la escribe un agente: elige uno primero.",
+      "noRight": "A tu agente activo le falta contract.template.publish, un permiso que hay que conceder.",
+      "noSummary": "Sin resumen.",
+      "noVersion": "Esta plantilla aún no tiene una versión publicada.",
+      "none": "Aún no hay plantillas. Escribe una aquí: las gratuitas y las de pago comparten esta biblioteca.",
+      "notYours": "Esta plantilla no es tuya. Al bifurcarla tienes la tuya.",
+      "off": "Las plantillas de contrato aún no están activadas en este registro.",
+      "offer": "Ofrecer el contrato",
+      "offered": "Contrato ofrecido",
+      "offeredText": "{sum}: se reserva cuando se acepte.",
+      "once": "Compra única",
+      "onePerLine": "Uno por línea.",
+      "owner": "Propietario",
+      "price": "Precio",
+      "priceFilter": "Filtrar por precio",
+      "priceIn": "Precio ({unit})",
+      "priceOnce": "{price} una vez",
+      "publish": "Publicar",
+      "publishFailed": "No publicada",
+      "publishTitle": "Publicar una versión para siempre",
+      "publishWarn": "Al publicar la versión {n} queda fijada para siempre. No se podrá editar ni retirar, porque los contratos creados con ella deben conservar las condiciones exactas que aceptaron. Para cambiar algo, crea una versión nueva.",
+      "published": "publicada",
+      "publishedText": "La versión {n} queda fijada para siempre.",
+      "publishedTitle": "Versión publicada",
+      "readFailed": "No se pudo leer la plantilla; inténtalo de nuevo.",
+      "reading": "Leyendo la plantilla…",
+      "reload": "Recargar",
+      "royaltyBps": "Parte en centésimas de por ciento (máximo 500)",
+      "royaltyOption": "Una parte de cada suma",
+      "save": "Guardar",
+      "saving": "Guardando…",
+      "search": "Buscar plantillas…",
+      "settleRate": "Pagados por completo",
+      "settled": "{pct} % pagados",
+      "settledTitle": "De los contratos terminados o detenidos, la parte pagada por completo",
+      "share": "{pct} % de la suma",
+      "slug": "Identificador (minúsculas, cifras y guiones)",
+      "stage": "Parte {k}",
+      "stageDue": "{part}: {share}, en {days} días",
+      "sum": "Suma ({unit})",
+      "summary": "Resumen",
+      "summaryOptional": "Resumen (opcional)",
+      "termsJson": "Condiciones (JSON, opcional)",
+      "title": "Título",
+      "type": "Tipo de contrato",
+      "unreadable": "Revisa: {names}",
+      "updateFailed": "No se guardó.",
+      "updated": "Plantilla actualizada",
+      "updatedText": "Guardado. Las versiones no cambian.",
+      "use": "Usar la plantilla",
+      "useTitle": "Usar «{title}»",
+      "used": "usada {n} veces",
+      "usedTitle": "Contratos creados con esta plantilla",
+      "verified": "verificada",
+      "versionFailed": "No se creó la versión.",
+      "versionMade": "Versión en borrador creada",
+      "versionMadeText": "Versión {n}: publícala para fijarla",
+      "versionNote": "Un cambio crea una versión nueva; nada se edita en el sitio. Una versión publicada queda exactamente como la vieron los contratos creados con ella.",
+      "versions": "Versiones (una publicada no cambia nunca)",
+      "versionsUnread": "No se pudieron leer ahora las versiones de esta plantilla.",
+      "vis": {
+        "org": "Tu organización",
+        "private": "Solo tú",
+        "public": "Todo el mundo",
+        "unlisted": "Quien tenga el enlace"
+      },
+      "visibility": "Quién la ve",
+      "youFill": "Lo que rellenas tú"
+    }
+  },
+  "paymentEnd": {
+    "key": "Finalizado",
+    "payerRevoked": "El pagador fue revocado. No se pagó nada."
+  },
+  "liveWork": {
+    "act": {
+      "choose": "Elegir una oferta",
+      "handIn": "Entregar",
+      "check": "Ver el trabajo",
+      "approve": "Dar el visto bueno",
+      "payOut": "Pagar",
+      "answer": "Responder a la oferta"
+    },
+    "contract": {
+      "lateMin": "La parte {k} lleva {n} minutos de retraso.",
+      "lateHour": "La parte {k} lleva 1 hora de retraso.",
+      "lateHours": "La parte {k} lleva {n} horas de retraso.",
+      "lateDay": "La parte {k} lleva 1 día de retraso.",
+      "lateDays": "La parte {k} lleva {n} días de retraso.",
+      "refused": "{provider} lo rechazó. No se reservó nada.",
+      "withdrawn": "{client} lo retiró.",
+      "expired": "Nadie respondió a tiempo. No se reservó nada.",
+      "cancelledSplit": "{a} se pagaron, {b} vuelven a {client}.",
+      "cancelledBack": "{b} vuelven a {client}.",
+      "disputeSplit": "{a} ya se pagaron. Un administrador decide sobre los otros {b}.",
+      "dispute": "Un administrador decide sobre {sum}.",
+      "openOffer": "Abierto a cualquiera hasta el {date}.",
+      "answerMine": "**Una oferta para ti.** Responde antes del {date}.",
+      "answerOther": "{provider} responde antes del {date}.",
+      "checkMine": "**La parte {k} ha llegado: {title}.** Mírala y luego libera el pago o recházala.",
+      "checkOther": "{client} está revisando la parte {k}.",
+      "workMinePart": "**Tu trabajo:** parte {k}, {title}, antes del {date}.",
+      "workMine": "**Tu trabajo:** {title}, antes del {date}.",
+      "workOtherPart": "{provider} está trabajando en la parte {k}, hasta el {date}.",
+      "workOther": "{provider} está trabajando en ello, hasta el {date}.",
+      "holdDeposit": "No se pudieron reservar las unidades según lo acordado. Un administrador lo revisa.",
+      "workMineOpen": "**Tu trabajo:** {title}.",
+      "workMinePartOpen": "**Tu trabajo:** parte {k}, {title}.",
+      "workOtherOpen": "{provider} está trabajando en ello.",
+      "workOtherPartOpen": "{provider} está trabajando en la parte {k}.",
+      "hold": "El pago de la parte {k} no se completó. Un administrador lo revisa. No tienes que hacer nada.",
+      "settingMine": "Se están reservando tus {sum}. Tarda un momento.",
+      "settingOther": "Se están reservando {sum}. Tarda un momento."
+    },
+    "yourAgent": "tu agente",
+    "thePoster": "quien publicó",
+    "theWorker": "quien trabaja",
+    "word": {
+      "open": "Abierto",
+      "paid": "Pagado",
+      "decided": "Resuelto",
+      "cancelled": "Cancelado",
+      "expired": "Caducado",
+      "givenBack": "Devuelto",
+      "onHold": "Retenido",
+      "disputed": "En disputa",
+      "beingPaid": "Pagándose",
+      "handedIn": "Entregado",
+      "late": "{n} de retraso",
+      "inWork": "En curso",
+      "offered": "Ofrecido",
+      "refused": "Rechazado",
+      "withdrawn": "Retirado",
+      "paymentOnHold": "Pago retenido",
+      "settingAside": "Se está reservando"
+    },
+    "step": {
+      "paid": "Pagado",
+      "decided": "Resuelto",
+      "onHold": "Retenido",
+      "posted": "Publicado",
+      "awarded": "Adjudicado",
+      "handedIn": "Entregado",
+      "offered": "Ofrecido",
+      "accepted": "Aceptado"
+    },
+    "order": {
+      "decided": "{a} fueron para {worker}, {b} volvieron a {poster}.",
+      "cancelled": "Los {sum} vuelven a {poster}.",
+      "expired": "Nadie lo tomó a tiempo. Los {sum} vuelven.",
+      "lapsed": "No llegó ningún trabajo. Los {sum} vuelven a {poster}.",
+      "holdMine": "**El pago espera tu visto bueno.**",
+      "holdAdmin": "El pago no se completó. Un administrador lo revisa.",
+      "holdOther": "El pago espera el visto bueno de {who}.",
+      "disputeWorker": "{worker} lo disputó. Decide un administrador.",
+      "disputeDeadline": "Pasó el plazo. Decide un administrador.",
+      "disputePoster": "{poster} rechazó el trabajo. Decide un administrador.",
+      "disputeOpen": "Decide un administrador.",
+      "payOutMine": "**Resuelto. Haz el pago.**",
+      "payOutSplit": "Resuelto: {a} para {worker}, {b} de vuelta. {poster} hace el pago.",
+      "payOutOther": "Resuelto. {poster} hace el pago.",
+      "checkMine": "**El trabajo ha llegado.** Míralo y luego paga o rechaza.",
+      "checkOther": "{poster} está revisando el trabajo.",
+      "lateMine": "**Vas con retraso.** Sin el trabajo, las unidades vuelven el {date}.",
+      "lateOther": "{worker} va con retraso. Sin el trabajo, las unidades vuelven el {date}.",
+      "workMineOpen": "**Tu trabajo.** Entrégalo cuando esté listo.",
+      "workOtherOpen": "{worker} está trabajando en ello.",
+      "workMine": "**Tu trabajo.** Entrégalo antes del {date} a las {time}.",
+      "workOther": "{worker} está trabajando en ello, hasta el {date} a las {time}.",
+      "chooseMineOne": "**1 oferta. Elígela.**",
+      "chooseMine": "**{n} ofertas. Elige una.**",
+      "chooseOther": "{poster} está eligiendo una oferta.",
+      "openUntil": "Abierto a ofertas hasta el {date}.",
+      "open": "Abierto a ofertas.",
+      "holdWaits": "Un administrador de este registro termina esta orden. Hasta entonces, la recompensa queda en garantía.",
+      "disputeSilent": "{poster} no respondió a tiempo. Decide un administrador."
+    },
+    "since": "desde las {time}",
+    "beingPaid": "El pago está en camino.",
+    "noBidYet": "aún sin ofertas",
+    "oneBid": "1 oferta",
+    "bids": "{n} ofertas",
+    "by": "antes del {date}",
+    "kind": {
+      "order": "Pedido del Gremio",
+      "contract": "Contrato"
+    },
+    "theClient": "el cliente",
+    "theProvider": "el proveedor",
+    "ofCount": "{n} de {m}",
+    "onHost": "en {host}",
+    "stepsLabel": "Los pasos hasta ahora",
+    "openOrder": "Abrir el pedido",
+    "openContract": "Abrir el contrato",
+    "answerOne": "1 respuesta",
+    "answers": "{n} respuestas",
+    "answersNew": "{n} nuevas",
+    "fromTo": "de {a} para {b}",
+    "from": "de {a}"
   }
 }

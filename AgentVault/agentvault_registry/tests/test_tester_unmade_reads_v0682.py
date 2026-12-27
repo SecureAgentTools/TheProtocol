@@ -33,7 +33,6 @@ import pytest
 from agentvault_registry.api_tests import http_road
 from agentvault_registry.api_tests.categories.flow_mcp_lifecycle import test_flow_mcp_lifecycle as F
 from agentvault_registry.api_tests.federation_suite import rig
-from agentvault_registry.api_tests.federation_suite.tests import test_agent_card_lifecycle as CARDS
 
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
 NOT_RUN = "not run: `psql ...` in agentvault_registry_db_test needs docker exec, and this registry holds no Docker socket"
@@ -167,8 +166,7 @@ def test_docker_not_askable_is_not_a_container_that_does_not_exist(monkeypatch):
     assert _inspect(monkeypatch, True, rc=0, out="false\n")[0] == (True, False)
 
 
-@pytest.mark.parametrize("check", [rig.require_running_container, CARDS._require_fed_agent],
-                         ids=["require_running_container", "card_lifecycle"])
+@pytest.mark.parametrize("check", [rig.require_running_container], ids=["require_running_container"])
 def test_the_precondition_says_the_state_could_not_be_read(monkeypatch, check):
     monkeypatch.setattr(http_road, "docker_socket_present", lambda: False)
     with pytest.raises(rig.PreconditionUnmet) as e:

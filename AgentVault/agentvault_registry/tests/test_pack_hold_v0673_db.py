@@ -101,7 +101,8 @@ async def _pay(w, amount, *, key="k-1", approval=None, payer=PAYER, kind="paymen
     token = _request(key, approval, path)
     try:
         async with w.mk() as db:
-            await enforce_agent_spend(db, payer, amount, currency="AVT", counterparty_did=PAYEE, pack_kind=kind)
+            await enforce_agent_spend(db, payer, amount, currency="AVT", counterparty_did=PAYEE, same_registry=None, request=None,
+                                      pack_kind=kind)
         return None
     except HTTPException as e:
         return e

@@ -60,8 +60,9 @@ export interface LocalEventsResponse {
     data?: Record<string, unknown>
     words?: Record<string, string>   // V0687 87-EV: services/api/eventWords.ts
     by?: string | null
-  }>
-  count: number
+  }> | null   // null: the store did not answer at all
+  count: number | null
+  unread?: string[]
 }
 
 export async function fetchRegistryStats(): Promise<RegistryStats> {

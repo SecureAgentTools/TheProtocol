@@ -168,13 +168,18 @@ class CrossTEGClient:
     async def commit_transfer(
         self,
         transfer_id: str,
-        auth_token: str
+        auth_token: str,
+        asked_again: bool = False
     ) -> Dict[str, Any]:
         """Send commit request for two-phase commit."""
         return await self._make_request(
             method="POST",
             endpoint=f"/api/v1/cross-teg/commit/{transfer_id}",
-            auth_token=auth_token
+            auth_token=auth_token,
+            # 89-HC: asking again about one open transfer neither waits for the breaker nor counts against it, so a
+            # record the other TEG cannot finish does not close the way for new transfers
+            skip_circuit_breaker=asked_again,
+            count_failure=not asked_again
         )
     
     async def abort_transfer(
@@ -288,7 +293,8 @@ class CrossTEGClient:
         data: Optional[Dict[str, Any]] = None,
         auth_token: Optional[str] = None,
         response_model: Optional[type] = None,
-        skip_circuit_breaker: bool = False
+        skip_circuit_breaker: bool = False,
+        count_failure: bool = True
     ) -> Dict[str, Any]:
         """Make HTTP request with retries and circuit breaking."""
 
@@ -344,7 +350,8 @@ class CrossTEGClient:
                 
                 # Don't retry client errors (4xx)
                 if 400 <= e.response.status_code < 500:
-                    self._record_failure()
+                    if count_failure:
+                        self._record_failure()
                     raise
                     
             except Exception as e:
@@ -354,7 +361,8 @@ class CrossTEGClient:
                 )
         
         # All retries failed
-        self._record_failure()
+        if count_failure:
+            self._record_failure()
         raise Exception(
             f"Failed to communicate with TEG {self.teg_id} "
             f"after {self.max_retries} attempts: {last_error}"

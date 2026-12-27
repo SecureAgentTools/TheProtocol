@@ -23,7 +23,7 @@ from decimal import Decimal
 import pytest
 from fastapi import HTTPException
 
-from tests._doubles import StrictEmitter, no_partner_frames
+from tests._doubles import StrictEmitter, no_partner_frames, no_payer_rows
 
 a2a = importlib.import_module("agentvault_registry.routers.a2a_payment")
 idem = importlib.import_module("agentvault_registry.services.idempotency")
@@ -95,6 +95,7 @@ def _wire(monkeypatch, *, local, fee=Decimal("0.005"), balance="1"):
     f = _Fees(fee)
     emitter = StrictEmitter()
     no_partner_frames(monkeypatch)
+    no_payer_rows(monkeypatch)
     monkeypatch.setattr(a2a._rb, "gate", _none)
     monkeypatch.setattr(a2a._ep, "gate", _none)
     monkeypatch.setattr(a2a, "enforce_agent_spend", _spend)

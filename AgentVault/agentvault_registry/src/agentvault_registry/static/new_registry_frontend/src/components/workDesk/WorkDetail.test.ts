@@ -61,6 +61,22 @@ describe('the detail pane', () => {
     expect(w.findAll('[data-testid="wdp-event"]')).toHaveLength(1)
   })
 
+  it('89-CS: a contract partly paid says what is still held and what is paid, not the whole amount', async () => {
+    const contract = (over: Record<string, any>) => vi.fn(async () => ({ id: 'ctr_9', status: 'in_progress', currency: 'ECU', total_amount: '100',
+      fee_charged: null, client_did: PAYER, provider_did: WORKER, milestones: [], events: [], paid: '40', held: '60', ...over }))
+    const money = async (over: Record<string, any> = {}) => {
+      h.contract = contract(over)
+      const w = mountIt(item({ key: 'ctr_9', kind: 'contract', order_id: null, contract_id: 'ctr_9', amount: '100' })); await flushPromises()
+      return tid(w, 'wdp-money').text()
+    }
+    let text = await money()
+    expect(text).toContain('60 ECU held in escrow'); expect(text).toContain('Paid 40 ECU'); expect(text).not.toContain('100 ECU')
+    text = await money({ status: 'cancelled', held: '0' })
+    expect(text).toContain('Paid 40 ECU'); expect(text).not.toContain('before it was paid')
+    text = await money({ status: 'completed', paid: '55', held: '0' })
+    expect(text).toContain('Paid 55 ECU'); expect(text).not.toContain('100 ECU')
+  })
+
   it("an order and the contract it opened: one timeline of both, in time order", async () => {
     h.contract = vi.fn(async () => ({ id: 'ctr_1', status: 'in_progress', currency: 'ECU', total_amount: '80', client_did: PAYER, provider_did: WORKER, milestones: [],
       events: [{ seq: 1, event_type: 'agreed', actor_did: WORKER, payload: {}, created_at: '2026-11-27T10:30:00Z' }] }))
@@ -119,5 +135,17 @@ describe('the detail pane', () => {
     expect(tid(w, 'wdp-order-error').text()).toContain('could not be read')
     expect(tid(w, 'wdp-parties').text()).toContain('Sessions Treasury')          // what the row already holds stays
     expect(tid(w, 'wdp-bids').exists()).toBe(false)
+  })
+
+  it('89-CS: whoever reads an order and is no side of its contract sees no contract part and no error', async () => {
+    const refused = (status: number) => vi.fn(async () => { throw Object.assign(new Error('x'), { response: { status, data: { detail: status === 403 ? 'Not a party to this contract' : 'the contract could not be read' } } }) })
+    h.contract = refused(403)
+    let w = mountIt(item({ contract_id: 'ctr_1' })); await flushPromises()
+    expect(h.contract).toHaveBeenCalledTimes(1)
+    expect(tid(w, 'wdp-contract-error').exists()).toBe(false)
+    expect(tid(w, 'wdp-bids').text()).toContain('Reach')                          // the order is there as before
+    h.contract = refused(503)                                                     // any other answer still says so
+    w = mountIt(item({ contract_id: 'ctr_1' })); await flushPromises()
+    expect(tid(w, 'wdp-contract-error').exists()).toBe(true)
   })
 })

@@ -31,6 +31,7 @@ EXEMPT: Dict[str, str] = {
     "services/reputation_bond.py::deposit": "a self-lock: the reputation bond is the agent's own collateral that comes back",
     "routers/account_deletion.py::_teg_drain_to_treasury": "a system sweep on an account deletion, not the agent's spend",
     "routers/contracts_v2.py::accept_as": "the escrow of an offered contract: its spend check ran when the contract was minted (contracts_v2.mint_contract)",
+    "routers/contracts.py::_do_accept": "the older accept of a draft or an offered contract: its spend check ran when the contract was minted (contracts_v2.mint_contract)",
     # V0669 T1b: the workflow template purchase checks at its first attempt (Library.purchase -> DbStore.spend_check), with the
     # template's other gates, before its record exists; DbStore.deposit also finishes a RECORDED purchase, whose second check
     # could refuse units that already moved and leave them in escrow (tests/test_workflow_templates_library_v0664.py)
@@ -83,8 +84,10 @@ def test_control_a_post_without_the_check_is_caught(tmp_path):
         shutil.copytree(SRC / d, copy / d)
     g = copy / "routers" / "guild.py"
     text = g.read_text(encoding="utf-8")
-    assert text.count("await enforce_agent_spend(db, agent.did, bounty, currency=currency)") == 1
-    g.write_text(text.replace("await enforce_agent_spend(db, agent.did, bounty, currency=currency)", "pass"), encoding="utf-8")
+    call = ("await enforce_agent_spend(db, agent.did, bounty, currency=currency, counterparty_did=RECEIVER_LATER,\n"
+            "                                          same_registry=None, request=request)")
+    assert text.count(call) == 1
+    g.write_text(text.replace(call, "None"), encoding="utf-8")
     assert "routers/guild.py::_post_order" in unguarded(copy)
 
 

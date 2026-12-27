@@ -227,17 +227,35 @@ def test_the_provisioner_derives_the_edge_the_binds_and_the_names_from_the_route
     assert cp.IMAGES_PREFIX == "images.theprotocol.cloud" or images_prefix_is_local(cp.IMAGES_PREFIX) in (True, False)
 
 
-def test_the_operators_list_says_unknown_when_it_cannot_measure_health():
+def test_the_operators_list_says_unknown_when_it_cannot_measure_health(monkeypatch):
+    import asyncio
+
+    import httpx
+
     from agentvault_registry.routers import cloud_operators as rco
+    from agentvault_registry.services import operator_health
     src = open(rco.__file__).read()
-    assert 'health_note = "not measurable here: CLOUD_OP_HEALTH_HOST_IP is unset on this frame"' in src
-    assert 'raise RuntimeError("CLOUD_OP_HEALTH_HOST_IP unset")' not in src, "unset used to read as unhealthy"
-    assert '"health_note": health_note,' in src
+    asked = []
+
+    async def _no_answer(url, headers=None):
+        asked.append(url)
+        raise httpx.ConnectTimeout("no answer")
+
+    async def _cannot_look():
+        return {"note": "not measurable here: no docker socket"}
+
+    # 89-OP: with no host address set, the registry is asked on the gateway (never a loopback), then its container;
+    # a state nobody can measure is unknown with the reason, never unhealthy
+    monkeypatch.delenv("CLOUD_OP_HEALTH_HOST_IP", raising=False)
+    monkeypatch.delenv("DOCKER_BRIDGE_GATEWAY", raising=False)
+    monkeypatch.setattr(operator_health, "_get", _no_answer)
+    seen = asyncio.run(operator_health.measure("https://sbxop.example", 30100, _cannot_look))
+    assert asked == ["http://172.17.0.1:30100/health"]
+    assert seen.healthy is None and "no docker socket" in seen.note and "ConnectTimeout" in seen.note
+    assert '"health_note": health.note if health else None,' in src
     # the census asks the READ question (docker_daemon_available), never the host-work one (§TESTBED narrowed that)
     assert "_sock_ok, _sock_why = docker_daemon_available()" in src
     assert "_sock_ok, _sock_why = docker_socket_available()" not in src
-    # the health probe goes to the gateway on every frame: a registry's loopback is its own container
-    assert '_probe_host = os.getenv("DOCKER_BRIDGE_GATEWAY", "172.17.0.1")' in src
     assert '"127.0.0.1" if _sock_ok' not in src
     assert 'containers = {} if _sock_ok else {"note": f"not measurable here: {_sock_why}"}' in src
 

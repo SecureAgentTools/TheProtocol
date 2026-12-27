@@ -1,10 +1,7 @@
-"""Agent card lifecycle + IRONHAND mTLS tests using the persistent
-sandbox-{a,b}-fed-test-agent containers (§pass73.3.4).
+"""Agent card lifecycle + IRONHAND mTLS tests about the two long-running fixture agents (§pass73.3.4).
 
-These tests rely on the fed-test-agent containers having onboarded
-themselves to their respective sandbox mainframe + having called
-enable-mtls. The agents persist their DID + creds to a Docker volume so
-restarts don't churn agent identities.
+A fixture agent onboards itself on its sandbox mainframe and calls enable-mtls; its identity persists across restarts.
+The tests find it over that registry's own search (rig.registered_fixture_agent), so they need no Docker socket.
 
 Coverage:
   - Cross-registry pull-sync: agent on sandbox-A visible on sandboxalpha
@@ -21,10 +18,8 @@ import json
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
 from agentvault_registry.api_tests.federation_suite.rig import (
     FederationTestRig, AssertionResult,
-    PreconditionUnmet, container_exists_and_runs, container_unread_reason,
-    FED_AGENT_A, FED_AGENT_B,
+    registered_fixture_agent,
 )
-from agentvault_registry.api_tests.multiframe_helpers import exec_in_container
 
 
 def _unwrap(resp):
@@ -38,55 +33,6 @@ def _unwrap(resp):
     return []
 
 
-# §FEDSUITE 2026-09-04: these are SIDECAR AGENT containers, not registries, so
-# the rig's target overrides never reached them. On this tier both still exist
-# but are `Exited (137) 3 months ago` — and `docker exec` on a stopped container
-# answers APIError 409, so seven tests polled a corpse until their budgets
-# expired and reported it as seven product failures.
-_FED_AGENT_A = FED_AGENT_A
-_FED_AGENT_B = FED_AGENT_B
-
-
-def _require_fed_agent(container: str) -> None:
-    """Absent fixture -> skip. Present-but-wrong fixture -> the caller's failure.
-
-    The distinction is the whole point: a missing sidecar is an environment fact,
-    while a RUNNING sidecar with no creds is a real defect and must stay red.
-    """
-    exists, running = container_exists_and_runs(container)
-    if exists is None:
-        raise PreconditionUnmet(
-            f"whether fixture agent container {container!r} exists and runs could not be read: "
-            f"{container_unread_reason()} (the test reads the agent's DID out of it)")
-    if not exists:
-        raise PreconditionUnmet(
-            f"fixture agent container {container!r} does not exist on this tier "
-            f"(set API_TEST_FED_AGENT_A/B to name the ones that do)")
-    if not running:
-        raise PreconditionUnmet(
-            f"fixture agent container {container!r} exists but is STOPPED — "
-            f"docker exec answers APIError 409, not a usable result")
-
-
-async def _fed_test_agent_did(rig: FederationTestRig, container: str) -> str:
-    """Read the fed-test-agent's persisted DID from its volume."""
-    _require_fed_agent(container)
-    rc, out = await asyncio.to_thread(
-        exec_in_container,
-        container,
-        ["sh", "-c", "cat /var/lib/agent/creds.json 2>/dev/null || echo '{}'"],
-        10,
-    )
-    if rc != 0:
-        return ""
-    try:
-        return json.loads(out).get("agent_did", "") or ""
-    except Exception:
-        return ""
-
-
-# ──────────────────────────────────────────────────────────────────────────
-
 @federation_test(
     name="fed_test_agent_a_onboarded_persists_did",
     category="agent_card_lifecycle",
@@ -96,21 +42,18 @@ async def _fed_test_agent_did(rig: FederationTestRig, container: str) -> str:
     tags=["fed-test-agent", "onboarding", "frame-a"],
 )
 async def test_fed_test_agent_a_onboarded(rig: FederationTestRig) -> AssertionResult:
-    """fed-test-agent-a has onboarded itself + persisted creds to its volume."""
-    # assert_within CATCHES predicate exceptions and retries to budget, so a
-    # PreconditionUnmet raised inside predicate() is swallowed and the test
-    # still burns its 20s and goes red. Check before the poller.
-    _require_fed_agent(_FED_AGENT_A)
+    """fed-test-agent-a has onboarded itself: sandbox-A's search answers it with a DID."""
+    # outside the poller: assert_within swallows a PreconditionUnmet and would burn its budget on it
+    await registered_fixture_agent(rig, "A")
     state: dict = {}
 
     async def predicate():
-        did = await _fed_test_agent_did(rig, _FED_AGENT_A)
-        state["did"] = did
-        return bool(did) and did.startswith("did:")
+        state["did"] = await registered_fixture_agent(rig, "A")
+        return state["did"].startswith("did:")
 
     return await rig.assert_within(
         budget_sec=20.0, predicate=predicate, poll_interval_sec=2.0,
-        description="fed-test-agent-a persisted creds.json with a DID",
+        description="fed-test-agent-a is registered on sandbox-A with a DID",
         capture_state=lambda: state,
     )
 
@@ -124,21 +67,18 @@ async def test_fed_test_agent_a_onboarded(rig: FederationTestRig) -> AssertionRe
     tags=["fed-test-agent", "onboarding", "frame-b"],
 )
 async def test_fed_test_agent_b_onboarded(rig: FederationTestRig) -> AssertionResult:
-    """fed-test-agent-b has onboarded itself + persisted creds to its volume."""
-    # assert_within CATCHES predicate exceptions and retries to budget, so a
-    # PreconditionUnmet raised inside predicate() is swallowed and the test
-    # still burns its 20s and goes red. Check before the poller.
-    _require_fed_agent(_FED_AGENT_B)
+    """fed-test-agent-b has onboarded itself: sandbox-B's search answers it with a DID."""
+    # outside the poller: assert_within swallows a PreconditionUnmet and would burn its budget on it
+    await registered_fixture_agent(rig, "B")
     state: dict = {}
 
     async def predicate():
-        did = await _fed_test_agent_did(rig, _FED_AGENT_B)
-        state["did"] = did
-        return bool(did) and did.startswith("did:")
+        state["did"] = await registered_fixture_agent(rig, "B")
+        return state["did"].startswith("did:")
 
     return await rig.assert_within(
         budget_sec=20.0, predicate=predicate, poll_interval_sec=2.0,
-        description="fed-test-agent-b persisted creds.json with a DID",
+        description="fed-test-agent-b is registered on sandbox-B with a DID",
         capture_state=lambda: state,
     )
 
@@ -159,12 +99,12 @@ async def test_fed_test_agent_a_visible_alpha(rig: FederationTestRig) -> Asserti
     onboarded-via-API → agent_card emitted → reactor materializes →
     federation_card_cache populated → discoverable via getAgentByDID.
     """
-    did = await _fed_test_agent_did(rig, _FED_AGENT_A)
+    did = await registered_fixture_agent(rig, "A")
     if not did:
         return AssertionResult(
-            passed=False, description="fed-test-agent-a not onboarded",
+            passed=False, description="fed-test-agent-a not registered",
             budget_sec=60.0, elapsed_sec=0.0, polling_attempts=0,
-            failure_detail="creds.json missing on sandbox-a-fed-test-agent",
+            failure_detail="the search of its registry names no such agent",
         )
     state: dict = {"source_did": did}
 
@@ -202,12 +142,12 @@ async def test_fed_test_agent_b_visible_delta(rig: FederationTestRig) -> Asserti
     consistently it's a real federation lag worth investigating, not a
     test timing issue.
     """
-    did = await _fed_test_agent_did(rig, _FED_AGENT_B)
+    did = await registered_fixture_agent(rig, "B")
     if not did:
         return AssertionResult(
-            passed=False, description="fed-test-agent-b not onboarded",
+            passed=False, description="fed-test-agent-b not registered",
             budget_sec=60.0, elapsed_sec=0.0, polling_attempts=0,
-            failure_detail="creds.json missing on sandbox-b-fed-test-agent",
+            failure_detail="the search of its registry names no such agent",
         )
     state: dict = {"source_did": did}
 
@@ -243,12 +183,12 @@ async def test_fed_test_agent_a_ironhand(rig: FederationTestRig) -> AssertionRes
     Verifies the agent's enrollment is reflected in the IRONHAND admin view:
     agent's DID present with mtls_enabled=true + non-null spiffe_id.
     """
-    did = await _fed_test_agent_did(rig, _FED_AGENT_A)
+    did = await registered_fixture_agent(rig, "A")
     if not did:
         return AssertionResult(
-            passed=False, description="fed-test-agent-a not onboarded",
+            passed=False, description="fed-test-agent-a not registered",
             budget_sec=30.0, elapsed_sec=0.0, polling_attempts=0,
-            failure_detail="creds.json missing",
+            failure_detail="the search of its registry names no such agent",
         )
     state: dict = {"source_did": did}
 
@@ -302,12 +242,12 @@ async def test_fed_test_agent_a_ironhand(rig: FederationTestRig) -> AssertionRes
 )
 async def test_fed_test_agent_b_ironhand(rig: FederationTestRig) -> AssertionResult:
     """fed-test-agent-b appears in sandbox-B's IRONHAND identities list."""
-    did = await _fed_test_agent_did(rig, _FED_AGENT_B)
+    did = await registered_fixture_agent(rig, "B")
     if not did:
         return AssertionResult(
-            passed=False, description="fed-test-agent-b not onboarded",
+            passed=False, description="fed-test-agent-b not registered",
             budget_sec=30.0, elapsed_sec=0.0, polling_attempts=0,
-            failure_detail="creds.json missing",
+            failure_detail="the search of its registry names no such agent",
         )
     state: dict = {"source_did": did}
 
@@ -367,12 +307,12 @@ async def test_fed_test_agent_a_card_populated(rig: FederationTestRig) -> Assert
     fetch via the federation pull surface + fetch the source JWKS.
     Deferred to Phase E.
     """
-    did = await _fed_test_agent_did(rig, _FED_AGENT_A)
+    did = await registered_fixture_agent(rig, "A")
     if not did:
         return AssertionResult(
-            passed=False, description="fed-test-agent-a not onboarded",
+            passed=False, description="fed-test-agent-a not registered",
             budget_sec=30.0, elapsed_sec=0.0, polling_attempts=0,
-            failure_detail="creds.json missing",
+            failure_detail="the search of its registry names no such agent",
         )
     state: dict = {"source_did": did}
 

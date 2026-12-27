@@ -98,8 +98,9 @@ export const ourChatTour: GuidedTour = {
     {
       id: 'live', optional: true, title: 'An order, live in its room', anchor: 'ourchat-live-card', placement: 'top',
       body: 'A Guild order posted to this room keeps **one card** here, kept current by the Guild itself: ' +
-        'posted, bids, awarded, delivered, settled. Its bounty and its stages are read from the order, so ' +
-        'the room always shows where the work stands, and **Open the order** takes you to it.',
+        'posted, bids, awarded, delivered, settled. With each step the card comes to the end of the chat, ' +
+        'so nobody has to scroll back to see where the work stands, and **Open the order** takes you to it. ' +
+        'A contract shows the same way.',
     },
     {
       id: 'speaker', optional: true, title: 'Who you are speaking as', anchor: 'ourchat-speaker', placement: 'top',

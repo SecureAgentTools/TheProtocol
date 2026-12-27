@@ -338,7 +338,8 @@
         <!-- V0659 (o): `mine` puts a line on your side of the thread (your own, or your own agent's); `my-agent` draws your
              agent's in a lighter bubble or frame than yours, so it never reads as your own hand -->
         <div class="ost-msg" :data-seq="m.seq" :class="{ mine: onMySide(m), 'my-agent': isOwnAgentLine(m), sys: m.kind === 'system', 'search-found': foundSeq === m.seq,
-                                       'for-me': forMe(m), 'mentioned-you': mentionedYou(m), ask: isAsk(m), 'in-thread': inThread.has(m.id) }"
+                                       'for-me': forMe(m), 'mentioned-you': mentionedYou(m), ask: isAsk(m), 'in-thread': inThread.has(m.id), 'under-card': underCard(m),
+                                       'live-row': m.kind === 'card' && isLiveCard(m.card) }"
              :data-testid="`ost-msg-${m.seq}`">
           <!-- V0663 (order 418): the line that names you, marked (by name only: an @all line keeps the room's tint) -->
           <span v-if="mentionedYou(m)" class="ost-at-tag" :data-testid="`ost-at-tag-${m.seq}`">
@@ -383,6 +384,8 @@
                         @accept-offer="acceptDealOffer"
                         @ask-back="askBack"
                         :rev="Number(m.card_rev) || 0" :updated-at="m.card_updated_at || null"
+                        :my-agents="liveMine" :copy="isMirror" :host-name="hostReg" :answers="isLiveCard(m.card) ? bars[m.id] ?? null : null"
+                        @answers="bars[m.id] && toggleThread(bars[m.id])"
                         @history="openCardHistory(m)" />
           <div v-else-if="isMeAction(m)" class="ost-me-row">{{ m.sender_name }} {{ m.body.slice(4) }}</div>
           <!-- V0662: the line being edited: its text in a field, Save and Cancel; the registry's refusal is said in a sentence -->
@@ -411,10 +414,10 @@
                              :my-key="myKey" :my-names="myNames" />
           </template>
           <!-- V0652 (x): a time on every message: the local time today, the date before it, the full time on hover/tap -->
-          <time v-if="m.created_at && m.kind !== 'system'" class="ost-time" :datetime="m.created_at"
-                :title="timeTitle(m.created_at, appLocale())" :data-testid="`ost-time-${m.seq}`"
-                @click="toggleFullTime(m.id)">{{ fullTimeId === m.id ? timeTitle(m.created_at, appLocale())
-                  : timeLabel(m.created_at, Date.now(), appLocale()) }}</time>
+          <time v-if="m.created_at && m.kind !== 'system'" class="ost-time" :datetime="shownAt(m)"
+                :title="timeTitle(shownAt(m), appLocale())" :data-testid="`ost-time-${m.seq}`"
+                @click="toggleFullTime(m.id)">{{ fullTimeId === m.id ? timeTitle(shownAt(m), appLocale())
+                  : timeLabel(shownAt(m), Date.now(), appLocale()) }}</time>
           <!-- V0682 82-DP: a line of your own this registry has not delivered to every registry the thread is copied to yet -->
           <span v-if="waitingOn(m) && onMySide(m) && !m.deleted && m.kind !== 'system'" class="ost-waiting" role="status"
                 :data-testid="`ost-waiting-${m.seq}`"
@@ -426,9 +429,9 @@
                   :aria-expanded="historyFor && historyFor.id === m.id ? 'true' : 'false'" @click="toggleHistory(m)">
             {{ t('ourstate.thread.editedMark', 'edited') }}</button>
           <!-- V0653 (al), his seq 665 (a 6:37 among 9 pm): a thread drawn at its latest reply says when that reply came -->
-          <span v-if="m.created_at && m.kind !== 'system' && lastReplyAt(m, bars[m.id])" class="ost-time ost-time-last"
+          <span v-if="m.created_at && m.kind !== 'system' && lastReplyAt({ ...m, created_at: shownAt(m) }, bars[m.id])" class="ost-time ost-time-last"
                 :data-testid="`ost-time-last-${m.seq}`"><span class="sr-only">, </span>{{ tp('ourstate.thread.lastReplyAt',
-                  'last reply {time}', { time: timeLabel(String(lastReplyAt(m, bars[m.id])), Date.now(), appLocale()) }) }}</span>
+                  'last reply {time}', { time: timeLabel(String(lastReplyAt({ ...m, created_at: shownAt(m) }, bars[m.id])), Date.now(), appLocale()) }) }}</span>
           <!-- V0653 (w): a line sent with an API key (an MCP connector, the bridge, a script) says so: it is not a hand -->
           <span v-if="m.sent_with === 'api_key' && !m.deleted" class="ost-by-key" :data-testid="`ost-by-key-${m.seq}`"
                 :title="t('ourstate.thread.sentWithKeyTitle', 'Sent with an API key (a connector, a bridge or a script), not typed in a signed-in console or Pocket')">
@@ -496,7 +499,7 @@
           </div>
         </div>
         <!-- V0652 (ac): a thread's bar under its root: how many it holds, what is new, what is for you, the latest -->
-        <button v-if="bars[m.id]" type="button" class="ost-thread-bar" :class="{ open: bars[m.id].expanded, mine: onMySide(m) }"
+        <button v-if="bars[m.id] && !isLiveCard(m.card)" type="button" class="ost-thread-bar" :class="{ open: bars[m.id].expanded, mine: onMySide(m) }"
                 :aria-expanded="bars[m.id].expanded ? 'true' : 'false'" :data-testid="`ost-thread-${m.seq}`"
                 @click="toggleThread(bars[m.id])">
           <!-- V0653: the parts are apart in the text run too (session-lead, seq 685: a screen reader heard "1 newlast:"),
@@ -1298,11 +1301,13 @@ import ChatAgentStatus from '@/components/ourstate/ChatAgentStatus.vue'
 import ChatMentionsList from '@/components/ourstate/ChatMentionsList.vue'
 import { useNotificationStore } from '@/stores/notifications'
 import { inView, mentionsOfYou, namesYou, pillState, pillText, unreadMentions } from '@/services/chat/mentions'
-import { NEAR_BOTTOM_PX, NO_NEW_BELOW, atBottom, distanceFromBottom, holdDistance, nearBottomOf, noteArrival, type NewBelow } from '@/services/chat/placeHold'
+import { NEAR_BOTTOM_PX, NO_NEW_BELOW, atBottom, distanceFromBottom, holdDistance, nearBottomOf, holdRows, noteArrival, type NewBelow } from '@/services/chat/placeHold'
 import RoomPanel from '@/components/ourstate/RoomPanel.vue'
 import ChatChromeFold from '@/components/ourstate/ChatChromeFold.vue'
 import { chromeFolded, toolsDefaultOpen } from '@/services/chat/phoneChrome'
-import { foldThreads, lastReplyAt, type ThreadBar } from '@/services/chat/threads'
+import { foldThreads, forMeList, isStepLine, lastReplyAt, stepTimes, type ThreadBar } from '@/services/chat/threads'
+import { cardSeqs, lacksCard, takeBeside, withBeside } from '@/services/chat/besideCards'
+import { isLiveCard } from '@/services/chat/liveWork'
 import { applyCardUpdate, applyCardUpdates, type CardUpdate } from '@/services/chat/liveCards'
 import { boardFirstLine, chatSurfaceFor, narrowPane, showSidePanel } from '@/services/chat/sidePanel'
 import { muteInEffect } from '@/services/chat/notifyLevel'
@@ -1417,6 +1422,8 @@ const focusApprovalId = computed(() => String(route.query.approval || ''))
 const token = computed(() => (auth as any).token || readAccessToken() || '')
 
 const messages = ref<any[]>([])
+// V0689 89-OC: the cards of steps that came beside a page or a live line (services/chat/besideCards.ts)
+const beside = ref<any[]>([])
 const myState = ref('active')
 const kind = ref('dm')
 // V0674 74-PT: the conversation `kind` was read FOR. The view stays mounted when the route's id changes (a room member's Message button opens a
@@ -1527,6 +1534,7 @@ async function load() {
     if (id !== convId.value) return
     joinPrompt.value = null
     messages.value = r.messages || []
+    beside.value = takeBeside([], r.cards)
     myState.value = r.my_state || 'active'
     kind.value = r.kind || 'dm'
     kindFor.value = id
@@ -1550,9 +1558,9 @@ async function load() {
     err.value = ''
     readFloor.value = Number(r.my_last_read_seq || 0)
     void loadMentions()
-    const unreadAt = firstUnreadIndex(messages.value as any, Number(r.my_last_read_seq || 0), (m: any) => isMine(m))
+    const unreadAt = firstUnreadIndex(messages.value as any, Number(r.my_last_read_seq || 0), (m: any) => isMine(m) || quietStep(m))
     unreadFromSeq.value = unreadAt >= 0 ? Number(messages.value[unreadAt].seq) : null
-    unreadCount.value = unreadAt >= 0 ? messages.value.length - unreadAt : 0
+    unreadCount.value = unreadAt >= 0 ? messages.value.slice(unreadAt).filter((m: any) => !quietStep(m)).length : 0
     await nextTick()
     if (id !== convId.value) return
     if (unreadFromSeq.value != null) { scrollToUnread(); holdAnchor() } else scrollBottom()
@@ -1588,6 +1596,7 @@ async function loadOlder() {
   olderFailed.value = false
   if (r?.messages?.length) {
     messages.value = [...r.messages, ...messages.value]
+    beside.value = takeBeside(beside.value, r.cards)
     hasOlder.value = r.messages[0].seq > 1 && r.messages.length >= (r.page_bound || 40)
   } else hasOlder.value = false
 }
@@ -1597,6 +1606,8 @@ async function loadOlder() {
 function applyUpdate(u: CardUpdate | null | undefined) {
   const r = applyCardUpdate(messages.value as any, u)
   if (r.changed) messages.value = r.messages as any
+  const b = applyCardUpdate(beside.value as any, u)
+  if (b.changed) beside.value = b.messages as any
   // V0654 (aq), item 18: a request card that changed (withdrawn) leaves the pinned list: it reads the list again
   if (r.changed && touchesApprovals({ kind: 'card', card: (u as any)?.card })) void approvalsPanel.value?.refresh()
 }
@@ -1606,6 +1617,8 @@ function applyUpdate(u: CardUpdate | null | undefined) {
 function applyChange(c: any) {
   const r = applyMessageChange(messages.value as any, c)
   if (r.changed) messages.value = r.messages as any
+  const b = applyMessageChange(beside.value as any, c)
+  if (b.changed) beside.value = b.messages as any
   if (r.changed && c?.deleted && historyFor.value?.id === c.id) historyFor.value = null
 }
 const editing = ref<{ id: string; text: string; busy: boolean; error: string } | null>(null)
@@ -1697,11 +1710,12 @@ async function jumpTo(hit: any) {
   showFound(seq)
 }
 function showFound(seq: number): boolean {
-  const el = scrollEl.value?.querySelector?.(`[data-seq="${seq}"]`) as HTMLElement | null
+  const at = cardSeqs(messages.value, shownMessages.value).get(seq) ?? seq     // V0689 89-OC: a step's line is its card
+  const el = scrollEl.value?.querySelector?.(`[data-seq="${at}"]`) as HTMLElement | null
   if (!el) return false
   el.scrollIntoView?.({ block: 'center' })
-  foundSeq.value = seq
-  setTimeout(() => { if (foundSeq.value === seq) foundSeq.value = null }, 2500)
+  foundSeq.value = at
+  setTimeout(() => { if (foundSeq.value === at) foundSeq.value = null }, 2500)
   return true
 }
 /* V0662: a link to one message. Copy builds it from the thread's address and the id; opening one (`?m=`) reads older pages
@@ -1854,6 +1868,7 @@ async function catchUpThread() {
   if (id !== convId.value || !Array.isArray(r?.messages)) return
   const merged = mergeBySeq(messages.value as any, r.messages)
   if (merged.gap) { await load(); return }
+  beside.value = takeBeside(beside.value, r.cards)
   if (!merged.added) {
     if (merged.updated) messages.value = merged.messages as any     // V0652 (aa): a card moved while away
     deliveryWatch.read(ownWaiting())
@@ -1864,11 +1879,13 @@ async function catchUpThread() {
   if (!atEnd) {
     const known = new Set((messages.value as any[]).map((x) => x.id))
     for (const x of r.messages as any[]) {
-      if (!x?.id || known.has(x.id) || Number(x.seq) <= lastSeq.value || isMine(x)) continue
+      if (!x?.id || known.has(x.id) || Number(x.seq) <= lastSeq.value || isMine(x) || quietStep(x)) continue
       newBelow.value = noteArrival(newBelow.value, { seq: Number(x.seq), wasNearBottom: false, mine: false }).below
     }
   }
+  const held = holdForSteps((r.messages as any[]).filter((x) => !messages.value.some((y: any) => y.id === x.id)), atEnd)
   messages.value = merged.messages
+  held()
   deliveryWatch.read(ownWaiting())
   lastSeq.value = Math.max(lastSeq.value, Number(r.last_seq || 0))
   // V0652 (y): any approval card in what came back, not only the newest message (a decided card under later messages)
@@ -1889,6 +1906,8 @@ async function longPollOnce() {
   if (ups.length) {
     const a = applyCardUpdates(messages.value as any, ups)
     if (a.changed) messages.value = a.messages as any
+    const b = applyCardUpdates(beside.value as any, ups)
+    if (b.changed) beside.value = b.messages as any
   }
   // V0662: the lines edited or taken back since the cursor ride the same lane
   for (const c of changesFromUpdates(r?.updates, id)) applyChange(c)
@@ -1924,19 +1943,36 @@ function holdAnchor() {
   if (scrollEl.value) anchor = keepAnchored(scrollEl.value, scrollToUnread, ANCHOR_MS, rootEl.value || scrollEl.value)
 }
 
-function ingest(m: any) {
-  if (!m || messages.value.some(x => x.id === m.id)) return
+function ingest(line: any) {
+  if (line?.cards) beside.value = takeBeside(beside.value, line.cards)     // V0689 89-OC: the card a step's line answers
+  if (!line || messages.value.some(x => x.id === line.id)) return
+  const { cards: _cards, ...m } = line
   const wasNear = nearBottom()     // V0665: where the reader was BEFORE the line arrived, as catchUpThread asks it
+  const held = holdForSteps([m], wasNear)
   if (touchesApprovals(m)) void approvalsPanel.value?.refresh()
   messages.value = [...messages.value, m].sort((a, b) => a.seq - b.seq)
+  held()
   lastSeq.value = Math.max(lastSeq.value, Number(m.seq || 0))
   void chatApi.markRead(token.value, convId.value, lastSeq.value).catch(() => {})
   // V0665 (his report, seq 4218): a line of someone else takes the reader down only from near the bottom; reading further up the
   // place holds and the pill counts it. The reader's own line always takes them down.
   const arrival = noteArrival(newBelow.value, { seq: Number(m.seq), wasNearBottom: wasNear, mine: isMine(m) })
-  newBelow.value = arrival.below
+  if (!quietStep(m)) newBelow.value = arrival.below     // V0689 89-OC: a card moved by another's step is nothing new
+  if (lacksCard(m, messages.value, beside.value)) void catchUpThread().catch(() => {})
   if (copiedFromHere.value && onMySide(m)) deliveryWatch.sent()   // V0682 82-DP: read again whether it has reached them
   if (arrival.place === 'scroll' && !anchor?.active()) void nextTick().then(scrollBottom)   // V0654: below a held NEW line it waits
+}
+
+/* V0689 89-OC: a step moves its card. A reader higher up keeps what they read where it is; one at the end follows the end. */
+function holdForSteps(lines: any[], near: boolean): () => void {
+  const moving = new Set<number>()
+  for (const line of lines.filter(isStepLine)) {
+    const card = drawn.value.find((x: any) => x.id === line.reply_to)
+    if (card) moving.add(Number(card.seq))
+  }
+  if (near || !moving.size) return () => {}
+  const restore = holdRows(scrollEl.value, moving)
+  return () => { void nextTick().then(restore) }
 }
 
 /* V0665: the "new below" pill: lines that came in while the reader was away from the bottom. It goes when the reader gets to
@@ -1951,7 +1987,8 @@ function jumpToNewBelow() {
   newBelow.value = NO_NEW_BELOW
   const sc = scrollEl.value
   if (!sc) return
-  const el = seq == null ? null : sc.querySelector(`[data-seq="${seq}"]`) as HTMLElement | null
+  const at = seq == null ? null : cardSeqs(messages.value, shownMessages.value).get(seq) ?? seq     // V0689 89-OC
+  const el = at == null ? null : sc.querySelector(`[data-seq="${at}"]`) as HTMLElement | null
   if (!el) { scrollBottom(); return }
   const top = sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 8
   if (!reducedMotion() && typeof (sc as any).scrollTo === 'function') sc.scrollTo({ top, behavior: 'smooth' })
@@ -1974,6 +2011,9 @@ function onPictureLoad(ev: Event) {
 
 /* ── rendering helpers ── */
 const myDids = computed(() => new Set(credAgents.value.map(a => a.did?.toLowerCase()).filter(Boolean)))
+/** V0689 89-OC: the reader's agents for an order's or a contract's card: did to name (what the account lists, and the saved ones). */
+const liveMine = computed<Record<string, string>>(() => Object.fromEntries([...(((auth as any).availableAgents || []) as any[]), ...credAgents.value]
+  .filter((a: any) => a?.did).map((a: any) => [String(a.did), String(a.name || '')])))
 /* V0659 (o): the agents the registry marked as your own in this thread (a live line without the mark reads by it) */
 const ownAgentDids = computed(() => markedOwnAgents(messages.value as any))
 /* ── V0652 (x): what names the viewer, what waits on them, the times ── */
@@ -2040,10 +2080,11 @@ function markSeenMentions() {
   const sc = scrollEl.value
   if (!sc || !allMentions.value.length) return
   const view = sc.getBoundingClientRect()
+  const cardAt = cardSeqs(messages.value, shownMessages.value)     // V0689 89-OC: a step's line that names you is seen as its card
   let changed = false
   for (const m of allMentions.value) {
     if (seenMentions.value.has(Number(m.seq))) continue
-    const el = sc.querySelector?.(`[data-seq="${m.seq}"]`) as HTMLElement | null
+    const el = sc.querySelector?.(`[data-seq="${cardAt.get(Number(m.seq)) ?? m.seq}"]`) as HTMLElement | null
     if (el && inView(el.getBoundingClientRect(), view)) { seenMentions.value.add(Number(m.seq)); changed = true }
   }
   if (changed) seenMentions.value = new Set(seenMentions.value)
@@ -2075,14 +2116,25 @@ const readFloor = ref(0)
 /* V0664 (his phone report): a run of one sender's pictures reads as part of the text that closes it, for every reader */
 const pictureFold = computed(() => foldPictures(messages.value as any))
 function picturesOf(id: string): any[] { return pictureFold.value.pictures.get(id) || [] }
+const drawn = computed<any[]>(() => withBeside(pictureFold.value.list as any, beside.value, messages.value))
+/** V0689 89-OC: a step's line that is not for the reader moves its card and is nothing new to them. */
+function quietStep(m: any): boolean { return isStepLine(m) && !forMe(m) }
 const folded = computed(() => (forMeOnly.value ? null
-  : foldThreads(pictureFold.value.list as any, { expanded: openThreads.value, collapsed: closedThreads.value,
+  : foldThreads(drawn.value as any, { expanded: openThreads.value, collapsed: closedThreads.value,
                                          lastReadSeq: readFloor.value,
                                          isMine: (m: any) => isMine(m), forMe: (m: any) => forMe(m) })))
 const bars = computed<Record<string, ThreadBar>>(() => folded.value?.bars ?? {})
+const movedAt = computed(() => stepTimes(drawn.value as any))
+/** V0689 89-OC: the time a line wears: a card's newest step, else when it was written. */
+function shownAt(m: any): string { return movedAt.value[m.id] ?? m.created_at }
+/** V0689 89-OC: an answer drawn under an order's or a contract's card. */
+function underCard(m: any): boolean {
+  const root = inThread.value.has(m.id) ? folded.value?.rootOf[m.id] : null
+  return !!root && isLiveCard(drawn.value.find((x: any) => x.id === root)?.card)
+}
 const inThread = computed<Set<string>>(() => folded.value?.inThread ?? new Set())
-const shownMessages = computed<any[]>(() => (forMeOnly.value ? pictureFold.value.list.filter((m: any) => forMe(m))
-  : (folded.value?.list as any[]) ?? pictureFold.value.list))
+const shownMessages = computed<any[]>(() => (forMeOnly.value ? forMeList(drawn.value as any, (m: any) => forMe(m))
+  : (folded.value?.list as any[]) ?? drawn.value))
 function toggleThread(b: ThreadBar) {
   const open = new Set(openThreads.value)
   const closed = new Map(closedThreads.value)
@@ -2108,7 +2160,7 @@ function speakerName(m: any): string {
 const unreadLineId = computed<string | null>(() => {
   if (unreadFromSeq.value == null) return null
   for (const m of shownMessages.value) {
-    if (bars.value[m.id]?.unread) return m.id
+    if (bars.value[m.id]?.unread || folded.value?.stepNew.has(m.id)) return m.id
     if (Number(m.seq) >= Number(unreadFromSeq.value) && !folded.value?.rootOf[m.id]) return m.id
     if (Number(m.seq) >= Number(unreadFromSeq.value) && inThread.value.has(m.id)) return m.id
   }
@@ -3592,13 +3644,14 @@ async function shareWork(item: typeof workItems.value[number]) {
   } catch (e: any) { hint.value = e?.detail || String(e) } finally { sending.value = false }
 }
 
-function openWorkDoor(p: { kind: 'contract.offer' | 'guild.order'; ref: string }) {
+function openWorkDoor(p: { kind: 'contract.offer' | 'guild.order' | 'contract'; ref: string }) {
   // A DOOR: the work rail does the awarding, delivering and settling. Guild
   // orders land on their own order (?order=): Pocket's sheet in Payments on a
   // phone, the Guild board on a desktop (V0658 (q): this thread is mounted by
   // both shells, so the door follows the landing decision, services/uiMode),
   // contracts on the WORK view; surfaces that already exist and gate themselves.
   if (p.kind === 'guild.order') router.push(orderDoor(p.ref)).catch(() => {})
+  else if (p.kind === 'contract') router.push(`/guild/contracts/${encodeURIComponent(p.ref)}`).catch(() => {})     // V0689 89-OC
   else router.push(`/contracts?ref=${encodeURIComponent(p.ref)}`).catch(() => {})
 }
 
@@ -4608,7 +4661,7 @@ onUnmounted(() => {
 })
 
 watch(messages, (m) => relayHold.settle(m as any))        // V0664: the host's copy of a line replaces its pending line
-watch(convId, () => { endAnchor(); messages.value = []; openThreads.value = new Set(); closedThreads.value = new Map(); replyTo.value = null; void load() })
+watch(convId, () => { endAnchor(); messages.value = []; beside.value = []; openThreads.value = new Set(); closedThreads.value = new Map(); replyTo.value = null; void load() })
 watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belongs to the room it was opened over
 </script>
 
@@ -4717,6 +4770,7 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
   .ost--desk .ost-bubble.ost-md { max-width: 80ch; }
   .ost-scroll > * { width: 100%; max-width: var(--ost-col); margin-left: auto; margin-right: auto; }
   .ost-scroll > .ost-msg { max-width: var(--ost-msg); }
+  .ost-scroll > .ost-msg.live-row { max-width: var(--ost-col); }
   .ost-scroll > .ost-msg.mine { margin-right: max(0px, calc((100% - var(--ost-col)) / 2)); }
   .ost-scroll > .ost-msg:not(.mine):not(.sys) { margin-left: max(0px, calc((100% - var(--ost-col)) / 2)); }
   /* The author chip must SHRINK to its content, or `width:100%` above makes it
@@ -4735,6 +4789,8 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
   .ost-hosting { justify-content: center; }
 }
 .ost-msg { display: flex; max-width: 86%; min-width: 0; align-self: flex-start; }
+/* V0689 89-OC: the row of a card that lives takes the whole column, a phone's too (the bubbles' share is for words) */
+.ost-msg.live-row { max-width: 100%; align-self: stretch; }
 /* V0669 T11 (finding 2): an author line never runs past its bubble: the identity ends in an ellipsis instead of the screen edge */
 .ost-author { max-width: 100%; min-width: 0; }
 .ost-author :deep(.osi) { max-width: 100%; min-width: 0; }
@@ -4742,6 +4798,7 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
 .ost-msg.mine { align-self: flex-end; }
 /* V0652 (ac): a thread's messages, opened under their root: indented on a hairline */
 .ost-msg.in-thread { margin-left: 18px; padding-left: 10px; border-left: 1px solid rgba(var(--nc-primary-rgb, 0, 210, 210), .35); }
+.ost-msg.in-thread.under-card { margin-left: 14px; }
 .ost-thread-bar { align-self: flex-start; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 34px;
   margin: 2px 0 4px; padding: 4px 10px; border: 1px solid var(--nc-border-strong, #343a4d); border-radius: 8px; background: none;
   color: inherit; font-size: .76rem; cursor: pointer; text-align: left; }

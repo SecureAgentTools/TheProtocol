@@ -3,6 +3,8 @@ import { escapeHtml } from '@/utils/escapeHtml'
 import { appLocale } from '@/services/appLocale'
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
+import { useSessionHub } from '@/stores/sessions'
 import { ref, computed, onMounted, watch, defineAsyncComponent } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import dayjs from 'dayjs'
@@ -708,6 +710,33 @@ async function deleteAgent() {
   }
   showDeleteDialog.value = false
   agentToDelete.value = null
+}
+
+// ── V0689 89-SO: sign an agent out everywhere ────────────────────────────────
+const agentToSignOut = ref<any>(null)
+const signOutBusy = ref(false)
+
+async function executeSignOutEverywhere() {
+  const agent = agentToSignOut.value
+  if (!agent) return
+  signOutBusy.value = true
+  try {
+    await apiClient.post(`/onboard/agents/${encodeURIComponent(agent.did)}/sign-out-everywhere`)
+    // the tokens this console holds for the agent ended with the act: drop them, and sign in again where it is the one acted as;
+    // where that fails, let the agent go rather than keep a token that no longer works
+    useSessionHub().forgetAgentToken(agent.did)
+    if (authStore.activeAgent?.did === agent.did
+      && !(await authStore.authenticateAsAgent(authStore.activeAgent).catch(() => false))) authStore.clearActiveAgent()
+    agentToSignOut.value = null
+    uiStore.showSuccess(t('myAgentsView.toasts.signedOut', 'Signed out everywhere'),
+      tp('myAgentsView.toasts.signedOutBody', '{name}: every sign-in ended. Its secret and key are unchanged.', { name: agentName(agent) }))
+  } catch (e: any) {
+    agentToSignOut.value = null
+    uiStore.showError(t('myAgentsView.toasts.failed', 'Failed'),
+      e?.response?.data?.error?.detail || e?.response?.data?.detail || t('myAgentsView.errors.signOutFailed', 'Could not sign this agent out.'))
+  } finally {
+    signOutBusy.value = false
+  }
 }
 
 // ── Reset Credentials Helpers ────────────────────────────────────────────────
@@ -1475,6 +1504,7 @@ onMounted(async () => {
                 title="Paste existing client_id + client_secret"
               >{{ t('myAgentsView.card.addKeys', 'ADD KEYS') }}</button>
               <button class="card-btn card-btn--warning" @click="confirmResetCredentials(agent)" title="Reset OAuth credentials">{{ t('myAgentsView.card.resetKeys', 'RESET KEYS') }}</button>
+              <button class="card-btn card-btn--secondary" data-tour="ma-signout-btn" @click="agentToSignOut = agent" :title="t('myAgentsView.card.signOutHint', 'Sign this agent out everywhere')">{{ t('myAgentsView.card.signOut', 'SIGN OUT') }}</button>
               </div>
               <button class="card-btn card-btn--danger" :aria-label="tp('myAgentsView.card.decommissionAria', 'Decommission {name}', { name: agentName(agent) })" :title="tp('myAgentsView.card.decommissionAria', 'Decommission {name}', { name: agentName(agent) })" @click="confirmDelete(agent)"><span aria-hidden="true">✕</span></button>
             </div>
@@ -1921,6 +1951,18 @@ onMounted(async () => {
         </div>
       </div>
     </Teleport>
+
+    <ConfirmActionModal
+      :show="!!agentToSignOut"
+      tone="warn"
+      :title="t('myAgentsView.signOutModal.title', 'Sign out everywhere')"
+      :message="tp('myAgentsView.signOutModal.body', 'Every sign-in of <strong>{target}</strong> ends at its next request, the ones you started from your own session included. Its client secret, its own key and its certificate stay, and it signs in again as before.', { target: escapeHtml(agentToSignOut ? agentName(agentToSignOut) : '') })"
+      :confirm-text="t('myAgentsView.signOutModal.confirm', 'Sign out everywhere')"
+      :busy-text="t('myAgentsView.signOutModal.busy', 'Signing out…')"
+      :busy="signOutBusy"
+      @confirm="executeSignOutEverywhere"
+      @close="agentToSignOut = null"
+    />
 
     <!-- ── New Credentials Display ────────────────────────────────────────── -->
     <Teleport to="body">

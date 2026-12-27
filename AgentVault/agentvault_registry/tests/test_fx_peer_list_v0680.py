@@ -226,7 +226,7 @@ def test_the_swap_with_one_entry_asks_the_ids_it_was_given_as_before(fx, swap):
 def test_every_reader_asks_the_one_resolver():
     for fn in (T._fx_cross_currency_swap, T._fx_priced_reserve_base, T.fx_rate_public, T.fx_rates_public, T.fx_pool_admin):
         assert "_fx_peer_teg_ids(" in inspect.getsource(fn), fn.__name__
-    for fn in (T.fx_quote, T.fx_pool):
+    for fn in (T.price_fx, T.fx_pool):
         src = inspect.getsource(fn)
         assert "_fx_priced_reserve_base(" in src and "peer_ccy)" in src, fn.__name__
     from agentvault_registry.background_tasks.fx_reserve_keeper import FxReserveKeeper

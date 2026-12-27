@@ -41,8 +41,9 @@ from agentvault_registry.security import (
     get_current_agent, get_current_developer, get_current_actor_for_read,
     require_agent_permission,
     enforce_agent_spend,
+    read_presented_permit,
 )
-from agentvault_registry.services import escrow
+from agentvault_registry.services import escrow, spend_taken
 from agentvault_registry.services import contract_settlement as cs
 from agentvault_registry.services import work_types as _wt   # V0677 77-A10: a version's test (the work type)
 
@@ -675,8 +676,9 @@ async def fork_template(tid: str, body: ForkIn,
 @router.post("/api/v1/contracts/templates/{tid}/purchase",
              summary="Buy a purchase-priced template (one-time; then instantiate free)")
 async def purchase_template(tid: str, agent: models.Agent = Depends(get_current_agent),
-                            db: AsyncSession = Depends(get_db)):
+                            db: AsyncSession = Depends(get_db), request: Request = None):
     _require_enabled()
+    await read_presented_permit(db, request, agent.did, "contracts.engage")   # 89-LH: a presented permit is read, never ignored
     t = await _load_tpl(db, tid)
     # V0669 T1b (session-code's review, seq 6230): the workflow template library's shape. The purchase's record is the
     # claim on its legs (services/escrow.py: a status claim in front of every money leg): written 'pending' before the
@@ -685,6 +687,7 @@ async def purchase_template(tid: str, agent: models.Agent = Depends(get_current_
     # TEG keys, and is not asked again: the approval its first attempt used is gone, and a refusal then would leave the
     # price in the treasury and the author unpaid.
     row = await _purchase_row(db, tid, agent.did)
+    taken = None        # 89-LH: what the gate took for the record written here
     if row is None:
         actor = {"kind": "agent", "agent_did": agent.did}
         if not await _actor_may_see(db, t, actor, listing=False):
@@ -698,13 +701,16 @@ async def purchase_template(tid: str, agent: models.Agent = Depends(get_current_
             raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Template has no price set")
         # buying a template is a spend like any other: the buyer's IRONKEY spend policy (per transaction, the rolling
         # day, the approval step-up, the organization's ceiling) before anything is recorded or moved
-        await enforce_agent_spend(db, agent.did, price, currency=t.get("price_currency") or _FRAME_CCY,
-                                  counterparty_did=t["owner_agent_did"], same_registry=True)
-        await db.execute(text(
+        taken = await enforce_agent_spend(db, agent.did, price, currency=t.get("price_currency") or _FRAME_CCY,
+                                          counterparty_did=t["owner_agent_did"], same_registry=True, request=request)
+        ours = (await db.execute(text(
             "INSERT INTO contract_template_purchases (template_id, buyer_did, price, currency, status) "
-            "VALUES (:t, :b, :p, :c, 'pending') ON CONFLICT (template_id, buyer_did) DO NOTHING"),
-            {"t": tid, "b": agent.did, "p": price, "c": t.get("price_currency") or _FRAME_CCY})
-        await db.commit()
+            "VALUES (:t, :b, :p, :c, 'pending') ON CONFLICT (template_id, buyer_did) DO NOTHING RETURNING id"),
+            {"t": tid, "b": agent.did, "p": price, "c": t.get("price_currency") or _FRAME_CCY})).first()
+        await db.commit()      # the record, and what the gate took
+        if ours is None:       # a concurrent first attempt wrote the record, and its gate counted the purchase
+            await spend_taken.give_back(taken)
+            taken = None
         # the record as stored: ours, or a concurrent first attempt's (one per buyer and template)
         row = await _purchase_row(db, tid, agent.did)
         if row is None:
@@ -728,6 +734,7 @@ async def purchase_template(tid: str, agent: models.Agent = Depends(get_current_
                 "DELETE FROM contract_template_purchases WHERE template_id=:t AND buyer_did=:b AND status='pending'"),
                 {"t": tid, "b": agent.did})
             await db.commit()
+            await spend_taken.give_back(taken)
             raise refusal or HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
                                            detail=f"Purchase failed (insufficient balance?): {e.message}")
         raise refusal or HTTPException(

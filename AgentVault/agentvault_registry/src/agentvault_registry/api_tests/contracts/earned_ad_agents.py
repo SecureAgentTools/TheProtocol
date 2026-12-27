@@ -438,5 +438,5 @@ async def _policy_unchanged(bag: Any, parse: Any, outcomes: Dict[str, dict]) -> 
 
 
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "earn_agent_admin", "runner": lifecycle_earn_agent_admin},
+    {"name": "earn_agent_admin", "makes": True, "runner": lifecycle_earn_agent_admin},
 ]

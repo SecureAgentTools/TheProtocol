@@ -2,8 +2,8 @@
  "version": 2,
  "source": "agentvault_registry/core/auth_tiers.py (the FastAPI dependency tree, registration order)",
  "counts": {
-  "a": 213,
-  "e": 128,
+  "a": 216,
+  "e": 129,
   "d": 11
  },
  "routes": [
@@ -448,6 +448,16 @@
    "a"
   ],
   [
+   "POST",
+   "/api/v1/disputes/{dispute_id}/evidence/file",
+   "a"
+  ],
+  [
+   "GET",
+   "/api/v1/disputes/{dispute_id}/evidence/{evidence_id}/file",
+   "e"
+  ],
+  [
    "GET",
    "/api/v1/disputes/agent/{agent_did}",
    "e"
@@ -580,6 +590,16 @@
   [
    "POST",
    "/api/v1/contracts/v2/{cid}/milestones/{seq}/reject",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/contracts/v2/{cid}/refuse",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/contracts/v2/{cid}/dispute",
    "a"
   ],
   [

@@ -535,20 +535,25 @@ class TransactionCRUD:
         status: TransactionStatus,
         error_message: Optional[str] = None
     ) -> TEGTransaction:
-        """Update transaction status"""
-        transaction = db.query(TEGTransaction).filter(
+        """Update transaction status. A completed transaction is never written as failed (89-HC): the commit that moved the
+        units may have been done although its answer was lost. The row is read under its lock, so a commit the database is
+        still finishing is waited for; a wait that runs out raises and leaves the row as it is."""
+        if status == TransactionStatus.FAILED:
+            db.execute(text("SELECT set_config('lock_timeout', '5s', true)"))
+        transaction = locking(db, db.query(TEGTransaction).filter(
             TEGTransaction.transaction_id == transaction_id
-        ).first()
-        
+        )).first()
+
         if transaction:
-            transaction.status = status
-            if error_message:
-                # V0682 82-FH: cut to the column (a database error's text, its statement included, is longer and failed
-                # this write, so a failed transfer stayed PENDING)
-                transaction.error_message = error_message[:TEGTransaction.__table__.c.error_message.type.length or 500]
+            if not (status == TransactionStatus.FAILED and transaction.status == TransactionStatus.COMPLETED):
+                transaction.status = status
+                if error_message:
+                    # V0682 82-FH: cut to the column (a database error's text, its statement included, is longer and failed
+                    # this write, so a failed transfer stayed PENDING)
+                    transaction.error_message = error_message[:TEGTransaction.__table__.c.error_message.type.length or 500]
             db.commit()
             db.refresh(transaction)
-        
+
         return transaction
     
     @staticmethod
@@ -718,9 +723,12 @@ class TransferService:
         entry_ref: Optional[str] = None,
         funds_hold_mark: Optional[str] = None,
         transaction_type: Optional[str] = None,
+        min_balance: Optional[Decimal] = None,
     ) -> TEGTransaction:
         """
         Execute atomic token transfer with validation.
+
+        `min_balance` (V0689 89-HC): what the sender has to keep, read under the row's lock (the exchange reserve's floor).
 
         `transaction_type` (V0686 86-DS): the transaction row's type when it is no plain "transfer" (the treasury deposit's
         "treasury_<reason>"). Like `attached_message` it is on the row from its creation, before any unit moves, so whoever
@@ -815,6 +823,8 @@ class TransferService:
             total_deduction = amount + fee_amount
             if sender.token_balance < total_deduction:
                 raise ValueError("Insufficient balance")
+            if min_balance is not None and sender.token_balance - total_deduction < min_balance:
+                raise ValueError(f"balance {sender.token_balance} - {total_deduction} is under the floor {min_balance}")
 
             # §2026-06-18: when the caller names an entry_type (e.g. AGORA exchange escrow
             # legs → 'exchange_order_refund'/'exchange_order_deposit'/…), tag this mutation so
@@ -934,13 +944,18 @@ class TransferService:
             transaction_id = _ident[0] if _ident else transaction.transaction_id
             # Rollback all changes including the transaction record
             db.rollback()
-            # Mark transaction as failed for audit trail
-            TransactionCRUD.update_status(
+            # Mark transaction as failed for audit trail; the answer is the row as it is, which is completed when only
+            # the answer of the commit was lost (89-HC)
+            kept = TransactionCRUD.update_status(
                 db, 
                 transaction_id,
                 TransactionStatus.FAILED,
                 str(e)
             )
+            if kept is not None and kept.status == TransactionStatus.COMPLETED:
+                logging.getLogger(__name__).warning(
+                    f"the commit of transfer {transaction_id} was done although its answer was lost: {type(e).__name__}")
+                return kept
             # V0682 82-FH: the funds hold's database check refused the debit (core/funds_hold); nothing moved
             from ..core import funds_hold as _funds_hold
             if _funds_hold.is_backstop_refusal(e):
@@ -991,13 +1006,15 @@ class TransferService:
                 )
                 return transaction
             db.rollback()
-            # Mark transaction as failed
-            TransactionCRUD.update_status(
+            # Mark transaction as failed, unless only the answer of its commit was lost (89-HC)
+            kept = TransactionCRUD.update_status(
                 db,
                 transaction.transaction_id,
                 TransactionStatus.FAILED,
                 str(e)
             )
+            if kept is not None and kept.status == TransactionStatus.COMPLETED:
+                return kept
             raise
 
 

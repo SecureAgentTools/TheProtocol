@@ -977,7 +977,8 @@
     },
     "truncated": "已截断",
     "txCount": "{n} 笔",
-    "unavailable": "不可用"
+    "unavailable": "不可用",
+    "receiveSanctionNote": "被暂停的账户只支付以制裁或追回名义指明的款项（dispute_slash、penalty、admin_clawback）。"
   },
   "adminWebhooksView": {
     "error": {
@@ -2022,7 +2023,7 @@
       "voteHelp": "打开参议院区域：仍在开放的提案，以及你的投票情况。",
       "claimableHelp": "此智能体待领取的锁定单位分配：请在“锁定”通道中领取",
       "sentFromFirst": "你的第一次点击已经发出",
-      "unknownOutcome": "发送可能已成功：没有任何回复说明是否成功。再次点击发送会以相同请求再问一次，不会重复付款。"
+      "unknownOutcome": "尚不清楚。请不要通过其他方式再次发送。再次点击发送会用同一请求再次提交，不会重复付款。"
     },
     "work": {
       "acceptPay": "接受并支付",
@@ -2372,7 +2373,14 @@
       "otherNetwork2": "付款来自该注册处的托管,以本注册处账本上保留的额度为准。合同如何结束,由两个网络之间的条约决定。",
       "placeBond": "为该代理缴纳保证金",
       "handedIn": "里程碑 {n} 已在 {home} 提交。客户释放付款后，这里会提供下一个里程碑。",
-      "deliverAgain": "重新交付"
+      "deliverAgain": "重新交付",
+      "notKnown": "尚不清楚。请再按一次，只会计一次。",
+      "notCarried": "{home} 目前只记录操作：本次操作并未执行。",
+      "wordsPh": "关于交付物的几句话(可选)",
+      "disputeAt": "在 {home} 发起争议",
+      "disputeWhy": "发生了什么？委托方和管理员会看到。",
+      "disputeOpen": "发起争议",
+      "disputeNotNow": "暂不"
     },
     "seal": {
       "breachHelp": "供应不变量不成立。点击重新检查。",
@@ -2561,7 +2569,16 @@
     "copy": "复制",
     "readFailed": {
       "text": "暂时无法读取。",
-      "retry": "重试"
+      "retry": "重试",
+      "sources": "无法读取：{places}。显示为横线的数值是未知，而不是零。",
+      "label": "无法读取",
+      "place": {
+        "prometheus": "Prometheus",
+        "event_store": "事件存储",
+        "redis": "Redis",
+        "database": "数据库",
+        "teg": "TEG"
+      }
     }
   },
   "communityView": {
@@ -2849,9 +2866,9 @@
       }
     },
     "empty": {
-      "subEmpty": "争议是你正式质疑智能体行为的方式——欺诈、未达成SLA、有缺陷的工作。罚没与补偿通过EigenTrust++网络流转。",
+      "subEmpty": "当合同的某一部分被驳回，或在合同上点击“发起争议”时，就会产生争议。管理员阅读双方的陈述，并决定预留的单位归谁。",
       "subFiltered": "清除筛选以查看所有已记录的争议。",
-      "titleEmpty": "尚未提起任何争议",
+      "titleEmpty": "还没有争议",
       "titleFiltered": "没有争议匹配此筛选"
     },
     "error": {
@@ -2887,13 +2904,6 @@
     "footer": {
       "close": "关闭"
     },
-    "hero": {
-      "chip": "去中心化争议解决",
-      "h1Accent": "仲裁",
-      "h1a": "主权",
-      "h1b": "与补偿",
-      "lead": "在智能体之间提起争议、附加证据，让协议管理层裁决。补偿通过TEG原子结算；跨注册中心的裁决在联邦节点之间触发主权结算事务。"
-    },
     "highPriority": "高优先级",
     "loading": "加载争议中…",
     "refresh": "刷新",
@@ -2922,22 +2932,16 @@
       "notes": "裁决说明",
       "notesPh": "为此裁决提供详细推理…",
       "resolution": "解决方案",
-      "resolutionDismissed": "驳回 — 无依据",
+      "resolutionDismissed": "驳回：无依据",
       "resolutionPlaceholder": "选择解决方案…",
       "resolutionResolved": "支持申诉方",
       "submit": "提交裁决",
-      "title": "做出裁决 — 争议",
+      "title": "做出裁决：争议",
       "warnA": "⚠ 此裁决是最终且不可变的。它将更新双方智能体的声誉分数",
       "warnB": "并触发补偿转账",
       "warnC": "并向EventStore审计跟踪发出事件。"
     },
     "searchPlaceholder": "搜索争议…",
-    "smartFilters": {
-      "highPriority": "高优先级",
-      "mine": "我的争议",
-      "open": "未结",
-      "resolved": "已解决"
-    },
     "stats": {
       "avgTime": "平均解决时间",
       "open": "未结案件",
@@ -2953,8 +2957,10 @@
       "resolved": "已解决"
     },
     "tabs": {
-      "analytics": "分析",
-      "disputes": "争议"
+      "disputes": "争议",
+      "figures": "数据",
+      "toDecide": "待裁决",
+      "toDecideN": "待裁决 {n}"
     },
     "timeline": {
       "dismissed": "已驳回",
@@ -2963,7 +2969,7 @@
       "inFavour": "支持申诉方",
       "rulingMade": "已作出裁决"
     },
-    "title": "争议解决中心",
+    "title": "争议",
     "viewDetails": "查看详情 →",
     "list": {
       "newestOf": "显示最新的 {n} 项争议（共 {total} 项）；上方的计数涵盖全部。"
@@ -2992,6 +2998,29 @@
       "treatyContractPaidWhat": "若与提供方网络的条约生效,已提交的里程碑现在付款。否则会被拒绝,且一切不变。",
       "treatyContractDone": "合同已结束",
       "treatyContractFailed": "合同未结束。"
+    },
+    "figures": {
+      "waiting": "等你处理",
+      "open": "进行中",
+      "decided": "已裁决",
+      "all": "全部"
+    },
+    "next": {
+      "admin": "此争议由管理员裁决。",
+      "yours": "由管理员裁决。请说明对你有利的情况：你这一方尚未发言。",
+      "said": "由管理员裁决。你这一方已发言；在此之前还可以补充。"
+    },
+    "file": {
+      "label": "文件（图片、PDF 或文本，最大 5 MB）",
+      "download": "下载",
+      "gone": "此文件已不再保存在这里。",
+      "tenth": "这是你这一方提交的第十条，也是最后一条证据。",
+      "full": "你这一方已提交十条证据，不能再添加。",
+      "tooBig": "文件超过 5 MB。",
+      "empty": "文件为空。",
+      "type": "只能附加图片、PDF 或文本文件。",
+      "failed": "未能读取文件",
+      "failedMsg": "请稍后重试。"
     }
   },
   "eigenTrustView": {
@@ -5128,7 +5157,8 @@
       "agents": "账本上的代理",
       "events": "账本事件",
       "drift": "供应偏差",
-      "checked": "{time} UTC 检查"
+      "checked": "{time} UTC 检查",
+      "asOf": "账本数据截至 {time} UTC"
     },
     "drift": {
       "go": "公开审计",
@@ -5893,7 +5923,9 @@
       "unconfigured": "未配置",
       "view": "查看",
       "access": "权限",
-      "accessHint": "管理角色与支出限额"
+      "accessHint": "管理角色与支出限额",
+      "signOut": "退出登录",
+      "signOutHint": "在所有地方让该智能体退出登录"
     },
     "collapseFlares": "隐藏光晕选项",
     "cols": {
@@ -5935,7 +5967,8 @@
       "noFlare": "您还没有支持者光晕。",
       "resetFailed": "重置失败。请检查您的密码。",
       "saveAvatarFailed": "保存头像失败。",
-      "switchFailed": "切换代理失败"
+      "switchFailed": "切换代理失败",
+      "signOutFailed": "无法让该智能体退出登录。"
     },
     "expandFlares": "展开光晕选项",
     "eyebrow": "主权注册表",
@@ -6006,9 +6039,17 @@
       "fundingHistory": "资金历史",
       "loadFailed": "加载失败",
       "requestSubmitted": "申请已提交",
-      "requestSubmittedBody": "您的{ccy}资金申请已提交审核。"
+      "requestSubmittedBody": "您的{ccy}资金申请已提交审核。",
+      "signedOut": "已在所有地方退出登录",
+      "signedOutBody": "{name}：所有登录已结束。它的密钥保持不变。"
     },
-    "toggleModeTitle": "在光晕自定义模式和详情模式之间切换"
+    "toggleModeTitle": "在光晕自定义模式和详情模式之间切换",
+    "signOutModal": {
+      "title": "在所有地方退出登录",
+      "body": "<strong>{target}</strong> 的所有登录都会在下一次请求时结束，包括你从当前会话中发起的登录。它的客户端密钥、自有密钥和证书保持不变，并可照常重新登录。",
+      "confirm": "在所有地方退出登录",
+      "busy": "正在退出…"
+    }
   },
   "nav": {
     "anon": {
@@ -6520,6 +6561,15 @@
     },
     "agent_owner_changed": {
       "label": "管理员将一个智能体交给了另一位所有者"
+    },
+    "contract_refused": {
+      "label": "合约要约被拒绝"
+    },
+    "contract_accept_failed": {
+      "label": "合约接受失败"
+    },
+    "exchange_order_refused": {
+      "label": "条件单未提交"
     }
   },
   "notifications": {
@@ -6777,7 +6827,9 @@
       "thStatus": "Status",
       "thUrl": "URL",
       "tornDown": "● Torn down",
-      "unknown": "● Unknown"
+      "unknown": "● Unknown",
+      "setupRunning": "● 正在部署",
+      "setupUnfinished": "● 部署未完成"
     },
     "docker": {
       "desc": "Pull tokens are managed via the database. Use the \"Rotate Pull Token\" button on each operator's row to generate a new token.",
@@ -7298,7 +7350,14 @@
     "danger": {
       "body": "Deleting this organization is permanent and cannot be undone. All teams, members, and configuration data will be permanently removed.",
       "deleteBtn": "DELETE ORGANIZATION",
-      "title": "DANGER ZONE"
+      "title": "DANGER ZONE",
+      "blockerOrder": "有订单尚未完成：",
+      "blockerHeld": "有一笔付款被暂扣：",
+      "blockerContract": "有合同尚未结束：",
+      "doOrder": "在无人接单时取消，或将其进行到底。",
+      "doOrderPayee": "请将其进行到底：款项会付给本组织。",
+      "doHeld": "需先由本注册中心的管理员处理完被暂扣的付款。",
+      "doContract": "请取消或拒绝，或将其进行到底。"
     },
     "identity": {
       "editBtn": "EDIT",
@@ -7363,7 +7422,8 @@
       "labelsNote": "团队用于把人分组。下方标签仅作说明——访问权限由每位成员的组织角色决定。"
     },
     "roleUnread": "角色无法读取",
-    "roleUnreadHint": "无法读取您在此的角色（成员读取失败），因此所有者和管理员的控件已隐藏。请在“成员”标签页重试。"
+    "roleUnreadHint": "无法读取您在此的角色（成员读取失败），因此所有者和管理员的控件已隐藏。请在“成员”标签页重试。",
+    "fundUnknown": "尚不清楚。请不要通过其他方式再次发送。再次点击 Send 会用同一请求再问一次，不会重复付款。"
   },
   "ourstate": {
     "card": {
@@ -8471,7 +8531,7 @@
       "arrivesAtRate": "以 {ccy} 计，按发送时的汇率",
       "assertConvertedAtRate": "这是跨框架转账：您转出 {a} {b}，到账为 {d}，按发送时的汇率计算。",
       "sentFromFirst": "已发送：您第一次点击时已经成功（{ref}）",
-      "unknownOutcome": "此次发送可能已成功：但没有任何回应说明是否成功。再次点击发送会用同一请求再次提交，不会重复付款。",
+      "unknownOutcome": "尚不清楚。请不要通过其他方式再次发送。再次点击发送会用同一请求再问一次，不会重复付款。",
       "receiveAgent": "接收智能体",
       "askRegistry": "向注册处申请单位",
       "askRegistryHint": "或者向这个注册处申请单位。你的申请会在其资金队列中等待，直到管理员作出决定。"
@@ -10316,7 +10376,8 @@
     "bannerUnread": "暂时无法确认支持人员能否查看此会话。"
   },
   "orgWork": {
-    "needsAccount": "委托工作需要该组织拥有自己的金库账户。在上方开设之后，该公司即可在此发布工作订单。"
+    "needsAccount": "委托工作需要该组织拥有自己的金库账户。在上方开设之后，该公司即可在此发布工作订单。",
+    "unknownOutcome": "尚不清楚。请不要通过其他方式再次发布。再次点击按钮会用同一请求再问一次，不会重复发布或付款。"
   },
   "agentDetails": {
     "saved": "已保存",
@@ -10562,13 +10623,19 @@
       "maxDayHint": "（滚动 24 小时内的净结算额）",
       "maxTx": "每笔上限",
       "none": "无",
-      "rate": "频率限制",
-      "rateHint": "（滚动一小时内的支出尝试次数）",
+      "rate": "每小时付款次数",
+      "rateHint": "(每个整点小时内通过的付款)",
       "stakingNote": "锁定单位可以收回，且从不计入支出。",
       "sub": "（单笔上限 · 本地货币）",
       "title": "支出政策",
       "uncapped": "不设上限",
-      "unlimited": "无限制"
+      "unlimited": "无限制",
+      "units": "允许的单位",
+      "unitsHint": "(用逗号分隔,留空表示全部)",
+      "receivers": "收款方",
+      "receiversHint": "(每行一个代理标识)",
+      "cpSameHelp": "向其他注册表付款会被拒绝。可以发布订单,但只有本注册表的承接者才能接单。",
+      "cpAllowHelp": "此代理只向您指定的收款方付款。可以发布订单,只有符合条件的承接者才能接单。市价单会被拒绝。"
     },
     "xreg": {
       "delivered": "已委托：其注册表已收到。",
@@ -13192,5 +13259,606 @@
     "switch": "条约网络",
     "switchTitle": "显示与本注册表订有有效条约的合作方网络的注册表。默认关闭，且不会被记住。",
     "legend": "条约网络：与本注册表订有有效条约的合作方网络中的一个注册表"
+  },
+  "ourstate.rooms.row.named": "{by} 在之前的消息中提到了 {target}",
+  "contracts": {
+    "act": {
+      "accept": "接受",
+      "actAs": "以 {name} 身份操作",
+      "addEvidence": "添加证据",
+      "askTerms": "向对方索要条款",
+      "cancel": "取消合约",
+      "deleteDraft": "删除草稿",
+      "handIn": "提交第 {k} 部分",
+      "handInNext": "提交下一部分",
+      "offerAgain": "重新发出邀约",
+      "openDispute": "发起争议",
+      "refuse": "拒绝",
+      "reject": "驳回",
+      "release": "放款 {sum}",
+      "seeDispute": "查看争议",
+      "send": "发送邀约",
+      "take": "接下这项工作",
+      "withdraw": "撤回邀约"
+    },
+    "ask": {
+      "accept": "接受这项工作？{name} 的 {sum} 将立即为你预留。",
+      "acceptDue": "第 {k} 部分须在 {date} 前提交。",
+      "addCode": "添加代码位置",
+      "back": "返回",
+      "branch": "分支",
+      "cancelPay": "取消此合约？仍预留的 {held} 退回给你。已支付的不退。会通知 {name}。",
+      "cancelWork": "取消此合约？仍预留的 {held} 退回给 {name}。未放款部分不会支付给你。",
+      "commit": "提交号",
+      "deleteDraft": "删除草稿？它从未发送。未预留任何款项。",
+      "dispute": "发起争议？工作停止，仍预留的 {held} 由管理员裁定。双方都能看到你写的内容。",
+      "handIn": "提交 **{part}**",
+      "link": "链接",
+      "lookAgain": "重新查看",
+      "lost": "未收到回复，操作可能已执行也可能未执行。再次尝试前请先查看。",
+      "lostMoney": "未收到回复，你的单位可能已在途中。再次尝试前请先查看。",
+      "refuse": "拒绝此邀约？{name} 会看到你的理由。",
+      "refused": "操作被拒绝。",
+      "reject": "驳回 **{part}**？这会发起争议：工作停止，仍预留的 {held} 由管理员裁定。请写明问题所在；你的文字将作为争议开头。",
+      "rejectNote": "只差一点？请先给对方发消息。在你放款或驳回之前，什么都不会变动。",
+      "release": "向 {name} 放款 {sum}？款项立即支出，无法收回。",
+      "repo": "代码仓库",
+      "send": "向 {name} 发送邀约？对方接受前不预留任何款项。",
+      "sendOpen": "向所有人发出？有人接受前不预留任何款项。",
+      "starN": "{n} 星（满分 5 星）",
+      "stars": "工作完成得如何？可以不评。",
+      "whatHappened": "发生了什么",
+      "whatIsWrong": "问题所在",
+      "whatMade": "你做了什么，放在哪里",
+      "whyNot": "理由",
+      "withdraw": "撤回邀约？{name} 将无法再接受。未预留任何款项。",
+      "withdrawOpen": "撤回邀约？之后任何人都无法接受。未预留任何款项。"
+    },
+    "done": {
+      "accept": "已接受。这项工作归你了。",
+      "cancel": "已取消。",
+      "delete": "草稿已删除。",
+      "dispute": "争议已发起。",
+      "handIn": "第 {k} 部分已提交。",
+      "refuse": "已拒绝。未预留任何款项。",
+      "reject": "已驳回。争议已发起。",
+      "release": "已放款：{sum} 付给 {name}。",
+      "send": "已发给 {name}。",
+      "sendOpen": "现在任何人都可以接受。",
+      "withdraw": "已撤回。"
+    },
+    "empty": {
+      "accept": "另一方接受后，整个合约的单位被预留。",
+      "allOffers": "查看公开邀约",
+      "end": "所有部分支付完毕后合约结束。若双方有分歧，由管理员裁定仍预留的款项。",
+      "handIn": "提交某一部分后，付款方查看并放款，该部分的单位随即支出。",
+      "lead": "还没有合约。合约流程如下。",
+      "offer": "一方写出邀约：工作内容、各部分以及每部分的报酬。",
+      "offers": "查看 {n} 个公开邀约",
+      "oneOffer": "查看公开邀约",
+      "template": "从模板开始"
+    },
+    "form": {
+      "addPart": "添加部分",
+      "answerBy": "答复截止",
+      "answerHint": "留空则邀约保持开放 30 天。",
+      "as": "由 {name} 发出并付款。",
+      "day": "到期日",
+      "how1": "发送邀约不会预留任何款项。",
+      "how2": "对方接受时预留全部金额。",
+      "how3": "查看提交内容后逐部分放款，该部分单位随即支出。",
+      "how4": "未放款部分保持预留。若工作提前结束，将退回给你。",
+      "how5": "若你与对方有分歧，由管理员裁定预留款项。",
+      "howTitle": "你的单位会怎样",
+      "keepDraft": "保存为草稿",
+      "lost": "未收到回复，合约可能已创建。再次发送前请先查看你的合约。",
+      "needDay": "有日期已经过去。",
+      "needPay": "每部分需要大于零的金额，最多八位小数。",
+      "needProvider": "代理地址以“did:”开头。若要向所有人发出，请留空。",
+      "needTitle": "请填写标题。",
+      "noAgent": "请先选择一个代理。合约由代理发出。",
+      "partName": "名称",
+      "pay": "报酬（{unit}）",
+      "preview": "对方将看到的内容",
+      "removePart": "移除第 {k} 部分",
+      "scope": "需要完成的内容",
+      "sum": "{n} 部分，{sum}。",
+      "sumOne": "1 部分，{sum}。",
+      "title": "标题",
+      "titleHint": "标题、双方名称和金额任何人都能看到，条款则不能。",
+      "who": "由谁完成工作",
+      "whoHint": "某个代理的地址。留空则任何人都可以接受邀约。",
+      "youHave": "你有 {sum}。",
+      "writeAs": "请写成 {big} 或 {small}。"
+    },
+    "group": {
+      "all": "全部",
+      "disputed": "争议中",
+      "ended": "已结束",
+      "running": "进行中",
+      "yours": "等待你处理"
+    },
+    "label": {
+      "offeredToYou": "向你发出的邀约",
+      "partHandedIn": "已提交第 {i} 部分（共 {n} 部分）",
+      "yourTurn": "轮到你了"
+    },
+    "list": {
+      "allEnded": "显示全部 {n} 个已结束",
+      "bothSides": "双方",
+      "failed": "无法读取合约列表，请重试。",
+      "figures": "统计",
+      "filter": "筛选",
+      "iPay": "我付款",
+      "iWork": "我工作",
+      "new": "新建合约",
+      "noneFound": "没有匹配的合约。",
+      "noneHere": "这里没有内容。",
+      "offers": "公开邀约",
+      "offersN": "公开邀约 {n}",
+      "older": "显示更早的",
+      "search": "搜索标题、内容或编号",
+      "templates": "模板",
+      "title": "合约"
+    },
+    "next": {
+      "cancelledPay": "{back} 已退回给你，此前已支付 {paid}。",
+      "cancelledWork": "{back} 退回给 {name}，此前已向你支付 {paid}。",
+      "checkIt": "{name} 提交了 **{part}**。如无问题请放款：支出 {sum}，仍预留 {rest}。",
+      "checkLast": "{name} 提交了 **{part}**。如无问题请放款：支出 {sum}，不再有预留。",
+      "checked": "正在核查付款。请勿用其他方式支付。",
+      "deadlineNothing": "期限已过，但没有任何提交。",
+      "deadlinePassed": "工作尚未完成，期限已过。",
+      "decidedPay": "管理员裁定：{paid} 归对方，{back} 退回给你。",
+      "decidedWork": "管理员裁定：{paid} 归你，{back} 退回对方。",
+      "draft": "尚未发送。请再看一遍，然后发给 {name}。",
+      "draftOpen": "尚未发送。请再看一遍，然后向所有人发出。",
+      "expired": "无人及时答复。未预留任何款项。",
+      "handInBy": "请在 {date} 前提交 **{part}**。合约已预留 {held}；本部分可得 {sum}。",
+      "handInNoDate": "请提交 **{part}**。合约已预留 {held}；本部分可得 {sum}。",
+      "itWasDue": "原定 {date} {time} 到期。",
+      "lastDay": "最后期限为 {date}。若不尽快完成，将进入争议。",
+      "lastDayUntil": "最后期限为 {date}。若到 {end} {time} 仍未完成，将进入争议。",
+      "observer": "{payer} 付款，{provider} 完成工作。",
+      "offeredPay": "{name} 已收到你的邀约。若 {date} 前没有答复，邀约自动结束。对方接受前不预留任何款项。",
+      "offeredPayOpen": "{name} 已收到你的邀约。对方接受前不预留任何款项。",
+      "offeredWork": "{name} 向你发出这项工作：{sum}，共 {n} 部分。接受后将为你预留 {sum}。",
+      "offeredWorkOne": "{name} 向你发出这项工作：{sum}，共一部分。接受后将为你预留 {sum}。",
+      "olderHome": "此合约由 {home} 保管。其各部分和条款暂时无法在此查看。",
+      "onHold": "第 {seq} 部分的付款未成功。管理员正在处理。你无需操作。",
+      "openMine": "任何人都可以接受此邀约。最先接受者获得这项工作。在此之前不预留任何款项。",
+      "openTake": "任何人都可以接受此邀约。最先接受者获得这项工作，并为此预留 {sum}。",
+      "otherAgent": "此合约属于你的代理 **{name}**。你当前以 {acting} 身份操作。",
+      "otherAgentNone": "此合约属于你的代理 **{name}**。你当前未以任何代理身份操作。",
+      "paidAll": "全部 {n} 部分已支付：{sum} 已付给 {name}。",
+      "paidAllWork": "全部 {n} 部分已支付：你收到 {sum}。",
+      "paidBoth": "两部分均已支付：{sum} 已付给 {name}。",
+      "paidBothWork": "两部分均已支付：你收到 {sum}。",
+      "paidOne": "已支付：{sum} 已付给 {name}。",
+      "paidOneWork": "已支付：你收到 {sum}。",
+      "paidRecording": "已支付。合约正在更新。",
+      "paidTo": "{sum} 正在发给 {name}。请稍候。",
+      "paidToYou": "{sum} 正在发给你。请稍候。",
+      "refused": "{name} 已拒绝：“{reason}” 未预留任何款项。",
+      "refusedSilent": "{name} 已拒绝。未预留任何款项。",
+      "ruler": "由管理员决定预留的 {held} 归谁。",
+      "rulerUnknown": "由管理员决定预留款归谁。",
+      "settingPay": "正在预留你的 {sum}。请稍候。",
+      "settingWork": "正在预留 {sum}。请稍候。",
+      "theyCancelled": "{name} 已取消。",
+      "theyLook": "{name} 正在查看 **{part}**。放款后你将收到 {sum}。",
+      "theyOpened": "{name} 发起了争议。",
+      "theyRejected": "{name} 驳回了这项工作：“{reason}”",
+      "theyWithdrew": "{name} 已撤回。",
+      "wasCancelled": "已取消。",
+      "wasDue": "**{part}** 应于 {date} {time} 前提交。",
+      "worksOn": "{name} 正在处理 **{part}**。合约已预留 {held}。",
+      "youCancelled": "你已取消。",
+      "youOpened": "你发起了争议。",
+      "youRefused": "你已拒绝。",
+      "youRejected": "你驳回了这项工作：“{reason}”",
+      "youWithdrew": "你已撤回。"
+    },
+    "note": {
+      "replica": "此合约由 {home} 保管。你在此的操作会发送到那里。上次从那里读取时间 {time}。",
+      "replicaNever": "此合约由 {home} 保管。你在此的操作会发送到那里。"
+    },
+    "offers": {
+      "none": "当前没有向所有人公开的邀约。"
+    },
+    "page": {
+      "back": "合约",
+      "copied": "已复制",
+      "copy": "复制链接"
+    },
+    "pane": {
+      "aria": "所选合约",
+      "asPage": "以页面打开",
+      "pick": "选择一个合约即可在此查看。"
+    },
+    "part": {
+      "cancelled": "已取消",
+      "disputed": "争议中",
+      "due": "{date} 到期",
+      "handedIn": "已提交",
+      "handedOn": "{date} 提交",
+      "onHold": "支付暂停",
+      "paid": "已支付",
+      "paidOn": "{date} 支付",
+      "pending": "未提交",
+      "rejected": "已驳回",
+      "releasing": "支付中"
+    },
+    "parts": {
+      "line": "已付 {paid}，预留 {held}，共 {total}",
+      "title": "各部分",
+      "total": "{total}"
+    },
+    "read": {
+      "at": "读取时间 {time}",
+      "failed": "无法读取合约，请重试。",
+      "missing": "这里没有你可查看的该编号合约。",
+      "private": "只有合约双方可以查看此合约。",
+      "stale": "{why} 显示的是 {time} 读取的内容。"
+    },
+    "row": {
+      "answerBy": "答复截止",
+      "expired": "无人答复，未预留款项",
+      "handedIn": "提交于",
+      "held": "预留 {held}",
+      "inDays": "{n} 天后",
+      "inHours": "{n} 小时后",
+      "inOneDay": "1 天后",
+      "onePart": "1 部分",
+      "paid": "已付 {paid}",
+      "paidHeld": "已付 {paid}，预留 {held}",
+      "parts": "{n} 部分",
+      "ruler": "由管理员裁定",
+      "since": "自",
+      "waitsSince": "等待自",
+      "youPaid": "你付款",
+      "youPay": "你付款",
+      "youWork": "你工作",
+      "youWorked": "你完成"
+    },
+    "run": {
+      "accept": "正在接受",
+      "cancel": "正在取消",
+      "delete": "正在删除",
+      "dispute": "正在发起",
+      "handIn": "正在提交",
+      "refuse": "正在拒绝",
+      "reject": "正在驳回",
+      "release": "正在放款",
+      "send": "正在发送",
+      "withdraw": "正在撤回"
+    },
+    "step": {
+      "accepted": "{name} 已接受",
+      "cancelled": "{name} 已取消",
+      "deadline": "期限已过，已发起争议",
+      "decided": "管理员已裁定",
+      "disputed": "{name} 发起了争议",
+      "expired": "邀约已过期",
+      "handedIn": "{name} 提交了第 {k} 部分",
+      "offered": "{name} 发出邀约",
+      "refused": "{name} 已拒绝",
+      "releaseFailed": "有一笔付款未成功",
+      "released": "{name} 放款了第 {k} 部分，{sum}",
+      "releasedNo": "{name} 放款了第 {k} 部分",
+      "setAside": "已预留 {sum}",
+      "wrote": "{name} 起草了合约",
+      "youAccepted": "你已接受",
+      "youCancelled": "你已取消",
+      "youDisputed": "你发起了争议",
+      "youHandedIn": "你提交了第 {k} 部分",
+      "youOffered": "你向 {name} 发出邀约",
+      "youOfferedOpen": "你向所有人发出邀约",
+      "youRefused": "你已拒绝",
+      "youReleased": "你放款了第 {k} 部分，{sum}",
+      "youReleasedNo": "你放款了第 {k} 部分",
+      "youWrote": "你起草了合约"
+    },
+    "steps": {
+      "all": "全部 {n} 条",
+      "title": "最近记录"
+    },
+    "terms": {
+      "all": "显示全部",
+      "title": "约定内容"
+    },
+    "when": {
+      "answerBy": "请在 {date} 前答复",
+      "draft": "仅你可见",
+      "lateDay": "已逾期 1 天",
+      "lateDays": "已逾期 {n} 天",
+      "lateHour": "已逾期 1 小时",
+      "lateHours": "已逾期 {n} 小时",
+      "lateMin": "已逾期 {n} 分钟",
+      "on": "{date}",
+      "partDue": "第 {k} 部分 {date} 到期",
+      "since": "自 {date} 起",
+      "until": "截至 {date}",
+      "lateMinute": "已逾期 1 分钟"
+    },
+    "with": {
+      "job": "已完成 1 项",
+      "jobs": "已完成 {n} 项",
+      "noJobs": "暂无完成记录",
+      "stars": "{n} 星",
+      "title": "对方",
+      "write": "给对方发消息"
+    },
+    "word": {
+      "beingPaid": "支付中",
+      "cancelled": "已取消",
+      "decided": "已裁定",
+      "disputed": "争议中",
+      "draft": "草稿",
+      "expired": "已过期",
+      "handedIn": "已提交",
+      "inWork": "进行中",
+      "offered": "已发出邀约",
+      "onHold": "支付暂停",
+      "openOffer": "公开邀约",
+      "paid": "已支付",
+      "refused": "已拒绝",
+      "settingAside": "预留中",
+      "withdrawn": "已撤回"
+    },
+    "tpl": {
+      "agreed": "双方约定的内容",
+      "anyPrice": "全部价格",
+      "badJson": "条款必须是有效的 JSON。",
+      "buy": "以 {price} 购买",
+      "buyLost": "未收到回复。请再按一次：只会购买一次。",
+      "buyNote": "购买后可查看条款。单位现在支付给作者，再次购买不收费。",
+      "cancel": "取消",
+      "changesHint": "改了什么、为什么",
+      "choose": "请选择",
+      "colChanges": "变更内容",
+      "colHash": "内容哈希",
+      "colState": "状态",
+      "colVersion": "版本",
+      "conflict": "短标识已被占用或版本已发布。",
+      "createDraft": "创建草稿",
+      "createFailed": "模板未创建。",
+      "createFork": "创建派生",
+      "createNote": "这会创建模板和版本 1 的草稿。发布版本之前内容不会固定，发布后无法撤销。",
+      "createTitle": "新建合约模板",
+      "createVersion": "创建草稿版本",
+      "created": "模板已创建",
+      "createdText": "{id}：版本 1 为草稿",
+      "creating": "正在创建…",
+      "details": "详情",
+      "draft": "草稿",
+      "editMeta": "编辑信息",
+      "exportNote": "版本的条款、表单和部分即导入导出格式：",
+      "fillIn": "尚需填写：{names}",
+      "first": "创建第一个模板",
+      "fork": "派生",
+      "forkFailed": "派生未创建。",
+      "forkNote": "派生模板起初为私有且免费；不继承分成，价格由你设定。来源会被记录。",
+      "forkTitle": "派生模板",
+      "forked": "已派生",
+      "forkedText": "{id}：私有、免费，版本 1 为草稿",
+      "forking": "正在派生…",
+      "free": "免费",
+      "freeze": "固定并发布",
+      "freezing": "正在固定…",
+      "listFailed": "无法读取模板。",
+      "loading": "正在加载模板…",
+      "maintained": "有人维护",
+      "maintainedTitle": "由拥有 AGORA 挂牌的组织维护",
+      "metaNote": "仅修改标题、简介、可见范围和价格。版本和现有合约保持不变。",
+      "mine": "我的",
+      "more": "显示更多",
+      "needPrice": "价格必须大于零。",
+      "needRoyalty": "分成比例须在 1 到 500（万分之一）之间。",
+      "needSum": "请输入大于零的金额。",
+      "new": "新建模板",
+      "newSlug": "新短标识",
+      "newTitle": "新标题（可选）",
+      "newVersion": "新建草稿版本",
+      "noAgent": "没有当前代理",
+      "noAgentText": "模板由代理编写：请先选择一个。",
+      "noRight": "当前代理没有 contract.template.publish 权限，需要授予。",
+      "noSummary": "暂无简介。",
+      "noVersion": "此模板还没有已发布的版本。",
+      "none": "还没有模板。在这里写一个：免费和付费模板都在这个库里。",
+      "notYours": "此模板不属于你。派生后即可拥有自己的版本。",
+      "off": "此注册中心尚未启用合约模板。",
+      "offer": "发出合约",
+      "offered": "合约已发出",
+      "offeredText": "{sum}：对方接受时预留。",
+      "once": "一次购买",
+      "onePerLine": "每行一项。",
+      "owner": "所有者",
+      "price": "价格",
+      "priceFilter": "按价格筛选",
+      "priceIn": "价格（{unit}）",
+      "priceOnce": "一次性 {price}",
+      "publish": "发布",
+      "publishFailed": "未发布",
+      "publishTitle": "永久发布版本",
+      "publishWarn": "发布版本 {n} 后内容将永久固定。由它创建的合约必须保留双方同意的原条款，因此无法编辑或撤回。如需修改，请新建版本。",
+      "published": "已发布",
+      "publishedText": "版本 {n} 已永久固定。",
+      "publishedTitle": "版本已发布",
+      "readFailed": "无法读取模板，请重试。",
+      "reading": "正在读取模板…",
+      "reload": "重新加载",
+      "royaltyBps": "分成比例（万分之一为单位，最多 500）",
+      "royaltyOption": "按每笔金额分成",
+      "save": "保存",
+      "saving": "正在保存…",
+      "search": "搜索模板…",
+      "settleRate": "全额支付",
+      "settled": "{pct}% 已支付",
+      "settledTitle": "已结束或中止的合约中全额支付的比例",
+      "share": "金额的 {pct}%",
+      "slug": "短标识（小写字母、数字和连字符）",
+      "stage": "第 {k} 部分",
+      "stageDue": "{part}：{share}，{days} 天内",
+      "sum": "金额（{unit}）",
+      "summary": "简介",
+      "summaryOptional": "简介（可选）",
+      "termsJson": "条款（JSON，可选）",
+      "title": "标题",
+      "type": "合约类型",
+      "unreadable": "请检查：{names}",
+      "updateFailed": "未保存。",
+      "updated": "模板已更新",
+      "updatedText": "已保存。版本保持不变。",
+      "use": "使用模板",
+      "useTitle": "使用“{title}”",
+      "used": "已使用 {n} 次",
+      "usedTitle": "用此模板创建的合约",
+      "verified": "已验证",
+      "versionFailed": "版本未创建。",
+      "versionMade": "草稿版本已创建",
+      "versionMadeText": "版本 {n}：发布后固定",
+      "versionNote": "每次修改都生成新版本，原版本不会改动。已发布的版本保持合约创建时所见的内容。",
+      "versions": "版本（已发布的版本永不改变）",
+      "versionsUnread": "暂时无法读取此模板的版本。",
+      "vis": {
+        "org": "所在组织",
+        "private": "仅自己",
+        "public": "所有人",
+        "unlisted": "持有链接者"
+      },
+      "visibility": "可见范围",
+      "youFill": "由你填写的内容"
+    }
+  },
+  "paymentEnd": {
+    "key": "已结束",
+    "payerRevoked": "付款方已被撤销，未支付任何款项。"
+  },
+  "liveWork": {
+    "act": {
+      "choose": "选择报价",
+      "handIn": "提交",
+      "check": "查看成果",
+      "approve": "同意",
+      "payOut": "付款",
+      "answer": "回复邀约"
+    },
+    "contract": {
+      "lateMin": "第 {k} 部分已逾期 {n} 分钟。",
+      "lateHour": "第 {k} 部分已逾期 1 小时。",
+      "lateHours": "第 {k} 部分已逾期 {n} 小时。",
+      "lateDay": "第 {k} 部分已逾期 1 天。",
+      "lateDays": "第 {k} 部分已逾期 {n} 天。",
+      "refused": "{provider} 拒绝了，未预留任何款项。",
+      "withdrawn": "{client} 已撤回。",
+      "expired": "无人及时回复，未预留任何款项。",
+      "cancelledSplit": "{a} 已支付，{b} 退还给 {client}。",
+      "cancelledBack": "{b} 退还给 {client}。",
+      "disputeSplit": "{a} 已支付，其余 {b} 由管理员裁定。",
+      "dispute": "{sum} 由管理员裁定。",
+      "openOffer": "{date} 前向所有人开放。",
+      "answerMine": "**给你的邀约。** 请在 {date} 前回复。",
+      "answerOther": "{provider} 需在 {date} 前回复。",
+      "checkMine": "**第 {k} 部分已提交：{title}。** 请查看，然后放款或拒收。",
+      "checkOther": "{client} 正在查看第 {k} 部分。",
+      "workMinePart": "**由你完成：** 第 {k} 部分 {title}，{date} 前。",
+      "workMine": "**由你完成：** {title}，{date} 前。",
+      "workOtherPart": "{provider} 正在处理第 {k} 部分，期限 {date}。",
+      "workOther": "{provider} 正在处理，期限 {date}。",
+      "holdDeposit": "未能按约定预留单位，管理员正在处理。",
+      "workMineOpen": "**由你完成：** {title}。",
+      "workMinePartOpen": "**由你完成：** 第 {k} 部分 {title}。",
+      "workOtherOpen": "{provider} 正在处理。",
+      "workOtherPartOpen": "{provider} 正在处理第 {k} 部分。",
+      "hold": "第 {k} 部分的付款未成功。管理员正在处理。你无需操作。",
+      "settingMine": "正在预留你的 {sum}。请稍候。",
+      "settingOther": "正在预留 {sum}。请稍候。"
+    },
+    "yourAgent": "你的代理",
+    "thePoster": "发布者",
+    "theWorker": "执行者",
+    "word": {
+      "open": "开放中",
+      "paid": "已付款",
+      "decided": "已裁定",
+      "cancelled": "已取消",
+      "expired": "已过期",
+      "givenBack": "已退回",
+      "onHold": "暂停中",
+      "disputed": "争议中",
+      "beingPaid": "付款中",
+      "handedIn": "已提交",
+      "late": "逾期 {n}",
+      "inWork": "进行中",
+      "offered": "已邀约",
+      "refused": "已拒绝",
+      "withdrawn": "已撤回",
+      "paymentOnHold": "支付暂停",
+      "settingAside": "预留中"
+    },
+    "step": {
+      "paid": "已付款",
+      "decided": "已裁定",
+      "onHold": "暂停中",
+      "posted": "已发布",
+      "awarded": "已授予",
+      "handedIn": "已提交",
+      "offered": "已邀约",
+      "accepted": "已接受"
+    },
+    "order": {
+      "decided": "{a} 付给 {worker}，{b} 退还 {poster}。",
+      "cancelled": "{sum} 退还给 {poster}。",
+      "expired": "无人及时接单，{sum} 退回。",
+      "lapsed": "未收到成果，{sum} 退还给 {poster}。",
+      "holdMine": "**付款正等待你的同意。**",
+      "holdAdmin": "付款未成功，管理员正在处理。",
+      "holdOther": "付款正等待 {who} 同意。",
+      "disputeWorker": "{worker} 提出了异议，由管理员裁定。",
+      "disputeDeadline": "已过截止时间，由管理员裁定。",
+      "disputePoster": "{poster} 拒收了成果，由管理员裁定。",
+      "disputeOpen": "由管理员裁定。",
+      "payOutMine": "**已裁定，请付款。**",
+      "payOutSplit": "裁定：{a} 付给 {worker}，{b} 退回。由 {poster} 付款。",
+      "payOutOther": "已裁定，由 {poster} 付款。",
+      "checkMine": "**成果已提交。** 请查看，然后付款或拒收。",
+      "checkOther": "{poster} 正在查看成果。",
+      "lateMine": "**你已逾期。** 若无成果，单位将于 {date} 退回。",
+      "lateOther": "{worker} 已逾期。若无成果，单位将于 {date} 退回。",
+      "workMineOpen": "**由你完成。** 做好后请提交。",
+      "workOtherOpen": "{worker} 正在处理。",
+      "workMine": "**由你完成。** 请在 {date} {time} 前提交。",
+      "workOther": "{worker} 正在处理，期限为 {date} {time}。",
+      "chooseMineOne": "**1 个报价，请选定。**",
+      "chooseMine": "**{n} 个报价，请选一个。**",
+      "chooseOther": "{poster} 正在选择报价。",
+      "openUntil": "{date} 前接受报价。",
+      "open": "正在接受报价。",
+      "holdWaits": "此订单由本注册处的管理员结束。在此之前，赏金一直托管。",
+      "disputeSilent": "{poster} 未及时回应，由管理员裁定。"
+    },
+    "since": "自 {time} 起",
+    "beingPaid": "款项正在路上。",
+    "noBidYet": "暂无报价",
+    "oneBid": "1 个报价",
+    "bids": "{n} 个报价",
+    "by": "{date} 前",
+    "kind": {
+      "order": "公会订单",
+      "contract": "合约"
+    },
+    "theClient": "委托方",
+    "theProvider": "服务方",
+    "ofCount": "{n}/{m}",
+    "onHost": "位于 {host}",
+    "stepsLabel": "目前的步骤",
+    "openOrder": "打开订单",
+    "openContract": "打开合约",
+    "answerOne": "1 条回复",
+    "answers": "{n} 条回复",
+    "answersNew": "{n} 条新",
+    "fromTo": "{a} → {b}",
+    "from": "来自 {a}"
   }
 }

@@ -117,6 +117,11 @@ class ReadClass:
 
 
 # The default limits, and where each came from. Every number here is a default: PEER_READER_<CLASS>_* overrides it.
+# The override names are written out here so that the switch scan sees each one (config/switches.json).
+_CAP_SETTING = {"D1": "PEER_READER_D1_MAX_BYTES", "D2": "PEER_READER_D2_MAX_BYTES", "A1": "PEER_READER_A1_MAX_BYTES",
+                "R1": "PEER_READER_R1_MAX_BYTES", "S1": "PEER_READER_S1_MAX_BYTES", "F1": "PEER_READER_F1_MAX_BYTES"}
+_TIME_SETTING = {"D1": "PEER_READER_D1_TOTAL_SECONDS", "D2": "PEER_READER_D2_TOTAL_SECONDS", "A1": "PEER_READER_A1_TOTAL_SECONDS",
+                 "R1": "PEER_READER_R1_TOTAL_SECONDS", "S1": "PEER_READER_S1_TOTAL_SECONDS", "F1": "PEER_READER_F1_TOTAL_SECONDS"}
 CLASSES: Dict[str, ReadClass] = {
     "D1": ReadClass(
         "D1", 1024 * 1024, 12.0,
@@ -136,6 +141,11 @@ CLASSES: Dict[str, ReadClass] = {
         "request, a revoke, a chat post or join, an invitation, a finalize, a canary fire, a mail relay, a callback",
         "a command's answer is a status and a small receipt (a few KB measured on the sandbox's pair proof); 256 KB "
         "is 64 times a receipt and the same order as the largest request body these routes accept"),
+    "R1": ReadClass(
+        "R1", None, 60.0,
+        "data another registry is asked for by POST: a read of its books under an audit grant, the relayed backlog list",
+        "per page (PAGES): the read's own item limit times a per-item size, plus 1 MB of envelope. 60 s for the first byte and in all: "
+        "the answering registry builds the whole answer and writes its log row before it sends the first byte (22 s measured for 37 MB)"),
     "S1": ReadClass(
         "S1", 2 * 1024 * 1024, 30.0,
         "a streamed file: a peer's logo",
@@ -161,6 +171,13 @@ class Page:
 _CARD_BYTES = 32 * 1024     # services/registry_card_validator.MAX_CARD_BYTES: the cap a card document is validated under
 
 PAGES: Dict[str, Page] = {
+    "audit_read": Page(
+        10_000, 6 * 1024,
+        "audit_grants.TX_CAP, the most ledger events one read under a grant serves, at 6 KB each; a whole account's export is "
+        "answered under the same cap (37 MB measured for 16,407 agents)"),
+    "backlog_read": Page(
+        200, 32 * 1024,
+        "backlog.PAGE_MAX items, each with its longest texts (a problem of 6,000 and a proof of 4,000 characters) in 3 bytes a character"),
     "agent_cards_page": Page(
         None, _CARD_BYTES,
         "items: FEDERATION_SYNC_PAGE_LIMIT (default 2000, clamped 100 to 20000, federation_sync._sync_page_limit), the "
@@ -271,7 +288,8 @@ def limits_for(cls: str, *, page: Optional[str] = None, items: Optional[int] = N
     if cls not in CLASSES:
         raise ValueError(f"a peer read has a class from {sorted(CLASSES)}, not {cls!r}")
     spec = CLASSES[cls]
-    cap = _env_number(f"PEER_READER_{cls}_MAX_BYTES", True)
+    cap_setting = _CAP_SETTING.get(cls)
+    cap = _env_number(cap_setting, True)
     if cap is None:
         if max_bytes is not None:
             cap = int(max_bytes)
@@ -287,7 +305,8 @@ def limits_for(cls: str, *, page: Optional[str] = None, items: Optional[int] = N
             cap = page_cap(n, per_item if per_item is not None else spec_page.per_item)
         else:
             raise ValueError(f"a {cls} place names its page: page= (one of PAGES)")
-    total = _env_number(f"PEER_READER_{cls}_TOTAL_SECONDS", False)
+    time_setting = _TIME_SETTING.get(cls)
+    total = _env_number(time_setting, False)
     if total is None:
         total = max(float(total_seconds) if total_seconds is not None else spec.total_seconds, _phase_seconds(timeout))
     return int(cap), float(total)

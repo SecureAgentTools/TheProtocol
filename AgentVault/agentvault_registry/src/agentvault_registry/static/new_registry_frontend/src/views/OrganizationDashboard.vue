@@ -17,6 +17,8 @@ import { saveProcurementLimit } from '@/services/organizations/procurementLimits
 import { exchangeService } from '@/services/api/exchangeService'
 import { escapeHtml } from '@/utils/escapeHtml'
 import { leaveBody, organizationLeft, type LeftOrganization } from '@/services/orgMove'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
+import { SendKey, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
 
 import CreateOrganizationModal from '@/components/organizations/CreateOrganizationModal.vue'
 import EditOrganizationModal from '@/components/organizations/EditOrganizationModal.vue'
@@ -404,21 +406,29 @@ async function createOrgAccount() {
   } finally { orgAccountBusy.value = false }
 }
 
+// V0689 89-NT: one key per filled form. The server derives both escrow legs from it, so a second press of the same form is the same act
+// (counted once) until the server has answered it with a success or a refusal; a changed form is a new act
+const fundKey = new SendKey(newIdempotencyKey, 'org-fund')
 async function submitFund() {
   if (!orgStore.currentOrganization?.id || orgAccountBusy.value) return
   if (!fundAgentDid.value || !fundAmount.value) return
   orgAccountBusy.value = true; orgAccountMsg.value = null
-  // ONE key per user-initiated transfer. The server requires it and derives BOTH escrow legs
-  // from it, so a retry of THIS transfer must reuse THIS key — never generate a fresh one on
-  // retry, or the debit leg runs twice.
-  const idem = `orgfund-ui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const oid = orgStore.currentOrganization.id
+  const to = fundAgentDid.value
+  const amount = String(fundAmount.value)
   try {
-    await organizationService.fundOrgAgent(orgStore.currentOrganization.id, fundAgentDid.value, String(fundAmount.value), idem)
-    orgAccountMsg.value = { kind: 'ok', text: `Sent ${fundAmount.value} to ${fundAgentDid.value.slice(0, 28)}…` }
+    await organizationService.fundOrgAgent(oid, to, amount, fundKey.for(`${oid}|${to}|${amount}`))
+    fundKey.answered()
+    orgAccountMsg.value = { kind: 'ok', text: `Sent ${amount} to ${to.slice(0, 28)}…` }
     fundAmount.value = ''
     await loadOrgAccount()
   } catch (e: any) {
-    orgAccountMsg.value = { kind: 'err', text: e?.response?.data?.detail || e?.message || 'Transfer failed' }
+    if (fundKey.failed(failedSendOutcome(e)) === 'unknown') {
+      // the units may have moved: the key stays, so pressing again cannot send them twice
+      orgAccountMsg.value = { kind: 'err', text: unknownOutcomeText(t('organizationDashboardView.fundUnknown', 'Not known yet. Do not send it again another way. Pressing Send again asks once more with the same request, which never pays twice.'), e) }
+    } else {
+      orgAccountMsg.value = { kind: 'err', text: e?.response?.data?.detail || e?.message || 'Transfer failed' }
+    }
   } finally { orgAccountBusy.value = false }
 }
 const treasuryLoad = paneLoads()
@@ -1174,6 +1184,17 @@ const sweepBusy = ref(false)
 const myAgentOptions = ref<{ did: string; name: string }[]>([])
 const hasTreasuryBlocker = computed(() =>
   deleteBlockers.value.some(b => b?.kind === 'funded_treasury'))
+
+// what to do first: the new kinds say it in the reader's language; the older two keep the registry's own words
+function blockerAction(b: any): string {
+  if (b?.kind === 'held_payout') return t('organizationDashboardView.danger.doHeld', 'An administrator of this registry ends the held payout first.')
+  if (b?.kind === 'open_order') {
+    return b.side === 'poster' ? t('organizationDashboardView.danger.doOrder', 'Cancel it while nobody has taken it, or see it through to its end.')
+      : t('organizationDashboardView.danger.doOrderPayee', 'See it through to its end: its payout comes to this organization.')
+  }
+  if (b?.kind === 'open_contract') return t('organizationDashboardView.danger.doContract', 'Cancel or refuse it, or see it through to its end.')
+  return String(b?.action || '')
+}
 
 async function loadMyAgentOptions() {
   if (myAgentOptions.value.length) return
@@ -2372,10 +2393,26 @@ async function executeDeleteOrg() {
                           <strong class="mono">${{ b.symbol }}</strong> ({{ b.status }})
                         </span>
                       </template>
+                      <!-- V0689 89-NT: the orders and contracts that have not ended, each by name with its door -->
+                      <template v-else-if="b.kind === 'open_order' || b.kind === 'held_payout'">
+                        <span class="delete-blocker-line">
+                          {{ b.kind === 'held_payout' ? t('organizationDashboardView.danger.blockerHeld', 'A payout is held:')
+                            : t('organizationDashboardView.danger.blockerOrder', 'An order is not finished:') }}
+                          <RouterLink :to="{ name: 'guild-order', params: { id: b.order_id } }" :data-testid="`delete-blocker-order-${b.order_id}`"><strong>{{ b.title }}</strong></RouterLink>
+                          <span class="mono">{{ Number(b.amount).toLocaleString(appLocale(), { maximumFractionDigits: 6 }) }} {{ b.currency }}</span>
+                        </span>
+                      </template>
+                      <template v-else-if="b.kind === 'open_contract'">
+                        <span class="delete-blocker-line">
+                          {{ t('organizationDashboardView.danger.blockerContract', 'A contract is still open:') }}
+                          <RouterLink :to="{ path: '/guild/contracts', query: { item: b.contract_id } }" :data-testid="`delete-blocker-contract-${b.contract_id}`"><strong>{{ b.title }}</strong></RouterLink>
+                          <span class="mono">{{ Number(b.amount).toLocaleString(appLocale(), { maximumFractionDigits: 6 }) }} {{ b.currency }}</span>
+                        </span>
+                      </template>
                       <template v-else>
                         <span class="delete-blocker-line mono">{{ b.kind }}</span>
                       </template>
-                      <span class="delete-blocker-action">{{ b.action }}</span>
+                      <span class="delete-blocker-action">{{ blockerAction(b) }}</span>
                     </li>
                   </ul>
                   <div v-if="hasTreasuryBlocker" class="sweep-form">
@@ -3521,7 +3558,8 @@ async function executeDeleteOrg() {
 .delete-blockers-list { margin: 0 0 4px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .delete-blocker { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 0.8rem; color: rgba(226,232,240,0.85); }
 .delete-blocker .mono { font-family: 'IBM Plex Mono', monospace; }
-.delete-blocker-action { font-size: 0.72rem; color: rgba(148,163,184,0.6); }
+.delete-blocker-action { font-size: 0.72rem; color: rgba(203,213,225,0.9); }      /* V0689 89-NT: what to do first is read, not skimmed past */
+.delete-blocker-line a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .sweep-form { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
 .sweep-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .sweep-row .form-input { flex: 1 1 280px; min-width: 0; }

@@ -4,45 +4,16 @@
 private resources. Critical for tenancy isolation in a public
 multi-tenant registry.
 
-Reuses RBAC + operator sentinel devs that already exist in the test
-fixtures (see test_rbac_5cluster_matrix.py + test_operator_provisioning_flow.py).
+Uses the suite's standing treasury account (standing_accounts), which holds its one
+right only for the run.
 """
 from __future__ import annotations
-import base64
-import json
-from typing import Optional
 
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
+from agentvault_registry.api_tests.federation_suite import standing_accounts as standing
 from agentvault_registry.api_tests.federation_suite.rig import (
     FederationTestRig, AssertionResult,
 )
-
-
-def _decode_jwt_sub(jwt: str) -> Optional[int]:
-    try:
-        payload = jwt.split(".")[1]
-        payload += "=" * (-len(payload) % 4)
-        claims = json.loads(base64.urlsafe_b64decode(payload))
-        sub = claims.get("sub")
-        return int(sub) if sub is not None else None
-    except Exception:
-        return None
-
-
-async def _login_or_skip(rig: FederationTestRig, email: str, password: str):
-    """Returns (jwt, dev_id) or None if login fails (test skips)."""
-    admin = rig.mcp("sandbox-A-admin")
-    try:
-        r = await admin.call(
-            "adminGetDeveloperToken",
-            {"email": email, "password": password},
-        )
-        if isinstance(r, dict) and r.get("access_token"):
-            jwt = r["access_token"]
-            return jwt, _decode_jwt_sub(jwt)
-    except Exception:
-        pass
-    return None
 
 
 @federation_test(
@@ -66,9 +37,7 @@ async def test_dev_a_cant_read_b_profile(
     async def predicate():
         try:
             # Use the RBAC treasury dev (has admin_treasury but not admin_platform)
-            auth = await _login_or_skip(
-                rig, "rbac_treasury@test.sandbox", "RbacTestDev2026!"
-            )
+            auth = await standing.sign_in(rig, "rbac_treasury", "admin_treasury")
             if not auth:
                 state["skip"] = "no RBAC treasury dev"
                 return True
@@ -120,9 +89,7 @@ async def test_dev_own_profile_accessible(
 
     async def predicate():
         try:
-            auth = await _login_or_skip(
-                rig, "rbac_treasury@test.sandbox", "RbacTestDev2026!"
-            )
+            auth = await standing.sign_in(rig, "rbac_treasury", "admin_treasury")
             if not auth:
                 state["skip"] = "no RBAC treasury dev"
                 return True
@@ -181,9 +148,7 @@ async def test_dev_cant_force_reset_other(
 
     async def predicate():
         try:
-            auth = await _login_or_skip(
-                rig, "rbac_treasury@test.sandbox", "RbacTestDev2026!"
-            )
+            auth = await standing.sign_in(rig, "rbac_treasury", "admin_treasury")
             if not auth:
                 state["skip"] = "no RBAC treasury dev"
                 return True

@@ -370,10 +370,11 @@ async def exchange_token(
     # V0688 88-WA (F17): the peer vouches for ITS agents. An agent of this registry never comes in through the exchange, and the agent must live at
     # the registry of the trust row (or at an operator of it): its token is verified against that registry's keys, so that registry is the home
     peer_row = await _home.row_for_trust_entry(db, entry)
-    if peer_row is None:
+    if peer_row is None:     # V0689 89-AH: a trust entry with no peer row is no registry this one knows, so nothing places an agent there
         await _home.require_not_at_home(db, agent_did, route="oauth-token-exchange")
-    else:
-        await _home.require(db, None, agent_did, route="oauth-token-exchange", caller_row=peer_row)
+        _home.refuse_unplaced(route="oauth-token-exchange", who=entry.registry_name, subject=agent_did, why=_home.NO_CALLER)
+    else:     # the token may move units: a card or a record places the agent, never the family's word
+        await _home.require(db, None, agent_did, route="oauth-token-exchange", caller_row=peer_row, placed=True)
 
     requested_scope = request.scope or "teg:transfer:execute"
     if not any(op in requested_scope for op in entry.allowed_operations):

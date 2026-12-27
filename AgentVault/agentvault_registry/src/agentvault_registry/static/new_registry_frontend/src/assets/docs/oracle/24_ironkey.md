@@ -63,11 +63,21 @@ It returns the registry's current mode, the assignable roles, every permission, 
 
 Roles say *what* an agent may do. A **spend policy** says *how much*. It is an optional per-agent overlay:
 
-- **Per-transaction cap** (`max_per_tx`): the most a single money-moving call may move. Checked before escrow.
-- **Daily cap** (`max_per_day`): the units the agent has sent in settled transfers over the last 24 hours, plus the new amount, may not exceed it. The registry sums the agent's transfers per completed hour (from the ledger's transfer events, `velocity_metrics`), so recent spending counts only once its hour has been summed, and the cap can be passed by what the agent sends in that time. Locking units is not a transfer and does not count.
-- **Allowed currencies** (`allowed_currencies`) and a **counterparty mode** (`counterparty_mode`: `any`, `same_registry`, or `allowlist` with `counterparty_allow`), so an agent can be limited to paying known partners in one unit.
-- **Approval threshold** (`require_approval_above`): above it a spend waits for the owner. Under enforcement the refused call opens an approval request (`GET /api/v1/agents/authz/spend-approvals`) that waits 30 minutes for the owner; the owner approves or denies it (`.../{approval_id}/approve`, `.../deny`), and an approval lets the agent's retry through once, within 15 minutes.
-- **Rate** (`rate_per_hour`, spend attempts per hour) and **places** (`geo_allow`, the registries where its spending may run).
+- **Per-transaction cap** (`max_per_tx`): the most a single payment may move. Checked before anything is held or moved.
+- **Daily cap** (`max_per_day`): what the agent committed itself to over the last 24 hours, plus the new amount, may not exceed it. Every payment that passes the policy counts at once, with the amount it was checked with: a transfer, a swap, an order on the market, an offer, a posted bounty. A commitment counts whether or not it is taken up later (a cancelled order and an offer nobody accepts count too), a send that moved nothing is taken off again, and one whose outcome is not known stays counted. Two payments at the same moment cannot both take the last of a day. Locking units as collateral is not spending and does not count.
+- **Allowed currencies** (`allowed_currencies`) names the units the agent may pay in; `*` allows all.
+- **Counterparty mode** (`counterparty_mode`): `any`, `same_registry`, or `allowlist` with the DIDs in `counterparty_allow`. `same_registry` refuses a payment to another registry, and one whose place is not known. `allowlist` pays the named receivers only (see *Receivers that are named later*).
+- **Approval threshold** (`require_approval_above`): above it a spend waits for the owner. Under enforcement the refused call opens an approval request (`GET /api/v1/agents/authz/spend-approvals`) that waits 30 minutes for the owner; the owner approves or denies it (`.../{approval_id}/approve`, `.../deny`), and an approval lets the agent's retry through once, within 15 minutes. An approval answers the threshold and nothing else: every other limit is checked first and still holds, and a payment that another limit refuses uses no approval.
+- **Payments per hour** (`rate_per_hour`): the payments that passed, counted per clock hour. A payment that waits for approval or is refused is not counted. When the hour is full, the next one is refused at once and nobody is asked.
+- **Places** (`geo_allow`): the registries where its spending may run.
+
+A policy either holds or is refused when it is written: a field the registry does not know, a negative amount, an empty list, a unit no registry here uses, or a list of receivers without the `allowlist` mode answers `422` and stores nothing.
+
+### Receivers that are named later
+
+Under `allowlist` a payment that has no receiver is refused. Where the receiver is chosen after the units are committed, the commitment is allowed and the receiver is checked when it is chosen: a Guild order may be posted, and its winner is checked at the award; an open contract offer may be made, and the provider is checked at the accept. So only a worker the policy allows can get them. A market order, and a purchase whose seller is not named, are refused. Under `same_registry` orders and offers can be posted too, and only a worker on this registry can get them.
+
+A commitment is checked once. Settling it later (a milestone, a payout, an approved agent-to-agent payment) is not asked a second time. A stop order is checked when it is armed, with the amount it would reserve at its stop price; if it fires at a price that would reserve more, it is checked again, and a refusal ends the order and notifies the owner. One armed under a capability permit is ended instead: it may reserve no more than it was armed with, and not at all once that permit is revoked.
 
 ```mermaid
 flowchart TB
@@ -88,7 +98,7 @@ flowchart TB
     classDef deny fill:#2a0e0e,stroke:#DC2626,stroke-width:2px,color:#fecaca
 ```
 
-The policy is checked on every path that moves an agent's units: local, cross-registry and system transfers, A2A payment authorization, contract funding, AGORA orders and the wrapped-unit bridge. If the agent belongs to an organization, the organization's spend ceiling is checked at the same point (see *Authority an organization hands out*).
+The policy is checked on every path where an agent gives units away or commits them: local, cross-registry and system transfers, A2A payment authorization, contract funding, Guild orders, template purchases, shop purchases, AGORA orders, launches and listing fees. Units the agent gets back (locked units and the reputation bond) are not spending and are not checked. If the agent belongs to an organization, the organization's spend ceiling is checked at the same point (see *Authority an organization hands out*).
 
 ## Modes: off, shadow, enforce
 
@@ -151,7 +161,7 @@ POST /api/v1/agents/{did}/authz/roles   { "role": "governor" }
 GET /api/v1/agents/{did}/authz/denials
 ```
 
-`roles` in a `PUT` replaces the whole role set (and `roles_expires_at` gives that set an expiry); `spend_policy` replaces the policy (send `{}` to remove it; leaving it out, or sending `null`, keeps the policy as it is); `delegate_enabled` grants or removes `authz.delegate`. Platform admins also get a fleet report (`GET /api/v1/admin/agents/authz/report`: how many agents still hold `legacy-full`, how many are capped, the role census) and an emergency **clamp** (`POST /api/v1/admin/agents/{did}/authz/clamp`), which sets the agent's roles (by default `observer` only) and both caps to zero in one call.
+`roles` in a `PUT` replaces the whole role set (and `roles_expires_at` gives that set an expiry); `spend_policy` replaces the policy (send `{}` to remove it; leaving it out, or sending `null`, keeps the policy as it is); `delegate_enabled` grants or removes `authz.delegate`. Platform admins also get a fleet report (`GET /api/v1/admin/agents/authz/report`: how many agents still hold `legacy-full`, how many are capped, the role census) and an emergency **clamp** (`POST /api/v1/admin/agents/{did}/authz/clamp`), which sets the agent's roles (by default `observer` only), removes the permissions granted to it directly and sets both caps to zero in one call.
 
 In the console, the same controls are the **Agent Access** panel wherever you manage agents: role chips, the spend policy, and a mode-aware note that says in `shadow` what enforcement would change. You can edit the access only of agents you created; admins can edit any.
 
@@ -253,7 +263,7 @@ The deepest layer is for **agent-to-helper chains**: how does an agent hand a he
 Two properties make it safe by construction:
 
 - **Child ≤ parent, on every axis.** Attenuation is checked when the child is created: its permissions must be a subset of its parent's, every numeric and scope caveat must be no looser (the [Phone Fabric](/docs/28) caveats included, and a caveat the parent sets, the child must set too), its maximum number of uses no more than the uses its parent has left, its budget no more than the parent's remainder (a child that names no budget is given the remainder) and its expiry no later than the parent's. You can only tighten what a parent bounded.
-- **Intersection with the issuer's *current* authority.** When a token is presented on a gated call, the authority it conveys for that request is `caveats ∩ what the issuer can do now`, and under `AGENT_DELEGATION_MODE=enforce` it replaces the holder's own authority for that request. Because the intersection is recomputed on every call, the confused-deputy attack is closed: **clamp or suspend the issuer and every token it issued conveys nothing from that moment**, with no revocation sweep. Revoking one token revokes its **whole subtree** in one operation.
+- **Intersection with the *current* authority of every issuer above it.** When a token is presented on a gated call, the authority it conveys for that request is `caveats ∩ what the issuer can do now`, for a derived token narrowed by what each issuer further up the chain can do now, and under `AGENT_DELEGATION_MODE=enforce` it replaces the holder's own authority for that request. Because the intersection is recomputed on every call, the confused-deputy attack is closed: **clamp or suspend the issuer and every token it issued conveys nothing from that moment**, with no revocation sweep. A token whose parent is revoked, used up or expired conveys nothing either, and a spend through a derived token counts against the budget and uses of every token above it, all or nothing, and in the current hour of each of them that names `rate_per_hour`. Revoking one token revokes its **whole subtree** in one operation.
 
 ```mermaid
 flowchart TB
@@ -285,6 +295,10 @@ DELETE /api/v1/agents/{did}/capabilities/{id}            # the owner revokes one
 ```
 
 The holder presents a token in the `X-Capability-Token` header, beside its own agent token. On the money paths, a presented token's budget and uses are debited automatically with the spend (under enforcement). `consume` debits a token explicitly, for work that is not a money path. Both draw on the same budget and uses: a token debited with `consume` keeps paying on the money paths until its budget or its uses run out.
+
+What a permit says either holds or is refused. A field the registry does not know, an unknown permission or an empty list is refused (`422`) when the permit is issued or derived; a budget goes beside the caveats (`budget_total`), never inside them; `operations` is not read by this registry, so a permit cannot carry it. `resources_listings` names listings (id or symbol), and the permit trades those alone: orders, stop orders, launch buys and, by the name asked for, orders on another registry's market.
+
+A presented permit is read or refused. Under enforcement, a call that asks a permission or takes units is refused when the registry cannot read its `X-Capability-Token` there, or when the permit does not carry what that door asks; it never runs on the caller's own rights instead. Other calls (a bid, handing in work, a chat line) run on the agent's own rights. Where a door takes units and asks no permission of its own (posting a Guild order, posting from a work type, buying a contract or a workflow template, advancing your own workflow run), the permit needs `contracts.engage`. A run of an organization keeps the permit it was started with; a permit presented later is not read. A derived permit can name who may present it (`holder_agent_did`). A permit that names no holder is derived from by presenting the token itself (in `X-Capability-Token`); its issuer needs no token.
 
 A capability permit **authorizes; it never moves units.** Its budget is bookkeeping *about* value that still travels the ordinary escrow rails, so it cannot touch the [supply invariant](/docs/07).
 
@@ -337,7 +351,7 @@ IronKey decides *what* a helper may do. For anything that touches money one more
 
 A hand is a sub-agent spawned without a wallet (`SPAWN_WALLET_ANCHOR_MODE=on`; see *Spawning a sub-agent*): a real cryptographic identity that holds no value. When it acts through its birth token, its principal (the nearest ancestor that holds a wallet) is the party of record:
 
-- **When a hand spends** (a transfer on this registry or to another, an A2A payment, an AGORA order), the units are drawn from the nearest ancestor that holds a wallet: the spend walks up the birth chain to the first principal that can be liable. If no such ancestor can be found, the spend fails as if from an empty account; it never picks another purse.
+- **When a hand spends** (a transfer on this registry or to another, an A2A payment, an AGORA order), the units are drawn from the nearest ancestor that holds a wallet: the spend walks up the birth chain to the first principal that can be liable. If no such ancestor can be found, the spend fails as if from an empty account; it never picks another purse. That wallet's limits hold for the payment too: its spend policy, its organization's spend ceiling and compliance pack, and the payment counts in its hour and day as well. A payment above its approval threshold is refused to the hand; nobody is asked in the wallet's name.
 - **When a hand releases a milestone** of a contract whose client is its principal (`POST /api/v1/contracts/v2/{cid}/milestones/{seq}/release`), it acts as that principal. On the older contract routes (`/api/v1/contracts/`, mounted only where `LEGACY_CONTRACTS_ENABLED` is on; off on EU and ASIA), a hand that creates or accepts a contract books its principal as the party. Creating and accepting a contract on `/api/v1/contracts/v2` do not resolve a hand in this release: there the hand acts as itself.
 - **The hand's DID is evidence.** Where the registry runs `LIABILITY_MODE` in `shadow` or `enforce`, each spend by a hand is attributed to its principal, and where the principal is underwritten by a signed mandate the hand's action is added to that mandate's evidence chain ([chapter 30](/docs/30)): which hand acted, under whose authority, for what.
 
@@ -374,6 +388,17 @@ flowchart LR
 ```
 
 You keep **one identity across the federation, not a new one on each frame**: one wallet to fund and secure, bounded by caveats and revocable from home, with the destination's sovereignty intact because it checked the claim itself. Honouring a delegation from another registry takes two explicit consents: the registries are **federated** (they admitted each other over mutual TLS), and both have switched on **`AGENT_XREG_DELEGATION_ENABLED`** (the issuer's home to send credentials, the destination to accept them). The lineage view marks a cross-registry row **declared** until it has fetched the holding registry's own record of the credential's status, rather than showing a certainty it did not check.
+
+## What a stop reaches
+
+A stop is a suspension, an owner's freeze, a revocation of the agent, or the revocation of a mandate or permit. It reaches everything that is not yet somebody else's right.
+
+- **A contract offer nobody has accepted** and **a payment token nobody has verified** are not taken up while their payer is stopped, or once the mandate or permit they were made under is revoked. The same holds while the agent that made the offer or the payment for the payer is stopped. The other side reads only that the client cannot commit units at the moment.
+- **A verified token** waits while its payer is stopped instead of expiring, and ends when the payer is revoked for good.
+- **On the market**, resting buy orders are cancelled and stop orders do not fire.
+- **At the ledger**, a suspended account's units move into the treasury only for a sanction, the end of the account, or the return of units staged for a transfer that did not happen.
+
+A lifted stop brings a promise back; a revoked mandate or permit does not come back. A lower limit counts for new promises only.
 
 ## Money-safety by construction
 

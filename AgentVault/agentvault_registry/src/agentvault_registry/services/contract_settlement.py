@@ -219,9 +219,10 @@ async def still_held(db: AsyncSession, c: dict) -> Decimal:
     release is under way is not counted: its units are on their way."""
     if not c.get("escrow_ref"):
         return Decimal("0")
+    from .contract_views import OPEN_PART       # V0689 89-CS: one rule, with what a list shows as held
     return Decimal(str((await db.execute(text(
-        "SELECT COALESCE(SUM(amount),0) FROM contract_milestones WHERE contract_id=:c "
-        "AND status NOT IN ('released','cancelled','releasing')"), {"c": c["id"]})).scalar() or 0))
+        f"SELECT COALESCE(SUM(amount),0) FROM contract_milestones WHERE contract_id=:c AND {OPEN_PART}"),
+        {"c": c["id"]})).scalar() or 0))
 
 
 async def _pay_legs(db: AsyncSession, cid: str, legs: List[Leg], *, ask_first: bool) -> List[Leg]:
@@ -245,13 +246,25 @@ async def audit(db: AsyncSession, cid: str, seq: int, etype: str,
         INSERT INTO contract_events (contract_id, seq, event_type, actor_did, payload)
         VALUES (:c, :q, :e, :a, CAST(:p AS JSONB))
     """), {"c": cid, "q": seq, "e": etype, "a": actor, "p": json.dumps(payload or {})})
+    # V0689 89-OC: the contract's card follows every step, once this transaction has committed (lazy: it imports the chat service)
+    from agentvault_registry.services import contract_live_card
+    contract_live_card.refresh_soon(cid, seq, etype)
 
 
-async def claim_release(db: AsyncSession, cid: str, seq: int, actor: Optional[str]) -> int:
-    """The event of a release its caller just claimed, in the same transaction. Its number names every move of this release."""
+async def claim_release(db: AsyncSession, cid: str, seq: int, actor: Optional[str], stars: Optional[int] = None) -> int:
+    """The event of a release its caller just claimed, in the same transaction. Its number names every move of this release. V0689 89-CS:
+    the stars given with it stand here, so a release this registry finishes later rates the work as the caller did."""
     claim = await next_seq(db, cid)
-    await audit(db, cid, claim, "releasing", actor, {"seq": seq, "claim": claim})
+    await audit(db, cid, claim, "releasing", actor, {"seq": seq, "claim": claim, **({"stars": stars} if stars is not None else {})})
     return claim
+
+
+async def _claimed_stars(db: AsyncSession, cid: str, seq: int) -> Optional[int]:
+    """The stars the latest claim of this milestone's release names, or None."""
+    said = (await db.execute(text(
+        "SELECT payload ->> 'stars' FROM contract_events WHERE contract_id=:c AND event_type='releasing' AND payload ->> 'seq' = :s "
+        "ORDER BY seq DESC LIMIT 1"), {"c": cid, "s": str(seq)})).scalar()
+    return int(said) if str(said or "").isdigit() else None
 
 
 def emit(event_type: str, cid: str, data: dict) -> None:
@@ -311,6 +324,9 @@ def webhook(event: str, c: dict, extra: Optional[dict] = None) -> None:
         logger.debug("[CONTRACT] webhook %s skipped", event, exc_info=True)
     try:
         target = _NOTIFY_TARGET.get(event)
+        refused = event == "contract.cancelled" and bool((extra or {}).get("refused"))
+        if refused:     # V0689 89-CS: a refusal is told to the client alone, with its reason; subscribers hear a cancellation
+            target = ("contract.refused", "client")
         if not target:
             return
         type_key, party = target
@@ -334,9 +350,11 @@ def webhook(event: str, c: dict, extra: Optional[dict] = None) -> None:
             bits.append(f"milestone {seq}")
         if amt is not None:
             bits.append(f"{amt} {ccy}".strip())
+        if refused:
+            bits.append(str((extra or {}).get("reason") or ""))
         _aio.create_task(notify_agent_owners(
             type_key, n_dids,
-            title=_NOTIFY_TITLE.get(event, "Contract update"),
+            title="Offer refused" if refused else _NOTIFY_TITLE.get(event, "Contract update"),
             message=" - ".join(bits)[:180],
             tags="scroll",
             priority="high" if type_key == "contract.disputed" else "default",
@@ -347,6 +365,32 @@ def webhook(event: str, c: dict, extra: Optional[dict] = None) -> None:
 
 
 # ── leg computation (pure, deterministic) ─────────────────────────────────────────────────────
+
+async def accept_failed_this_hour(db: AsyncSession, cid: str) -> bool:
+    """89-LH: whether an accept of this offer already failed in this clock hour, asked before this attempt's own row is written.
+    Anybody may press accept on an open offer again and again; the client's owner is told of it once an hour."""
+    return (await db.execute(text(
+        "SELECT 1 FROM contract_events WHERE contract_id = :c AND event_type = 'escrow_failed' "
+        "AND created_at >= date_trunc('hour', now()) LIMIT 1"), {"c": cid})).first() is not None
+
+
+def tell_client_not_set_aside(c: dict, why: str) -> None:
+    """89-LH: a provider could not take an offer because the client's units could not be set aside. The reason is the client's
+    own, so only the client's owner is told it. Never raises."""
+    client = c.get("client_did")
+    if not client:
+        return
+    try:
+        import asyncio as _aio
+        from agentvault_registry.background_tasks.push_notify import notify_agent_owners
+        what = f'{c.get("title") or str(c.get("id") or "")[:16]} - {c.get("total_amount")} {c.get("currency") or ""}'.strip()
+        _aio.create_task(notify_agent_owners(
+            "contract.accept_failed", [client], title="Contract acceptance failed",
+            message=f"{what}: the units were not set aside. {why}"[:180], tags="scroll", priority="default",
+            click="/ui/#/contracts"))
+    except Exception:  # noqa: BLE001
+        logger.debug("[CONTRACT] notify contract.accept_failed skipped", exc_info=True)
+
 
 async def _template_royalty_payee(db: AsyncSession, c: dict) -> Optional[str]:
     """Resolve the template author payee: owner agent if it still exists, else the maintaining
@@ -594,7 +638,8 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
                                  "held for admin review: %s", cid, seq, xf_why, xf_err)
                 else:
                     try:  # compensate: re-escrow the staged funds (the client just received them)
-                        await escrow.escrow_deposit(c["client_did"], stage_amt, names.back, reason="contract_escrow")
+                        await escrow.escrow_deposit(c["client_did"], stage_amt, names.back, reason="contract_escrow",
+                                                    returns_stage=True)
                         compensated = True
                     except Exception as ce:  # noqa: BLE001 — refused, or no answer: either way the return is not confirmed
                         logger.error("[CONTRACT] XF compensation FAILED for %s m%s (funds staged with "
@@ -671,7 +716,7 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
         logger.debug("[NOTIFY] contract royalty notify failed", exc_info=True)
 
     if completed:
-        await _on_completed(db, c, actor_did=actor_did, stars=stars)
+        await _on_completed(db, c, actor_did=actor_did, stars=stars if stars is not None else await _claimed_stars(db, cid, seq))
     emit("ContractMilestoneReleased", cid,
          {"seq": seq, "amount": str(m["amount"]), "fee": str(fee), "by": actor_did})
     if completed:
@@ -718,15 +763,20 @@ def announce_release(c: dict, seq: int, completed: bool) -> None:
 async def _on_completed(db: AsyncSession, c: dict, *, actor_did: Optional[str],
                         stars: Optional[int]) -> None:
     """Completion side-effects, all non-blocking: work-reputation fold (the Guild's signal) +
-    template usage_count (real agreements metric counts at agreed; settle-rate uses completed)."""
+    template usage_count (real agreements metric counts at agreed; settle-rate uses completed).
+
+    V0689 89-CS: the Guild's rule since 87-TG holds for a contract too: a release without stars rates nothing. The fold is committed here,
+    since nothing after it writes for sure and a fold left open is dropped with the request."""
     try:
-        if c.get("provider_did") and Decimal(str(c["total_amount"])) > 0:
+        if stars is not None and c.get("provider_did") and Decimal(str(c["total_amount"])) > 0:
             from agentvault_registry.services import guild_reputation
             # V0677 77-R3: the one trust gate, on the relation recorded at the accept (TRUST_FOLD_MODE=on: work for others only)
             await guild_reputation.fold_if_scored(
                 db, c.get("party_relation"), c["client_did"], c.get("payee_did") or c["provider_did"],
-                int(stars or 5), float(c["total_amount"]))
+                int(stars), float(c["total_amount"]))
+            await db.commit()
     except Exception as e:  # noqa: BLE001
+        await db.rollback()
         logger.warning("[CONTRACT] reputation fold failed for %s: %s", c["id"], e)
 
 

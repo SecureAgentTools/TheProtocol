@@ -393,7 +393,7 @@ async def _not_paid(payout: Payout, told: Told, found: Found, ending: str, reaso
         return await _returned(payout, told, found, ending, actor)
     db, oid = payout.db, payout.oid
     await payout.take_back(ending, told, found, actor, lambda: guild_escrow.escrow_deposit(
-        found.holder, found.staged, oid, leg=f"{STAGED[told.leg][1]}:{found.name}"))
+        found.holder, found.staged, oid, leg=f"{STAGED[told.leg][1]}:{found.name}", returns_stage=True))
     await payout.still_held(told)
     await guild._audit(db, oid, await guild._next_seq(db, oid), "stage_returned", actor,
                        {"via": "held_payout", "ending": ending, "amount": str(found.staged or 0), "to": "escrow"})

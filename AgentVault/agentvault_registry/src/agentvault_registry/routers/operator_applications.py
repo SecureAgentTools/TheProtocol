@@ -175,7 +175,8 @@ def _derive_operator_did(app_record: models.OperatorApplication) -> str:
             for c in (app_record.name or "").lower().strip()
         ).strip("-")[:40]
     )
-    prefix = "cloud" if getattr(app_record, "cloud_hosted", False) else "operator"
+    # 89-OP: a set-up that began and did not finish (cloud_stack_dir) issued the cloud licence already
+    prefix = "cloud" if getattr(app_record, "cloud_hosted", False) or getattr(app_record, "cloud_stack_dir", None) else "operator"
     return f"did:theprotocol:{prefix}:{operator_name}"
 
 

@@ -676,10 +676,10 @@ async def lifecycle_earn_downloads_as_served(rpc: Any, parse: Any, bag: Any, out
 
 
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "earn_onboard_agent_name", "runner": lifecycle_earn_onboard_agent_name},
+    {"name": "earn_onboard_agent_name", "makes": True, "runner": lifecycle_earn_onboard_agent_name},
     {"name": "earn_downloads_as_served", "runner": lifecycle_earn_downloads_as_served},
-    {"name": "earn_cicd", "runner": lifecycle_earn_cicd},
-    {"name": "earn_org", "runner": lifecycle_earn_org},
-    {"name": "earn_support_review", "runner": lifecycle_earn_support_review},
-    {"name": "earn_dev_agents", "runner": lifecycle_earn_dev_agents},
+    {"name": "earn_cicd", "makes": True, "runner": lifecycle_earn_cicd},
+    {"name": "earn_org", "makes": True, "runner": lifecycle_earn_org},
+    {"name": "earn_support_review", "makes": True, "runner": lifecycle_earn_support_review},
+    {"name": "earn_dev_agents", "makes": True, "runner": lifecycle_earn_dev_agents},
 ]

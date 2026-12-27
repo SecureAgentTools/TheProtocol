@@ -29,8 +29,15 @@ export async function openRoute(page: Page, route: string): Promise<string> {
   // going to the URL the page already shows only touches the hash (a same-document navigation): nothing reloads and
   // nothing re-reads, so a lifecycle that changed something through the API and re-opened the route read the page's
   // first answer (agentvault2-0f's 48-membership, run fes-20261002T165457Z-2db6). The same URL reloads instead.
-  if (page.url() === url) await page.reload({ waitUntil: 'domcontentloaded' })
-  else await page.goto(url, { waitUntil: 'domcontentloaded' })
+  if (page.url() === url) {
+    // A reload cuts off the reads the page before it still had running (nginx logs 499), but the page never reports
+    // their end: neither requestfinished nor requestfailed comes, so readsLanded called them "still reading after 20 s"
+    // (V0689's console proof, fes-20261227T054902Z-ae1f). They belong to a page that is gone: forget them once the reload
+    // is under way, and keep counting the new page's own reads.
+    const before = [...(readsOf.get(page)?.keys() ?? [])]
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    for (const r of before) readsOf.get(page)?.delete(r)
+  } else await page.goto(url, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => {
     const app = document.querySelector('#app')
     return !!app && app.children.length > 0 && location.hash.length > 1

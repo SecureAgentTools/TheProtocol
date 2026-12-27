@@ -107,7 +107,21 @@ class Teg:
     legs: dict = {}        # attached message -> the statuses of the TEG's rows that carry it (the deposit leg the mover made)
     boom_legs = None
 
+    booth: tuple = ()      # (89-PB) the ledger's rows of the booth's credits (attached message `fxref:<key>`)
+    boom_booth = None
+    truncated = False      # (89-PB) the read by message reached its cap
+
+    async def rows_read(self, **kw):
+        got = await self.rows(**kw)
+        return got, {"messages_truncated": self.truncated}
+
     async def rows(self, **kw):
+        if all(m.startswith("fxref:") for m in kw["attached_messages"]):  # (89-PB) the booth's credits, kept apart from the other reads
+            self.booth_calls = getattr(self, "booth_calls", []) + [dict(kw)]
+            await self._hung(kw)
+            if self.boom_booth:
+                raise self.boom_booth
+            return [r for r in self.booth if r["attached_message"] in kw["attached_messages"]]
         self.calls.append(dict(kw, read="rows"))
         await self._hung(kw)
         if self.boom_legs:
@@ -164,7 +178,7 @@ async def world(monkeypatch):
     monkeypatch.delenv("FX_ROUTE_GATEWAY_REGISTRY_ID", raising=False)
     monkeypatch.delenv("FX_ROUTE_GATEWAY_ROUTER_DID", raising=False)
     monkeypatch.setattr(ep, "gateway_balance", balance)
-    monkeypatch.setattr(ep.svc.mover, "move", move)
+    monkeypatch.setitem(vars(ep.svc.mover), "move", move)   # not setattr: its undo leaves the bound method on the instance, past which a later test's patch of the class never reaches
     ep._UNKNOWN_FUNDING_MODES.clear()
     ep._SHADOW_SEEN.clear()
     ep._OTHER_SENDER_SEEN.clear()
@@ -533,7 +547,9 @@ async def test_enforce_a_surplus_opens_the_order_for_its_escrow_only(world, enfo
     await put(world, "o1", escrow="100")
     world.serve([row("t1", "o1", credited="150")])
     assert await sweep(world) == 1
-    assert world.gw.moves[0][2] == Decimal("100") and await credits(world) == []
+    # the order opens for its escrow only; (89-PF) what arrived beyond it is booked back to the buyer, in the transaction that opens it
+    assert world.gw.moves[0][2] == Decimal("100")
+    assert [(c[0], c[3], c[4], c[6]) for c in await credits(world)] == [(BUYER, Decimal("50.000000000000000000"), "surplus", "surplus-o1")]
 
 
 async def test_enforce_the_orders_of_two_buyers_read_each_its_own_senders(world, enforce):

@@ -48,6 +48,8 @@ async def _wipe(engine):
         await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
         await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(models.Base.metadata.create_all)
+        # migration 0162's column is not on the model, and the unread counts read it
+        await conn.execute(text("ALTER TABLE organizations ADD COLUMN IF NOT EXISTS chat_enabled BOOLEAN NOT NULL DEFAULT false"))
 
 
 @pytest.fixture
@@ -208,3 +210,114 @@ async def test_only_a_rail_names_whom_its_line_is_for(env):
                                             client_ref="member-line-0123456789", rail_mentions=[entry])
     assert msg.mentions is None                                          # a member's line is resolved from its body, never handed in
     assert (await _for_me(maker, WORKER))["messages"] == []
+
+
+async def _unread(maker, did) -> int:
+    async with maker() as s:
+        return (await cs.unread_total(s, cs.Actor("agent", agent_did=did)))["messages"]
+
+
+async def test_a_step_line_is_unread_only_for_the_one_it_names(env):
+    """V0689 89-OC: a card that moves is no new message for whoever has read it, except for the one who has to act."""
+    maker = env["maker"]
+    await _event(maker, "gwo_local", 1, "posted", POSTER)
+    await _event(maker, "gwo_local", 2, "awarded", POSTER, {"worker": WORKER})
+    await glc.post_step("gwo_local", 2, "awarded")                     # names the worker
+    assert (await _unread(maker, WORKER), await _unread(maker, POSTER)) == (1, 0)
+    await _event(maker, "gwo_seatless", 1, "posted", POSTER)
+    await _event(maker, "gwo_seatless", 2, "awarded", POSTER)
+    await glc.post_step("gwo_seatless", 2, "awarded")                  # names nobody who sits in the room
+    assert (await _unread(maker, WORKER), await _unread(maker, POSTER)) == (1, 0)
+    async with maker() as s:
+        conv = await s.get(models.Conversation, ROOM)
+        await cs.insert_message(s, conv, None, glc.guild_sender(), "text", "A word of the rail that is no step.", None,
+                                client_ref="gnote-000000001", rail_author=True, mark_read=False)
+    assert (await _unread(maker, WORKER), await _unread(maker, POSTER)) == (2, 1)     # any other line counts as before
+    async with maker() as s:
+        rows = await cs.list_conversations(s, cs.Actor("agent", agent_did=POSTER))
+    threads = rows["conversations"] if isinstance(rows, dict) else rows
+    assert [t["unread"] for t in threads if t["id"] == ROOM] == [1], threads
+
+
+# ── V0689 89-CL: the line that calls the newly named by an edit ──────────
+
+async def _name_later(maker, did, token):
+    """A member's line, and the room's line that calls who an edit of it named."""
+    from agentvault_registry.services import chat_mentions as cm
+    async with maker() as s:
+        conv = await cs._get_conversation(s, ROOM)
+        row = (await s.execute(select(models.ConversationParticipant).where(
+            models.ConversationParticipant.conversation_id == ROOM,
+            models.ConversationParticipant.agent_did == POSTER))).scalars().first()
+        msg, _dup = await cs.insert_message(s, conv, row, cs.Actor("agent", agent_did=POSTER), "text", "first words", None,
+                                            client_ref=f"member-line-{token}-012345")
+        ptype = "remote" if "@" in did else "agent"
+        entry = {"key": cs.principal_key(ptype, did), "ptype": ptype, "developer_id": None,
+                 "agent_did": None if ptype == "remote" else did, "token": token}
+        await cm.say_named(s, conv, msg, [entry], cs.principal_key("agent", POSTER), "poster", 1)
+
+
+async def test_the_line_that_calls_the_newly_named_is_unread_for_them_alone(env):
+    maker = env["maker"]
+    async with maker() as s:                                             # another act of the room is unread for nobody
+        conv = await cs._get_conversation(s, ROOM)
+        await cs.insert_message(s, conv, None, cs.Actor("system", display_name="Room", system_id="room"), "system",
+                                "room.topic", {"by": "x", "action": "topic"}, client_ref="room-act-000000001", rail_author=True,
+                                mark_read=False)
+    assert (await _unread(maker, WORKER), await _unread(maker, POSTER)) == (0, 0)
+    await _name_later(maker, WORKER, "worker")
+    assert (await _unread(maker, WORKER), await _unread(maker, POSTER)) == (2, 0)     # the member's line, and the call
+    async with maker() as s:
+        rows = await cs.list_conversations(s, cs.Actor("agent", agent_did=WORKER))
+    threads = rows["conversations"] if isinstance(rows, dict) else rows
+    assert [t["unread"] for t in threads if t["id"] == ROOM] == [2], threads
+    await _name_later(maker, SZ_KEY, "seat")                              # the call names somebody else
+    assert await _unread(maker, WORKER) == 3                              # the member's line alone
+
+
+@pytest.mark.parametrize("stored", [True, False])
+async def test_an_edit_stands_and_is_answered_whether_or_not_its_call_can_be_stored(env, stored):
+    maker, mp = env["maker"], env["monkeypatch"]
+    from agentvault_registry.routers import chat as routes
+    spawned = []
+    mp.setattr(cs, "spawn", lambda coro, what=None: spawned.append(coro))
+
+    async def _go(*a, **k):
+        return True
+    mp.setattr(cs, "_rate_gate", _go)
+    real = cs.insert_message
+
+    async def _broken(db, conv, my_row, sender, kind, body, *a, **k):
+        if body == "room.named" and not stored:
+            await db.execute(text("SELECT 1/0"))                          # the insert fails, and its transaction with it
+        return await real(db, conv, my_row, sender, kind, body, *a, **k)
+    mp.setattr(cs, "insert_message", _broken)
+    mp.setattr(cm_of(), "mention_roster", _roster_of_the_worker)
+    who = {"kind": "agent", "agent_did": POSTER, "agent": None}
+    async with maker() as s:
+        conv = await cs._get_conversation(s, ROOM)
+        row = (await s.execute(select(models.ConversationParticipant).where(
+            models.ConversationParticipant.conversation_id == ROOM,
+            models.ConversationParticipant.agent_did == POSTER))).scalars().first()
+        msg, _dup = await cs.insert_message(s, conv, row, cs.Actor("agent", agent_did=POSTER), "text", "first words", None,
+                                            client_ref="member-line-edit-012345")
+        mid = msg.id
+    async with maker() as s:
+        answer = await routes.edit_message(ROOM, mid, routes.MessageEdit(body="@worker look"), who, s)
+    assert answer["changed"] is True and answer["message"]["body"] == "@worker look"
+    for coro in spawned:
+        await coro                                                        # the call, in its own time: it says nothing outward
+    async with maker() as s:
+        assert (await s.get(models.ChatMessage, mid)).body == "@worker look"
+        lines = (await s.execute(select(models.ChatMessage).where(models.ChatMessage.body == "room.named"))).scalars().all()
+    assert [[m["key"] for m in line.mentions] for line in lines] == ([[cs.principal_key("agent", WORKER)]] if stored else [])
+
+
+def cm_of():
+    from agentvault_registry.services import chat_mentions as cm
+    return cm
+
+
+async def _roster_of_the_worker(db, conversation_id, **k):
+    return [{"key": cs.principal_key("agent", WORKER), "ptype": "agent", "developer_id": None, "agent_did": WORKER,
+             "aliases": [("name", "worker")]}]

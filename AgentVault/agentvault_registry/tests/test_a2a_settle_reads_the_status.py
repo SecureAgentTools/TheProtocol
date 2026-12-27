@@ -149,6 +149,6 @@ def test_control_a_local_transfer_settles_on_its_transaction_id(monkeypatch):
     assert _settle() == "tx-9"
 
 
-def test_control_an_error_status_is_no_settlement(monkeypatch):
-    _wire(monkeypatch, _Resp(503, {"detail": "Cross-registry transfer service unavailable"}))
+def test_control_a_refusal_is_no_settlement(monkeypatch):
+    _wire(monkeypatch, _Resp(400, {"detail": "Insufficient balance"}))
     assert _settle() is None

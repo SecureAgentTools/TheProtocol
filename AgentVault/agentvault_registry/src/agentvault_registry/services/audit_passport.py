@@ -49,9 +49,17 @@ def card_payload(dev: Any, agent: Any, home: str, grant_id: str, read_name: str,
 
 async def send(db: Any, registry: str, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     """The wire: the audited registry over the federation lane (the Passport's mTLS channel)."""
-    from .exchange_passport import PassportError, peer_request
+    from .exchange_passport import PassportError, PeerAnswerTooLarge, PeerTooSlow, PeerUnreachable, peer_request, read_seconds
     try:
-        return await peer_request(db, registry, "POST", FEDERATION_PATH, body)
+        return await peer_request(db, registry, "POST", FEDERATION_PATH, body, reads="audit_read")
+    except PeerTooSlow:
+        return _out(504, "registry_timeout", f"the other network did not answer within {read_seconds('audit_read'):g} seconds; "
+                                             "it may have written this read into its log")
+    except PeerAnswerTooLarge:
+        return _out(502, "answer_too_large", "the answer is larger than this registry takes; ask for less")
+    except PeerUnreachable as e:
+        logger.warning("[audit-read] %s cannot be reached: %s", registry, e.detail)
+        return _out(502, "registry_unreachable", "the other network cannot be reached now")
     except PassportError as e:
         return _out(502, "registry_unreachable", str(getattr(e, "detail", e)))
 

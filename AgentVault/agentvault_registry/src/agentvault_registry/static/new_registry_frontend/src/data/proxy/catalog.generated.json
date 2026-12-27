@@ -1140,6 +1140,10 @@
          "type": "string",
          "x-secret": true
         },
+        "allow_lag": {
+         "description": "True: a line counts as delivered once it is in the folder here, and a mirror that is away lags instead of holding the work (the status says how far behind it is). Default false.",
+         "type": "boolean"
+        },
         "bucket": {
          "type": "string"
         },
@@ -3071,7 +3075,7 @@
   ]
  },
  "schema": "theprotocol.proxy.catalog/v1",
- "sdk_version": "0.14.0",
+ "sdk_version": "0.15.0",
  "value_nodes": {
   "as": [
    "text",

@@ -31,7 +31,8 @@ class _Legs:
         return bool(ok)
 
 
-def _drive(monkeypatch, *, insufficient=False, unpaid=False, mirror_after=0, polls=1) -> Dict[str, bool]:
+def _drive(monkeypatch, *, insufficient=False, unpaid=False, mirror_after=0, polls=1, closes_held=False,
+           closes_settled=False, slashes_twice=False, accused=401) -> Dict[str, bool]:
     """mirror_after: how many of the origin's reads go by before the defendant's mirror is there (-1: never); polls:
     how many times the patched _until asks before its budget is out (1: once, as before V0654)."""
     st = {"home": "PENDING_ADMIN_APPROVAL", "origin": "PENDING_SLASH"}
@@ -75,8 +76,20 @@ def _drive(monkeypatch, *, insufficient=False, unpaid=False, mirror_after=0, pol
             return {"settlements": [row("home")]}, None
         if tool == "getFederationDisputeSettlement":
             return {"settlement": row("origin" if a else "home")}, None
+        if tool == "closeDisputeSettlement":
+            assert a and args["settlement_id"] == SID and args["reason"]
+            held = st["home"] == "PENDING_ADMIN_APPROVAL"
+            if (held and closes_held) or (not held and closes_settled):
+                return {"settlement_id": SID, "status": "CLOSED"}, None
+            return None, (f"HTTP 409: https://sandbox-b holds this settlement's slash request and may still slash" if held
+                          else f"HTTP 409: Settlement {SID} is {st['origin']}: a settlement that moved money, is moving it")
         if tool == "approveDisputeSettlement":
             assert label == reject._B
+            if st["home"] != "PENDING_ADMIN_APPROVAL":
+                if slashes_twice:
+                    bal["d"] -= amount
+                return {"settlement_id": SID, "status": st["home"],
+                        "message": f"Settlement is not pending approval (current: {st['home']})"}, None
             if insufficient:
                 st["home"], st["origin"] = "FAILED", "FAILED"
                 return {"settlement_id": SID, "status": "FAILED", "slashed_amount": 0, "slash_type": "insufficient",
@@ -99,6 +112,12 @@ def _drive(monkeypatch, *, insufficient=False, unpaid=False, mirror_after=0, pol
                 return last
         return last
 
+    async def decide(rig, method, endpoint, label, body=None, jwt=None):
+        assert (method, label, jwt) == ("POST", reject._ADMIN[reject._B], "jwt-d"), "the accused's own token"
+        assert endpoint == f"/api/v1/federation/disputes/settlements/{SID}/reject" and body["reason"]
+        assert st["home"] == "PENDING_ADMIN_APPROVAL", "asked while the decision is still open"
+        return accused, {"detail": "no"}
+
     async def rest(rig, method, endpoint, label, body=None, jwt=None):
         assert (method, endpoint, label) == ("GET", "/api/v1/agent-cards/did:theprotocol:d", reject._ADMIN[reject._A])
         reads["n"] += 1
@@ -115,6 +134,7 @@ def _drive(monkeypatch, *, insufficient=False, unpaid=False, mirror_after=0, pol
     for mod in (flow, reject):
         monkeypatch.setattr(mod, "_call", call)
     monkeypatch.setattr(reject, "_rest", rest, raising=False)   # raising=False: V0653's module has no _rest
+    monkeypatch.setattr(flow, "_rest", decide)
     monkeypatch.setattr(flow, "_balance", balance)
     monkeypatch.setattr(flow, "_until", until)
     monkeypatch.setattr(flow, "_run", run)
@@ -134,7 +154,9 @@ def test_on_a_pair_the_home_slashes_and_the_origin_pays(monkeypatch):
                          "the_origin_takes_the_dispute", "the_evidence_names_the_amount",
                          "the_origin_rules_for_the_complainant", "the_home_holds_it_for_an_administrator",
                          "approveDisputeSettlement_slashes_it_in_full", "the_defendant_lost_the_amount",
-                         "the_origin_settles", "the_complainant_was_paid_the_amount"}
+                         "the_origin_settles", "the_complainant_was_paid_the_amount",
+                         "closeDisputeSettlement_refuses_one_a_peer_holds", "a_second_approval_moves_nothing",
+                         "closeDisputeSettlement_refuses_a_settled_one", "the_accused_cannot_reject_it"}
 
 
 def test_a_late_mirror_is_waited_for_and_the_dispute_filed_once(monkeypatch):
@@ -164,12 +186,24 @@ def test_a_complainant_the_origin_never_paid_is_red(monkeypatch):
     assert seen["the_origin_settles"] and not seen["the_complainant_was_paid_the_amount"]
 
 
+@pytest.mark.parametrize("fault,leg", [
+    ("closes_held", "closeDisputeSettlement_refuses_one_a_peer_holds"),
+    ("closes_settled", "closeDisputeSettlement_refuses_a_settled_one"),
+    ("slashes_twice", "a_second_approval_moves_nothing"),
+])
+def test_a_refusal_that_does_not_come_is_red_at_its_own_leg(monkeypatch, fault, leg):
+    """89-MT5: each refusal of the flow is a leg of its own."""
+    seen = _drive(monkeypatch, **{fault: True})
+    seen.pop("_filed_before_the_mirror")
+    assert [name for name, ok in seen.items() if not ok] == [leg], seen
+
+
 def test_a_standing_frame_skips_it_named(monkeypatch):
     monkeypatch.delenv(flow.EPHEMERAL_ENV, raising=False)
     with pytest.raises(PreconditionUnmet) as e:
         asyncio.run(flow.test_xframe_settlement_approve(None))
     assert skip_codes.classify_skip(str(e.value)) == "pair_only"
-    assert skip_codes.BASELINE_SKIPS["pair_only"] == 1
+    assert skip_codes.BASELINE_SKIPS["pair_only"] == 2   # 89-MT5: and the settlement no registry takes
 
 
 @pytest.fixture(autouse=True)
@@ -179,3 +213,12 @@ def _leave_a_current_event_loop():
         asyncio.get_event_loop()
     except RuntimeError:
         asyncio.set_event_loop(asyncio.new_event_loop())
+
+
+
+@pytest.mark.parametrize("code", [200, 404, 422, 500, -1])
+def test_an_accused_who_is_not_turned_away_is_red_at_its_own_leg(monkeypatch, code):
+    """89-MT5: only a refusal of the caller counts: not an answer, not a route that is absent, not a broken call."""
+    seen = _drive(monkeypatch, accused=code)
+    seen.pop("_filed_before_the_mirror")
+    assert [name for name, ok in seen.items() if not ok] == ["the_accused_cannot_reject_it"], seen

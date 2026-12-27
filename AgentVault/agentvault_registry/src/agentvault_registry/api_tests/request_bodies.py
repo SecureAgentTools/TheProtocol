@@ -175,7 +175,7 @@ class RequestBodies:
                 "grant_type": "password"
             },
             "/auth/recover-account": {
-                "email": "auditor@theprotocol.cloud",
+                "email": "apitest-no-such-account@test.sandbox",
                 "recovery_key": "recovery_key_here"
             },
             "/auth/set-new-password": {
@@ -223,13 +223,13 @@ class RequestBodies:
             
             # 2FA endpoints - Added proper request bodies
             "/auth/2fa/setup": {
-                "password": "AuditorPass123!"  # User's current password
+                "password": "not-the-runners-password"  # not the runner's password: the route refuses, nothing changes
             },
             "/auth/2fa/verify": {
                 "code": "123456"  # 6-digit TOTP code
             },
             "/auth/2fa/disable": {
-                "password": "AuditorPass123!",
+                "password": "not-the-runners-password",
                 "code": "123456"  # Optional TOTP or backup code
             },
             "/auth/2fa/validate": {
@@ -241,7 +241,7 @@ class RequestBodies:
                 "backup_code": "XXXX-YYYY"  # Backup recovery code
             },
             "/auth/2fa/backup-codes": {
-                "password": "AuditorPass123!",
+                "password": "not-the-runners-password",
                 "current_code": "123456"  # Current TOTP code
             },
             
@@ -1753,8 +1753,8 @@ class RequestBodies:
                 }
             else:
                 return {
-                    "username": "auditor@theprotocol.cloud",
-                    "password": "AuditorPass123!"
+                    "username": "apitest-no-such-account@test.sandbox",
+                    "password": "not-a-password"
                 }
         
         # Special handling for recovery
@@ -1764,7 +1764,7 @@ class RequestBodies:
             elif self._sandbox_mode:
                 email = "admin@test.sandbox"
             else:
-                email = "auditor@theprotocol.cloud"
+                email = "apitest-no-such-account@test.sandbox"
             return {
                 "email": email,
                 "recovery_key": "recovery_key_here"

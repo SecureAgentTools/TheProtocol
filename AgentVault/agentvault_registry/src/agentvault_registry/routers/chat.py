@@ -254,7 +254,7 @@ async def _send_and_fan_out(db: AsyncSession, conv, my_row, actor: cs.Actor,
         # §TWOAGENT G1 (2026-09-23): this thread is a MIRROR of one another registry hosts. The host is the only writer
         # of its seq, so the message goes THERE and comes back with the canonical seq; storing it here first would
         # fork the thread (it used to: a resident's reply stayed in its own mirror and the other side never saw it).
-        return await _relay_resident_send(db, conv, my_row, actor, kind, body, card, client_ref)
+        return await _relay_resident_send(db, conv, my_row, actor, kind, body, card, client_ref, reply_to=reply_to)
 
     sender = await _named_sender(db, sender_override or actor)
     from ..services import chat_federation as fed
@@ -314,7 +314,7 @@ async def _send_and_fan_out(db: AsyncSession, conv, my_row, actor: cs.Actor,
 
 
 async def _relay_resident_send(db: AsyncSession, conv, my_row, actor: cs.Actor, kind: str, body: Optional[str],
-                               card: Optional[dict], client_ref: str) -> dict:
+                               card: Optional[dict], client_ref: str, reply_to: Optional[str] = None) -> dict:
     """A resident's message in a mirrored thread, handed to the thread's host (developers since G1 step 1, agents since
     step 2). Replying to a request IS accepting it, as locally: a pending row turns active and the host hears it."""
     from ..services import chat_federation as fed
@@ -335,7 +335,13 @@ async def _relay_resident_send(db: AsyncSession, conv, my_row, actor: cs.Actor, 
     handle = await fed.local_wire_id(db, actor.ptype, actor.agent_did if actor.ptype == "agent" else actor.developer_id)
     sender_key = fed.remote_key(handle, fed.self_base_url())
     # V0669: the name the host keeps for this sender is the one stated here: an agent's card name, never its DID
-    out = await fed.relay_to_host(db, conv, sender_key, await cs.stated_name(db, actor) or "", kind, body, card, client_ref)
+    reply_to_seq = None
+    if reply_to:   # V0689 89-CL: the host knows the answered line by its own number, which this copy kept beside it
+        from ..models import ChatMessage
+        reply_to_seq = (await db.execute(select(ChatMessage.remote_seq).where(
+            ChatMessage.conversation_id == conv.id, ChatMessage.id == reply_to))).scalars().first()
+    out = await fed.relay_to_host(db, conv, sender_key, await cs.stated_name(db, actor) or "", kind, body, card, client_ref,
+                                  reply_to_seq=reply_to_seq)
     if state == "pending":
         my_row.state = "active"
         await db.commit()

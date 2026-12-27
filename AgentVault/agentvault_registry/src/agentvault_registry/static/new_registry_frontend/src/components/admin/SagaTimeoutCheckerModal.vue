@@ -28,6 +28,8 @@
           </div>
         </div>
 
+        <UnreadNotice :unread="unread" :retry="refreshAll" />
+
         <!-- Top stats -->
         <div class="stm-stats-row">
           <div class="stm-stat" :class="{ 'stm-stat--warn': (status?.summary.settlements_timed_out_24h ?? 0) > 0 }">
@@ -48,7 +50,7 @@
           <div class="stm-stat" :class="{ 'stm-stat--bad': (status?.summary.errors_24h ?? 0) > 0 }">
             <span class="stm-stat-label">Errors 24h</span>
             <span class="stm-stat-value">{{ status?.summary.errors_24h ?? '—' }}</span>
-            <span class="stm-stat-sub">{{ !status ? '—' : (status.summary.errors_24h ?? 0) === 0 ? 'all healthy' : 'investigate' }}</span>
+            <span class="stm-stat-sub">{{ status?.summary.errors_24h == null ? '—' : status.summary.errors_24h === 0 ? 'all healthy' : 'investigate' }}</span>
           </div>
         </div>
 
@@ -57,7 +59,7 @@
           <h3 class="stm-section-title">
             Fleet
             <span class="stm-section-sub">
-              {{ status?.per_registry.length ?? '—' }} registries reporting · {{ status?.summary.cross_frame_cycles_24h ?? '—' }} cf cycles · {{ status?.summary.settlement_cycles_24h ?? '—' }} settlement cycles (24h)
+              {{ status?.per_registry?.length ?? '—' }} registries reporting · {{ status?.summary.cross_frame_cycles_24h ?? '—' }} cf cycles · {{ status?.summary.settlement_cycles_24h ?? '—' }} settlement cycles (24h)
             </span>
           </h3>
           <div v-if="loadingStatus && !status" class="stm-empty">
@@ -68,10 +70,11 @@
             <Icon name="mdi:alert" /> {{ statusError }}
             <button class="stm-btn stm-btn--ghost" @click="loadStatus">Retry</button>
           </div>
-          <div v-else-if="status && status.per_registry.length === 0" class="stm-empty stm-empty--muted">
+          <ReadFailedNotice v-else-if="status && !status.per_registry" dense :retry="loadStatus" />
+          <div v-else-if="status?.per_registry && status.per_registry.length === 0" class="stm-empty stm-empty--muted">
             <p>No metrics observed yet — registries may not have reported a cycle.</p>
           </div>
-          <div v-else-if="status" class="stm-fleet-grid">
+          <div v-else-if="status?.per_registry" class="stm-fleet-grid">
             <div
               v-for="r in status.per_registry"
               :key="r.registry_id"
@@ -83,17 +86,17 @@
                 <span class="stm-fleet-name">{{ r.registry_id }}</span>
               </div>
               <div class="stm-fleet-card-body">
-                <div class="stm-fleet-row"><span class="stm-fleet-key">cf refunded</span><span class="stm-fleet-val">{{ r.cross_frame_refunded_24h }}</span></div>
-                <div class="stm-fleet-row"><span class="stm-fleet-key">settle timeouts</span><span class="stm-fleet-val">{{ r.settlements_timed_out_24h }}</span></div>
-                <div class="stm-fleet-row"><span class="stm-fleet-key">cf cycles</span><span class="stm-fleet-val">{{ r.cross_frame_cycles_24h }}</span></div>
-                <div class="stm-fleet-row"><span class="stm-fleet-key">settle cycles</span><span class="stm-fleet-val">{{ r.settlement_cycles_24h }}</span></div>
+                <div class="stm-fleet-row"><span class="stm-fleet-key">cf refunded</span><span class="stm-fleet-val">{{ r.cross_frame_refunded_24h ?? '—' }}</span></div>
+                <div class="stm-fleet-row"><span class="stm-fleet-key">settle timeouts</span><span class="stm-fleet-val">{{ r.settlements_timed_out_24h ?? '—' }}</span></div>
+                <div class="stm-fleet-row"><span class="stm-fleet-key">cf cycles</span><span class="stm-fleet-val">{{ r.cross_frame_cycles_24h ?? '—' }}</span></div>
+                <div class="stm-fleet-row"><span class="stm-fleet-key">settle cycles</span><span class="stm-fleet-val">{{ r.settlement_cycles_24h ?? '—' }}</span></div>
                 <div class="stm-fleet-row">
                   <span class="stm-fleet-key">pending</span>
-                  <span class="stm-fleet-val" :class="r.pending_now > 0 ? 'stm-text-warn' : ''">{{ r.pending_now }}</span>
+                  <span class="stm-fleet-val" :class="(r.pending_now ?? 0) > 0 ? 'stm-text-warn' : ''">{{ r.pending_now ?? '—' }}</span>
                 </div>
                 <div class="stm-fleet-row">
                   <span class="stm-fleet-key">errors</span>
-                  <span class="stm-fleet-val" :class="r.errors_24h > 0 ? 'stm-text-bad' : ''">{{ r.errors_24h }}</span>
+                  <span class="stm-fleet-val" :class="(r.errors_24h ?? 0) > 0 ? 'stm-text-bad' : ''">{{ r.errors_24h ?? '—' }}</span>
                 </div>
               </div>
             </div>
@@ -136,6 +139,7 @@
               <Icon name="mdi:alert" /> {{ eventsError }}
               <button class="stm-btn stm-btn--ghost" @click="loadEvents">Retry</button>
             </div>
+            <ReadFailedNotice v-else-if="filteredEvents.length === 0 && eventsUnread.length" dense :retry="loadEvents" />
             <div v-else-if="filteredEvents.length === 0" class="stm-empty stm-empty--muted">
               <p v-if="actionFilter">No events match this filter.</p>
               <p v-else>No saga timeouts in last 24h — fleet healthy.</p>
@@ -184,6 +188,7 @@
             </p>
             <ReadFailedNotice v-if="!status && statusError" dense :retry="loadStatus" />
             <div v-else-if="!status" class="stm-empty"><div class="stm-spinner"></div><p>Loading registry state…</p></div>
+            <ReadFailedNotice v-else-if="!status.pending_settlements" dense :retry="loadStatus" />
             <div v-else-if="status.pending_settlements.length === 0" class="stm-empty stm-empty--muted">
               <p>No pending settlements past deadline — the happy path.</p>
             </div>
@@ -220,6 +225,7 @@
             </p>
             <ReadFailedNotice v-if="!status && statusError" dense :retry="loadStatus" />
             <div v-else-if="!status" class="stm-empty"><div class="stm-spinner"></div><p>Loading registry state…</p></div>
+            <ReadFailedNotice v-else-if="!status.frame_pair_matrix" dense :retry="loadStatus" />
             <div v-else-if="frameMatrixRows.length === 0" class="stm-empty stm-empty--muted">
               <p>No cross-frame refunds in last 24h.</p>
             </div>
@@ -266,6 +272,8 @@
 <script setup lang="ts">
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
+import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
 import Icon from '@/components/Icon.vue'
 /**
@@ -300,6 +308,9 @@ const loadingStatus = ref(false)
 const loadingEvents = ref(false)
 const statusError = ref('')
 const eventsError = ref('')
+const eventsUnread = ref<string[]>([])
+const { t } = useI18n()
+const unread = computed(() => [...(status.value?.unread ?? []), ...eventsUnread.value])
 
 const selectedSourceFrame = ref<string | null>(null)
 const selectedTargetFrame = ref<string | null>(null)
@@ -321,17 +332,19 @@ const hasErrors = computed(() => (status.value?.summary.errors_24h ?? 0) > 0)
 const statusDotClass = computed(() => {
   if (statusError.value) return 'stm-status-dot--bad'
   if (!status.value) return 'stm-status-dot--muted'
-  if (status.value.summary.errors_24h > 0) return 'stm-status-dot--bad'
-  if (status.value.summary.pending_now > 0) return 'stm-status-dot--warn'
-  return 'stm-status-dot--ok'
+  const { errors_24h, pending_now } = status.value.summary
+  if ((errors_24h ?? 0) > 0) return 'stm-status-dot--bad'
+  if ((pending_now ?? 0) > 0) return 'stm-status-dot--warn'
+  return errors_24h == null || pending_now == null ? 'stm-status-dot--muted' : 'stm-status-dot--ok'
 })
 
 const statusLabel = computed(() => {
   if (statusError.value) return 'Status query failed'
   if (!status.value) return 'Loading…'
-  if (status.value.summary.errors_24h > 0) return `${status.value.summary.errors_24h} errors`
-  if (status.value.summary.pending_now > 0) return `${status.value.summary.pending_now} pending`
-  return 'All healthy'
+  const { errors_24h, pending_now } = status.value.summary
+  if ((errors_24h ?? 0) > 0) return `${errors_24h} errors`
+  if ((pending_now ?? 0) > 0) return `${pending_now} pending`
+  return errors_24h == null || pending_now == null ? t('common.readFailed.label') : 'All healthy'
 })
 
 const frameMatrixRows = computed(() => status.value?.frame_pair_matrix ?? [])
@@ -359,14 +372,14 @@ const filteredEvents = computed(() => {
 
 function registryCardClass(r: SagaRegistryRow) {
   return {
-    'stm-fleet-card--bad':  r.errors_24h > 0,
-    'stm-fleet-card--warn': r.errors_24h === 0 && r.pending_now > 0,
+    'stm-fleet-card--bad':  (r.errors_24h ?? 0) > 0,
+    'stm-fleet-card--warn': r.errors_24h === 0 && (r.pending_now ?? 0) > 0,
   }
 }
 function registryDotClass(r: SagaRegistryRow) {
-  if (r.errors_24h > 0) return 'stm-fleet-dot--bad'
-  if (r.pending_now > 0) return 'stm-fleet-dot--warn'
-  return 'stm-fleet-dot--ok'
+  if ((r.errors_24h ?? 0) > 0) return 'stm-fleet-dot--bad'
+  if ((r.pending_now ?? 0) > 0) return 'stm-fleet-dot--warn'
+  return r.errors_24h == null || r.pending_now == null ? 'stm-fleet-dot--muted' : 'stm-fleet-dot--ok'
 }
 function flowCellClass(sf: string, tf: string) {
   const v = getMatrixValue(sf, tf)
@@ -417,7 +430,8 @@ async function loadEvents() {
       target_frame: selectedTargetFrame.value || undefined,
       limit: 100,
     })
-    events.value = resp.events
+    events.value = resp.events ?? []
+    eventsUnread.value = resp.unread ?? []
   } catch (e: any) {
     eventsError.value = e?.response?.data?.detail || (e instanceof Error ? e.message : String(e))
   } finally {
@@ -604,6 +618,7 @@ useEscapeClose(() => true, () => emit('close'))
 .stm-fleet-card-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .stm-fleet-dot { width: 8px; height: 8px; border-radius: 50%; }
 .stm-fleet-dot--ok   { background: #10b981; box-shadow: 0 0 4px #10b981; }
+.stm-fleet-dot--muted { background: #4b5563; }
 .stm-fleet-dot--warn { background: #f59e0b; box-shadow: 0 0 4px #f59e0b; }
 .stm-fleet-dot--bad  { background: #ef4444; box-shadow: 0 0 4px #ef4444; }
 .stm-fleet-name { font-weight: 600; font-size: 0.82rem; font-family: ui-monospace, monospace; }

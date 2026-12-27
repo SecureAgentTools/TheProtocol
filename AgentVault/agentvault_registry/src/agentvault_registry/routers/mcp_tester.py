@@ -47,6 +47,7 @@ from agentvault_registry.core.policy_marks import POLICY_DENIED_MARK as _POLICY_
 from agentvault_registry.crud import developer as developer_crud
 from agentvault_registry.database import get_db
 from agentvault_registry.es_ssl_helper import get_es_ssl_context
+from agentvault_registry.identifiers import withhold_personal_ids
 
 logger = logging.getLogger(__name__)
 
@@ -334,8 +335,78 @@ def _rk(*parts: str) -> str:
     return ":".join((_REDIS_PREFIX, *parts))
 
 
-def _truncate_response_excerpt(raw: Any, max_bytes: int = 2048) -> Any:
-    """Cap the response payload size for FE display.
+# 89-MT3: of a row that passed or was skipped the history keeps the answer's shape: field names, types, yes and no,
+# never a text of it.
+_SHAPE_WORD_RE = re.compile(r"(str|int|float|null|NoneType|list\(\d+\)|dict\(\d+ keys\))\Z")   # a shape a row wrote itself
+_FIELD_NAME_RE = re.compile(r"[A-Za-z0-9_.:()\[\]-]{1,96}\Z")
+_SHAPE_DEPTH = 20
+
+
+def _answer_shape(v: Any, depth: int = 0) -> Any:
+    if v is None or isinstance(v, bool):
+        return v
+    if isinstance(v, str):
+        return v if not v or _SHAPE_WORD_RE.match(v) else "str"
+    if isinstance(v, (dict, list, tuple)) and depth >= _SHAPE_DEPTH:
+        return "…"
+    if isinstance(v, dict):
+        out: Dict[str, Any] = {}
+        for n, (key, x) in enumerate(v.items()):
+            name = str(key)
+            if not _FIELD_NAME_RE.match(name) or "_at_" in name:   # a key that is no field name is a value too
+                name = "<key>"
+            out[f"{name} #{n}" if name in out else name] = _answer_shape(x, depth + 1)
+        return out
+    if isinstance(v, (list, tuple)):
+        return [_answer_shape(x, depth + 1) for x in v]
+    return type(v).__name__
+
+
+# A FAILED row keeps its evidence: the names, times and states that would settle it are often not in its error sentence.
+# Addresses are withheld in every string, and what stands under a personal field name is stored as "str".
+_PERSONAL_FIELDS = frozenset((
+    "name", "displayname", "fullname", "firstname", "lastname", "developername", "ownername", "username", "handle",
+    "sendername", "recipientname", "contactname", "applicantname", "phone", "phonenumber", "address", "city",
+    "postalcode", "country", "location", "locationlabel", "latitude", "longitude", "ip", "ipaddress", "clientip",
+    "useragent"))
+
+
+def _personal_field(name: str) -> bool:
+    flat = name.lower().replace("_", "").replace("-", "")
+    return flat in _PERSONAL_FIELDS or "email" in flat
+
+
+def _masked_evidence(v: Any, depth: int = 0) -> Any:
+    if v is None or isinstance(v, (bool, int, float)):
+        return v
+    if depth >= _SHAPE_DEPTH:
+        return "…"
+    if isinstance(v, str):
+        if v.lstrip()[:1] in ("{", "["):                      # an answer passed on as text is read as what it is
+            try:
+                return json.dumps(_masked_evidence(json.loads(v), depth + 1))
+            except ValueError:
+                pass
+        return withhold_personal_ids(v)
+    if isinstance(v, dict):
+        if "event_type" in v and "data" in v:
+            v = withhold_personal_ids(v)                      # an event also loses what a person typed about an act
+        out: Dict[str, Any] = {}
+        for n, (key, x) in enumerate(v.items()):
+            name = str(key)
+            if withhold_personal_ids(name) != name:           # a key that holds an address is a value
+                name = "<key>"
+            hide = x is not None and not isinstance(x, bool) and _personal_field(name)
+            out[f"{name} #{n}" if name in out else name] = "str" if hide else _masked_evidence(x, depth + 1)
+        return out
+    if isinstance(v, (list, tuple)):
+        return [_masked_evidence(x, depth + 1) for x in v]
+    return type(v).__name__
+
+
+def _truncate_response_excerpt(raw: Any, max_bytes: int = 2048, evidence: bool = False) -> Any:
+    """The stored excerpt of an answer, capped for FE display: its shape, or with `evidence` (a failed row) its values
+    with the personal ones masked.
 
     The flow_mcp_lifecycle captures full result_excerpt in
     ContractOutcome.result_excerpt — could be megabytes for some tools.
@@ -344,17 +415,15 @@ def _truncate_response_excerpt(raw: Any, max_bytes: int = 2048) -> Any:
     """
     if raw is None:
         return None
-    try:
-        encoded = json.dumps(raw)
-        if len(encoded) <= max_bytes:
-            return raw
-        return {
-            "_truncated": True,
-            "_original_bytes": len(encoded),
-            "_preview": encoded[:max_bytes] + "…",
-        }
-    except (TypeError, ValueError):
-        return {"_unparseable": True, "_repr": repr(raw)[:max_bytes]}
+    kept = _masked_evidence(raw) if evidence else _answer_shape(raw)
+    encoded = json.dumps(kept)
+    if len(encoded) <= max_bytes:
+        return kept
+    return {
+        "_truncated": True,
+        "_original_bytes": len(encoded),
+        "_preview": encoded[:max_bytes] + "…",
+    }
 
 
 # Tool/test label: mcp-lifecycle rows carry responseData.tool; federation rows carry the test name in `name` (no tool
@@ -374,7 +443,7 @@ def _slim_row(rr: dict) -> dict:
     """One run row as the tester stores it (Redis, the history page, the nightly archive)."""
     data = rr.get("responseData") or {}
     failed = not rr.get("healthy") and not rr.get("expected_failure")
-    err = rr.get("error")
+    err = withhold_personal_ids(str(rr.get("error"))) if rr.get("error") else None   # 89-MT3
     return {
         # §pass73.3.19: use _row_label so federation-suite rows (which
         # carry the test name in `name`, not responseData.tool) render
@@ -385,14 +454,14 @@ def _slim_row(rr: dict) -> dict:
         "skipped":  bool(rr.get("expected_failure")),
         "status":   rr.get("statusCode"),
         "elapsed":  data.get("elapsed_ms", 0),
-        "error":    (str(err) if failed else str(err)[:300]) if err else None,
-        "skip_reason": (data.get("skip_reason") or "") or None,
+        "error":    (err if failed else err[:300]) if err else None,
+        "skip_reason": withhold_personal_ids(data.get("skip_reason") or "") or None,
         # pass73.3.19 Pass 6 (2026-05-28) — actual call response so the FE can show real payload on click, about 2 KB
         # for a row that did what it should (Redis stays small). Federation rows have no result_excerpt → fall back to
         # the full outcome dict so the detail panel still shows the captured state (drift, etc.).
         "response_excerpt": _truncate_response_excerpt(
             data.get("result_excerpt") or rr.get("responseData"),
-            max_bytes=FAILED_ROW_EXCERPT_MAX if failed else 2048),
+            max_bytes=FAILED_ROW_EXCERPT_MAX if failed else 2048, evidence=failed),
         "has_explicit_contract": bool(data.get("has_explicit_contract")),
         # §MCPTEST30 (V0550): the switch this row was held to, or None
         "switched_off": data.get("switched_off"),

@@ -14,6 +14,18 @@ from typing import Any
 _WS = re.compile(r"\s+")
 
 
+def said_beside(dd: dict) -> list:
+    """What a refusal's dict says beside its message: what is still short, and when it opens."""
+    parts = []
+    blocking = (dd.get("progress") or {}).get("blocking") if isinstance(dd.get("progress"), dict) else None
+    if blocking:
+        parts.append(f"(still short on: {', '.join(map(str, blocking))})")
+    for k in ("unlock_after", "unlocked_at"):
+        if dd.get(k):
+            parts.append(f"{k}={dd[k]}")
+    return parts
+
+
 def refusal_reason(r: Any) -> str:
     """The human reason a registry refusal carries, read out of its RFC 7807 body.
 
@@ -33,13 +45,7 @@ def refusal_reason(r: Any) -> str:
             return d[:300]
         if not isinstance(dd, dict):
             return d[:300]
-        parts = [str(dd.get("message") or "").strip()]
-        blocking = (dd.get("progress") or {}).get("blocking") if isinstance(dd.get("progress"), dict) else None
-        if blocking:
-            parts.append(f"(still short on: {', '.join(map(str, blocking))})")
-        for k in ("unlock_after", "unlocked_at"):
-            if dd.get(k):
-                parts.append(f"{k}={dd[k]}")
+        parts = [str(dd.get("message") or "").strip(), *said_beside(dd)]
         return " ".join(p for p in parts if p)[:300] or d[:300]
     if isinstance(d, dict):
         return str(d.get("message") or d)[:300]

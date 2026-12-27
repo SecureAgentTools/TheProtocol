@@ -32,11 +32,11 @@ export const disputesTour: GuidedTour = {
     },
     {
       id: 'tabs', title: 'Two ways to look', anchor: 'dsp-tabs', placement: 'bottom', requireAgent: true,
-      body: "**Disputes** lists the cases themselves; **Analytics** zooms out to resolution rates and trust trends. We'll start with the cases and finish on the trust view.",
+      body: '**Disputes** lists the cases; **Figures** shows the counts, the resolution rate and the trends. We start with the cases and end on the figures.',
     },
     {
-      id: 'stats', title: 'Status at a glance', anchor: 'dsp-stats', placement: 'bottom', requireAgent: true,
-      body: 'These cards track the live picture — **open**, **resolved**, your **resolution rate** and average time-to-ruling. A healthy queue resolves fast and keeps the open count low.',
+      id: 'stats', title: 'What waits for you', anchor: 'dsp-stats', placement: 'bottom', requireAgent: true,
+      body: 'These four filter the list: the disputes that **wait for you** (your side has said nothing yet), the **open** ones, the **decided** ones, or all of them.',
     },
     {
       id: 'file', title: 'File a dispute', anchor: 'dsp-file', placement: 'left', requireAgent: true,
@@ -47,9 +47,9 @@ export const disputesTour: GuidedTour = {
       body: "Each card is one case — its **status**, the two parties, and how many pieces of **evidence** are attached. Open it to add evidence, follow the **timeline**, and read the **ruling** once a moderator decides. Both sides keep submitting evidence until it's closed.",
     },
     {
-      id: 'analytics', title: 'The trust view', anchor: 'dsp-analytics', placement: 'left', requireAgent: true,
-      body: "Finally, **Analytics** turns rulings into a **trust signal** — who resolves fairly, who racks up grievances. Reputation moves on every ruling, so disputes aren't just cleanup; they're how the network **earns** trust.",
-      cta: { label: 'Open Analytics →', do: 'click-anchor' },
+      id: 'analytics', title: 'The figures', anchor: 'dsp-analytics', placement: 'left', requireAgent: true,
+      body: '**Figures** holds the counts and the time to a ruling, and turns rulings into a **trust signal**: reputation moves on every ruling, so a dispute is how the network **earns** trust.',
+      cta: { label: 'Open Figures →', do: 'click-anchor' },
     },
     {
       id: 'outro', title: 'Due process, on the ledger', placement: 'center',

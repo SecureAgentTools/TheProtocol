@@ -3,8 +3,9 @@
  * flows: approvals", with lifecycle 84's virtual authenticator as the phone's key). The Cockpit Card's human-in-the-loop:
  * a developer underwrites their agent with a mandate, an action under it asks for the developer's presence, and the
  * phone answers it. Set up over the API (each piece is another lifecycle's subject): the frame admin grants the
- * developer admin_support (a mandate's scope must sit inside the issuer's own authority), the developer turns on TOTP
- * (the mandate is issued with a code), issues a mandate for support.act to its agent, and raises two challenges:
+ * developer admin_support (the phone's Needs-you panel must not ask a support admin for the treasury's queue), the
+ * developer turns on TOTP (the mandate is issued with a code), issues a mandate for contracts.engage to its agent (a
+ * mandate names acts the registry asks about; a confirmation raised by hand names its own act), and raises two:
  *   - the phone (a Pixel-shaped page) enrols fingerprint signing in Pocket → Approvals; the first challenge is shown
  *     there with its facts, the Approve button waits out the read floor, then signs with the fingerprint: the mandate's
  *     evidence chain records it approved by WebAuthn, and the chain verifies;
@@ -84,11 +85,11 @@ test('pocket_confirmations_approved_and_denied @phone-only', async ({ page, cont
     expect(v.status, `2FA on (${JSON.stringify(v.body).slice(0, 120)})`).toBeLessThan(300)
     lastStep = await nextStepAfter(lastStep)
     const m = await api.json('POST', '/api/v1/liability/mandates', { token: dev.token, body: {
-      agent_did: agent.did, scope: ['support.act'], tier: 'T1', expires_in_days: 1, totp_code: totp(secret, lastStep) } })
+      agent_did: agent.did, scope: ['contracts.engage'], tier: 'T1', expires_in_days: 1, totp_code: totp(secret, lastStep) } })
     expect(m.status, `the mandate (${JSON.stringify(m.body).slice(0, 160)})`).toBeLessThan(300)
     mandateId = String(m.body?.id || m.body?.mandate_id || '')
     expect(mandateId).not.toBe('')
-    return `mandate ${mandateId.slice(0, 10)}… for support.act, signed with a TOTP code`
+    return `mandate ${mandateId.slice(0, 10)}… for contracts.engage, signed with a TOTP code`
   })
 
   let cdp: CDPSession | null = null

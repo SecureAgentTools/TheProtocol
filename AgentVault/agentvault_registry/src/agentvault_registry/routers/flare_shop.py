@@ -51,7 +51,7 @@ from ..es_ssl_helper import get_httpx_verify
 from ..identifiers import no_sign_in
 from ..models import Agent, Developer, FlareShopPurchase
 from ..security import get_current_developer_unified
-from ..services import flare_grants
+from ..services import flare_grants, spend_taken
 from ..core.registry_identity import (
     EARNED_CORNERS,
     EARNED_ENCIRCLEMENTS,
@@ -311,6 +311,7 @@ async def purchase_flare(
     )
     row = resumed_q.scalar_one_or_none()
     resumed = row is not None
+    taken = None      # 89-LH: what the gate took for the purchase recorded here
     if resumed:
         # honour the caller's current target choice; everything else is the
         # stranded row's, above all its id (which IS the idempotency key).
@@ -336,6 +337,12 @@ async def purchase_flare(
             f"architect. Nothing was charged; buy architect instead.",
         )
     else:
+        # 89-LH: the price leaves the agent's wallet, whoever clicks: its spend policy is asked when the purchase is first
+        # recorded (a stranded pending one is finished above without asking again)
+        from agentvault_registry.config import settings
+        from agentvault_registry.security import enforce_agent_spend
+        taken = await enforce_agent_spend(db, buyer.did, price, currency=currency, counterparty_did=settings.TEG_SYSTEM_TREASURY_DID,
+                                          same_registry=True, request=None)
         row = FlareShopPurchase(
             id=str(_uuid.uuid4()),
             developer_id=current_dev.id,
@@ -352,7 +359,7 @@ async def purchase_flare(
 
     # ---- 3. money leg: buyer agent -> system treasury, fee-free, exactly-once
     tx_id, post_balance = await _charge_buyer(
-        buyer=buyer, amount=price, purchase_id=row.id, tier=tier, db=db, row=row)
+        buyer=buyer, amount=price, purchase_id=row.id, tier=tier, db=db, row=row, taken=taken)
 
     # ---- 4. complete + grant (the shared writer, never a local copy)
     grant = await flare_grants.grant_flare_tier(
@@ -401,7 +408,7 @@ async def purchase_flare(
 
 
 async def _charge_buyer(*, buyer: Agent, amount: Decimal, purchase_id: str, tier: str,
-                        db: AsyncSession, row: FlareShopPurchase) -> tuple:
+                        db: AsyncSession, row: FlareShopPurchase, taken=None) -> tuple:
     """Debit the buyer agent into the system treasury on the fee-free admin rail.
 
     Cloned in shape from `agent_cicd_service._pay_for_template`'s registry-sold
@@ -436,6 +443,9 @@ async def _charge_buyer(*, buyer: Agent, amount: Decimal, purchase_id: str, tier
             )
     except httpx.RequestError as e:
         logger.error("[flareshop] TEG unreachable for purchase %s: %s", purchase_id, e)
+        from agentvault_registry.services.payout_outcome import never_sent
+        if never_sent(e):
+            await spend_taken.give_back(taken)
         await _fail(f"ledger_unreachable: {e}", 502,
                     "Flare purchase failed: ledger unreachable. You were not charged, retry.")
 
@@ -444,6 +454,9 @@ async def _charge_buyer(*, buyer: Agent, amount: Decimal, purchase_id: str, tier
         # never 402 (the buyer's purse is not the reason)
         from agentvault_registry.services.ledger_unavailable import ledger_refusal
         _refusal = ledger_refusal(resp)
+        from agentvault_registry.services.payout_outcome import refused_first
+        if _refusal is not None or refused_first(resp.status_code):
+            await spend_taken.give_back(taken)        # the ledger refused: nothing moved
         if _refusal is not None:
             await _fail("ledger_unavailable", 503, _refusal.detail, headers=_refusal.headers)
         try:

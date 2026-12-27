@@ -15,9 +15,10 @@ window. Frontend AdminCanaries.vue refreshes this every 10s.
 from __future__ import annotations
 
 import datetime
+import logging
 import os
 import uuid
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Security
@@ -25,8 +26,11 @@ from sqlalchemy import select, func, and_, or_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models, security
+from ..core import unread
 from ..database import get_db
 from ..es_ssl_helper import get_httpx_verify
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/admin/canary", tags=["Admin — Canary"])
@@ -36,28 +40,25 @@ router = APIRouter(prefix="/admin/canary", tags=["Admin — Canary"])
 # Helpers
 # ---------------------------------------------------------------------------
 
-async def _supply_delta() -> Dict[str, Any]:
-    """Fetch supply Δ for both frames (best-effort — None on failure)."""
-    out = {"frame_a": None, "frame_b": None}
-    es_a = os.environ.get("EVENT_STORE_URL", "http://event-store:8200")
-    es_b = os.environ.get("EVENT_STORE_B_URL", "http://frame-b-event-store:8200")
+async def _supply_delta() -> Tuple[Dict[str, Any], List[Any]]:
+    """The supply Δ of this frame's ledger and of a second one where EVENT_STORE_B_URL names it, and one read per
+    ledger asked (None: that ledger's Δ was not read). A Δ that was not read is None, never 0."""
+    out: Dict[str, Any] = {"frame_a": None, "frame_b": None}
+    stores = {"frame_a": os.environ.get("EVENT_STORE_URL", "http://event-store:8200"),
+              "frame_b": os.environ.get("EVENT_STORE_B_URL")}
+    asked = {frame: url for frame, url in stores.items() if url}
     try:
         async with httpx.AsyncClient(timeout=2.0, verify=get_httpx_verify()) as c:
-            try:
-                r = await c.get(f"{es_a}/api/v1/projections/supply-audit")
-                if r.status_code == 200:
-                    out["frame_a"] = r.json().get("delta")
-            except Exception:
-                pass
-            try:
-                r = await c.get(f"{es_b}/api/v1/projections/supply-audit")
-                if r.status_code == 200:
-                    out["frame_b"] = r.json().get("delta")
-            except Exception:
-                pass
-    except Exception:
-        pass
-    return out
+            for frame, url in asked.items():
+                try:
+                    r = await c.get(f"{url}/api/v1/projections/supply-audit")
+                    if r.status_code == 200:
+                        out[frame] = r.json().get("delta")
+                except Exception as e:
+                    logger.warning(f"[CanaryAdmin] supply delta of {frame} not read: {type(e).__name__}: {e}")
+    except Exception as e:
+        logger.warning(f"[CanaryAdmin] supply delta not read: {type(e).__name__}: {e}")
+    return out, [out[frame] for frame in asked]
 
 
 async def _agents_with_balances(db: AsyncSession) -> List[Dict[str, Any]]:
@@ -256,7 +257,7 @@ async def canary_status(
             "frame_pair": f"{sender.frame if sender else '?'}->{receiver.frame if receiver else '?'}",
         })
 
-    delta = await _supply_delta()
+    delta, delta_reads = await _supply_delta()
     overall_total = overall_pass + overall_fail
     summary = {
         "total_paths": len(paths),
@@ -273,12 +274,12 @@ async def canary_status(
 
     agents_data = await _agents_with_balances(db)
 
-    return {
+    return unread.named({
         "summary": summary,
         "paths": paths_out,
         "agents": agents_data,
         "recent_failures": recent_failures,
-    }
+    }, event_store=delta_reads)
 
 
 # ---------------------------------------------------------------------------
@@ -485,15 +486,16 @@ async def canary_fleet_status(
     conservation view; per-path pass-rates stay on each registry's /admin/canary/status)."""
     from ..background_tasks.leader import get_redis
     from ..background_tasks.canary_runner import CANARY_FLEET_PAUSED_KEY, CANARY_RUNNER_MODE
-    paused_at = None
+    paused_at = pause_read = None   # order 89-AN: pause_read stays None when the flag could not be read
     try:
         redis = await get_redis()
         if redis is not None:
             v = await redis.get(CANARY_FLEET_PAUSED_KEY)
             if v is not None:
                 paused_at = v.decode() if isinstance(v, (bytes, bytearray)) else str(v)
-    except Exception:
-        pass
+            pause_read = True
+    except Exception as exc:
+        logger.warning("[fleet] the pause flag could not be read: %s: %s", type(exc).__name__, exc)
 
     local_active = (await db.execute(
         select(func.count()).select_from(models.CanaryPath).where(models.CanaryPath.is_active == True)
@@ -520,6 +522,7 @@ async def canary_fleet_status(
     # §V0046 — per-path latest dispatch (PG DISTINCT ON) so the cockpit UI shows each
     # federated path's live state without N queries.
     last_by_key: Dict[Any, Any] = {}
+    dispatch_read = True
     try:
         for d in (await db.execute(
             select(models.CanaryDispatch).order_by(
@@ -529,8 +532,9 @@ async def canary_fleet_status(
             ).distinct(models.CanaryDispatch.home_registry, models.CanaryDispatch.remote_path_id)
         )).scalars().all():
             last_by_key[(d.home_registry, d.remote_path_id)] = d
-    except Exception:
-        last_by_key = {}
+    except Exception as exc:
+        logger.warning("[fleet] the latest dispatches could not be read: %s: %s", type(exc).__name__, exc)
+        last_by_key, dispatch_read = {}, None
 
     def _ld(r):
         d = last_by_key.get((r.home_registry, r.remote_path_id))
@@ -545,9 +549,9 @@ async def canary_fleet_status(
             "test_id": d.test_id,
         }
 
-    return {
+    return unread.named({
         "mode": CANARY_RUNNER_MODE,
-        "fleet_paused": bool(paused_at),
+        "fleet_paused": bool(paused_at) if pause_read else None,
         "paused_at": paused_at,
         "local_paths": {"active": int(local_active), "total": int(local_total)},
         "remote_paths": [
@@ -559,7 +563,7 @@ async def canary_fleet_status(
             } for r in rrows
         ],
         "dispatch_24h_by_home": agg,
-    }
+    }, redis=[pause_read], database=[dispatch_read])
 
 
 @router.post("/fleet/remote-paths", summary="Cockpit: upsert master schedule rows for peer-homed paths")

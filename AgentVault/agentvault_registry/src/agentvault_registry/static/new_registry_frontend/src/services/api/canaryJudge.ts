@@ -23,7 +23,7 @@ export interface CanaryJudgePathStat {
   p95_latency_ms: number | null
   max_latency_ms: number | null
   last_fired_iso: string | null
-  health: boolean
+  health: boolean | null
 }
 
 export interface CanaryJudgeStatusResponse {
@@ -34,11 +34,13 @@ export interface CanaryJudgeStatusResponse {
     pass_rate_24h: number | null
     errors_24h: number
     active_paths: number
-    in_flight_count: number
+    in_flight_count: number | null
   }
   by_failure_type: Record<string, number>
   per_path: CanaryJudgePathStat[]
   snapshot_iso: string
+  /** what the route could not read; absent when it read everything (core/unread.py) */
+  unread?: string[]
 }
 
 export type CanaryOutcome = 'passed' | 'failed' | 'fired'

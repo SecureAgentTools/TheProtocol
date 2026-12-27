@@ -325,7 +325,7 @@ def ingest(monkeypatch):
 
     seen = []
 
-    async def _record(db, peer_svid, agent_card, peer_trust_domain=None, from_origin=False):
+    async def _record(db, peer_svid, agent_card, peer_trust_domain=None, from_origin=False, presenter=None):
         seen.append((agent_card["card_data"]["federation_metadata"].get("origin_registry_name"), from_origin))
         return "updated"
 

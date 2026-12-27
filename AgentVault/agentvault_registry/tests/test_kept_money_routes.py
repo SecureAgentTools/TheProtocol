@@ -69,6 +69,9 @@ class _DB:
         return types.SimpleNamespace(scalars=lambda: types.SimpleNamespace(all=lambda: []),
                                      scalar_one_or_none=lambda: None, first=lambda: None)
 
+    async def commit(self):      # 89-LH: a transfer commits what the spend gate took before anything leaves
+        pass
+
 
 def _common(monkeypatch):
     from agentvault_registry.services import jurisdiction, spawn_anchor
@@ -330,8 +333,8 @@ def test_every_send_of_the_cross_registry_route_is_marked_dispatched_first():
                 assert prev == "attempt.mark_dispatched()", f"{hit} is not marked dispatched first: {prev!r}"
                 seen |= hit
     assert seen == sends, f"not found: {sends - seen}"
-    src = ast.unparse(tree)
-    assert src.index("attempt.mark_dispatched()\n    async with httpx.AsyncClient") > 0, "the 2PC POST is marked"
+    two_phase = ast.unparse(ast.parse(textwrap.dedent(inspect.getsource(ti._two_phase_send))))
+    assert "attempt.mark_dispatched()\n    async with httpx.AsyncClient" in two_phase, "the 2PC POST is marked"
 
 
 # ── the local transfer route ─────────────────────────────────────────────────────────────────────────────────────────

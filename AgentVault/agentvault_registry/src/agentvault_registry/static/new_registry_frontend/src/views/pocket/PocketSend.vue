@@ -164,7 +164,7 @@ import { usePocketLock } from '@/composables/usePocketLock'
 import { usePocketNfc, buildPayUri } from '@/composables/usePocketNfc'
 import { useI18n } from '@/composables/useI18n'
 import { typedAmount } from '@/services/money/typedAmount'
-import { answeredAgain, failedSendOutcome, SendKey, sendReference, unknownOutcomeText } from '@/services/money/sendOutcome'
+import { answeredAgain, failedAnswer, failedSendOutcome, SendKey, sendReference, unknownOutcomeText } from '@/services/money/sendOutcome'
 import { wholeLedgerRefusalSentence } from '@/services/api/ledgerRefusal'
 import { sendArrival } from '@/services/money/sendArrival'
 import { newIdempotencyKey } from '@/services/api/idempotencyKey'
@@ -229,7 +229,7 @@ const result = ref<{ ok: boolean; msg: string; unknown?: boolean } | null>(null)
 // §FESUITE (2026-10-05): one Idempotency-Key per request (this recipient, amount and memo). A send that got no answer, or a
 // 5xx, may have gone through: it says so, never "Send failed", and pressing again asks once more with the SAME key, which
 // the server answers from its claim instead of paying twice. A success or a refusal ends the request.
-const sendKey = new SendKey(newIdempotencyKey)
+const sendKey = new SendKey(newIdempotencyKey, 'pocket')
 const copied = ref(false)
 const qrDataUrl = ref('')
 const canShare = typeof (navigator as any).share === 'function'
@@ -352,6 +352,17 @@ async function doSend() {
     const key = sendKey.for(`${fromDid.value}|${toDid.value}|${amountText.value}|${memo.value || ''}`)
     const r = await tegApi.smartSend({ receiver_did: toDid.value, amount: String(amountText.value), message: memo.value || undefined, dry_run: false },
       { idempotencyKey: key })
+    const failed = failedAnswer(r)
+    if (failed) {
+      if (failed.outcome === 'unknown') {
+        sendKey.failed('unknown')
+        result.value = { ok: false, unknown: true, msg: [t('pocket.send.unknownOutcome', 'Not known yet. Do not send it again another way. Pressing send again asks once more with the same request, which never pays twice.'), failed.said].filter(Boolean).join(' ') }
+      } else {
+        sendKey.answered()
+        result.value = { ok: false, msg: failed.said || t('pocket.send.sendFailed', 'Send failed') }
+      }
+      return
+    }
     sendKey.answered()
     // §REPATLANE-7: the reference is the answer's transfer_id (it never carried transaction_id), and an answer the registry
     // gave again under this key says that the first press had gone through
@@ -376,11 +387,10 @@ async function doSend() {
     }
     setTimeout(() => { emit('sent', receipt); close() }, 1100)
   } catch (e: any) {
-    if (failedSendOutcome(e) === 'unknown') {
+    if (sendKey.failed(failedSendOutcome(e)) === 'unknown') {
       // the value may have moved: the key stays, so pressing again cannot pay twice
-      result.value = { ok: false, unknown: true, msg: unknownOutcomeText(t('pocket.send.unknownOutcome', 'The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice.'), e) }
+      result.value = { ok: false, unknown: true, msg: unknownOutcomeText(t('pocket.send.unknownOutcome', 'Not known yet. Do not send it again another way. Pressing send again asks once more with the same request, which never pays twice.'), e) }
     } else {
-      sendKey.answered()
       result.value = { ok: false, msg: wholeLedgerRefusalSentence(e) || e?.response?.data?.detail || e?.message || t('pocket.send.sendFailed', 'Send failed') }
     }
   } finally { sending.value = false }

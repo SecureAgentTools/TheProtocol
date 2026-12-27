@@ -9,17 +9,20 @@ truth with the Python/Rego side). Enforcement itself lives in
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 import json
 from fastapi import APIRouter, Depends, HTTPException, Security, status
-from pydantic import BaseModel, Field
-from sqlalchemy import text
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
-from agentvault_registry.identifiers import is_kept_account
+from agentvault_registry.identifiers import AGENT_DID_PATTERN, is_kept_account
+from agentvault_registry.core.frame_currency import frame_currency
+from agentvault_registry.services.peer_identity import card_currency
 from agentvault_registry.database import get_db
+from agentvault_registry.services.admin_audit import log_ironkey_action
 from agentvault_registry.security import get_current_agent, get_current_developer, require_admin_flag, admin_credential
 from agentvault_registry.agent_authz import (
     ROLE_PERMISSIONS, ALL_PERMISSIONS, BASE_PERMISSIONS, DEV_DELEGATABLE_PERMISSIONS,
@@ -41,15 +44,50 @@ UI_GRANTABLE_PERMISSIONS = {"authz.delegate"}
 
 # ── schemas ────────────────────────────────────────────────────────────────
 class SpendPolicyIn(BaseModel):
-    max_per_tx: Optional[float] = None
-    max_per_day: Optional[float] = None
+    """89-LH: what an owner writes either holds or is refused: an unknown field, a list that would bind nothing and a
+    value the gate cannot use are a 422, not a row that reads like a limit."""
+    model_config = ConfigDict(extra="forbid")
+
+    max_per_tx: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+    max_per_day: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     allowed_currencies: Optional[List[str]] = None
-    counterparty_mode: str = "any"
+    counterparty_mode: Literal["any", "same_registry", "allowlist"] = "any"
     counterparty_allow: Optional[List[str]] = None
-    require_approval_above: Optional[float] = None
+    require_approval_above: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     # B4 (RBAC plan) — richer axes (mig 0148):
-    rate_per_hour: Optional[int] = Field(None, ge=1)    # spend attempts per rolling hour
+    rate_per_hour: Optional[int] = Field(None, ge=1)    # payments per clock hour: the ones that passed
     geo_allow: Optional[List[str]] = None               # registries where spends may EXECUTE
+
+    @field_validator("allowed_currencies", "geo_allow")
+    @classmethod
+    def _names_something(cls, value):
+        if value is None:
+            return None
+        names = [str(v).strip() for v in value]
+        if not names or not all(names):
+            raise ValueError("name at least one, or leave the field out: an empty list limits nothing")
+        return names
+
+    @field_validator("allowed_currencies")
+    @classmethod
+    def _units_upper(cls, value):
+        return None if value is None else [v.upper() for v in value]
+
+    @model_validator(mode="after")
+    def _receivers(self):
+        if self.counterparty_mode != "allowlist":
+            if self.counterparty_allow:
+                raise ValueError("counterparty_allow only applies with counterparty_mode allowlist")
+            self.counterparty_allow = None
+            return self
+        named = [str(d).strip() for d in self.counterparty_allow or []]
+        if not named:
+            raise ValueError("counterparty_mode allowlist needs at least one agent in counterparty_allow")
+        wrong = next((d for d in named if not AGENT_DID_PATTERN.match(d)), None)
+        if wrong is not None:
+            raise ValueError(f"counterparty_allow: not an agent identifier: {wrong[:120]!r}")
+        self.counterparty_allow = named
+        return self
 
 
 class RoleAdd(BaseModel):
@@ -177,9 +215,19 @@ def _parse_expiry(expires_at: Optional[str], field: str):
     return exp_dt
 
 
+async def _known_currencies(db: AsyncSession) -> set:
+    """This registry's unit and those its peers' cards name: what a payment here can be in."""
+    cards = (await db.execute(select(models.PeerRegistry.cached_registry_card))).scalars().all()
+    return {frame_currency()} | {c for c in (card_currency(card) for card in cards) if c}
+
+
 async def _apply_spend(db: AsyncSession, did: str, sp: SpendPolicyIn, dev_id: Optional[int]) -> None:
-    if sp.counterparty_mode not in ("any", "same_registry", "allowlist"):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="bad counterparty_mode")
+    if sp.allowed_currencies:
+        known = await _known_currencies(db)
+        unknown = next((c for c in sp.allowed_currencies if c != "*" and c not in known), None)
+        if unknown is not None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=(
+                f"allowed_currencies: {unknown[:40]} is no unit known here (known: {', '.join(sorted(known))})"))
     await db.execute(text("""
         INSERT INTO agent_spend_policies
             (agent_did, max_per_tx, max_per_day, allowed_currencies, counterparty_mode,
@@ -495,10 +543,24 @@ async def admin_clamp_agent(
     exists = (await db.execute(text("SELECT 1 FROM agents WHERE did = :did"), {"did": did})).first()
     if not exists:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Agent not found")
+    held = (await db.execute(text(
+        "SELECT grant_type, value, expires_at FROM agent_role_grants WHERE agent_did = :did ORDER BY grant_type, value"
+    ), {"did": did})).fetchall()
+    limits = await _spend_policy(db, did) if body.zero_cap else None
     await _apply_roles(db, did, body.roles, current.id)
+    # 89-LH: an emergency clamp ends what was granted directly too; setting roles by hand leaves those alone
+    await db.execute(text("DELETE FROM agent_role_grants WHERE agent_did = :did AND grant_type = 'permission'"), {"did": did})
     if body.zero_cap:
         await _apply_spend(db, did, SpendPolicyIn(max_per_tx=0, max_per_day=0), current.id)
     await db.commit()
+    # 89-LH: what the clamp took away, so that somebody can give it back. Written after the clamp's own commit: a failed
+    # record never undoes a clamp.
+    await log_ironkey_action(
+        db, action="authz_clamp", actor_type="developer", actor_id=str(current.id), target_type="agent", target_id=did,
+        severity="warning",
+        details={"grants_before": [{"type": g.grant_type, "value": g.value,
+                                    "expires_at": g.expires_at.isoformat() if g.expires_at else None} for g in held],
+                 "roles_now": body.roles, "zero_cap": body.zero_cap, "spend_policy_before": limits})
     logger.warning("[AGENT-RBAC] CLAMP did=%s by admin=%s roles=%s zero_cap=%s",
                    did, current.id, body.roles, body.zero_cap)
     return {

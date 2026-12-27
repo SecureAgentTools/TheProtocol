@@ -10,8 +10,8 @@ import { apiClient } from './client'
 
 export interface AHRegistryRow {
   registry_id: string
-  cycles_24h: number
-  probes_24h: number
+  cycles_24h: number | null
+  probes_24h: number | null
 }
 
 export interface AHTransition {
@@ -43,24 +43,26 @@ export interface AHLocalCycle {
 }
 
 export interface AgentHealthStatusResponse {
+  // null: that part could not be read, and `unread` names the place
   summary: {
-    cycles_24h: number
-    probes_24h: number
-    state_changes_24h: number
-    registries_reporting: number
-    agents_active: number
-    agents_unhealthy: number
-    agents_unreachable: number
-    agents_never_observed: number
+    cycles_24h: number | null
+    probes_24h: number | null
+    state_changes_24h: number | null
+    registries_reporting: number | null
+    agents_active: number | null
+    agents_unhealthy: number | null
+    agents_unreachable: number | null
+    agents_never_observed: number | null
     interval_sec: number
   }
-  probes_by_outcome: Record<string, number>
-  transitions_grid: Record<string, Record<string, number>>  // from → to → count
-  per_registry: AHRegistryRow[]
-  db_summary: Record<string, number>
-  flapping_or_down: AHFlapping[]
+  probes_by_outcome: Record<string, number> | null
+  transitions_grid: Record<string, Record<string, number>> | null  // from → to → count
+  per_registry: AHRegistryRow[] | null
+  db_summary: Record<string, number> | null
+  flapping_or_down: AHFlapping[] | null
   local_last_cycle: AHLocalCycle
   snapshot_iso: string
+  unread?: string[]
 }
 
 export interface AgentHealthTransitionsResponse {

@@ -48,6 +48,7 @@ import sys
 # operator_names imports the standard library only, so this keeps the empty-environment import this file needs)
 from agentvault_registry.core.operator_names import checked_slug
 from agentvault_registry.core import first_boot
+from agentvault_registry.core.operator_values import SQL_SAFE as _SQL_SAFE, unusable_values
 from typing import Any, Dict, List, Optional
 
 # A spec carrying either of these is refused: they are the credentials this seam exists to keep on the other side.
@@ -985,9 +986,7 @@ def _stack_steps(spec: Dict[str, Any], bundle_path: str, notes: List[str]) -> Di
         # DOCKER_CONFIG points at the config written here, which is what makes the pull below authenticate.
         os.environ["DOCKER_CONFIG"] = cfg_dir
     else:
-        raise HostWorkRefused(
-            "the spec carries no docker_username, so the stack would be brought up with no way to pull its images "
-            "and would fail at the first 401. Nothing was brought up.")
+        _refuse_no_pull_credentials(spec)
 
     # 6. up. --no-build and no --pull: the images this operator runs are named by the tag its env carries.
     _files = ["-f", compose_path]
@@ -1006,6 +1005,8 @@ def _stack_steps(spec: Dict[str, Any], bundle_path: str, notes: List[str]) -> Di
     _compose_argv = ["docker", "compose"] + _files + ["--env-file", env_path]
     # V0660 (j): before anything starts the agent, clear a stop a revoke recorded on it (see _clear_recorded_stop).
     _clear_recorded_stop(_compose_argv, notes)
+    # 89-OP: from here on containers exist, whatever `up` answers: said before it runs
+    _side_effect(f"the containers of cloud-op-{safe} (compose up)")
     _run(_compose_argv + ["up", "-d"], "compose up", notes, timeout=900)
     ps = subprocess.run(["docker", "compose"] + _files + ["--env-file", env_path, "ps", "-q"],
                         capture_output=True, text=True, timeout=120)
@@ -1190,7 +1191,45 @@ def _first_boot_admin(container: str, notes: List[str]) -> Dict[str, Any]:
     return {"admin_password": password}
 
 
-_SQL_SAFE = re.compile(r"^[A-Za-z0-9 ._:/@+-]{1,200}$")
+def _parent_peer_values(peer: Dict[str, Any]) -> Dict[str, str]:
+    return {"name": str(peer.get("name") or ""), "url": str(peer.get("base_url") or ""),
+            "email": str(peer.get("admin_contact_email") or ""), "trust_domain": str(peer.get("trust_domain") or "")}
+
+
+def _refuse_parent_peer(values: Dict[str, str]) -> None:
+    bad = unusable_values(values)
+    if bad:
+        raise HostWorkRefused(f"the parent peer row has values this module will not put in SQL text: {bad}")
+
+
+def _refuse_display_name(name: str) -> None:
+    if not _SQL_SAFE.match(name):
+        raise HostWorkRefused(f"display_name {name!r} is not a value this module will put in SQL text")
+
+
+def _refuse_auditor_password(password: str) -> None:
+    if "'" in password or "\\" in password:
+        raise HostWorkRefused("the auditor_ro password carries a quote or backslash; refused rather than escaped")
+
+
+def _refuse_no_pull_credentials(spec: Dict[str, Any]) -> None:
+    if spec.get("images_local") is True:
+        return
+    if not (str(spec.get("docker_username") or "") and spec.get("docker_pull_token")):
+        raise HostWorkRefused(
+            "the spec carries no docker_username, so the stack would be brought up with no way to pull its images "
+            "and would fail at the first 401. Nothing was brought up.")
+
+
+def _refuse_before_anything(spec: Dict[str, Any]) -> None:
+    """89-OP: everything the stack phase would refuse about a VALUE, refused before anything is written or started.
+    The steps below ask again where they use the value."""
+    if spec.get("parent_peer"):
+        _refuse_parent_peer(_parent_peer_values(spec["parent_peer"]))
+    _refuse_display_name(str((spec.get("identity_stamps") or {}).get("display_name") or spec.get("safe_name") or ""))
+    _refuse_auditor_password(str((spec.get("operator_secrets") or {}).get("AUDITOR_RO_PASSWORD") or ""))
+    _refuse_no_pull_credentials(spec)
+
 
 def env_excluded_secrets(op_module=None) -> tuple:
     """Which minted secrets the operator is NOT handed, derived from the two lists that define them.
@@ -1247,8 +1286,7 @@ def _create_auditor_role(safe: str, password: str, notes: List[str]) -> Dict[str
     if not password:
         notes.append("auditor_ro: no password in the spec, so no read-only role was created")
         return {"auditor_ro_created": False}
-    if "'" in password or "\\" in password:
-        raise HostWorkRefused("the auditor_ro password carries a quote or backslash; refused rather than escaped")
+    _refuse_auditor_password(password)
     for sql in _AUDITOR_RO_SQL:
         proc = subprocess.run(["docker", "exec", f"cloud-op-{safe}-db", "psql", "-U", "registry",
                                "-d", "agentvault_registry", "-v", "ON_ERROR_STOP=1", "-c", sql.format(pw=password)],
@@ -1287,11 +1325,8 @@ def _register_parent_peer(safe: str, peer: Dict[str, Any], notes: List[str]) -> 
     half a peer. Every value is checked against a conservative shape first — these go into SQL text, and a value
     that cannot be checked is refused rather than escaped by hand.
     """
-    values = {"name": str(peer.get("name") or ""), "url": str(peer.get("base_url") or ""),
-              "email": str(peer.get("admin_contact_email") or ""), "trust_domain": str(peer.get("trust_domain") or "")}
-    bad = [k for k, v in values.items() if not _SQL_SAFE.match(v)]
-    if bad:
-        raise HostWorkRefused(f"the parent peer row has values this module will not put in SQL text: {bad}")
+    values = _parent_peer_values(peer)
+    _refuse_parent_peer(values)
     proc = subprocess.run(
         ["docker", "exec", f"cloud-op-{safe}-db", "psql", "-U", "registry", "-d", "agentvault_registry",
          "-v", "ON_ERROR_STOP=1", "-c", _BILATERAL_PEER_SQL.format(**values)],
@@ -1379,8 +1414,7 @@ def _stamp_operator_identity(safe: str, stamps: Dict[str, Any], notes: List[str]
     """
     done = {}
     name = str(stamps.get("display_name") or safe)
-    if not _SQL_SAFE.match(name):
-        raise HostWorkRefused(f"display_name {name!r} is not a value this module will put in SQL text")
+    _refuse_display_name(name)
     parts = [f"display_name='{name}'"]
     if stamps.get("location_is_declared") and stamps.get("latitude") is not None \
             and stamps.get("longitude") is not None:
@@ -1407,6 +1441,8 @@ def do_host_work(spec: Dict[str, Any]) -> Dict[str, Any]:
         raise HostWorkRefused(f"phase {phase!r} is not one this module serves ({', '.join(PHASES)}). Nothing was done.")
     notes.append(f"phase: {phase}")
     result: Dict[str, Any] = {"phase": phase, "notes": notes}
+    if phase in ("stack", "full"):
+        _refuse_before_anything(spec)
 
     if phase in ("bundle", "full"):
         result.update(_bundle_step(spec, notes))
@@ -1428,6 +1464,11 @@ def main() -> int:
         spec = read_spec(spec_path)
         result = do_host_work(spec)
     except HostWorkRefused as exc:
+        if _SIDE_EFFECTS:
+            # 89-OP: a step that refuses after something was written has FAILED, not refused: the runner reads exit 3
+            # as "nothing was done", and a teardown then finds nothing to take down
+            print(f"{exc} · ALREADY WRITTEN: {', '.join(_SIDE_EFFECTS)}", file=sys.stderr)
+            return 4
         print(str(exc), file=sys.stderr)
         return 3
     except HostWorkFailed as exc:

@@ -35,6 +35,7 @@ from ..background_tasks.collusion_worker import (
     get_interval_sec,
 )
 from ..database import get_db
+from ..core import unread
 
 logger = logging.getLogger(__name__)
 
@@ -50,18 +51,8 @@ _STATUS_CACHE_TTL_SEC = 15.0  # 24h-cadence worker → longer cache acceptable
 # Prometheus helpers
 # ---------------------------------------------------------------------------
 
-async def _prom_instant(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
-    try:
-        r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query}, timeout=4.0)
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        if data.get("status") != "success":
-            return []
-        return data.get("data", {}).get("result", []) or []
-    except Exception as e:
-        logger.debug(f"[CollusionAdmin] prom query failed: {e}")
-        return []
+async def _prom_instant(client: httpx.AsyncClient, query: str) -> Optional[List[Dict[str, Any]]]:
+    return await unread.prom_instant(client, PROMETHEUS_URL, query)
 
 
 def _sum_by(result: List[Dict[str, Any]], label: str) -> Dict[str, float]:
@@ -97,29 +88,28 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             _prom_instant(client, errors_24h_q),
         )
 
-    cycles_by_registry = _sum_by(cycles, "registry_id")
-    decays_by_registry = _sum_by(decays, "registry_id")
-    rings_by_registry  = _sum_by(rings_prom, "registry_id")
+    # None: that query was not answered
+    cycles_by_registry = unread.when_read(cycles, _sum_by, "registry_id")
+    decays_by_registry = unread.when_read(decays, _sum_by, "registry_id")
+    rings_by_registry  = unread.when_read(rings_prom, _sum_by, "registry_id")
+    errors_by_registry: Optional[Dict[str, float]] = None
+    errors_by_stage: Optional[Dict[str, float]] = None
+    if errs is not None:
+        errors_by_registry, errors_by_stage = {}, {}
+        for s in errs:
+            labels = s.get("metric", {})
+            v = s.get("value")
+            try:
+                val = float(v[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            rid = labels.get("registry_id") or "_"
+            stage = labels.get("stage") or "_"
+            errors_by_registry[rid] = errors_by_registry.get(rid, 0.0) + val
+            errors_by_stage[stage] = errors_by_stage.get(stage, 0.0) + val
 
-    errors_by_registry: Dict[str, float] = {}
-    errors_by_stage: Dict[str, float] = {}
-    for s in errs:
-        labels = s.get("metric", {})
-        v = s.get("value")
-        try:
-            val = float(v[1])
-        except (TypeError, ValueError, IndexError):
-            continue
-        rid = labels.get("registry_id") or "_"
-        stage = labels.get("stage") or "_"
-        errors_by_registry[rid] = errors_by_registry.get(rid, 0.0) + val
-        errors_by_stage[stage] = errors_by_stage.get(stage, 0.0) + val
-
-    registries = (
-        set(cycles_by_registry) | set(decays_by_registry)
-        | set(rings_by_registry) | set(errors_by_registry)
-    )
-    registries = {r for r in registries if r and r != "_"}
+    tables = (cycles_by_registry, decays_by_registry, rings_by_registry, errors_by_registry)
+    registries = unread.keys_of(*tables)
 
     # DB aggregates from auditor_flag_logs (ring history, severity rollup).
     cutoff_24h = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=24)
@@ -170,15 +160,17 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
         })
 
     # Per-registry rollup.
-    per_registry: List[Dict[str, Any]] = []
-    for rid in sorted(registries):
-        per_registry.append({
-            "registry_id": rid,
-            "cycles_24h": int(cycles_by_registry.get(rid, 0)),
-            "decay_passes_24h": int(decays_by_registry.get(rid, 0)),
-            "rings_detected_24h": int(rings_by_registry.get(rid, 0)),
-            "errors_24h": int(errors_by_registry.get(rid, 0)),
-        })
+    per_registry: Optional[List[Dict[str, Any]]] = None
+    if registries is not None:
+        per_registry = []
+        for rid in sorted(r for r in registries if r and r != "_"):
+            per_registry.append({
+                "registry_id": rid,
+                "cycles_24h": unread.total(cycles_by_registry, lambda k: k == rid),
+                "decay_passes_24h": unread.total(decays_by_registry, lambda k: k == rid),
+                "rings_detected_24h": unread.total(rings_by_registry, lambda k: k == rid),
+                "errors_24h": unread.total(errors_by_registry, lambda k: k == rid),
+            })
 
     local = get_last_cycle_stats()
     next_cycle_iso = None
@@ -189,23 +181,24 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
         except Exception:
             pass
 
-    return {
+    return unread.named({
         "summary": {
             "lifetime_rings": lifetime_rings,
             "rings_24h": rings_24h_db,
-            "cycles_24h": int(sum(cycles_by_registry.values())),
-            "errors_24h": int(sum(errors_by_registry.values())),
-            "registries_reporting": len(per_registry),
+            "cycles_24h": unread.total(cycles_by_registry),
+            "errors_24h": unread.total(errors_by_registry),
+            # a registry may show in one series only, so the count needs all four
+            "registries_reporting": None if any(t is None for t in tables) else len(per_registry),
             "interval_sec": get_interval_sec(),
             "next_cycle_iso": next_cycle_iso,
         },
         "by_severity": by_severity,
-        "errors_by_stage": {k: int(v) for k, v in errors_by_stage.items()},
+        "errors_by_stage": unread.when_read(errors_by_stage, lambda t: {k: int(v) for k, v in t.items()}),
         "per_registry": per_registry,
         "top_flagged_dids": top_dids,
         "local_last_cycle": local,
         "snapshot_iso": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    }
+    }, prometheus=[cycles, decays, rings_prom, errs])
 
 
 # ---------------------------------------------------------------------------

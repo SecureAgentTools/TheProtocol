@@ -153,7 +153,7 @@ SANDBOX_OPERATOR_TARGETS = {
         parent_frame="frame-a",
         parent_registry_container=_t("API_TEST_FED_A_CONTAINER", "sbx-alpha-registry"),
         admin_email=_t("API_TEST_FED_ALPHA_EMAIL", "admin@cloud-op-sandboxalpha.dev"),
-        admin_password=_t("API_TEST_FED_ALPHA_PASSWORD", "SandboxOpAdmin2026!"),
+        admin_password=_t("API_TEST_FED_ALPHA_PASSWORD", ""),
         mcp_api_key=_t("API_TEST_FED_ALPHA_MCP_KEY", ""),
     ),
     "sandboxdelta": OperatorTarget(
@@ -165,7 +165,7 @@ SANDBOX_OPERATOR_TARGETS = {
         parent_frame="frame-b",
         parent_registry_container=_t("API_TEST_FED_B_CONTAINER", "sbx-beta-registry"),
         admin_email=_t("API_TEST_FED_DELTA_EMAIL", "admin@cloud-op-sandboxdelta.dev"),
-        admin_password=_t("API_TEST_FED_DELTA_PASSWORD", "SandboxOpAdmin2026!"),
+        admin_password=_t("API_TEST_FED_DELTA_PASSWORD", ""),
         mcp_api_key=_t("API_TEST_FED_DELTA_MCP_KEY", ""),
     ),
 }

@@ -27,16 +27,16 @@ export interface RebalancerAgentRow {
 
 export interface RebalancerStatusResponse {
   summary: {
-    cycles_24h: number
-    funded_24h: number
-    errors_24h: number
-    avt_disbursed_24h: string
+    cycles_24h: number | null
+    funded_24h: number | null
+    errors_24h: number | null
+    avt_disbursed_24h: string | null
     agents_active: number
     agents_under_floor: number
   }
   by_home_kind: {
-    funded: Record<string, number>
-    errors: Record<string, number>
+    funded: Record<string, number> | null
+    errors: Record<string, number> | null
   }
   config: {
     enabled: boolean
@@ -48,6 +48,8 @@ export interface RebalancerStatusResponse {
   }
   per_agent: RebalancerAgentRow[]
   snapshot_iso: string
+  /** what the route could not read; absent when it read everything (core/unread.py) */
+  unread?: string[]
 }
 
 export type RebalancerAction = 'funded' | 'error'
@@ -67,14 +69,16 @@ export interface RebalancerEvent {
 }
 
 export interface RebalancerEventsResponse {
-  events: RebalancerEvent[]
-  total_returned: number
+  events: RebalancerEvent[] | null
+  total_returned: number | null
   filters_applied: {
     agent_did: string | null
     action: string | null
     home_kind: string | null
     limit: number
   }
+  /** what the route could not read; absent when it read everything (core/unread.py) */
+  unread?: string[]
 }
 
 export async function getRebalancerStatus(): Promise<RebalancerStatusResponse> {

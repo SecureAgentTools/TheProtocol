@@ -266,6 +266,12 @@ CATALOG: Tuple[NotificationType, ...] = (
        default_enabled={"push_desktop": True}),
     _t("contract.cancelled", "contracts", "info",
        default_enabled={"push_desktop": True}),
+    # V0689 89-CS: the provider turned an offer down; the client is told, with the reason
+    _t("contract.refused", "contracts", "info",
+       default_enabled={"push_desktop": True, "push_mobile": True}),
+    # 89-LH: a provider could not take an offer because the client's units could not be set aside; the client is told why
+    _t("contract.accept_failed", "contracts", "warning",
+       default_enabled={"push_desktop": True, "push_mobile": True}),
     # V0652 (af): a contract's deadline is near (said once per contract and deadline)
     _t("contract.deadline_soon", "contracts", "warning",
        default_enabled={"inapp": True, "push_desktop": True}),
@@ -307,6 +313,9 @@ CATALOG: Tuple[NotificationType, ...] = (
        default_enabled={"inapp": True, "push_desktop": True}),
     _t("exchange.order_filled", "marketplace", "info",
        default_enabled={}, coalesce_window_s=300),
+    # 89-LH: a stop order that fired and was not placed (the owner's spend limits refused it then)
+    _t("exchange.order_refused", "marketplace", "warning",
+       default_enabled={"inapp": True, "push_desktop": True}),
     # §POCKETBRIDGE3 (D3-4): a Pocket price alert crossed its threshold. Inapp
     # is on so the bell mirrors the in-session banner; BOTH push channels
     # default OFF by the Commander's decision — the user opts in from the

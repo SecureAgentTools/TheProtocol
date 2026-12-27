@@ -276,7 +276,7 @@ async function issue() {
   } catch (e: any) {
     const d = e?.response?.data?.detail
     issueError.value = typeof d === 'string' ? d : d?.error === 'scope_exceeds_authority'
-      ? `Scope exceeds your authority: ${(d.offending ?? []).join(', ')}` : 'Issue failed'
+      ? `Scope exceeds your authority: ${(d.offending ?? []).join(', ')}` : d?.remedy || 'Issue failed'
   } finally { busy.value = false }
 }
 

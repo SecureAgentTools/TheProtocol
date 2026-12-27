@@ -8,6 +8,26 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from agentvault_registry.api_tests.contracts import (
+    earned_ad_rooms_audit,
+    earned_ad_backlog,
+    earned_ad_swarm,
+    earned_ad_holds,
+    earned_ad_reads,
+    earned_ad_reads_net,
+    earned_ad_reads_ops,
+    earned_ad_writes_admin,
+    earned_ad_writes_own,
+    earned_ad_compared_access,
+    earned_ad_compared_acts,
+    earned_ad_compared_doors,
+    earned_ad_compared_held,
+    earned_ad_compared_market,
+    earned_ad_compared_mine,
+    earned_ad_compared_money,
+    earned_ad_compared_private,
+    earned_ad_compared_reads,
+    earned_ad_compared_rights,
+    earned_ad_compared_trade,
     earned_ad_agents, earned_ad_chat_approvals, earned_ad_chat_tools, earned_ad_developers, earned_ad_devtools,
     earned_ad_ephemeral,
     earned_ad_federation, earned_ad_platform, earned_ad_retired, earned_ad_support_played, earned_refusal_slice1,
@@ -28,4 +48,24 @@ LIFECYCLES: List[Dict[str, Any]] = [
     *earned_refusal_slice1.LIFECYCLES,  # V0662 Wave 1 (gwo_fe22d7e8): refusal-only slice 1's success legs
     *earned_template_library.LIFECYCLES,  # V0666 Tests package B (gwo_c8a03e81): the six template tools' success legs (pairs)
     *earned_refusal_slice2.LIFECYCLES,  # V0682 82-SL (gwo_2a34db91): an agent's workflow (pairs) and an order's agreed test
+    *earned_ad_rooms_audit.LIFECYCLES,  # chat room roles, an agent's status line and presence, the audit grant reads
+    *earned_ad_backlog.LIFECYCLES,  # the backlog's five tools, on a throwaway organization of a sandbox
+    *earned_ad_swarm.LIFECYCLES,  # the swarm scanner's exclusions and settings, and a finding's state, on a sandbox
+    *earned_ad_holds.LIFECYCLES,  # the four funds-hold tools, only on a target torn down after its run
+    *earned_ad_reads.LIFECYCLES,  # 89-MT2: money and account reads, each against a second source
+    *earned_ad_reads_net.LIFECYCLES,  # 89-MT2: federation, worker, event and support reads
+    *earned_ad_reads_ops.LIFECYCLES,  # 89-MT3: the node's own operation, and answers computed from the call
+    *earned_ad_writes_admin.LIFECYCLES,  # 89-MT3: bulk suspend and reinstate, card refresh, quota, read back
+    *earned_ad_writes_own.LIFECYCLES,  # 89-MT3: writes of the run's own account and agents, each read back
+    *earned_ad_compared_money.LIFECYCLES,  # 89-MT6: moves of units, judged by balances, events and what is held
+    *earned_ad_compared_private.LIFECYCLES,  # 89-MT6: private data, held against the ledger row by row
+    *earned_ad_compared_rights.LIFECYCLES,  # 89-MT6: a right used once, taken away, and seen refused
+    *earned_ad_compared_trade.LIFECYCLES,  # 89-MT8: payments, orders and the exchange, judged by what moved
+    *earned_ad_compared_access.LIFECYCLES,  # 89-MT8: a right changed, and the other answer seen
+    *earned_ad_compared_reads.LIFECYCLES,  # 89-MT8: private reads, held against ledger, events and rows
+    *earned_ad_compared_market.LIFECYCLES,  # 89-MT9: the exchange's views and a distribution, held against its rows
+    *earned_ad_compared_held.LIFECYCLES,  # 89-MT9: units held or asked for, held against the books and the rows
+    *earned_ad_compared_doors.LIFECYCLES,  # 89-MT9: what opens or shuts something, refused first, then held against its row
+    *earned_ad_compared_mine.LIFECYCLES,  # 89-MT10: every tool named "my", two of the run's own, held against the rows
+    *earned_ad_compared_acts.LIFECYCLES,  # 89-MT11: what acts does it once, for the asker, and nowhere else
 ]

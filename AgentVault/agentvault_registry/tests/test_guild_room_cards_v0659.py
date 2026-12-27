@@ -595,13 +595,13 @@ def asked(monkeypatch):
     return types.SimpleNamespace(of=lambda db: db_ref.__setitem__("db", db), drain=drain_)
 
 
-def test_the_cards_refresh_follows_an_order_that_expired_and_skips_what_it_does_not_show(asked):
+def test_the_cards_refresh_follows_every_event_of_an_order(asked):
     # BASE: an expired order asks for no refresh, so its card read "open for bids" for good
     glc.refresh_soon(OID, 3, "expired")
     glc.refresh_soon(OID, 4, "stuck_reverted")
-    glc.refresh_soon(OID, 5, "xf_stage_retained")      # control: a step the card does not show asks for nothing
+    glc.refresh_soon(OID, 5, "xf_stage_retained")      # V0689: a stopped payment changes what the card says
     glc.refresh_soon(OID, 6, "settled")                 # control: as before
-    assert [(o, q) for o, q, _ in asked.drain()] == [(OID, 3), (OID, 4), (OID, 6)]
+    assert [(o, q) for o, q, _ in asked.drain()] == [(OID, 3), (OID, 4), (OID, 5), (OID, 6)]
 
 
 def _reaper_db(**over):
@@ -642,7 +642,8 @@ def test_an_order_the_reaper_expires_asks_for_its_card_after_the_claim(monkeypat
     run(R._sweep_once())
     assert any("'expired'" in q and "INSERT INTO guild_order_events" in q for q in db.calls)
     got = asked.drain()
-    assert [(o, q) for o, q, _ in got] == [(OID, 3)] and got[0][2] >= 1      # after the event's commit
+    # V0689: the expiry asks, and so does the refund's own event; each after its commit
+    assert {(o, q) for o, q, _ in got} == {(OID, 3)} and all(commits >= 1 for _, _, commits in got), got
 
 
 def test_an_order_the_reaper_disputes_asks_for_its_card(monkeypatch, asked):

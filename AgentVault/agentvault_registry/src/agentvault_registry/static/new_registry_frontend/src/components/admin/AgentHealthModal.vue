@@ -28,6 +28,8 @@
           </div>
         </div>
 
+        <UnreadNotice :unread="status?.unread" :retry="loadStatus" />
+
         <!-- Top stats -->
         <div class="ahm-stats-row">
           <div class="ahm-stat">
@@ -35,9 +37,9 @@
             <span class="ahm-stat-value">{{ status?.summary.agents_active ?? '—' }}</span>
             <span class="ahm-stat-sub">active w/ probe URL</span>
           </div>
-          <div class="ahm-stat" :class="{ 'ahm-stat--warn': downCount > 0 }">
+          <div class="ahm-stat" :class="{ 'ahm-stat--warn': hasDown }">
             <span class="ahm-stat-label">Currently down</span>
-            <span class="ahm-stat-value">{{ status ? downCount : '—' }}</span>
+            <span class="ahm-stat-value">{{ downCount ?? '—' }}</span>
             <span class="ahm-stat-sub">unhealthy + unreachable</span>
           </div>
           <div class="ahm-stat">
@@ -148,6 +150,7 @@
             </p>
             <ReadFailedNotice v-if="!status && statusError" dense :retry="loadStatus" />
             <div v-else-if="!status" class="ahm-empty"><div class="ahm-spinner"></div><p>Loading checker state…</p></div>
+            <ReadFailedNotice v-else-if="!status.transitions_grid" dense :retry="loadStatus" />
             <div v-else-if="matrixStates.length === 0" class="ahm-empty ahm-empty--muted">
               <p>No transitions in last 24h.</p>
             </div>
@@ -184,6 +187,7 @@
             </p>
             <ReadFailedNotice v-if="!status && statusError" dense :retry="loadStatus" />
             <div v-else-if="!status" class="ahm-empty"><div class="ahm-spinner"></div><p>Loading checker state…</p></div>
+            <ReadFailedNotice v-else-if="!status.flapping_or_down" dense :retry="loadStatus" />
             <div v-else-if="status.flapping_or_down.length === 0" class="ahm-empty ahm-empty--muted">
               <p>No agents currently in non-healthy state.</p>
             </div>
@@ -265,6 +269,8 @@
 <script setup lang="ts">
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
+import { useI18n } from '@/composables/useI18n'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
@@ -281,6 +287,7 @@ dayjs.extend(relativeTime)
 interface Props { workerId?: string }
 const props = withDefaults(defineProps<Props>(), { workerId: 'agent_health_checker' })
 const emit = defineEmits<{ (e: 'close'): void }>()
+const { t } = useI18n()
 
 const status = ref<AgentHealthStatusResponse | null>(null)
 const transitions = ref<AHTransition[]>([])
@@ -302,26 +309,27 @@ const tabs: { id: 'transitions' | 'matrix' | 'down'; label: string }[] = [
   { id: 'down',        label: 'Currently Down' },
 ]
 
-const downCount = computed(() =>
-  (status.value?.summary.agents_unhealthy ?? 0) +
-  (status.value?.summary.agents_unreachable ?? 0)
-)
+// null before the first answer and when the agents could not be read: no count, and no "all healthy"
+const downCount = computed(() => {
+  const { agents_unhealthy: sick, agents_unreachable: gone } = status.value?.summary ?? {}
+  return sick == null || gone == null ? null : sick + gone
+})
 
-const hasDown = computed(() => downCount.value > 0)
+const hasDown = computed(() => (downCount.value ?? 0) > 0)
 
 const statusDotClass = computed(() => {
   if (statusError.value) return 'ahm-status-dot--bad'
   if (!status.value) return 'ahm-status-dot--muted'
-  if (status.value.summary.agents_unreachable > 0) return 'ahm-status-dot--bad'
-  if (status.value.summary.agents_unhealthy > 0) return 'ahm-status-dot--warn'
-  return 'ahm-status-dot--ok'
+  if ((status.value.summary.agents_unreachable ?? 0) > 0) return 'ahm-status-dot--bad'
+  if ((status.value.summary.agents_unhealthy ?? 0) > 0) return 'ahm-status-dot--warn'
+  return status.value.unread?.length ? 'ahm-status-dot--muted' : 'ahm-status-dot--ok'
 })
 
 const statusLabel = computed(() => {
   if (statusError.value) return 'Status query failed'
   if (!status.value) return 'Loading…'
-  if (downCount.value > 0) return `${downCount.value} agents down`
-  return 'All agents healthy'
+  if (hasDown.value) return `${downCount.value} agents down`
+  return status.value.unread?.length ? t('common.readFailed.label') : 'All agents healthy'
 })
 
 const matrixStates = computed(() => {
@@ -358,7 +366,7 @@ function matrixCellClass(from: string, to: string) {
 
 const exportCount = computed(() => {
   if (activeTab.value === 'transitions') return transitions.value.length
-  if (activeTab.value === 'down') return status.value?.flapping_or_down.length ?? 0
+  if (activeTab.value === 'down') return status.value?.flapping_or_down?.length ?? 0
   return 0
 })
 
@@ -444,7 +452,7 @@ function exportCsv() {
     )
   } else if (activeTab.value === 'down' && status.value) {
     downloadCsv(
-      status.value.flapping_or_down,
+      status.value.flapping_or_down ?? [],
       [
         { label: 'agent_did',       value: d => d.agent_did },
         { label: 'last_health',     value: d => d.last_health },

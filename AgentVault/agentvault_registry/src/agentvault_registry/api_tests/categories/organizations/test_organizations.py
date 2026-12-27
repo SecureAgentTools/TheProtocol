@@ -10,7 +10,8 @@ from typing import List, Optional, Dict, Any
 import time
 from datetime import datetime, timezone
 
-from agentvault_registry.api_tests.base import APITestBase
+from agentvault_registry.api_tests import second_person
+from agentvault_registry.api_tests.base import APITestBase, not_measured_result
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,8 @@ class TestOrganizations(APITestBase):
     flow_values = {}
     # Store token for cleanup
     _developer_token = None
+    # the run's own second person (made for the invitation, retired in teardown)
+    _second = None
     
     async def setup(self):
         """Setup for organizations testing"""
@@ -62,6 +65,11 @@ class TestOrganizations(APITestBase):
                 await self.cleanup_organization(self.flow_values["org_id"], self._developer_token)
             except Exception as e:
                 logger.warning(f"Failed to cleanup organization: {e}")
+        if self._second is not None:
+            left = await second_person.retire(self.base_url, self._second)
+            if left:
+                logger.warning(f"the run's second person was not retired: {left}")
+            self._second = None
     
     async def test_all(
         self,
@@ -270,108 +278,83 @@ class TestOrganizations(APITestBase):
                 if update_team_result.get("healthy"):
                     logger.info("✅ Updated team")
             
-            # Step 10: Send invitation to auditor account
-            logger.info("Step 10: Sending invitation to auditor@theprotocol.cloud...")
-            invite_result = await self.test_endpoint(
-                method="POST",
-                path=f"/organizations/{self.flow_values['org_id']}/invite",
-                auth_type="developer",
-                body={
-                    "email": "auditor@theprotocol.cloud",  # Invite auditor account
-                    "role": "member",
-                    "team_ids": [self.flow_values.get("team_id")] if self.flow_values.get("team_id") else []
-                },
-                developer_token=developer_token
-            )
-            results.append({"step": 10, "name": "Send Invitation", **invite_result})
-            
-            if invite_result.get("healthy"):
-                invite_data = invite_result.get("responseData")
-                logger.info(f"Invitation response data: {_ls.shape(invite_data)}")
-                
-                if invite_data:
-                    # Check if API returns the actual token (backend fix)
-                    if "token" in invite_data:
-                        # Backend has been fixed to return token!
-                        self.flow_values["invitation_token"] = invite_data.get("token")
-                        logger.info(f"✅ Sent invitation with token: {_ls.secret(self.flow_values.get('invitation_token'))}")
-                    elif "invitation_id" in invite_data:
-                        # Old API only returns invitation_id (UUID), not the actual token
-                        # The accept endpoint needs the token, not the ID
-                        # This will fail until backend returns the token
-                        self.flow_values["invitation_id"] = invite_data.get("invitation_id")
-                        logger.warning(f"⚠️ API returned invitation_id but not token - accept will fail")
-                        logger.info(f"📝 Invitation ID: {self.flow_values.get('invitation_id', 'N/A')}")
-                else:
-                    logger.warning("⚠️ Invitation succeeded but no response data returned")
-            
-            # Step 11: Accept invitation (requires token, not invitation_id)
-            if self.flow_values.get("invitation_token"):
-                logger.info("Step 11a: Logging in as auditor@theprotocol.cloud to accept invitation...")
-                # Login as auditor to accept the invitation
-                auditor_login_result = await self.test_endpoint(
+            # the invitation needs somebody who is not the run's own account
+            self._second, why_none = await second_person.make(self.base_url, developer_token)
+            if self._second is None:
+                for step, step_name, path in ((10, "Send Invitation", "/organizations/{org_id}/invite"),
+                                              (11, "Accept Invitation", "/organizations/invitations/{token}/accept")):
+                    results.append({"step": step, "name": step_name,
+                                    **not_measured_result("POST", path, "developer", "fixture", why_none)})
+            else:
+                # Step 10: Send invitation to the run's own second person
+                logger.info("Step 10: Sending invitation to the second person...")
+                invite_result = await self.test_endpoint(
                     method="POST",
-                    path="/auth/login",
-                    auth_type="none",
+                    path=f"/organizations/{self.flow_values['org_id']}/invite",
+                    auth_type="developer",
                     body={
-                        "username": "auditor@theprotocol.cloud",
-                        "password": "AuditorPass123!"
+                        "email": self._second.email,  # the run's own second person
+                        "role": "member",
+                        "team_ids": [self.flow_values.get("team_id")] if self.flow_values.get("team_id") else []
                     },
-                    is_form_data=True
+                    developer_token=developer_token
                 )
+                results.append({"step": 10, "name": "Send Invitation", **invite_result})
+            
+                if invite_result.get("healthy"):
+                    invite_data = invite_result.get("responseData")
+                    logger.info(f"Invitation response data: {_ls.shape(invite_data)}")
                 
-                auditor_token = None
-                if auditor_login_result.get("healthy") and auditor_login_result.get("responseData"):
-                    auditor_token = auditor_login_result["responseData"].get("access_token")
-                    if auditor_token:
-                        logger.info("✅ Successfully logged in as auditor")
+                    if invite_data:
+                        # Check if API returns the actual token (backend fix)
+                        if "token" in invite_data:
+                            # Backend has been fixed to return token!
+                            self.flow_values["invitation_token"] = invite_data.get("token")
+                            logger.info(f"✅ Sent invitation with token: {_ls.secret(self.flow_values.get('invitation_token'))}")
+                        elif "invitation_id" in invite_data:
+                            # Old API only returns invitation_id (UUID), not the actual token
+                            # The accept endpoint needs the token, not the ID
+                            # This will fail until backend returns the token
+                            self.flow_values["invitation_id"] = invite_data.get("invitation_id")
+                            logger.warning(f"⚠️ API returned invitation_id but not token - accept will fail")
+                            logger.info(f"📝 Invitation ID: {self.flow_values.get('invitation_id', 'N/A')}")
                     else:
-                        logger.error("❌ Failed to get auditor token")
-                
-                if auditor_token:
-                    logger.info("Step 11b: Accepting invitation as auditor...")
+                        logger.warning("⚠️ Invitation succeeded but no response data returned")
+            
+                # Step 11: Accept invitation (requires token, not invitation_id)
+                if self.flow_values.get("invitation_token"):
+                    logger.info("Step 11: the second person accepts the invitation...")
                     accept_result = await self.test_endpoint(
                         method="POST",
                         path=f"/organizations/invitations/{self.flow_values['invitation_token']}/accept",
                         auth_type="developer",
                         body={},
-                        developer_token=auditor_token  # Use auditor's token to accept
+                        developer_token=self._second.token  # their own token accepts
                     )
                     results.append({"step": 11, "name": "Accept Invitation", **accept_result})
                     
                     if accept_result.get("healthy"):
                         logger.info("✅ Accepted invitation")
                 else:
-                    logger.warning("⏭️ Skipping invitation acceptance - couldn't login as auditor")
-                    results.append({
-                        "step": 11,
-                        "name": "Accept Invitation",
+                    # Skip acceptance if we don't have the token
+                    logger.warning("⏭️ Skipping invitation acceptance - API doesn't return token (backend fix needed)")
+                    # Create a proper result that will update the UI
+                    skip_result = {
                         "path": "/organizations/invitations/{token}/accept",
                         "method": "POST",
+                        "authRequired": "developer",
                         "healthy": False,
-                        "statusCode": 401,
-                        "error": "Could not login as auditor to accept invitation"
-                    })
-            else:
-                # Skip acceptance if we don't have the token
-                logger.warning("⏭️ Skipping invitation acceptance - API doesn't return token (backend fix needed)")
-                # Create a proper result that will update the UI
-                skip_result = {
-                    "path": "/organizations/invitations/{token}/accept",
-                    "method": "POST",
-                    "authRequired": "developer",
-                    "healthy": False,
-                    "statusCode": 400,
-                    "responseTime": 0,
-                    "responseData": {
-                        "error": "Cannot test - API doesn't return invitation token",
-                        "note": "Backend must return 'token' field in invitation response",
-                        "backend_logs_show": "Token is created but not returned in API response"
-                    },
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "error": "API design issue - token not returned"
-                }
-                results.append({"step": 11, "name": "Accept Invitation", **skip_result})
+                        "statusCode": 400,
+                        "responseTime": 0,
+                        "responseData": {
+                            "error": "Cannot test - API doesn't return invitation token",
+                            "note": "Backend must return 'token' field in invitation response",
+                            "backend_logs_show": "Token is created but not returned in API response"
+                        },
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "error": "API design issue - token not returned"
+                    }
+                    results.append({"step": 11, "name": "Accept Invitation", **skip_result})
             
             # Step 12: List members
             logger.info("Step 12: Listing members...")

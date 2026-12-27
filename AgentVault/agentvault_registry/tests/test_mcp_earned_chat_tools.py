@@ -62,6 +62,16 @@ class _World:
     def who(self, args: Dict[str, Any], jwt: str) -> str:
         return args.get("agent_jwt") or jwt
 
+    async def target_db(self, sql: str, params: Dict[str, Any], write: bool = False):
+        """89-MT13: the card's own row, as chat_messages holds it."""
+        assert "FROM chat_messages" in sql and not write
+        c = self.card
+        if not c or params.get("id") != c["id"]:
+            return None, None
+        title = "another title" if self.d.get("card_retitled") else c["title"]
+        return json.dumps({"room": ROOM, "kind": "card", "type": "progress", "title": title, "ptype": "agent",
+                           "sender": DID}), None
+
     async def public(self, tool: str, args: dict, jwt: str = "", timeout: int = 20):
         self.calls.append((tool, dict(args), jwt))
         me = self.who(args, jwt)
@@ -159,8 +169,15 @@ class _World:
             return True, _body({"approval": {"id": args["approval_id"],
                                              "status": self.approvals.get(args["approval_id"])}}), "200"
         if tool == C.POSTP:
-            assert me == AGENT and args["state"] == "running" and len(args["steps"]) == 2
-            self.card = {"id": "m-card", "author": AGENT, "state": "running", "rev": 0, "updates": []}
+            # 89-MT13: a developer outside the room is refused; the same client_ref names the card it made
+            if me == STRANGER and not self.d.get("stranger_posts"):
+                return _no("403", "postChatProgress returned HTTP 403: not a member of this conversation")
+            assert me in (AGENT, STRANGER) and args["state"] == "running" and len(args["steps"]) == 2
+            if self.card and self.card.get("ref") == args.get("client_ref"):
+                again = "m-card-2" if self.d.get("ref_ignored") else self.card["id"]
+                return True, _body({"message": {"id": again, "seq": next(self.seq)}, "my_state": "active"}), "201"
+            self.card = {"id": "m-card", "author": me, "state": "running", "rev": 0, "updates": [],
+                         "ref": args.get("client_ref"), "title": args["title"]}
             return True, _body({"message": {"id": "m-card", "seq": next(self.seq)}, "my_state": "active"}), "201"
         if tool == C.UPDP:
             c = self.card
@@ -240,6 +257,7 @@ def _run(w: _World, monkeypatch, *, transport: bool = True, vocabulary: Optional
     bag = McpFixtureBag(sentinel_did="did:theprotocol:offline-sentinel", sentinel_jwt="sentinel-jwt",
                         developer_jwt="runner-dev-jwt", developer_id="1")
     bag.rpc_admin = w.admin                # type: ignore[attr-defined]
+    bag.target_db = w.target_db            # type: ignore[attr-defined]
     if transport:
         bag.http_in_target = w.http_in     # type: ignore[attr-defined]
     out: Dict[str, dict] = {}
@@ -392,3 +410,22 @@ def _leave_a_current_event_loop():
         asyncio.get_event_loop()
     except RuntimeError:
         asyncio.set_event_loop(asyncio.new_event_loop())
+
+
+@pytest.mark.parametrize("defect, said", [
+    ("card_retitled", "does not hold what was asked in title"),
+    ("ref_ignored", "the same client_ref a second time named another card"),
+])
+def test_the_progress_card_is_read_in_its_table_and_its_client_ref_holds(monkeypatch, defect, said):
+    monkeypatch.setenv(C.EPHEMERAL_ENV, "true")
+    out = _run(_World(), monkeypatch)
+    assert _ok(out[C.POSTP]) and _ok(out["refusal: postChatProgress a developer outside the room"])
+    row = _run(_World(**{defect: True}), monkeypatch)[C.POSTP]
+    assert not row["healthy"] and said in row["fail_reason"], (said, row)
+
+
+def test_a_stranger_who_may_post_in_the_room_is_a_fault(monkeypatch):
+    monkeypatch.setenv(C.EPHEMERAL_ENV, "true")
+    row = _run(_World(stranger_posts=True), monkeypatch)["refusal: postChatProgress a developer outside the room"]
+    assert not row["healthy"], row
+

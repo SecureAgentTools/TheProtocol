@@ -305,7 +305,8 @@ export interface RecentEvent {
 }
 
 export async function getRecentEvents(): Promise<RecentEvent[]> {
-  const r = await apiClient.get('/admin/eventstore-recent')
+  // 503: the ring could not be read; the page that asked says so itself
+  const r = await apiClient.get('/admin/eventstore-recent', { expectedStatuses: [503] } as any)
   return Array.isArray(r.data) ? r.data : (r.data.events || [])
 }
 

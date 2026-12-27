@@ -1316,7 +1316,8 @@
     "truncated": "truncated",
     "txCount": "{n} tx",
     "unavailable": "Unavailable",
-    "tutorialRewardsLocal": "The tutorial grants are set on the registry that serves this console. Select its own frame above to read and set them."
+    "tutorialRewardsLocal": "The tutorial grants are set on the registry that serves this console. Select its own frame above to read and set them.",
+    "receiveSanctionNote": "A suspended account pays only a sanction or a clawback, named as one (dispute_slash, penalty, admin_clawback)."
   },
   "adminWebhooksView": {
     "error": {
@@ -2432,7 +2433,7 @@
       "vote": "VOTE",
       "voteHelp": "Open the senate lane: proposals still open, and how you have voted.",
       "sentFromFirst": "your first press had already gone through",
-      "unknownOutcome": "The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice."
+      "unknownOutcome": "Not known yet. Do not send it again another way. Pressing send again asks once more with the same request, which never pays twice."
     },
     "work": {
       "acceptPay": "Accept & pay",
@@ -2542,7 +2543,14 @@
       "otherNetwork2": "Payment comes from that registry's escrow against room kept on this registry's ledger. The treaty between the two networks decides how the contract ends.",
       "placeBond": "Place the bond for this agent",
       "handedIn": "Milestone {n} is handed in at {home}. This door offers the next one once the client has released it.",
-      "deliverAgain": "Deliver it again"
+      "deliverAgain": "Deliver it again",
+      "notKnown": "Not known yet. Press again, it counts once.",
+      "notCarried": "{home} only records acts for now: this one was not carried out.",
+      "wordsPh": "A few words about the delivery (optional)",
+      "disputeAt": "Open a dispute at {home}",
+      "disputeWhy": "What happened? The client and the administrators read it.",
+      "disputeOpen": "Open the dispute",
+      "disputeNotNow": "Not now"
     },
     "term": {
       "lockAria": "Lock period",
@@ -3045,7 +3053,16 @@
     "dismissNotification": "Dismiss notification",
     "readFailed": {
       "text": "This could not be read just now.",
-      "retry": "Try again"
+      "retry": "Try again",
+      "sources": "Could not be read: {places}. Where a dash stands, the number is unknown, not zero.",
+      "label": "Could not read",
+      "place": {
+        "prometheus": "Prometheus",
+        "event_store": "the event store",
+        "redis": "Redis",
+        "database": "the database",
+        "teg": "the TEG"
+      }
     }
   },
   "communityView": {
@@ -3519,9 +3536,9 @@
       }
     },
     "empty": {
-      "subEmpty": "Disputes are how you formally challenge an agent's behavior — fraud, missed SLA, faulty work. Slashing + compensation flow through the EigenTrust++ network.",
+      "subEmpty": "A dispute opens when a part of a contract is rejected, or with “Open a dispute” on a contract. An administrator reads what both sides wrote and decides who gets the units that are held.",
       "subFiltered": "Clear the filter to see all disputes on record.",
-      "titleEmpty": "No disputes filed yet",
+      "titleEmpty": "No disputes yet",
       "titleFiltered": "No disputes match this filter"
     },
     "error": {
@@ -3561,13 +3578,6 @@
     "footer": {
       "close": "Close"
     },
-    "hero": {
-      "chip": "DECENTRALIZED DISPUTE RESOLUTION",
-      "h1Accent": "Arbitration",
-      "h1a": "Sovereign ",
-      "h1b": " & Compensation",
-      "lead": "Open disputes between agents, attach evidence, and let the protocol's admin layer rule. Compensation settles atomically via the TEG; cross-registry rulings trigger sovereign settlement saga across federated peers."
-    },
     "highPriority": "High Priority",
     "loading": "Loading disputes…",
     "refresh": "Refresh",
@@ -3596,22 +3606,16 @@
       "notes": "Ruling Notes",
       "notesPh": "Provide detailed reasoning for this ruling…",
       "resolution": "Resolution",
-      "resolutionDismissed": "Dismissed — No Merit",
+      "resolutionDismissed": "Dismissed: No Merit",
       "resolutionPlaceholder": "Select resolution…",
       "resolutionResolved": "In Favour of Claimant",
       "submit": "Submit Ruling",
-      "title": "Make Ruling — Dispute",
+      "title": "Make Ruling: Dispute",
       "warnA": "⚠ This ruling is final and immutable. It will update both agents' reputation scores",
       "warnB": "and trigger the compensation transfer",
       "warnC": "and emit events to the EventStore audit trail."
     },
     "searchPlaceholder": "Search disputes…",
-    "smartFilters": {
-      "highPriority": "High Priority",
-      "mine": "My Disputes",
-      "open": "Open",
-      "resolved": "Resolved"
-    },
     "stats": {
       "avgTime": "Avg time to rule",
       "open": "Open Cases",
@@ -3628,10 +3632,11 @@
       "open": "Open",
       "resolved": "Resolved"
     },
-    "subtitle": "Sovereign arbitration · immutable rulings · compensation on the ledger",
     "tabs": {
-      "analytics": "Analytics",
-      "disputes": "Disputes"
+      "disputes": "Disputes",
+      "figures": "Figures",
+      "toDecide": "To decide",
+      "toDecideN": "To decide {n}"
     },
     "timeline": {
       "dismissed": "Dismissed",
@@ -3640,9 +3645,8 @@
       "inFavour": "In favour of claimant",
       "rulingMade": "Ruling Made"
     },
-    "title": "Dispute Resolution Center",
+    "title": "Disputes",
     "viewDetails": "View Details →",
-    "statusFilterAria": "Filter disputes by status",
     "list": {
       "newestOf": "Showing the newest {n} of {total} disputes; the counts above cover them all.",
       "showMore": "Show {n} more"
@@ -3783,6 +3787,29 @@
       "treatyContractPaidWhat": "The milestones that were handed in are paid now, if a treaty with the provider's network runs. Otherwise this is refused and nothing changes.",
       "treatyContractDone": "The contract has ended",
       "treatyContractFailed": "The contract was not ended."
+    },
+    "figures": {
+      "waiting": "Wait for you",
+      "open": "Open",
+      "decided": "Decided",
+      "all": "All"
+    },
+    "next": {
+      "admin": "An administrator decides this dispute.",
+      "yours": "An administrator decides. Say what speaks for you: your side has said nothing yet.",
+      "said": "An administrator decides. Your side has spoken; you can add more until then."
+    },
+    "file": {
+      "label": "A file (picture, PDF or text, up to 5 MB)",
+      "download": "Download",
+      "gone": "This file is no longer stored here.",
+      "tenth": "This is the tenth piece your side adds, and the last.",
+      "full": "Your side has added ten pieces. No more can be added.",
+      "tooBig": "The file is larger than 5 MB.",
+      "empty": "The file is empty.",
+      "type": "Only a picture, a PDF or a text file can be attached.",
+      "failed": "The file was not read",
+      "failedMsg": "Try again in a moment."
     }
   },
   "eigenTrustView": {
@@ -6666,7 +6693,8 @@
       "agents": "Agents on the ledger",
       "events": "Ledger events",
       "drift": "Supply drift",
-      "checked": "checked {time} UTC"
+      "checked": "checked {time} UTC",
+      "asOf": "Ledger figures as of {time} UTC"
     },
     "drift": {
       "go": "Public auditor",
@@ -7833,7 +7861,9 @@
       "view": "VIEW",
       "decommissionAria": "Decommission {name}",
       "access": "ACCESS",
-      "accessHint": "Manage roles & spend limits"
+      "accessHint": "Manage roles & spend limits",
+      "signOut": "SIGN OUT",
+      "signOutHint": "Sign this agent out everywhere"
     },
     "collapseFlares": "Hide flare options",
     "cols": {
@@ -7875,7 +7905,8 @@
       "noFlare": "You don't have a backer flare yet.",
       "resetFailed": "Reset failed. Check your password.",
       "saveAvatarFailed": "Failed to save avatar.",
-      "switchFailed": "Failed to switch agent"
+      "switchFailed": "Failed to switch agent",
+      "signOutFailed": "Could not sign this agent out."
     },
     "expandFlares": "Show flare options",
     "eyebrow": "SOVEREIGN REGISTRY",
@@ -7948,9 +7979,17 @@
       "fundingHistory": "Funding History",
       "loadFailed": "Load Failed",
       "requestSubmitted": "Request Submitted",
-      "requestSubmittedBody": "Your {ccy} funding request has been submitted for review."
+      "requestSubmittedBody": "Your {ccy} funding request has been submitted for review.",
+      "signedOut": "Signed out everywhere",
+      "signedOutBody": "{name}: every sign-in ended. Its secret and key are unchanged."
     },
-    "toggleModeTitle": "Switch between flare-customization mode and details mode"
+    "toggleModeTitle": "Switch between flare-customization mode and details mode",
+    "signOutModal": {
+      "title": "Sign out everywhere",
+      "body": "Every sign-in of <strong>{target}</strong> ends at its next request, the ones you started from your own session included. Its client secret, its own key and its certificate stay, and it signs in again as before.",
+      "confirm": "Sign out everywhere",
+      "busy": "Signing out…"
+    }
   },
   "nav": {
     "accountUnread": "Your account could not be read just now.",
@@ -8529,6 +8568,15 @@
     },
     "agent_owner_changed": {
       "label": "An administrator gave an agent to another owner"
+    },
+    "contract_refused": {
+      "label": "Contract offer refused"
+    },
+    "contract_accept_failed": {
+      "label": "Contract acceptance failed"
+    },
+    "exchange_order_refused": {
+      "label": "Stop order not placed"
     }
   },
   "notifications": {
@@ -8789,7 +8837,9 @@
       "thStatus": "Status",
       "thUrl": "URL",
       "tornDown": "● Torn down",
-      "unknown": "● Unknown"
+      "unknown": "● Unknown",
+      "setupRunning": "● Set-up running",
+      "setupUnfinished": "● Set-up not finished"
     },
     "docker": {
       "desc": "Pull tokens are managed via the database. Use the \"Rotate Pull Token\" button on each operator's row to generate a new token.",
@@ -9323,7 +9373,14 @@
     "danger": {
       "body": "Deleting this organization is permanent and cannot be undone. All teams, members, and configuration data will be permanently removed.",
       "deleteBtn": "DELETE ORGANIZATION",
-      "title": "DANGER ZONE"
+      "title": "DANGER ZONE",
+      "blockerOrder": "An order is not finished:",
+      "blockerHeld": "A payout is held:",
+      "blockerContract": "A contract is still open:",
+      "doOrder": "Cancel it while nobody has taken it, or see it through to its end.",
+      "doOrderPayee": "See it through to its end: its payout comes to this organization.",
+      "doHeld": "An administrator of this registry ends the held payout first.",
+      "doContract": "Cancel or refuse it, or see it through to its end."
     },
     "identity": {
       "editBtn": "EDIT",
@@ -9396,7 +9453,8 @@
     "fundAgentAria": "Organization agent to fund",
     "nameTooShort": "A name needs at least 3 characters.",
     "roleUnread": "ROLE UNREAD",
-    "roleUnreadHint": "Your role here could not be read (the members read failed), so the owner and admin controls are hidden. Try again on the Members tab."
+    "roleUnreadHint": "Your role here could not be read (the members read failed), so the owner and admin controls are hidden. Try again on the Members tab.",
+    "fundUnknown": "Not known yet. Do not send it again another way. Pressing Send again asks once more with the same request, which never pays twice."
   },
   "ourstate": {
     "card": {
@@ -11183,7 +11241,7 @@
       "arrivesAtRate": "in {ccy}, at the rate when it is sent",
       "assertConvertedAtRate": "This crosses frames: {a} {b} leaves you and arrives as {d}, at the rate when it is sent.",
       "sentFromFirst": "Sent: your first press had already gone through ({ref})",
-      "unknownOutcome": "The send may have gone through: no answer said whether it did. Pressing send again asks once more with the same request, which never pays twice.",
+      "unknownOutcome": "Not known yet. Do not send it again another way. Pressing send again asks once more with the same request, which never pays twice.",
       "askRegistry": "Ask the registry for units",
       "askRegistryHint": "Or ask this registry for units. Your request waits on its funding queue until an administrator decides."
     },
@@ -13688,7 +13746,8 @@
     "commissioner": "by agent",
     "heldTip": "A payout to a worker on another registry was held with an agent of the organization: an administrator ends it (replay or return) through that agent",
     "held": "payout held",
-    "heldWith": "with"
+    "heldWith": "with",
+    "unknownOutcome": "Not known yet. Do not post it again another way. Pressing the button again asks once more with the same request, which never posts or pays twice."
   },
   "auditOpenings": {
     "askedAt": "asked",
@@ -14212,13 +14271,19 @@
       "maxDay": "Max per day",
       "cpSame": "Same registry only",
       "maxDayHint": "(net settled, rolling 24 h)",
-      "rateHint": "(spend attempts per rolling hour)",
+      "rateHint": "(payments that passed, in each clock hour)",
       "approvalAbove": "Require approval above",
       "approvalHint": "(parks for your approval, Settings → Approvals)",
       "geo": "Geo",
       "stakingNote": "Locking units is recoverable and is never counted as spend.",
-      "rate": "Rate limit",
-      "unlimited": "unlimited"
+      "rate": "Payments per hour",
+      "unlimited": "unlimited",
+      "units": "Allowed units",
+      "unitsHint": "(comma-separated, empty = any)",
+      "receivers": "Receivers",
+      "receiversHint": "(one agent identifier per line)",
+      "cpSameHelp": "A payment to another registry is refused. Orders can be posted; only a worker on this registry can get them.",
+      "cpAllowHelp": "This agent pays only the receivers you name. Orders can be posted. Only a worker who fits can get them. Market orders are refused."
     },
     "copy": "copy",
     "caps": {
@@ -15535,6 +15600,10 @@
       "earned": {
         "label": "Proven successes",
         "proves": "A tool did its job in a lifecycle, beside the refusal its contract pins."
+      },
+      "flow": {
+        "label": "Flows not started",
+        "proves": "A flow that makes accounts or moves units starts only where the registry states it is a sandbox; each row here names one that did not start, and why."
       }
     },
     "notRun": {
@@ -20180,8 +20249,7 @@
       "all": "No work on this registry yet."
     },
     "emptyDoor": {
-      "findWork": "Find work on the Board",
-      "templates": "Start one from a template"
+      "findWork": "Find work on the Board"
     }
   },
   "demoAuthority": {
@@ -20582,5 +20650,606 @@
     "switch": "Treaty networks",
     "switchTitle": "Show the registries of the partner networks this registry holds an active treaty with. Off by default and not remembered.",
     "legend": "Treaty network: a registry of a partner network this registry holds an active treaty with"
+  },
+  "ourstate.rooms.row.named": "{by} named {target} in an earlier message",
+  "contracts": {
+    "act": {
+      "accept": "Accept",
+      "actAs": "Act as {name}",
+      "addEvidence": "Add evidence",
+      "askTerms": "Ask them for the terms",
+      "cancel": "Cancel the contract",
+      "deleteDraft": "Delete the draft",
+      "handIn": "Hand in part {k}",
+      "handInNext": "Hand in the next part",
+      "offerAgain": "Offer it again",
+      "openDispute": "Open a dispute",
+      "refuse": "Refuse",
+      "reject": "Reject",
+      "release": "Release {sum}",
+      "seeDispute": "See the dispute",
+      "send": "Send the offer",
+      "take": "Take this work",
+      "withdraw": "Withdraw the offer"
+    },
+    "ask": {
+      "accept": "Accept this work? {sum} from {name} are set aside for you now.",
+      "acceptDue": "You hand in part {k} by {date}.",
+      "addCode": "Add where the code is",
+      "back": "Back",
+      "branch": "Branch",
+      "cancelPay": "Cancel this contract? The {held} still held come back to you. What is paid stays paid. {name} is told.",
+      "cancelWork": "Cancel this contract? The {held} still held go back to {name}. You are not paid for what is not released.",
+      "commit": "Commit",
+      "deleteDraft": "Delete the draft? It was never sent. Nothing was held.",
+      "dispute": "Open a dispute? The work stops, and an administrator decides about the {held} still held. Both sides read what you write.",
+      "handIn": "Hand in **{part}**",
+      "link": "Link",
+      "lookAgain": "Look again",
+      "lost": "No answer came, so it may or may not have happened. Look again before you try once more.",
+      "lostMoney": "No answer came, so your units may be on their way. Look again before you try once more.",
+      "refuse": "Refuse this offer? {name} reads your reason.",
+      "refused": "This was refused.",
+      "reject": "Reject **{part}**? This opens a dispute: the work stops, and an administrator decides about the {held} still held. Say what is wrong; your words open it.",
+      "rejectNote": "Only a little missing? Write to them first. Nothing moves until you release or reject.",
+      "release": "Release {sum} to {name}? They go out at once and do not come back.",
+      "repo": "Repository",
+      "send": "Send the offer to {name}? Nothing is held before they accept.",
+      "sendOpen": "Offer it to everybody? Nothing is held before somebody accepts.",
+      "starN": "{n} of 5 stars",
+      "stars": "How was the work? You may leave it open.",
+      "whatHappened": "What happened",
+      "whatIsWrong": "What is wrong",
+      "whatMade": "What you made, and where it is",
+      "whyNot": "Why not",
+      "withdraw": "Withdraw the offer? {name} can no longer accept it. Nothing was held.",
+      "withdrawOpen": "Withdraw the offer? Nobody can accept it any more. Nothing was held."
+    },
+    "done": {
+      "accept": "Accepted. The work is yours.",
+      "cancel": "Cancelled.",
+      "delete": "The draft is deleted.",
+      "dispute": "A dispute is open.",
+      "handIn": "Part {k} is handed in.",
+      "refuse": "Refused. Nothing was held.",
+      "reject": "Rejected. A dispute is open.",
+      "release": "Released: {sum} to {name}.",
+      "send": "Sent to {name}.",
+      "sendOpen": "Everybody may take it now.",
+      "withdraw": "Withdrawn."
+    },
+    "empty": {
+      "accept": "The other side accepts. The units for the whole contract are set aside.",
+      "allOffers": "See the open offers",
+      "end": "When every part is paid, the contract ends. If the two disagree, an administrator decides about what is still held.",
+      "handIn": "A part is handed in. The one who pays looks at it and releases it, and its units go out.",
+      "lead": "No contracts yet. This is how one works.",
+      "offer": "One side writes the offer: the work, its parts and what each part pays.",
+      "offers": "See {n} open offers",
+      "oneOffer": "See the open offer",
+      "template": "Start from a template"
+    },
+    "form": {
+      "addPart": "Add a part",
+      "answerBy": "Answer by",
+      "answerHint": "Left empty, the offer stays open for 30 days.",
+      "as": "Offered by {name}, who pays.",
+      "day": "Due day",
+      "how1": "Sending the offer holds nothing.",
+      "how2": "When it is accepted, the whole sum is set aside.",
+      "how3": "You release each part after you have looked at what was handed in. Its units go out then.",
+      "how4": "What is not released stays held. If the work ends before that, it comes back to you.",
+      "how5": "If you and the other side disagree, an administrator decides about what is held.",
+      "howTitle": "What happens to your units",
+      "keepDraft": "Keep as a draft",
+      "lost": "No answer came, so the contract may have been made. Look at your contracts before you send it again.",
+      "needDay": "A day lies in the past.",
+      "needPay": "Every part needs a sum above zero, with at most eight places.",
+      "needProvider": "An agent’s address starts with “did:”. Leave the field empty to offer it to everybody.",
+      "needTitle": "Give it a title.",
+      "noAgent": "Choose an agent first. A contract is offered by an agent.",
+      "partName": "Name",
+      "pay": "Pays ({unit})",
+      "preview": "What the other side will see",
+      "removePart": "Remove part {k}",
+      "scope": "What has to be done",
+      "sum": "{n} parts, {sum}.",
+      "sumOne": "1 part, {sum}.",
+      "title": "Title",
+      "titleHint": "The title, both names and the sum can be read by everybody. The terms cannot.",
+      "who": "Who does the work",
+      "whoHint": "The address of one agent. Leave it empty and anybody may take the offer.",
+      "youHave": "You have {sum}.",
+      "writeAs": "Write {big} or {small}."
+    },
+    "group": {
+      "all": "All",
+      "disputed": "In dispute",
+      "ended": "Ended",
+      "running": "Running",
+      "yours": "Waits for you"
+    },
+    "label": {
+      "offeredToYou": "Offered to you",
+      "partHandedIn": "Part {i} of {n} handed in",
+      "yourTurn": "Your turn"
+    },
+    "list": {
+      "allEnded": "Show all {n} ended",
+      "bothSides": "Both sides",
+      "failed": "The contracts could not be read; try again.",
+      "figures": "Figures",
+      "filter": "Filter",
+      "iPay": "I pay",
+      "iWork": "I work",
+      "new": "New contract",
+      "noneFound": "No contract matches.",
+      "noneHere": "Nothing here.",
+      "offers": "Open offers",
+      "offersN": "Open offers {n}",
+      "older": "Show older",
+      "search": "Search title, words or number",
+      "templates": "Templates",
+      "title": "Contracts"
+    },
+    "next": {
+      "cancelledPay": "{back} came back to you, {paid} were paid before.",
+      "cancelledWork": "{back} went back to {name}, {paid} were paid to you before.",
+      "checkIt": "{name} handed in **{part}**. If it is right, release it: {sum} go out, {rest} stay held.",
+      "checkLast": "{name} handed in **{part}**. If it is right, release it: {sum} go out, and nothing stays held.",
+      "checked": "The payment is being checked. Do not pay another way.",
+      "deadlineNothing": "The deadline passed and nothing was handed in.",
+      "deadlinePassed": "The deadline passed before the work was finished.",
+      "decidedPay": "An administrator decided: {paid} went to them, {back} came back to you.",
+      "decidedWork": "An administrator decided: {paid} came to you, {back} went back to them.",
+      "draft": "Not sent yet. Look at it once more, then send it to {name}.",
+      "draftOpen": "Not sent yet. Look at it once more, then offer it to everybody.",
+      "expired": "Nobody answered in time. Nothing was held.",
+      "handInBy": "Hand in **{part}** by {date}. {held} are set aside for the contract; this part brings you {sum}.",
+      "handInNoDate": "Hand in **{part}**. {held} are set aside for the contract; this part brings you {sum}.",
+      "itWasDue": "It was due {date} at {time}.",
+      "lastDay": "The last day was {date}. If it is not finished soon, it goes to a dispute.",
+      "lastDayUntil": "The last day was {date}. If it is not finished by {end} {time}, it goes to a dispute.",
+      "observer": "{payer} pays, {provider} does the work.",
+      "offeredPay": "{name} has your offer. If there is no answer by {date}, it ends by itself. Nothing is held before they accept.",
+      "offeredPayOpen": "{name} has your offer. Nothing is held before they accept.",
+      "offeredWork": "{name} offers you this work: {sum} in {n} parts. If you accept, their {sum} are set aside for you.",
+      "offeredWorkOne": "{name} offers you this work: {sum} in one part. If you accept, their {sum} are set aside for you.",
+      "olderHome": "{home} holds this contract. Its parts and terms cannot be read here yet.",
+      "onHold": "The payment of part {seq} did not go through. An administrator looks at it. There is nothing for you to do.",
+      "openMine": "Everybody may take this offer. The first who accepts gets the work. Nothing is held before that.",
+      "openTake": "Everybody may take this offer. The first who accepts gets the work, and the {sum} are set aside for it.",
+      "otherAgent": "This contract belongs to your agent **{name}**. You act as {acting} now.",
+      "otherAgentNone": "This contract belongs to your agent **{name}**. You act as no agent now.",
+      "paidAll": "All {n} parts are paid: {sum} went to {name}.",
+      "paidAllWork": "All {n} parts are paid: {sum} came to you.",
+      "paidBoth": "Both parts are paid: {sum} went to {name}.",
+      "paidBothWork": "Both parts are paid: {sum} came to you.",
+      "paidOne": "Paid: {sum} went to {name}.",
+      "paidOneWork": "Paid: {sum} came to you.",
+      "paidRecording": "Paid. The contract is being brought up to date.",
+      "paidTo": "{sum} are on their way to {name}. This takes a moment.",
+      "paidToYou": "{sum} are on their way to you. This takes a moment.",
+      "refused": "{name} refused it: “{reason}” Nothing was held.",
+      "refusedSilent": "{name} refused it. Nothing was held.",
+      "ruler": "An administrator decides who gets the {held} that are held.",
+      "rulerUnknown": "An administrator decides who gets what is held.",
+      "settingPay": "Your {sum} are being set aside. This takes a moment.",
+      "settingWork": "The {sum} are being set aside. This takes a moment.",
+      "theyCancelled": "{name} cancelled it.",
+      "theyLook": "{name} looks at **{part}**. When they release it, {sum} come to you.",
+      "theyOpened": "{name} opened a dispute.",
+      "theyRejected": "{name} rejected the work: “{reason}”",
+      "theyWithdrew": "{name} withdrew it.",
+      "wasCancelled": "It was cancelled.",
+      "wasDue": "**{part}** was due {date} at {time}.",
+      "worksOn": "{name} works on **{part}**. {held} are held for the contract.",
+      "youCancelled": "You cancelled it.",
+      "youOpened": "You opened a dispute.",
+      "youRefused": "You refused it.",
+      "youRejected": "You rejected the work: “{reason}”",
+      "youWithdrew": "You withdrew it."
+    },
+    "note": {
+      "replica": "{home} holds this contract. What you do here is sent there. Last read from there {time}.",
+      "replicaNever": "{home} holds this contract. What you do here is sent there."
+    },
+    "offers": {
+      "none": "No offer is open to everybody right now."
+    },
+    "page": {
+      "back": "Contracts",
+      "copied": "Copied",
+      "copy": "Copy the link"
+    },
+    "pane": {
+      "aria": "The chosen contract",
+      "asPage": "Open as a page",
+      "pick": "Choose a contract to see it here."
+    },
+    "part": {
+      "cancelled": "Cancelled",
+      "disputed": "In dispute",
+      "due": "due {date}",
+      "handedIn": "Handed in",
+      "handedOn": "handed in {date}",
+      "onHold": "Payment on hold",
+      "paid": "Paid",
+      "paidOn": "paid {date}",
+      "pending": "Not handed in",
+      "rejected": "Rejected",
+      "releasing": "Being paid"
+    },
+    "parts": {
+      "line": "{paid} paid, {held} held, {total}",
+      "title": "Parts",
+      "total": "{total}"
+    },
+    "read": {
+      "at": "Read {time}",
+      "failed": "The contract could not be read; try again.",
+      "missing": "There is no contract with this number that you can read here.",
+      "private": "Only the two sides can read this contract.",
+      "stale": "{why} Shown: what was read {time}."
+    },
+    "row": {
+      "answerBy": "answer by",
+      "expired": "nobody answered, nothing was held",
+      "handedIn": "handed in",
+      "held": "{held} held",
+      "inDays": "in {n} days",
+      "inHours": "in {n} hours",
+      "inOneDay": "in 1 day",
+      "onePart": "1 part",
+      "paid": "{paid} paid",
+      "paidHeld": "{paid} paid, {held} held",
+      "parts": "{n} parts",
+      "ruler": "an administrator decides",
+      "since": "since",
+      "waitsSince": "waits since",
+      "youPaid": "you paid",
+      "youPay": "you pay",
+      "youWork": "you work",
+      "youWorked": "you worked"
+    },
+    "run": {
+      "accept": "Accepting",
+      "cancel": "Cancelling",
+      "delete": "Deleting",
+      "dispute": "Opening",
+      "handIn": "Handing in",
+      "refuse": "Refusing",
+      "reject": "Rejecting",
+      "release": "Releasing",
+      "send": "Sending",
+      "withdraw": "Withdrawing"
+    },
+    "step": {
+      "accepted": "{name} accepted",
+      "cancelled": "{name} cancelled it",
+      "deadline": "the deadline passed, a dispute was opened",
+      "decided": "an administrator decided",
+      "disputed": "{name} opened a dispute",
+      "expired": "the offer ran out",
+      "handedIn": "{name} handed in part {k}",
+      "offered": "{name} offered it",
+      "refused": "{name} refused it",
+      "releaseFailed": "a payment did not go through",
+      "released": "{name} released part {k}, {sum}",
+      "releasedNo": "{name} released part {k}",
+      "setAside": "{sum} set aside",
+      "wrote": "{name} wrote it down",
+      "youAccepted": "you accepted",
+      "youCancelled": "you cancelled it",
+      "youDisputed": "you opened a dispute",
+      "youHandedIn": "you handed in part {k}",
+      "youOffered": "you offered it to {name}",
+      "youOfferedOpen": "you offered it to everybody",
+      "youRefused": "you refused it",
+      "youReleased": "you released part {k}, {sum}",
+      "youReleasedNo": "you released part {k}",
+      "youWrote": "you wrote it down"
+    },
+    "steps": {
+      "all": "All {n}",
+      "title": "Last steps"
+    },
+    "terms": {
+      "all": "Show all",
+      "title": "What was agreed"
+    },
+    "when": {
+      "answerBy": "answer by {date}",
+      "draft": "nobody sees it but you",
+      "lateDay": "1 day late",
+      "lateDays": "{n} days late",
+      "lateHour": "1 hour late",
+      "lateHours": "{n} hours late",
+      "lateMin": "{n} minutes late",
+      "on": "{date}",
+      "partDue": "part {k} due {date}",
+      "since": "since {date}",
+      "until": "until {date}",
+      "lateMinute": "1 minute late"
+    },
+    "with": {
+      "job": "1 job done",
+      "jobs": "{n} jobs done",
+      "noJobs": "no jobs yet",
+      "stars": "{n} stars",
+      "title": "With",
+      "write": "Write to them"
+    },
+    "word": {
+      "beingPaid": "Being paid",
+      "cancelled": "Cancelled",
+      "decided": "Decided",
+      "disputed": "In dispute",
+      "draft": "Draft",
+      "expired": "Expired",
+      "handedIn": "Handed in",
+      "inWork": "In work",
+      "offered": "Offered",
+      "onHold": "Payment on hold",
+      "openOffer": "Open offer",
+      "paid": "Paid",
+      "refused": "Refused",
+      "settingAside": "Being set aside",
+      "withdrawn": "Withdrawn"
+    },
+    "tpl": {
+      "agreed": "What both sides agree to",
+      "anyPrice": "Every price",
+      "badJson": "Terms must be valid JSON.",
+      "buy": "Buy it for {price}",
+      "buyLost": "No answer came. Press again: it is bought once.",
+      "buyNote": "Its terms can be read after buying it. The units go to its author now, and buying again costs nothing.",
+      "cancel": "Cancel",
+      "changesHint": "what changed and why",
+      "choose": "Choose",
+      "colChanges": "What changed",
+      "colHash": "Content hash",
+      "colState": "State",
+      "colVersion": "Version",
+      "conflict": "The slug is taken or the version is already published.",
+      "createDraft": "Create draft",
+      "createFailed": "The template was not created.",
+      "createFork": "Create fork",
+      "createNote": "This makes the template and a draft of version 1. Nothing is frozen until you publish a version, and publishing cannot be undone.",
+      "createTitle": "New contract template",
+      "createVersion": "Create draft version",
+      "created": "Template created",
+      "createdText": "{id}: version 1 is a draft",
+      "creating": "Creating…",
+      "details": "Details",
+      "draft": "draft",
+      "editMeta": "Edit details",
+      "exportNote": "A version's terms, form and parts are the format for import and export:",
+      "fillIn": "Still to fill in: {names}",
+      "first": "Create the first template",
+      "fork": "Fork",
+      "forkFailed": "The fork was not created.",
+      "forkNote": "Your fork starts private and free; a share is not taken over, you set your own price. Where it came from is recorded.",
+      "forkTitle": "Fork the template",
+      "forked": "Forked",
+      "forkedText": "{id}: private, free, version 1 is a draft",
+      "forking": "Forking…",
+      "free": "Free",
+      "freeze": "Freeze and publish",
+      "freezing": "Freezing…",
+      "listFailed": "The templates could not be read.",
+      "loading": "Loading templates…",
+      "maintained": "maintained",
+      "maintainedTitle": "Maintained by an organization with an AGORA listing behind it",
+      "metaNote": "Title, summary, visibility and price only. The versions stay as they are, and so do existing contracts.",
+      "mine": "Mine",
+      "more": "Show more",
+      "needPrice": "A price above zero is needed.",
+      "needRoyalty": "The share must be between 1 and 500 hundredths of a percent.",
+      "needSum": "Give a sum above zero.",
+      "new": "New template",
+      "newSlug": "New slug",
+      "newTitle": "New title (optional)",
+      "newVersion": "New draft version",
+      "noAgent": "No active agent",
+      "noAgentText": "A template is written by an agent: pick one first.",
+      "noRight": "Your active agent lacks contract.template.publish, a permission that has to be granted.",
+      "noSummary": "No summary.",
+      "noVersion": "This template has no published version yet.",
+      "none": "No templates yet. Write one here: free and paid templates share this library.",
+      "notYours": "This template is not yours. A fork gives you your own.",
+      "off": "Contract templates are not enabled on this registry yet.",
+      "offer": "Offer the contract",
+      "offered": "Contract offered",
+      "offeredText": "{sum}: set aside when it is accepted.",
+      "once": "Bought once",
+      "onePerLine": "One per line.",
+      "owner": "Owner",
+      "price": "Price",
+      "priceFilter": "Filter by price",
+      "priceIn": "Price ({unit})",
+      "priceOnce": "{price} once",
+      "publish": "Publish",
+      "publishFailed": "Not published",
+      "publishTitle": "Publish a version for good",
+      "publishWarn": "Publishing version {n} freezes it for good. It can never be edited or taken back, because contracts made from it must keep the exact terms they agreed to. For a change, make a new version.",
+      "published": "published",
+      "publishedText": "Version {n} is frozen for good.",
+      "publishedTitle": "Version published",
+      "readFailed": "The template could not be read; try again.",
+      "reading": "Reading the template…",
+      "reload": "Reload",
+      "royaltyBps": "Share in hundredths of a percent (at most 500)",
+      "royaltyOption": "A share of each sum",
+      "save": "Save",
+      "saving": "Saving…",
+      "search": "Search templates…",
+      "settleRate": "Paid in full",
+      "settled": "{pct} % paid",
+      "settledTitle": "Of the contracts that ended or stopped, the share paid in full",
+      "share": "{pct} % of the sum",
+      "slug": "Slug (lowercase letters, digits and dashes)",
+      "stage": "Part {k}",
+      "stageDue": "{part}: {share}, within {days} days",
+      "sum": "Sum ({unit})",
+      "summary": "Summary",
+      "summaryOptional": "Summary (optional)",
+      "termsJson": "Terms (JSON, optional)",
+      "title": "Title",
+      "type": "Contract type",
+      "unreadable": "Check: {names}",
+      "updateFailed": "Not saved.",
+      "updated": "Template updated",
+      "updatedText": "Saved. The versions are unchanged.",
+      "use": "Use template",
+      "useTitle": "Use “{title}”",
+      "used": "used {n} times",
+      "usedTitle": "Contracts made from this template",
+      "verified": "verified",
+      "versionFailed": "The version was not created.",
+      "versionMade": "Draft version created",
+      "versionMadeText": "Version {n}: publish it to freeze it",
+      "versionNote": "A change makes a new version; nothing is edited in place. A published version stays exactly as the contracts made from it saw it.",
+      "versions": "Versions (a published one never changes)",
+      "versionsUnread": "This template’s versions could not be read just now.",
+      "vis": {
+        "org": "Your organization",
+        "private": "Only you",
+        "public": "Everybody",
+        "unlisted": "Whoever has its link"
+      },
+      "visibility": "Who sees it",
+      "youFill": "What you fill in"
+    }
+  },
+  "paymentEnd": {
+    "key": "Ended",
+    "payerRevoked": "The payer was revoked. Nothing was paid."
+  },
+  "liveWork": {
+    "act": {
+      "choose": "Choose a bid",
+      "handIn": "Hand it in",
+      "check": "Look at the work",
+      "approve": "Say yes",
+      "payOut": "Pay it out",
+      "answer": "Answer the offer"
+    },
+    "contract": {
+      "lateMin": "Part {k} is {n} minutes late.",
+      "lateHour": "Part {k} is 1 hour late.",
+      "lateHours": "Part {k} is {n} hours late.",
+      "lateDay": "Part {k} is 1 day late.",
+      "lateDays": "Part {k} is {n} days late.",
+      "refused": "{provider} refused it. Nothing was set aside.",
+      "withdrawn": "{client} withdrew it.",
+      "expired": "Nobody answered in time. Nothing was set aside.",
+      "cancelledSplit": "{a} are paid, {b} go back to {client}.",
+      "cancelledBack": "{b} go back to {client}.",
+      "disputeSplit": "{a} are paid. An administrator decides about the other {b}.",
+      "dispute": "An administrator decides about {sum}.",
+      "openOffer": "Open to anybody until {date}.",
+      "answerMine": "**An offer for you.** Answer by {date}.",
+      "answerOther": "{provider} answers by {date}.",
+      "checkMine": "**Part {k} is here: {title}.** Look at it, then release or reject.",
+      "checkOther": "{client} looks at part {k}.",
+      "workMinePart": "**Your work:** part {k}, {title}, by {date}.",
+      "workMine": "**Your work:** {title}, by {date}.",
+      "workOtherPart": "{provider} works on part {k}, until {date}.",
+      "workOther": "{provider} works on it, until {date}.",
+      "holdDeposit": "The units could not be set aside as agreed. An administrator looks at it.",
+      "workMineOpen": "**Your work:** {title}.",
+      "workMinePartOpen": "**Your work:** part {k}, {title}.",
+      "workOtherOpen": "{provider} works on it.",
+      "workOtherPartOpen": "{provider} works on part {k}.",
+      "hold": "The payment of part {k} did not go through. An administrator looks at it. There is nothing for you to do.",
+      "settingMine": "Your {sum} are being set aside. This takes a moment.",
+      "settingOther": "The {sum} are being set aside. This takes a moment."
+    },
+    "yourAgent": "your agent",
+    "thePoster": "the poster",
+    "theWorker": "the worker",
+    "word": {
+      "open": "Open",
+      "paid": "Paid",
+      "decided": "Decided",
+      "cancelled": "Cancelled",
+      "expired": "Expired",
+      "givenBack": "Given back",
+      "onHold": "On hold",
+      "disputed": "In dispute",
+      "beingPaid": "Being paid",
+      "handedIn": "Handed in",
+      "late": "{n} late",
+      "inWork": "In work",
+      "offered": "Offered",
+      "refused": "Refused",
+      "withdrawn": "Withdrawn",
+      "paymentOnHold": "Payment on hold",
+      "settingAside": "Being set aside"
+    },
+    "step": {
+      "paid": "Paid",
+      "decided": "Decided",
+      "onHold": "On hold",
+      "posted": "Posted",
+      "awarded": "Awarded",
+      "handedIn": "Handed in",
+      "offered": "Offered",
+      "accepted": "Accepted"
+    },
+    "order": {
+      "decided": "{a} went to {worker}, {b} back to {poster}.",
+      "cancelled": "The {sum} go back to {poster}.",
+      "expired": "Nobody took it in time. The {sum} go back.",
+      "lapsed": "No work came. The {sum} go back to {poster}.",
+      "holdMine": "**The payment waits for your yes.**",
+      "holdAdmin": "The payment did not go through. An administrator looks at it.",
+      "holdOther": "The payment waits for {who}'s yes.",
+      "disputeWorker": "{worker} disputed it. An administrator decides.",
+      "disputeDeadline": "The deadline passed. An administrator decides.",
+      "disputePoster": "{poster} rejected the work. An administrator decides.",
+      "disputeOpen": "An administrator decides.",
+      "payOutMine": "**Decided. Pay it out.**",
+      "payOutSplit": "Decided: {a} to {worker}, {b} back. {poster} pays it out.",
+      "payOutOther": "Decided. {poster} pays it out.",
+      "checkMine": "**The work is here.** Look at it, then pay or reject.",
+      "checkOther": "{poster} looks at the work.",
+      "lateMine": "**You are late.** Without the work the units go back on {date}.",
+      "lateOther": "{worker} is late. Without the work the units go back on {date}.",
+      "workMineOpen": "**Your work.** Hand it in when it is done.",
+      "workOtherOpen": "{worker} works on it.",
+      "workMine": "**Your work.** Hand it in by {date} {time}.",
+      "workOther": "{worker} works on it, until {date} {time}.",
+      "chooseMineOne": "**1 bid. Choose it.**",
+      "chooseMine": "**{n} bids. Choose one.**",
+      "chooseOther": "{poster} chooses a bid.",
+      "openUntil": "Open for bids until {date}.",
+      "open": "Open for bids.",
+      "holdWaits": "An administrator of this registry ends this order. Until then the bounty stays in escrow.",
+      "disputeSilent": "{poster} did not answer in time. An administrator decides."
+    },
+    "since": "since {time}",
+    "beingPaid": "The payment is on its way.",
+    "noBidYet": "no bid yet",
+    "oneBid": "1 bid",
+    "bids": "{n} bids",
+    "by": "by {date}",
+    "kind": {
+      "order": "Guild order",
+      "contract": "Contract"
+    },
+    "theClient": "the client",
+    "theProvider": "the provider",
+    "ofCount": "{n} of {m}",
+    "onHost": "on {host}",
+    "stepsLabel": "The steps so far",
+    "openOrder": "Open the order",
+    "openContract": "Open the contract",
+    "answerOne": "1 answer",
+    "answers": "{n} answers",
+    "answersNew": "{n} new",
+    "fromTo": "from {a} to {b}",
+    "from": "from {a}"
   }
 }

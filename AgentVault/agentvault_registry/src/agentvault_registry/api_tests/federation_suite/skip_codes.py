@@ -243,10 +243,10 @@ _PATTERNS: List[Tuple[str, "re.Pattern[str]", str]] = [
         # §MCPTEST30 (V0651, tester batch 3 item 2, agentvault2-d3, on his "2. approved"): read on the trial pair
         # nt261031x5's federation run (2026-10-31), where it was one of 25 unclassified skips
         'fixture_sidecar_retired',
-        re.compile(r"fixture agent container '[^']+' does not exist on this tier", re.I),
-        "the test is about a fed-test-agent sidecar itself (its own onboarding, its IRONHAND enrolment, its card "
-        "and its pull-sync), and those sidecars retired with the sandbox tier: no tier runs one. The tests that "
-        "only read about an agent use one of the run's own instead (rig.fixture_agent_dids, V0651)",
+        re.compile(r"fixture agent container '[^']+' does not exist on this tier|this tier declares no fixture agent", re.I),
+        "the test is about a long-running fixture agent itself (its own onboarding, its IRONHAND enrolment, its card "
+        "and its pull-sync): the nightly pairs run none and say so; the sandbox declares its two and runs these rows "
+        "(89-MT4). The tests that only read about an agent use one of the run's own instead (rig.fixture_agent_dids)",
     ),
     (
         # §MCPTEST30 (V0651, tester batch 3 item 2, agentvault2-d3, on his "2. approved"): read on the trial pair
@@ -285,7 +285,7 @@ _PATTERNS: List[Tuple[str, "re.Pattern[str]", str]] = [
         # nt261031x5's federation run (2026-10-31), where it was one of 25 unclassified skips
         'peer_sidecar_unknown',
         re.compile(r"the peer's sidecar address is unknown", re.I),
-        "TEG_SIDECAR_MAP names no address for the peer's TEG sidecar on this frame (the pairs set none), so the "
+        "TEG_SIDECAR_MAP names no address for sandbox-A's TEG under either of its names on this frame, so the "
         "scope of a peer frame's TEG admin cannot be dialled",
     ),
     (
@@ -328,14 +328,21 @@ _PATTERNS: List[Tuple[str, "re.Pattern[str]", str]] = [
     (
         "pair_only",
         re.compile(r"only where its target is torn down after its run", re.I),
-        "the test moves units or changes the frame, which only a throwaway pair may (MCP_TESTER_EPHEMERAL_TARGET: the "
-        "nightly and proof pairs); a standing frame skips it",
+        "the test moves units, deletes for good or changes the frame, which only a throwaway pair may "
+        "(MCP_TESTER_EPHEMERAL_TARGET: the nightly and proof pairs); a standing frame skips it",
+    ),
+    # 89-MT5: the CLI audit receiver is off unless a registry switches it on; its peer door row cannot ask it then
+    (
+        "peer_route_off",
+        re.compile(r"is switched off here \(HTTP 503", re.I),
+        "a route for operators that this tier has switched off (the CLI audit receiver, OPERATOR_CLI_AUDIT_EMIT_ENABLED)",
     ),
 ]
 
 # What the run is allowed to carry, and how many of each, before the gate speaks.
 # Set from the 2026-09-05 baseline: 8 + 1 + 2 = 11.
 BASELINE_SKIPS: Dict[str, int] = {
+    "peer_route_off": 1,          # 89-MT5: the one row whose route a registry may switch off (peer_door_cli_audit)
     "transport_lost": 3,          # §MCPSWEEP 2026-09-28: at most 3 in a run seen so far (V0478, after five recreates)
     # §MCPTEST30 (V0549): rows that passed on silence alone. Measured on sbx-alpha (V0547) 2026-10-02 by running the 112
     # tests that accept a silent leg: 2 (operator_portal_self_status_per_cloudop and operator_lifecycle_per_cloudop_self_view,
@@ -374,8 +381,9 @@ BASELINE_SKIPS: Dict[str, int] = {
     "operator_fx_disabled": 3,
     "topology_missing": 0,
     "fixture_absent": 0,
-    # §MCPTEST30 (tester batch 2 item 4): ONE test can produce it on a standing frame (the settlement's approve leg)
-    "pair_only": 1,
+    # §MCPTEST30 (tester batch 2 item 4) and 89-MT5: TWO tests can produce it on a standing frame (the settlement's approve
+    # leg, and the settlement no registry takes, which deletes an agent of its own for good)
+    "pair_only": 2,
     "box_busy": 1,                # V0673 73-T4: the one cross-frame chat latency row, when the box was busy while it timed
     # This code and `operator_fx_disabled` TRADE: a cross-currency test skips as
     # "no FX booth" when it gets that far and as "cannot seed the sender" when the

@@ -2,6 +2,7 @@
 import { appLocale } from '@/services/appLocale'
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
 import { ref, computed } from 'vue'
 import { apiClient } from '@/services/api/client'
 import dayjs from 'dayjs'
@@ -266,7 +267,9 @@ interface FleetRemotePath {
 }
 interface FleetStatus {
   mode: string
-  fleet_paused: boolean
+  /** null: the pause flag could not be read (order 89-AN); "unread" names why */
+  fleet_paused: boolean | null
+  unread?: string[]
   paused_at: string | null
   local_paths: { active: number; total: number }
   remote_paths: FleetRemotePath[]
@@ -358,7 +361,8 @@ const unifiedPaths = computed<UnifiedPath[]>(() => {
       out.push({
         key: `f-${r.id}`, scope: 'federated', home: r.home_registry,
         title: r.path_label, backend: null, isActive: r.is_active,
-        statusText: !r.is_active ? 'DISABLED' : (o ? o.toUpperCase() : 'NO DISPATCH'),
+        // order 89-AN: with the dispatches unread, no dispatch is not known
+        statusText: !r.is_active ? 'DISABLED' : (o ? o.toUpperCase() : (fleet.value?.unread?.includes('database') ? '—' : 'NO DISPATCH')),
         stateCls: st,
         tiles: [
           { label: 'Dispatch', value: o ? o : '—' },
@@ -384,7 +388,7 @@ const federatedActive = computed(
   () => (fleet.value?.remote_paths || []).filter((r) => r.is_active).length
 )
 const fleetPauseToggle = async () => {
-  if (!fleet.value || fleetBusy.value) return
+  if (!fleet.value || fleetBusy.value || fleet.value.fleet_paused === null) return
   const pausing = !fleet.value.fleet_paused
   if (pausing && !window.confirm('Pause ALL canary scheduling fleet-wide (local fires + federated dispatches)?')) return
   fleetBusy.value = true
@@ -755,14 +759,15 @@ const toggleLogCollapsed = () => {
     <div v-if="showCockpit && fleet" class="cn-fleetbar" data-testid="cn-fleet-cockpit">
       <span class="cn-fleet-title">FLEET SCHEDULER</span>
       <span class="cn-chip cn-chip-purple">MODE {{ fleet.mode.toUpperCase() }}</span>
-      <span :class="fleet.fleet_paused ? 'cn-chip cn-chip-red' : 'cn-chip cn-chip-cyan'">
-        {{ fleet.fleet_paused ? 'PAUSED' : 'SCHEDULING' }}
+      <span :class="fleet.fleet_paused === null ? 'cn-chip cn-chip-muted' : fleet.fleet_paused ? 'cn-chip cn-chip-red' : 'cn-chip cn-chip-cyan'">
+        {{ fleet.fleet_paused === null ? '—' : fleet.fleet_paused ? 'PAUSED' : 'SCHEDULING' }}
       </span>
       <span class="cn-fleet-sub">
         {{ federatedActive }}/{{ fleet.remote_paths.length }} federated · {{ fleet.local_paths.active }}/{{ fleet.local_paths.total }} local —
         one scheduler, their agents: fires execute on each home registry over federation mTLS
       </span>
       <button
+        v-if="fleet.fleet_paused !== null"
         class="cn-btn cn-btn-sm"
         :class="fleet.fleet_paused ? 'cn-btn-primary' : 'cn-btn-danger'"
         :disabled="fleetBusy"
@@ -772,6 +777,7 @@ const toggleLogCollapsed = () => {
         {{ fleet.fleet_paused ? '▶ RESUME FLEET' : '⏸ PAUSE FLEET' }}
       </button>
     </div>
+    <UnreadNotice v-if="showCockpit" :unread="fleet?.unread" :retry="fetchFleet" />
     <ReadFailedNotice v-if="fleetFailed" dense data-testid="cn-fleet-unread" :retry="fetchFleet"
       :text="fleet ? `The fleet scheduler could not be read just now. Its state above is from the read at ${fleetReadAt}.` : 'The fleet scheduler could not be read just now, so whether the fleet is paused is not shown.'" />
     <div v-if="fleetFlash" class="cn-flash">{{ fleetFlash }}</div>

@@ -28,6 +28,8 @@
           </div>
         </div>
 
+        <UnreadNotice :unread="status?.unread" />
+
         <!-- Top stats -->
         <div class="cim-stats-row">
           <div class="cim-stat">
@@ -224,6 +226,7 @@
 <script setup lang="ts">
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
 import Icon from '@/components/Icon.vue'
 /**
  * CanaryIronhandModal — Tier 3 observability for canary IRONHAND mTLS (§pass30).

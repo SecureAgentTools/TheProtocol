@@ -18,25 +18,27 @@ import { apiClient } from './client'
 export interface SweeperPerOp {
   teg_id: string
   op_slug: string
-  cycles_24h: number
-  aborted_24h: number
-  resumed_24h: number
-  errors_24h: number
-  pending: number
-  healthy: boolean
+  cycles_24h: number | null
+  aborted_24h: number | null
+  resumed_24h: number | null
+  errors_24h: number | null
+  pending: number | null
+  healthy: boolean | null
 }
 
 export interface SweeperStatusResponse {
   summary: {
-    cycles_24h: number
-    aborted_24h: number
-    resumed_24h: number
-    errors_24h: number
-    pending_total: number
-    teg_count: number
+    cycles_24h: number | null
+    aborted_24h: number | null
+    resumed_24h: number | null
+    errors_24h: number | null
+    pending_total: number | null
+    teg_count: number | null
   }
-  per_op: SweeperPerOp[]
+  per_op: SweeperPerOp[] | null
   snapshot_iso: string
+  /** what the route could not read; absent when it read everything (core/unread.py) */
+  unread?: string[]
 }
 
 export type SweeperAction = 'aborted' | 'resumed' | 'error'
@@ -60,13 +62,15 @@ export interface SweeperEvent {
 }
 
 export interface SweeperEventsResponse {
-  events: SweeperEvent[]
-  total_returned: number
+  events: SweeperEvent[] | null
+  total_returned: number | null
   filters_applied: {
     op: string | null
     action: string | null
     limit: number
   }
+  /** what the route could not read; absent when it read everything (core/unread.py) */
+  unread?: string[]
 }
 
 /** Fetch the fleet snapshot. Cached server-side for 5s. */

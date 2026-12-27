@@ -356,16 +356,31 @@ async def _enum_in_room(rpc: Any, parse: Any, r: Dict[str, Any], tag: str, outco
                   "says: " + "; ".join(bad)) if bad else None, seen)
 
 
-async def _progress(rpc: Any, parse: Any, r: Dict[str, Any], tag: str, outcomes: Dict[str, dict]) -> None:
-    """(aa): a progress card posted, moved on, its history read, refused to a non-author and once closed."""
+async def _progress(rpc: Any, parse: Any, bag: Any, r: Dict[str, Any], tag: str, outcomes: Dict[str, dict]) -> None:
+    """(aa): a progress card posted, read in its table, posted again under its client_ref, refused to a developer
+    outside the room; moved on, its history read, refused to a non-author and once closed."""
     conv, djwt, ajwt = r["conv"], r["djwt"], r["ajwt"]
     title = f"MCP tester progress {tag}"
-    okp, posted = await step(rpc, parse, POSTP, "2", {
-        "agent_jwt": ajwt, "conversation_id": conv, "title": title, "state": "running",
-        "steps": steps_of("running", "pending"), "client_ref": f"mcp-earn-progress-{tag}"}, ajwt, outcomes)
+    post = {"agent_jwt": ajwt, "conversation_id": conv, "title": title, "state": "running",
+            "steps": steps_of("running", "pending"), "client_ref": f"mcp-earn-progress-{tag}"}
+    okp, posted = await step(rpc, parse, POSTP, "2", post, ajwt, outcomes)
     mid = str(message_of(posted).get("id") or "") if okp else ""
     if not mid:
         return _nm(outcomes, f"no progress card of the run's own (postChatProgress: {said(posted)})", [UPDP, HIST])
+    # 89-MT13: the card in its table: in this room, a progress card with the title asked, from the run's agent
+    await lc()._read_back(
+        bag, outcomes, POSTP, "SELECT json_build_object('room', conversation_id::text, 'kind', kind, 'type', card->>'type', "
+        "'title', card->'data'->>'title', 'ptype', sender_ptype, 'sender', sender_id)::text FROM chat_messages WHERE id = :id",
+        {"id": mid}, {"room": conv, "kind": "card", "type": "progress", "title": title, "ptype": "agent",
+                      "sender": r["did"]}, "card")
+    # the same client_ref a second time names the same card
+    oka, again, codea = await _call(rpc, parse, POSTP, post, ajwt)
+    if not oka:
+        _bug(outcomes, POSTP, f"the same client_ref a second time was refused (HTTP {codea})")
+    elif str(message_of(again).get("id") or "") != mid:
+        _bug(outcomes, POSTP, "the same client_ref a second time named another card")
+    await refusal_step(rpc, parse, POSTP, "2", {**post, "agent_jwt": "", "client_ref": f"mcp-earn-progress-out-{tag}"},
+                       r["sjwt"], outcomes, "a developer outside the room", codes=(403,))
     base = {"agent_jwt": ajwt, "conversation_id": conv, "message_id": mid, "title": title}
     oku, upd = await step(rpc, parse, UPDP, "2", {**base, "state": "running", "steps": steps_of("done", "running")},
                           ajwt, outcomes)
@@ -490,7 +505,7 @@ async def lifecycle_earn_chat_tools(rpc: Any, parse: Any, bag: Any, outcomes: Di
         r = await _room(rpc, parse, bag, t, tag, outcomes)
         if not r or not r.get("conv"):
             return None
-        for part in (_phone_set(rpc, parse, bag, r, tag, outcomes), _progress(rpc, parse, r, tag, outcomes),
+        for part in (_phone_set(rpc, parse, bag, r, tag, outcomes), _progress(rpc, parse, bag, r, tag, outcomes),
                      _board(rpc, parse, r, tag, outcomes), _sent_with(rpc, parse, bag, r, tag, outcomes)):
             try:
                 await part
@@ -511,5 +526,5 @@ async def lifecycle_earn_chat_tools(rpc: Any, parse: Any, bag: Any, outcomes: Di
 
 
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "earn_chat_tools_v0652", "runner": lifecycle_earn_chat_tools},
+    {"name": "earn_chat_tools_v0652", "makes": True, "runner": lifecycle_earn_chat_tools, "needs": ("target_db",)},
 ]

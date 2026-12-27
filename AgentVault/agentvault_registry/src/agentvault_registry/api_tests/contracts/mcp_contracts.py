@@ -4582,6 +4582,40 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         expect_error_message_contains=["releaseContractMilestone returned HTTP"],
         notes="EVTYPES3: probed on a mainframe AND a cloud operator 2026-09-06; both agreed.",
     ),
+    "theprotocol_createContract": McpContract(
+        tier="2",
+        arguments={"title": "apitest refused probe", "total_amount": "-1", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["createContract returned HTTP"],
+        notes="V0689 89-CS: a negative amount is refused before anything is written.",
+    ),
+    "theprotocol_refuseContract": McpContract(
+        tier="2",
+        arguments={"contract_id": "00000000-0000-4000-8000-000000000000", "reason": "apitest refused probe", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["refuseContract returned HTTP"],
+        notes="V0689 89-CS: no such contract.",
+    ),
+    "theprotocol_rejectContractMilestone": McpContract(
+        tier="2",
+        arguments={"contract_id": "00000000-0000-4000-8000-000000000000", "seq": 1, "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["rejectContractMilestone returned HTTP"],
+        notes="V0689 89-CS: no such contract.",
+    ),
+    "theprotocol_cancelContract": McpContract(
+        tier="2",
+        arguments={"contract_id": "00000000-0000-4000-8000-000000000000", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["cancelContract returned HTTP"],
+        notes="V0689 89-CS: no such contract.",
+    ),
+    "theprotocol_listContracts": McpContract(
+        tier="2",
+        requires_fixtures=["sentinel_jwt"],
+        arguments={"agent_jwt": "${sentinel_jwt}", "limit": 5},
+        notes="V0689 89-CS: a read of the caller's own contracts.",
+    ),
     "theprotocol_createAgoraListing": McpContract(
         tier="3",
         arguments={"organization_id": "00000000-0000-4000-8000-000000000000", "symbol": "ZZTEST", "total_shares": 1000, "ipo_float": 100, "ipo_price": "1", "funding_agent_did": "did:theprotocol:00000000-0000-4000-8000-000000000000"},
@@ -5483,6 +5517,23 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         notes="Totals per kind (the bytes held leave out removed files), disk against rows, top uploaders, 30 days and "
               "quota use; the tree only with include_tree.",
     ),
+    # V0689 89-SO: a target that does not exist, so nobody is signed out; services/agent_sign_out.py answers 404 "No such agent"
+    # for it before it asks for anything else (for an agent of another owner it answers the same)
+    "theprotocol_signOutAgentEverywhere": McpContract(
+        tier="3",
+        arguments={"agent_did": "did:theprotocol:00000000-0000-4000-8000-000000000000"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["No such agent"],
+        notes="V0689 89-SO: the probe's own nonexistent target; the refusal read in the service, not yet on a live run.",
+    ),
+    "theprotocol_adminSignOutAgentEverywhere": McpContract(
+        tier="admin",
+        arguments={"agent_did": "did:theprotocol:phase6-no-such-agent"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["No such agent"],
+        override_coverage_fan=True,
+        notes="V0689 89-SO: the probe's own nonexistent target; the refusal read in the service, not yet on a live run.",
+    ),
     "theprotocol_suspendAgent": McpContract(
         tier="admin",
         arguments={"agent_did": "did:theprotocol:phase6-no-such-agent", "reason": "phase-6 sweep"},
@@ -5720,6 +5771,85 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         expect_error_message_contains=["season_not_found"],
         notes="§MEMBERSHIP (V0551): a season that does not exist, refused by the route after its switch; nothing is opened, paid or changed.",
     ),
+
+    # Each of the tools below is measured by a lifecycle on a subject the run makes (contracts/earned_ad_rooms_audit.py);
+    # these calls are the refusals of a subject that does not exist, for a run that does not reach the lifecycle.
+    "theprotocol_getChatRoomRoles": McpContract(
+        tier="2", arguments={"conversation_id": "conv_mcpnosuchroom", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["conversation not found"],
+        success_path_unmeasured="the success is measured by lifecycle earn_chat_room_roles, on a room of the run's own with "
+                                "a role set by its owner; this call is the refusal that writes nothing",
+    ),
+    "theprotocol_setMyAgentStatus": McpContract(
+        tier="2", arguments={"text": "mcp sweep", "ttl_seconds": 1, "agent_jwt": "${sentinel_jwt}"},
+        requires_fixtures=["sentinel_jwt"], expect_keys=["agent_did", "status"],
+        notes="The sentinel's own line, standing one second. The read-back and the presence view are lifecycle "
+              "earn_agent_presence, on an agent of the run's own.",
+    ),
+    "theprotocol_getOrganizationPresence": McpContract(
+        tier="2", arguments={"org_id": "org_mcpnosuch"},
+        expect_status="error_4xx", expect_error_message_contains=["Organization not found"],
+        success_path_unmeasured="the success is measured by lifecycle earn_agent_presence, on a throwaway organization "
+                                "with an agent of the run's own; this call is the refusal that writes nothing",
+    ),
+    "theprotocol_getAuditGrant": McpContract(
+        tier="3", arguments={"grant_id": "ag_mcpnosuchgrant"}, expect_status="error_4xx",
+        expect_error_message_contains=["Not Found"],
+        success_path_unmeasured="the success is measured by lifecycle earn_audit_grants, on a grant between two developers "
+                                "of the run's own; this call is the refusal that writes nothing",
+    ),
+    "theprotocol_listAuditGrantReads": McpContract(
+        tier="3", arguments={"grant_id": "ag_mcpnosuchgrant"}, expect_status="error_4xx",
+        expect_error_message_contains=["Not Found"],
+        success_path_unmeasured="the success is measured by lifecycle earn_audit_grants, read by the grantee; this call is "
+                                "the refusal that writes nothing",
+    ),
+    "theprotocol_getAuditGrantRead": McpContract(
+        tier="3", arguments={"grant_id": "ag_mcpnosuchgrant", "read_name": "account"}, expect_status="error_4xx",
+        expect_error_message_contains=["Not Found"],
+        success_path_unmeasured="the success is measured by lifecycle earn_audit_grants, one account read by the grantee, "
+                                "checked in the grant's read log; this call is the refusal that writes nothing",
+    ),
+
+    # The backlog's five: lifecycle earn_backlog (contracts/earned_ad_backlog.py) files, schedules and drops items of a
+    # throwaway organization. These are the refusals that write nothing: an id that names nothing, or a caller with no
+    # code-host link, or a registry where the backlog is switched off or is not kept.
+    "theprotocol_getBacklogItem": McpContract(
+        tier="1", arguments={"item_id": "bli_mcpnosuchitem"}, expect_status="error_4xx",
+        expect_error_message_contains=["no backlog item with that id", "the backlog is switched off"],
+        success_path_unmeasured="the success is measured by lifecycle earn_backlog, on a sandbox, against the "
+                                "organization's own list; this call is the refusal that writes nothing",
+    ),
+    "theprotocol_proposeBacklogItem": McpContract(
+        tier="3", arguments={"scope": "organization", "organization_id": "org_mcpnosuch", "title": "mcp sweep",
+                             "problem": "mcp sweep", "proof": "mcp sweep", "kind": "test", "size": "S"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["no organization with that id", "The backlog opens once your account is linked",
+                                       "the backlog is switched off", "the registry that governs code"],
+        success_path_unmeasured="the success is measured by lifecycle earn_backlog, on a sandbox, in a throwaway "
+                                "organization; this call is the refusal that writes nothing",
+    ),
+    "theprotocol_raiseBacklogHand": McpContract(
+        tier="3", arguments={"item_id": "bli_mcpnosuchitem"}, expect_status="error_4xx",
+        expect_error_message_contains=["no backlog item with that id", "The backlog opens once your account is linked",
+                                       "the backlog is switched off", "the registry that governs code"],
+        success_path_unmeasured="the success is measured by lifecycle earn_backlog, on a sandbox, read back on the item; "
+                                "this call is the refusal that writes nothing",
+    ),
+    "theprotocol_scheduleBacklogItem": McpContract(
+        tier="3", arguments={"item_id": "bli_mcpnosuchitem"}, expect_status="error_4xx",
+        expect_error_message_contains=["no backlog item with that id", "The backlog opens once your account is linked",
+                                       "the backlog is switched off", "the registry that governs code"],
+        success_path_unmeasured="the success is measured by lifecycle earn_backlog, on a sandbox, on the Guild order it "
+                                "posts from a throwaway treasury; this call is the refusal that locks nothing",
+    ),
+    "theprotocol_dropBacklogItem": McpContract(
+        tier="3", arguments={"item_id": "bli_mcpnosuchitem", "reason": "MCP tester probe"}, expect_status="error_4xx",
+        expect_error_message_contains=["no backlog item with that id", "The backlog opens once your account is linked",
+                                       "the backlog is switched off", "the registry that governs code"],
+        success_path_unmeasured="the success is measured by lifecycle earn_backlog, on a sandbox, read back on the item; "
+                                "this call is the refusal that writes nothing",
+    ),
 }
 
 
@@ -5762,6 +5892,75 @@ _OVERRIDE_COVERAGE_FAN = (
 for _t in _OVERRIDE_COVERAGE_FAN:
     if _t in MCP_CONTRACTS:
         MCP_CONTRACTS[_t].override_coverage_fan = True
+
+# 89-MT2: the admin reads held to their fields; the same table drives the lifecycles that compare each with a second
+# source (earned_ad_reads.py, earned_ad_reads_net.py). getAdmissionStatus needs an id, so its sweep call is a refusal.
+from agentvault_registry.api_tests.contracts import earned_ad_reads as _reads, earned_ad_reads_net as _reads_net  # noqa: E402
+from agentvault_registry.api_tests.contracts import earned_ad_reads_ops as _reads_ops  # noqa: E402   (89-MT3)
+
+for _t, _kw in _reads.contracts(_reads.MONEY + _reads.ACCOUNTS + _reads_net.FEDERATION + _reads_net.WORKERS
+                                + _reads_net.EVENTS + _reads_ops.READS).items():
+    assert _t not in MCP_CONTRACTS, f"{_t} has a contract already"
+    MCP_CONTRACTS[_t] = McpContract(**_kw)
+MCP_CONTRACTS["theprotocol_getAdmissionStatus"] = McpContract(
+    tier="admin", arguments={"admission_id": "999999999"}, expect_status="error_4xx",
+    expect_error_message_contains=["Admission record not found"], override_coverage_fan=True,
+    success_path_unmeasured="the success is measured by lifecycle earn_reads_accounts, on an admission the target "
+                            "holds; this call is the refusal that writes nothing")
+
+# 89-MT3: the writes whose effect another lifecycle reads back. The sweep's own call names a subject that does not exist
+# and pins the route's words for it; where the success is measured is said on the row.
+_NOBODY_UUID = "00000000-0000-4000-8000-000000000000"
+_NOBODY_PEER = "999999"
+_NOBODY_AGENT = "did:theprotocol:mcp-tester-nobody"
+for _t, _args, _words, _measured_by in (
+    ("acceptComplianceBaseline", {"peer_id": _NOBODY_PEER, "expected_hash": "0" * 64, "reason": "mcp-tester"}, "not found",
+     "lifecycle compliance_baseline, on a real peer and only with the hash that peer publishes"),
+    ("adminRevokeAttestation", {"attestation_id": _NOBODY_UUID, "reason": "mcp-tester"}, "Attestation not found",
+     "the zk v2 lifecycle, on an attestation of the run's own"),
+    ("completeAdmission", {"admission_id": _NOBODY_UUID}, "not found",
+     "no run: it needs a registry waiting in admission, which only a federation standup has"),
+    ("composeBroadcast", {"title": "mcp-tester", "body": "mcp-tester", "broadcast_type": "info",
+                          "target_developer_id": 999999999}, "target developer not found",
+     "the sweep's lifecycle, which composes a notice to the run's own account and reads it back"),
+    ("getQuantumAcceptance", {"rail": "guild_work_order", "ref": "gwo_mcptester_none"}, "no_quantum_acceptance",
+     "no run: it needs a work order whose poster named an acceptance test and funded the order"),
+    ("liftQuarantine", {"peer_id": _NOBODY_PEER, "new_policy_hash": "0" * 64}, "No compliance record",
+     "earn_ephemeral, on the other registry of a pair torn down after its run"),
+    ("quarantineRegistry", {"peer_id": _NOBODY_PEER, "reason": "mcp-tester"}, "No compliance record",
+     "earn_ephemeral, on the other registry of a pair torn down after its run"),
+    ("pollPeerComplianceNow", {"peer_id": _NOBODY_PEER}, "not found", "the federation lifecycle, on a real peer"),
+    ("probeTopologyPeer", {"peer_id": _NOBODY_PEER}, "Peer not found", "the federation lifecycle, on a real peer"),
+    ("slashAgent", {"agent_did": _NOBODY_AGENT, "amount": 1, "reason": "mcp-tester"}, "not found",
+     "the agents lifecycle, which slashes one unit the run's own agent locked"),
+):
+    MCP_CONTRACTS["theprotocol_" + _t] = McpContract(
+        tier="admin", arguments=_args, expect_status="error_4xx", expect_error_message_contains=[_words],
+        success_path_unmeasured=f"the success is measured by {_measured_by}")
+# never called by a sweep: the reason is the sweep's own (mcp_admin_lifecycles._LIFECYCLE_NEVER_INVOKE)
+for _t, _why in (
+    ("restartCloudOperatorService", "restarts an operator's service"),
+    ("setCanaryMaintenance", "switches the canary fleet off"),
+    ("tegCrossTegFund", "moves capital to another ledger, one way"),
+    ("tegTreasuryReceive", "moves units from an agent to the treasury; a pair torn down after its run measures it"),
+    ("distributeFromFeeCollector", "moves units out of the fee account; a pair torn down after its run measures it"),
+    ("federationRequestAdmission", "plants a peer row for the named network before it is contacted"),
+):
+    MCP_CONTRACTS["theprotocol_" + _t] = McpContract(tier="admin", skip_reason=f"never called by a sweep: it {_why}")
+MCP_CONTRACTS["theprotocol_executeTutorial"] = McpContract(
+    tier="admin", arguments={"method": "GET", "path": "/federation/info", "auth_type": "none"},
+    expect_status="success", expect_keys=["status_code", "response"], expect_types={"status_code": int})
+# and the four the run reads back itself (earned_ad_writes_admin): the sweep's call names no subject of the run's
+for _t, _args, _keys in (
+    ("bulkSuspendAgents", {"agent_dids": [_NOBODY_AGENT], "reason": "mcp-tester"}, ["requested", "succeeded", "results"]),
+    ("bulkReinstateAgents", {"agent_dids": [_NOBODY_AGENT]}, ["requested", "succeeded", "results"]),
+    ("bulkRefreshAgentCards", {"agent_dids": [_NOBODY_AGENT]}, ["requested", "succeeded", "results"]),
+):
+    MCP_CONTRACTS["theprotocol_" + _t] = McpContract(
+        tier="admin", arguments=_args, expect_status="success", expect_keys=_keys, override_coverage_fan=True)
+MCP_CONTRACTS["theprotocol_patchDeveloperQuota"] = McpContract(
+    tier="admin", arguments={"developer_id": 1, "quota_updates": {}}, expect_status="success",     # changes nothing
+    expect_keys=["updated", "reason"], override_coverage_fan=True)
 
 
 def _load_response_schemas() -> Dict[str, List[str]]:

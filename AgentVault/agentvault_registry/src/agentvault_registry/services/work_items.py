@@ -62,6 +62,8 @@ from urllib.parse import urlparse
 
 from sqlalchemy import text
 
+from .contract_views import DELETED_DRAFT, HELD, PAID, checked_block      # V0689 89-CS: one definition of each (`c` is the contract)
+
 SWITCH = "WORK_ITEMS_ENABLED"
 SWITCHED_OFF = "the work-items read is switched off on this registry (WORK_ITEMS_ENABLED)"
 
@@ -245,7 +247,9 @@ ORDERS_BRANCH = (
     # V0679 79-GP (B5): an order's open bids, counted as the Guild board counts them (routers/guild.py list_orders)
     "(SELECT count(*) FROM guild_bids b WHERE b.order_id = o.id AND b.status = 'open') AS bid_count, "
     # V0687 87-TG: the worker's network when it is another one than this registry's
-    "o.cross_root ->> 'home_root' AS provider_network "
+    "o.cross_root ->> 'home_root' AS provider_network, "
+    # V0689 89-CS: a contract row says what is paid and what is still held; an order's money is in the order's own read
+    "CAST(NULL AS NUMERIC) AS paid, CAST(NULL AS NUMERIC) AS held "
     "FROM guild_work_orders o "
     "LEFT JOIN LATERAL (SELECT g.id, g.name FROM organizations g WHERE g.treasury_agent_did = o.poster_did ORDER BY g.id LIMIT 1) po ON TRUE "
     "LEFT JOIN organizations pyo ON pyo.id = o.payee_org_id"
@@ -268,22 +272,24 @@ CONTRACTS_BRANCH = (
     "c.client_did, po.id, po.name, c.provider_did, c.payee_did, c.payee_org_id, pyo.name, "
     "CAST(NULL AS VARCHAR), c.counterparty_home_registry, t.kind, t.state, "
     "c.party_relation, c.party_relation_basis ->> 'because', c.dispute_id, CAST(c.legacy_ruc_id AS VARCHAR), CAST(NULL AS BIGINT), "
-    "CAST(NULL AS VARCHAR) "
+    "CAST(NULL AS VARCHAR), " + PAID + ", " + HELD + " "
     "FROM contracts c "
     "LEFT JOIN LATERAL (SELECT g.id, g.name FROM organizations g WHERE g.treasury_agent_did = c.client_did ORDER BY g.id LIMIT 1) po ON TRUE "
     "LEFT JOIN organizations pyo ON pyo.id = c.payee_org_id "
     + CONTRACT_TEST + " "
     # the contract an order opened rides on the order's row: linked by the order, or naming the order as its origin
     "WHERE NOT EXISTS (SELECT 1 FROM guild_work_orders x WHERE x.contract_id = c.id) "
-    "AND NOT (c.origin_surface = 'guild' AND EXISTS (SELECT 1 FROM guild_work_orders x2 WHERE x2.id = c.origin_ref))"
+    "AND NOT (c.origin_surface = 'guild' AND EXISTS (SELECT 1 FROM guild_work_orders x2 WHERE x2.id = c.origin_ref)) "
+    "AND NOT " + DELETED_DRAFT
 )
 
 REPLICAS_BRANCH = (
     "SELECT 'replica:' || r.cid, CAST('contract' AS VARCHAR), CAST(NULL AS VARCHAR), r.cid, TRUE, CAST(NULL AS VARCHAR), r.title, "
-    "r.total_amount, r.currency, r.status, CAST(NULL AS TIMESTAMPTZ), r.created_at, "
+    f"r.total_amount, r.currency, r.status, CAST({checked_block('r')} ->> 'deadline' AS TIMESTAMPTZ), r.created_at, "
     "r.client_did, CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), r.provider_did, CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), "
     "CAST(NULL AS VARCHAR), r.home_registry, r.home_registry, CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), "
-    "CAST(NULL AS VARCHAR), CAST(NULL AS TEXT), CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), CAST(NULL AS BIGINT), CAST(NULL AS VARCHAR) "
+    "CAST(NULL AS VARCHAR), CAST(NULL AS TEXT), CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR), CAST(NULL AS BIGINT), CAST(NULL AS VARCHAR), "
+    f"CAST({checked_block('r')} ->> 'paid' AS NUMERIC), CAST({checked_block('r')} ->> 'held' AS NUMERIC) "
     "FROM contract_replicas r"
 )
 
@@ -534,9 +540,10 @@ def _my_role(r: Mapping[str, Any]) -> Optional[str]:
     return "both" if payer and provider else "payer" if payer else "provider" if provider else None
 
 
-async def _rows_out(db, rows: Sequence[Mapping[str, Any]], *, scope: str, developer_id: Optional[int],
-                    tests_served: bool) -> List[Dict[str, Any]]:
-    from agentvault_registry.services import owner_reads
+async def name_parties(db, rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """{payer, provider} of each row, each {did, name, firm, home}, in one set of reads for the whole page (the work list's rows, and
+    V0689 89-CS: the contract lists'). A row gives payer_did, provider_did, their firms (payer_org_id/_name, payee_org_id/_name), the
+    address each is homed at when that is another registry (payer_far, provider_far) and the provider's network (provider_network)."""
     from agentvault_registry.services.dispute_parties import names_for
     dids = sorted({d for r in rows for d in (r["payer_did"], r["provider_did"]) if d})
     local = await _local_dids(db, dids)
@@ -546,15 +553,6 @@ async def _rows_out(db, rows: Sequence[Mapping[str, Any]], *, scope: str, develo
     here = self_name()
     far_firms = await _far_firms(db, [r["provider_did"] for r in rows
                                       if r["provider_did"] and r["payee_org_id"] and r["payee_org_name"] is None and r["provider_did"] not in local])
-    holds = await _holds(db, rows) if scope != "board" else {}
-    mine: List[List[Dict[str, Any]]] = [[] for _ in rows]
-    treasuries: Dict[str, Dict[str, Any]] = {}
-    if developer_id is not None:
-        rail_rows = [({"poster_did": r["payer_did"], "worker_did": r["provider_did"]} if r["kind"] == "order"
-                      else {"client_did": r["payer_did"], "provider_did": r["provider_did"]}) for r in rows]
-        mine = await owner_reads.owned_parties(db, developer_id, rail_rows, owner_reads.GUILD_ROLES + owner_reads.CONTRACT_ROLES)
-        treasuries = await _treasuries(db, developer_id)
-    my_orgs = {str(t["id"]) for t in treasuries.values() if t.get("id") is not None}
 
     def home(did: str, far: Optional[str], network: Optional[str] = None) -> Dict[str, Any]:
         if did in local:
@@ -563,8 +561,7 @@ async def _rows_out(db, rows: Sequence[Mapping[str, Any]], *, scope: str, develo
         return {"here": False, "name": reg_names.get(o) if o else None, **({"network": network} if network else {})}
 
     out: List[Dict[str, Any]] = []
-    for r, my in zip(rows, mine):
-        order = r["kind"] == "order"
+    for r in rows:
         payer_firm = ({"id": str(r["payer_org_id"]), "name": r["payer_org_name"], "source": "this_registry"}
                       if r["payer_org_id"] else None)
         provider_firm = None
@@ -575,12 +572,32 @@ async def _rows_out(db, rows: Sequence[Mapping[str, Any]], *, scope: str, develo
                 ext_id, ext_name = far_firms.get(r["provider_did"]) or ("", None)
                 stated = ext_name if ext_id == str(r["payee_org_id"]) else None
                 provider_firm = {"id": str(r["payee_org_id"]), "name": stated, "source": "home_card" if stated else None}
-        parties = {
+        out.append({
             "payer": ({"did": r["payer_did"], "name": names.get(r["payer_did"]), "firm": payer_firm, "home": home(r["payer_did"], r["payer_far"])}
                       if r["payer_did"] else None),
             "provider": ({"did": r["provider_did"], "name": names.get(r["provider_did"]), "firm": provider_firm,
                           "home": home(r["provider_did"], r["provider_far"], r["provider_network"])} if r["provider_did"] else None),
-        }
+        })
+    return out
+
+
+async def _rows_out(db, rows: Sequence[Mapping[str, Any]], *, scope: str, developer_id: Optional[int],
+                    tests_served: bool) -> List[Dict[str, Any]]:
+    from agentvault_registry.services import owner_reads
+    named = await name_parties(db, rows)
+    holds = await _holds(db, rows) if scope != "board" else {}
+    mine: List[List[Dict[str, Any]]] = [[] for _ in rows]
+    treasuries: Dict[str, Dict[str, Any]] = {}
+    if developer_id is not None:
+        rail_rows = [({"poster_did": r["payer_did"], "worker_did": r["provider_did"]} if r["kind"] == "order"
+                      else {"client_did": r["payer_did"], "provider_did": r["provider_did"]}) for r in rows]
+        mine = await owner_reads.owned_parties(db, developer_id, rail_rows, owner_reads.GUILD_ROLES + owner_reads.CONTRACT_ROLES)
+        treasuries = await _treasuries(db, developer_id)
+    my_orgs = {str(t["id"]) for t in treasuries.values() if t.get("id") is not None}
+
+    out: List[Dict[str, Any]] = []
+    for r, my, parties in zip(rows, mine, named):
+        order = r["kind"] == "order"
         my = list(my)
         for did, role, via in ((r["payer_did"], "poster" if order else "client", "treasury"), (r["payee_did"], "payee", "firm")):
             if did and did in treasuries:
@@ -602,6 +619,7 @@ async def _rows_out(db, rows: Sequence[Mapping[str, Any]], *, scope: str, develo
             "key": r["item_key"], "kind": r["kind"], "order_id": r["order_id"], "contract_id": r["contract_id"],
             "replica": bool(r["replica"]), "origin": r["origin"], "title": r["title"],
             "amount": _plain(r["amount"]), "currency": r["currency"],
+            "paid": _plain(r["paid"]), "held": _plain(r["held"]),
             "state": {"status": r["status"], "phase": phase},
             "deadline": _iso(r["deadline"]), "created_at": _iso(r["created_at"]),
             "parties": parties,

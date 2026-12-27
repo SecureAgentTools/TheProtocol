@@ -68,12 +68,12 @@ test('contract_templates_are_a_granted_authority', async ({ page, context, steps
     const cid = String(made.body?.id || '')
     expect(cid, 'the draft has an id').toMatch(/^ctr_/)
     try {
-      // V0677 77-W4: the draft is a row on the work desk's Contracts tab, its amount in the row's amount cell
+      // V0677 77-W4, V0689 89-CP: the draft is a row on the Contracts tab (ContractRow, its id in data-contract), its sum in .cr-sum
       await openRoute(page, '/guild/contracts')
       await waitActing(page, A.did)
-      const row = page.locator(`[data-testid="wd-row-contract:${cid}"]`)   // the desk keys a contract's row contract:<id> (services/work_items)
+      const row = page.locator(`[data-testid="contract-row"][data-contract="${cid}"]`)
       await expect(row, 'the draft is a row on the Contracts tab').toHaveCount(1, { timeout: 30_000 })
-      const amt = (await row.locator('td.num').innerText()).trim()
+      const amt = (await row.locator('.cr-sum').innerText()).trim()
       expect(amt, 'an agreement-only total reads 0 in the frame\'s unit, never the server\'s Decimal string')
         .toMatch(/^0 [A-Z]{2,8}$/)
       return `the strip reads "${amt}"`

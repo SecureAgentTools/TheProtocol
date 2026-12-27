@@ -51,6 +51,7 @@ from agentvault_registry.core.base_network_params import (
     PARAM_SEVERITY,
 )
 from agentvault_registry.core import peer_reader
+from agentvault_registry.core import unread
 from agentvault_registry.core.peer_credentials import is_partner
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
@@ -1377,8 +1378,13 @@ async def list_events(
     all_events.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=True)
     # V0687 87-EV: what was typed in an act is in the audit log, shown beside the event that names its row
     shown = await act_words.beside(all_events[:limit])
-    out: Dict[str, Any] = {"total": len(shown), "events": shown, "unreadable": unreadable}
-    if unreadable and len(unreadable) == len(types):
+    nothing_read = bool(unreadable) and len(unreadable) == len(types)
+    # order 89-AN: when no type was read there is no count and no list, and never a zero
+    out: Dict[str, Any] = {"total": None if nothing_read else len(shown), "events": None if nothing_read else shown,
+                           "unreadable": unreadable}
+    if unreadable:
+        out["unread"] = [unread.EVENT_STORE]
+    if nothing_read:
         # one cause for all of them is said once (the PART 1 rule: state a shared cause ONCE)
         reasons = {u["reason"] for u in unreadable}
         out["error"] = (f"the event store could not be read ({next(iter(reasons))})" if len(reasons) == 1

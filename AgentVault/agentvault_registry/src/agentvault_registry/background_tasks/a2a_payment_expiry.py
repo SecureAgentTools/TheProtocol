@@ -14,11 +14,12 @@ import types
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple, Optional, Tuple
 
+import httpx
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import AsyncSessionLocal as async_session_factory
-from ..models import A2APaymentAuthorization, A2APaymentStatus
+from ..models import A2APaymentAuthorization, A2APaymentStatus, Agent
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,46 @@ async def _durable_record(key: str, scope: str, callers: Tuple[str, ...],
     return "none", None
 
 
+async def _ask_the_ledger(db, token_id: str, kept: Optional[dict], noted: Optional[str], *, payer: str, receiver: str, amount,
+                          message: str, token_ends: datetime) -> Tuple[str, Optional[str]]:
+    """V0689 89-NE: a settlement whose kept answer is "not known" (or whose kept answer is gone, the move noted on the token): what our
+    own ledger's record says of the move. ("paid", transfer_id), ("failed", None) when nothing moved, else ("wait", None). `kept` is
+    the kept error; the two-phase send it names ("repeat") says when the ledger stops deciding, without it only "arrived" is an answer."""
+    from ..routers import teg_integration as ti
+    from ..routers.a2a_payment import SettlementNotKnown
+    send = (kept or {}).get("repeat") if isinstance((kept or {}).get("repeat"), dict) else None
+    transfer_id = (send or {}).get("transfer_id") or SettlementNotKnown(str((kept or {}).get("detail") or "")).transfer_id or noted
+    if not transfer_id:
+        return "wait", None
+    if transfer_id != noted:      # noted on the token: it can be asked about after the kept answer has expired
+        await db.execute(update(A2APaymentAuthorization).where(A2APaymentAuthorization.id == token_id)
+                         .where(A2APaymentAuthorization.status == A2APaymentStatus.SETTLING.value)
+                         .values(settlement_tx_id=transfer_id))
+        await db.commit()
+    if send or kept:
+        ends = (send or {}).get("expires_at")     # a kept answer that names no send has no end time: only "arrived" is an answer
+    else:     # the kept answer is gone: a settlement is sent while its token lives, so its send ended at most the ledger's wait later
+        ends = ((token_ends if token_ends.tzinfo else token_ends.replace(tzinfo=timezone.utc))
+                + timedelta(seconds=ti._XREG_LEDGER_WAIT_S)).isoformat()
+    outcome = await ti.ledger_record_outcome(transfer_id, ends)
+    if outcome == "nothing_moved":
+        return "failed", None
+    if outcome != "arrived":
+        return "wait", None
+    if send:      # the events and balances its own answer would have brought; a failure here leaves the payment made
+        try:
+            agent = (await db.execute(select(Agent).where(Agent.did == send["payer"]))).scalar_one()
+            headers = ti.prepare_teg_headers(await ti.get_teg_token_for_agent(agent.id, send["payer"]))
+            async with httpx.AsyncClient(verify=ti.get_httpx_verify()) as client:
+                await ti.record_two_phase_success(client, headers, agent, send["payer"], receiver, str(amount), message, send,
+                                                  transfer_id, db)
+        except Exception as e:  # noqa: BLE001
+            await db.rollback()
+            logger.error("[A2APay] the settled payment %s arrived, but what follows a transfer could not be done for %s: %s: %s",
+                         token_id, transfer_id, type(e).__name__, e)
+    return "paid", transfer_id
+
+
 async def _settlement_outcome(token_id: str, token_hash: str, scope: str,
                               callers: Tuple[str, ...], *, bodies: Tuple[dict, ...]) -> Tuple[str, Optional[str]]:
     """§DOCSFIX D6-437 / CB-442: what became of a stale settling token's transfer, asked of the registry's idempotency
@@ -102,9 +143,11 @@ async def _settlement_outcome(token_id: str, token_hash: str, scope: str,
                         caller, is refused as a different request, so it moved nothing)
       ("wait", None)    a transfer under the key is still claimed (running, or it ended without an answer, so nobody
                         can say), or the store could not be read: the token stays settling
+      ("ask", error)    V0689 89-NE: it kept a failure that does not prove that nothing moved (payout_outcome.not_known): the kept
+                        error, for the ledger to be asked (_ask_the_ledger)
     """
     from ..routers.a2a_payment import _settlement_key
-    from ..services.payout_outcome import PAID, classify_stored, stored_answer
+    from ..services.payout_outcome import PAID, classify_stored, not_known, stored_answer
     key = _settlement_key(token_id, token_hash)
     if not (os.environ.get("REDIS_URL") or "").strip():
         return "failed", None   # no store on this registry: the transfer endpoints keep nothing under any key
@@ -121,6 +164,8 @@ async def _settlement_outcome(token_id: str, token_hash: str, scope: str,
     if state == "stored":
         out = classify_stored(rec)
         return ("paid", out.tx or None) if out.kind == PAID else ("failed", None)
+    if state == "held" and not_known(int((rec or {}).get("status_code") or 0), (rec or {}).get("detail") or ""):
+        return "ask", rec
     if state in ("held", "none"):
         return "failed", None
     return "wait", None
@@ -247,6 +292,92 @@ async def _keep_held_tokens(db: AsyncSession, now: datetime) -> Kept:
     return Kept(n, checked_to)
 
 
+STOPPED_SLACK = timedelta(seconds=300)   # a stopped payer's token is moved on once it has less than its full life minus this
+
+
+async def _keep_stopped_tokens(db: AsyncSession, now: datetime) -> Optional[datetime]:
+    """89-LH: a verified token waits while its payer (or the wallet it spends from) is stopped instead of expiring, and ends,
+    with the reason named, when the payer is revoked for good. While the stop stands its end is moved on, so that once it is
+    lifted the payer has nearly a token's whole life to settle it. A token nobody verified is still a promise and expires as
+    any does. Returns how far the pages reached when they ran out (a token due at or after it was not asked about and must
+    not lapse), else None."""
+    from ..services import a2a_cross_root as _xr
+    from ..services import funds_hold
+    from ..services.promise_stop import payer_states
+    from ..routers.a2a_payment import MAX_TTL_SECONDS
+    T = A2APaymentAuthorization
+    life = timedelta(seconds=MAX_TTL_SECONDS)
+    consumed = A2APaymentStatus.CONSUMED.value
+    states: dict = {}
+    keep: list = []
+    spare: list = []        # tokens of payers that could not be read: to the next sweeps only
+    gone: list = []
+    after = None
+    checked_to: Optional[datetime] = None
+    for page_no in range(KEEP_PAGES):
+        q = select(T.id, T.caller_did, T.target_agent_did, T.expires_at).where(T.status == consumed).where(
+            T.expires_at < now + life - STOPPED_SLACK)
+        if after is not None:
+            q = q.where(or_(T.expires_at > after[0], and_(T.expires_at == after[0], T.id > after[1])))
+        rows = (await db.execute(q.order_by(T.expires_at, T.id).limit(KEEP_PAGE))).all()
+        for tid, caller, target, ends in rows:
+            if caller not in states:
+                try:
+                    async with db.begin_nested():
+                        purse = await funds_hold.purse_of(db, caller)
+                        found = set((await payer_states(db, [caller, purse])).values())
+                    states[caller] = "gone" if "gone" in found else ("stopped" if "stopped" in found else "live")
+                except Exception:  # noqa: BLE001
+                    logger.error("[A2APay] the payer of a verified token could not be read: its tokens are kept to the "
+                                 "next sweeps", exc_info=True)
+                    states[caller] = "unreadable"
+            if states[caller] == "gone":
+                gone.append((tid, caller, target))
+            elif states[caller] == "stopped":
+                keep.append(tid)
+            elif states[caller] == "unreadable":
+                spare.append(tid)
+        if len(rows) < KEEP_PAGE:
+            break
+        after = (rows[-1][3], rows[-1][0])
+        if page_no == KEEP_PAGES - 1:
+            checked_to = after[0]
+    if keep:
+        await db.execute(update(T).where(T.id.in_(keep)).where(T.status == consumed).values(expires_at=now + life))
+    if spare:
+        await db.execute(update(T).where(T.id.in_(spare)).where(T.status == consumed)
+                         .where(T.expires_at < now + HELD_WINDOW).values(expires_at=now + HELD_WINDOW))
+    ended = []
+    for tid, caller, target in gone:
+        res = await db.execute(update(T).where(T.id == tid).where(T.status == consumed)
+                               .values(status=A2APaymentStatus.FAILED.value, end_reason="payer_revoked"))
+        if res.rowcount:
+            ended.append((tid, caller, target))
+            auth = await db.get(T, tid)
+            if _xr.crosses(auth):     # V0686 86-TX: the room the payee's ledger kept for it is given back
+                await _xr.given_up(db, tid)
+    if keep or spare or ended:
+        await db.commit()
+    if ended:
+        _tell_payer_revoked(ended)
+    return checked_to
+
+
+def _tell_payer_revoked(rows) -> None:
+    """One notice per agent: a payment that ended because its payer is revoked for good."""
+    from collections import Counter
+    try:
+        import asyncio as _aio
+        from agentvault_registry.background_tasks.push_notify import notify_agent_owners
+        for did, n in Counter(r[2] for r in rows if r[2]).items():
+            _aio.create_task(notify_agent_owners(
+                "a2a.payment_expired", [did], title="Work went unpaid: the payer was revoked",
+                message=(f"{n} payment{'s' if n != 1 else ''} your agent {did} took up ended because the payer is revoked; "
+                         "nothing was charged."), tags="warning", click="/ui#/a2a-payments"))
+    except Exception:  # noqa: BLE001 - a notice never blocks the sweep
+        logger.debug("[A2APay] revoked-payer notices skipped", exc_info=True)
+
+
 async def _expire_stale_tokens():
     """Find and expire tokens past their TTL + recover stale settlements."""
     try:
@@ -261,6 +392,9 @@ async def _expire_stale_tokens():
                 kept = await _keep_held_tokens(db, now)
                 if kept.checked_to is not None and kept.checked_to < lapse_before:
                     lapse_before = kept.checked_to      # V0683 83-FE: a token the keeper did not reach does not lapse
+                reached = await _keep_stopped_tokens(db, now)   # 89-LH: a verified token waits while its payer is stopped
+                if reached is not None and reached < lapse_before:
+                    lapse_before = reached
             except Exception:  # noqa: BLE001
                 await db.rollback()
                 lapse_before = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -313,7 +447,8 @@ async def _expire_stale_tokens():
                 select(A2APaymentAuthorization.id, A2APaymentAuthorization.token_hash,
                        A2APaymentAuthorization.target_agent_did, A2APaymentAuthorization.caller_did,
                        A2APaymentAuthorization.amount, A2APaymentAuthorization.task_id,
-                       A2APaymentAuthorization.contract_id, A2APaymentAuthorization.payee_home_root)
+                       A2APaymentAuthorization.contract_id, A2APaymentAuthorization.payee_home_root,
+                       A2APaymentAuthorization.settlement_tx_id, A2APaymentAuthorization.expires_at)
                 .where(A2APaymentAuthorization.status == A2APaymentStatus.SETTLING.value)
                 .where(or_(
                     A2APaymentAuthorization.consumed_at < stale_cutoff,
@@ -326,7 +461,7 @@ async def _expire_stale_tokens():
             await db.commit()
             from ..routers import a2a_payment as _a2a
             stale_recovered = stale_settled = stale_waiting = stale_back = 0
-            for token_id, token_hash, target_did, caller_did, amount, task_id, contract_id, home_root in stale:
+            for token_id, token_hash, target_did, caller_did, amount, task_id, contract_id, home_root, noted, ends_at in stale:
                 # the endpoint the settlement used: the payee's locality, decided as the settlement decides it
                 local = await _a2a._is_local_agent(db, target_did)
                 scope = _a2a._settlement_scope(local)
@@ -337,6 +472,12 @@ async def _expire_stale_tokens():
                                                               _a2a._settlement_message(token_id, task_id), local,
                                                               *([_xr.commitment(token_id)] if home_root else [])))
                 outcome, tx_id = await _settlement_outcome(token_id, token_hash, scope, callers, bodies=bodies)
+                if outcome == "ask" and home_root:      # V0686 86-TX: the reservation decides it, below
+                    outcome, tx_id = "failed", None
+                elif not home_root and (outcome == "ask" or (noted and outcome == "failed" and tx_id is None)):
+                    outcome, tx_id = await _ask_the_ledger(db, token_id, tx_id if outcome == "ask" else None, noted, payer=caller_did,
+                                                           receiver=target_did, amount=amount,
+                                                           message=_a2a._settlement_message(token_id, task_id), token_ends=ends_at)
                 if outcome == "wait" and home_root and await _xr.never_ran(   # V0686 86-TX: stopped before its swap began
                         db, token_id, scope=scope, key=_a2a._settlement_key(token_id, token_hash), callers=callers, bodies=bodies):
                     outcome = "failed"
@@ -350,7 +491,7 @@ async def _expire_stale_tokens():
                     stale_back += became == _xr.BACK
                     continue
                 values = ({"status": A2APaymentStatus.SETTLED.value, "settlement_tx_id": tx_id, "settled_at": now}
-                          if outcome == "paid" else {"status": A2APaymentStatus.FAILED.value})
+                          if outcome == "paid" else {"status": A2APaymentStatus.FAILED.value, "settlement_tx_id": None})
                 result2 = await db.execute(
                     update(A2APaymentAuthorization)
                     .where(A2APaymentAuthorization.id == token_id)

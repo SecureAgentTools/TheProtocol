@@ -78,8 +78,9 @@ TABLE: List[Tuple[str, bool, str, str, str]] = [
      'event_type="frame_federation.revoked",',
      'sends the frame_federation.revoked webhook when a peer revoked a federation; only a notice, but the type is on the live socket list for exactly this (a peer\'s revoke reaches here only as the copy)'),
     ('ContractMirroredReactor', True, 'background_tasks/reactor_contract_mirrored.py',
-     'wrote = await xf.upsert_replica(db, event_data, verified=True)',
-     'a contract mirrored from its home registry is stored here as a signature-verified replica'),
+     'wrote = await xf.upsert_replica(db, env, verified=True)',
+     "a contract mirrored from its home registry (the event, or the home's own verified copy of the same step) is stored here as a "
+     'signature-verified replica'),
     ('FederationPolicyUpdatedReactor', True, 'background_tasks/reactor_federation_policy_updated.py',
      'poller = get_compliance_poller()',
      "a peer's policy update starts this frame's compliance re-poll of that peer"),

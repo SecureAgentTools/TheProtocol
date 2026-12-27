@@ -23,6 +23,7 @@
           <dd class="shero-stat-door"><StoryDrift :drift="stats.drift" /></dd>
         </div>
       </dl>
+      <p v-if="asOf" class="shero-asof" data-testid="story-stats-as-of">{{ tp('landingStory.stats.asOf', 'Ledger figures as of {time} UTC', { time: asOf }) }}</p>
       <div class="shero-actions">
         <RouterLink to="/register" class="shero-cta" data-testid="story-cta-start">
           <span>{{ t('landingStory.cta.start', 'Get started') }}</span>
@@ -61,14 +62,14 @@ import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { useCardRelease, useHeroStats } from '@/composables/landing/useStoryLive'
 import { useLedgerStream } from '@/composables/useLedgerStream'
 import { FRAMES } from '@/config/frames'
-import { STAT_SLOTS, STORY_SECTIONS, frameStage, statSlotValues } from '@/services/landing/story'
+import { STAT_SLOTS, STORY_SECTIONS, frameStage, statSlotValues, utcClock } from '@/services/landing/story'
 import StoryDrift from './StoryDrift.vue'
 
 const AgentWorldGlobe = defineAsyncComponent(() => import('@/views/AgentWorldCesium.vue'))
 
 const DASH = '–'
 const s = STORY_SECTIONS[0]
-const { t, locale } = useI18n()
+const { t, tp, locale } = useI18n()
 const { config } = useRegistryConfig()
 const { release } = useCardRelease()
 const { stats } = useHeroStats()
@@ -79,6 +80,7 @@ const stage = computed(() => frameStage(config.value))
 const lang = computed(() => String(unref(locale) || 'en'))
 /** Each slot: its source's value in the reader's locale, a dash while unread. */
 const slotValues = computed(() => statSlotValues(stats.value, lang.value, DASH))
+const asOf = computed(() => utcClock(stats.value.asOf ?? null, lang.value))
 
 function toRunYourOwn(): void {
   // hash routing: an in-page anchor would be read as a route, so the door scrolls
@@ -165,6 +167,7 @@ onUnmounted(() => {
 /* auto tracks: a column is never narrower than its number (four equal 1fr tracks left a nine-digit event count 8 px over
    its cell and 9 px from the drift number); the labels still wrap inside what is left */
 .shero-stats { display: grid; grid-template-columns: repeat(4, auto); gap: 1.1rem; max-width: 33rem; margin: 0 0 2.2rem; }
+.shero-asof { font-family: 'IBM Plex Mono', monospace; font-size: 0.62rem; letter-spacing: 0.08em; opacity: 0.75; margin: -1.8rem 0 1.6rem; }
 .shero-stat { display: flex; flex-direction: column; justify-content: flex-start; gap: 0.3rem; margin: 0; }
 /* the markup keeps dt (the label) before dd (the number); the number is shown first, at the top of its cell, so it never
    moves with the length of its label (a column-reverse cell packed the pair at the bottom of the tallest cell) */

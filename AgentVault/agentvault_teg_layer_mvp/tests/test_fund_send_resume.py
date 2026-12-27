@@ -234,6 +234,49 @@ def test_two_retries_of_a_reversed_send_at_once_debit_once():
         db.close()
 
 
+def test_a_send_accepted_after_another_attempt_was_refused_is_debited():
+    """V0689 89-HC: the first attempt is refused and pays the debit back while a second attempt of the same id is at the peer,
+    which accepts it. The peer has credited, so the treasury is debited; it was left whole and the peer had the units too."""
+    db = reset_db(10)
+    cid = "td-opprovs-0000aaaa-10"
+    at_the_peer, refused_and_paid_back, second = threading.Event(), threading.Event(), []
+
+    class Late(Peer):
+        async def treasury_fund(self, *a, **kw):
+            at_the_peer.set()
+            assert refused_and_paid_back.wait(20)
+            return await super().treasury_fund(*a, **kw)
+
+    def again():
+        session = SessionLocal()
+        try:
+            second.append(send(session, Late("ok"), cid, 1))
+        except BaseException as exc:  # noqa: BLE001
+            second.append(exc)
+        finally:
+            session.close()
+
+    thread = threading.Thread(target=again, daemon=True)
+
+    class Refusing(Peer):
+        async def treasury_fund(self, *a, **kw):
+            thread.start()
+            assert at_the_peer.wait(20)
+            return await super().treasury_fund(*a, **kw)
+
+    try:
+        code, _ = send(db, Refusing(400), cid, 1)
+        assert code == 502 and row(db, cid)[0] == "reversed" and treasury(db) == Decimal("10"), (code, treasury(db))
+        refused_and_paid_back.set()
+        thread.join(30)
+        assert len(second) == 1 and second[0][0] == 200, second
+        assert row(db, cid)[0] == "completed", row(db, cid)
+        assert treasury(db) == Decimal("9"), f"the peer took 1 and the treasury is at {treasury(db)}"
+    finally:
+        refused_and_paid_back.set()
+        db.close()
+
+
 def test_a_completed_id_replayed_with_another_amount_is_refused():
     """2: a replay of a completed id answered "completed" whatever amount it named; nothing of a new amount moved."""
     db = reset_db(10)
@@ -296,6 +339,7 @@ TESTS = [
     test_a_4xx_on_a_resume_does_not_recredit,
     test_a_completed_id_replayed_with_another_amount_is_refused,
     test_two_retries_of_a_reversed_send_at_once_debit_once,
+    test_a_send_accepted_after_another_attempt_was_refused_is_debited,
     test_control_a_4xx_on_a_first_send_still_reverses,
     test_control_a_completed_replay_returns_its_prior_success,
     test_control_a_new_send_is_still_checked_against_the_balance,

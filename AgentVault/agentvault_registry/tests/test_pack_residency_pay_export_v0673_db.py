@@ -163,7 +163,8 @@ async def pay(mk, receiver, *, payer=PAYER, same_registry=None, path="/api/v1/te
     token = _facts(path)
     try:
         async with mk() as db:
-            await enforce_agent_spend(db, payer, "5", currency="ECU", counterparty_did=receiver, same_registry=same_registry)
+            await enforce_agent_spend(db, payer, "5", currency="ECU", counterparty_did=receiver, same_registry=same_registry,
+                                      request=None)
         return None
     except HTTPException as e:
         return e

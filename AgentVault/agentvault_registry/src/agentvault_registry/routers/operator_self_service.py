@@ -80,7 +80,10 @@ from agentvault_registry.services.cloud_provisioner import (
     count_active_cloud_operators,
     CLOUD_DOMAIN_SUFFIX,
     _safe_name,
+    check_parent_values,
+    ParentValuesUnusable,
 )
+from agentvault_registry.services import cloud_setup   # 89-OP: the set-up's lock and mark
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 from agentvault_registry.core.peer_credentials import contact_of_request as _contact_of_request   # V0688 87-CR: a row's contact is never a crawl's
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
@@ -406,6 +409,22 @@ async def self_provision_cloud_operator(
             detail=f"Operator name '{body.name}' would be confused with {_collides}. Choose another name.",
         )
 
+    try:
+        check_parent_values()   # 89-OP: before an application row or a bundle exists
+    except ParentValuesUnusable as unusable:
+        logger.error("[self-provision] %s", unusable)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="This registry cannot set up operators at the moment. Nothing was set up.")
+
+    try:
+        async with cloud_setup.stack_busy(safe_name, cloud_setup.SETUP):
+            return await _self_provision(body, current_developer, db, eligibility, safe_name)
+    except (cloud_setup.StackBusy, cloud_setup.BusyUnknown) as busy:
+        raise cloud_setup.refusal(busy)
+
+
+async def _self_provision(body, current_developer, db, eligibility, safe_name):
+    """89-OP: the set-up itself, run while this registry holds the operator's stack."""
     # Pre-flight: name not already taken (active or historical).
     existing = await db.execute(
         select(models.OperatorApplication).where(
@@ -563,7 +582,7 @@ async def self_provision_cloud_operator(
         # Application row stays in DB so admin can recover via the manual path.
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=internal_detail(exc, 'Provisioning failed', logger),
+            detail=internal_detail(exc, cloud_setup.failed_label(app_record, safe_name), logger),
         )
 
     # Persist cloud-hosted state on the application

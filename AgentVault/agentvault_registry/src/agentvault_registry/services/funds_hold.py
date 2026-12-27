@@ -1131,13 +1131,14 @@ async def escalate(db: AsyncSession, admin: models.Developer, hold: models.Agent
 async def _cancel_resting_buys(db: AsyncSession, hold: models.AgentFundsHold) -> None:
     """D4b A: an admin-type hold in enforce cancels the held account's resting AGORA buy orders (their deposit returns to
     the held account through the exchange's refund worker, where it stays held). Each cancel is the exchange's own; a
-    refusal is recorded and leaves the hold as it is."""
+    refusal is recorded and leaves the hold as it is. An order whose deposit is still on its way is not listed: it is
+    cancelled when the deposit lands (exchange_service._open_funded, 89-LH)."""
     try:
         from agentvault_registry.services import exchange_service as ex
         rows = (await db.execute(select(models.ExchangeOrder.id, models.ExchangeOrder.agent_did, models.ExchangeOrder.listing_id)
                                  .where(models.ExchangeOrder.agent_did.in_(sorted({hold.agent_did, hold.purse_did})),
                                         models.ExchangeOrder.side == "buy",
-                                        models.ExchangeOrder.status.in_(("open", "partial", "funding"))))).all()
+                                        models.ExchangeOrder.status.in_(("open", "partial"))))).all()
         done: List[Dict[str, Any]] = []
         rolled_back = False
         for order_id, owner, listing_id in rows:

@@ -27,6 +27,7 @@ from ..database import get_db
 from ..services import agent_home as _home
 from ..services.agent_home_routes import asks_agent_home
 from ..services.operator_rename_apply import apply_operator_rename_local
+from ..services.peer_identity import answers_to_name
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +49,13 @@ async def _refuse_a_rename_onto_another_row(db: AsyncSession, old_row, body: "Op
     """V0688 88-WA: a rename moves a row to a new name and rewrites the origin of every card that named the old one. The new name or DID may not be
     another registry's: a row of the same trust domain that is only a card-fan-out ghost (`discovered`) may be collapsed into the renamed one (the
     dedup the rename was built with); a frame, a partner, an operator of another trust domain, or a row carrying the new DID is never taken over."""
+    if "/" in body.old_slug or "/" in body.new_slug:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="A rename names registries by their plain names, never by an identity or an address.")
     new_row = (await db.execute(select(models.PeerRegistry).where(models.PeerRegistry.name == body.new_slug))).scalar_one_or_none()
+    if old_row is None:     # V0689 89-AH: the cards under the old name are rewritten, so no registry but the renamed one may answer to it
+        rows = (await db.execute(select(models.PeerRegistry))).scalars().all()
+        if any(answers_to_name(r, body.old_slug) for r in rows if new_row is None or r.id != new_row.id):
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="The old name is another registry's name here, so nothing is rewritten under it.")
     # an idempotent replay: no row carries the old name any more, the row that carries the new name is the one that was renamed (the caller was
     # already asked whether it speaks for that row)
     subject = old_row if old_row is not None else new_row

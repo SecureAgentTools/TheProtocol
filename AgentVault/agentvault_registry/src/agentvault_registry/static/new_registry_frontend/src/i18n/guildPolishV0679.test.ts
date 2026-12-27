@@ -13,7 +13,7 @@ const KEYS = [
   'guildDesk.party.noWorker', 'guildDesk.party.yours', 'guildDesk.party.unnamed', 'guildDesk.due.inMin', 'guildDesk.due.inH', 'guildDesk.due.inD1',
   'guildDesk.due.inD', 'guildDesk.due.overMin', 'guildDesk.due.overH', 'guildDesk.due.overD1', 'guildDesk.due.overD', 'guildDesk.emptyTab.board',
   'guildDesk.emptyTab.myWork', 'guildDesk.emptyTab.myOrders', 'guildDesk.emptyTab.contracts', 'guildDesk.emptyTab.settled', 'guildDesk.emptyTab.all',
-  'guildDesk.emptyDoor.findWork', 'guildDesk.emptyDoor.templates', 'guildDesk.tab.board', 'guildDesk.tab.settled', 'guildDesk.tab.myWork',
+  'guildDesk.emptyDoor.findWork', 'guildDesk.tab.board', 'guildDesk.tab.settled', 'guildDesk.tab.myWork',
   'guildDesk.tab.all', 'guild.tab.network', 'guild.tab.inProgress',
 ]
 const SAME_IN_BOTH = new Set(['guildDesk.tab.board'])   // "Board" is the Guild's word in the German console too

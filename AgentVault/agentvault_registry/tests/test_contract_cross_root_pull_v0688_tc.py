@@ -8,6 +8,7 @@ only while the switch carries them, and an accept not while the treaty winds dow
 from __future__ import annotations
 
 import importlib
+import contextlib
 import types
 
 import pytest
@@ -217,6 +218,10 @@ def pull(monkeypatch):
     class DB:
         async def commit(self):
             seen.commits += 1
+
+        @contextlib.asynccontextmanager
+        async def begin_nested(self):     # V0689 89-CS: each envelope is stored in a savepoint of its own
+            yield
     seen.db = DB()
     return seen
 

@@ -198,8 +198,9 @@ test('agent_access_roles_limits_and_approvals', async ({ page, context, steps, a
     })
 
     await steps.run('a-refused-save-keeps-the-panel', 'ui:developer', async () => {
+      // V0689 89-LH: the field "Rate limit" is "Payments per hour" now; it still writes rate_per_hour, which takes 1 or more
       await openAccess()
-      await field('Rate limit').fill('0')
+      await field('Payments per hour').fill('0')
       await panel.locator('.aap-actions .aap-btn--primary').click()
       const refusal = panel.locator('.aap-actions [data-testid="aap-refused"]')
       await expect(refusal, 'the refusal is said beside Save').toBeVisible({ timeout: 15_000 })
@@ -207,8 +208,8 @@ test('agent_access_roles_limits_and_approvals', async ({ page, context, steps, a
       expect(words, 'in words, naming the field').toMatch(/rate per hour/i)
       expect(words, 'never JSON').not.toMatch(/[{}[\]]/)
       await expect(panel.locator('.aap-role-picker'), 'the panel is still there').toBeVisible()
-      expect(await field('Rate limit').inputValue(), 'the value typed is kept').toBe('0')
-      return `a rate limit of 0 refused: "${words.slice(0, 120)}"; the panel and the edit kept`
+      expect(await field('Payments per hour').inputValue(), 'the value typed is kept').toBe('0')
+      return `0 payments per hour refused: "${words.slice(0, 120)}"; the panel and the edit kept`
     })
   } finally {
     // the agent as found, over the API (whatever step stopped the walk)

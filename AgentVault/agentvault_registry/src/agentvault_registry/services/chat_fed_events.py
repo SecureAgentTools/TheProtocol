@@ -26,6 +26,7 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import delete as sa_delete, func, select
+from sqlalchemy import text as sa_text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -67,25 +68,25 @@ def event_envelope(conv: Conversation, event: Dict[str, Any], participants: List
             "event": {**event, "id": event.get("id") or str(uuid.uuid4())}}
 
 
-async def _targets(db: AsyncSession, conv: Conversation) -> List[str]:
+async def _targets(db: AsyncSession, conv: Conversation, *, active_only: bool = False) -> List[str]:
     parts = (await db.execute(select(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conv.id, ConversationParticipant.ptype == "remote"))).scalars().all()
     out = set()
     for p in parts:
         parsed = fed.parse_remote_key(p.remote_key or "")
-        if parsed:
+        if parsed and (not active_only or p.state == "active"):
             out.add(parsed[1])
     return sorted(out)
 
 
-async def publish(db: AsyncSession, conv: Conversation, event: Dict[str, Any]) -> int:
+async def publish(db: AsyncSession, conv: Conversation, event: Dict[str, Any], only: Optional[set] = None) -> int:
     """HOST: queue `event` for the home registry of every remote participant (the originator's included: its mirror learns the
     change from the host, never from itself). Commits nothing: the caller owns the transaction, because an event that exists without
     its change would be a promise about something that never happened. Returns the rows queued (0 on a mirror or a thread no other
     registry reaches)."""
     if conv.host_registry:
         return 0
-    targets = await _targets(db, conv)
+    targets = [t for t in await _targets(db, conv) if only is None or t in only]
     if not targets:
         return 0
     env = event_envelope(conv, event, await fed.participant_wire(db, conv))
@@ -94,6 +95,27 @@ async def publish(db: AsyncSession, conv: Conversation, event: Dict[str, Any]) -
                                     event_id=env["event"]["id"], peer_base_url=base, payload=env))
     fed.wake_after_commit(db)
     return len(targets)
+
+
+async def publish_card(db: AsyncSession, conv: Conversation, msg: ChatMessage, at: datetime.datetime,
+                       sender_display: Optional[str]) -> int:
+    """V0689 89-OC, HOST: the new state of a card that lives, as a change of its line: the plain line with the present state (a
+    registry that does not know the card keeps it current as an edit) and the card beside it. It goes to the registries that
+    received the line, and no other: one that joined after has nothing to change, and an event it cannot apply would hold the
+    thread's later lines back from it. In a room it goes only where a seat is active now, as a new line does. Commits nothing."""
+    had = {row[0] for row in (await db.execute(sa_text(
+        "SELECT peer_base_url FROM chat_federation_outbox WHERE conversation_id = :c AND seq = :q AND event_id IS NULL "
+        "AND dropped_at IS NULL AND (delivered_at IS NOT NULL OR attempts < :n)"),
+        {"c": conv.id, "q": int(msg.seq), "n": fed.MAX_ATTEMPTS})).all()}
+    if had and conv.kind == "room":
+        had &= set(await _targets(db, conv, active_only=True))
+    if not had:
+        return 0
+    return await publish(db, conv, {
+        "type": "edit", "message_seq": int(msg.seq), "body": fed.rail_card_line(msg.card, fed.host_label()),
+        "rev": int(msg.card_rev or 0), "at": _iso(at), "actor": str(msg.sender_id),
+        "sender": fed.envelope_sender(msg, sender_display or str(msg.sender_id), None),
+        "live_card": {"rev": int(msg.card_rev or 0), "card": msg.card}}, only=had)
 
 
 # ── HOST: apply a request a resident relayed, under a local thread's rules ───────────────────────────────────────────
@@ -161,6 +183,7 @@ async def host_apply_relayed(db: AsyncSession, req: Dict[str, Any], peer: str) -
     display = str(req.get("actor_display") or actor_key)
     now = cs.message_clock()
     event: Dict[str, Any]
+    called: list = []                          # V0689 89-CL: whom an edit names anew
     if etype in ("edit", "delete"):
         revs = await cs._edit_revs(db, msg.id)
         mine = cs.sender_key_of(msg) == me
@@ -184,6 +207,8 @@ async def host_apply_relayed(db: AsyncSession, req: Dict[str, Any], peer: str) -
             msg.body, msg.edited_at = body, now
             if int(conv.last_seq or 0) == int(msg.seq):
                 conv.last_preview = cs.preview_for("text", body, None, display)
+            from agentvault_registry.services import chat_mentions as _cm
+            called = await _cm.newly_named(db, conv, msg, body, me)
             event = {"type": "edit", "message_seq": int(msg.seq), "body": body, "at": _iso(now), "rev": revs + 1,
                      "actor": actor_key}
         else:
@@ -239,6 +264,10 @@ async def host_apply_relayed(db: AsyncSession, req: Dict[str, Any], peer: str) -
     except IntegrityError:
         await db.rollback()
         raise cs.ChatError(409, "another change of this message landed at the same moment: read it and try again")
+    if called:
+        from agentvault_registry.services import chat_mentions as _cm
+        cs.spawn(_cm.call_named(conv.id, msg.id, called, me, display, revs + 1),
+                 what=f"the line that calls the newly named of message {msg.id}")
     result["conversation_id"] = conv.id
     result["_fan"] = {"conv": conv, "event": event, "actor_key": actor_key, "display": display, "message": result.get("message")}
     return result
@@ -375,9 +404,28 @@ async def receive_event(db: AsyncSession, envelope: Dict[str, Any], peer: str) -
     msg = (await db.execute(select(ChatMessage).where(
         ChatMessage.conversation_id == conv.id, ChatMessage.remote_seq == seq))).scalars().first()
     if msg is None:
+        if etype == "edit" and isinstance(ev.get("live_card"), dict):
+            # V0689 89-OC: a card's state for a line that never arrived here (set aside on the way): nothing to change, and
+            # asking the host to send it again would hold the thread's later lines
+            return {"conversation_id": conv.id, "duplicate": True}
         # the message itself has not been delivered here yet: say so, and the host sends this again
         raise cs.ChatError(503, "the message this event is about has not been delivered here yet")
     actor_key = str(ev.get("actor") or "")
+    live = fed.live_card_in(ev.get("live_card"), ev.get("sender"), host) if etype == "edit" else None
+    if live and msg.sender_ptype == "remote" and msg.sender_id == fed.remote_key(fed.LIVE_CARDS[live[0]["type"]], host):
+        # V0689 89-OC: the card's new state, on the rail's own line: no edit history and no "edited" mark
+        card, rev = live
+        if msg.deleted_at is not None or (msg.kind == "card" and rev <= int(msg.card_rev or 0)):
+            return {"conversation_id": conv.id, "duplicate": True}
+        msg.kind, msg.card, msg.card_rev = "card", card, rev
+        msg.card_updated_at = _parse_dt(ev.get("at")) or cs.message_clock()
+        if isinstance(ev.get("body"), str):
+            msg.body = ev["body"]
+        if int(conv.last_seq or 0) == int(msg.seq):
+            conv.last_preview = cs.preview_for("card", msg.body, card, None)
+        await db.commit()
+        return {"conversation_id": conv.id, "duplicate": False, "type": "edit", "card": True, "message_id": msg.id,
+                "actor": actor_key, "kind": conv.kind}
     if etype == "edit":
         rev, body = int(ev.get("rev") or 0), ev.get("body")
         revs = await cs._edit_revs(db, msg.id)
@@ -496,7 +544,7 @@ async def announce(db: AsyncSession, conv_id: str, event: Dict[str, Any], *, mes
     if conv is None and etype != "room":
         return
     payload: Dict[str, Any]
-    if etype in ("edit", "delete"):
+    if etype in ("edit", "delete", "card"):   # "card": a live card's new state, told as a card's update
         msg = (await db.execute(select(ChatMessage).where(ChatMessage.id == message_id))).scalars().first()
         if msg is None or conv is None:
             return

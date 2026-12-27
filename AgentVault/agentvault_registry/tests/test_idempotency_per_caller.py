@@ -257,8 +257,9 @@ class _A2ADb:
 def a2a(monkeypatch, redis):
     async def _admit(*a, **k):
         return None
-    from tests._doubles import no_partner_frames
+    from tests._doubles import no_partner_frames, no_payer_rows
     no_partner_frames(monkeypatch)
+    no_payer_rows(monkeypatch)
     monkeypatch.setattr(a2a_payment._rb, "gate", _admit)
     monkeypatch.setattr(a2a_payment._ep, "gate", _admit)
     monkeypatch.setattr(a2a_payment, "enforce_agent_spend", _admit)

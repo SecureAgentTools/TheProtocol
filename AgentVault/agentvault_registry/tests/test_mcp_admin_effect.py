@@ -12,6 +12,7 @@ replaces a row measured on a real object.
 from __future__ import annotations
 
 import asyncio
+import json
 import types
 
 import pytest
@@ -46,10 +47,12 @@ def _parse(body):
     return (body or {}).get("result") or {}
 
 
-def _run(lifecycle, answers, *, bridge=True, rows=None):
+def _run(lifecycle, answers, *, bridge=True, rows=None, target_db=None):
     seen, outcomes = [], {}
     bag = types.SimpleNamespace(developer_jwt="dev", sentinel_jwt="sentinel", sentinel_did="did:x", flow_values={},
                                 event_verifier=None)
+    if target_db is not None:
+        bag.target_db = target_db
     if bridge:
         bag.rpc_admin = _rpc(answers, seen, "admin")
         bag.admin_lifecycle_rows = {} if rows is None else rows
@@ -198,6 +201,17 @@ def test_a_request_the_read_shows_still_pending_is_a_bug_find():
     assert not row["healthy"] and "status='pending'" in row["fail_reason"]
 
 
+@pytest.mark.parametrize("listed", [[], [{"id": 999, "status": "funded"}]], ids=["nothing", "another request"])
+def test_a_read_that_does_not_list_the_runs_request_is_a_bug_find_on_both_rows(listed):
+    # 89-MT11: the agent's list is unpaged and newest first, so the request the step just made must stand in it
+    answers = _funding_answers({"n": 0})
+    answers["theprotocol_getMyFundingRequests"] = lambda a: (200, {"requests": listed, "total": len(listed)})
+    _, outcomes, _ = _run(L.lifecycle_funding_approve_reject, answers)
+    for tool, rid in (("theprotocol_approveFunding", 101), ("theprotocol_rejectFunding", 102)):
+        row = outcomes[L.admin_effect_row(tool)]
+        assert not row["healthy"] and f"does not list the request {rid}" in row["fail_reason"], (tool, row)
+
+
 def test_without_the_admin_bridge_no_funding_request_is_filed():
     seen, outcomes, _ = _run(L.lifecycle_funding_approve_reject, _funding_answers({"n": 0}), bridge=False)
     assert seen == [] and outcomes == {}
@@ -246,6 +260,31 @@ def test_a_ticket_the_read_shows_still_open_after_the_close_is_a_bug_find():
     assert not row["healthy"] and "status='open'" in row["fail_reason"]
 
 
+def test_a_thread_without_the_replies_is_a_bug_find_on_both_reply_rows():
+    # 89-MT11: an empty thread after two replies is no pass (the ticket's detail always carries its messages)
+    state = {"status": "open", "messages": []}
+    answers = _ticket_answers(state)
+    answers["theprotocol_getSupportTicketDetail"] = lambda a: (200, {"id": 9, "status": state["status"], "messages": []})
+    _, outcomes, _ = _run(L.lifecycle_support_ticket, answers)
+    for row in (outcomes["theprotocol_replySupportTicket"], outcomes[L.admin_effect_row("theprotocol_supportReplyTicket")]):
+        assert not row["healthy"] and "is NOT in getSupportTicketDetail.messages" in row["fail_reason"], row
+
+
+def test_a_ticket_that_states_no_status_after_the_close_is_a_bug_find():
+    state = {"status": "open", "messages": []}
+    answers = _ticket_answers(state)
+    detail = answers["theprotocol_getSupportTicketDetail"]
+
+    def without_status(a):
+        code, body = detail(a)
+        return code, ({k: v for k, v in body.items() if k != "status"} if state["status"] == "resolved" else body)
+    answers["theprotocol_getSupportTicketDetail"] = without_status
+    _, outcomes, _ = _run(L.lifecycle_support_ticket, answers)
+    row = outcomes[L.admin_effect_row("theprotocol_supportCloseTicket")]
+    assert not row["healthy"] and "status=''" in row["fail_reason"], row
+    assert outcomes[L.admin_effect_row("theprotocol_supportReplyTicket")]["healthy"]
+
+
 def test_the_epoch_row_joins_the_admin_sweeps_rows_and_the_probe_list_does_not_start_a_second():
     rows = {}
     seen, calls = [], []
@@ -270,3 +309,80 @@ def test_a_named_skip_does_not_stop_the_probe():
     assert not A._measured_for_real(rows, "theprotocol_triggerEigentrustComputation")
     assert not A._measured_for_real({}, "theprotocol_x")
     assert A._measured_for_real({"t": {"healthy": False, "skip_reason": None}}, "t"), "a failed real row stands too"
+
+
+# ── 89-MT13 point 2: the four admin effects read in their own tables, not only judged by the answer ─────────────────
+
+class _Rows:
+    """The run's way to the target's rows: answers in turn, per table; keeps what was asked."""
+
+    def __init__(self, **answers):
+        self.answers, self.asked = {k: list(v) for k, v in answers.items()}, []
+
+    async def __call__(self, sql, params, write=False):
+        table = next(k for k in self.answers if f"FROM {k}" in sql)
+        self.asked.append((table, dict(params)))
+        got = self.answers[table].pop(0)
+        return (None, got[1]) if isinstance(got, tuple) else (None if got is None else json.dumps(got), None)
+
+
+def _row(outcomes, tool):
+    return outcomes[L.admin_effect_row(tool)]
+
+
+def test_the_webhook_test_delivery_is_read_in_its_table():
+    rows = _Rows(webhook_deliveries=[{"webhook": "wh-1", "event": "webhook.test"}])
+    _seen, outcomes, _ = _run(L.lifecycle_webhook_full_crud, _webhook_answers({"is_active": True}), target_db=rows)
+    assert _row(outcomes, "theprotocol_testWebhookAdmin")["healthy"] and rows.asked == [("webhook_deliveries", {"id": "6"})]
+    for got, said in (([None], "the delivery it names is not in its table"),
+                      ([{"webhook": "wh-2", "event": "webhook.test"}], "does not hold what was asked in webhook"),
+                      ([{"webhook": "wh-1", "event": "agent.created"}], "does not hold what was asked in event")):
+        _seen, outcomes, _ = _run(L.lifecycle_webhook_full_crud, _webhook_answers({"is_active": True}),
+                                  target_db=_Rows(webhook_deliveries=got))
+        row = _row(outcomes, "theprotocol_testWebhookAdmin")
+        assert not row["healthy"] and said in row["fail_reason"], (said, row["fail_reason"])
+
+
+def test_the_bundle_is_read_hidden_with_its_reports_resolved_then_shown_again():
+    rows = _Rows(agent_bundles=[{"hidden": True, "open_reports": 0}, {"hidden": False, "open_reports": 0}])
+    _seen, outcomes, _ = _run(L.lifecycle_bundle_full_crud, _bundle_answers(), target_db=rows)
+    assert _row(outcomes, "theprotocol_hideBundle")["healthy"] and _row(outcomes, "theprotocol_unhideBundle")["healthy"]
+    assert rows.asked == [("agent_bundles", {"id": "b-1"})] * 2
+    for got, tool, said in (([{"hidden": False, "open_reports": 0}, {"hidden": False, "open_reports": 0}],
+                             "theprotocol_hideBundle", "does not hold what was asked in hidden"),
+                            ([{"hidden": True, "open_reports": 1}, {"hidden": False, "open_reports": 0}],
+                             "theprotocol_hideBundle", "does not hold what was asked in open_reports"),
+                            ([{"hidden": True, "open_reports": 0}, {"hidden": True, "open_reports": 0}],
+                             "theprotocol_unhideBundle", "does not hold what was asked in hidden"),
+                            ([None, None], "theprotocol_hideBundle", "the bundle it names is not in its table")):
+        _seen, outcomes, _ = _run(L.lifecycle_bundle_full_crud, _bundle_answers(), target_db=_Rows(agent_bundles=got))
+        row = _row(outcomes, tool)
+        assert not row["healthy"] and said in row["fail_reason"], (tool, said, row["fail_reason"])
+
+
+def test_the_ticket_status_is_read_in_its_row():
+    state = {"status": "open", "messages": []}
+    rows = _Rows(support_tickets=[{"status": "open"}])
+    _seen, outcomes, _ = _run(L.lifecycle_support_ticket, _ticket_answers(state), target_db=rows)
+    assert _row(outcomes, "theprotocol_updateSupportTicketStatus")["healthy"]
+    assert rows.asked == [("support_tickets", {"id": "9"})]
+    _seen, outcomes, _ = _run(L.lifecycle_support_ticket, _ticket_answers({"status": "open", "messages": []}),
+                              target_db=_Rows(support_tickets=[{"status": "in_progress"}]))
+    row = _row(outcomes, "theprotocol_updateSupportTicketStatus")
+    assert not row["healthy"] and "does not hold what was asked in status" in row["fail_reason"]
+
+
+def test_where_the_rows_cannot_be_read_the_admin_row_keeps_its_verdict_and_says_so():
+    _seen, outcomes, _ = _run(L.lifecycle_support_ticket, _ticket_answers({"status": "open", "messages": []}),
+                              target_db=_Rows(support_tickets=[(None, "no way to the rows")]))
+    row = _row(outcomes, "theprotocol_updateSupportTicketStatus")
+    assert row["healthy"] and "not read in its table: no way to the rows" in row["read_back"]
+
+
+def test_a_refused_admin_step_is_not_read_back():
+    answers = _webhook_answers({"is_active": True})
+    answers["theprotocol_testWebhookAdmin"] = (403, "Error: HTTP 403: admin_support flag required")
+    rows = _Rows(webhook_deliveries=[{"webhook": "wh-1", "event": "webhook.test"}])
+    _seen, outcomes, _ = _run(L.lifecycle_webhook_full_crud, answers, target_db=rows)
+    assert not _row(outcomes, "theprotocol_testWebhookAdmin")["healthy"] and rows.asked == []
+

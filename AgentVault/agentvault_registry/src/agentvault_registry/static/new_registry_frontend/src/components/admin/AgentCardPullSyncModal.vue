@@ -35,6 +35,8 @@
           <span class="acps-banner-text">{{ status.banner.msg }}</span>
         </div>
 
+        <UnreadNotice :unread="status?.unread" :retry="loadStatus" />
+
         <!-- Top stats -->
         <div class="acps-stats-row">
           <div class="acps-stat">
@@ -50,12 +52,12 @@
           <div class="acps-stat" :class="{ 'acps-stat--warn': (status?.summary.drift_events_24h ?? 0) > 0 }">
             <span class="acps-stat-label">Drift 24h</span>
             <span class="acps-stat-value">{{ status?.summary.drift_events_24h ?? '—' }}</span>
-            <span class="acps-stat-sub">{{ status ? Object.keys(status.drift_24h_by_field || {}).length : '—' }} field(s)</span>
+            <span class="acps-stat-sub">{{ status?.drift_24h_by_field ? Object.keys(status.drift_24h_by_field).length : '—' }} field(s)</span>
           </div>
           <div class="acps-stat" :class="{ 'acps-stat--bad': hasErrors }">
             <span class="acps-stat-label">Errors 24h</span>
-            <span class="acps-stat-value">{{ status ? totalErrors24h : '—' }}</span>
-            <span class="acps-stat-sub">{{ !status ? '—' : hasErrors ? 'investigate' : 'clean' }}</span>
+            <span class="acps-stat-value">{{ totalErrors24h ?? '—' }}</span>
+            <span class="acps-stat-sub">{{ totalErrors24h === null ? '—' : hasErrors ? 'investigate' : 'clean' }}</span>
           </div>
         </div>
 
@@ -168,6 +170,7 @@
           </h3>
           <ReadFailedNotice v-if="!status && statusError" dense :retry="loadStatus" />
           <div v-else-if="!status" class="acps-empty"><div class="acps-spinner"></div><p>Loading pull-sync state…</p></div>
+          <ReadFailedNotice v-else-if="!status.drift_24h_by_field" dense :retry="loadStatus" />
           <div v-else-if="driftFieldRows.length === 0" class="acps-empty acps-empty--muted">
             <p>No drift detected in the last 24h.</p>
           </div>
@@ -242,6 +245,7 @@
 <script setup lang="ts">
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
 import Icon from '@/components/Icon.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { getPullsyncStatus } from '@/services/api/agentCardPullsync'
@@ -274,17 +278,19 @@ const driftFieldRows = computed(() => {
     .sort((a, b) => b.count - a.count)
 })
 
-const totalErrors24h = computed(() => {
+// null: not loaded, or the pulls could not be read
+const totalErrors24h = computed<number | null>(() => {
   const s = status.value?.summary
-  if (!s) return 0
-  return (s.pulls_5xx_24h || 0) + (s.pulls_timeout_24h || 0)
+  if (!s || s.pulls_5xx_24h === null || s.pulls_timeout_24h === null) return null
+  return s.pulls_5xx_24h + s.pulls_timeout_24h
 })
-const hasErrors = computed(() => totalErrors24h.value > 0)
+const hasErrors = computed(() => (totalErrors24h.value ?? 0) > 0)
 
 const statusDotClass = computed(() => {
   if (statusError.value && !status.value) return 'acps-dot--bad'
   if (hasErrors.value) return 'acps-dot--bad'
   if ((status.value?.summary.drift_events_24h ?? 0) > 0) return 'acps-dot--warn'
+  if (status.value?.unread?.length) return 'acps-dot--neutral'
   if ((status.value?.summary.cycles_24h ?? 0) > 0) return 'acps-dot--ok'
   return 'acps-dot--neutral'
 })

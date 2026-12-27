@@ -1111,7 +1111,7 @@ ADMIN_LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "admin_get_developer_token",  "runner": lifecycle_admin_get_developer_token},
     {"name": "admin_dashboard_reads",      "runner": lifecycle_admin_dashboard_reads},
     {"name": "admin_id_lookups",           "runner": lifecycle_admin_id_lookups},
-    {"name": "admin_destructive_safe",     "runner": lifecycle_admin_destructive_safe},
+    {"name": "admin_destructive_safe", "makes": True,     "runner": lifecycle_admin_destructive_safe},
     {"name": "admin_event_emission_policy_rw", "runner": lifecycle_admin_event_emission_policy_rw},
     {"name": "admin_compliance_baseline",  "runner": lifecycle_admin_compliance_baseline},
     {"name": "admin_command_center_self",  "runner": lifecycle_admin_command_center_self},

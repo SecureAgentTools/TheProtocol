@@ -22,8 +22,9 @@ from .messages import (
     TransferStatus,
     TransferStatusUpdate
 )
+from ...database.models import CrossTEGTransfer, CrossTEGTransferStatus
 from .protocol import CrossTEGTransferProtocol, TransferState
-from .coordination_store import EXPIRED_IN_COMMIT, CoordinationStore, DebitHeld, DebitShort
+from .coordination_store import BOTH_COMMITTED, DECIDED, CoordinationStore, DebitHeld, DebitShort
 
 logger = logging.getLogger(__name__)
 
@@ -36,22 +37,33 @@ PEER_BEARER_PLACEHOLDER = "mtls-authenticated"
 # V0688 88-OS: the answer when the debit was not written. It begins as the registry knows a clean abort.
 DEBIT_NOT_WRITTEN = "Failed to lock funds: the debit was not written, nothing was committed"
 
+# V0689 89-HC: a decided transfer is carried out, however long that takes. The answer keeps the words "partial commit", by
+# which the paying registry knows that money may have moved.
+NOT_CONFIRMED = ("Partial commit: the transfer is decided, the paid ledger has not confirmed it yet. "
+                 "This ledger goes on asking.")
+DECISION_UNKNOWN = ("Partial commit: whether the transfer was decided could not be read. This ledger's record says it, and a "
+                    "decided transfer is carried out.")
+OPEN_COMMIT_QUIET_SEC = 20   # an open transfer is asked again when nobody has touched it for this long
+FINISH_BATCH = 50            # at most this many in one round
+
 # §MONEY-R31 — Prometheus (lazy, best-effort; mirrors core/balance_outbox.py).
-# A PARTIAL COMMIT is the most serious state this module can reach: some participants
-# committed their leg and others did not, so balances are inconsistent ACROSS TEGs and no
-# reconciler can decide the truth on its own. It used to be a logger.error() beside the
-# comment "In production, this would trigger manual intervention" — and nothing triggered
-# anything. A comment is not an operator action.
+# A PARTIAL COMMIT: the payer is debited and the paid TEG has not said that it committed. Since 89-HC it is asked again until
+# it does (finish_open_commits); the counter says how often the first attempt did not get the answer.
 try:
     from prometheus_client import Counter as _C
 
     CROSS_TEG_PARTIAL_COMMIT_TOTAL = _C(
         "teg_cross_teg_partial_commit_total",
-        "2PC transfers that committed on some participants and not others (needs a human)",
+        "2PC transfers whose paid TEG did not confirm the commit at the first attempt",
         ["teg_id"],
     )
 except Exception:  # pragma: no cover
     CROSS_TEG_PARTIAL_COMMIT_TOTAL = None
+
+
+def _row_status(row) -> str:
+    s = row.status
+    return (s.value if hasattr(s, "value") else str(s)).lower()
 
 
 def _build_audit_payload(row, expired_at: datetime, *, prior_status: str) -> Dict[str, Any]:
@@ -150,58 +162,34 @@ class DistributedTransactionCoordinator:
 
         # ── §P2 (2026-06-09): source-side idempotent-replay guard ──────────────────
         # A re-POST of /cross-teg/transfer with the SAME transfer_id (the registry retries on 5xx,
-        # and the FX route legs now retry connection drops — both with a stable transfer_id) must
-        # NOT re-prepare/re-commit: the commit legs are not individually idempotent, so a re-drive
-        # would surface a false PARTIAL_COMMIT and trick the caller into refunding money that
-        # already moved (double-spend). A connection-drop retry typically arrives ~100ms later,
-        # WHILE the first attempt is still mid-2PC, so the in-flight branch briefly polls for
-        # COMPLETED and replays the success rather than refusing.
-        def _row_status(row) -> str:
-            s = row.status
-            return (s.value if hasattr(s, "value") else str(s)).lower()
-
+        # and the FX route legs retry connection drops, both with a stable transfer_id) must
+        # NOT re-prepare: a decided transfer is only ever carried out (89-HC), never prepared again.
+        # A connection-drop retry typically arrives ~100ms later, while the first attempt is still
+        # before its decision, so that branch briefly polls instead of refusing.
         _existing = self.store.get_coordination(coordination_id)
         if _existing is not None and getattr(_existing, "role", None) == "source":
-            _st = _row_status(_existing)
-            if _st.endswith("completed"):
-                logger.info(f"[SOURCE] idempotent replay — {coordination_id} already COMPLETED")
-                return CrossTEGTransferResponse(
-                    transfer_id=request.transfer_id, correlation_id=request.correlation_id,
-                    status=TransferStatus.COMPLETED, processing_teg_id=self.teg_id, success=True,
-                    message="Transfer already completed (idempotent replay)",
-                    transaction_hash=_existing.transfer_id,
-                )
-            if not _st.endswith(("failed", "compensated")):
-                # In-flight (initiated/funds_locked/prepared/committed). Poll ~10s for the first
-                # attempt to finish, then replay. Only refuse if it never resolves (rare; the
-                # caller dead-letters and the saga-timeout sweeper resolves the stuck row).
+            def _settled(row) -> bool:
+                return row.phase in DECIDED or _row_status(row).endswith(("completed", "failed", "compensated"))
+
+            if not _settled(_existing):
                 for _ in range(40):  # 40 × 0.25s = 10s
                     await asyncio.sleep(0.25)
-                    _cur = self.store.get_coordination(coordination_id)
-                    if _cur is None:
-                        break
-                    _cst = _row_status(_cur)
-                    if _cst.endswith("completed"):
-                        logger.info(f"[SOURCE] idempotent replay (after in-flight wait) — {coordination_id}")
-                        return CrossTEGTransferResponse(
-                            transfer_id=request.transfer_id, correlation_id=request.correlation_id,
-                            status=TransferStatus.COMPLETED, processing_teg_id=self.teg_id, success=True,
-                            message="Transfer completed (idempotent replay after in-flight wait)",
-                            transaction_hash=_cur.transfer_id,
-                        )
-                    if _cst.endswith(("failed", "compensated")):
+                    _existing = self.store.get_coordination(coordination_id)
+                    if _existing is None or _settled(_existing):
                         break
                 else:
                     logger.warning(f"[SOURCE] {coordination_id} still in-flight after wait — refusing re-drive")
                     return self._create_failure_response(
                         request, f"transfer {coordination_id} already in progress", "IN_FLIGHT")
-            # FAILED / COMPENSATED (or resolved-to-failed) → a prior attempt aborted cleanly
+            if _existing is not None and (_existing.phase in DECIDED or _row_status(_existing).endswith("completed")):
+                return await self._replayed(request)
+            # FAILED / COMPENSATED before any decision → a prior attempt aborted cleanly
             # (funds released) → fall through to a fresh re-drive of the same transfer_id.
         # ───────────────────────────────────────────────────────────────────────────
 
         # Persist coordination to DB (visible to all workers)
         try:
-            self.store.save_source_coordination(
+            saved = self.store.save_source_coordination(
                 transfer_id=coordination_id,
                 correlation_id=request.correlation_id,
                 source_agent_id=request.source_agent_id,
@@ -217,6 +205,11 @@ class DistributedTransactionCoordinator:
         except Exception as e:
             logger.error(f"Failed to persist coordination {coordination_id}: {e}")
             return self._create_failure_response(request, str(e), "DB_ERROR")
+        # 89-HC: two requests of one id can both pass the guard above
+        if saved == "decided":
+            return await self._replayed(request)
+        if saved == "in_flight":
+            return self._create_failure_response(request, f"transfer {coordination_id} already in progress", "IN_FLIGHT")
 
         # Local cache for this request's lifecycle
         async with self._lock:
@@ -282,16 +275,13 @@ class DistributedTransactionCoordinator:
             self.protocol.transfer_locks.pop(coordination_id, None)
             if decided is None:
                 self._note_partial_commit(coordination_id, "whether its debit was written is not known")
-                return self._create_failure_response(
-                    request, "Partial commit - manual intervention required", "PARTIAL_COMMIT")
-            
+                return self._create_failure_response(request, DECISION_UNKNOWN, "PARTIAL_COMMIT")
+
             # Phase 3: Commit
             commit_success = await self._commit_all_participants(coordination_id)
             if not commit_success:
-                self._note_partial_commit(coordination_id, "some participants committed, others did not")
-                return self._create_failure_response(
-                    request, "Partial commit - manual intervention required", "PARTIAL_COMMIT"
-                )
+                self._note_partial_commit(coordination_id, "debited here, not confirmed by the paid TEG yet")
+                return self._create_failure_response(request, NOT_CONFIRMED, "PARTIAL_COMMIT")
             
             # Success! — persist to DB
             self.active_coordinations[coordination_id]["completed_at"] = datetime.now(timezone.utc)
@@ -312,6 +302,9 @@ class DistributedTransactionCoordinator:
             
         except asyncio.TimeoutError:
             logger.error(f"Coordination timeout for transfer {coordination_id}")
+            if self._decided_here(coordination_id):
+                self._note_partial_commit(coordination_id, "the coordination timed out after the decision")
+                return self._create_failure_response(request, NOT_CONFIRMED, "PARTIAL_COMMIT")
             await self._abort_coordination(coordination_id, "Coordination timeout")
             return self._create_failure_response(
                 request, "Transfer coordination timeout", "TIMEOUT"
@@ -319,6 +312,9 @@ class DistributedTransactionCoordinator:
             
         except Exception as e:
             logger.error(f"Unexpected error in coordination {coordination_id}: {str(e)}")
+            if self._decided_here(coordination_id):
+                self._note_partial_commit(coordination_id, f"{type(e).__name__} after the decision")
+                return self._create_failure_response(request, NOT_CONFIRMED, "PARTIAL_COMMIT")
             await self._abort_coordination(coordination_id, f"Unexpected error: {str(e)}")
             return self._create_failure_response(
                 request, str(e), "UNEXPECTED_ERROR"
@@ -410,17 +406,31 @@ class DistributedTransactionCoordinator:
             logger.error(f"Remote prepare failed for TEG {request.target_teg_id}: {str(e)}")
             return False
     
+    async def _replayed(self, request) -> CrossTEGTransferResponse:
+        """The answer to a transfer id that is already decided or completed: finished first, then told as completed."""
+        if not await self.confirm(request.transfer_id):
+            return self._create_failure_response(request, NOT_CONFIRMED, "PARTIAL_COMMIT")
+        logger.info(f"[SOURCE] idempotent replay: {request.transfer_id} already completed")
+        return CrossTEGTransferResponse(
+            transfer_id=request.transfer_id, correlation_id=request.correlation_id,
+            status=TransferStatus.COMPLETED, processing_teg_id=self.teg_id, success=True,
+            message="Transfer already completed (idempotent replay)", transaction_hash=request.transfer_id,
+        )
+
+    def _decided_here(self, coordination_id: str) -> bool:
+        return (self.active_coordinations.get(coordination_id) or {}).get("decision") == "commit"
+
     def _note_partial_commit(self, coordination_id: str, what: str) -> None:
-        """§MONEY-R31: a move that may stand on one side only. This is not a failure the caller can retry away, so it is
-        counted where an alert can watch it, and written as critical: a log line alone was invisible to every instrument."""
+        """§MONEY-R31: a move that stands on one side only for now. Counted where an alert can watch it; the repeat carries
+        it out, so no person has to act on this line."""
         if CROSS_TEG_PARTIAL_COMMIT_TOTAL is not None:
             try:
                 CROSS_TEG_PARTIAL_COMMIT_TOTAL.labels(teg_id=str(self.teg_id)).inc()
             except Exception:  # noqa: BLE001 (never let telemetry mask the money state)
                 logger.exception("[CROSS-TEG] partial-commit counter failed")
-        logger.critical(
-            "[CROSS-TEG] PARTIAL COMMIT for transfer %s: %s; balances may be inconsistent across TEGs and this needs a "
-            "human. Reconcile from cross_teg_transfers and the participants' journals.",
+        logger.warning(
+            "[CROSS-TEG] PARTIAL COMMIT for transfer %s: %s; the record says how far it is, and a decided transfer is "
+            "asked again until both TEGs said so.",
             coordination_id, what,
         )
 
@@ -435,8 +445,59 @@ class DistributedTransactionCoordinator:
             logger.error(f"Commit phase timeout for {coordination_id}")
             return False
     
-    async def _commit_remote(self, request: CrossTEGTransferRequest) -> bool:
-        """Request remote TEG to commit the transfer (credit recipient)."""
+    async def confirm(self, transfer_id: str) -> bool:
+        """True when this decided transfer counts as finished: both TEGs said so, or it is from a release that never wrote
+        that down. An open one is carried out now."""
+        row = self.store.get_coordination(transfer_id)
+        if row is None or row.role != "source":
+            return False
+        if row.phase != "commit":   # "done", or a record that carries no phase
+            return _row_status(row) == "completed"
+        if _row_status(row) == "completed" and self.store.is_from_before(row):
+            return True
+        if await self.finish_decided(row):
+            return True
+        again = self.store.get_coordination(transfer_id)   # the first attempt may have had its answer meanwhile
+        return again is not None and again.phase == BOTH_COMMITTED
+
+    async def finish_decided(self, row, *, repeat: bool = False) -> bool:
+        """Carry a decided transfer out: the debit if an earlier release left it unwritten, then ask the paid TEG, and
+        write "done" when it says that it committed. False leaves the record as it is, to be asked again. Every step can be
+        repeated: both TEGs book a transfer under its own id, once."""
+        if _row_status(row) not in ("committed", "completed"):
+            return False
+        try:
+            if _row_status(row) == "committed":
+                async with await self.protocol._acquire_agent_lock(row.source_agent_id):
+                    if not self.store.book_decided(row.transfer_id, self.protocol.book_debit):
+                        return False
+            if not await self._commit_remote(row, repeat=repeat):
+                return False
+            self.store.mark_completed(row.transfer_id)
+            return True
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"[CROSS-TEG] the decided transfer {row.transfer_id} is still open: {type(e).__name__}: {e}")
+            return False
+
+    async def finish_open_commits(self, older_than_s: float = OPEN_COMMIT_QUIET_SEC, limit: int = FINISH_BATCH) -> List[Any]:
+        """One round of the repeat (89-HC): the open transfers nobody has touched for a while, one at a time. A paid TEG that
+        did not confirm one is left alone for the rest of the round. Returns the records it finished."""
+        finished: List[Any] = []
+        silent: set = set()
+        for _ in range(limit):
+            row = self.store.claim_open_commit(older_than_s, silent)
+            if row is None:
+                break
+            if await self.finish_decided(row, repeat=True):
+                logger.info(f"[CROSS-TEG] the open transfer {row.transfer_id} is confirmed by {row.target_teg_id}")
+                finished.append(row)
+            else:
+                silent.add(row.target_teg_id)
+        return finished
+
+    async def _commit_remote(self, request, *, repeat: bool = False) -> bool:
+        """Request remote TEG to commit the transfer (credit recipient). `request` names the transfer and the TEG: the
+        request itself, or its record when it is asked again."""
         try:
             target_client = self.teg_client_factory(
                 request.target_teg_id,
@@ -450,7 +511,8 @@ class DistributedTransactionCoordinator:
 
             result = await target_client.commit_transfer(
                 transfer_id=request.transfer_id,
-                auth_token=PEER_BEARER_PLACEHOLDER
+                auth_token=PEER_BEARER_PLACEHOLDER,
+                **({"asked_again": True} if repeat else {}),
             )
 
             if result.get("status") == "committed":
@@ -470,8 +532,13 @@ class DistributedTransactionCoordinator:
         if not coordination:
             return
 
+        if coordination["decision"] == "commit":   # 89-HC: a decided transfer is never undone
+            logger.warning(f"Coordination {coordination_id} broke off after its decision ({reason}): it stays open")
+            self.active_coordinations.pop(coordination_id, None)
+            return
+
         logger.warning(f"Aborting coordination {coordination_id}: {reason}")
-        self.store.mark_failed(coordination_id, reason, phase="commit" if coordination["decision"] == "commit" else "abort")
+        self.store.mark_failed(coordination_id, reason)
         
         coordination["phase"] = TransferPhase.ABORT
         coordination["decision"] = "abort"
@@ -540,11 +607,15 @@ class DistributedTransactionCoordinator:
 
         logger.info(f"[TARGET] Received prepare request for transfer {transfer_id}")
 
-        # Persist to DB (visible to all workers for the commit phase)
-        try:
-            self.store.save_target_coordination(transfer_id, data)
-        except Exception as e:
-            logger.error(f"[TARGET] Failed to persist prepare for {transfer_id}: {e}")
+        # 89-HD: a receiver with no account here whose home is another network is refused now, while nothing has moved: at the
+        # commit, after the payer is debited, the same guard would refuse the credit for good.
+        if not self.store.has_account(data.get("target_agent_id")):
+            from ...database.home_frame_resolver import async_check_home_or_raise
+            await async_check_home_or_raise(data["target_agent_id"])
+
+        # Persist to DB (visible to all workers for the commit phase). 89-HC: "prepared" is said only when this is written; a
+        # failure here is the answer, and the paying TEG ends the transfer with nothing moved.
+        self.store.save_target_coordination(transfer_id, data)
 
         # Also cache locally for fast access within this worker
         async with self._lock:
@@ -590,6 +661,14 @@ class DistributedTransactionCoordinator:
         (prepare was on a different worker), load it from the DB.
         """
         transfer_id = message["transfer_id"]
+
+        # 89-HD: a record of this side that says completed was credited, however its credit was booked (releases before one id
+        # booked once wrote it under another one): it is said again and nothing is booked.
+        done = self.store.get_coordination(transfer_id)
+        if done is not None and done.role == "target" and done.status == CrossTEGTransferStatus.COMPLETED:
+            self.active_coordinations.pop(transfer_id, None)
+            logger.info(f"[TARGET] Transfer {transfer_id} is completed here: said again")
+            return
 
         coordination = self.active_coordinations.get(transfer_id)
 
@@ -666,6 +745,7 @@ class DistributedTransactionCoordinator:
         """Handle incoming abort request — clean up any prepared state."""
         transfer_id = message["transfer_id"]
         reason = message.get("reason", "Unknown")
+        self.store.end_prepared(transfer_id, str(reason))   # 89-HD: the stored record ends too, not the memory alone
 
         coordination = self.active_coordinations.get(transfer_id)
         if coordination:
@@ -702,17 +782,12 @@ class DistributedTransactionCoordinator:
     ) -> Dict[str, int]:
         """DB-backed sweep for expired source-side coordinations (§pass26).
 
-        Replaces the in-memory `cleanup_expired_coordinations` stub. Queries
-        the `cross_teg_transfers` table for source-side rows past expires_at
-        that never reached terminal state, then routes by status:
-
-          INITIATED → `protocol._compensate_transfer` (releases locked_balance,
-                      marks row COMPENSATED). Emits CrossTEGCoordinationAbortedByExpiry.
-          COMMITTED → marks row FAILED with an operator-review note.
-                      (Auto-retrying remote commit requires the original
-                       authorization_token which is not persisted; safer to
-                       capture the audit event than risk double-debit.)
-                      Emits CrossTEGCoordinationCommitResumed.
+        Ends what was never decided: an INITIATED record past its expires_at has its funds released
+        (`protocol._compensate_transfer`, marks it COMPENSATED) and emits CrossTEGCoordinationAbortedByExpiry.
+        So does a record that was marked failed and still carries its lock mark (89-HD: the process ended between the
+        mark and the release, or the release failed): released by what the balance journal says is still locked for it.
+        A decided record is not this sweep's business (89-HC): it is carried out by finish_open_commits, without
+        a last try and without an expiry. "resumed" stays 0 here; the sweeper counts what the repeat finished.
 
         Per-row errors are isolated and emit CrossTEGSweepErrored.
 
@@ -724,8 +799,6 @@ class DistributedTransactionCoordinator:
         Returns:
             Dict with keys: checked, aborted, resumed, errors (all int).
         """
-        from ...database.models import CrossTEGTransfer, CrossTEGTransferStatus
-
         stats: Dict[str, int] = {"checked": 0, "aborted": 0, "resumed": 0, "errors": 0}
         cutoff = datetime.now(timezone.utc)
 
@@ -740,10 +813,7 @@ class DistributedTransactionCoordinator:
                     CrossTEGTransfer.role == "source",
                     CrossTEGTransfer.source_teg_id == self.teg_id,
                     CrossTEGTransfer.expires_at < cutoff,
-                    CrossTEGTransfer.status.in_([
-                        CrossTEGTransferStatus.INITIATED,
-                        CrossTEGTransferStatus.COMMITTED,
-                    ]),
+                    CrossTEGTransfer.status == CrossTEGTransferStatus.INITIATED,
                     CrossTEGTransfer.completed_at.is_(None),
                 )
                 .order_by(CrossTEGTransfer.expires_at.asc())
@@ -761,47 +831,47 @@ class DistributedTransactionCoordinator:
                 pass
 
         stats["checked"] = len(expired_rows)
+        try:
+            left_behind = self.store.failed_with_a_lock(cutoff, batch_limit)
+        except Exception as e:
+            stats["errors"] += 1
+            logger.error(f"[CrossTegSweeper] The failed records that hold a lock could not be read: {e}")
+            left_behind = []
+        stats["checked"] += len(left_behind)
+        for row in left_behind:
+            try:
+                if not await self.protocol._compensate_transfer(transfer_id=row.transfer_id, agent_id=row.source_agent_id,
+                                                                amount=row.amount, reason="expired_by_sweep", left_behind=True):
+                    continue
+                stats["aborted"] += 1
+                logger.info(f"[CrossTegSweeper] Closed the failed transfer {row.transfer_id} that held a lock (agent={row.source_agent_id})")
+                if emit_audit:
+                    await emit_audit("CrossTEGCoordinationAbortedByExpiry", row.source_agent_id,
+                                     _build_audit_payload(row, cutoff, prior_status="failed"))
+            except Exception as e:
+                stats["errors"] += 1
+                logger.error(f"[CrossTegSweeper] Failed to release {row.transfer_id}: {e}", exc_info=True)
 
         # 2. Process each row.
         for row in expired_rows:
             try:
-                if row.status == CrossTEGTransferStatus.INITIATED:
-                    await self.protocol._compensate_transfer(
-                        transfer_id=row.transfer_id,
-                        agent_id=row.source_agent_id,
-                        amount=row.amount,
-                        reason="expired_by_sweep",
+                await self.protocol._compensate_transfer(
+                    transfer_id=row.transfer_id,
+                    agent_id=row.source_agent_id,
+                    amount=row.amount,
+                    reason="expired_by_sweep",
+                )
+                stats["aborted"] += 1
+                logger.info(
+                    f"[CrossTegSweeper] Aborted expired INITIATED transfer "
+                    f"{row.transfer_id} (agent={row.source_agent_id}, amount={row.amount})"
+                )
+                if emit_audit:
+                    await emit_audit(
+                        "CrossTEGCoordinationAbortedByExpiry",
+                        row.source_agent_id,
+                        _build_audit_payload(row, cutoff, prior_status="initiated"),
                     )
-                    stats["aborted"] += 1
-                    logger.info(
-                        f"[CrossTegSweeper] Aborted expired INITIATED transfer "
-                        f"{row.transfer_id} (agent={row.source_agent_id}, amount={row.amount})"
-                    )
-                    if emit_audit:
-                        await emit_audit(
-                            "CrossTEGCoordinationAbortedByExpiry",
-                            row.source_agent_id,
-                            _build_audit_payload(row, cutoff, prior_status="initiated"),
-                        )
-                elif row.status == CrossTEGTransferStatus.COMMITTED:
-                    # Partial-commit case — flag for operator review rather than
-                    # risk auto-retry without persisted auth_token.
-                    self.store.mark_failed(row.transfer_id, EXPIRED_IN_COMMIT, phase="commit")
-                    stats["resumed"] += 1
-                    logger.warning(
-                        f"[CrossTegSweeper] Flagged expired COMMITTED transfer "
-                        f"{row.transfer_id} for operator review "
-                        f"(debit_local={row.debit_transaction_id is not None})"
-                    )
-                    if emit_audit:
-                        payload = _build_audit_payload(row, cutoff, prior_status="committed")
-                        payload["debit_recorded_locally"] = row.debit_transaction_id is not None
-                        payload["resolution"] = "marked_failed_for_operator_review"
-                        await emit_audit(
-                            "CrossTEGCoordinationCommitResumed",
-                            row.source_agent_id,
-                            payload,
-                        )
             except Exception as e:
                 stats["errors"] += 1
                 logger.error(

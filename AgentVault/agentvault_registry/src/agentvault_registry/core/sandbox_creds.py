@@ -27,6 +27,10 @@ SANDBOX_TUTORIAL_EMAIL = os.getenv(
     "SANDBOX_TUTORIAL_EMAIL", "tutorial-admin@theprotocol.cloud")
 SANDBOX_TUTORIAL_PASSWORD = os.getenv("SANDBOX_TUTORIAL_PASSWORD", "")
 
+# the seed creates this account under this address (test_seed.py), so only its password is a setting
+SANDBOX_DEVELOPER_EMAIL = "developer@test.sandbox"
+SANDBOX_DEVELOPER_PASSWORD = os.getenv("SANDBOX_DEVELOPER_PASSWORD", "")
+
 
 def have_sandbox_admin() -> bool:
     """True when a rotated password has actually been supplied."""

@@ -158,8 +158,8 @@ def test_every_call_of_the_reader_names_its_class_its_mode_and_for_a_page_its_pa
             assert kw["cls"].value in peer_reader.CLASSES, f"{where}: unknown class {kw['cls'].value!r}"
         if isinstance(kw["mode"], ast.Constant):
             assert kw["mode"].value in peer_reader.MODES, f"{where}: unknown mode {kw['mode'].value!r}"
-        if isinstance(kw["cls"], ast.Constant) and kw["cls"].value == "D2":
-            assert "page" in kw, f"{where}: a D2 place names its page"
+        if isinstance(kw["cls"], ast.Constant) and kw["cls"].value in ("D2", "R1"):
+            assert "page" in kw, f"{where}: a {kw['cls'].value} place names its page"
             if isinstance(kw["page"], ast.Constant):
                 assert kw["page"].value in peer_reader.PAGES, f"{where}: unknown page {kw['page'].value!r}"
 

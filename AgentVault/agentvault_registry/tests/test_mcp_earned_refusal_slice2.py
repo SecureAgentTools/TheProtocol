@@ -686,3 +686,108 @@ def test_the_contracts_name_the_lifecycles_that_now_measure_them():
     for t in (S.AGREE, S.VERDICT):
         c = MCP_CONTRACTS[t]
         assert "earn_acceptance_tests" in c.success_path_unmeasured and c.expect_status == "error_4xx", t
+
+
+# ── 89-MT5: a quantum test named for an order, read back through getQuantumAcceptance ─────────────────────
+
+class _Quantum(_World):
+    """_World with quantum workloads: the agreement route (routers/quantum_acceptance) and its public read."""
+
+    def __init__(self, status: Optional[str] = "on", **kw):
+        super().__init__(**kw)
+        self.q_status, self.tests = status, {}
+
+    async def rpc(self, tool: str, args: dict, jwt: str = "", timeout: int = 20):
+        if tool == "theprotocol_getPublicRegistryConfig":
+            got = _parse((await super().rpc(tool, args, jwt, timeout))[1])
+            if self.q_status is not None:
+                got["quantum_workloads"] = {"status": self.q_status}
+            return _yes(got)
+        if tool == S.QUANTUM_READ:
+            self.calls.append((tool, dict(args)))
+            self.problems.extend(_schema_problems(tool, args, self.pub, True))
+            rec = self.tests.get(args.get("ref"))
+            if rec is None or args.get("rail") != "guild_work_order":
+                return _no("404", "no_quantum_acceptance")
+            ans = dict(rec)
+            if self.d.get("other_digest"):
+                ans["acceptance_digest"] = "sha256:" + "0" * 64
+            if self.d.get("other_ref"):
+                ans["ref"] = "gwo_someone_elses"
+            if self.d.get("other_template"):
+                ans["template"] = "repeat/v1.0"
+            if self.d.get("no_work"):
+                ans["agreement"] = {k: v for k, v in ans["agreement"].items() if k != "work"}
+            if self.d.get("a_verdict"):
+                ans["verdict"] = {"outcome": "passed"}
+            return _yes(ans)
+        if tool == S.ORDER_CANCEL and self.d.get("cancel_ignored"):
+            self.calls.append((tool, dict(args)))
+            return _yes({"status": "cancelled"})
+        return await super().rpc(tool, args, jwt, timeout)
+
+    async def admin(self, tool: str, args: dict, jwt: str = "", timeout: int = 20):
+        if tool == "theprotocol_adminRequest" and args["endpoint"] == "/api/v1/quantum/acceptance":
+            self.calls.append((tool, dict(args)))
+            assert args["method"] == "POST" and args["developer_jwt"] == "jwt:q-poster", "only the poster names a test"
+            body = args["body"]
+            order = self.orders[body["ref"]]
+            assert body["rail"] == "guild_work_order" and order["status"] == "open" and order["poster"] == "did:q-poster"
+            from agentvault_registry.services.quantum_receipts import check_agreement
+            agreement = {**body["agreement"], "work": {"rail": body["rail"], "ref": body["ref"]}}
+            assert check_agreement(agreement) == [], check_agreement(agreement)   # the route's own rules
+            if self.d.get("agree_refused"):
+                return _yes({"status_code": 422, "response": {"detail": "quantum_acceptance_invalid"}})
+            self.tests[body["ref"]] = {"rail": body["rail"], "ref": body["ref"], "seq": None,
+                                       "acceptance_digest": "sha256:" + "a" * 64, "template": agreement["template"],
+                                       "rung": 1, "agreement": agreement, "verdict": None}
+            return _yes({"status_code": 200, "response": dict(self.tests[body["ref"]])})
+        return await super().admin(tool, args, jwt, timeout)
+
+
+def test_the_quantum_test_is_named_read_back_and_its_order_cancelled():
+    w = _Quantum()
+    total0 = w.total()
+    out = _run(S.lifecycle_earn_quantum_acceptance, w)
+    assert _healthy(out, S.QUANTUM_READ) and _healthy(out, S.QUANTUM_CLOSED_ROW), out
+    assert [o["status"] for o in w.orders.values()] == ["cancelled"]
+    assert w.total() == total0 and w.escrow == 0 and w.bal["did:q-poster"] == Decimal(S.DUST)
+    assert not w.problems, w.problems
+
+
+@pytest.mark.parametrize("defect,words", [
+    ("other_digest", "not the one the agreement was recorded with"),
+    ("other_ref", "not the order"),
+    ("other_template", "not 'answer-check/v1.0'"),
+    ("no_work", "does not name the order as the work it settles"),
+    ("a_verdict", "holds a verdict"),
+])
+def test_each_quantum_read_defect_turns_the_row_red(defect, words):
+    out = _run(S.lifecycle_earn_quantum_acceptance, _Quantum(**{defect: True}))
+    assert _red(out, S.QUANTUM_READ, words), out.get(S.QUANTUM_READ)
+
+
+def test_an_order_left_open_is_said_on_the_runs_own_row():
+    out = _run(S.lifecycle_earn_quantum_acceptance, _Quantum(cancel_ignored=True))
+    assert _healthy(out, S.QUANTUM_READ) and _red(out, S.QUANTUM_CLOSED_ROW, "reads open after its cancel"), out
+
+
+@pytest.mark.parametrize("world,why", [
+    (dict(status=None), "states no quantum workloads"),
+    (dict(status="off"), "states no quantum workloads"),
+    (dict(guild=False), "guild_enabled false"),
+    (dict(env=None), "sandbox"),
+])
+def test_a_target_that_cannot_hold_a_quantum_test_writes_nothing(world, why):
+    w = _Quantum(**world)
+    out = _run(S.lifecycle_earn_quantum_acceptance, w)
+    assert why in out[S.QUANTUM_READ]["skip_reason"], out
+    assert not w.orders and w.treasury == Decimal("1000")
+
+
+def test_an_agreement_the_route_refuses_is_not_measured_and_the_order_still_cancelled():
+    w = _Quantum(agree_refused=True)
+    out = _run(S.lifecycle_earn_quantum_acceptance, w)
+    assert "no quantum test could be agreed" in out[S.QUANTUM_READ]["skip_reason"]
+    assert [o["status"] for o in w.orders.values()] == ["cancelled"] and _healthy(out, S.QUANTUM_CLOSED_ROW)
+

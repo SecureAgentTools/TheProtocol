@@ -38,7 +38,7 @@ from sqlalchemy.orm import sessionmaker                                         
 from src.teg_core_service.database.models import (                                # noqa: E402
     Base, AgentTEGProfile, TEGTransaction, CrossTEGTransfer,
 )
-from src.teg_core_service.database import get_db                                  # noqa: E402
+from src.teg_core_service.database import open_session                            # noqa: E402
 from src.teg_core_service.core.db_url import sync_engine_url                      # noqa: E402
 import src.teg_core_service.redis_client as rc                                    # noqa: E402
 import src.teg_core_service.core.cross_teg.partner_cache as pc                    # noqa: E402
@@ -139,7 +139,7 @@ class FarTEG:
         self.calls.append(("prepare", transfer_id))
         return {"status": "prepared", "transfer_id": transfer_id}
 
-    async def commit_transfer(self, transfer_id, auth_token):
+    async def commit_transfer(self, transfer_id, auth_token, asked_again=False):
         self.calls.append(("commit", transfer_id))
         return {"status": "committed", "transfer_id": transfer_id}
 
@@ -175,7 +175,7 @@ CALLER = {"id": None}
 r._extract_spiffe_from_header = lambda req: CALLER["id"]
 
 FACTORY = Factory()
-PROTOCOL = CrossTEGTransferProtocol(teg_id=r.settings.teg_id, db_session_factory=get_db)
+PROTOCOL = CrossTEGTransferProtocol(teg_id=r.settings.teg_id, db_session_factory=open_session)
 COORD = DistributedTransactionCoordinator(
     teg_id=r.settings.teg_id, protocol=PROTOCOL,
     teg_client_factory=lambda teg_id, url_hint=None: FACTORY.get_client(teg_id, r.resolve_partner_url(teg_id, url_hint=url_hint)),

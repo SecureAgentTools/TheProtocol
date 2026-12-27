@@ -160,7 +160,20 @@ class StandIn:
 
     legs = {}      # attached message -> the statuses of the TEG's rows that carry it
 
+    booth: tuple = ()      # (89-PB) the ledger's rows of the booth's credits (attached message `fxref:<key>`)
+    boom_booth = None
+    truncated = False      # (89-PB) the read by message reached its cap
+
+    async def rows_read(self, **kw):
+        got = await self.rows(**kw)
+        return got, {"messages_truncated": self.truncated}
+
     async def rows(self, **kw):
+        if all(m.startswith("fxref:") for m in kw["attached_messages"]):  # (89-PB) the booth's credits, kept apart from the other reads
+            self.booth_calls = getattr(self, "booth_calls", []) + [dict(kw)]
+            if self.boom_booth:
+                raise self.boom_booth
+            return [r for r in self.booth if r["attached_message"] in kw["attached_messages"]]
         self.calls.append(dict(kw, read="rows"))
         if self.boom:
             raise self.boom
@@ -371,7 +384,9 @@ def test_the_buyers_route_tells_the_venue_only_in_the_branch_of_a_definite_refus
     src = (SRC / "routers" / "exchange.py").read_text(encoding="utf-8")
     route = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.AsyncFunctionDef) and n.name == "passport_place_order")
     calls = [n for n in ast.walk(route) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "tell_venue_send_refused"]
-    assert len(calls) == 1, "one place tells the venue"
+    # (89-PF) a second place tells the venue of an order no amount could be sized for: the one call that carries a stated reason
+    assert len(calls) == 2 and sum(1 for c in calls if any(k.arg == "why" for k in c.keywords)) == 1, "one place tells the venue of a refused send"
+    calls = [c for c in calls if not any(k.arg == "why" for k in c.keywords)]
     guard = next(n for n in ast.walk(route) if isinstance(n, ast.If) and any(c is calls[0] for c in ast.walk(n)) and
                  "send_definitely_refused" in ast.unparse(n.test))
     assert ast.unparse(guard.test) == "passport.send_definitely_refused(sr.status_code)"

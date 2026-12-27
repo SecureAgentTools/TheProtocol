@@ -572,6 +572,8 @@ async def enqueue_delivery(db: AsyncSession, conv: Conversation, msg: ChatMessag
                                owner_key=await room_owner_wire_key(db, conv), logo=logo, window=window)
     payload["message"]["mentions"] = await mentions_wire(db, msg)    # Batch B P2
     payload["message"]["mention_names"] = await mention_names_wire(db, msg)    # V0670 70-C10: the name as written, beside each key
+    if live_card_of(msg) is not None:                         # V0689 89-OC: a card that lives goes beside its line
+        payload["message"]["live_card"] = {"rev": int(msg.card_rev or 0), "card": msg.card}
     _kind, line, _card = copy_shape(msg.kind, msg.card, as_line, host_label=host_label())
     if line is not None:
         payload["message"].update(kind="text", body=line, card=None)
@@ -584,6 +586,36 @@ async def enqueue_delivery(db: AsyncSession, conv: Conversation, msg: ChatMessag
     if n:
         wake_after_commit(db)
     return n
+
+
+# V0689 89-OC: the rail cards that live: a change of one reaches a room's copies, and the host's rail that writes each
+LIVE_CARDS = {"guild.order.live": "guild", "contract.live": "deal-rail"}
+
+
+def live_card_of(msg: Any) -> Optional[dict]:
+    """The card of a line this registry's own rail wrote and keeps current, or None."""
+    card = msg.card if msg.kind == "card" and isinstance(msg.card, dict) else None
+    if card is None or msg.sender_ptype != "system" or LIVE_CARDS.get(str(card.get("type") or "")) != msg.sender_id:
+        return None
+    return card
+
+
+def live_card_in(stated: Any, sender: Any, host: str) -> Optional[Tuple[dict, int]]:
+    """The card a thread's host states beside a line for its copies, as (card, version), or None. A copy takes a rail's card from
+    this door only: the sender is the host's own rail for that type (not a member, not another registry), the type is one that
+    lives, and the card passes that type's own check, size included. It is the host's word, kept as such; anything else stays
+    the plain line. Pure."""
+    if not isinstance(stated, dict) or not isinstance(sender, dict):
+        return None
+    card, rev = stated.get("card"), stated.get("rev")
+    if not isinstance(card, dict) or type(rev) is not int or rev < 0:
+        return None
+    rail = LIVE_CARDS.get(str(card.get("type") or ""))
+    if rail is None or sender.get("ptype") != "system" or sender.get("id") != rail:
+        return None
+    if origin(str(sender.get("registry") or host)) != origin(host) or cs.validate_card(card, rail_author=True) is not None:
+        return None
+    return card, rev
 
 
 def copy_shape(kind: str, card: Any, as_line: Optional[str], *, host_label: str) -> Tuple[str, Optional[str], Any]:
@@ -1068,7 +1100,8 @@ async def _own_copy_of_file(db: AsyncSession, conv_id: str, card: Optional[dict]
 
 
 async def relay_to_host(db: AsyncSession, conv: Conversation, sender_key: str, sender_display: str, kind: str,
-                        body: Optional[str], card: Optional[dict], client_ref: str) -> dict:
+                        body: Optional[str], card: Optional[dict], client_ref: str,
+                        reply_to_seq: Optional[int] = None) -> dict:
     """§TWOAGENT G1 (2026-09-23), RESIDENT side: hand a message one of OUR principals wrote in a mirrored thread to the
     thread's HOST (`POST /api/v1/federation/chat/relay-send`), which is the only writer of the seq and delivers the
     canonical copy back to every participant's home, ours included. The route existed; nothing called it, so a
@@ -1079,6 +1112,8 @@ async def relay_to_host(db: AsyncSession, conv: Conversation, sender_key: str, s
     target, kwargs, headers = await federation_target(db, conv.host_registry)
     payload = {"conversation_ref": conv.remote_ref, "sender_key": sender_key, "sender_display": sender_display,
                "kind": kind, "body": body, "card": card, "client_ref": client_ref}
+    if reply_to_seq:
+        payload["reply_to_seq"] = int(reply_to_seq)        # V0689 89-CL: a host before it ignores the field
     stated = await stated_identity_of_sender(db, sender_key)       # V0670 70-C9: a person's home states their public identity with their line
     if stated:
         payload["sender_identity"] = stated
@@ -1875,6 +1910,26 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
             raise cs.ChatError(422, f"federated card refused: {reason}")
         m_in = {**m_in, "card": await _own_copy_of_file(db, conv.id, m_in.get("card"))}     # V0670 70-C5
 
+    # V0689 89-OC: a card that lives, stated by the host's own rail; and a step's line is the answer under its order's card
+    card_rev, reply_to = 0, None
+    live = live_card_in(m_in.get("live_card"), sender, host)
+    if live:
+        kind, card_rev = "card", live[1]
+        m_in = {**m_in, "card": live[0]}
+    cref = str(m_in.get("client_ref") or "")
+    rail = sender.get("id") if sender.get("ptype") == "system" else None
+    of_card = None
+    if rail == LIVE_CARDS["guild.order.live"] and cref.startswith("gstep-"):
+        from .guild_live_card import card_client_ref
+        of_card = card_client_ref(cref[6:].rsplit("-", 1)[0])
+    elif rail == LIVE_CARDS["contract.live"] and cref.startswith("cstep-"):
+        from .contract_live_card import card_client_ref
+        of_card = card_client_ref(cref[6:].rsplit("-", 1)[0])
+    if of_card:
+        reply_to = (await db.execute(select(ChatMessage.id).where(
+            ChatMessage.conversation_id == conv.id, ChatMessage.client_ref == of_card,
+            ChatMessage.sender_id == sender_local))).scalars().first()
+
     seq = (await db.execute(sa_text(
         "UPDATE conversations SET last_seq = last_seq + 1, last_message_at = now(), "
         "last_preview = :pv WHERE id = :cid RETURNING last_seq"),
@@ -1888,7 +1943,7 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
     msg = ChatMessage(
         id=str(uuid.uuid4()), conversation_id=conv.id, seq=int(seq),
         sender_ptype=sender_ptype, sender_id=sender_local, mentions=mentions,
-        kind=kind, body=m_in.get("body"), card=m_in.get("card"),
+        kind=kind, body=m_in.get("body"), card=m_in.get("card"), card_rev=card_rev, reply_to=reply_to,
         client_ref=str(m_in.get("client_ref") or f"fed-{remote_seq}"),
         remote_seq=remote_seq, origin_registry=host,
         created_at=cs.message_clock())   # V0650 (g): stamped once it holds its seq

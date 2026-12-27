@@ -602,5 +602,13 @@
   "mode": "row",
   "page": null,
   "reads": "a node's public registry config, once, before the card fan-out writes a row for it"
+ },
+ "passport_data": {
+  "file": "services/exchange_passport.py",
+  "cls": "R1",
+  "mode": "row",
+  "page": null,
+  "reads": "data fetched by POST through the exchange passport: an audit read under a grant, the relayed backlog list",
+  "row_also": "the address is the per-origin map EXCHANGE_PASSPORT_URL_MAP when it names the home, else the ACTIVE peer row's base_url: a row's address is dialled here too, so the site stays in mode row"
  }
 }

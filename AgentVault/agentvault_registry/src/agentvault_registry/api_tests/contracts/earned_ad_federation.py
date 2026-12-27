@@ -34,6 +34,7 @@ import logging
 import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from agentvault_registry.api_tests.contracts.earned_fixtures import (
     Throwaways, effect, effect_name, effect_unmeasured, lc, refusal_step, said, step,
@@ -345,18 +346,31 @@ def _find(obj: Any, key: str) -> Optional[Any]:
 
 
 CARD_PATH = "/.well-known/registry-card.json"
+PUBLIC_PORT = 443
 
 
-async def _card_of(base_url: str) -> Optional[Dict[str, Any]]:
-    """V0688 87-FU: a peer's public card, read at its own address; None when it cannot be read (the caller says so)."""
+def _public_card_url(base_url: str) -> str:
+    """89-IA: a peer's card at the PUBLIC address of its host. A peer row's base_url can be the federation door (:8443),
+    whose certificate no public authority signed: a plain client refuses it, and the card is public on the same host."""
+    host = urlsplit(base_url).hostname or ""
+    host = f"[{host}]" if ":" in host else host
+    return f"https://{host}{'' if PUBLIC_PORT == 443 else f':{PUBLIC_PORT}'}{CARD_PATH}"
+
+
+async def _card_of(base_url: str) -> Tuple[Optional[Dict[str, Any]], str]:
+    """V0688 87-FU: a peer's public card and what the read answered, naming the address; (None, why) when it cannot be
+    read (the caller says so). Certificates are checked as any client checks them."""
     import httpx
+    url = _public_card_url(base_url)
     try:
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as c:
-            r = await c.get(base_url.rstrip("/") + CARD_PATH)
+            r = await c.get(url)
         card = r.json() if r.status_code == 200 else None
-    except Exception:                                                  # noqa: BLE001 - an unreadable card is said, never raised
-        return None
-    return card if isinstance(card, dict) else None
+    except Exception as e:                                             # noqa: BLE001 - an unreadable card is said, never raised
+        return None, f"{url}: {type(e).__name__}: {str(e)[:120]}"
+    if not isinstance(card, dict):
+        return None, f"{url}: HTTP {r.status_code}, no card"
+    return card, f"{url}: HTTP 200"
 
 
 async def _bundle_address(bag: Any, parse: Any, own: str, card_of: Any = None) -> Tuple[str, str]:
@@ -368,17 +382,20 @@ async def _bundle_address(bag: Any, parse: Any, own: str, card_of: Any = None) -
     own card, which it can dial; its own only when it has no active peer, or none whose card can be read (the row says so)."""
     card_of = card_of or _card_of
     rows, why = await _all_peers(bag, parse)
+    tried: List[str] = []
     real = [r for r in rows if str(r.get("status") or "").upper() == "ACTIVE" and isinstance(r.get("id"), int)
             and str(r.get("base_url") or "").startswith("https://")
             and not str(r.get("base_url") or "").rstrip("/").endswith(".theprotocol.test")]
     if not real:
         return own, "this frame's own: it has no active peer" + (f" ({why})" if why else "")
     for r in [x for x in real if x.get("peer_type") == "frame"] + [x for x in real if x.get("peer_type") != "frame"]:
-        card = await card_of(str(r["base_url"]))
+        card, answered = await card_of(str(r["base_url"]))
         theirs = _find(card, "spire_bundle_endpoint") if card else None
         if isinstance(theirs, str) and theirs.startswith("https://"):
             return theirs, f"the active peer {r.get('name') or r.get('id')}'s, read from its card"
-    return own, f"this frame's own: the card of none of its {len(real)} active peers could be read"
+        tried.append(f"{answered}, its card names no https bundle address" if card else answered)
+    return own, (f"this frame's own: the card of none of its {len(real)} active peers could be read "
+                 f"({'; '.join(tried[:6])})")
 
 
 async def _invitation(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner: Dict[str, Any]) -> None:
@@ -440,5 +457,5 @@ async def _mode(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner
 
 
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "earn_federation", "runner": lifecycle_earn_federation},
+    {"name": "earn_federation", "makes": True, "runner": lifecycle_earn_federation},
 ]

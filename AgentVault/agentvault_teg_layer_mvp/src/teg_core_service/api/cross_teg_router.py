@@ -17,6 +17,7 @@ from typing import Dict, Any, Optional, Set
 from fastapi import APIRouter, Depends, HTTPException, status, Header, Request, Security
 from fastapi.security import APIKeyHeader
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 # §pass53 PR-3: spec-side declaration of the cross-TEG auth scheme. The
 # handlers extract + validate the Authorization header manually; this
@@ -47,6 +48,7 @@ from ..core.cross_teg import (
     TransferStatus
 )
 from ..core.cross_teg.client import CrossTEGClientFactory
+from ..core.cross_teg.coordinator import NOT_CONFIRMED
 from ..core.cross_teg.partner_cache import (
     set_partner_in_redis,
     delete_partners_in_redis,
@@ -485,6 +487,12 @@ async def initiate_cross_teg_transfer(
     # this same source agent answers here.
     _done = _completed_as_source(db, request)
     if _done is not None:
+        # 89-HC: a debit alone does not finish a transfer. One the paid TEG has not confirmed is carried out first.
+        from ..database.models import CrossTEGTransfer as _Row
+        _open = db.query(_Row.phase).filter(_Row.transfer_id == request.transfer_id).scalar() == "commit"
+        db.close()   # 89-HD: the paid TEG is asked with no connection held here
+        if _open and not await transaction_coordinator.confirm(request.transfer_id):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=NOT_CONFIRMED)
         return _done
 
     # Phase 8 (2026-04-27): refuse cross-TEG transfers when sender or recipient
@@ -523,6 +531,7 @@ async def initiate_cross_teg_transfer(
     # locks the sender's funds. Its address (target_teg_url) is only the address of this transfer's dials.
     await _require_target_partner(request.target_teg_id)
 
+    db.close()   # 89-HD: the paid TEG is asked with no connection held here (the coordinator takes its own for each step)
     try:
         # Use the coordinator for distributed transaction
         response = await transaction_coordinator.coordinate_transfer(request)
@@ -999,6 +1008,26 @@ async def cross_teg_health_check():
         health_status["connected_tegs"] = connected_tegs
     
     return health_status
+
+
+@router.get("/record/{transfer_id}")
+async def get_transfer_record(
+    transfer_id: str,
+    admin_auth: AdminAuth,
+    db: Session = Depends(get_db)
+):
+    """
+    What became of a transfer this TEG started, read from its stored record.
+
+    ``arrived``: the paid side confirmed it. ``on_its_way``: decided and debited here, not confirmed yet. ``open``: not
+    decided and not ended. ``nothing``: ended without a debit. ``no_record``: no record of that id. A transfer is never
+    decided after its end time. Admin access required.
+    """
+    from ..database.models import CrossTEGTransfer as _Row, CrossTEGTransferStatus as _Status
+    from ..core.cross_teg.coordination_store import outcome_of
+    row = db.query(_Row).filter(_Row.transfer_id == transfer_id, _Row.role == "source").one_or_none()
+    return {"transfer_id": transfer_id,
+            "outcome": outcome_of(row, from_before=row is not None and transaction_coordinator.store.is_from_before(row))}
 
 
 @router.get("/config")
@@ -1503,7 +1532,7 @@ from ..database.crud import SystemConfigCRUD as _SystemConfigCRUD, AgentCRUD as 
 from sqlalchemy import select as _select, text as _text
 
 
-_CROSS_REG_FEE_RATE = _Decimal("0.5")  # percent — matches accept_transfer
+from ..core.cross_teg.fee_rule import cross_registry_fee as _cross_registry_fee   # the one cross-registry fee rule (accept_transfer reads it too)
 
 
 # §2026-06-17 — deterministic DISTINCT id for the cross-TEG RECEIVE (credit) leg.
@@ -1691,7 +1720,7 @@ async def credit_async(
     if amount <= 0:
         raise HTTPException(400, "Amount must be positive")
 
-    fee_amount = (amount * _CROSS_REG_FEE_RATE / _Decimal("100")).quantize(_Decimal("0.000001"))
+    fee_amount = _cross_registry_fee(amount)
     credited_amount = amount - fee_amount
 
     # Phase 8 (2026-05-04): async session + cancel-safe rollback (mirrors Vector C).
@@ -1817,7 +1846,7 @@ def _parse_bulk_credit_payload(transfers):
                 results[i] = {"transfer_id": tid, "status": "error",
                               "error": "amount must be positive"}
                 continue
-            fee = (amt * _CROSS_REG_FEE_RATE / _Decimal("100")).quantize(_Decimal("0.000001"))
+            fee = _cross_registry_fee(amt)
             credit = amt - fee
             parsed.append((i, tid, sd, rd, amt, fee, credit, t))
         except Exception as e:
@@ -2362,7 +2391,7 @@ async def reverse_async(
                 logger.warning(f"[CrossTEG/reverse-async] {transfer_id}: the request names receiver={asked_receiver} "
                                f"amount={asked_amount}; the stored credit is receiver={receiver_did} amount={amount}, "
                                "which is what is reversed")
-            fee_amount = (amount * _CROSS_REG_FEE_RATE / _Decimal("100")).quantize(_Decimal("0.000001"))
+            fee_amount = _cross_registry_fee(amount)
             credited_amount = amount - fee_amount
 
             profile = await lock_profile_async(session, receiver_did)

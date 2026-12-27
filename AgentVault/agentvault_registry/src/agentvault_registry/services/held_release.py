@@ -170,7 +170,7 @@ async def _not_paid(release: Release, c: dict, told: Told, found: Found, actor: 
     db, cid, seq = release.db, c["id"], release.seq
     cs.refuse_mirrored(c)
     await release.take_back(NOT_PAID, told, found, actor, lambda: escrow.escrow_deposit(
-        c["client_did"], found.staged, cs.sent_on(cid, seq, told.claim).back, reason="contract_escrow"))
+        c["client_did"], found.staged, cs.sent_on(cid, seq, told.claim).back, reason="contract_escrow", returns_stage=True))
     at = await cs.lock_contract(db, cid)
     if seq not in at.held or (await _read(db, cid, seq)).claim != told.claim:
         cs.refuse(f"{release.which} has ended in the meantime.")

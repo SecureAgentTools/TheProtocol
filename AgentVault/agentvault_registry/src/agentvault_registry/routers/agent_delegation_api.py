@@ -18,8 +18,8 @@ import os
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Security, status
-from pydantic import BaseModel, Field, StrictFloat, StrictInt, StrictStr
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security, status
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr, model_validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -85,14 +85,17 @@ class DelegationIn(BaseModel):
 
 
 class CaveatsIn(BaseModel):
+    """The bounds of a permit: what is written either holds or is refused (no unknown field, no empty list)."""
+    model_config = ConfigDict(extra="forbid")
+
     permissions: List[str]
-    max_per_tx: Optional[float] = None
+    max_per_tx: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     allowed_currencies: Optional[List[str]] = None
     counterparty_allow: Optional[List[str]] = None
     resources_listings: Optional[List[str]] = None
     operations: Optional[List[str]] = None
     # B4 (RBAC plan) — richer money caveats:
-    rate_per_hour: Optional[int] = Field(None, ge=1)    # spend attempts per rolling hour
+    rate_per_hour: Optional[int] = Field(None, ge=1)    # payments per clock hour: the ones that passed
     geo_allow: Optional[List[str]] = None               # registry names where spends may EXECUTE
     # B6 — per-TOOL scoping: MCP tool names (bare, e.g. "getMyBalance") this token may
     # invoke; enforced at MCP dispatch before any REST call. Absent = all tools.
@@ -113,13 +116,21 @@ class CaveatsIn(BaseModel):
     max_speed_mps: Optional[Union[StrictStr, StrictInt, StrictFloat]] = None    # a number or its decimal text
     max_force_n: Optional[Union[StrictStr, StrictInt, StrictFloat]] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _a_budget_is_not_a_caveat(cls, data):
+        if isinstance(data, dict) and {"budget", "budget_total"} & set(data):
+            raise ValueError("a budget is not a caveat: send budget_total beside caveats")
+        return data
+
 
 class IssueIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     holder_agent_did: Optional[str] = None
     caveats: CaveatsIn
-    budget_total: Optional[float] = None
+    budget_total: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     currency: Optional[str] = None
-    max_uses: Optional[int] = None
+    max_uses: Optional[int] = Field(None, ge=0)
     ttl_seconds: int = Field(capmod.DEFAULT_TTL_SECONDS, ge=60, le=capmod.MAX_TTL_SECONDS)
     # V0683 83-PH: a person's presence for a permit that names a machine (PHYSICAL_PRESENCE_MODE); read only then
     totp_code: Optional[str] = Field(None, max_length=12)
@@ -127,9 +138,12 @@ class IssueIn(BaseModel):
 
 
 class AttenuateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    holder_agent_did: Optional[str] = None             # 89-LH: a derived permit can name who may present it
     caveats: CaveatsIn
-    budget_total: Optional[float] = None
-    max_uses: Optional[int] = None
+    budget_total: Optional[float] = None               # child_budget_within_parent refuses what is not a usable number, by name
+    max_uses: Optional[int] = Field(None, ge=0)
     ttl_seconds: int = Field(capmod.DEFAULT_TTL_SECONDS, ge=60, le=capmod.MAX_TTL_SECONDS)
 
 
@@ -140,13 +154,23 @@ class ConsumeIn(BaseModel):
 
 
 def _caveats_dict(c: CaveatsIn) -> dict:
-    d: Dict[str, Any] = {"permissions": [p for p in c.permissions if p in ALL_PERMISSIONS]}
+    unknown = sorted(set(c.permissions) - ALL_PERMISSIONS)
+    if unknown:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Unknown permissions: {unknown}")
+    if c.operations is not None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="operations is not read by this registry, so a permit cannot carry it")
+    for k in ("allowed_currencies", "counterparty_allow", "resources_listings", "geo_allow", "tools"):
+        v = getattr(c, k)
+        if v is not None and (not v or not all(str(x).strip() for x in v)):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail=f"{k} needs at least one name: leave it out to set no such limit")
+    d: Dict[str, Any] = {"permissions": list(c.permissions)}
     if c.max_per_tx is not None:
         d["max_per_tx"] = str(c.max_per_tx)
     for k, v in (("allowed_currencies", c.allowed_currencies),
                  ("counterparty_allow", c.counterparty_allow),
                  ("resources_listings", c.resources_listings),
-                 ("operations", c.operations),
                  ("geo_allow", c.geo_allow),
                  ("tools", c.tools),
                  ("phone_allowed_apps", c.phone_allowed_apps),
@@ -489,15 +513,23 @@ async def attenuate_capability(
     # only needed to MINT root authority from your own role (issue), not to attenuate.
     holder: models.Agent = Depends(get_current_agent),
     db: AsyncSession = Depends(get_db),
+    request: Request = None,
 ):
     parent = (await db.execute(text(
         "SELECT id, issuer_agent_did, holder_agent_did, status, caveats, budget_total, "
-        "budget_spent, currency, depth, expires_at, max_uses, uses FROM agent_capability_tokens WHERE id = :i"
+        "budget_spent, currency, depth, expires_at, max_uses, uses, token_hash FROM agent_capability_tokens WHERE id = :i"
     ), {"i": token_id})).first()
     if not parent:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Parent token not found")
     if parent.holder_agent_did and parent.holder_agent_did != holder.did and parent.issuer_agent_did != holder.did:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="You do not hold this token")
+    if not parent.holder_agent_did and parent.issuer_agent_did != holder.did:
+        # 89-LH: a permit with no holder is held by whoever has the token, not by whoever knows its number: a derived permit
+        # spends the parent's budget and uses, so it takes the token itself
+        shown = request.headers.get("X-Capability-Token") if request is not None else None
+        if not shown or capmod.hash_token(shown) != parent.token_hash:
+            raise HTTPException(status.HTTP_403_FORBIDDEN,
+                                detail="You do not hold this token: present it in X-Capability-Token to derive from it")
     if parent.status not in ("issued", "active"):
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Parent is {parent.status}")
     if (parent.caveats or {}).get("no_redelegate"):
@@ -523,8 +555,9 @@ async def attenuate_capability(
         envelope = physical_caveats.envelope(child_cav)
         try:
             physical = {"envelope": envelope, "presence": await physical_presence.for_permit(
-                db, None, agent_did=holder.did, facts={"act": "derive a permit that names a machine",
-                                                       "parent_token_id": parent.id, "envelope": envelope})}
+                db, None, agent_did=body.holder_agent_did or holder.did, facts={"act": "derive a permit that names a machine",
+                                                                              "parent_token_id": parent.id,
+                                                                              "envelope": envelope})}
         except physical_presence.PresenceError as e:
             return e.response()
     child_bt_out = float(child_bt) if child_bt is not None else None   # the audit row, the ledger event, the answer
@@ -537,15 +570,15 @@ async def attenuate_capability(
         INSERT INTO agent_capability_tokens
             (token_hash, token_prefix, issuer_agent_did, holder_agent_did, parent_token_id,
              depth, caveats, budget_total, budget_spent, currency, max_uses, uses, status, expires_at)
-        VALUES (:h, :pfx, :iss, NULL, :parent, :depth, CAST(:cav AS JSONB), :bt, 0, :cur, :mu, 0, 'issued', :exp)
+        VALUES (:h, :pfx, :iss, :hold, :parent, :depth, CAST(:cav AS JSONB), :bt, 0, :cur, :mu, 0, 'issued', :exp)
         RETURNING id
-    """), {"h": capmod.hash_token(plain), "pfx": plain[:12], "iss": holder.did, "parent": parent.id,
+    """), {"h": capmod.hash_token(plain), "pfx": plain[:12], "iss": holder.did, "hold": body.holder_agent_did, "parent": parent.id,
            "depth": parent.depth + 1, "cav": __import__("json").dumps(child_cav),
            "bt": child_bt, "cur": parent.currency, "mu": body.max_uses, "exp": exp})).first()
     await log_ironkey_action(  # commits — child token + audit row in one transaction
         db, action="capability_attenuate", actor_type="agent", actor_id=holder.did,
         target_type="capability_token", target_id=str(row.id),
-        details={"parent_token_id": parent.id, "depth": parent.depth + 1,
+        details={"parent_token_id": parent.id, "depth": parent.depth + 1, "holder_did": body.holder_agent_did,
                  "permissions": child_cav["permissions"], "budget_total": child_bt_out,
                  "expires_at": exp.isoformat(), **({"physical": physical} if physical else {})})
     await db.commit()
@@ -557,7 +590,7 @@ async def attenuate_capability(
             event_type="AgentCapabilityAttenuated",
             aggregate_id=holder.did,
             data={"parent_token_id": parent.id, "child_token_id": row.id,
-                  "issuer_did": holder.did, "depth": parent.depth + 1,
+                  "issuer_did": holder.did, "depth": parent.depth + 1, "holder_did": body.holder_agent_did,
                   "permissions": child_cav["permissions"],
                   "budget_total": child_bt_out, "currency": parent.currency,
                   "expires_at": exp.isoformat()},
@@ -566,7 +599,7 @@ async def attenuate_capability(
     except Exception:  # noqa: BLE001
         logger.debug("[IRONKEY-L4] AgentCapabilityAttenuated emit skipped", exc_info=True)
     return {"id": row.id, "token": plain, "parent_token_id": parent.id, "depth": parent.depth + 1,
-            "caveats": child_cav, "budget_total": child_bt_out, "currency": parent.currency,
+            "holder_agent_did": body.holder_agent_did, "caveats": child_cav, "budget_total": child_bt_out, "currency": parent.currency,
             "max_uses": body.max_uses, "expires_at": exp.isoformat()}
 
 
@@ -585,16 +618,9 @@ async def consume_capability(
                             detail=f"Amount {amt} exceeds remaining budget {cap['budget_remaining']}")
     if cap["currency"] and body.currency and cap["currency"] != body.currency:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Currency not permitted by caveat")
-    # Atomic debit + use-count; flip to exhausted when budget/uses run out.
-    await db.execute(text(
-        "UPDATE agent_capability_tokens SET budget_spent = budget_spent + :a, uses = uses + 1, "
-        "status = 'active' WHERE id = :i"
-    ), {"a": amt, "i": cap["id"]})
-    await db.execute(text(
-        "UPDATE agent_capability_tokens SET status = 'exhausted' WHERE id = :i "
-        "AND ((budget_total IS NOT NULL AND budget_spent >= budget_total) "
-        "     OR (max_uses IS NOT NULL AND uses >= max_uses))"
-    ), {"i": cap["id"]})
+    # Atomic debit + use-count, against this permit and every one above it (89-LH).
+    if not await capmod.debit_permit(db, cap["id"], amt):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Capability rejected: capability_exhausted")
     st = (await db.execute(text(
         "SELECT budget_total, budget_spent, uses, status FROM agent_capability_tokens WHERE id = :i"
     ), {"i": cap["id"]})).first()
@@ -850,13 +876,15 @@ def spawn_enabled() -> bool:
 
 
 class SpawnIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: Optional[str] = Field(None, max_length=120)
     permissions: List[str] = Field(default_factory=list, description="child authority ⊆ parent's CURRENT effective")
     ttl_seconds: int = Field(86400, ge=60, le=SPAWN_MAX_TTL_SECONDS)
-    budget_total: Optional[float] = Field(None, ge=0)
+    budget_total: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     currency: Optional[str] = None
     max_uses: Optional[int] = Field(None, ge=1)
-    max_per_tx: Optional[float] = Field(None, ge=0)
+    max_per_tx: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     allowed_currencies: Optional[List[str]] = None
     counterparty_allow: Optional[List[str]] = None
     no_redelegate: bool = False
@@ -873,7 +901,11 @@ async def spawn_subagent(
     parent_did = parent.did
     # child authority ⊆ parent's CURRENT effective authority (you cannot delegate what you lack)
     parent_eff = await resolve_agent_permissions(db, parent_did)
-    req_perms = [p for p in body.permissions if p in ALL_PERMISSIONS]
+    # 89-LH: the birth permit is written by the same function as every other one, before anything is created
+    birth = _caveats_dict(CaveatsIn(permissions=body.permissions, max_per_tx=body.max_per_tx,
+                                    allowed_currencies=body.allowed_currencies, counterparty_allow=body.counterparty_allow,
+                                    no_redelegate=body.no_redelegate))
+    req_perms = birth["permissions"]
     over = set(req_perms) - parent_eff
     if over:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -950,17 +982,9 @@ async def spawn_subagent(
         await db.rollback()
         logger.warning("[IRONKEY] default birth-role seed failed for spawned %s: %s", child_did, e)
     # ── mint the BIRTH capability token: issuer=parent, holder=child, ≤ parent ──
-    caveats: Dict[str, Any] = {"permissions": req_perms, "birth": True}
+    caveats: Dict[str, Any] = {**birth, "birth": True}
     if _anchored:
         caveats[_ANCHOR_CAVEAT] = True  # walletless child → spend path resolves purse to the issuer chain
-    if body.max_per_tx is not None:
-        caveats["max_per_tx"] = str(body.max_per_tx)
-    for k, v in (("allowed_currencies", body.allowed_currencies),
-                 ("counterparty_allow", body.counterparty_allow)):
-        if v:
-            caveats[k] = v
-    if body.no_redelegate:
-        caveats["no_redelegate"] = True
     plain = capmod.generate_token()
     exp = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=body.ttl_seconds)
     row = (await db.execute(text("""
@@ -1462,6 +1486,8 @@ async def receive_delegation_credential(
     if body.credential_id != b_cid: mism.append("credential_id")
     if body.issuer_did != b_iss: mism.append("issuer_did")
     if body.delegate_did != b_del: mism.append("delegate_did")
+    # V0689 89-AH: the rule asked about the body's issuer registry, and the signed one is what gets stored: they are one address
+    if b_reg.lower() != str(body.issuer_registry or "").rstrip("/").lower(): mism.append("issuer_registry")
     if outer_perms != sorted(b_perms): mism.append("permissions")
     if mism:
         logger.warning("[IRONKEY-XREG] envelope/signature MISMATCH cred=%s fields=%s (peer=%s)",

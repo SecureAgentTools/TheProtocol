@@ -41,11 +41,11 @@
       <h4 class="gfo-h">Fleet actions <span class="gfo-badge-fleet">FLEET</span></h4>
       <div class="gfo-canary">
         <span class="gfo-canary-k">Canaries</span>
-        <span class="gfo-canary-v" :class="canaryPaused ? 'gfo-warn' : 'gfo-ok'">
-          {{ canary ? (canaryPaused ? 'PAUSED' : 'running') : 'n/a' }}
+        <span class="gfo-canary-v" :class="canaryUnread ? 'gfo-warn' : canaryPaused ? 'gfo-warn' : 'gfo-ok'">
+          {{ canaryUnread ? t('common.readFailed.label') : canary ? (canaryPaused ? 'PAUSED' : 'running') : 'n/a' }}
         </span>
-        <button v-if="canary && !canaryPaused" class="gfo-btn" type="button" :disabled="!!busyAction" @click="$emit('fleet-action', 'canary_pause')">Pause all</button>
-        <button v-if="canary && canaryPaused" class="gfo-btn gfo-btn--go" type="button" :disabled="!!busyAction" @click="$emit('fleet-action', 'canary_resume')">Resume</button>
+        <button v-if="canary && !canaryUnread && !canaryPaused" class="gfo-btn" type="button" :disabled="!!busyAction" @click="$emit('fleet-action', 'canary_pause')">Pause all</button>
+        <button v-if="canary && !canaryUnread && canaryPaused" class="gfo-btn gfo-btn--go" type="button" :disabled="!!busyAction" @click="$emit('fleet-action', 'canary_resume')">Resume</button>
       </div>
       <div class="gfo-canary">
         <span class="gfo-canary-k">Federation sync</span>
@@ -84,6 +84,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useI18n } from '@/composables/useI18n'
 import type { DirectoryEntry, FleetProbe, RegistryDirectory } from '@/services/api/command'
 
 const props = defineProps<{
@@ -93,6 +94,8 @@ const props = defineProps<{
   busyAction: string | null
 }>()
 defineEmits<{ (e: 'select', entry: DirectoryEntry): void; (e: 'fleet-action', id: string): void }>()
+
+const { t } = useI18n()
 
 const q = ref('')
 const match = (e: DirectoryEntry) => {
@@ -106,6 +109,8 @@ const frames = computed(() =>
 const ops = computed(() => regs.value.filter(e => !e.tier.endsWith('mainframe')).sort((a, b) => a.name.localeCompare(b.name)))
 
 const canaryPaused = computed(() => !!(props.canary?.paused ?? props.canary?.fleet_paused))
+// order 89-AN: fleet_paused is null when the flag could not be read, which is neither paused nor running
+const canaryUnread = computed(() => !!props.canary && props.canary.paused === undefined && props.canary.fleet_paused === null)
 
 const dotClass = (key: string) => {
   const h = props.fleet[key]?.health

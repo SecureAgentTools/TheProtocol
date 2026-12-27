@@ -117,7 +117,7 @@ class AuthzClient:
         meta-permission; `permissions` must be ⊆ your CURRENT authority).
 
         `caveats` merges extra caveat fields (max_per_tx, allowed_currencies,
-        counterparty_allow, operations, no_redelegate, phone_* …).
+        counterparty_allow, no_redelegate, phone_* …).
         `ttl_seconds` 60..86400 (server default 900). The response's `token`
         is shown ONCE — store it; only the hash persists server-side.
         """
@@ -147,12 +147,18 @@ class AuthzClient:
         max_uses: Optional[int] = None,
         ttl_seconds: Optional[int] = None,
         caveats: Optional[Dict[str, Any]] = None,
+        holder_agent_did: Optional[str] = None,
+        parent_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Derive a strictly-weaker CHILD token from a token you hold (or issued).
         Attenuation rides the TOKEN, not your role — no meta-permission needed;
         the child can never exceed the parent (denied if the parent set
         `no_redelegate`, or past the max chain depth of 3).
+
+        `parent_token` is the parent's plain token. A parent that names no
+        holder is held by whoever has the token, so deriving from one you did
+        not issue takes it. `holder_agent_did` names who holds the child.
         """
         body: Dict[str, Any] = {"caveats": self._caveats(permissions, caveats)}
         if budget_total is not None:
@@ -161,9 +167,14 @@ class AuthzClient:
             body["max_uses"] = max_uses
         if ttl_seconds is not None:
             body["ttl_seconds"] = ttl_seconds
+        if holder_agent_did is not None:
+            body["holder_agent_did"] = holder_agent_did
+        headers = self._auth(agent_jwt)
+        if parent_token is not None:
+            headers.update(self.capability_headers(parent_token))
         resp = await self._get_client().post(
             f"{self.base}/api/v1/agents/capabilities/{token_id}/attenuate",
-            json=body, headers=self._auth(agent_jwt),
+            json=body, headers=headers,
         )
         return self._ok(resp)
 

@@ -324,11 +324,16 @@ async def docker_registry_token(
                 detail="Invalid credentials",
             )
 
-        # Check operator lifecycle status
-        if app_record.status != "approved" or app_record.revoked_at is not None:
+        # Check operator lifecycle status. 89-OP: a torn-down operator's token stops here too. Only a token issued
+        # after the teardown passes: a new set-up mints one and asks the image registry with it before it clears
+        # the teardown mark (services/cloud_setup.mark_started)
+        torn_at, issued_at = app_record.cloud_torn_down_at, app_record.docker_pull_token_issued_at
+        outlived = torn_at is not None and (issued_at is None or issued_at <= torn_at)
+        if app_record.status != "approved" or app_record.revoked_at is not None or outlived:
             logger.warning(
                 f"Docker token auth: operator {username} denied "
-                f"(status={app_record.status}, revoked={app_record.revoked_at is not None})"
+                f"(status={app_record.status}, revoked={app_record.revoked_at is not None}, "
+                f"token_older_than_teardown={outlived})"
             )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

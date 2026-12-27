@@ -175,10 +175,12 @@ def test_a_held_answer_after_an_attempt_that_may_have_reached_the_teg_is_unknown
     assert teg.posts == ["/cross-teg/transfer", "/cross-teg/transfer"]
 
 
-def test_control_the_two_phase_rails_outage_answer_is_unchanged(rail):
+def test_control_the_two_phase_rails_outage_answer_says_that_it_is_not_known(rail):
+    # V0689 89-NT: a 5xx can follow a commit, so the outage answer names the transfer and says that nobody knows yet
     out, teg = rail([(500, DOWN), (500, DOWN)])
     assert isinstance(out, HTTPException) and out.status_code == 503, out
-    assert out.detail == "Cross-registry transfer service unavailable"
+    assert out.detail.startswith(f"Cross-registry transfer service unavailable {po.OUTCOME_UNKNOWN}:"), out.detail
+    assert "transfer_id=" in out.detail and po.NO_FUNDS_MOVED not in out.detail, out.detail
     assert po.error_moved_nothing(out.status_code, out.detail) is False
 
 
@@ -224,13 +226,15 @@ def test_control_a_local_transfer_keeps_its_held_answer():
     assert e.value.detail == f"{HELD['message']} {po.NO_FUNDS_MOVED}"
 
 
-@pytest.mark.parametrize("status,detail,held", [
-    (423, f"{HELD['message']} {po.NO_FUNDS_MOVED}", True),       # what the cross-registry route answers a held sender
-    (503, "Cross-registry transfer service unavailable", False),
+@pytest.mark.parametrize("status,detail,raised", [
+    (423, f"{HELD['message']} {po.NO_FUNDS_MOVED}", "SettlementHeld"),       # what the cross-registry route answers a held sender
+    (503, "Cross-registry transfer service unavailable", "SettlementNotKnown"),      # V0689 89-NE: this proves nothing
+    (400, f"Transfer refused {po.NO_FUNDS_MOVED}", None),
 ])
-def test_the_a2a_settle_to_a_payee_elsewhere_reads_the_routes_answer(monkeypatch, status, detail, held):
-    """The A2A settle reaches a payee on another registry through the cross-registry route: only its 423 puts the token
-    back (SettlementHeld); any other failure is a failed settlement (None)."""
+def test_the_a2a_settle_to_a_payee_elsewhere_reads_the_routes_answer(monkeypatch, status, detail, raised):
+    """The A2A settle reaches a payee on another registry through the cross-registry route: its 423 puts the token back
+    (SettlementHeld), an answer that proves nothing keeps it settling (SettlementNotKnown), a proven refusal is a failed
+    settlement (None)."""
     posted = []
 
     class _Client:
@@ -248,10 +252,10 @@ def test_the_a2a_settle_to_a_payee_elsewhere_reads_the_routes_answer(monkeypatch
     async def go():
         return await a2a._settle_via_transfer("jwt", RECEIVER, a2a.Decimal("1.5"), _Db(), idempotency_key="a2a-k1")
 
-    if held:
-        with pytest.raises(a2a.SettlementHeld) as e:
+    if raised:
+        with pytest.raises(getattr(a2a, raised)) as e:
             asyncio.run(go())
-        assert "fh_test1" in str(e.value)
+        assert raised != "SettlementHeld" or "fh_test1" in str(e.value)
     else:
         assert asyncio.run(go()) is None
     assert posted == ["/teg/cross-registry-transfer"]

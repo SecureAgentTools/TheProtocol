@@ -47,9 +47,11 @@ export type SortOrder = 'asc' | 'desc'
 
 /** Projection stats shape from GET /admin/eventstore-stats (cached ~60s). */
 export interface EventStoreStats {
-  total_events: number
-  unique_agents?: number
-  event_counts: Record<string, number>
+  /** null: the Event Store could not be read (then `unread` says so) */
+  total_events: number | null
+  unique_agents?: number | null
+  event_counts: Record<string, number> | null
+  unread?: string[]
   oldest_event?: string | null
   newest_event?: string | null
   [key: string]: any
@@ -113,10 +115,10 @@ class EventStoreAdminService {
   async stats(frame: FrameId = LOCAL_FRAME): Promise<EventStoreStats> {
     try {
       const resp = await apiClient.get('/admin/eventstore-stats', { params: { frame } })
-      return resp.data ?? { total_events: 0, event_counts: {} }
+      return resp.data ?? { total_events: null, event_counts: null, unread: ['event_store'] }
     } catch (err) {
       console.error('Failed to query EventStore stats:', err)
-      return { total_events: 0, event_counts: {} }
+      return { total_events: null, event_counts: null, unread: ['event_store'] }
     }
   }
 

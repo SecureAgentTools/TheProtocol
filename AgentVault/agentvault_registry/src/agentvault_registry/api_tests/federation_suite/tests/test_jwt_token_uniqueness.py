@@ -12,6 +12,7 @@ import json
 import time
 
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
+from agentvault_registry.api_tests.federation_suite import standing_accounts as standing
 from agentvault_registry.api_tests.federation_suite.rig import (
     FederationTestRig, AssertionResult,
 )
@@ -154,13 +155,9 @@ async def test_different_users_different_sub(
             jwt1 = r1.get("access_token")
             sub1 = _decode_jwt(jwt1).get("sub") if jwt1 else None
 
-            # Login as RBAC operator candidate (created by other tests)
-            r2 = await admin.call(
-                "adminGetDeveloperToken",
-                {"email": "rbac_operator_candidate@test.sandbox",
-                 "password": "OperatorCandidate2026!"},
-            )
-            jwt2 = r2.get("access_token")
+            # Login as the standing operator candidate (made on first use)
+            r2 = await standing.sign_in(rig, "rbac_operator_candidate")
+            jwt2 = r2[0] if r2 else None
             sub2 = _decode_jwt(jwt2).get("sub") if jwt2 else None
 
             if not sub1 or not sub2:

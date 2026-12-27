@@ -25,7 +25,7 @@ const row = (key: string, over: Record<string, any> = {}) => ({
   my_role: 'payer', my_parties: [], test: null, relation: null, dispute: null, hold: { state: 'none' }, ...over })
 const page = (items: any[], over: Record<string, any> = {}) => ({ scope: 'mine', items, next_cursor: null, filters: { applied: {}, not_applied: [] }, served: { tests: false }, ...over })
 const refusal = (status: number, detail: string) => Object.assign(new Error(detail), { response: { status, data: { detail } } })
-const mountIt = () => mount(GuildDesk, { global: { stubs: { Icon: true, WorkDetail: { props: ['item'], template: '<div data-testid="stub-detail" />' }, TemplatesTab: { emits: ['minted'], template: '<div data-testid="stub-templates" @click="$emit(\'minted\', { id: \'ctr_9\' })" />' }, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } } } })
+const mountIt = () => mount(GuildDesk, { global: { stubs: { Icon: true, WorkDetail: { props: ['item'], template: '<div data-testid="stub-detail" />' }, ContractPane: { props: ['id'], template: '<div data-testid="stub-contract-pane">{{ id }}</div>' }, TemplatesTab: { emits: ['minted'], template: '<div data-testid="stub-templates" @click="$emit(\'minted\', { id: \'ctr_9\' })" />' }, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } } } })
 const tid = (w: any, id: string) => w.find(`[data-testid="${id}"]`)
 
 
@@ -123,6 +123,17 @@ describe('the Guild board, polished (V0679 79-GP)', () => {
     expect(due('gwo_2').attributes('data-due')).toBe('past')
     expect(due('gwo_3').text()).toBe('in 25 days')
     expect(w.text()).not.toContain('2026-11-29')   // the bare date is gone from the row (it stays in the tooltip)
+  })
+
+  it('89-CS: ended work is never overdue: its deadline is only a date', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-28T21:30:00Z'))
+    h.list = vi.fn(async () => page([row('gwo_1', { deadline: '2026-11-25T21:00:00Z', state: { status: 'settled', phase: 'settled' } }),
+      row('gwo_2', { deadline: '2026-11-25T21:00:00Z', state: { status: 'cancelled', phase: 'ended' } })], { scope: 'board' }))
+    const w = mountIt(); await flushPromises()
+    for (const k of ['gwo_1', 'gwo_2']) {
+      expect(tid(w, `wd-due-${k}`).text()).toBe('2026-11-25')
+      expect(tid(w, `wd-due-${k}`).attributes('data-due') || '').toBe('')
+    }
   })
 
   it('B8: an empty tab says what lands on it and where to go; under filters it says the filters found nothing', async () => {

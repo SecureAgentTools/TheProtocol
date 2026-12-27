@@ -499,7 +499,7 @@ def test_the_resident_refuses_its_lapsed_agent_before_the_host_hears_of_it(mirro
     conv = _mirror_conv(mirror)
     sent = []
 
-    async def _relay(db_, conv_, sender_key, display, kind, body, card, client_ref):
+    async def _relay(db_, conv_, sender_key, display, kind, body, card, client_ref, reply_to_seq=None):
         sent.append(sender_key)
         return {"seq": 2, "host_seq": 2}
 

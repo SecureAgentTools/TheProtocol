@@ -1449,20 +1449,38 @@ async def save_summary(summary: Dict[str, Any]) -> None:
         logger.debug("[fedlicence] summary not shared: %s", exc)
 
 
-async def read_summary() -> Dict[str, Any]:
-    """The last cycle's summary from Redis (any worker), else this worker's own, else a sentence saying there is none."""
+async def _summary_in_redis() -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """(did Redis answer, the last cycle's summary it holds)."""
     try:
         from ..background_tasks.leader import get_redis
         r = await get_redis()
-        raw = await r.get(_SUMMARY_KEY) if r is not None else None
-        if raw:
-            return json.loads(raw.decode() if isinstance(raw, bytes) else raw)
-    except Exception:  # noqa: BLE001
-        pass
-    if _LAST_SUMMARY:
-        return dict(_LAST_SUMMARY)
+        if r is None:
+            return False, None
+        raw = await r.get(_SUMMARY_KEY)
+        return True, json.loads(raw.decode() if isinstance(raw, bytes) else raw) if raw else None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[fedlicence] the last cycle's summary could not be read: %s: %s", type(exc).__name__, exc)
+        return False, None
+
+
+def _no_cycle() -> Dict[str, Any]:
     return {"available": False, "why": "no licence cycle has run in the last two hours (the leader runs one per "
                                        "federation-sync cycle while FEDERATION_LICENCE_MODE is not off)"}
+
+
+async def read_summary() -> Dict[str, Any]:
+    """The last cycle's summary from Redis (any worker), else this worker's own, else a sentence saying there is none."""
+    _answered, found = await _summary_in_redis()
+    return found or dict(_LAST_SUMMARY) or _no_cycle()
+
+
+async def summary_for_status() -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Order 89-AN, for the status page: (the summary, whether Redis could be read). Without Redis only the one this
+    worker kept is known; with none kept there is no answer, not "no cycle has run"."""
+    answered, found = await _summary_in_redis()
+    if answered:
+        return found or dict(_LAST_SUMMARY) or _no_cycle(), True
+    return (dict(_LAST_SUMMARY) or None), False
 
 
 async def own_issued_states(db) -> Dict[str, str]:

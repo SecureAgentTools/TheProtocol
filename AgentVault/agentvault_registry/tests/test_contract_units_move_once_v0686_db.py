@@ -500,7 +500,7 @@ async def test_a_relayed_accept_that_is_sent_again_hears_whether_the_units_are_s
 async def test_an_accept_whose_deposit_took_nothing_opens_the_offer_at_once(mk, ledger, accept, ends):
     cid = await _offer(mk)
     ledger.ends["hold"] = [ends]
-    assert "Escrow failed" in await _no(mk, accept, cid, code=402)
+    assert "The client cannot commit units at the moment" in await _no(mk, accept, cid, code=402)      # 89-LH: no reason
     assert await _state(mk, cid) == ("offered", "pending") and ledger.took(cid) == 0
     await _run(mk, accept, cid)
     assert ledger.took(cid) == FULL and await _state(mk, cid) == ("agreed", "pending")

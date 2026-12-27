@@ -9,14 +9,15 @@
 import { apiClient } from './client'
 
 export interface SupplyRegistryRow {
+  // null: not read; `healthy` is null unless both the breach count and the delta were read
   registry_id: string
-  cycles_24h: number
-  breaches_24h: number
-  errors_24h: number
+  cycles_24h: number | null
+  breaches_24h: number | null
+  errors_24h: number | null
   last_delta: number | null
   net_supply: number | null
   total_circulating: number | null
-  healthy: boolean
+  healthy: boolean | null
 }
 
 export interface SupplyAuditLive {
@@ -31,33 +32,36 @@ export interface SupplyAuditLive {
 }
 
 export interface SupplyLocalCycle {
+  // the figures are null until this process has audited once
   status: string | null
-  delta: string
-  net_supply: string
-  total_circulating: string
-  tokens_issued: string
-  tokens_destroyed: string
-  tokens_fees: string
+  delta: string | null
+  net_supply: string | null
+  total_circulating: string | null
+  tokens_issued: string | null
+  tokens_destroyed: string | null
+  tokens_fees: string | null
   last_audit_iso: string | null
   consecutive_failures: number
 }
 
 export interface SupplyStatusResponse {
+  // null: that part could not be read, and `unread` names the place
   summary: {
-    cycles_24h: number
-    breaches_24h: number
-    errors_24h: number
-    registries_reporting: number
+    cycles_24h: number | null
+    breaches_24h: number | null
+    errors_24h: number | null
+    registries_reporting: number | null
     live_status: string | null
     live_delta: string | number | null
     live_net_supply: string | number | null
     live_total_circulating: string | number | null
   }
-  errors_by_reason: Record<string, number>
-  per_registry: SupplyRegistryRow[]
+  errors_by_reason: Record<string, number> | null
+  per_registry: SupplyRegistryRow[] | null
   live_audit: SupplyAuditLive | null
   local_last_cycle: SupplyLocalCycle
   snapshot_iso: string
+  unread?: string[]
 }
 
 export interface SupplyBreachEvent {
@@ -76,8 +80,9 @@ export interface SupplyBreachEvent {
 }
 
 export interface SupplyEventsResponse {
-  events: SupplyBreachEvent[]
-  total_returned: number
+  events: SupplyBreachEvent[] | null   // null: the store did not answer
+  total_returned: number | null
+  unread?: string[]
   filters_applied: { limit: number }
 }
 

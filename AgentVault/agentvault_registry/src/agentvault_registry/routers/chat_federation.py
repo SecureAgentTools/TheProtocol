@@ -137,7 +137,10 @@ async def deliver(
             raise HTTPException(status_code=500, detail="event could not be applied")
         if not res.get("duplicate"):
             try:
-                await fev.announce(db, res["conversation_id"], {**(envelope.get("event") or {}), "action": res.get("action")},
+                said = {**(envelope.get("event") or {}), "action": res.get("action")}
+                if res.get("card"):
+                    said["type"] = "card"        # V0689 89-OC: a card moved, which is no new line for anybody
+                await fev.announce(db, res["conversation_id"], said,
                                    message_id=res.get("message_id"))
             except Exception:  # noqa: BLE001 — a missed live push costs a reader a refresh, never the change
                 logger.warning("[CHATFED] the live push of an event failed", exc_info=True)
@@ -173,6 +176,12 @@ async def deliver(
         sender_key = cs.principal_key(out.get("sender_ptype") or "remote", out.get("sender_local") or "")
         conv = await cs._get_conversation(db, out["conversation_id"])
         recipients = await cs.recipients_snapshot(db, conv, _KeyOnly(sender_key))
+        if str(m_in.get("client_ref") or "").startswith(("gstep-", "cstep-")):      # V0689 89-OC: a step's line carries its card
+            line = await db.get(cs.ChatMessage, out.get("message_id"))
+            if line is not None and cs.is_step_line(line):
+                payload["reply_to"] = line.reply_to
+                payload["step"] = True
+                payload["cards"] = await cs.cards_beside(db, conv, line, "")
         # V0677 77-L1: under the copy's own kind. A copied room line was delivered as "dm", so live_wakes woke every on-call
         # agent here with every line of the room and notice_type_for made each one a direct-message notice
         cs.deliver(
@@ -350,6 +359,7 @@ class RelaySend(BaseModel):
     body: Optional[str] = Field(None, max_length=8192)
     card: Optional[Dict[str, Any]] = None
     client_ref: str = Field(..., min_length=8, max_length=64)
+    reply_to_seq: Optional[int] = Field(None, ge=1, description="The HOST's number of the line this one answers")   # V0689 89-CL
     # Batch B P4: an agent sender's home's word for its mTLS identity ({enrolled, revoked_at}), asked in a room that wants it
     sender_mtls: Optional[Dict[str, Any]] = None
     # V0670 70-C9: the public identity the sender's own home states for a person sender (their flare); kept on their seat only
@@ -459,7 +469,7 @@ async def relay_send(
         card = await fed.take_relayed_file(db, conv, req.sender_key, sender_base, req.card) if req.kind == "card" else req.card
         msg, duplicate = await cs.insert_remote_message(
             db, conv, part, req.sender_key, req.sender_display,
-            req.kind, req.body, card, req.client_ref, before_commit=_queue)
+            req.kind, req.body, card, req.client_ref, before_commit=_queue, reply_to_seq=req.reply_to_seq)
     except cs.ChatError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
     del actor

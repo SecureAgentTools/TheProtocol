@@ -65,6 +65,11 @@ async def _mirror_to_redis(entry: Dict[str, Any]) -> None:
         logger.debug(f"[OPA-SHADOW] redis mirror failed (non-fatal): {exc!r}")
 
 
+def mirrored() -> bool:
+    """Whether decisions are mirrored to Redis (OPA_DECISION_REDIS): when not, each worker's own window is all there is."""
+    return _REDIS_ENABLED
+
+
 async def redis_decisions(limit: int = 200) -> Optional[list]:
     """Fleet-wide (all-worker) view, newest-first. None when Redis is unavailable so the caller
     can fall back to the local ring and SAY SO rather than silently show a partial window."""
@@ -390,5 +395,9 @@ async def fleet_stats() -> Dict[str, Any]:
     console never presents a one-worker sample as the whole picture."""
     items = await redis_decisions(_RING_MAX)
     if items is None:
-        out = stats_for(list(_RING)); out["scope"] = "worker-local"; return out
+        out = stats_for(list(_RING)); out["scope"] = "worker-local"
+        # order 89-AN: the fleet's window could not be read and this worker holds nothing: no figure was read at all
+        if mirrored() and not _RING:
+            out.update(retained=None, mismatches=None, opa_errors=None)
+        return out
     out = stats_for(items); out["scope"] = "fleet"; return out

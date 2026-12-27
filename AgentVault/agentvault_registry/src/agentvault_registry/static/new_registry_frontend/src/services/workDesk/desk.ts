@@ -134,6 +134,9 @@ export function kindChipsShown(tab: DeskTab): boolean {
   return tab !== 'board' && !tabQuery(tab).kind
 }
 
+/** V0689 89-CS: work in these phases is over, so its deadline is only a date: nobody is late with it any more. */
+export const DONE_PHASES = ['settled', 'ended']
+
 export type DueKind = 'in_min' | 'in_h' | 'in_d1' | 'in_d' | 'over_min' | 'over_h' | 'over_d1' | 'over_d'
 export interface DueWords { kind: DueKind; n: number; mark: 'soon' | 'past' | null; at: string }
 

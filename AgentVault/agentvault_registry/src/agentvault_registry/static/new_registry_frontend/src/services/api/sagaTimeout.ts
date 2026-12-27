@@ -10,12 +10,12 @@ import { apiClient } from './client'
 
 export interface SagaRegistryRow {
   registry_id: string
-  settlement_cycles_24h: number
-  cross_frame_cycles_24h: number
-  settlements_timed_out_24h: number
-  cross_frame_refunded_24h: number
-  errors_24h: number
-  pending_now: number
+  settlement_cycles_24h: number | null
+  cross_frame_cycles_24h: number | null
+  settlements_timed_out_24h: number | null
+  cross_frame_refunded_24h: number | null
+  errors_24h: number | null
+  pending_now: number | null
 }
 
 export interface FramePairCell {
@@ -38,17 +38,19 @@ export interface PendingSettlement {
 
 export interface SagaStatusResponse {
   summary: {
-    settlements_timed_out_24h: number
-    cross_frame_refunded_24h: number
-    pending_now: number
-    errors_24h: number
-    settlement_cycles_24h: number
-    cross_frame_cycles_24h: number
+    settlements_timed_out_24h: number | null
+    cross_frame_refunded_24h: number | null
+    pending_now: number | null
+    errors_24h: number | null
+    settlement_cycles_24h: number | null
+    cross_frame_cycles_24h: number | null
   }
-  per_registry: SagaRegistryRow[]
-  frame_pair_matrix: FramePairCell[]
-  pending_settlements: PendingSettlement[]
+  per_registry: SagaRegistryRow[] | null
+  frame_pair_matrix: FramePairCell[] | null
+  pending_settlements: PendingSettlement[] | null
   snapshot_iso: string
+  /** what the route could not read; absent when it read everything (core/unread.py) */
+  unread?: string[]
 }
 
 export type SagaAction = 'settlement' | 'cross_frame'
@@ -70,14 +72,16 @@ export interface SagaEvent {
 }
 
 export interface SagaEventsResponse {
-  events: SagaEvent[]
-  total_returned: number
+  events: SagaEvent[] | null
+  total_returned: number | null
   filters_applied: {
     action: string | null
     source_frame: string | null
     target_frame: string | null
     limit: number
   }
+  /** what the route could not read; absent when it read everything (core/unread.py) */
+  unread?: string[]
 }
 
 export async function getSagaStatus(): Promise<SagaStatusResponse> {

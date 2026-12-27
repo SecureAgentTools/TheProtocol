@@ -290,5 +290,5 @@ async def lifecycle_earn_support_played(rpc: Any, parse: Any, bag: Any, outcomes
 
 
 LIFECYCLES: List[Dict[str, Any]] = [
-    {"name": "earn_support_played_v0652", "runner": lifecycle_earn_support_played},
+    {"name": "earn_support_played_v0652", "makes": True, "runner": lifecycle_earn_support_played},
 ]

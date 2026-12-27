@@ -54,6 +54,7 @@ EMITTER = os.path.join(TEG_SRC, "teg_core_service", "event_emitter.py")
 DECISIONS = {
     "LedgerBalanceChanged":        ("code_forced", "L2 balance outbox; TEG-native. Force-allowed at import AND after every policy fetch (§pass73.3.20) because the fetch replaces the cache wholesale. NOTE: no policy row exists in prod or sandbox -- the in-code comment claiming a 'belt+suspenders' row is wrong."),
     "CrossTEGStaleSwept":          ("policy_row", "mig 0057; live-verified allow on prod TEG."),
+    "CrossTEGCoordinationCommitResumed": ("policy_row", "mig 0057 (emit_from_teg, skip_in_projection); sweeper.py's repeat of open commits (V0689 89-HC)."),
     "NegativeEscrowLockClamped":   ("policy_row", "escrow lock reconciler; row present in prod."),
     "TokensTransferred":           ("denied", "DELIBERATE: registry emits it (PART 3). TEG must not, or supply double-counts."),
     "TokensIssued":                ("denied", "DELIBERATE: minting is registry-native via the mint proxy."),

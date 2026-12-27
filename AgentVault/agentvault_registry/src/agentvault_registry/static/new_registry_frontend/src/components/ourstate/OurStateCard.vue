@@ -3,7 +3,7 @@
        here, driven by the pure brain (services/chat/cards.ts). Unknown types
        render the honest fallback row; DEFANGED cards (request-state threads)
        render with their doors suppressed and say why. -->
-  <div class="osc" :class="`osc-${view.type.replace('.', '-')}`" :data-testid="`osc-${view.type}`">
+  <div class="osc" :class="[`osc-${view.type.replace('.', '-')}`, { 'osc-live': liveWorkShown }]" :data-testid="`osc-${view.type}`">
 
     <template v-if="view.type === 'pay.request'">
       <div class="osc-head"><Icon name="mdi:cash" /> {{ t('ourstate.card.payRequest', 'Payment request') }}</div>
@@ -436,40 +436,9 @@
       <p v-if="progress.note" class="osc-memo osc-progress-note">{{ progress.note }}</p>
     </template>
 
-    <!-- V0652 (aa): a Guild order in the room its poster named, kept current by the Guild rail (posted, a bid, awarded,
-         delivered, settled): the order's record, read from the order itself. -->
-    <template v-else-if="guildLive">
-      <div class="osc-head" data-testid="osc-guild-live" data-tour="ourchat-live-card" :data-status="guildLive.status">
-        <Icon name="mdi:briefcase" />
-        <span class="osc-deal-kind">{{ t('ourstate.card.guildOrder', 'Guild order') }}</span>
-        <span class="osc-approval-status osc-guild-status" :data-status="guildLive.status" data-testid="osc-guild-status">
-          · {{ guildStatusWord }}</span>
-      </div>
-      <div class="osc-worktitle">{{ guildLive.title }}</div>
-      <div class="osc-memo osc-guild-facts">
-        <span v-if="guildLive.bounty" class="osc-guild-bounty">{{ guildLive.bounty }} {{ guildLive.currency }}</span>
-        <span v-if="guildLive.modelUsage" class="osc-guild-usage" data-testid="osc-guild-usage"
-          :title="t(MODEL_USAGE_TITLE_KEY, MODEL_USAGE_TITLE)">{{ modelUsageLine(guildLive.modelUsage, tp, appLocale()) }}</span>
-        <span v-if="guildLive.posterName">{{ tp('ourstate.card.guildBy', 'posted by {who}', { who: guildLive.posterName }) }}</span>
-        <span v-if="guildLive.workerName || guildLive.workerDid" data-testid="osc-guild-worker">{{ tp('ourstate.card.guildTo', 'to {who}', {
-          who: guildLive.workerName || shorten(guildLive.workerDid || '') }) }}</span>
-        <span>{{ guildLive.bids === 1 ? t('ourstate.card.guildBidOne', '1 bid')
-          : tp('ourstate.card.guildBids', '{n} bids', { n: guildLive.bids }) }}</span>
-      </div>
-      <AgreedTest v-if="guildLive.acceptance" compact :kind="guildLive.acceptance.kind" :state="guildLive.acceptance.state"
-                  :status="guildLive.status" data-testid="osc-guild-test" />
-      <ol class="osc-stages" :aria-label="t('ourstate.card.guildStages', 'The order so far')">
-        <li v-for="st in guildStageList" :key="st.stage" class="osc-stage" :class="{ on: st.reached }"
-            :data-testid="`osc-stage-${st.stage}`" :title="st.at ? fmtWhen(st.at) : ''">
-          <span class="osc-stage-mark" aria-hidden="true" />
-          <span class="osc-stage-label">{{ stageWord(st.stage) }}</span>
-        </li>
-      </ol>
-      <div class="osc-ref">{{ guildLive.orderId }}</div>
-      <button v-if="guildLive.orderId" type="button" class="osc-btn osc-btn--quiet" data-testid="osc-guild-open"
-              @click="emit('open-work', { kind: 'guild.order', ref: guildLive.orderId })">
-        {{ t('ourstate.card.guildOpen', 'Open the order') }}</button>
-    </template>
+    <!-- V0689 89-OC: an order's or a contract's card, kept current by its rail: where it stands, read from the record itself -->
+    <LiveWorkCard v-else-if="liveWorkShown" :card="card!" :defang="defang" :my-agents="myAgents" :copy="copy" :host-name="hostName"
+                  :answers="answers" @open-work="p => emit('open-work', p)" @answers="emit('answers')" />
 
     <!-- V0652 (ab) — a choice: the question and its options (decided in the pinned panel, by one tap on one option),
          then which option was chosen, by whom, or that none was. -->
@@ -538,7 +507,7 @@
 </template>
 
 <script setup lang="ts">
-import AgreedTest from '@/components/guild/AgreedTest.vue'   // V0677 77-A6
+import LiveWorkCard from '@/components/ourstate/LiveWorkCard.vue'   // V0689 89-OC
 import { appLocale } from '@/services/appLocale'
 import { computed, reactive, ref, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
@@ -547,8 +516,7 @@ import OurStateIdentity from '@/components/ourstate/OurStateIdentity.vue'
 import { cardView, type ChatCard } from '@/services/chat/cards'
 import ApprovalPlanSteps from '@/components/ourstate/ApprovalPlanSteps.vue'   // V0678 77-P4
 import type { PlanBlock } from '@/services/chat/approvalPlans'
-import { guildStages, stepTotals } from '@/services/chat/liveCards'
-import { MODEL_USAGE_TITLE, MODEL_USAGE_TITLE_KEY, modelUsageLine } from '@/services/guild/modelUsage'
+import { stepTotals } from '@/services/chat/liveCards'
 import { OPEN_MAX_CHARS, openedFile, previewHtml, type OpenedFile } from '@/services/chat/filePreview'
 import { useI18n } from '@/composables/useI18n'
 import ChatPicture from '@/components/ourstate/ChatPicture.vue'
@@ -579,6 +547,12 @@ const props = withDefaults(defineProps<{
   liveApproval?: string | null
   /** V0678 77-P4: a plan's live state (GET /chat/approvals/{id}'s plan block), read by the thread */
   livePlan?: PlanBlock | null
+  /** V0689 89-OC, for an order's or a contract's card: the reader's own agents (did to name), whether this thread is a copy of
+   *  another registry's and that registry's name, and the answers under the card. */
+  myAgents?: Record<string, string>
+  copy?: boolean
+  hostName?: string
+  answers?: { count: number; unread: number; expanded: boolean } | null
   /** V0652 (aa): how many times the card was updated in place (0: as posted), and when the last update landed. */
   rev?: number
   updatedAt?: string | null
@@ -588,9 +562,10 @@ const props = withDefaults(defineProps<{
 const payloadOpen = ref(false)
 
 const emit = defineEmits<{
+  (e: 'answers'): void
   (e: 'pay', p: { amount: string; currency: string; memo: string }): void
   (e: 'open-agent', did: string): void
-  (e: 'open-work', p: { kind: 'contract.offer' | 'guild.order'; ref: string }): void
+  (e: 'open-work', p: { kind: 'contract.offer' | 'guild.order' | 'contract'; ref: string }): void
   /* §OURCHAT-ORG — the venue door. The card hands up a SYMBOL; the thread
      opens the existing order ticket with it. No side, no quantity, no order. */
   (e: 'open-trade', p: { symbol: string }): void
@@ -665,7 +640,7 @@ function fmtWhen(iso: string): string {
 
 /* V0652 (aa): cards that live */
 const progress = computed(() => (view.value.type === 'progress' ? view.value : null))
-const guildLive = computed(() => (view.value.type === 'guild.order.live' ? view.value : null))
+const liveWorkShown = computed(() => !!props.card && (view.value.type === 'guild.order.live' || view.value.type === 'contract.live'))
 const ccLive = computed(() => (view.value.type === 'code.change.live' ? view.value : null))
 const ctLive = computed(() => (view.value.type === 'content.change.live' ? view.value : null))
 const cmpReport = computed(() => (view.value.type === 'compliance.report' ? view.value : null))   // V0674 74-RC
@@ -681,20 +656,6 @@ function stepWord(state: string): string {
     done: t('ourstate.card.stepDone', 'done'), failed: t('ourstate.card.stepFailed', 'failed'),
     skipped: t('ourstate.card.stepSkipped', 'skipped') } as Record<string, string>)[state] || state
 }
-const guildStageList = computed(() => (guildLive.value ? guildStages(guildLive.value.events) : []))
-function stageWord(stage: string): string {
-  return ({ posted: t('ourstate.card.stagePosted', 'posted'), bid: t('ourstate.card.stageBid', 'bid'),
-    awarded: t('ourstate.card.stageAwarded', 'awarded'), submitted: t('ourstate.card.stageDelivered', 'delivered'),
-    settled: t('ourstate.card.stageSettled', 'settled') } as Record<string, string>)[stage] || stage
-}
-const guildStatusWord = computed(() => ({
-  open: t('ourstate.card.guildOpenStatus', 'open for bids'), awarded: t('ourstate.card.guildAwarded', 'awarded'),
-  submitted: t('ourstate.card.guildDelivered', 'delivered, waiting for the poster'),
-  settling: t('ourstate.card.guildSettling', 'settling'), settled: t('ourstate.card.guildSettled', 'settled'),
-  disputed: t('ourstate.card.guildDisputed', 'disputed'), resolving: t('ourstate.card.guildResolving', 'resolving'),
-  resolved: t('ourstate.card.guildResolved', 'resolved'), cancelled: t('ourstate.card.guildCancelled', 'cancelled'),
-  expired: t('ourstate.card.guildExpired', 'expired'),
-} as Record<string, string>)[guildLive.value?.status || 'open'] || (guildLive.value?.status ?? ''))
 const updatedWhen = computed(() => (props.updatedAt ? fmtWhen(props.updatedAt) : ''))
 
 const appletValues = reactive<Record<string, any>>({})
@@ -814,6 +775,8 @@ const shorten = (s: string) => !s ? '' : s.length > 18 ? s.slice(0, 8) + '…' +
 
 <style scoped>
 .osc { border: 1px solid var(--border-color, rgba(128,128,128,.25)); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
+/* V0689 89-OC: a card that lives draws its own edge and takes the full column, at most 640 px, whatever its words */
+.osc.osc-live { width: min(640px, 100%); min-width: 0; padding: 0; border: 0; }
 .osc-head { display: inline-flex; align-items: center; gap: 6px; font-size: .78rem; letter-spacing: .04em; text-transform: uppercase; opacity: .75; }
 .osc-amount { font-size: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .osc-memo, .osc-ask { font-size: .9rem; }
@@ -924,18 +887,6 @@ const shorten = (s: string) => !s ? '' : s.length > 18 ? s.slice(0, 8) + '…' +
 .osc-step[data-state='failed'] .osc-step-word { color: var(--warning-color, #f59e0b); }
 .osc-step-note { grid-column: 2 / 4; font-size: .76rem; color: #8b96a5; overflow-wrap: anywhere; }
 .osc-progress-note { color: #c4ccd6; }
-.osc-guild-facts { display: flex; flex-wrap: wrap; gap: 4px 10px; }
-.osc-guild-bounty { font-weight: 600; font-variant-numeric: tabular-nums; }
-.osc-guild-usage { opacity: .8; font-variant-numeric: tabular-nums; }
-.osc-guild-status[data-status='settled'] { color: var(--nc-success, #2fb36d); opacity: 1; }
-.osc-guild-status[data-status='disputed'] { color: var(--warning-color, #f59e0b); opacity: 1; }
-.osc-stages { list-style: none; margin: 4px 0 0; padding: 0; display: flex; gap: 3px; }
-.osc-stage { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-.osc-stage-mark { height: 2px; background: rgba(128, 128, 128, .28); }
-.osc-stage.on .osc-stage-mark { background: var(--nc-primary, #00d2d2); }
-.osc-stage-label { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: .58rem; letter-spacing: .1em;
-  text-transform: uppercase; color: #6b7685; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.osc-stage.on .osc-stage-label { color: #c4ccd6; }
 .osc-btn--quiet { background: none; color: var(--nc-primary, #00d2d2); border: 1px solid var(--nc-border-strong, #343a4d); }
 .osc-live { display: flex; align-items: center; gap: 10px; margin-top: 2px; padding-top: 6px;
   border-top: 1px solid var(--nc-border-subtle, rgba(128, 128, 128, .14)); }

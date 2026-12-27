@@ -11,7 +11,7 @@ This exposes any router with the wrong require_admin_flag(...) gate
 that commander's is_admin=True would otherwise sidestep.
 
 NOTE: idempotent bootstrap — re-running the suite reuses existing
-test devs. Test dev passwords are deterministic + sandbox-only.
+test devs. Their passwords are derived on the tester node (standing_accounts.py).
 """
 from __future__ import annotations
 import asyncio
@@ -33,6 +33,7 @@ def _decode_jwt_sub(jwt: str) -> Optional[int]:
         return None
 
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
+from agentvault_registry.api_tests.federation_suite import standing_accounts as standing
 from agentvault_registry.api_tests.federation_suite.rig import (
     FederationTestRig, AssertionResult, jwt_usable,
 )
@@ -47,8 +48,6 @@ CLUSTER_ENDPOINTS = {
     "admin_platform":    "/api/v1/admin/canary-judge/status",
 }
 ALL_CLUSTERS = list(CLUSTER_ENDPOINTS.keys())
-
-RBAC_PASSWORD = "RbacTestDev2026!"
 
 # Module-level cache: cluster → (dev_id, dev_jwt). Populated lazily.
 # §MCPTEST30 (2026-09-30): this cache lives as long as the gunicorn WORKER, not the run, so its tokens are re-minted
@@ -65,7 +64,7 @@ def _forget(cluster: str) -> None:
 
 
 def _email_for(cluster: str) -> str:
-    return f"rbac_{cluster.replace('admin_', '')}@test.sandbox"
+    return standing.email_for(f"rbac_{cluster.replace('admin_', '')}")
 
 
 def _is_silent_or_error(r):
@@ -107,7 +106,7 @@ async def _ensure_rbac_dev(rig: FederationTestRig, cluster: str) -> tuple[int, s
         try:
             tok = await admin.call(
                 "adminGetDeveloperToken",
-                {"email": email, "password": RBAC_PASSWORD},
+                {"email": email, "password": standing.password_for(email)},
             )
             if isinstance(tok, dict):
                 dev_jwt = tok.get("access_token")
@@ -128,7 +127,7 @@ async def _ensure_rbac_dev(rig: FederationTestRig, cluster: str) -> tuple[int, s
                         "body": {
                             "name": f"RBAC-{cluster.replace('admin_', '')}",
                             "email": email,
-                            "password": RBAC_PASSWORD,
+                            "password": standing.password_for(email),
                         },
                     },
                 )
@@ -138,7 +137,7 @@ async def _ensure_rbac_dev(rig: FederationTestRig, cluster: str) -> tuple[int, s
             # Login post-register and decode dev_id from JWT.
             tok = await admin.call(
                 "adminGetDeveloperToken",
-                {"email": email, "password": RBAC_PASSWORD},
+                {"email": email, "password": standing.password_for(email)},
             )
             if not isinstance(tok, dict) or not tok.get("access_token"):
                 raise RuntimeError(

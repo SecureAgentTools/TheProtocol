@@ -216,6 +216,8 @@ class _ReplicaDB:
             return _Res([])
         if "released_milestones" in q:
             return _Res([self.row])
+        if "FROM contract_replicas" not in q:       # V0689 89-CS: the parties' names and homes, which this registry does not know
+            return _Res([])
         return _Res([{k: self.row[k] for k in ("cid", "home_registry", "client_did", "provider_did", "status", "seq")}])
 
 

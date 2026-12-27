@@ -2,7 +2,7 @@
 Auth 2FA Category Tests with Flow Testing
 
 Tests for two-factor authentication endpoints with complete flow testing.
-IMPORTANT: Always uses auditor@theprotocol.cloud account for 2FA testing!
+IMPORTANT: 2FA is exercised on a person the run makes for itself, never on the run's own account.
 """
 
 import logging
@@ -18,7 +18,8 @@ except ImportError:
     PYOTP_AVAILABLE = False
     logging.warning("pyotp not installed - 2FA TOTP generation will be skipped")
 
-from agentvault_registry.api_tests.base import APITestBase
+from agentvault_registry.api_tests import second_person
+from agentvault_registry.api_tests.base import APITestBase, not_measured_result
 
 logger = logging.getLogger(__name__)
 
@@ -55,9 +56,8 @@ class TestAuth2fa(APITestBase):
     # Store token for cleanup
     _developer_token = None
     
-    # IMPORTANT: Always use auditor account for 2FA to protect main user's settings
-    AUDITOR_EMAIL = "auditor@theprotocol.cloud"
-    AUDITOR_PASSWORD = "AuditorPass123!"
+    # 2FA is exercised on a person the run makes for itself (never on the run's own account), retired in teardown
+    _second = None
     
     async def setup(self):
         """Setup for 2FA testing"""
@@ -75,6 +75,11 @@ class TestAuth2fa(APITestBase):
                 await self.disable_2fa(self._developer_token)
             except Exception as e:
                 logger.warning(f"Failed to disable 2FA during cleanup: {e}")
+        if self._second is not None:
+            left = await second_person.retire(self.base_url, self._second)
+            if left:
+                logger.warning(f"the run's second person was not retired: {left}")
+            self._second = None
     
     async def test_all(
         self,
@@ -101,12 +106,12 @@ class TestAuth2fa(APITestBase):
         """
         Execute complete 2FA management flow.
         
-        IMPORTANT: This flow always uses the auditor@theprotocol.cloud account
+        IMPORTANT: This flow runs on the run's own second person
         to avoid modifying the main user's 2FA settings. It will login as
-        auditor first, then run all 2FA operations with the auditor token.
+        them first, then run all 2FA operations with their token.
         
         Flow sequence:
-        0. Login as auditor → protect main user's 2FA
+        0. Make the second person and log in as them → protect the main user's 2FA
         1. Check 2FA status → verify not enabled
         2. Setup 2FA → get secret and QR code
         3. Generate TOTP code → using pyotp with cleaned secret
@@ -126,41 +131,43 @@ class TestAuth2fa(APITestBase):
         """
         logger.info("="*60)
         logger.info("Starting Auth 2FA Flow Test")
-        logger.info("Note: Using auditor account to protect main user's 2FA settings")
+        logger.info("Note: 2FA runs on the run's own second person")
         logger.info("="*60)
         
         results = []
         flow_success = True
         
         try:
-            # Step 0: Login as auditor to avoid modifying main user's 2FA
-            logger.info("Step 0: Logging in as auditor@theprotocol.cloud...")
+            # Step 0: the run's own second person signs in (2FA is never touched on the run's own account)
+            logger.info("Step 0: Making the run's second person...")
+            self._second, why_none = await second_person.make(self.base_url, developer_token)
+            if self._second is None:
+                results.append({"step": 0, "name": "Login as the second person",
+                                **not_measured_result("POST", "/auth/login", "none", "fixture", why_none)})
+                return {"flow_name": "auth_2fa_complete", "success": False, "results": results,
+                        "total_steps": len(results), "successful_steps": 0, "not_measured_steps": 1,
+                        "error": f"not measured: {why_none}"}
             login_result = await self.test_endpoint(
                 method="POST",
                 path="/auth/login",
                 auth_type="none",
                 body={
-                    "username": self.AUDITOR_EMAIL,
-                    "password": self.AUDITOR_PASSWORD
+                    "username": self._second.email,
+                    "password": self._second.password
                 },
                 is_form_data=True
             )
             
-            if login_result.get("healthy") and login_result.get("responseData"):
-                auditor_token = login_result["responseData"].get("access_token")
-                if auditor_token:
-                    logger.info("✅ Successfully logged in as auditor")
-                    # Use auditor token for all subsequent operations
-                    developer_token = auditor_token
-                    self._developer_token = auditor_token
-                else:
-                    logger.error("❌ Failed to get auditor token")
-                    return {"success": False, "results": results, "error": "Failed to login as auditor"}
-            else:
-                logger.error("❌ Failed to login as auditor")
-                return {"success": False, "results": results, "error": "Failed to login as auditor"}
+            second_token = (login_result.get("responseData") or {}).get("access_token") if login_result.get("healthy") else None
+            if not second_token:
+                logger.error("❌ The second person could not log in")
+                return {"success": False, "results": results, "error": "Failed to login as the second person"}
+            logger.info("✅ Logged in as the second person")
+            # their token for all the following operations
+            developer_token = second_token
+            self._developer_token = second_token
             
-            results.append({"step": 0, "name": "Login as Auditor", **login_result})
+            results.append({"step": 0, "name": "Login as the second person", **login_result})
             
             # Step 1: Check initial 2FA status
             logger.info("Step 1: Checking initial 2FA status...")
@@ -179,12 +186,12 @@ class TestAuth2fa(APITestBase):
             
             # Step 2: Setup 2FA (not enable!)
             logger.info("Step 2: Setting up 2FA...")
-            # Now using auditor account, so use auditor password
+            # the second person's own password
             setup_result = await self.test_endpoint(
                 method="POST",
                 path="/auth/2fa/setup",
                 auth_type="developer",
-                body={"password": self.AUDITOR_PASSWORD},  # Auditor password - safe to use
+                body={"password": self._second.password},
                 developer_token=developer_token
             )
             results.append({"step": 2, "name": "Setup 2FA", **setup_result})
@@ -314,8 +321,8 @@ class TestAuth2fa(APITestBase):
                 path="/auth/login",
                 auth_type="none",
                 body={
-                    "username": self.AUDITOR_EMAIL,
-                    "password": self.AUDITOR_PASSWORD
+                    "username": self._second.email,
+                    "password": self._second.password
                 },
                 is_form_data=True
             )
@@ -408,8 +415,8 @@ class TestAuth2fa(APITestBase):
                     path="/auth/login",
                     auth_type="none",
                     body={
-                        "username": self.AUDITOR_EMAIL,
-                        "password": self.AUDITOR_PASSWORD
+                        "username": self._second.email,
+                        "password": self._second.password
                     },
                     is_form_data=True
                 )
@@ -524,7 +531,7 @@ class TestAuth2fa(APITestBase):
                 path="/auth/2fa/backup-codes",
                 auth_type="developer",
                 body={
-                    "password": self.AUDITOR_PASSWORD,
+                    "password": self._second.password,
                     "current_code": current_code
                 },
                 developer_token=developer_token
@@ -570,7 +577,7 @@ class TestAuth2fa(APITestBase):
                 method="POST",
                 path="/auth/2fa/disable",
                 auth_type="developer",
-                body={"password": self.AUDITOR_PASSWORD},  # Auditor password required
+                body={"password": self._second.password},
                 developer_token=developer_token
             )
             results.append({"step": 14, "name": "Disable 2FA", **disable_result})
@@ -585,7 +592,7 @@ class TestAuth2fa(APITestBase):
                 method="POST",
                 path="/auth/2fa/setup",
                 auth_type="developer",
-                body={"password": self.AUDITOR_PASSWORD},  # Auditor password required
+                body={"password": self._second.password},
                 developer_token=developer_token
             )
             results.append({"step": 15, "name": "Re-setup 2FA", **resetup_result})
@@ -627,7 +634,7 @@ class TestAuth2fa(APITestBase):
                 method="POST",
                 path="/auth/2fa/disable",
                 auth_type="developer",
-                body={"password": self.AUDITOR_PASSWORD},  # Auditor password required
+                body={"password": self._second.password},
                 developer_token=developer_token
             )
             results.append({"step": 16, "name": "Final Disable 2FA", **final_disable_result})
@@ -671,7 +678,7 @@ class TestAuth2fa(APITestBase):
                 method="POST",
                 path="/auth/2fa/disable",
                 auth_type="developer",
-                body={"password": self.AUDITOR_PASSWORD},  # Auditor password required
+                body={"password": self._second.password},
                 developer_token=developer_token
             )
             logger.info("Disabled 2FA during cleanup")

@@ -28,6 +28,8 @@
           </div>
         </div>
 
+        <UnreadNotice :unread="status?.unread" :retry="loadStatus" />
+
         <!-- Top stats -->
         <div class="cwm-stats-row">
           <div class="cwm-stat">
@@ -48,7 +50,7 @@
           <div class="cwm-stat" :class="{ 'cwm-stat--bad': (status?.summary.errors_24h ?? 0) > 0 }">
             <span class="cwm-stat-label">Errors 24h</span>
             <span class="cwm-stat-value">{{ status?.summary.errors_24h ?? '—' }}</span>
-            <span class="cwm-stat-sub">{{ !status ? '—' : (status.summary.errors_24h ?? 0) === 0 ? 'all clean' : 'investigate' }}</span>
+            <span class="cwm-stat-sub">{{ status?.summary.errors_24h == null ? '—' : status.summary.errors_24h === 0 ? 'all clean' : 'investigate' }}</span>
           </div>
         </div>
 
@@ -105,25 +107,26 @@
             <Icon name="mdi:alert" /> {{ statusError }}
             <button class="cwm-btn cwm-btn--ghost" @click="loadStatus">Retry</button>
           </div>
-          <div v-else-if="status && status.per_registry.length === 0" class="cwm-empty cwm-empty--muted">
+          <ReadFailedNotice v-else-if="status && !status.per_registry" dense :retry="loadStatus" />
+          <div v-else-if="status?.per_registry && status.per_registry.length === 0" class="cwm-empty cwm-empty--muted">
             <p>No registries reporting yet — daily cadence; check after first 24h post-deploy.</p>
           </div>
-          <div v-else-if="status" class="cwm-fleet-grid">
+          <div v-else-if="status?.per_registry" class="cwm-fleet-grid">
             <div
               v-for="r in status.per_registry"
               :key="r.registry_id"
               class="cwm-fleet-card"
-              :class="{ 'cwm-fleet-card--warn': r.rings_detected_24h > 0, 'cwm-fleet-card--bad': r.errors_24h > 0 }"
+              :class="{ 'cwm-fleet-card--warn': (r.rings_detected_24h ?? 0) > 0, 'cwm-fleet-card--bad': (r.errors_24h ?? 0) > 0 }"
             >
               <div class="cwm-fleet-card-head">
-                <span class="cwm-fleet-dot" :class="r.errors_24h > 0 ? 'cwm-fleet-dot--bad' : (r.rings_detected_24h > 0 ? 'cwm-fleet-dot--warn' : 'cwm-fleet-dot--ok')"></span>
+                <span class="cwm-fleet-dot" :class="registryDotClass(r)"></span>
                 <span class="cwm-fleet-name">{{ r.registry_id }}</span>
               </div>
               <div class="cwm-fleet-card-body">
-                <div class="cwm-fleet-row"><span class="cwm-fleet-key">cycles 24h</span><span class="cwm-fleet-val">{{ r.cycles_24h }}</span></div>
-                <div class="cwm-fleet-row"><span class="cwm-fleet-key">decay 24h</span><span class="cwm-fleet-val">{{ r.decay_passes_24h }}</span></div>
-                <div class="cwm-fleet-row"><span class="cwm-fleet-key">rings 24h</span><span class="cwm-fleet-val" :class="r.rings_detected_24h > 0 ? 'cwm-text-warn' : ''">{{ r.rings_detected_24h }}</span></div>
-                <div class="cwm-fleet-row"><span class="cwm-fleet-key">errors 24h</span><span class="cwm-fleet-val" :class="r.errors_24h > 0 ? 'cwm-text-bad' : ''">{{ r.errors_24h }}</span></div>
+                <div class="cwm-fleet-row"><span class="cwm-fleet-key">cycles 24h</span><span class="cwm-fleet-val">{{ r.cycles_24h ?? '—' }}</span></div>
+                <div class="cwm-fleet-row"><span class="cwm-fleet-key">decay 24h</span><span class="cwm-fleet-val">{{ r.decay_passes_24h ?? '—' }}</span></div>
+                <div class="cwm-fleet-row"><span class="cwm-fleet-key">rings 24h</span><span class="cwm-fleet-val" :class="(r.rings_detected_24h ?? 0) > 0 ? 'cwm-text-warn' : ''">{{ r.rings_detected_24h ?? '—' }}</span></div>
+                <div class="cwm-fleet-row"><span class="cwm-fleet-key">errors 24h</span><span class="cwm-fleet-val" :class="(r.errors_24h ?? 0) > 0 ? 'cwm-text-bad' : ''">{{ r.errors_24h ?? '—' }}</span></div>
               </div>
             </div>
           </div>
@@ -259,6 +262,9 @@
 <script setup lang="ts">
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import Icon from '@/components/Icon.vue'
+import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
+import { useI18n } from '@/composables/useI18n'
 /**
  * CollusionWorkerModal — Tier 3 observability (§pass28 Phase 5).
  *
@@ -272,6 +278,7 @@ import {
   getCollusionStatus,
   getCollusionRings,
   type CollusionStatusResponse,
+  type CollusionRegistryRow,
   type CollusionRing,
 } from '@/services/api/collusionWorker'
 import { downloadCsv } from '@/components/common/csvExport'
@@ -288,6 +295,7 @@ const loadingStatus = ref(false)
 const loadingRings = ref(false)
 const statusError = ref('')
 const ringsError = ref('')
+const { t } = useI18n()
 
 const severityFilter = ref<'LOW' | 'MEDIUM' | 'HIGH' | null>(null)
 const didFilter = ref<string | null>(null)
@@ -302,18 +310,26 @@ const hasRings24h = computed(() => (status.value?.summary.rings_24h ?? 0) > 0)
 const statusDotClass = computed(() => {
   if (statusError.value) return 'cwm-status-dot--bad'
   if (!status.value) return 'cwm-status-dot--muted'
-  if (status.value.summary.errors_24h > 0) return 'cwm-status-dot--bad'
-  if (status.value.summary.rings_24h > 0) return 'cwm-status-dot--warn'
-  return 'cwm-status-dot--ok'
+  const { errors_24h, rings_24h } = status.value.summary
+  if ((errors_24h ?? 0) > 0) return 'cwm-status-dot--bad'
+  if (rings_24h > 0) return 'cwm-status-dot--warn'
+  return errors_24h == null ? 'cwm-status-dot--muted' : 'cwm-status-dot--ok'
 })
 
 const statusLabel = computed(() => {
   if (statusError.value) return 'Status query failed'
   if (!status.value) return 'Loading…'
-  if (status.value.summary.errors_24h > 0) return `${status.value.summary.errors_24h} errors`
-  if (status.value.summary.rings_24h > 0) return `${status.value.summary.rings_24h} rings in 24h`
-  return 'No new rings in 24h'
+  const { errors_24h, rings_24h } = status.value.summary
+  if ((errors_24h ?? 0) > 0) return `${errors_24h} errors`
+  if (rings_24h > 0) return `${rings_24h} rings in 24h`
+  return errors_24h == null ? t('common.readFailed.label') : 'No new rings in 24h'
 })
+
+function registryDotClass(r: CollusionRegistryRow) {
+  if ((r.errors_24h ?? 0) > 0) return 'cwm-fleet-dot--bad'
+  if ((r.rings_detected_24h ?? 0) > 0) return 'cwm-fleet-dot--warn'
+  return r.errors_24h == null || r.rings_detected_24h == null ? 'cwm-fleet-dot--muted' : 'cwm-fleet-dot--ok'
+}
 
 async function loadStatus() {
   if (loadingStatus.value) return
@@ -556,6 +572,7 @@ useEscapeClose(() => true, () => emit('close'))
 .cwm-fleet-card-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .cwm-fleet-dot { width: 8px; height: 8px; border-radius: 50%; }
 .cwm-fleet-dot--ok   { background: #10b981; box-shadow: 0 0 4px #10b981; }
+.cwm-fleet-dot--muted { background: #4b5563; }
 .cwm-fleet-dot--warn { background: #f59e0b; box-shadow: 0 0 4px #f59e0b; }
 .cwm-fleet-dot--bad  { background: #ef4444; box-shadow: 0 0 4px #ef4444; }
 .cwm-fleet-name { font-weight: 600; font-size: 0.82rem; font-family: ui-monospace, monospace; }

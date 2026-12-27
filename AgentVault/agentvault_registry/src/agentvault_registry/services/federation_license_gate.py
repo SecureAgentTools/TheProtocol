@@ -210,7 +210,8 @@ async def resolve_peer_operator_did(
                 for c in (app.name or "").lower().strip()
             ).strip("-")[:40]
         )
-        prefix = "cloud" if getattr(app, "cloud_hosted", False) else "operator"
+        # 89-OP: a set-up that began and did not finish (cloud_stack_dir) issued the cloud licence already
+        prefix = "cloud" if getattr(app, "cloud_hosted", False) or getattr(app, "cloud_stack_dir", None) else "operator"
         return f"did:theprotocol:{prefix}:{operator_name}"
 
     # Path 2: via FederationLicense.operator_name

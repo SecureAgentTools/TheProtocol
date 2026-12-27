@@ -189,6 +189,9 @@ export async function rawKeys(page: Page): Promise<string[]> {
       // An i18n key is camelCase segments; a snake_case dotted word (an audit action like chatdesk.review_read) is data.
       if (!/^[a-z][a-zA-Z0-9]*(\.[A-Za-z][A-Za-z0-9]*)+$/.test(t)) continue
       if (!set.has(t.split('.')[0])) continue
+      // The two permission names the liability gate asks about (services/liability.py ASKED_ACTS) are data, printed as they are
+      // on the cockpit's scope buttons (CockpitCard.vue); V0689's bundle gained a "contracts" namespace, so one looked like a key
+      if (t === 'contracts.engage' || t === 'a2a.pay') continue
       // A file name is literal text, never a key: the proxy's pages name its one file ("proxy.yaml") outside a code tag,
       // and `proxy` is a namespace of the bundle (V0673's console proof, fes-20261123T172156Z-6a64: 9 steps)
       if (/\.(ya?ml|json|toml|env|md|txt|pem|crt|key|sh|py|ts|js|conf|cfg|csv|xml|html|log)$/.test(t)) continue

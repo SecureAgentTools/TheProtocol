@@ -148,4 +148,5 @@ def test_the_safe_path_probe_is_a_refusal_row_and_the_builder_checks_read_a_zip_
     assert '"a request without the agent\'s DID and credentials", codes=(422,)' in src
     dev = (pathlib.Path(M.__file__).parent / "earned_ad_devtools.py").read_text(encoding="utf-8")
     assert dev.count("not zip_answer(pkg)[0]") == 2 and 'startswith("PK")' not in dev
-    assert {"name": "earned_onboard_bundle", "runner": EAP.lifecycle_earned_onboard_bundle} in EAP.LIFECYCLES
+    # 89-MT12: the flow makes an account, so it says so and starts only where the target states "sandbox"
+    assert {"name": "earned_onboard_bundle", "makes": True, "runner": EAP.lifecycle_earned_onboard_bundle} in EAP.LIFECYCLES

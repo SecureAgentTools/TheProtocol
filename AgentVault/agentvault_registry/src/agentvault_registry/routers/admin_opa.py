@@ -25,6 +25,7 @@ from fastapi import APIRouter, HTTPException, Query, Security
 from pydantic import BaseModel, Field
 
 from agentvault_registry import opa_client, opa_shadow, security
+from agentvault_registry.core import unread
 from agentvault_registry.es_ssl_helper import get_httpx_verify
 
 logger = logging.getLogger(__name__)
@@ -58,21 +59,23 @@ async def opa_status():
             sidecar = {"reachable": True, "url": opa_client.opa_url()}
         except Exception as exc:
             sidecar = {"reachable": False, "url": opa_client.opa_url(), "error": type(exc).__name__}
-    return {
+    divergence = await opa_shadow.fleet_stats()
+    fleet_unread = divergence["scope"] != "fleet" and opa_shadow.mirrored()
+    return unread.named({
         "opa_enabled": enabled,
         "opa_enforce": enforce,
         # Spelled out because the combination is the thing people get wrong: shadow observes
         # and can never block; enforce returns `python AND opa` (tighten-only, never grant).
         "mode": "enforce" if (enabled and enforce) else ("shadow" if enabled else "off"),
         "sidecar": sidecar,
-        "divergence": await opa_shadow.fleet_stats(),
+        "divergence": divergence,
         # §29 LIVE CALL SITE for I1 `flag_pairing_ok`. A policy with no call site is documentation,
         # not enforcement — so this actually ASKS OPA whether THIS registry's IRONKEY flags are a
         # safe pairing, using the real live env. `rbac=enforce` + `delegation=off` silently strips
         # capability-token authority (proven 2026-07-28 on the forge children). Read-only and off
         # the request path; a self-check that would have caught the trap before we hit it.
         "ironkey_pairing": await _ironkey_pairing(),
-    }
+    }, redis=[None] if fleet_unread else [])
 
 
 async def _ironkey_pairing() -> Dict[str, Any]:

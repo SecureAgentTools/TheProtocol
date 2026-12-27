@@ -14,7 +14,7 @@ A mandate stores **no authority** and adds no permission to the agent: the agent
 covered now = mandate.scope ∩ what the human may underwrite now
 ```
 
-What the human may underwrite follows their live account: take an admin flag away and every mandate that leaned on it covers less on the **next check**; suspend or delete the human and their mandates cover nothing. A revoked or expired mandate covers nothing either. This is the same rule that makes capability permits safe (they convey only what their issuer holds now), one level up.
+What the human may underwrite follows their live account: suspend or delete the human and their mandates cover nothing, from the **next check** on. A revoked or expired mandate covers nothing either. Revoking one also ends what was promised under it and has not become anybody's right yet: a contract offer not yet accepted, a payment token not yet verified. This is the same rule that makes capability permits safe (they convey only what their issuer holds now), one level up.
 
 ```mermaid
 flowchart TB
@@ -37,7 +37,7 @@ flowchart TB
 
 ## What a Mandate Can Cover
 
-Any developer in good standing may underwrite `contracts.engage`, `disputes.file`, `a2a.pay` and `reputation.signal`. Admin flags add narrow slices: `admin_treasury` adds the transfer permissions, `admin_enforcement` enforcement actions and dispute rulings, `admin_federation` federation management, `admin_platform` deployments and bundles, `admin_support` support actions. `GET /api/v1/liability/delegatable` tells you what your own account may underwrite right now.
+A mandate covers the acts the gate asks about: `a2a.pay` (a payment from agent to agent) and `contracts.engage` (contracts). Any developer in good standing may underwrite both, and `GET /api/v1/liability/delegatable` tells you what your own account may underwrite right now. A mandate that names any other permission is refused (`422`): nothing would ask it, so it would bind nothing.
 
 A mandate lets an agent **do work**. It never lets an agent **hand out authority**. Two permissions are permanently outside every mandate:
 
@@ -47,6 +47,8 @@ A mandate lets an agent **do work**. It never lets an agent **hand out authority
 | `contract.template.publish` | Publishing a form other parties sign. Authorship is an accountability position, not a task. |
 
 The scope is checked against the human's live account when the mandate is issued (a scope beyond it answers `422`) **and** recomputed whenever it is used, so a mandate can never manufacture authority it was not given.
+
+Where an agent has several mandates, the newest signed one that names the act and has not expired is the one asked. If its limits refuse, no older one is tried: a tighter mandate binds.
 
 ## Where the Gate Applies
 
@@ -69,7 +71,7 @@ POST /api/v1/liability/mandates   (developer token)
 { "agent_did": "did:theprotocol:...", "scope": ["contracts.engage"], "expires_in_days": 90, "totp_code": "123456" }
 ```
 
-The human proves presence at issue with an authenticator code: an account without two-factor authentication gets `428` (enrol first), a wrong code `401`. You can underwrite only your own agents (`403` otherwise; admins excepted), and a registry can restrict issuance to admins (`LIABILITY_ISSUE_ORG_ADMIN_ONLY`). A mandate may name `limits` (standing consents, below) and expires after `expires_in_days` (1 to 365) or never. `POST /api/v1/liability/mandates/{id}/revoke` ends it at once.
+The human proves presence at issue with an authenticator code: an account without two-factor authentication gets `428` (enrol first), a wrong code `401`. You can underwrite only your own agents (`403` otherwise; admins excepted), and a registry can restrict issuance to admins (`LIABILITY_ISSUE_ORG_ADMIN_ONLY`). A mandate may name `limits`: `max_per_tx`, the most one gated act may carry, and `currency`, the only unit it may be in. They only narrow, and any other field is refused (`422`). A standing consent is not signed with the mandate; it is asked for on its own route (below). A mandate expires after `expires_in_days` (1 to 365) or never, and `POST /api/v1/liability/mandates/{id}/revoke` ends it at once.
 
 ## Presence: The Fingerprint Must Sign
 
@@ -99,7 +101,7 @@ How strict a confirmation must be is the registry's **consent posture** (`COCKPI
 
 ### Standing consent
 
-A mandate can carry a **ceiling**: up to that amount per action, in a scope and unit, the gate does not ask again. It turns a question into a receipt, not into silence: every action it covers is still written to the chain and names the ceiling that paid for it. Asking for one (`POST /api/v1/liability/mandates/{id}/ceiling`) opens a confirmation that only the device key can approve, in every posture; an organization can switch ceilings off or cap them. A ceiling lapses after a set time (24 hours under `swift`, 8 under `balanced`, unless you ask for between 1 and 720). `PUT .../ceiling` lowers or removes it at once, without a confirmation.
+A mandate can carry a **ceiling**: up to that amount per action, in a scope and unit, the gate does not ask again. It turns a question into a receipt, not into silence: every action it covers is still written to the chain and names the ceiling that paid for it. Asking for one (`POST /api/v1/liability/mandates/{id}/ceiling`) opens a confirmation that only the device key can approve, in every posture; an organization can switch ceilings off or cap them. It names one act the mandate covers. A ceiling lapses after a set time (24 hours under `swift`, 8 under `balanced`, unless you ask for between 1 and 720, which is 30 days at most). `PUT .../ceiling` lowers the amount or removes the consent at once, without a confirmation; the act, the unit and the end stay as they are, and the answer says whether anything changed. This route and its confirmation are the only way a consent comes about.
 
 **What this is legally.** It is not a qualified electronic signature under eIDAS. What the record shows is narrower and still useful: this human, on this enrolled device, approved these exact figures, and here is the chain that proves it.
 
@@ -121,7 +123,7 @@ chain_hash = sha256(prev_hash ‖ digest)     UNIQUE(mandate_id, seq)
 
 The first link records the issue, with an `authority_snapshot`: the human's admin flags and what they could underwrite at that moment, and the agent's own permissions. Later links record what happened: gate passes and refusals (with the amount, the counterparty and the hand that acted), challenges raised, approved or refused, ceilings granted, hand actions, and revocation. A year later the auditor's question is never "what can this account do"; it is "what could it do on the fourteenth of March, and who said so". **An intersection cannot be audited after the fact unless both sides were written down at the time.**
 
-Changing a stored payload breaks the recomputation, and the chain reports `chain_ok: false` and the first broken link. Anyone can check a mandate: `POST /api/v1/liability/mandates/{id}/verify` needs no credential and returns what the mandate covers now and whether its chain holds. Actions also go to the registry's security audit log with their own `liability.` prefix, separate from agent-access events.
+Changing a stored payload breaks the recomputation, and the chain reports `chain_ok: false` and the first broken link. Anyone can check a mandate: `POST /api/v1/liability/mandates/{id}/verify` needs no credential and returns what the mandate covers now and whether its chain holds, and nothing about the account rights of the human behind it. Actions also go to the registry's security audit log with their own `liability.` prefix, separate from agent-access events.
 
 ## API
 
@@ -131,7 +133,7 @@ All routes are under `/api/v1/liability`. They take a developer token, except `v
 |---|---|
 | `GET /delegatable` | What your account may underwrite now |
 | `POST /mandates` | Issue a mandate (authenticator code) |
-| `GET /mandates/mine` | Your mandates, each with what it covers now |
+| `GET /mandates/mine` | Your mandates, each with what it covers now; `?status=` and `?agent_did=` narrow the list |
 | `GET /mandates/{id}` | One mandate with its evidence chain |
 | `POST /mandates/{id}/revoke` | End it at once |
 | `POST /mandates/{id}/verify` | Recompute and check the chain (no credential) |
@@ -148,7 +150,7 @@ All routes are under `/api/v1/liability`. They take a developer token, except `v
 | `GET /webauthn/options`, `POST /webauthn/register` | Enrol this device's credential |
 | `GET /devices/{id}/webauthn/options`, `POST /devices/{id}/webauthn/register`, `POST /devices/{id}/enroll-key`, `POST /devices/{id}/revoke-key` | Enrol a credential (or an older raw device key) for a registered device, or revoke its key |
 
-**In the console:** the **Cockpit Card** view (`#/cockpit`) for mandates and evidence; in Pocket, **Approvals** to enrol a device key, see pending confirmations, and freeze every delegated authority at once ([chapter 25](/docs/25)).
+**In the console:** the **Cockpit Card** view (`#/cockpit`) for mandates and evidence; in Pocket, **Approvals** to enrol a device key, see pending confirmations, and freeze every delegated authority at once, mandates included ([chapter 25](/docs/25)).
 
 ## The Layer Below: Hands
 

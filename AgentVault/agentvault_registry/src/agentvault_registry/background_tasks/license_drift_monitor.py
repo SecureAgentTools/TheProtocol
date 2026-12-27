@@ -289,14 +289,15 @@ def _derive_operator_did_from_app(app: OperatorApplication) -> str:
             for c in (app.name or "").lower().strip()
         ).strip("-")[:40]
     )
-    prefix = "cloud" if getattr(app, "cloud_hosted", False) else "operator"
+    # 89-OP: a set-up that began and did not finish (cloud_stack_dir) issued the cloud licence already
+    prefix = "cloud" if getattr(app, "cloud_hosted", False) or getattr(app, "cloud_stack_dir", None) else "operator"
     return f"did:theprotocol:{prefix}:{operator_name}"
 
 
 async def _find_license_for_app(db, app: OperatorApplication) -> Optional[FederationLicense]:
     """Try cloud-prefix DID first, fall back to operator-prefix for legacy rows."""
     candidates = [
-        f"did:theprotocol:{'cloud' if getattr(app, 'cloud_hosted', False) else 'operator'}:"
+        f"did:theprotocol:{'cloud' if getattr(app, 'cloud_hosted', False) or getattr(app, 'cloud_stack_dir', None) else 'operator'}:"
         + (
             (app.docker_registry_username or "").removeprefix("operator-")
             if app.docker_registry_username

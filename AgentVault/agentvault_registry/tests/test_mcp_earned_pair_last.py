@@ -25,7 +25,8 @@ ICON_PATH = "/static/registry-cards/spiffe-sbx/icon.png"
 HELD = pl.run_png("the frame's own")
 TOKEN = "dpt_" + "7f" * 32                      # what a rotation hands out once; it must reach no row
 PREVIEW = "1f8b0800" + "c0ffee" * 30            # the first bytes of a bundle, as V0649's tool sent them
-ROWS = {t: effect_name(t) for t in (pl.ICON,) + pl.OWN_TOOLS + pl.OPERATOR_TOOLS}
+ROWS = {t: effect_name(t) for t in (pl.ICON, pl.SIGNING) + pl.OWN_TOOLS + pl.OPERATOR_TOOLS}
+SPIFFE = "spiffe://sbx.example.org/registry"
 
 
 def _body(obj: Any) -> Dict[str, Any]:
@@ -45,11 +46,15 @@ class _Pair:
                  card_stuck: bool = False, serves_other: bool = False, public_stale: bool = False,
                  put_back_fails: bool = False, preview: bool = False, prefix_stuck: bool = False,
                  suspend_stuck: bool = False, revoke_keeps_token: bool = False, notes_dropped: bool = False,
-                 frame_lost: bool = False, operators: int = 1):
+                 frame_lost: bool = False, operators: int = 1, lacking: int = 0, reissued: bool = False,
+                 miscounted: bool = False, key_not_new: bool = False, key_dropped: bool = False):
         self.smtp, self.card_stuck, self.serves_other, self.public_stale = smtp, card_stuck, serves_other, public_stale
         self.put_back_fails, self.preview, self.prefix_stuck = put_back_fails, preview, prefix_stuck
         self.suspend_stuck, self.revoke_keeps_token = suspend_stuck, revoke_keeps_token
         self.notes_dropped, self.frame_lost = notes_dropped, frame_lost
+        self.lacking, self.reissued, self.miscounted = lacking, reissued, miscounted
+        self.key_not_new, self.key_dropped = key_not_new, key_dropped
+        self.kids: List[str] = [f"{SPIFFE}#1"]
         self.files: Dict[str, bytes] = {ICON_PATH: (b"not the icon" if unreadable else HELD)} if held else {}
         self.visual: Dict[str, Any] = ({"icon_url": ICON_PATH, "icon_etag": pl.icon_etag(HELD),
                                         "icon_size_bytes": len(HELD)} if held else {})
@@ -100,6 +105,18 @@ class _Pair:
                     return ok({"status_code": 404, "ok": False, "response": {"detail": "Frame request not found"}})
                 return ok({"status_code": 200, "ok": True, "response": dict(fr)})
             raise AssertionError((m, ep))
+        if tool == pl.SIGNING:
+            seq = 1 if self.key_not_new else 2
+            if not self.key_not_new:
+                self.kids = ([] if self.key_dropped else self.kids) + [f"{SPIFFE}#{seq}"]
+            return ok({"registry_spiffe_id": SPIFFE, "rotation_seq": seq, "algorithm": "EdDSA"})
+        if tool == pl.BACKFILL:
+            if self.reissued:
+                self.apps["op-0"]["docker_pull_token_prefix"] = TOKEN[:8]
+            issued = [{"name": f"other-{i}", "username": f"op-other-{i}", "pull_token": TOKEN}
+                      for i in range(self.lacking)]
+            return ok({"backfilled": len(issued) + (1 if self.miscounted else 0), "tokens": issued,
+                       "message": "shown once"})
         if tool == pl.APPLICATIONS:
             return ok({"applications": [dict(a) for a in self.apps.values() if a["status"] == args.get("status")],
                        "config": {}})
@@ -149,7 +166,8 @@ class _Pair:
         raise AssertionError(tool)
 
     async def b64(self, path: str) -> Tuple[str, str]:
-        raw = self.files.get(path)
+        raw = (json.dumps({"keys": [{"kid": k, "kty": "OKP"} for k in self.kids]}).encode()
+               if path == pl.JWKS else self.files.get(path))
         return ("200", base64.b64encode(raw).decode()) if raw is not None else ("404", "")
 
 
@@ -183,7 +201,7 @@ def test_a_standing_frame_changes_nothing_and_says_why(monkeypatch):
     assert all(pl.EPHEMERAL_ENV in str(rows[n].get("skip_reason")) for n in ROWS.values())
 
 
-def test_a_pair_earns_all_eight_and_puts_the_icon_back(monkeypatch):
+def test_a_pair_earns_every_row_and_puts_the_icon_back(monkeypatch):
     p = _Pair()
     rows = _run(p, monkeypatch)
     for tool, name in ROWS.items():
@@ -193,6 +211,10 @@ def test_a_pair_earns_all_eight_and_puts_the_icon_back(monkeypatch):
     assert admin_calls.index(pl.REVOKE) > max(admin_calls.index(t) for t in (pl.BUNDLE, pl.ROTATE, pl.SUSPEND,
                                                                              pl.REINSTATE, pl.REJECT))
     assert p.apps["op-0"]["status"] == "revoked" and p.apps["own"]["status"] == "rejected"
+    # 89-MT5: the frame's own signing key is the last thing the run touches
+    assert admin_calls[-1] == pl.SIGNING and admin_calls.count(pl.SIGNING) == 1
+    assert rows[ROWS[pl.BACKFILL]]["result_excerpt"] == {"issued": 0, "the_operator_kept_its_token": True,
+                                                         "token_kept": "none"}
     blob = json.dumps(rows, default=str)
     assert TOKEN not in blob and TOKEN[4:20] not in blob, "the rotated token reached a row"
     assert rows[ROWS[pl.BUNDLE]]["result_excerpt"]["bytes_kept"] == "none"
@@ -227,6 +249,10 @@ def test_no_operator_of_its_own_is_said(monkeypatch):
     ({"revoke_keeps_token": True}, pl.REVOKE, "pull token still set"),
     ({"notes_dropped": True}, pl.REJECT, "review_notes=None"),
     ({"frame_lost": True}, pl.REQUEST_FRAME, "HTTP 404"),
+    ({"reissued": True}, pl.BACKFILL, "changed the token of an operator that had one"),
+    ({"miscounted": True}, pl.BACKFILL, "counts 1 issued and lists 0"),
+    ({"key_not_new": True}, pl.SIGNING, "is not a new one"),
+    ({"key_dropped": True}, pl.SIGNING, "7 days of grace"),
 ])
 def test_each_defect_is_a_finding_on_its_tool(monkeypatch, defect, tool, needle):
     rows = _run(_Pair(**defect), monkeypatch)
@@ -250,6 +276,30 @@ def test_a_card_without_an_icon_keeps_the_runs_and_says_so(monkeypatch):
     p = _Pair(held=False)
     rows = _run(p, monkeypatch)
     assert _ok(rows[ROWS[pl.ICON]]) and "no route removes one" in rows[ROWS[pl.ICON]]["result_excerpt"]["put_back"]
+
+
+def test_a_token_issued_by_the_backfill_reaches_no_row(monkeypatch):
+    p = _Pair(lacking=2)
+    rows = _run(p, monkeypatch)
+    assert _ok(rows[ROWS[pl.BACKFILL]]) and rows[ROWS[pl.BACKFILL]]["result_excerpt"]["issued"] == 2
+    blob = json.dumps(rows, default=str)
+    assert TOKEN not in blob and TOKEN[4:20] not in blob and "op-other" not in blob
+
+
+def test_the_key_is_rotated_where_the_target_mails_and_not_where_the_keys_are_unread(monkeypatch):
+    p = _Pair(smtp=True)
+    assert _ok(_run(p, monkeypatch)[ROWS[pl.SIGNING]])
+    p = _Pair()
+    rows = _run(p, monkeypatch, b64=False)
+    assert "bag.http_b64_in_target" in str(rows[ROWS[pl.SIGNING]].get("skip_reason"))
+    p = _Pair()
+
+    async def nothing(path):
+        return "404", ""
+    p.b64 = nothing
+    rows = _run(p, monkeypatch)
+    assert "could not be read before" in str(rows[ROWS[pl.SIGNING]].get("skip_reason"))
+    assert ("admin", pl.SIGNING) not in p.calls
 
 
 def test_two_runs_never_upload_the_same_icon():

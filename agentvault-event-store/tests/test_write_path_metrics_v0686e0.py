@@ -167,7 +167,10 @@ def test_red_a_committed_batch_observes_its_transaction_and_its_insert(consumer,
     assert session.lock_calls >= 1
     expected = session.lock_calls * session.lock_delay + session.insert_delay + session.commit_delay
     assert txn_sum() >= expected - 0.015, f"the transaction starts at its first statement and ends after the commit: {txn_sum()} of {expected}"
-    assert 0.025 <= ins_sum() < session.insert_delay + 0.02, f"the insert step is the insert statement alone: {ins_sum()}"
+    # the insert step holds neither a lock statement nor the commit: beside it the transaction still has time for all of them. Compared with
+    # the transaction's own time, not with a clock bound: a busy machine stretches both
+    beside = session.lock_calls * session.lock_delay + session.commit_delay
+    assert 0.025 <= ins_sum() <= txn_sum() - beside + 0.015, f"the insert step is the insert statement alone: {ins_sum()} of {txn_sum()}"
 
 
 def test_red_a_failed_batch_observes_neither(consumer, monkeypatch):

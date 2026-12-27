@@ -223,6 +223,9 @@ def world(monkeypatch):
         def scalar(self):
             return "active"
 
+        def close(self):
+            """V0689 89-HD: the route gives its session back before it asks the far ledger."""
+
     def _db():
         yield _ActiveSender()
 

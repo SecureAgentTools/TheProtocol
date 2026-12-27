@@ -64,6 +64,8 @@ class _PhoneDB:
         self.token_ok = token_ok
         self.ended_rows = list(ended_rows)
         self.commits = 0
+        self.takes = True               # whether the permit's chain can take the next debit
+        self.log = []                   # debits, commits and what the device was asked, in order
 
     async def execute(self, stmt, params=None):
         sql = " ".join(str(stmt).split())
@@ -73,6 +75,13 @@ class _PhoneDB:
         if sql.startswith("INSERT INTO phone_session_actions"):
             self.seqs.append(p["q"])
             return _Res()
+        if "UPDATE agent_capability_tokens t SET budget_spent" in sql:      # the one permit debit, over the chain
+            self.log.append("debit")
+            return _Res(rowcount=1 if self.takes else 0)
+        if sql.startswith("SELECT count(*) FROM phone_sessions"):
+            return _Res(scalar=0)
+        if sql.startswith("INSERT INTO phone_pool_instances"):
+            return _Res(first=SimpleNamespace(id=3))
         if "SET actions_used=actions_used+1" in sql:
             self.actions_used += 1
             return _Res(rowcount=1)
@@ -90,6 +99,7 @@ class _PhoneDB:
 
     async def commit(self):
         self.commits += 1
+        self.log.append("commit")
 
 
 class _Recorder:
@@ -145,6 +155,82 @@ def test_observe_and_act_never_share_a_sequence_number(monkeypatch, emitter):
     assert db.seqs == [0, 1, 2, 3, 4], db.seqs
     assert acted == [2, 4], "an action answers the number its own trace row carries"
     assert db.actions_used == 2, "the caveat counter still counts allowed actions only"
+
+
+def test_a_permit_that_cannot_take_the_cost_is_refused_before_the_phone_does_anything(monkeypatch, emitter):
+    db = _PhoneDB()
+    db.takes = False
+    done = []
+
+    class _Spy:
+        state = ("home", "home")
+
+        def __init__(self, *a):
+            pass
+
+        async def act(self, *a, **k):
+            done.append("act")
+
+        async def observe(self, **k):
+            done.append("observe")
+
+    async def _cap(db_, token, agent_did):
+        return {"id": 5, "permissions": ["phone.use"], "caveats": {}}
+
+    async def _load(db_, sid, agent_did):
+        return _live_session(db)
+
+    monkeypatch.setattr(PF, "make_driver", _Spy)
+    monkeypatch.setattr(PF, "_resolve_phone_cap", _cap)
+    monkeypatch.setattr(PF, "_load_session", _load)
+    for call in (lambda: PF.observe(SID, screenshot=False, agent=AGENT, db=db, x_capability_token="att_x"),
+                 lambda: PF.act(SID, SimpleNamespace(type="home", target=None, text=None), agent=AGENT, db=db,
+                                x_capability_token="att_x")):
+        with pytest.raises(HTTPException) as e:
+            _run(call())
+        assert e.value.status_code == 403, e.value.detail
+    assert done == [] and db.seqs == [0] and db.actions_used == 0 and db.commits == 0
+
+
+@pytest.mark.parametrize("what", ["start", "act", "observe"])
+def test_the_debit_is_committed_before_the_device_is_asked_anything(monkeypatch, emitter, what):
+    """A debit holds the rows of the whole permit chain until its commit; the device's answer is not waited for on them."""
+    db = _PhoneDB()
+
+    class _Device:
+        state = ("home", "home")
+
+        def __init__(self, *a):
+            pass
+
+        async def reset(self):
+            db.log.append("device")
+
+        async def act(self, *a, **k):
+            db.log.append("device")
+            return SimpleNamespace(ok=True, package="home", screen="home", detail="")
+
+        async def observe(self, **k):
+            db.log.append("device")
+            tree = SimpleNamespace(id="r", role="root", text="", package="home", tappable=False, editable=False, children=[])
+            return SimpleNamespace(package="home", screen="home", tree=tree, screenshot_b64=None)
+
+    async def _cap(db_, token, agent_did):
+        return {"id": 5, "permissions": ["phone.use"], "caveats": {}}
+
+    async def _load(db_, sid, agent_did):
+        return _live_session(db)
+
+    monkeypatch.setattr(PF, "make_driver", _Device)
+    monkeypatch.setattr(PF, "_resolve_phone_cap", _cap)
+    monkeypatch.setattr(PF, "_load_session", _load)
+    if what == "start":
+        _run(PF.start_session(SimpleNamespace(launch=None), agent=AGENT, db=db, x_capability_token="att_x"))
+    elif what == "act":
+        _run(PF.act(SID, SimpleNamespace(type="home", target=None, text=None), agent=AGENT, db=db, x_capability_token="att_x"))
+    else:
+        _run(PF.observe(SID, screenshot=False, agent=AGENT, db=db, x_capability_token="att_x"))
+    assert db.log[:3] == ["debit", "commit", "device"], db.log
 
 
 def test_a_refused_action_takes_its_own_number(monkeypatch, emitter):

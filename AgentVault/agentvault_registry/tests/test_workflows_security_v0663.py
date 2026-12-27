@@ -66,7 +66,7 @@ def _posting(monkeypatch, db, *, crash_on=()):
         seen["n"] += 1
         return f"gwo_s{seen['n']}"
 
-    async def post(body, agent, db_, *, order_id=None):
+    async def post(body, agent, db_, *, order_id=None, request=None):
         seen["ids"].append(order_id)
         row = (await db_.execute(text("SELECT order_id FROM agent_workflow_steps WHERE order_id=:o"), {"o": order_id})).first()
         exists = (await db_.execute(text("SELECT 1 FROM guild_work_orders WHERE id=:o"), {"o": order_id})).first()
@@ -155,7 +155,7 @@ async def test_W1_a_refused_post_frees_the_step_and_the_lock(monkeypatch):
     r = _redis(monkeypatch)
     _posting(monkeypatch, db)
 
-    async def refuse(body, agent, db_, *, order_id=None):
+    async def refuse(body, agent, db_, *, order_id=None, request=None):
         raise HTTPException(402, detail="Escrow failed")
     monkeypatch.setattr(G, "_post_order", refuse)
     owner = types.SimpleNamespace(did=OWNER)

@@ -89,7 +89,7 @@ echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)"
 echo ""
 
 echo "# ── Features"
-echo "ENABLE_PROJECTION_SNAPSHOTS=true"
+echo "ENABLE_PROJECTION_SNAPSHOTS=false"
 echo "GENESIS_GRANT_ENABLED=true"
 echo "GENESIS_GRANT_AMOUNT=5000.0"
 echo "BETA_INVITE_REQUIRED=false"

@@ -56,7 +56,7 @@ async def end_what_the_old_owner_holds(db: Any, agent: Any, *, new_developer_id:
 
     # the permits the agent holds or issued, and every permit below them
     ids = [r[0] for r in (await db.execute(text(
-        "SELECT id FROM agent_capability_tokens WHERE status IN ('issued','active') "
+        "SELECT id FROM agent_capability_tokens WHERE status <> 'revoked' "
         "AND (holder_agent_did = :d OR issuer_agent_did = :d) ORDER BY id"), {"d": did})).all()]
     for token_id in ids:
         report["permits"] += await revoke_subtree(db, token_id, REASON_PERMITS)

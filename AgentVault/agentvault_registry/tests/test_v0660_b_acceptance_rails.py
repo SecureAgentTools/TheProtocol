@@ -61,7 +61,7 @@ def mode(monkeypatch):
 
 
 def _run(coro):
-    return asyncio.new_event_loop().run_until_complete(coro)
+    return asyncio.run(coro)
 
 
 # ── a database that holds the rows the two rails keep ────────────────────────────────────────────────────────────────

@@ -31,6 +31,7 @@ from sqlalchemy import select, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models, security
+from ..core import unread
 from ..background_tasks.agent_health_checker import (
     get_last_cycle_stats,
     get_recent_transitions,
@@ -47,18 +48,8 @@ _STATUS_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 _STATUS_CACHE_TTL_SEC = 5.0
 
 
-async def _prom_instant(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
-    try:
-        r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query}, timeout=4.0)
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        if data.get("status") != "success":
-            return []
-        return data.get("data", {}).get("result", []) or []
-    except Exception as e:
-        logger.debug(f"[AgentHealthAdmin] prom query failed: {e}")
-        return []
+async def _prom_instant(client: httpx.AsyncClient, query: str) -> Optional[List[Dict[str, Any]]]:
+    return await unread.prom_instant(client, PROMETHEUS_URL, query)
 
 
 def _sum_by(result: List[Dict[str, Any]], label: str) -> Dict[str, float]:
@@ -87,51 +78,57 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             _prom_instant(client, transitions_q),
         )
 
-    cycles_by_registry = _sum_by(cycles, "registry_id")
+    # None: that query was not answered, and everything counted from it is null
+    cycles_by_registry = unread.when_read(cycles, _sum_by, "registry_id")
 
     # Probes by outcome (sum across registries)
-    probes_by_outcome: Dict[str, float] = {}
-    probes_by_registry: Dict[str, float] = {}
-    for s in probes:
-        labels = s.get("metric", {})
-        v = s.get("value")
-        try:
-            val = float(v[1])
-        except (TypeError, ValueError, IndexError):
-            continue
-        rid = labels.get("registry_id") or "_"
-        outcome = labels.get("outcome") or "_"
-        probes_by_outcome[outcome] = probes_by_outcome.get(outcome, 0.0) + val
-        probes_by_registry[rid] = probes_by_registry.get(rid, 0.0) + val
+    probes_by_outcome: Optional[Dict[str, float]] = None
+    probes_by_registry: Optional[Dict[str, float]] = None
+    if probes is not None:
+        probes_by_outcome, probes_by_registry = {}, {}
+        for s in probes:
+            labels = s.get("metric", {})
+            v = s.get("value")
+            try:
+                val = float(v[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            rid = labels.get("registry_id") or "_"
+            outcome = labels.get("outcome") or "_"
+            probes_by_outcome[outcome] = probes_by_outcome.get(outcome, 0.0) + val
+            probes_by_registry[rid] = probes_by_registry.get(rid, 0.0) + val
 
     # Transitions by (from, to)
-    transitions_grid: Dict[str, Dict[str, int]] = {}
-    for s in transitions_prom:
-        labels = s.get("metric", {})
-        v = s.get("value")
-        try:
-            val = float(v[1])
-        except (TypeError, ValueError, IndexError):
-            continue
-        f = labels.get("from_state") or "?"
-        t = labels.get("to_state") or "?"
-        if f == "_" or t == "_":
-            continue
-        row = transitions_grid.setdefault(f, {})
-        row[t] = int(row.get(t, 0) + val)
+    transitions_grid: Optional[Dict[str, Dict[str, int]]] = None
+    if transitions_prom is not None:
+        transitions_grid = {}
+        for s in transitions_prom:
+            labels = s.get("metric", {})
+            v = s.get("value")
+            try:
+                val = float(v[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            f = labels.get("from_state") or "?"
+            t = labels.get("to_state") or "?"
+            if f == "_" or t == "_":
+                continue
+            row = transitions_grid.setdefault(f, {})
+            row[t] = int(row.get(t, 0) + val)
 
-    registries = set(cycles_by_registry) | set(probes_by_registry)
-    registries = {r for r in registries if r and r != "_"}
-    per_registry: List[Dict[str, Any]] = []
-    for rid in sorted(registries):
-        per_registry.append({
-            "registry_id": rid,
-            "cycles_24h": int(cycles_by_registry.get(rid, 0)),
-            "probes_24h": int(probes_by_registry.get(rid, 0)),
-        })
+    registries = unread.keys_of(cycles_by_registry, probes_by_registry)
+    per_registry: Optional[List[Dict[str, Any]]] = None
+    if registries is not None:
+        per_registry = []
+        for rid in sorted(r for r in registries if r and r != "_"):
+            per_registry.append({
+                "registry_id": rid,
+                "cycles_24h": unread.total(cycles_by_registry, lambda k: k == rid),
+                "probes_24h": unread.total(probes_by_registry, lambda k: k == rid),
+            })
 
     # DB rollup: agents by last_health bucket (current state).
-    db_summary: Dict[str, int] = {"healthy": 0, "unhealthy": 0, "unreachable": 0, "never_observed": 0}
+    db_summary: Optional[Dict[str, int]] = {"healthy": 0, "unhealthy": 0, "unreachable": 0, "never_observed": 0}
     try:
         rows = await db.execute(text("""
             SELECT COALESCE(last_health, 'never_observed') AS bucket, COUNT(*)
@@ -142,10 +139,11 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
         for bucket, n in rows:
             db_summary[bucket or "never_observed"] = int(n or 0)
     except Exception as e:
-        logger.debug(f"[AgentHealthAdmin] DB summary failed: {e}")
+        logger.warning(f"[AgentHealthAdmin] DB summary failed: {type(e).__name__}: {e}")
+        db_summary = None
 
     # Agents currently in non-healthy state (worth surfacing as a top-of-mind list).
-    flapping_dids: List[Dict[str, Any]] = []
+    flapping_dids: Optional[List[Dict[str, Any]]] = []
     try:
         rows = await db.execute(text("""
             SELECT a.did, a.last_health, a.last_active_at, ac.card_data->>'url' AS url
@@ -164,31 +162,34 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
                 "url": url,
             })
     except Exception as e:
-        logger.debug(f"[AgentHealthAdmin] flapping query failed: {e}")
+        logger.warning(f"[AgentHealthAdmin] flapping query failed: {type(e).__name__}: {e}")
+        flapping_dids = None
 
-    total_active = sum(db_summary.values())
-    return {
+    def by_state(state: str) -> Optional[int]:
+        return None if db_summary is None else db_summary.get(state, 0)
+
+    return unread.named({
         "summary": {
-            "cycles_24h": int(sum(cycles_by_registry.values())),
-            "probes_24h": int(sum(probes_by_registry.values())),
-            "state_changes_24h": int(sum(
+            "cycles_24h": unread.total(cycles_by_registry),
+            "probes_24h": unread.total(probes_by_registry),
+            "state_changes_24h": None if transitions_grid is None else int(sum(
                 sum(row.values()) for row in transitions_grid.values()
             )),
-            "registries_reporting": len(per_registry),
-            "agents_active": total_active,
-            "agents_unhealthy": db_summary.get("unhealthy", 0),
-            "agents_unreachable": db_summary.get("unreachable", 0),
-            "agents_never_observed": db_summary.get("never_observed", 0),
+            "registries_reporting": None if cycles is None or probes is None else len(per_registry),
+            "agents_active": None if db_summary is None else sum(db_summary.values()),
+            "agents_unhealthy": by_state("unhealthy"),
+            "agents_unreachable": by_state("unreachable"),
+            "agents_never_observed": by_state("never_observed"),
             "interval_sec": 300,
         },
-        "probes_by_outcome": {k: int(v) for k, v in probes_by_outcome.items()},
+        "probes_by_outcome": None if probes_by_outcome is None else {k: int(v) for k, v in probes_by_outcome.items()},
         "transitions_grid": transitions_grid,
         "per_registry": per_registry,
         "db_summary": db_summary,
         "flapping_or_down": flapping_dids,
         "local_last_cycle": get_last_cycle_stats(),
         "snapshot_iso": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    }
+    }, prometheus=[cycles, probes, transitions_prom], database=[db_summary, flapping_dids])
 
 
 @router.get("/status")

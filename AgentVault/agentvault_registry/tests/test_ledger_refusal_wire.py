@@ -186,7 +186,7 @@ def _calls(node, name):
 
 
 def test_the_cross_registry_send_does_not_retry_the_refusal_and_passes_it_on():
-    tree = _function(teg_integration._cross_registry_transfer_run)  # §REPATLANE-5: the route's work, under its attempt
+    tree = _function(teg_integration._two_phase_send)  # V0689 89-NT: the send and its retries, which a repeat also runs
     src = ast.unparse(tree)
     calls = _calls(tree, "ledger_refusal")
     assert len(calls) >= 2, "the retry decision and the failure answer both ask"

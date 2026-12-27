@@ -14,10 +14,10 @@ from sqlalchemy import select
 from .models import AgentTEGProfile
 
 
-def for_update(db, statement):
-    """The result of `statement` (a select) with its rows locked and read again."""
+def for_update(db, statement, **lock):
+    """The result of `statement` (a select) with its rows locked and read again. `lock` goes to with_for_update."""
     db.flush()
-    return db.execute(statement.with_for_update().execution_options(populate_existing=True))
+    return db.execute(statement.with_for_update(**lock).execution_options(populate_existing=True))
 
 
 async def for_update_async(session, statement):

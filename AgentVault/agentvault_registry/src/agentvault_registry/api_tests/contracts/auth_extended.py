@@ -19,10 +19,11 @@ class AuthRegister:
     """Developer registration."""
     def body(self, ctx):
         import time
+        import uuid
         return {
             "name": "AAA+ Contract Test Dev",
             "email": f"aaa-contract-{int(time.time()*1000)}@theprotocol.cloud",
-            "password": "TestPass123!",
+            "password": f"Aaa!{uuid.uuid4().hex}",   # a new account's password is new too
             "organization": "AAA+ Test Org",
         }
     expected_status = [200, 201, 409, 422]

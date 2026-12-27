@@ -32,6 +32,7 @@ import httpx
 
 from ..config import settings
 from .auth_bridge import MCPAuthContext, require_developer_auth, require_agent_auth, MCPAuthError, format_tool_exception
+from . import money_answer
 from .auth_bridge import mcp_http_client  # D6-514: every client to this registry carries the MCP relay proof
 from .refusal import http_refusal, refusal_reason  # §MCPTEST30: a refusal carries its reason
 from .binary_answers import file_manifest, is_file  # §MCPTEST30 V0640: a file is answered by its manifest
@@ -747,6 +748,9 @@ async def _dev_request(auth: MCPAuthContext, method: str, path: str, *, params=N
                 return {"status": "ok", "raw": r.text[:300]}
         if r.status_code == 204:
             return {"status": "deleted"}
+        if money_answer.moves_units(method, path):
+            return {"error": money_answer.not_through("The request", r, keyed="Idempotency-Key" in (headers or {}),
+                                                      head="HTTP {code}")}
         detail = r.text[:300]
         try:
             j = r.json()
@@ -758,6 +762,8 @@ async def _dev_request(auth: MCPAuthContext, method: str, path: str, *, params=N
         raise
     except Exception as e:
         logger.error(f"_dev_request({method} {path}) error: {e}", exc_info=True)
+        if money_answer.moves_units(method, path):
+            return {"error": money_answer.not_through("The request", error=e, keyed="Idempotency-Key" in (headers or {}))}
         return {"error": format_tool_exception(e)}
 
 
@@ -2055,6 +2061,14 @@ async def reset_agent_credentials_onboard(
     if challenge_id:
         body["challenge_id"] = challenge_id
     return await _dev_request(auth, "POST", f"/api/v1/onboard/agents/{seg(agent_did)}/reset-credentials", json_body=body)
+
+
+async def sign_out_agent_everywhere(auth: MCPAuthContext, agent_did: str) -> Dict[str, Any]:
+    """V0689 89-SO: sign your agent out everywhere: every token that speaks as it ends at its next request. Its secret, its own key and its
+    certificate stay; it signs in again as before. For a leaked token do this first."""
+    if not agent_did:
+        return {"error": "agent_did is required"}
+    return await _dev_request(auth, "POST", f"/api/v1/onboard/agents/{seg(agent_did)}/sign-out-everywhere")
 
 
 async def get_federation_dispute_settlements(auth: MCPAuthContext, limit: int = 50, offset: int = 0,
@@ -3750,6 +3764,7 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     # ─── §pass70 Sprint 14 (Tier 3 — 15 new: federation slash + peer mgmt + onboard + utils) ──
     {"name": "theprotocol_validateAgentCard", "description": "Validate an Agent Card against canonical schema. Returns {valid, errors[]}.", "inputSchema": {"type": "object", "properties": {"card": {"type": "object"}}, "required": ["card"]}},
     {"name": "theprotocol_downloadBundleViaOnboard", "description": "Download an operator bundle via onboarding flow.", "inputSchema": {"type": "object", "properties": {"bundle_data": {"type": "object"}}, "required": ["bundle_data"]}},
+    {"name": "theprotocol_signOutAgentEverywhere", "description": "Sign your agent out everywhere: every agent token that speaks as it (its own, the ones the registry made for it, the ones you started from your own session) ends at its next request. Its client secret, its own key and its certificate stay, and it signs in again as before. For a leaked agent token do this first; reset the credentials only if the secret leaked and release the key only if the key leaked. It does not undo what was done with the agent token: check payment authorizations, capability permits, spawned agents, the certificate, delegations to agents at other registries and the signing key. Needs no password.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
     {"name": "theprotocol_resetAgentCredentialsOnboard", "description": "DESTRUCTIVE: reset agent OAuth credentials (new client_secret shown ONCE). Requires your password; totp_code or challenge_id when 2FA asks for them.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "password": {"type": "string"}, "totp_code": {"type": "string", "maxLength": 16}, "challenge_id": {"type": "string", "maxLength": 44}}, "required": ["agent_did", "password"]}},
     {"name": "theprotocol_getFederationDisputeSettlements", "description": "List cross-frame dispute settlements (federation adjudication queue), newest first; the route serves the 100 newest and the window is taken from those.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 500}, "offset": {"type": "integer", "default": 0, "minimum": 0}, "status_filter": {"type": "string"}}}},
     {"name": "theprotocol_getFederationDisputeSettlement", "description": "Get a single federation dispute settlement.", "inputSchema": {"type": "object", "properties": {"settlement_id": {"type": "string"}}, "required": ["settlement_id"]}},

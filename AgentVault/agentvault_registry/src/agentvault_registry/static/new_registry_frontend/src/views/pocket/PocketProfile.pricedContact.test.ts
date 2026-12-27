@@ -124,7 +124,7 @@ describe('a priced first contact from Pocket', () => {
     })
     const w = await profile()
     await pressSend(w)
-    expect(w.find('[data-testid="ps-unknown-outcome"]').text()).toContain('may have gone through')
+    expect(w.find('[data-testid="ps-unknown-outcome"]').text()).toContain('Not known yet')
     expect(h.createConversation).not.toHaveBeenCalled()
     await pressSend(w)
     expect(w.find('.ps-sheet .ps-result.ok').text()).toContain('your first press had already gone through')

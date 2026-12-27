@@ -114,13 +114,22 @@ class Mapped:
 
 
 class ListDB:
-    """Answers the list route's two reads: the contracts the agent is a party to, and the replicas of those held for another registry."""
+    """Answers the list route's reads: the page it picks (V0689 89-CS), the contracts the agent is a party to, and the replicas of those held
+    for another registry; every other read (parts, names, figures) finds nothing."""
 
     def __init__(self, contracts, replicas):
         self.contracts, self.replicas = contracts, replicas
 
     async def execute(self, clause, params=None):
-        return Mapped(self.replicas if "contract_replicas" in str(clause) else self.contracts)
+        sql = str(clause)
+        if "SELECT id, replica, paid, held, wants, created_at FROM w" in sql:
+            return Mapped([{"id": c.get("id") or c["cid"], "replica": "cid" in c, "paid": None, "held": None, "wants": None, "created_at": None}
+                           for c in self.contracts + self.replicas])
+        if "FROM contracts WHERE id = ANY" in sql:
+            return Mapped(self.contracts)
+        if "r.cid = ANY" in sql:
+            return Mapped(self.replicas)
+        return Mapped([])
 
 
 def test_the_list_names_the_network_of_a_replicas_home_and_of_a_contract_it_holds(monkeypatch):
@@ -133,7 +142,7 @@ def test_the_list_names_the_network_of_a_replicas_home_and_of_a_contract_it_hold
     monkeypatch.setattr(v2, "_cx_network", network)
     replica = {"cid": "ctr_r", "home_registry": "https://partner.example", "client_did": "c", "provider_did": "p", "title": "T", "currency": "AVT",
                "total_amount": 5, "status": "agreed", "stale": False, "updated_at": None, "released_milestones": None}
-    own = {"id": "ctr_o", "client_did": "c", "provider_did": "p", "total_amount": 7, "cross_root": STAMP}
+    own = {"id": "ctr_o", "client_did": "c", "provider_did": "p", "total_amount": 7, "cross_root": STAMP, "status": "agreed"}
     out = _run(v2.my_contracts(role=None, status_f=None, limit=50, agent=types.SimpleNamespace(did="p"), db=ListDB([own], [replica])))
     by_id = {i["id"]: i for i in out["items"]}
     assert by_id["ctr_o"]["provider_home_root"] == "partner-root.example"

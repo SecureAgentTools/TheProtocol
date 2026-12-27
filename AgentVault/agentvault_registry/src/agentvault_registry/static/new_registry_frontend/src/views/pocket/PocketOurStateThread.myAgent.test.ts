@@ -112,6 +112,7 @@ const SAMPLES: Record<string, { data: Record<string, unknown>; refs?: Record<str
   'choice.decided': { data: { approval_id: APR, title: 'Which slot', options: ['morning', 'evening'], decision: 'chosen',
     decided_by_developer_id: ME, chosen: { index: 0, label: 'morning' } } },
   'guild.order.live': { data: { order_id: 'gwo_000000000000000000000002', title: 'Write the proxy\'s SFTP source', status: 'open', events: [] } },
+  'contract.live': { data: { contract_id: 'ctr_000000000000000000000002', title: 'The calculator', status: 'offered', amount: '240', currency: 'SBXA', parts: [] } },
   // V0666 D3: a code distribution's change, live in its organization's room
   'code.change.live': { data: { change_id: 'cc_000000000000000000000003', title: 'A seating chart', state: 'proposed',
     line: { slug: 'lyceum', release_name: 'V0666_lyceum', organization_name: 'Lyceum Labs' }, checker: { state: 'none', reasons: [] },

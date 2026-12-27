@@ -20,6 +20,15 @@ by hand, made permanent and pointed at this tier:
     FxRouteRefunded  ⇒ a reversing TokensTransferred for that route EXISTS
     FxRouteStranded  ⇒ it does NOT
 
+A THIRD CLAIM (V0689): a route written with status "dead_letter" says neither.
+The conversion happened and the last step did not answer: the sum is held, or has
+even arrived. The event still carries the name `FxRouteRefunded` (the server side
+is to rename it `FxRouteDeadLettered`; both names are read), so it is judged by
+its status, not its name:
+
+    status dead_letter  ⇒ no `:refund` leg of its own AND a dead letter for the
+                          route at the origin or at the other registry
+
 Both directions, because either alone can be satisfied by a rail that emits only
 one of the two. Nothing is driven and no money moves — it reads what the ledger
 already says, which is also why it can run on any tier.
@@ -57,6 +66,10 @@ from agentvault_registry.api_tests.federation_suite.tests.test_event_emission_ma
 from agentvault_registry.api_tests.federation_suite.tests.test_ironkey_authority_clamp import _call, _rest
 
 _ADMIN = "sandbox-A-admin"
+_OTHER = "sandbox-B-admin"              # a dead letter may stand on the other registry of the route
+_DEAD_STATUS = "dead_letter"
+_DEAD_NAME = "FxRouteDeadLettered"      # the name the server side is to use for such a route
+_LETTER_PAGE = 200                      # the most one read of the dead-letter list gives, newest first
 # Every leg of a route stamps its transfer `fxroute:<uuid>:<leg>`. TWO legs put
 # money back, and they are NOT interchangeable:
 #   `refund`             the gateway's own compensation, at the time of the
@@ -128,6 +141,31 @@ async def _transfer_window(rig, since: datetime) -> Optional[Tuple[List[Dict[str
     return rows, len(rows) < _WINDOW_LIMIT
 
 
+async def _letters(rig, label: str) -> Optional[Tuple[set, Optional[datetime]]]:
+    """(route ids with a dead letter on this registry, the time before which the page can no longer show one). The time is
+    None when the page held every letter. None as a whole: the list could not be read (never "no letters")."""
+    status, body = await _rest(rig, "GET", "/api/v1/admin/fx/dead-letters", label=label,
+                               params={"status": "all", "limit": _LETTER_PAGE})
+    if status != 200 or not isinstance(body, dict) or not isinstance(body.get("rows"), list):
+        return None
+    rows = [r for r in body["rows"] if isinstance(r, dict)]
+    ids = {str(r.get("route_id")) for r in rows}
+    if len(rows) < _LETTER_PAGE:
+        return ids, None
+    stamps = [t for t in (_when(r.get("created_at")) for r in rows) if t]
+    return ids, (min(stamps) if stamps else datetime.now(timezone.utc))
+
+
+def _has_letter(route_id: str, at: Optional[datetime], read: List[Optional[Tuple[set, Optional[datetime]]]]) -> Optional[bool]:
+    """True: a registry holds a letter for the route. False: every registry was read far enough back and none does.
+    None: it cannot be said (a list was unreadable, or the route is older than a full page reaches)."""
+    if any(x is not None and route_id in x[0] for x in read):
+        return True
+    if any(x is None or (x[1] is not None and (at is None or at <= x[1])) for x in read):
+        return None
+    return False
+
+
 @federation_test(
     name="fx_route_refund_claim_matches_the_money",
     category="fx_route_settlement",
@@ -137,7 +175,7 @@ async def _transfer_window(rig, since: datetime) -> Optional[Tuple[List[Dict[str
     tags=["fx", "money", "ledger", "emission", "no-money-moved"],
 )
 async def test_fx_refund_claim_matches_the_money(rig: FederationTestRig) -> AssertionResult:
-    """`FxRouteRefunded` ⇒ the money came back. `FxRouteStranded` ⇒ it did not."""
+    """`FxRouteRefunded` ⇒ the money came back. `FxRouteStranded` ⇒ it did not. A dead-lettered route has its letter."""
     state: Dict[str, Any] = {}
     windows: List[Tuple[datetime, datetime, bool]] = []     # (start, last seen, exhausted), kept across attempts
     window_rows: Dict[str, Dict[str, Any]] = {}
@@ -145,20 +183,27 @@ async def test_fx_refund_claim_matches_the_money(rig: FederationTestRig) -> Asse
     async def predicate():
         refunded = await _events_of_type(rig, "FxRouteRefunded", limit=100, label=_ADMIN)
         stranded = await _events_of_type(rig, "FxRouteStranded", limit=100, label=_ADMIN)
+        dead_named = await _events_of_type(rig, _DEAD_NAME, limit=100, label=_ADMIN)
         xfers = await _events_of_type(rig, "TokensTransferred", limit=_TRANSFER_PAGE, label=_ADMIN)
         # None is the store being unreadable — a third state that must not read
         # as "no events" (`_events_of_type`'s own contract).
-        if refunded is None or stranded is None or xfers is None:
+        if refunded is None or stranded is None or dead_named is None or xfers is None:
             raise PreconditionUnmet(
                 "the EventStore was unreadable for at least one of "
-                "FxRouteRefunded / FxRouteStranded / TokensTransferred — an "
+                "FxRouteRefunded / FxRouteStranded / FxRouteDeadLettered / TokensTransferred: an "
                 "unreachable store and an unemitted event look identical unless "
                 "the difference is kept")
-        state["refunded_seen"], state["stranded_seen"] = len(refunded), len(stranded)
+        # each route claim under what it SAYS: a status dead_letter is its own claim, whatever the event is called
+        claims = [("dead_letter" if str(_data(e).get("status")) == _DEAD_STATUS else "money_back", e) for e in refunded]
+        claims += [("dead_letter", e) for e in dead_named]
+        claims += [("stranded", e) for e in stranded]
+        state["refunded_seen"] = sum(1 for kind, _e in claims if kind == "money_back")
+        state["stranded_seen"] = len(stranded)
+        state["dead_lettered_seen"] = sum(1 for kind, _e in claims if kind == "dead_letter")
         state["transfers_scanned"] = len(xfers)
-        if not refunded and not stranded:
+        if not claims:
             raise PreconditionUnmet(
-                "no FxRouteRefunded or FxRouteStranded on this store — the rail "
+                "no FxRouteRefunded, FxRouteStranded or FxRouteDeadLettered on this store: the rail "
                 "has not failed here, so there is no claim to check (drive an FX "
                 "route to a receiver whose card has not propagated to produce one)")
 
@@ -181,8 +226,9 @@ async def test_fx_refund_claim_matches_the_money(rig: FederationTestRig) -> Asse
             t0 = _when(_ts(e))
             return bool(t0 is not None and _fix is not None and t0 < _fix)
 
-        # the routes this test SCORES get the window budget first; the old ones only what is left
-        for e in sorted(refunded + stranded, key=lambda e: (_pre_fix(e), _ts(e))):
+        # the routes this test SCORES get the window budget first, the NEWEST of them before the older ones (V0689: oldest
+        # first, the newest were judged only when they happened to lie on the newest page); the old rail's only what is left
+        for e in sorted(sorted((e for _kind, e in claims), key=_ts, reverse=True), key=_pre_fix):
             t = _when(_ts(e))
             if t is None or _covered(t) or fetched >= _WINDOW_BUDGET:
                 continue
@@ -215,47 +261,71 @@ async def test_fx_refund_claim_matches_the_money(rig: FederationTestRig) -> Asse
 
         bad_refund: List[str] = []
         bad_strand: List[str] = []
+        bad_dead: List[str] = []
         pre_fix_unbacked: List[str] = []
         pre_fix_seen = 0
         out_of_window = 0
+        letter_unknown = 0
+        judged = 0
         fixed_at = _when(_FIX_LANDED)
-        for ev, claims_money_back in ((refunded, True), (stranded, False)):
-            for e in ev:
-                rid = str(_data(e).get("route_id") or "")
-                if not rid:
+        letters: List[Optional[Tuple[set, Optional[datetime]]]] = []
+        if any(kind == "dead_letter" for kind, _e in claims):
+            letters = [await _letters(rig, _ADMIN), await _letters(rig, _OTHER)]
+            state["letter_lists_unreadable"] = [n for n, x in zip((_ADMIN, _OTHER), letters) if x is None]
+        for kind, e in claims:
+            rid = str(_data(e).get("route_id") or "")
+            if not rid:
+                continue
+            t = _when(_ts(e))
+            if t is not None and fixed_at is not None and t < fixed_at:
+                # written by the rail the fix replaced: reported, never scored
+                pre_fix_seen += 1
+                if kind == "money_back" and _covered(t) and rid not in (own_refunds | keeper_refunds):
+                    pre_fix_unbacked.append(rid)
+                continue
+            seen = t is not None and _covered(t)        # a window could hold this route's evidence
+            if kind == "dead_letter":
+                has = _has_letter(rid, t, letters)
+                if rid in own_refunds:                  # a leg that is THERE contradicts it, in or out of frame
+                    bad_dead.append(f"{rid} has a refund leg of its own")
+                elif has is False:
+                    bad_dead.append(f"{rid} has no dead letter at either registry")
+                elif has is None:
+                    letter_unknown += 1
                     continue
-                t_ev = _when(_ts(e))
-                if t_ev is not None and fixed_at is not None and t_ev < fixed_at:
-                    # written by the rail the fix replaced: reported, never scored
-                    pre_fix_seen += 1
-                    if claims_money_back and _covered(t_ev) and rid not in (own_refunds | keeper_refunds):
-                        pre_fix_unbacked.append(rid)
-                    continue
-                # Only judge a route whose evidence a window could hold.
-                t = _when(_ts(e))
-                if t is None or not _covered(t):
+                elif not seen:                          # "no refund leg" cannot be said without the window
                     out_of_window += 1
                     continue
-                if claims_money_back and rid not in (own_refunds | keeper_refunds):
-                    bad_refund.append(rid)
-                elif (not claims_money_back) and rid in own_refunds:
-                    # Only the gateway's OWN refund contradicts "stranded".
-                    # A `dead-letter-refund` here means the keeper drained the
-                    # park afterwards, which is the designed recovery.
-                    bad_strand.append(rid)
+                judged += 1
+                continue
+            # Only judge a route whose evidence a window could hold.
+            if not seen:
+                out_of_window += 1
+                continue
+            judged += 1
+            if kind == "money_back" and rid not in (own_refunds | keeper_refunds):
+                bad_refund.append(rid)
+            elif kind == "stranded" and rid in own_refunds:
+                # Only the gateway's OWN refund contradicts "stranded".
+                # A `dead-letter-refund` here means the keeper drained the
+                # park afterwards, which is the designed recovery.
+                bad_strand.append(rid)
         state["out_of_window_skipped"] = out_of_window
+        state["letter_could_not_be_said"] = letter_unknown
+        state["routes_not_judged"] = out_of_window + letter_unknown
         state["pre_fix_routes_not_scored"] = pre_fix_seen
         state["pre_fix_unbacked"] = len(pre_fix_unbacked)
         state["pre_fix_unbacked_sample"] = pre_fix_unbacked[:3]
         state["refunded_without_a_reversal"] = bad_refund[:6]
         state["stranded_with_a_reversal"] = bad_strand[:6]
-        state["judged"] = (len(refunded) + len(stranded)) - out_of_window - pre_fix_seen
-        if state["judged"] <= 0:
+        state["dead_letter_claim_not_met"] = bad_dead[:6]
+        state["judged"] = judged
+        if judged <= 0:
             raise PreconditionUnmet(
-                f"no route event ({len(refunded)} refunded, {len(stranded)} stranded) has its evidence in "
-                f"frame: the newest transfer page reaches {oldest_transfer} and {len(windows)} window(s) of "
-                f"the store's own cursor were read (budget {_WINDOW_BUDGET}) — nothing here can be judged "
-                f"either way")
+                f"no route event ({len(claims)} read, {out_of_window} out of frame, {letter_unknown} whose letter could not "
+                f"be looked up, {pre_fix_seen} of the old rail) can be judged: the newest transfer page reaches "
+                f"{oldest_transfer} and {len(windows)} window(s) of the store's own cursor were read (budget "
+                f"{_WINDOW_BUDGET}): nothing here can be judged either way")
         if bad_refund:
             state["why"] = ("FxRouteRefunded claims the money came back and NO "
                             "route-keyed reversal exists — neither a gateway `:refund` "
@@ -270,12 +340,15 @@ async def test_fx_refund_claim_matches_the_money(rig: FederationTestRig) -> Asse
                             "gateway's OWN `:refund` leg exists for that route — the "
                             "ledger understates a compensation that did happen (a later "
                             "`:dead-letter-refund` would NOT be a contradiction)")
-        return not bad_refund and not bad_strand
+        if bad_dead:
+            state["dead_why"] = ("a route written as dead-lettered has a refund of its own, or no dead letter anywhere: "
+                                 "then nothing will ever move what is held")
+        return not bad_refund and not bad_strand and not bad_dead
 
     return await rig.assert_within(
         budget_sec=90.0, predicate=predicate,
-        description="every FxRouteRefunded has a reversing transfer and every "
-                    "FxRouteStranded has none — the ledger's claim matches the money",
+        description="every FxRouteRefunded has a reversing transfer, every FxRouteStranded has none, and every "
+                    "dead-lettered route has its letter and no refund of its own: the ledger's claim matches the money",
         capture_state=lambda: state,
     )
 

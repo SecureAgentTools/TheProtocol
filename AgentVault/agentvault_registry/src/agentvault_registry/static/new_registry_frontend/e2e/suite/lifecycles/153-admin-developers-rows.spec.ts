@@ -12,11 +12,12 @@ import { openRoute } from '../support/ui'
 
 const BLOCKER_CSS = '[class^="ad-"], [class*=" ad-"] { display: none !important; }'
 
-/** the N of "Showing 1-N of M" (0 when the page shows none) and the developer rows a person can see: a row of the table with all nine cells, drawn */
+/** the N of "Showing 1-N of M" (0 when the page shows none, as "Showing 0-0 of 0" while the list loads) and the developer rows a person can see: a row of
+ *  the table with all nine cells, drawn */
 async function countAndRows(page: import('@playwright/test').Page): Promise<{ shown: number; drawn: number }> {
   return page.evaluate(() => {
     const m = document.body.innerText.match(/Showing\s+(\d+)\s*[–-]\s*(\d+)\s+of/)
-    const shown = m ? Number(m[2]) - Number(m[1]) + 1 : 0
+    const shown = m && Number(m[1]) > 0 ? Number(m[2]) - Number(m[1]) + 1 : 0
     const drawn = [...document.querySelectorAll('main table tbody tr')].filter((tr) => {
       if (tr.querySelectorAll(':scope > td').length < 9) return false
       const b = tr.getBoundingClientRect()

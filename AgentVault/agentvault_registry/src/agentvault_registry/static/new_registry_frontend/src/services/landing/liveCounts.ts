@@ -97,6 +97,13 @@ export interface LandingNumbers {
   supplyDrift: string
 }
 
+/** Order 89-AM: when the store did not answer, the registry hands on its last reading and says from when (`as_of`).
+ *  That time, or null for a fresh reading and for one that never happened. */
+export function statsAsOf(stats: unknown): string | null {
+  const s = stats && typeof stats === 'object' ? (stats as { unread?: unknown, as_of?: unknown }) : null
+  return s && Array.isArray(s.unread) && s.unread.length > 0 && typeof s.as_of === 'string' && s.as_of ? s.as_of : null
+}
+
 /** every live slot of the landing page, from the sources' raw answers (each null until read) */
 export function landingNumbers(src: LandingSources, locale?: string): LandingNumbers {
   const svc = servicesUp(src.stack)

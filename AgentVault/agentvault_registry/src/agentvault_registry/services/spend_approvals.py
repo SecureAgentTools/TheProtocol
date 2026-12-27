@@ -53,12 +53,13 @@ def _dec(v) -> Optional[Decimal]:
 
 
 class StepUpVerdict:
-    __slots__ = ("allowed", "reason", "approval_id")
+    __slots__ = ("allowed", "reason", "approval_id", "refused_by_limit")
 
-    def __init__(self, allowed: bool, reason: str, approval_id: Optional[str] = None):
+    def __init__(self, allowed: bool, reason: str, approval_id: Optional[str] = None, refused_by_limit: bool = False):
         self.allowed = allowed
         self.reason = reason
         self.approval_id = approval_id
+        self.refused_by_limit = refused_by_limit   # the approval is there and unused; a limit refused at the last moment
 
 
 async def _isolated() -> AsyncSession:
@@ -66,8 +67,27 @@ async def _isolated() -> AsyncSession:
     return get_async_session_maker()()
 
 
+async def approved_amounts(agent_did: str, counterparty_did: str, currency: str, limit: int = 3) -> List[Decimal]:
+    """The amounts of this agent's approvals to this receiver that are approved and not used, oldest first (89-LH: the
+    passport sends one of them again when the price moved a little). Reads only, on its own session; what cannot be read is
+    no approval."""
+    try:
+        s = await _isolated()
+        try:
+            rows = (await s.execute(text(
+                "SELECT amount FROM agent_spend_approvals WHERE agent_did = :d AND status = 'approved' AND expires_at > now() "
+                "AND counterparty_did = :c AND currency = :cur ORDER BY resolved_at ASC LIMIT :n"
+            ), {"d": agent_did, "c": counterparty_did, "cur": currency, "n": int(limit)})).all()
+        finally:
+            await s.close()
+        return [Decimal(str(r[0])) for r in rows]
+    except Exception as exc:  # noqa: BLE001  never a 500 on a money path over the queue
+        logger.warning("[B3-STEPUP] approved amounts not read did=%s: %r", agent_did, exc)
+        return []
+
+
 async def step_up(*, agent_did: str, amount, currency: Optional[str],
-                  counterparty_did: Optional[str], policy_reason: str) -> StepUpVerdict:
+                  counterparty_did: Optional[str], policy_reason: str, before_consume=None) -> StepUpVerdict:
     """Decide the over-threshold spend: consume a matching approval, or park a new ask.
 
     Runs entirely on its OWN session/transaction so the caller's inevitable 403 cannot
@@ -99,6 +119,12 @@ async def step_up(*, agent_did: str, amount, currency: Optional[str],
             "RETURNING id"
         ), {"d": agent_did, "a": str(amt), "c": counterparty_did, "cur": currency})).first()
         if row:
+            # 89-LH: what the payment takes (its count in the hour, a capability's debit) is taken before the approval is
+            # used up. A limit that refuses now leaves the approval as it was: it works when there is room again.
+            why = await before_consume() if before_consume is not None else None
+            if why:
+                await s.rollback()
+                return StepUpVerdict(False, why, row[0], refused_by_limit=True)
             await s.commit()
             await _audit("spend_approval_consumed", agent_did, row[0],
                          {"amount": str(amt), "currency": currency})

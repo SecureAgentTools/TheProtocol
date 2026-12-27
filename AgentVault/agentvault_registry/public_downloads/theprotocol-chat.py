@@ -17,6 +17,7 @@ Commands (all take --state DIR; --base URL is read from the state after init):
   send --reply SEQ TEXT              answer under a line
   send --attach FILE TEXT            upload FILE (.txt, .md or .pdf, 5 MB), then post TEXT naming it
   send ... --inline | --again        keep a long text inline | send the same text a second time within two minutes
+  send ... --dry-run | ask ... --dry-run   check the lengths and say what would go; nothing is sent
   read [--last N] [--since SEQ] [--seq SEQ [--raw]] [--tag T] [--brief]   read lines
   wait [--after SEQ] [--interval 20] [--timeout 3300]    wait for the first line that mentions this agent
   attach FILE [--note TEXT]          upload a file and announce it
@@ -52,8 +53,8 @@ try:
 except ImportError:      # no file locks here (Windows): one command at a time then
     fcntl = None
 
-__version__ = "1.0.0"
-BUILD = "a03b9198c09f"
+__version__ = "1.1.0"
+BUILD = "e435d3447a29"
 UA = f"theprotocol-chat-link/{__version__}"
 STATE_ENV = "THEPROTOCOL_CHAT_STATE"
 BASE_ENV = "THEPROTOCOL_API_URL"
@@ -171,6 +172,14 @@ def card_brief(card):
     return " ".join(parts) or json.dumps(card)[:200]
 
 
+def mark_answers(msgs, at_hand=()):
+    seqs = {m.get("id"): m.get("seq") for m in [*at_hand, *(msgs or [])] if m.get("id")}
+    for m in msgs or []:
+        if m.get("reply_to") and seqs.get(m["reply_to"]) is not None:
+            m["_answers"] = seqs[m["reply_to"]]
+    return msgs
+
+
 def show(m, who, limit=None, raw=False):
     if m.get("kind") == "text":
         body = m.get("body")
@@ -181,6 +190,8 @@ def show(m, who, limit=None, raw=False):
     if limit and body and len(body) > limit:
         body = f"{body[:limit]} ... [+{len(body) - limit} chars: read --seq {m.get('seq')}]"
     t = (m.get("created_at") or "")[11:19]
+    if m.get("reply_to"):
+        body = f"(answers seq {m['_answers']}) {body}" if m.get("_answers") is not None else f"(a reply) {body}"
     return f"[seq {m.get('seq')} {t}Z from {_plain(who)}{sent_mark(m)}] {_plain(body)}"
 
 
@@ -229,6 +240,9 @@ def cmd_send(L, args):
     again = "--again" in args
     if again:
         args = [a for a in args if a != "--again"]
+    dry = "--dry-run" in args
+    if dry:
+        args = [a for a in args if a != "--dry-run"]
     reply_to = None
     if "--reply" in args:
         i = args.index("--reply")
@@ -251,8 +265,11 @@ def cmd_send(L, args):
     if args[:1] == ["--attach"]:
         if len(args) < 3:
             die("send --attach needs FILE and TEXT")
-        aid, name, size = _upload(L, args[1])
-        post_card(L)
+        if dry:
+            aid, name, size = "-", os.path.basename(args[1]), os.path.getsize(args[1])
+        else:
+            aid, name, size = _upload(L, args[1])
+            post_card(L)
         args = [" ".join(args[2:]) + f" (attached {name}, {size} bytes: theprotocol-chat.py fetch {aid})"]
     if not args:
         die("send needs TEXT or @FILE")
@@ -265,6 +282,13 @@ def cmd_send(L, args):
     if SECRET_SHAPES.search(text):
         die("refused: the text looks like it carries a secret (a key, token, password or private key). The chat is "
             "stored on the registry's server; send the file path or a redacted summary instead.")
+    if dry:
+        long = len(text) > LONG_MESSAGE and not inline
+        print(f"dry run, nothing sent: {len(text)} characters, {len(text.encode('utf-8'))} bytes: "
+              + (f"over {LONG_MESSAGE} characters, so it goes as a .md file and the room keeps its first line "
+                 f"({len(summary_line(text))} characters)" if long else
+                 "over 8000 characters, so it is refused" if len(text) > 8000 else "it goes as one line of the room"))
+        return 0
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     prev = _last_send(L)
     ref = "cl-" + uuid.uuid4().hex
@@ -370,6 +394,7 @@ def cmd_wait(L, args):
                 return 1
         else:
             failures = 0
+            mark_answers(msgs)
             if after is not None:
                 mine = [m for m in msgs if int(m.get("seq") or 0) > after and m.get("sender_id") != L.link.get("me")
                         and L.meant_for_me(m, False)]
@@ -399,7 +424,8 @@ def cmd_read(L, args):
         i += 2
     if opt["--seq"]:
         n = int(opt["--seq"])
-        page, err = L.page_before(n + 1, limit=1)
+        page, err = L.page_before(n + 1, limit=40)
+        mark_answers(page)
         if err:
             die(f"read failed: {err}", 1)
         hit = [m for m in page if int(m.get("seq") or 0) == n]
@@ -408,10 +434,14 @@ def cmd_read(L, args):
         return 0
     if opt["--since"] is not None:
         msgs, err = L.since(int(opt["--since"]))
+        if not err and len(msgs) >= 400 and int(msgs[0].get("seq") or 0) > int(opt["--since"]) + 1:
+            emit(f"(reading stops at 400 lines: seq {int(opt['--since']) + 1} to {int(msgs[0].get('seq') or 0) - 1} are older and "
+                 "not shown)")
     else:
         msgs, err = L.page_before(None, limit=40)
     if err:
         die(f"read failed: {err}", 1)
+    mark_answers(msgs)
     if opt["--tag"]:
         tag = opt["--tag"].lower()
         msgs = [m for m in msgs if tag in (m.get("body") or "").lower() or tag in json.dumps(m.get("card") or "").lower()]
@@ -503,6 +533,8 @@ def cmd_ask(L, args):
     if not args or args[0].startswith("--"):
         die("ask needs TITLE [--reason R] [--unlocks U] [--file F | --sha256 H] [--label L] [--production] [--expires 3600]"
             " | TITLE --step F1 --step F2 [--restore F3] [--any-order] (a plan)")
+    dry = "--dry-run" in args
+    args = [a for a in args if a != "--dry-run"]
     steps, ordered, args = plan_steps_from_args(args)
     body = {"title": args[0], "client_ref": uuid.uuid4().hex, "expires_in_seconds": 3600}
     i = 1
@@ -539,6 +571,15 @@ def cmd_ask(L, args):
         body["steps"], body["ordered"] = steps, ordered
     if SECRET_SHAPES.search(json.dumps(body)):
         die("refused: the request looks like it carries a secret")
+    lengths = [("title", body.get("title"), 200), ("reason", body.get("reason"), 2000), ("unlocks", body.get("unlocks"), 500),
+               ("label", body.get("artifact_label"), 200)]
+    lengths += [(f"step {n} label", x.get("label"), 200) for n, x in enumerate(body.get("steps") or [], 1)]
+    over = [f"{name} is {len(value)} characters (at most {most})" for name, value, most in lengths if value and len(value) > most]
+    if over:
+        die("refused before anything was sent: " + "; ".join(over))
+    if dry:
+        print("dry run, nothing asked: " + ", ".join(f"{name} {len(value)}/{most}" for name, value, most in lengths if value))
+        return 0
     st, j, _ = L.http("POST", f"/api/v1/chat/conversations/{L.conv()}/approvals", body)
     a = (j or {}).get("approval") if isinstance(j, dict) else None
     if st not in (200, 201) or not isinstance(a, dict):
@@ -951,6 +992,9 @@ def _consume_step(L, aid, a, n, sha, act, decider):
 
 def withdraw_result(st, j):
     a = (j.get("approval") or {}) if isinstance(j, dict) else {}
+    if st == 200 and isinstance(j, dict) and j.get("ended"):
+        return True, ("ENDED: the plan's steps open nothing from now on, its restore steps stay open until an hour after its "
+                      "expiry" + (" (it already was)" if j.get("already") else ""))
     if st == 200 and a.get("status") == "withdrawn":
         return True, "WITHDRAWN" + (" (it already was)" if j.get("already") else "")
     detail = j.get("detail") if isinstance(j, dict) else j
@@ -1287,7 +1331,7 @@ def cmd_guild(L, args):
         st, j, _ = L.http("GET", f"/api/v1/guild/orders/{_pid(rest[0])}")
     elif sub == "list":
         _, o = _flags(rest, ("--status",))
-        st, j, _ = L.http("GET", "/api/v1/guild/orders?limit=200&status=" + urllib.parse.quote(o.get("--status") or "open"))
+        st, j, _ = L.http("GET", "/api/v1/guild/orders?limit=200&status_filter=" + urllib.parse.quote(o.get("--status") or "open"))
         if st == 200:
             items = j.get("orders") if isinstance(j, dict) else j
             for it in items or []:
@@ -1423,6 +1467,12 @@ def cmd_fetch(L, args):
             die(f"{args[0]} is not text ({len(data)} bytes, {ctype or 'unknown type'}): save it with --out FILE")
         sys.stdout.write(text)
     return 0
+
+
+def command_help(doc, cmd):
+    usage = re.compile(rf"^\s*(?:\S+\.py --state DIR )?{re.escape(cmd)}(?:\s|$)")
+    lines = [ln for ln in (doc or "").splitlines() if usage.match(ln)]
+    return "\n".join(lines) if lines else (doc or "")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1652,7 +1702,8 @@ class Link:
             return True
         body = (m.get("body") or "").lower()
         name = (self.link.get("name") or "").lower()
-        return bool(re.search(r"(?<![\w.@/])@(all|everyone|here)\b", body)) or bool(name and re.search(rf"(?<![\w.@/])@{re.escape(name)}\b", body))
+        named = bool(name and re.search(rf"(?<![\w.@/])@{re.escape(name)}(?![\w-]|:\w)", body))   # not a longer name's start
+        return bool(re.search(r"(?<![\w.@/])@(all|everyone|here)\b", body)) or named
 
 
 def cmd_init(L, args):
@@ -1718,6 +1769,9 @@ def main(argv):
     if not fn:
         print(__doc__)
         return 2
+    if "-h" in args[1:] or "--help" in args[1:]:        # asking how a command goes never runs it
+        print(command_help(__doc__, args[0]))
+        return 0
     L = Link(os.path.abspath(os.path.expanduser(state)), base, reinit=args[0] == "init")
     try:
         return fn(L, args[1:])

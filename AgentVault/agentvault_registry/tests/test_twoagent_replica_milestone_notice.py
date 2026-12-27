@@ -126,7 +126,7 @@ def _upsert(monkeypatch, *, prev, stored, payload):
     monkeypatch.setattr(cset, "webhook", lambda ev, c, extra=None: told.append(
         (ev, (extra or {}).get("seq"), (extra or {}).get("completed"), (extra or {}).get("replica"),
          c.get("provider_did"))))
-    db = _DB([("SELECT status FROM contract_replicas", _Res(scalar=prev)),
+    db = _DB([("SELECT status, home_registry FROM contract_replicas", _Res(row={"status": prev, "home_registry": "eu"})),
               ("SELECT payload FROM contract_replicas", _Res(scalar=stored)),
               ("INSERT INTO contract_replicas", _Res(rowcount=1))])
     env = {"payload": payload, "digest": "d", "signature": {"value": "s"}}
@@ -168,7 +168,7 @@ def test_the_digest_a_reconciler_pulls_carries_the_list(monkeypatch):
     row = {**_row(), "counterparty_home_registry": "asia"}
     db = _DB([("FROM contract_milestones", _Res(rows=[(1,), (2,)])),
               ("COALESCE(MAX(seq)", _Res(scalar=6)),
-              ("FROM contracts WHERE id", _Res(row=row))])
+              ("FROM contracts c WHERE c.id", _Res(row=row))])
     out = _run(cf.contract_digest(cid=CID, peer_spiffe="spiffe://asia.theprotocol.cloud/service/asia-registry", db=db))
     env = out["envelope"]
     assert env["payload"][EXT] == [1, 2]

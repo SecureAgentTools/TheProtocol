@@ -14,6 +14,8 @@
  * or asks something of the room) opens by itself and stays open until you have read it. A fold by hand covers what was
  * there when you folded it: a newer message for you opens the thread again (seq 425).
  */
+import { isLiveCard } from './liveWork'
+
 export const ORDER_ID_RE = /\bgwo_[0-9a-f]{24}\b/
 const ORDER_ID_EXACT = /^gwo_[0-9a-f]{24}$/
 
@@ -33,6 +35,42 @@ export function orderIdOf(m: ThreadMsg | null | undefined): string | null {
     if (hit) return hit[0]
   }
   return null
+}
+
+/** V0689 89-OC: a step's line of an order or a contract, as the registry marks it. It is no answer to its card: it is neither
+ *  drawn nor counted, it only says where the card now stands. */
+export const isStepLine = (m: ThreadMsg | null | undefined): boolean => m?.step === true && !!m?.reply_to
+
+/** The card a step's line answers, when the thread holds it. */
+export function cardOfStep(m: ThreadMsg, byId: Map<string, ThreadMsg>): ThreadMsg | null {
+  const card = isStepLine(m) ? byId.get(m.reply_to!) : undefined
+  return card && isLiveCard(card.card) ? card : null
+}
+
+/** When each card's newest step came: a card that a step moved down wears that time, not the time it was posted (the same
+ *  fault as a thread's root among later lines, lastReplyAt below). */
+export function stepTimes(messages: ThreadMsg[]): Record<string, string> {
+  const byId = new Map(messages.map((m) => [m.id, m]))
+  const newest = new Map<string, ThreadMsg>()
+  for (const m of messages) {
+    const card = cardOfStep(m, byId)
+    if (card && m.created_at && (Number(m.seq) || 0) >= (Number(newest.get(card.id)?.seq) || 0)) newest.set(card.id, m)
+  }
+  return Object.fromEntries([...newest].map(([id, m]) => [id, String(m.created_at)]))
+}
+
+/** "For me": the lines for the reader, a step's line as the card it stands for, each card once where its latest step is. */
+export function forMeList(messages: ThreadMsg[], forMe: (m: ThreadMsg) => boolean): ThreadMsg[] {
+  const byId = new Map(messages.map((m) => [m.id, m]))
+  const out: ThreadMsg[] = []
+  for (const m of messages) {
+    if (!forMe(m)) continue
+    const shown = cardOfStep(m, byId) ?? m
+    const held = out.indexOf(shown)
+    if (held >= 0) out.splice(held, 1)
+    out.push(shown)
+  }
+  return out
 }
 
 export interface ThreadBar {
@@ -59,6 +97,8 @@ export interface Folded {
   inThread: Set<string>
   /** where each folded message lives: its root's id */
   rootOf: Record<string, string>
+  /** V0689 89-OC: the cards with a step that is new and for the viewer (the NEW line goes before them) */
+  stepNew: Set<string>
 }
 
 export function foldThreads(messages: ThreadMsg[], o: {
@@ -73,6 +113,17 @@ export function foldThreads(messages: ThreadMsg[], o: {
   const byId = new Map(messages.map((m) => [m.id, m]))
   const threadOf = new Map<string, { key: string; rootId: string }>()
   const firstOfKey = new Map<string, string>()
+  // V0689 89-OC: the step lines, and where each card's latest step is
+  const steps = new Set<string>()
+  const stepAt = new Map<string, number>()
+  const stepNew = new Set<string>()
+  messages.forEach((m, i) => {
+    const card = cardOfStep(m, byId)
+    if (!card) return
+    steps.add(m.id)
+    stepAt.set(card.id, i)
+    if ((Number(m.seq) || 0) > (Number(o.lastReadSeq) || 0) && !o.isMine(m) && o.forMe(m)) stepNew.add(card.id)
+  })
   // an order's live card roots its order's thread when it is in view
   for (const m of messages) {
     if (m.card?.type === 'guild.order.live') {
@@ -81,6 +132,7 @@ export function foldThreads(messages: ThreadMsg[], o: {
     }
   }
   for (const m of messages) {
+    if (steps.has(m.id)) continue
     const parent = m.reply_to ? byId.get(m.reply_to) : undefined
     if (parent && parent.id !== m.id) {
       let t = threadOf.get(parent.id)
@@ -115,10 +167,9 @@ export function foldThreads(messages: ThreadMsg[], o: {
     const r = rootOf[m.id] ?? (children.has(m.id) ? m.id : null)
     if (r) lastAt.set(r, i)
   })
-  messages.forEach((m, i) => {
-    const r = rootOf[m.id] ?? (children.has(m.id) ? m.id : null)
-    if (!r) { list.push(m); return }
-    if (lastAt.get(r) !== i) return
+  // a card a step moved stands where that step happened, unless an answer under it is newer still
+  for (const [card, i] of stepAt) if (children.has(card)) lastAt.set(card, Math.max(lastAt.get(card)!, i))
+  const thread = (r: string) => {
     const root = byId.get(r)!
     const kids = children.get(r)!
     const key = threadOf.get(r)!.key
@@ -137,8 +188,22 @@ export function foldThreads(messages: ThreadMsg[], o: {
     }
     list.push(root)
     if (expanded) for (const k of kids) { list.push(k); inThread.add(k.id) }
+  }
+  messages.forEach((m, i) => {
+    if (steps.has(m.id)) {
+      const card = m.reply_to!
+      if ((children.has(card) ? lastAt.get(card) : stepAt.get(card)) !== i) return
+      if (children.has(card)) thread(card)
+      else list.push(byId.get(card)!)
+      return
+    }
+    const r = rootOf[m.id] ?? (children.has(m.id) ? m.id : null)
+    if (r) { if (lastAt.get(r) === i) thread(r); return }
+    // drawn at its step; a card carried beside the page for a line that is not here is not drawn at all
+    if (stepAt.has(m.id) || m.aside) return
+    list.push(m)
   })
-  return { list, bars, inThread, rootOf }
+  return { list, bars, inThread, rootOf, stepNew }
 }
 
 /**

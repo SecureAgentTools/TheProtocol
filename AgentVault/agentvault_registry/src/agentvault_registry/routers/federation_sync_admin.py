@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from .. import models, security
+from ..core import unread
 from ..background_tasks.federation_sync import (
     get_last_cycle_stats,
     get_sync_interval,
@@ -49,18 +50,8 @@ _STATUS_CACHE_TTL_SEC = 5.0
 # Prometheus helpers
 # ---------------------------------------------------------------------------
 
-async def _prom_instant(client: httpx.AsyncClient, query: str) -> List[Dict[str, Any]]:
-    try:
-        r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query}, timeout=4.0)
-        if r.status_code != 200:
-            return []
-        data = r.json()
-        if data.get("status") != "success":
-            return []
-        return data.get("data", {}).get("result", []) or []
-    except Exception as e:
-        logger.debug(f"[FedSyncAdmin] prom query failed: {e}")
-        return []
+async def _prom_instant(client: httpx.AsyncClient, query: str) -> Optional[List[Dict[str, Any]]]:
+    return await unread.prom_instant(client, PROMETHEUS_URL, query)
 
 
 def _sum_by(result: List[Dict[str, Any]], label: str) -> Dict[str, float]:
@@ -168,78 +159,86 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             _prom_instant(client, duration_q),
         )
 
-    cycles_by_registry = _sum_by(cycles, "registry")
-    last_success_by_registry: Dict[str, float] = {}
-    for s in last_success:
-        labels = s.get("metric", {})
-        v = s.get("value")
-        rid = labels.get("registry") or "_"
-        try:
-            last_success_by_registry[rid] = float(v[1])
-        except (TypeError, ValueError, IndexError):
-            pass
-    duration_by_registry: Dict[str, float] = {}
-    for s in duration:
-        labels = s.get("metric", {})
-        v = s.get("value")
-        rid = labels.get("registry") or "_"
-        try:
-            val = float(v[1])
-            if rid not in duration_by_registry or val > duration_by_registry[rid]:
-                duration_by_registry[rid] = val
-        except (TypeError, ValueError, IndexError):
-            pass
-    errors_by_registry: Dict[str, float] = {}
-    errors_by_reason: Dict[str, float] = {}
-    for s in errs:
-        labels = s.get("metric", {})
-        v = s.get("value")
-        try:
-            val = float(v[1])
-        except (TypeError, ValueError, IndexError):
-            continue
-        rid = labels.get("registry") or "_"
-        rsn = labels.get("reason") or "_"
-        errors_by_registry[rid] = errors_by_registry.get(rid, 0.0) + val
-        errors_by_reason[rsn] = errors_by_reason.get(rsn, 0.0) + val
+    # None: that query was not answered, and everything counted from it is null
+    cycles_by_registry = unread.when_read(cycles, _sum_by, "registry")
+    last_success_by_registry: Optional[Dict[str, float]] = None
+    if last_success is not None:
+        last_success_by_registry = {}
+        for s in last_success:
+            labels = s.get("metric", {})
+            v = s.get("value")
+            rid = labels.get("registry") or "_"
+            try:
+                last_success_by_registry[rid] = float(v[1])
+            except (TypeError, ValueError, IndexError):
+                pass
+    duration_by_registry: Optional[Dict[str, float]] = None
+    if duration is not None:
+        duration_by_registry = {}
+        for s in duration:
+            labels = s.get("metric", {})
+            v = s.get("value")
+            rid = labels.get("registry") or "_"
+            try:
+                val = float(v[1])
+                if rid not in duration_by_registry or val > duration_by_registry[rid]:
+                    duration_by_registry[rid] = val
+            except (TypeError, ValueError, IndexError):
+                pass
+    errors_by_registry: Optional[Dict[str, float]] = None
+    errors_by_reason: Optional[Dict[str, float]] = None
+    if errs is not None:
+        errors_by_registry, errors_by_reason = {}, {}
+        for s in errs:
+            labels = s.get("metric", {})
+            v = s.get("value")
+            try:
+                val = float(v[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            rid = labels.get("registry") or "_"
+            rsn = labels.get("reason") or "_"
+            errors_by_registry[rid] = errors_by_registry.get(rid, 0.0) + val
+            errors_by_reason[rsn] = errors_by_reason.get(rsn, 0.0) + val
 
     # Per-peer attempts grouped by registry+peer+outcome.
-    peer_attempt_grouped = _grouped_by(attempts, ("registry", "peer", "outcome"))
+    peer_attempt_grouped = unread.when_read(attempts, _grouped_by, ("registry", "peer", "outcome"))
 
     # Aggregate per peer across registries (operators care about "is peer X
     # being synced successfully" more than "is peer X being synced by registry-a").
-    per_peer_attempt: Dict[str, Dict[str, int]] = {}
-    for (rid, peer, outcome), v in peer_attempt_grouped.items():
-        if not peer or peer == "_":
-            continue
-        slot = per_peer_attempt.setdefault(peer, {"success": 0, "error": 0, "skipped": 0})
-        if outcome in slot:
-            slot[outcome] += int(v)
-        else:
-            slot[outcome] = int(v)
+    per_peer_attempt: Optional[Dict[str, Dict[str, int]]] = None
+    if peer_attempt_grouped is not None:
+        per_peer_attempt = {}
+        for (rid, peer, outcome), v in peer_attempt_grouped.items():
+            if not peer or peer == "_":
+                continue
+            slot = per_peer_attempt.setdefault(peer, {"success": 0, "error": 0, "skipped": 0})
+            if outcome in slot:
+                slot[outcome] += int(v)
+            else:
+                slot[outcome] = int(v)
 
-    registries = (
-        set(cycles_by_registry) | set(last_success_by_registry)
-        | set(duration_by_registry) | set(errors_by_registry)
-    )
-    registries = {r for r in registries if r and r != "_"}
+    rollups = (cycles_by_registry, last_success_by_registry, duration_by_registry, errors_by_registry)
+    registries = unread.keys_of(*rollups)
 
     now_ts = time.time()
-    per_registry: List[Dict[str, Any]] = []
-    for rid in sorted(registries):
-        last_ts = last_success_by_registry.get(rid)
-        seconds_since = (now_ts - last_ts) if last_ts else None
-        per_registry.append({
-            "registry_id": rid,
-            "cycles_24h": int(cycles_by_registry.get(rid, 0)),
-            "errors_24h": int(errors_by_registry.get(rid, 0)),
-            "last_success_iso": (
-                datetime.datetime.fromtimestamp(last_ts, datetime.timezone.utc).isoformat()
-                if last_ts else None
-            ),
-            "seconds_since_success": int(seconds_since) if seconds_since is not None else None,
-            "last_duration_ms": int(duration_by_registry.get(rid, 0)),
-        })
+    per_registry: Optional[List[Dict[str, Any]]] = None
+    if registries is not None:
+        per_registry = []
+        for rid in sorted(r for r in registries if r and r != "_"):
+            last_ts = (last_success_by_registry or {}).get(rid)
+            seconds_since = (now_ts - last_ts) if last_ts else None
+            per_registry.append({
+                "registry_id": rid,
+                "cycles_24h": unread.total(cycles_by_registry, lambda k: k == rid),
+                "errors_24h": unread.total(errors_by_registry, lambda k: k == rid),
+                "last_success_iso": (
+                    datetime.datetime.fromtimestamp(last_ts, datetime.timezone.utc).isoformat()
+                    if last_ts else None
+                ),
+                "seconds_since_success": int(seconds_since) if seconds_since is not None else None,
+                "last_duration_ms": unread.total(duration_by_registry, lambda k: k == rid),
+            })
 
     # Per-peer rollup from peer_registries DB (joined with attempt counts).
     interval = get_sync_interval()
@@ -260,6 +259,7 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
     # frozen by design; their cards still flow through the BFS mesh.
     cards_by_source: Dict[str, datetime.datetime] = {}
     card_counts_by_source: Dict[str, int] = {}
+    cards_read = True
     try:
         card_rows = await db.execute(text("""
             SELECT
@@ -276,13 +276,15 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
                 cards_by_source[src] = max_upd
                 card_counts_by_source[src] = int(cnt or 0)
     except Exception as e:
-        logger.debug(f"[FedSyncAdmin] card-freshness rollup failed: {e}")
+        logger.warning(f"[FedSyncAdmin] card-freshness rollup failed: {type(e).__name__}: {e}")
+        cards_read = False
 
     per_peer: List[Dict[str, Any]] = []
     stale_count = 0
     for p, parent_name in peers_rows:
         peer_name = p.name or "(unnamed)"
-        attempts_for_peer = per_peer_attempt.get(peer_name, {"success": 0, "error": 0, "skipped": 0})
+        attempts_for_peer = (None if per_peer_attempt is None
+                             else per_peer_attempt.get(peer_name, {"success": 0, "error": 0, "skipped": 0}))
 
         # Direct-sync freshness (only meaningful for direct peers).
         secs_since_sync = None
@@ -312,7 +314,9 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             secs_effective = secs_since_sync
         elif secs_since_card is not None:
             secs_effective = secs_since_card
-        freshness = _staleness_class(secs_effective, interval)
+        freshness: Optional[str] = _staleness_class(secs_effective, interval)
+        if not cards_read and freshness != "fresh":
+            freshness = None   # a card that was not read could be the fresh one
 
         is_chain_child = p.parent_registry_id is not None
         is_active = (p.status or "").upper() == "ACTIVE"
@@ -334,7 +338,7 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             # Card-flow metric — the canonical freshness signal post-§pass30
             "last_card_received_iso": max_card_updated.isoformat() if max_card_updated else None,
             "seconds_since_card": int(secs_since_card) if secs_since_card is not None else None,
-            "card_count": matched_card_count,
+            "card_count": matched_card_count if cards_read else None,
             # Composite — driven by whichever metric is fresher
             "freshness": freshness,
             "health_check_failure_count": p.health_check_failure_count or 0,
@@ -345,22 +349,22 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
             "attempts_24h": attempts_for_peer,
         })
 
-    return {
+    return unread.named({
         "summary": {
-            "cycles_24h": int(sum(cycles_by_registry.values())),
-            "errors_24h": int(sum(errors_by_registry.values())),
-            "registries_reporting": len(per_registry),
+            "cycles_24h": unread.total(cycles_by_registry),
+            "errors_24h": unread.total(errors_by_registry),
+            "registries_reporting": None if any(r is None for r in rollups) else len(per_registry),
             "active_peers": sum(1 for (p, _pn) in peers_rows if (p.status or "").upper() == "ACTIVE"),
             "total_peers": len(peers_rows),
-            "stale_active_peers": stale_count,
+            "stale_active_peers": stale_count if cards_read else None,
             "interval_sec": interval,
         },
-        "errors_by_reason": {k: int(v) for k, v in errors_by_reason.items()},
+        "errors_by_reason": None if errors_by_reason is None else {k: int(v) for k, v in errors_by_reason.items()},
         "per_registry": per_registry,
         "per_peer": per_peer,
         "local_last_cycle": get_last_cycle_stats(),
         "snapshot_iso": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-    }
+    }, prometheus=[cycles, errs, attempts, last_success, duration], database=[cards_read or None])
 
 
 # ---------------------------------------------------------------------------
@@ -398,11 +402,14 @@ async def peers_endpoint(
     if stale_only:
         peers = [
             p for p in peers
-            if p["freshness"] in ("stale", "very_stale", "never")
+            if p["freshness"] in ("stale", "very_stale", "never", None)
             and (p["status"] or "").upper() == "ACTIVE"
         ]
-    return {
+    answer = {
         "peers": peers,
         "total_returned": len(peers),
         "filters_applied": {"status": status_filter, "stale_only": stale_only},
     }
+    if data.get("unread"):
+        answer["unread"] = data["unread"]
+    return answer

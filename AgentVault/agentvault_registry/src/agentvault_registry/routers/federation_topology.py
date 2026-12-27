@@ -53,8 +53,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models, security
 from agentvault_registry.database import get_db
+from agentvault_registry.services.topology_facts import card_facts
 from agentvault_registry.services import act_words
 from agentvault_registry.core import peer_reader   # V0688 87-FU2: the bounded reader of a peer's answer
+from agentvault_registry.core import unread
 from agentvault_registry.core.path_segment import seg  # §MCPTEST30 V0526: a value in a store/TEG URL path is one encoded segment (round 9: a malformed id read as an outage)
 from agentvault_registry.background_tasks.license_drift_monitor import (
     detect_drift_for_operator,
@@ -149,6 +151,10 @@ def _peer_base(
     out["card_signature_verified"] = (
         bool(getattr(r, "card_signature_verified", False)) if _rc is not None else None
     )
+    # 89-OP: `name` is the row's short key (a new operator writes its parent's that way); people read the card's display
+    # name, from a verified card only (the hover card's rule, services/topology_facts.py)
+    out["display_name"] = card_facts(_rc, name=r.name, base_url=r.base_url, peer_type=r.peer_type,
+                                     verified=bool(out["card_signature_verified"]))["display_name"]
     out["card_last_pulled_at"] = (
         r.card_last_pulled_at.isoformat() if getattr(r, "card_last_pulled_at", None) else None
     )
@@ -971,6 +977,7 @@ async def local_registry_events(
 
     all_events: List[Dict[str, Any]] = []
     seen: set = set()
+    reads: List[Optional[bool]] = []   # one per request to the store; None: it was not answered
     # §SOVKIT T5 (2026-09-14): was verify=False with no certificate, which the frame's mTLS sidecar refuses (an empty timeline)
     async with httpx.AsyncClient(timeout=5.0, verify=get_httpx_verify()) as client:
         for agg_id in aggregate_ids:
@@ -979,17 +986,18 @@ async def local_registry_events(
                     f"{es_url}/api/v1/events/aggregate/{seg(agg_id)}",
                     headers=headers,
                 )
-                if r.status_code == 200:
-                    body = r.json()
-                    items = body if isinstance(body, list) else body.get("items", []) if isinstance(body, dict) else []
-                    for ev in items[:limit]:
-                        ev_id = ev.get("id") or f"{ev.get('event_type', '')}-{ev.get('timestamp', '')}"
-                        if ev_id in seen:
-                            continue
-                        seen.add(ev_id)
-                        all_events.append(ev)
+                body = r.json() if r.status_code == 200 else None
+                items = body if isinstance(body, list) else body.get("items") if isinstance(body, dict) else None
+                reads.append(None if items is None else True)
+                for ev in (items or [])[:limit]:
+                    ev_id = ev.get("id") or f"{ev.get('event_type', '')}-{ev.get('timestamp', '')}"
+                    if ev_id in seen:
+                        continue
+                    seen.add(ev_id)
+                    all_events.append(ev)
             except Exception as exc:
-                logger.debug(f"[topology.local_events] EventStore fetch failed for {agg_id}: {exc}")
+                reads.append(None)
+                logger.warning(f"[topology.local_events] EventStore fetch failed for {agg_id}: {type(exc).__name__}: {exc}")
 
     # Also pull any RegistryCardUpdated / FederationStateDriftDetected events
     # filtered by event-type rather than aggregate (some events use mixed agg ids)
@@ -1023,9 +1031,10 @@ async def local_registry_events(
                     "[topology.local_events] EventStore answered %s -> %s; not following "
                     "a redirect that drops the scheme", r.status_code, r.headers.get("location", "?")
                 )
-            if r.status_code == 200:
-                body = r.json()
-                items = body if isinstance(body, list) else body.get("items", []) if isinstance(body, dict) else []
+            body = r.json() if r.status_code == 200 else None
+            items = body if isinstance(body, list) else body.get("items") if isinstance(body, dict) else None
+            reads.append(None if items is None else True)
+            if items is not None:
                 _wanted = set(type_filters)
                 items = [e for e in items if e.get("event_type") in _wanted]
                 for ev in items[:30]:
@@ -1035,13 +1044,15 @@ async def local_registry_events(
                     seen.add(ev_id)
                     all_events.append(ev)
         except Exception as exc:
-            logger.debug(f"[topology.local_events] EventStore type-filter fetch failed: {exc}")
+            reads.append(None)
+            logger.warning(f"[topology.local_events] EventStore type-filter fetch failed: {type(exc).__name__}: {exc}")
 
     all_events.sort(key=lambda e: e.get("timestamp", ""), reverse=True)
     shown = await act_words.beside(all_events[:limit], db=db)
-    return {
+    nothing_read = all(r is None for r in reads)
+    return unread.named({
         "registry": registry_name or "Local Registry",
         "aggregate_ids": aggregate_ids,
-        "events": shown,
-        "count": len(shown),
-    }
+        "events": None if nothing_read else shown,
+        "count": None if nothing_read else len(shown),
+    }, event_store=reads)

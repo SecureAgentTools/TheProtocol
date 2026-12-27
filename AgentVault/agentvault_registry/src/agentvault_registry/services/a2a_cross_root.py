@@ -33,7 +33,7 @@ from decimal import Decimal
 from typing import Any, Dict, Optional, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, text, update
 
 from . import cross_root_reservations as _crr, treaty_acts
 from .treaty_acts import A2A
@@ -107,6 +107,19 @@ async def promise(db: Any, partner_td: Optional[str], *, payee_did: str, purse_d
         facts={"currency": kept.currency, "cross_root": dict(kept.cross_root), "reservation_id": kept.id})
 
 
+async def unpromise(promised: Promised, reason: str) -> None:
+    """89-LH: nothing was authorized after all: the room asked for goes back (a commit of its own)."""
+    await _crr.end(promised.reservation_id, reason, asked_only=True)
+
+
+def can_no_longer_pay(T: Any) -> Any:
+    """89-LH: the SQL for "the room kept for this token on the payee's network ended unpaid, and no other is kept": it is
+    never paid from, so it holds no balance back. A token that never crossed has no row and reads False."""
+    R = _crr.model()
+    kept = select(R.id).where(R.act == A2A, R.reference == T.id)
+    return and_(kept.where(R.state == _crr.ENDED, R.reason != _crr.PAID).exists(), ~kept.where(R.state != _crr.ENDED).exists())
+
+
 async def open_reservation(db: Any, promised: Promised) -> None:
     """The reservation opens in the token's own transaction (the caller commits)."""
     await _crr.open_in(db, promised.reservation_id)
@@ -136,10 +149,19 @@ async def verify(db: Any, auth: Any, now: _dt.datetime) -> Tuple[Optional[str], 
         return _crr.past_the_end(row, treaty), None
     if auth.status == S.AUTHORIZED.value:
         ends = max(_crr.aware(auth.expires_at), now + _dt.timedelta(seconds=VERIFIED_SECONDS))
-        await db.execute(update(T).where(T.id == auth.id, T.status == S.AUTHORIZED.value)
+        from . import funds_hold
+        from .promise_stop import CANNOT, live_sql   # 89-LH: the claim asks the payer's living rows, as for a local payee
+        try:
+            purse = await funds_hold.purse_of(db, auth.caller_did)
+        except funds_hold.FundsHoldError as exc:   # the wallet it pays from cannot be read: nothing is taken, ask again
+            return exc.message, None
+        await db.execute(update(T).where(T.id == auth.id, T.status == S.AUTHORIZED.value,
+                                         text(live_sql(T.__tablename__, "caller_did", purse=True)).bindparams(stop_purse=purse))
                          .values(status=S.CONSUMED.value, consumed_at=now, expires_at=ends).execution_options(synchronize_session=False))
         await db.commit()
         await db.refresh(auth)
+        if auth.status == S.AUTHORIZED.value:
+            return CANNOT, None
         if auth.status != S.CONSUMED.value:   # its payer released or settled it in between
             return f"Token status: {auth.status}", None
     return None, treaty

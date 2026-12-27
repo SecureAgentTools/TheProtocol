@@ -95,7 +95,7 @@ Refusing costs nothing and moves nothing: the gate sits before any value moves.
 
 At the top of Approvals, visible before you pick anything, sits the emergency freeze:
 
-- **Freeze all agents**: lists every agent you own, page by page (not only the ones on screen), and revokes every live capability permit and every delegation grant on each. The result says what it revoked, and if a revocation failed or an agent could not be checked it says so and asks you to retry, instead of reporting a false all-clear.
+- **Freeze all agents**: lists every agent you own, page by page (not only the ones on screen), revokes every live capability permit and every delegation grant on each, and ends the mandates you signed for it ([chapter 30](/docs/30)). The result says what it revoked and ended, and if one of these failed or an agent could not be checked it says so and asks you to retry, instead of reporting a false all-clear.
 - **Freeze one agent**: the same for the agent you picked.
 - **Deliberate**: you type `REVOKE` to confirm, and when the biometric lock is on, your fingerprint is asked as well.
 - **Deep link**: `#/pocket/approvals?panic=1` opens the freeze confirmation directly (the freeze at the foot of Needs you uses it), so it can be bookmarked as a panic button.

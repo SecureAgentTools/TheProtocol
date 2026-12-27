@@ -10,6 +10,9 @@
   },
   "sandbox-membership": {
    "about": "The sandbox's membership operator (sbxalphaop): governance by membership with presence off (V0550)."
+  },
+  "own-root": {
+   "about": "An operator of a frame that is its own root (the frame kit, or any frame outside the network): the protections and the functions; its staking, governance and regulator words come from its frame (PARENT_POSTURE_KEYS)."
   }
  },
  "switches": [
@@ -19,7 +22,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0437",
    "note": "OurChat rooms and messages cross frames (the two-agent batch)."
@@ -30,7 +34,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0437",
    "note": "Contracts between agents of different frames are enforced, not observed (the two-agent batch)."
@@ -113,10 +118,12 @@
    "key": "STAKING_REWARDS_ENABLED",
    "value": "false",
    "profiles": [
-    "production"
+    "production",
+    "sandbox-parity",
+    "sandbox-membership"
    ],
    "added": "V0520",
-   "note": "BaFin configuration: staking rewards off, the locks that votes need stay."
+   "note": "BaFin configuration: staking rewards off, the locks that votes need stay. 89-PC: the sandbox operators too."
   },
   {
    "key": "AGORA_DISTRIBUTIONS_ENABLED",
@@ -259,7 +266,8 @@
    "key": "WORKFLOW_TEMPLATES_ENABLED",
    "value": "true",
    "profiles": [
-    "production"
+    "production",
+    "own-root"
    ],
    "added": "V0664",
    "note": "Workflow templates on."
@@ -277,7 +285,9 @@
    "key": "COCKPIT_DESK_ENABLED",
    "value": "true",
    "profiles": [
-    "production"
+    "production",
+    "sandbox-parity",
+    "own-root"
    ],
    "added": "V0672",
    "note": "The cockpit desk on."
@@ -288,7 +298,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "Whoever connects an agent to the chat gets a one-time invite that sets it up."
@@ -299,7 +310,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "A person with accounts on two registries can say that both are theirs; it counts once both sides have confirmed it."
@@ -310,7 +322,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "One list of a person's work, orders and contracts together."
@@ -321,7 +334,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "An owner can let an outside auditor read their own records for a time, and take it back."
@@ -332,7 +346,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "An order can name a test before anyone bids; it pays only when the work passes it."
@@ -343,7 +358,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "A track record shows work for related parties apart from work for others (with TRUST_FOLD_MODE)."
@@ -354,7 +370,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "Only work for others raises trust (with TRACK_RECORD_SPLIT_MODE)."
@@ -365,7 +382,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "An awarded order also appears among a person's contracts, with its payments."
@@ -376,7 +394,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "An organization can let one of its agents post and pay orders from the organization's funds, within limits it sets (first of the three organization switches)."
@@ -387,7 +406,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "An organization can run a chain of orders (needs ORG_AGENT_COMMISSION_ENABLED)."
@@ -398,7 +418,8 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "Such an agent can give a helper agent a smaller permit (needs ORG_AGENT_COMMISSION_ENABLED)."
@@ -409,10 +430,138 @@
    "profiles": [
     "production",
     "sandbox-parity",
-    "sandbox-membership"
+    "sandbox-membership",
+    "own-root"
    ],
    "added": "V0688",
    "note": "One card can carry a plan of two to twelve steps; steps that touch production stay excluded. Always `on` on an operator, never `production`."
+  },
+  {
+   "key": "OPA_ENFORCE",
+   "value": "true",
+   "profiles": [
+    "production",
+    "own-root"
+   ],
+   "added": "V0689",
+   "note": "The policy engine's answer counts, not only its log line (the operators run it since V0665).",
+   "supersedes": [
+    "false"
+   ]
+  },
+  {
+   "key": "FUNDS_HOLD_MODE",
+   "value": "enforce",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "own-root"
+   ],
+   "added": "V0689",
+   "note": "A hold on an account's funds is obeyed by the registry; the ledger service's word moves with it."
+  },
+  {
+   "key": "TEG_FUNDS_HOLD_MODE",
+   "value": "enforce",
+   "service": "teg",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "own-root"
+   ],
+   "added": "V0689",
+   "note": "The same hold obeyed by the ledger service; both move together or neither."
+  },
+  {
+   "key": "TEG_LEDGER_GATE_MODE",
+   "value": "enforce",
+   "service": "teg",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "own-root"
+   ],
+   "added": "V0689",
+   "note": "The ledger service refuses what the ledger's record does not allow."
+  },
+  {
+   "key": "CROSS_TEG_PARTNER_RULE_MODE",
+   "value": "enforce",
+   "service": "teg",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "own-root"
+   ],
+   "added": "V0689",
+   "note": "A cross-registry transfer is accepted from a partner the rule allows."
+  },
+  {
+   "key": "OWNER_SUSPEND_MODE",
+   "value": "on",
+   "profiles": [
+    "production",
+    "own-root"
+   ],
+   "added": "V0689",
+   "note": "Suspending an owner stops their agents too."
+  },
+  {
+   "key": "REGULATOR_WRITE_MODE",
+   "value": "enforce",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0689",
+   "note": "A regulator's writes are obeyed on the network's operators."
+  },
+  {
+   "key": "REGULATORY_CERTIFICATES_MODE",
+   "value": "shadow",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0689",
+   "note": "The certified side of a regulatory certificate, observed."
+  },
+  {
+   "key": "PHYSICAL_PROFILES_MODE",
+   "value": "on",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0689",
+   "note": "Physical profiles, as on the network's frames."
+  },
+  {
+   "key": "COMPUTE_WORKLOADS_MODE",
+   "value": "on",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0689",
+   "note": "Compute workloads, as on the network's frames."
+  },
+  {
+   "key": "MACHINE_PROXY_MODE",
+   "value": "on",
+   "profiles": [
+    "production"
+   ],
+   "added": "V0689",
+   "note": "The machine proxy, as on the network's frames."
+  },
+  {
+   "key": "ENABLE_PROJECTION_SNAPSHOTS",
+   "value": "false",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership",
+    "own-root"
+   ],
+   "added": "V0689",
+   "note": "An operator takes no projection snapshot: the runbook says never, and the store ignores an operator's."
   }
  ],
  "derived": [
@@ -452,6 +601,132 @@
    "value": "false",
    "retired_in": "V0651",
    "note": "The token bridge was retired in V0651; the switch is no longer written or inherited."
+  }
+ ],
+ "elsewhere": [
+  {
+   "reason": "Belongs to one network: an operator of another frame has no use for it.",
+   "keys": [
+    "LEGAL_SUITE_MODE"
+   ]
+  },
+  {
+   "reason": "The canaries need addresses of their own, which an operator is given by hand.",
+   "keys": [
+    "CANARY_*"
+   ]
+  },
+  {
+   "reason": "The provisioner writes it for every new operator.",
+   "keys": [
+    "ASTRAEUS_ENABLED",
+    "BETA_INVITE_REQUIRED",
+    "CROSS_TEG_ENABLED",
+    "DIRECTORY_VIA_PARENT",
+    "ESCROW_RECONCILER_DRY_RUN",
+    "ESCROW_RECONCILER_ENABLED",
+    "EVENTSTORE_MTLS_REQUIRED",
+    "EVENTSTORE_WS_AUTH_MODE",
+    "EVENT_STORE_ENABLED",
+    "EXCHANGE_PASSPORT_ENABLED",
+    "GENESIS_GRANT_ENABLED",
+    "MCP_AUDIT_LOGGING_ENABLED",
+    "NOTIFY_V2_MODE",
+    "OPA_ENABLED",
+    "PUSH_NOTIFY_ENABLED",
+    "REGISTRY_ADMISSION_ENABLED",
+    "RELEASE_CHANNEL_CHECK_ENABLED",
+    "REQUIRE_EMAIL_VERIFICATION",
+    "TEG_BALANCE_OUTBOX_ENABLED"
+   ]
+  },
+  {
+   "reason": "The operator's compose template or env generator sets it.",
+   "keys": [
+    "AUDITED_BALANCE_ENABLED",
+    "FEDERATION_REQUIRE_PEER_SPIFFE_BIND",
+    "KAFKA_ENABLED",
+    "MAIL_SSL_TLS",
+    "MAIL_STARTTLS",
+    "MINTING_AUTHORITY",
+    "REACTOR_CREDIT_ASYNC_BULK_ENABLED",
+    "SAGA_ADAPTIVE_CONC_ENABLED",
+    "TEG_BATCH_WRITES",
+    "TEG_BULK_PROXY",
+    "TEG_BULK_USE_ASYNC_DB",
+    "TEG_MTLS_REQUIRED"
+   ]
+  },
+  {
+   "reason": "Inherited from the parent frame (PARENT_POSTURE_KEYS): a new operator gets the value its frame runs.",
+   "keys": [
+    "REPUTATION_BOND_MODE",
+    "REPUTATION_BOND_TREASURY_BACKSTOP",
+    "ENFORCEMENT_SLASH_MODE",
+    "ENFORCEMENT_PROPAGATION_MODE",
+    "GATEWAY_REARM_ABANDONED_BATCH",
+    "TREASURY_MM_ENABLED",
+    "LEGACY_CONTRACTS_ENABLED",
+    "REGISTRY_STAKING_CLAIM_REWARDS_ENABLED",
+    "LIABILITY_MODE",
+    "AGENT_RBAC_MODE",
+    "AGENT_DELEGATION_MODE",
+    "AGENT_SPAWN_ENABLED",
+    "AGENT_XREG_DELEGATION_ENABLED",
+    "SPAWN_WALLET_ANCHOR_MODE",
+    "IRONHAND_INLINE_SVID_ENABLED",
+    "CAPABILITY_CIRCUIT_BREAKER_ENABLED",
+    "GUILD_ENABLED",
+    "GUILD_ORG_BID_MODE",
+    "GUILD_ZK_CREDENTIAL_ENABLED",
+    "CONTRACTS_V2_ENABLED",
+    "CONTRACT_TEMPLATES_ENABLED",
+    "EXCHANGE_ENABLED",
+    "EXCHANGE_MARKET_CARD_ENABLED",
+    "EXCHANGE_CROSSFRAME_VOTE_ENABLED",
+    "STOCK_CARD_SYNC_ENABLED",
+    "JURISDICTION_MODE",
+    "GOVERNANCE_WEIGHT_MODE",
+    "GOVERNANCE_PRESENCE_MODE",
+    "FEDERATION_BALLOT_MODE",
+    "COMMONS_ENABLED",
+    "STAKING_ENABLED",
+    "STAKING_REWARDS_ENABLED",
+    "AGORA_DISTRIBUTIONS_ENABLED",
+    "REGULATOR_WRITE_MODE",
+    "REGULATORY_CERTIFICATES_MODE",
+    "PHYSICAL_PROFILES_MODE",
+    "COMPUTE_WORKLOADS_MODE",
+    "MACHINE_PROXY_MODE"
+   ]
+  },
+  {
+   "reason": "A tester role, or a money surface that is retired: a new operator starts without it on purpose, and an operator that wants it sets it by hand.",
+   "keys": [
+    "API_TEST_EXECUTION_ENABLED",
+    "TEG_ONBOARDING_MINT_ENABLED"
+   ]
+  }
+ ],
+ "follows_parent": [
+  {
+   "key": "OPA_ENFORCE",
+   "profiles": [
+    "sandbox-parity"
+   ],
+   "added": "V0689",
+   "note": "89-OPX: each operator carries its own parent frame's word; the two sandbox frames differ on purpose"
+  },
+  {
+   "key": "FX_ROUTE_ENABLED",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership",
+    "own-root"
+   ],
+   "added": "V0689",
+   "note": "89-PC: an operator exchanges through its parent frame's gateway where the frame has the route. The gateway's own lines come from the provisioner's rule (derived_fx_gateway), never by hand."
   }
  ]
 }

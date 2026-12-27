@@ -51,6 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models, security
 from agentvault_registry.config import settings
+from agentvault_registry.core import unread
 from agentvault_registry.core.federation_auth import require_peer_registry_identity
 from agentvault_registry.core.mainframe_gate import require_mainframe_only
 from agentvault_registry.database import get_db
@@ -751,7 +752,8 @@ async def licence_status(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         select(models.PeerRegistry).where(models.PeerRegistry.status == "ACTIVE")
         .order_by(models.PeerRegistry.name)
     )).scalars().all()
-    return {
+    last_cycle, redis_read = await fl.summary_for_status()
+    return unread.named({
         "mode": fl.licence_mode(),
         "genesis_trust_domain": fl.genesis_trust_domain() or None,
         "genesis_cert_pin": fl.genesis_cert_pin() or None,
@@ -759,14 +761,14 @@ async def licence_status(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         "is_operator": _is_operator(),
         "root": None if root is None else fl.cert_row_brief(root),
         "self": await fl.card_block(db, is_operator=_is_operator()),
-        "last_cycle": await fl.read_summary(),
+        "last_cycle": last_cycle,
         "verdicts_loaded_by_trust_check": _mtls._LICENCE_VERDICTS_AVAILABLE,
         "peers": [{
             "name": p.name, "trust_domain": p.trust_domain, "peer_type": p.peer_type,
             "licence_state": p.licence_state, "licence_reason": p.licence_reason, "licence_hash": p.licence_hash,
             "licence_checked_at": p.licence_checked_at.isoformat() if p.licence_checked_at else None,
         } for p in peers],
-    }
+    }, redis=[] if redis_read else [None])
 
 
 @router.post("/api/v1/admin/federation/licence/refresh", dependencies=_admin)

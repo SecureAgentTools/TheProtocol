@@ -33,7 +33,10 @@ test('contract_propose_accept_deliver_pay', async ({ page, context, steps, api, 
     const r = await api.json('GET', `/api/v1/contracts/v2/${encodeURIComponent(cid)}`, { token: C.token })
     return r.status === 200 ? r.body : null
   }
-  const milestone = (p: typeof page) => p.locator('[data-testid="wd-pane"] [data-testid="wdp-milestone"]').first()
+  // V0689 89-CP: the Contracts tab is ContractsDesk: a row per contract (ContractRow, its id in data-contract), the chosen one's
+  // parts (ContractBlock) and its next step, whose buttons are cn-<act> and whose question is cn-ask (ContractNext)
+  const row = (p: typeof page) => p.locator(`[data-testid="contract-row"][data-contract="${cid}"]`)
+  const milestone = (p: typeof page) => p.locator('[data-testid="cb-part"]').first().locator('.cb-part-state')   // services/contracts/block.partState
 
   await steps.run('provider-bonded', 'ui:developer', async () => {
     await expect.poll(() => agentBalance(api, C.token), { timeout: 45_000, message: 'the client holds its grant' }).toBeGreaterThan(AMOUNT)
@@ -70,12 +73,13 @@ test('contract_propose_accept_deliver_pay', async ({ page, context, steps, api, 
   await steps.run('the-provider-sees-it', 'ui:agent', async () => {
     await openRoute(prov, '/guild/contracts')
     await waitActing(prov, U.did)
-    const row = prov.locator(`[data-testid="wd-row-contract:${cid}"]`)   // the desk keys a contract's row contract:<id> (services/work_items)
-    await expect(row, 'the contract is on the provider\'s desk').toBeVisible({ timeout: 30_000 })
-    await row.click()
-    await expect(milestone(prov), 'the pane reads the handed-in milestone').toHaveAttribute('data-status', 'submitted', { timeout: 30_000 })
-    await expect(prov.locator('[data-testid="wdp-release-1"]'), 'the provider is offered no release').toHaveCount(0)
-    await expect(prov.locator('[data-testid="wdp-reject-1"]'), 'nor a reject').toHaveCount(0)
+    await expect(row(prov), 'the contract is on the provider\'s desk').toBeVisible({ timeout: 30_000 })
+    await expect(row(prov), 'its row reads handed in').toHaveAttribute('data-state', 'handed_in')
+    await row(prov).click()
+    await expect(milestone(prov), 'the pane reads the handed-in milestone').toHaveText(/^Handed in/, { timeout: 30_000 })
+    await expect(prov.locator('[data-testid="contract-next"]'), 'the pane says what comes next').toBeVisible()
+    await expect(prov.locator('[data-testid="cn-release"]'), 'the provider is offered no release').toHaveCount(0)
+    await expect(prov.locator('[data-testid="cn-reject"]'), 'nor a reject').toHaveCount(0)
     await stillFrame(prov)
     await a11y(prov, 'contract-provider-pane')
     return 'on the provider\'s desk, handed in, no door'
@@ -84,24 +88,23 @@ test('contract_propose_accept_deliver_pay', async ({ page, context, steps, api, 
   await steps.run('client-releases-and-pays', 'ui:agent', async () => {
     await openRoute(page, '/guild/contracts')
     await waitActing(page, C.did)
-    const row = page.locator(`[data-testid="wd-row-contract:${cid}"]`)
-    await expect(row, 'the contract is on the client\'s desk').toBeVisible({ timeout: 30_000 })
-    await row.click()
-    await expect(milestone(page)).toHaveAttribute('data-status', 'submitted', { timeout: 30_000 })
+    await expect(row(page), 'the contract is on the client\'s desk').toBeVisible({ timeout: 30_000 })
+    await row(page).click()
+    await expect(milestone(page)).toHaveText(/^Handed in/, { timeout: 30_000 })
     // a reject says what it does before anything is sent, and a person can step back from it
-    await page.locator('[data-testid="wdp-reject-1"]').click()
-    await expect(page.locator('[data-testid="wdp-reject-note-1"]'), 'a reject opens a dispute').toContainText(/dispute/i)
-    await expect(page.locator('[data-testid="wdp-reject-send-1"]'), 'no reason, no reject').toBeDisabled()
-    await milestone(page).locator('.wdp-reject').getByRole('button', { name: /^cancel$/i }).click()
-    await expect(page.locator('[data-testid="wdp-reject-note-1"]')).toHaveCount(0)
+    await page.locator('[data-testid="cn-reject"]').click()
+    await expect(page.locator('[data-testid="cn-ask"]'), 'a reject opens a dispute').toContainText(/dispute/i)
+    await expect(page.locator('[data-testid="cn-confirm"]'), 'no reason, no reject').toBeDisabled()
+    await page.locator('[data-testid="cn-back"]').click()
+    await expect(page.locator('[data-testid="cn-ask"]')).toHaveCount(0)
     // release asks first: it moves money
-    await page.locator('[data-testid="wdp-release-1"]').click()
-    await expect(page.locator('[data-testid="wdp-release-confirm-1"]'), 'the question names the amount').toContainText(`${AMOUNT} `)
+    await page.locator('[data-testid="cn-release"]').click()
+    await expect(page.locator('[data-testid="cn-ask"]'), 'the question names the amount').toContainText(`${AMOUNT} `)
     await stillFrame(page)
     await a11y(page, 'contract-release')
-    await page.locator('[data-testid="wdp-release-send-1"]').click()
-    await expect(milestone(page), 'the pane reads the release back from the registry').toHaveAttribute('data-status', 'released', { timeout: 45_000 })
-    await expect(page.locator('[data-testid="wdp-release-1"]'), 'a released milestone offers no door').toHaveCount(0)
+    await page.locator('[data-testid="cn-confirm"]').click()
+    await expect(milestone(page), 'the pane reads the release back from the registry').toHaveText(/^Paid/, { timeout: 45_000 })
+    await expect(page.locator('[data-testid="cn-release"]'), 'a released milestone offers no door').toHaveCount(0)
     await expect.poll(async () => (await readContract())?.status, { timeout: 45_000 }).toBe('completed')
     return 'released from the pane; the contract is complete'
   })
@@ -121,7 +124,7 @@ test('contract_propose_accept_deliver_pay', async ({ page, context, steps, api, 
   await steps.run('the-desks-say-done', 'ui:agent', async () => {
     for (const p of [page, prov]) {
       await openRoute(p, '/guild/contracts')
-      await expect(p.locator(`[data-testid="wd-state-contract:${cid}"]`), 'the row reads settled').toHaveAttribute('data-phase', 'settled', { timeout: 30_000 })
+      await expect(row(p), 'the row reads paid').toHaveAttribute('data-state', 'paid', { timeout: 30_000 })
     }
     return 'both desks show the contract settled'
   })

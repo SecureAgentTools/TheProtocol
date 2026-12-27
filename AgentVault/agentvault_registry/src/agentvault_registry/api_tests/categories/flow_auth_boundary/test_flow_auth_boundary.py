@@ -11,13 +11,12 @@ Sandbox-only.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict
 
-from agentvault_registry.api_tests.base import APITestBase
+from agentvault_registry.api_tests.base import APITestBase, not_measured_result
 from agentvault_registry.api_tests.multiframe_helpers import (
     SANDBOX_TARGET, get_target,
     login_admin, onboard_agent, get_agent_jwt, http_in_container,
@@ -62,34 +61,25 @@ class TestFlowAuthBoundary(APITestBase):
             results.append(self._fail_step(1, "Sandbox-A admin login", det))
             return self._summarize(results, False)
 
-        # Login as non-admin developer — try a few known sandbox credentials.
-        # If none work, skip the non-admin probes gracefully (mark EF) and
-        # continue with the other 4 boundary probes.
-        non_admin_jwt = ""
-        for email, pwd in [
-            ("developer@test.sandbox", "TestDev123!"),
-            ("developer@test.sandbox", "DevPass123!"),
-            ("auditor@theprotocol.cloud", "AuditorPass123!"),
-        ]:
-            jwt = await asyncio.to_thread(self._login_dev_sync, target, email, pwd)
-            if jwt:
-                non_admin_jwt = jwt
-                break
+        # The non-admin developer is a person the run makes for itself (retired at the end). Without one, the rows that
+        # need them are not measured, and say why.
+        from agentvault_registry.api_tests.categories.flow_mcp_lifecycle.test_flow_mcp_lifecycle import (
+            _mint_throwaway_developer,
+        )
+        second = await _mint_throwaway_developer(target.a_registry_container, "boundary")
+        non_admin_jwt = second.get("access_token") or ""
         non_admin_login_ok = bool(non_admin_jwt)
-        results.append({
-            "step": 1, "name": "Login as non-admin developer",
-            "path": "/auth/login", "method": "POST", "authRequired": "none",
-            "healthy": True,  # informational — downstream probes that need this will EF gracefully
-            "expected_failure": (not non_admin_login_ok),
-            "expected_failure_reason": (
-                "No non-admin developer credentials worked in sandbox. Skipping admin-gate + cross-owner probes."
-                if not non_admin_login_ok else None
-            ),
-            "statusCode": 200 if non_admin_login_ok else 401,
-            "responseData": {"jwt_acquired": non_admin_login_ok},
-            "error": None,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
+        why_no_second = "" if non_admin_login_ok else f"no second developer this run: {second.get('why', 'unknown')}"
+        if non_admin_login_ok:
+            results.append({
+                "step": 1, "name": "Login as non-admin developer",
+                "path": "/auth/login", "method": "POST", "authRequired": "none",
+                "healthy": True, "statusCode": 200, "responseData": {"jwt_acquired": True}, "error": None,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+        else:
+            results.append({"step": 1, "name": "Login as non-admin developer",
+                            **not_measured_result("POST", "/auth/login", "none", "fixture", why_no_second)})
 
         # Onboard alice + bob
         ok_a1, alice, det = await onboard_agent(target, "a", dev_jwt_admin, f"boundary-alice-{ts}")
@@ -172,18 +162,8 @@ class TestFlowAuthBoundary(APITestBase):
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
         else:
-            results.append({
-                "step": 6, "name": "Non-admin dev on admin-only endpoint (skipped — no non-admin JWT)",
-                "path": "/admin/system-resources", "method": "GET",
-                "authRequired": "developer (admin)",
-                "healthy": True,
-                "expected_failure": True,
-                "expected_failure_reason": "No non-admin dev credentials available in sandbox seed",
-                "statusCode": 200,
-                "responseData": {"skipped": True},
-                "error": None,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            })
+            results.append({"step": 6, "name": "Non-admin dev on admin-only endpoint",
+                            **not_measured_result("GET", "/admin/system-resources", "developer (admin)", "fixture", why_no_second)})
 
         # ── Probe 4: tampered JWT (one char flipped) ───────────────────────
         if len(alice_jwt) >= 3:
@@ -249,18 +229,17 @@ class TestFlowAuthBoundary(APITestBase):
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
         else:
-            results.append({
-                "step": 9, "name": "Cross-owner probe (skipped — no non-admin JWT)",
-                "path": "/onboard/agents/{agent_did}/reset-credentials", "method": "POST",
-                "authRequired": "developer (owner)",
-                "healthy": True,
-                "expected_failure": True,
-                "expected_failure_reason": "No non-admin dev credentials in sandbox seed",
-                "statusCode": 200,
-                "responseData": {"skipped": True},
-                "error": None,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            })
+            results.append({"step": 9, "name": "Cross-owner probe",
+                            **not_measured_result("POST", "/onboard/agents/{agent_did}/reset-credentials", "developer (owner)", "fixture", why_no_second)})
+
+        if non_admin_login_ok:   # the run's own person asks for their own deletion
+            gone, body, code = await http_in_container(
+                target.a_registry_container, "POST", "/api/v1/account/request-deletion",
+                body={"password": second["password"], "confirmation": "DELETE MY ACCOUNT"},
+                jwt=non_admin_jwt, timeout=15,
+            )
+            if not gone:
+                logger.warning(f"the run's second person was not retired: HTTP {code}")
 
         self.flow_values = {
             "alice_did": alice["did"],
@@ -268,26 +247,6 @@ class TestFlowAuthBoundary(APITestBase):
             "non_admin_jwt_acquired": non_admin_login_ok,
         }
         return self._summarize(results, True)
-
-    def _login_dev_sync(self, target, email: str, password: str) -> str:
-        """Sync helper: login as a developer; returns the JWT or empty string."""
-        rc, out = exec_in_container(target.a_registry_container, [
-            "sh", "-c",
-            "curl -sS -X POST "
-            f"-H 'Content-Type: application/x-www-form-urlencoded' "
-            f"--data-urlencode 'username={email}' "
-            f"--data-urlencode 'password={password}' "
-            f"-w '\\n{_HTTP_MARKER}%{{http_code}}--' "
-            "http://localhost:8000/api/v1/auth/login",
-        ], 20)
-        body, code = _split_http_body_code(out)
-        if rc != 0 or not (code and code.startswith("2")):
-            return ""
-        try:
-            import json as _j
-            return _j.loads(body).get("access_token", "")
-        except Exception:
-            return ""
 
     def _step_from_onboard(self, step, name, ok, info, det):
         return {
@@ -319,9 +278,3 @@ class TestFlowAuthBoundary(APITestBase):
             "results": results,
             "flow_values": dict(self.flow_values),
         }
-
-
-# Re-export helpers used by sync login
-from agentvault_registry.api_tests.multiframe_helpers import (
-    exec_in_container, _split_http_body_code, _HTTP_MARKER,
-)

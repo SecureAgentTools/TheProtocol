@@ -72,6 +72,16 @@ An auditor whose account is on another registry reads through **their own home**
 - The audited registry checks the card's shape, purpose and age, that the presenter is the card's home (an active peer whose licence verdict passes), and the signature against the home's published keys. A home in bad standing for its developer reads nothing.
 - Then the grant's own checks run, with the read logged naming the remote reader.
 
+A large read takes the audited registry a while: it builds the whole answer and writes its log row before it sends the first byte, and your home waits 60 seconds for it. When no answer is served, your home says which of three things happened:
+
+| Code | What happened |
+|---|---|
+| `registry_unreachable` (502) | the other registry cannot be reached now |
+| `registry_timeout` (504) | it did not answer within the time; it may have written this read into its log |
+| `answer_too_large` (502) | the answer is larger than your registry takes: ask for less |
+
+The public proxy in front of an operator's registry waits 60 seconds too, so there a late answer can end at the proxy before your home's own message reaches you.
+
 ## An auditor on another network
 
 A frame of **another network** (a partner root that this frame's administrator opted in to, with a treaty between the two networks) is not "another registry" of this one, and an audit grant does not cross to it by default. The switch is `TREATY_AUDIT_GRANTS_MODE` on the registry that holds the audited records, and it is **off by default**: unset, empty or any other value reads `off`.

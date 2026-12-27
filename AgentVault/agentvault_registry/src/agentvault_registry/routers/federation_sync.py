@@ -1341,13 +1341,17 @@ async def receive_sync_request(
         from ..background_tasks.federation_sync import (
             direct_source_names, is_origin_copy, presenter_svid_for, relayed_copy_of_direct_origin,
         )
-        _direct, _presenter = set(), ""
+        _direct, _presenter, _presenter_row = set(), "", None
         try:
             from ..services.spiffe_canonical import canonical_equals as _canon_eq
             _peers_all = await crud_peer_registry.list_active_peer_registries_all(db, skip=0, limit=1000)
             _direct = direct_source_names(_peers_all)
             _presenter = (peer.name if peer else next(
                 (p.name for p in _peers_all if _canon_eq(presenter_svid_for(p), spiffe_id)), "")) or ""
+            # V0689 89-AH: the row the certificate binds, for the origin rule (which alone needs to know whether this is the frame)
+            from ..core.federation_auth import identity_is_peer_row
+            _bound = [p for p in _peers_all if identity_is_peer_row(spiffe_id, p)]
+            _presenter_row = _bound[0] if len(_bound) == 1 else None
         except Exception as _dexc:  # noqa: BLE001
             logger.warning("[FederationSync] push from %s: could not read our direct sources (%s); ingesting as before",
                            spiffe_id, _dexc)
@@ -1364,6 +1368,7 @@ async def receive_sync_request(
                 peer_svid=spiffe_id,
                 agent_card=_card,
                 from_origin=is_origin_copy(_card, _presenter),
+                presenter=_presenter_row,
             )
 
             if result == "created":

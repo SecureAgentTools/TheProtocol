@@ -121,6 +121,8 @@ async def run_filters(raw: Optional[Callable], bag: Any, outcomes: Dict[str, dic
         tool, tier, base, filters = target
         t0 = time.time()
         name = PREFIX + tool.replace("theprotocol_", "")
+        if (outcomes.get(name) or {}).get("measured_in"):
+            return                                    # a lifecycle with rows of its own measured it (probe_seeds)
         if raw is None:
             outcomes[name] = make_outcome(name, "filter", False, "0", 0, None, {}, expect_status="any",
                                           skip_reason="NOT MEASURED: the runner injected no raw JSON-RPC transport")
@@ -143,6 +145,8 @@ async def run_filters(raw: Optional[Callable], bag: Any, outcomes: Dict[str, dic
         control = await ask(dict(args0))
         asked = {p: await ask({**args0, p: nonce_for(p)}) for p in filters}
         healthy, sentence, ev = verdict(control, asked)
+        if healthy is not False and (outcomes.get(name) or {}).get("measured_in"):
+            return                                    # measured while this pass was asking
         outcomes[name] = make_outcome(name, "filter", bool(healthy), "0", int((time.time() - t0) * 1000),
                                       sentence if healthy is False else None, {}, expect_status="any",
                                       skip_reason=sentence if healthy is None else None)

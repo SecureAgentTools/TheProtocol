@@ -65,6 +65,7 @@ from agentvault_registry.api_tests.contracts import result_shape   # §MCPTEST30
 from agentvault_registry.api_tests.contracts import critical_words as _words   # §MCPTEST30 W6: the critical words
 from agentvault_registry.api_tests.contracts import mcp_switches as _switches   # §MCPTEST30 (V0550)
 from agentvault_registry.api_tests.contracts import refusal_reasons as _refusal_reasons   # §MCPTEST30 (V0643)
+from agentvault_registry.api_tests.contracts import flow_guard   # 89-MT12: every flow starts through it
 from agentvault_registry.api_tests.contracts.mcp_tier_consistency import run_tier_consistency_check
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 __all__ = ["TestFlowMcpLifecycle", "_evaluate_contract", "_parse_rpc_result"]
@@ -1926,16 +1927,11 @@ def _fan_row_verdict(outcome_dict: dict, tool_name: str) -> dict:
         d["skip_reason"] = _cred_skip
         d["fail_reason"] = None
         return d
-    # SCOPE, deliberately narrow: only a HAND-CURATED contract. `get_contract`
-    # falls back to DEFAULT_CONTRACT, which also says expect_status="success", so
-    # keying on the resolved contract would flip 267 rows instead of 81 — including
-    # 167 tools nobody has ever written a requirement for. For those the any-status
-    # probe is thin coverage, not zero (it proves the tool dispatches and does not
-    # 5xx), and re-grading them on my own judgment would trade one wrong number for
-    # another. They are told apart by `has_explicit_contract` instead. What is NOT
-    # defensible is the sweep contradicting a requirement a person actually wrote —
-    # that is this branch.
-    if tool_name not in MCP_CONTRACTS:
+    # 89-MT3: a tool without a contract of its own is held to the same rule (it used to be left alone, so a 404 to the
+    # probe counted as a pass): only a 2xx passes it. Its row says why when it does not; a row that already carries its
+    # own reason keeps it.
+    hand = tool_name in MCP_CONTRACTS
+    if not hand and d.get("skip_reason"):
         return d
     contract = get_contract(tool_name)
     # A contract that expects a refusal is ANSWERED by an any-status probe; a probe
@@ -1964,9 +1960,11 @@ def _fan_row_verdict(outcome_dict: dict, tool_name: str) -> dict:
              f"no success-path coverage: the only call this sweep makes is an "
              f"any-status reachability probe with deliberately-invalid input, and it "
              f"was REFUSED (HTTP {_code})")
-            + " — the contract requires expect_status='success', so this row is "
-              "NOT MEASURED, not a pass (§FANCLAIM). Give the tool a fixture and "
-              "`override_coverage_fan=True` to hold it to its contract."
+            + (" — the contract requires expect_status='success', so this row is "
+               "NOT MEASURED, not a pass (§FANCLAIM). Give the tool a fixture and "
+               "`override_coverage_fan=True` to hold it to its contract."
+               if hand else
+               " — the tool has no contract of its own, so only a 2xx passes it: NOT MEASURED, not a pass (89-MT3).")
         )
     return d
 
@@ -2090,9 +2088,12 @@ def _evaluate_contract(
 
     # expect_types: isinstance check per declared field
     if contract.expect_types:
+        unread = inner.get("unread") if isinstance(inner, dict) else None
         for key, spec in contract.expect_types.items():
             if key not in inner:
                 continue  # missing keys already handled above
+            if unread and inner[key] is None:
+                continue  # the answer names what it could not read and leaves that figure empty (89-AM)
             wanted = _coerce_type_spec(spec)
             if not isinstance(inner[key], wanted):
                 return False, (
@@ -4981,9 +4982,14 @@ _SYNTHETIC_ROW_PREFIXES = ("mcp_protocol: ", "owner_scoping: ", "pagination: ", 
                            # §MCPTEST30 (V0636): a refusal an earned lifecycle keeps beside the tool's success
                            # (earned_fixtures.refusal_step), filed under its own name, never the tool's
                            "refusal: ",
+                           # 89-MT1: the backlog lifecycle's own row, the run's scheduled order freed by the organization's
+                           # own cancel route (earned_ad_backlog.CLOSED_ROW)
+                           "backlog: ",
                            # §MCPTEST30 (V0644): the local guild lifecycle's own row, every order the run opened closed
                            # (earned_agent_public.GUILD_CLOSED_ROW)
                            "guild: ",
+                           # 89-MT12: the row of a flow the guard did not start (flow_guard.ROW_PREFIX)
+                           "flow: ",
                            # §MCPTEST30 (V0670 70-T1): the organization's agent-door lifecycle's own rows
                            # (earned_agent_public.GUILD_ORG_CLOSED_ROW, GUILD_ORG_TREASURY_ROW)
                            "guild_org: ",
@@ -5549,7 +5555,7 @@ class TestFlowMcpLifecycle(APITestBase):
         async def _run_one_lifecycle(lc):
             try:
                 with lifecycle_areas.running(lc.get("name")):
-                    await lc["runner"](_rpc, _parse_rpc_result, bag, lifecycle_outcomes)
+                    await flow_guard.start(lc, _rpc, _parse_rpc_result, bag, lifecycle_outcomes)
             except Exception as e:
                 logger.warning(f"lifecycle {lc.get('name')} raised: {e!r}")
             return None
@@ -5769,7 +5775,7 @@ class TestFlowMcpLifecycle(APITestBase):
                     elapsed_ms=0,
                     skip_reason=contract.skip_reason,
                     fail_reason=None,
-                    has_explicit_contract=True,
+                    has_explicit_contract=has_explicit,      # a smart-default skip has none
                     args_used={},
                     result_excerpt={},
                 )
@@ -5963,7 +5969,7 @@ class TestFlowMcpLifecycle(APITestBase):
                 tool_name=_lname, contract_tier=_d.get("contract_tier") or "protocol",
                 healthy=bool(_d.get("healthy")), status_code=int(_d.get("status_code") or 0),
                 elapsed_ms=int(_d.get("elapsed_ms") or 0), skip_reason=_d.get("skip_reason"),
-                fail_reason=_d.get("fail_reason"), has_explicit_contract=True,
+                fail_reason=_d.get("fail_reason"), has_explicit_contract=not _lname.startswith(flow_guard.ROW_PREFIX),
                 args_used={}, result_excerpt=_d.get("result_excerpt") or {},
                 expected_red=_d.get("expected_red"),
             ))
@@ -6209,7 +6215,7 @@ class TestFlowMcpLifecycle(APITestBase):
         # distinct keys into admin_lifecycle_outcomes.
         async def _run_one_admin_lifecycle(lc):
             try:
-                await lc["runner"](_rpc_admin, _parse_rpc_result, bag, admin_lifecycle_outcomes)
+                await flow_guard.start(lc, _rpc_admin, _parse_rpc_result, bag, admin_lifecycle_outcomes)
             except Exception as e:
                 logger.warning(f"admin lifecycle {lc.get('name')} raised: {e!r}")
             return None
@@ -6418,7 +6424,7 @@ class TestFlowMcpLifecycle(APITestBase):
                 tool_name=_lname, contract_tier=_d.get("contract_tier") or "admin_effect",
                 healthy=bool(_d.get("healthy")), status_code=int(_d.get("status_code") or 0),
                 elapsed_ms=int(_d.get("elapsed_ms") or 0), skip_reason=_d.get("skip_reason"),
-                fail_reason=_d.get("fail_reason"), has_explicit_contract=True,
+                fail_reason=_d.get("fail_reason"), has_explicit_contract=not _lname.startswith(flow_guard.ROW_PREFIX),
                 args_used={}, result_excerpt=_d.get("result_excerpt") or {},
                 expected_red=_d.get("expected_red"),
             ))
@@ -6715,7 +6721,7 @@ class TestFlowMcpLifecycle(APITestBase):
                     tool_name=_lname, contract_tier=_d.get("contract_tier") or "admin_effect",
                     healthy=bool(_d.get("healthy")), status_code=int(_d.get("status_code") or 0),
                     elapsed_ms=int(_d.get("elapsed_ms") or 0), skip_reason=_d.get("skip_reason"),
-                    fail_reason=_d.get("fail_reason"), has_explicit_contract=True,
+                    fail_reason=_d.get("fail_reason"), has_explicit_contract=not _lname.startswith(flow_guard.ROW_PREFIX),
                     args_used={}, result_excerpt=_d.get("result_excerpt") or {},
                 ))
             lifecycle_outcomes.update(_last_rows)   # the summary's lists read them too (unjudged_read_backs)
@@ -7731,8 +7737,11 @@ class TestFlowMcpLifecycle(APITestBase):
 
         async def _run_cop_lifecycle(lc):
             try:
-                await lc["runner"](_rpc_cloudop_lc, _parse_rpc_result, bag, lifecycle_outcomes)
-                _cop_lc_run.append(str(lc.get("name")))
+                started, why = await flow_guard.start(lc, _rpc_cloudop_lc, _parse_rpc_result, bag, lifecycle_outcomes)
+                if started:
+                    _cop_lc_run.append(str(lc.get("name")))
+                else:
+                    _cop_lc_not_run[str(lc.get("name"))] = why
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"cloud-op {op.label} lifecycle {lc.get('name')} raised: {e!r}")
             return None
@@ -7920,7 +7929,7 @@ class TestFlowMcpLifecycle(APITestBase):
                 tool_name=_lname, contract_tier=_d.get("contract_tier") or "protocol",
                 healthy=bool(_d.get("healthy")), status_code=int(_d.get("status_code") or 0),
                 elapsed_ms=int(_d.get("elapsed_ms") or 0), skip_reason=_d.get("skip_reason"),
-                fail_reason=_d.get("fail_reason"), has_explicit_contract=True,
+                fail_reason=_d.get("fail_reason"), has_explicit_contract=not _lname.startswith(flow_guard.ROW_PREFIX),
                 args_used={}, result_excerpt=_d.get("result_excerpt") or {},
                 expected_red=_d.get("expected_red"),
             ))
@@ -7978,7 +7987,7 @@ class TestFlowMcpLifecycle(APITestBase):
 
         for _lc in _CLOUDOP_ADMIN_LIFECYCLES:
             try:
-                await _lc["runner"](_rpc_admin_cloudop, _parse_rpc_result, bag, admin_lifecycle_outcomes)
+                await flow_guard.start(_lc, _rpc_admin_cloudop, _parse_rpc_result, bag, admin_lifecycle_outcomes)
             except Exception as e:
                 logger.warning(f"cloud-op {op.label} admin lifecycle {_lc.get('name')} raised: {e!r}")
         logger.info(f"cloud-op {op.label} admin lifecycle outcomes: {len(admin_lifecycle_outcomes)}")
@@ -8140,7 +8149,7 @@ class TestFlowMcpLifecycle(APITestBase):
                 tool_name=_lname, contract_tier=_d.get("contract_tier") or "admin_effect",
                 healthy=bool(_d.get("healthy")), status_code=int(_d.get("status_code") or 0),
                 elapsed_ms=int(_d.get("elapsed_ms") or 0), skip_reason=_d.get("skip_reason"),
-                fail_reason=_d.get("fail_reason"), has_explicit_contract=True,
+                fail_reason=_d.get("fail_reason"), has_explicit_contract=not _lname.startswith(flow_guard.ROW_PREFIX),
                 args_used={}, result_excerpt=_d.get("result_excerpt") or {},
                 expected_red=_d.get("expected_red"),
             ))

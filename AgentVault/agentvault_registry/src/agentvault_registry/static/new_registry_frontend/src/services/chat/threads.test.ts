@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { foldThreads, lastReplyAt, orderIdOf, type ThreadBar, type ThreadMsg } from './threads'
+import { foldThreads, stepTimes, forMeList, lastReplyAt, orderIdOf, type ThreadBar, type ThreadMsg } from './threads'
 
 /**
  * V0652 (ac) (order gwo_2ae43c7789db1e808ea1417f): threads in a room. A reply folds under the message it answers; the
@@ -129,5 +129,57 @@ describe("the time a thread's root moved to", () => {
 
   it("a root whose own time is unknown still says when its latest reply came", () => {
     expect(lastReplyAt(msg({ id: 'r2' }), bar({ created_at: '2026-11-01T20:00:07Z' }))).toBe('2026-11-01T20:00:07Z')
+  })
+})
+
+/* V0689 89-OC: a step's line moves its card, and is no answer to it. */
+describe("a step's line", () => {
+  const OID = 'gwo_' + 'a'.repeat(24)
+  const live = (o: Partial<ThreadMsg> = {}) => msg({ id: 'card', seq: 1, kind: 'card', sender_ptype: 'system',
+    card: { type: 'guild.order.live', data: { order_id: OID } }, ...o })
+  const stepLine = (id: string, seq: number, extra: Partial<ThreadMsg> = {}) =>
+    msg({ id, seq, body: `Proofread: awarded. (${OID})`, sender_ptype: 'system', step: true, reply_to: 'card', ...extra })
+  const see = (ms: ThreadMsg[], more: any = {}) => foldThreads(ms, { expanded: new Set(), lastReadSeq: 0, isMine: () => false,
+    forMe: (m: any) => !!m.me, ...more })
+
+  it('is not drawn or counted: the card is drawn where the step happened', () => {
+    const ms = [live(), msg({ id: 'a', seq: 2 }), stepLine('s', 3), msg({ id: 'b', seq: 4 })]
+    const f = see(ms)
+    expect(f.list.map((m) => m.id)).toEqual(['a', 'card', 'b'])
+    expect(f.bars).toEqual({})
+  })
+
+  it('moves a card with answers, which keep their count', () => {
+    const ms = [live(), msg({ id: 'r1', seq: 2, reply_to: 'card' }), msg({ id: 'r2', seq: 3, reply_to: 'card' }), msg({ id: 'a', seq: 4 }), stepLine('s', 5)]
+    const f = see(ms)
+    expect(f.list.map((m) => m.id)).toEqual(['a', 'card'])
+    expect(f.bars.card.count).toBe(2)
+  })
+
+  it('stays a line when its card is not there, and a card carried for no line here is not drawn', () => {
+    expect(see([stepLine('s', 3)]).list.map((m) => m.id)).toEqual(['s'])
+    expect(see([live({ aside: true }), msg({ id: 'a', seq: 9 })]).list.map((m) => m.id)).toEqual(['a'])
+    expect(see([live({ aside: true }), stepLine('s', 9)]).list.map((m) => m.id)).toEqual(['card'])
+  })
+
+  it('says which cards have something new for the viewer', () => {
+    const ms = [live(), stepLine('s', 3, { me: true })]
+    expect([...see(ms, { lastReadSeq: 2 }).stepNew]).toEqual(['card'])
+    expect([...see(ms, { lastReadSeq: 3 }).stepNew]).toEqual([])
+    expect([...see([live(), stepLine('s', 3)], { lastReadSeq: 2 }).stepNew]).toEqual([])
+  })
+
+  it('says when the newest step came: the time a moved card shows', () => {
+    const at = (h: number) => `2026-12-26T${h}:00:00Z`
+    const ms = [live({ created_at: at(10) }), stepLine('s1', 3, { created_at: at(11) }), stepLine('s2', 4, { created_at: at(12) }),
+      msg({ id: 'x', seq: 5, created_at: at(13) })]
+    expect(stepTimes(ms)).toEqual({ card: at(12) })
+    expect(stepTimes([...ms].reverse())).toEqual({ card: at(12) })
+    expect(stepTimes([live(), msg({ id: 'r', seq: 2, reply_to: 'card' })])).toEqual({})
+  })
+
+  it('shows its card in "For me", each card once', () => {
+    const ms = [live(), stepLine('s1', 2, { me: true }), msg({ id: 'q', seq: 3, me: true }), stepLine('s2', 4, { me: true }), msg({ id: 'x', seq: 5 })]
+    expect(forMeList(ms, (m: any) => !!m.me).map((m) => m.id)).toEqual(['q', 'card'])
   })
 })

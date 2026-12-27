@@ -400,10 +400,11 @@
                 {{ eventsLoading ? 'Loading…' : 'Refresh' }}
               </button>
             </header>
+            <UnreadNotice v-if="!eventsFailed" :unread="eventsUnread" :retry="loadEvents" />
             <div v-if="eventsLoading && events.length === 0" class="pdd-center"><div class="pdd-spinner"></div></div>
             <ReadFailedNotice v-else-if="eventsFailed" dense :retry="loadEvents" data-testid="pdd-events-unread" />
             <p v-else-if="eventsAdminOnly" class="pdd-empty pdd-empty--inline" data-testid="pdd-events-admin">A peer's event log is read by a federation admin.</p>
-            <div v-else-if="events.length === 0" class="pdd-empty pdd-empty--inline">
+            <div v-else-if="events.length === 0 && !eventsUnread.length" class="pdd-empty pdd-empty--inline">
               <Icon name="mdi:history" :size="20" />
               <p>{{ isLocal ? 'No federation events on aggregate registry:self.' : 'No events for this peer.' }}</p>
             </div>
@@ -430,6 +431,7 @@ import relativeTime from 'dayjs/plugin/relativeTime'
 import Icon from '@/components/Icon.vue'
 import PeerOrb from '@/components/federation/PeerOrb.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
 import { apiClient } from '@/services/api/client'
 import { hasAdminFlag } from '@/composables/usePermissions'
 import { useAuthStore } from '@/stores/auth'
@@ -523,6 +525,8 @@ const eventsLoading = ref(false)
 const eventsAdminOnly = ref(false)
 /** §FESUITE V0577: a failed events read said "No events for this peer." (the catch set the list to []) */
 const eventsFailed = ref(false)
+/** the places the local events answer could not read; what it did read is still listed */
+const eventsUnread = ref<string[]>([])
 
 // ── Lazy load tab data on activeTab change ──────────────────
 // §FESUITE V0578: this registry's own Lifecycle stack waited on a spinner for good when its read failed (it shows the
@@ -541,10 +545,14 @@ async function loadLifecycleLocal() {
 async function loadEvents() {
   if (!props.peer) return
   eventsLoading.value = true
+  eventsUnread.value = []
   try {
     if (isLocal.value) {
       const r = await fetchLocalFederationEvents(50)
-      events.value = r.events || []
+      events.value = r.events ?? []
+      eventsFailed.value = r.events === null
+      eventsUnread.value = r.unread ?? []
+      return
     } else {
       // a peer's event log is an admin_federation read: a member's drawer does not ask (V0662 admin guard, layer 3)
       if (!hasAdminFlag(useAuthStore().user, 'federation')) { events.value = []; eventsFailed.value = false; eventsAdminOnly.value = true; return }
@@ -566,6 +574,7 @@ watch(() => props.open, (o) => {
     activeTab.value = 'overview'
     events.value = []
     eventsFailed.value = false
+    eventsUnread.value = []
     if (isLocal.value) {
       loadOverviewLocal()
       loadLifecycleLocal()

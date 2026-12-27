@@ -17,12 +17,11 @@ State transitions handled:
     (releases the agent's `locked_balance`, marks row COMPENSATED).
     Emit `CrossTEGCoordinationAbortedByExpiry`.
 
-  COMMITTED + expires_at < NOW()  →  mark row FAILED for operator review.
-    (Auto-retry of the remote commit would require the original
-    authorization_token which we don't persist; safer to flag than to risk
-    double-debit. Operator inspects the event and uses
-    `/cross-teg/abort/{transfer_id}` if needed.)
-    Emit `CrossTEGCoordinationCommitResumed`.
+  Decided (phase "commit") and not confirmed by the paid TEG (89-HC): carried out by the
+    repeat, its own loop of the leader, every 20 seconds, without a last try and without an
+    expiry. The debit first if an earlier release left it unwritten, then the commit at the
+    paid TEG, then phase "done". Emit `CrossTEGCoordinationCommitResumed` for each one that
+    is finished this way. The expiry sweep above never touches such a record.
 
 Per-row errors are isolated and emit `CrossTEGSweepErrored`; the cycle
 continues.
@@ -38,6 +37,8 @@ Prometheus metrics (created lazily, best-effort):
   cross_teg_sweep_commit_resumed_total{teg_id}
   cross_teg_sweep_errors_total{teg_id,reason}
   cross_teg_pending_coordinations{teg_id,status}
+  cross_teg_open_commits{teg_id}                      decided, not confirmed by the paid TEG
+  cross_teg_oldest_open_commit_age_seconds{teg_id}    how long the oldest of them has been open
 
 §V0050 — stale-bookkeeping write-down. The async lock leg leaves source-side
 FUNDS_LOCKED rows that nothing ever advances (value settles/refunds via the
@@ -66,7 +67,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Dict, Optional
 
-from .coordinator import DistributedTransactionCoordinator
+from .coordinator import OPEN_COMMIT_QUIET_SEC, DistributedTransactionCoordinator, _build_audit_payload
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +112,7 @@ try:
     )
     SWEEP_COMMIT_RESUMED_TOTAL = _C(
         "cross_teg_sweep_commit_resumed_total",
-        "Expired COMMITTED coordinations flagged by sweeper for operator review",
+        "Decided coordinations the repeat carried out to the end",
         labelnames=["teg_id"],
     )
     SWEEP_ERRORS_TOTAL = _C(
@@ -130,6 +131,18 @@ try:
         "Source-side cross_teg_transfers past expires_at, grouped by status",
         labelnames=["teg_id", "status"],
         multiprocess_mode="max",
+    )
+    OPEN_COMMITS = _G(
+        "cross_teg_open_commits",
+        "Decided transfers whose paid TEG has not confirmed the commit",
+        labelnames=["teg_id"],
+        multiprocess_mode="mostrecent",   # the last one written: a worker that is gone does not hold it up
+    )
+    OLDEST_OPEN_COMMIT_AGE = _G(
+        "cross_teg_oldest_open_commit_age_seconds",
+        "Age of the oldest decided transfer that is not confirmed, 0 when there is none",
+        labelnames=["teg_id"],
+        multiprocess_mode="mostrecent",   # the last one written: a worker that is gone does not hold it up
     )
     # §V0050 — stale-bookkeeping write-down observability.
     SWEEP_SWEPT_TOTAL = _C(
@@ -151,6 +164,8 @@ except Exception:  # pragma: no cover
     PENDING_COORDINATIONS = None
     SWEEP_SWEPT_TOTAL = None
     STALE_BOOKKEEPING_GAUGE = None
+    OPEN_COMMITS = None
+    OLDEST_OPEN_COMMIT_AGE = None
 
 
 class CrossTegSweeper:
@@ -161,11 +176,13 @@ class CrossTegSweeper:
         self.teg_id = coordinator.teg_id
         self.running = False
         self.task: Optional[asyncio.Task] = None
+        self.repeat_task: Optional[asyncio.Task] = None
         self.worker_id = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
         self._last_stats: Dict[str, int] = {"checked": 0, "aborted": 0, "resumed": 0, "errors": 0}
         self._last_cycle_iso: Optional[str] = None
         self._last_duration_ms: int = 0
         self._is_leader_now: bool = False
+        self._finished_total = 0
         self._emitter = None  # Lazy
 
     # ------------------------------------------------------------------ lifecycle
@@ -185,6 +202,7 @@ class CrossTegSweeper:
             logger.debug(f"[CrossTegSweeper] preflight policy fetch failed: {e}")
         self.running = True
         self.task = asyncio.create_task(self._run_loop())
+        self.repeat_task = asyncio.create_task(self._repeat_loop())
         logger.info(
             f"[CrossTegSweeper] starting (teg_id={self.teg_id}, "
             f"interval={SWEEP_INTERVAL_SEC}s, batch={SWEEP_BATCH_LIMIT}, "
@@ -193,13 +211,14 @@ class CrossTegSweeper:
 
     async def stop(self) -> None:
         self.running = False
-        if self.task:
-            self.task.cancel()
-            try:
-                await self.task
-            except asyncio.CancelledError:
-                pass
-            self.task = None
+        for task in (self.task, self.repeat_task):
+            if task:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self.task = self.repeat_task = None
         # Release the lease on shutdown so the next-elected worker can pick
         # up promptly without waiting for the 90s TTL to expire.
         try:
@@ -241,6 +260,51 @@ class CrossTegSweeper:
                         pass
             await asyncio.sleep(SWEEP_INTERVAL_SEC)
 
+    # ------------------------------------------------------------------ repeat (89-HC)
+    async def _repeat_loop(self) -> None:
+        """A task of its own: a paid TEG that does not answer holds up the repeat, not the expiry sweep. The first round
+        runs before the first wait after a start, so a ledger that ended between a decision and its answer asks at once."""
+        await asyncio.sleep(10)
+        while self.running:
+            try:
+                if self._is_leader_now:
+                    await self._repeat_once()
+                self._snapshot_open_commits()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.error(f"[CrossTegSweeper] the repeat of open commits failed: {e}", exc_info=True)
+                if SWEEP_ERRORS_TOTAL is not None:
+                    try:
+                        SWEEP_ERRORS_TOTAL.labels(teg_id=self.teg_id, reason="repeat").inc()
+                    except Exception:
+                        pass
+            await asyncio.sleep(OPEN_COMMIT_QUIET_SEC)
+
+    async def _repeat_once(self) -> int:
+        finished = await self.coordinator.finish_open_commits()
+        now = datetime.now(timezone.utc)
+        for row in finished:
+            if SWEEP_COMMIT_RESUMED_TOTAL is not None:
+                SWEEP_COMMIT_RESUMED_TOTAL.labels(teg_id=self.teg_id).inc()
+            payload = _build_audit_payload(row, now, prior_status="commit")
+            payload["resolution"] = "confirmed_by_paid_teg"
+            await self._emit_audit_event("CrossTEGCoordinationCommitResumed", row.source_agent_id, payload)
+        self._finished_total += len(finished)
+        return len(finished)
+
+    def _snapshot_open_commits(self) -> None:
+        if OPEN_COMMITS is None:
+            return
+        count, oldest = self.coordinator.store.open_commits()
+        age = 0.0
+        if oldest is not None:
+            if oldest.tzinfo is None:
+                oldest = oldest.replace(tzinfo=timezone.utc)
+            age = max(0.0, (datetime.now(timezone.utc) - oldest).total_seconds())
+        OPEN_COMMITS.labels(teg_id=self.teg_id).set(count)
+        OLDEST_OPEN_COMMIT_AGE.labels(teg_id=self.teg_id).set(age)
+
     # ------------------------------------------------------------------ leader
     async def _acquire_leader(self) -> bool:
         """Acquire or refresh the TEG-scoped leader lease."""
@@ -281,8 +345,6 @@ class CrossTegSweeper:
                 SWEEP_CYCLE_TOTAL.labels(teg_id=self.teg_id).inc()
                 if stats.get("aborted", 0):
                     SWEEP_ABORTED_TOTAL.labels(teg_id=self.teg_id).inc(stats["aborted"])
-                if stats.get("resumed", 0):
-                    SWEEP_COMMIT_RESUMED_TOTAL.labels(teg_id=self.teg_id).inc(stats["resumed"])
                 if stats.get("errors", 0):
                     SWEEP_ERRORS_TOTAL.labels(teg_id=self.teg_id, reason="row").inc(stats["errors"])
             except Exception:
@@ -485,6 +547,7 @@ class CrossTegSweeper:
             "last_cycle_iso": self._last_cycle_iso,
             "last_duration_ms": self._last_duration_ms,
             "last_stats": dict(self._last_stats),
+            "open_commits_finished": self._finished_total,
             "interval_sec": SWEEP_INTERVAL_SEC,
             "batch_limit": SWEEP_BATCH_LIMIT,
             "enabled": SWEEPER_ENABLED,

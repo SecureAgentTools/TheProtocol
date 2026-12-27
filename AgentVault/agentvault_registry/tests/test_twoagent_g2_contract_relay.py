@@ -185,7 +185,8 @@ def test_enforce_applies_a_delivery_with_its_milestone(monkeypatch):
 def test_the_courier_capability_answers(monkeypatch):
     monkeypatch.setattr(xf, "enabled", lambda: True)
     out = _run(cf.contract_courier(peer_spiffe=ASIA_SVID))
-    assert out["relay"] is True and set(out["actions"]) == {"offer.accept", "milestone.submit", "contract.cancel"}
+    assert out["relay"] is True and set(out["actions"]) == {"offer.accept", "offer.refuse", "milestone.submit", "contract.cancel",
+                                                         "contract.dispute"}
 
 
 # ── the courier (the provider's own registry) ─────────────────────────────────────────────────────────────────
@@ -286,7 +287,7 @@ def test_a_direct_create_to_an_unknown_did_is_refused_not_minted(monkeypatch):
 def test_a_new_replica_tells_the_providers_owner(monkeypatch):
     told = []
     monkeypatch.setattr(cset, "webhook", lambda ev, c, extra=None: told.append((ev, c.get("provider_did"), (extra or {}).get("replica"))))
-    db = _DB([("SELECT status FROM contract_replicas", _Res(scalar=None)), ("INSERT INTO contract_replicas", _Res(rowcount=1))])
+    db = _DB([("SELECT status, home_registry FROM contract_replicas", _Res(row=None)), ("INSERT INTO contract_replicas", _Res(rowcount=1))])
     env = {"payload": {"cid": CID, "home_registry": "eu", "client_did": CLIENT, "provider_did": PROVIDER,
                        "status": "offered", "seq": 1}, "digest": "d", "signature": {"value": "s"}}
     assert _run(xf.upsert_replica(db, env, verified=True)) is True
@@ -306,7 +307,11 @@ def _digest(monkeypatch, caller_svid):
     monkeypatch.setattr(xf, "resolve_peer_name", _resolve)
     monkeypatch.setattr(xf, "sign_snapshot", _sign)
     monkeypatch.setattr(xf, "self_federation_name", lambda: "eu")
-    db = _DB([("COALESCE(MAX(seq)", _Res(scalar=4)), ("FROM contracts WHERE id", _Res(row=_contract_row()))])
+
+    async def _nothing_agreed(db, cid):      # V0689 89-CX: what was agreed goes along signed; this test is about who may read at all
+        return None
+    monkeypatch.setattr(xf, "agreed_of", _nothing_agreed, raising=False)     # a control: it holds with and without that read
+    db = _DB([("COALESCE(MAX(seq)", _Res(scalar=4)), ("FROM contracts c WHERE c.id", _Res(row=_contract_row()))])
     return _run(cf.contract_digest(cid=CID, peer_spiffe=caller_svid, db=db))
 
 
@@ -329,8 +334,9 @@ def test_control_a_non_party_is_refused(monkeypatch):
 def test_control_an_unchanged_replica_tells_nobody(monkeypatch):
     told = []
     monkeypatch.setattr(cset, "webhook", lambda *a, **k: told.append(a))
-    db = _DB([("SELECT status FROM contract_replicas", _Res(scalar="offered")), ("INSERT INTO contract_replicas", _Res(rowcount=0))])
-    env = {"payload": {"cid": CID, "status": "offered", "seq": 1}, "digest": "d", "signature": {"value": "s"}}
+    db = _DB([("SELECT status, home_registry FROM contract_replicas", _Res(row={"status": "offered", "home_registry": "eu"})),
+              ("INSERT INTO contract_replicas", _Res(rowcount=0))])
+    env = {"payload": {"cid": CID, "home_registry": "eu", "status": "offered", "seq": 1}, "digest": "d", "signature": {"value": "s"}}
     _run(xf.upsert_replica(db, env, verified=True))
     assert told == []
 

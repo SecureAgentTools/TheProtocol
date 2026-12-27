@@ -1618,6 +1618,16 @@ def create_app() -> FastAPI:
     _supply_inv_cache: dict = {"v": None, "ts": 0.0}
     _es_stats_cache: dict = {"a": None, "a_ts": 0.0}
 
+    def _es_last_known(data: dict, read_at: float) -> dict:
+        """Order 89-AM: a value read earlier, said as that: the place is named and "as_of" is when it was read."""
+        import datetime as _dt
+        return {**data, "unread": ["event_store"],
+                "as_of": _dt.datetime.fromtimestamp(read_at, _dt.timezone.utc).isoformat()}
+
+    def _es_never_read() -> dict:
+        """Nothing was ever read here: no number at all, never a zero."""
+        return {"total_events": None, "unique_agents": None, "event_counts": None, "unread": ["event_store"]}
+
     def _es_cache_put(slot: str, fresh: dict) -> dict:
         """Cache a fresh ES stats payload, but NEVER let an empty event_counts
         overwrite a previously-populated one — EventStore runs N uvicorn workers and,
@@ -1630,6 +1640,7 @@ def create_app() -> FastAPI:
         if not fresh.get("event_counts") and prior and prior.get("event_counts"):
             fresh["event_counts"] = prior["event_counts"]
         _es_stats_cache[slot] = fresh
+        _es_stats_cache[slot + "_read"] = _t.time()
         _es_stats_cache[slot + "_ts"] = _t.time() if fresh.get("event_counts") else 0.0
         return fresh
 
@@ -1666,8 +1677,8 @@ def create_app() -> FastAPI:
         except Exception:
             pass
         if _es_stats_cache["a"]:
-            return _es_stats_cache["a"]
-        return {"total_events": 0, "unique_agents": 0, "event_counts": {}}
+            return _es_last_known(_es_stats_cache["a"], _es_stats_cache["a_read"])
+        return _es_never_read()
 
     _es_peer_stats_cache: dict = {}
 
@@ -1705,13 +1716,16 @@ def create_app() -> FastAPI:
                 r = await client.get(f"{e['public_url']}/api/v1/public/eventstore-stats")
             d = r.json() if r.status_code == 200 else None
             if isinstance(d, dict) and "event_counts" in d:
-                _es_peer_stats_cache[e["key"]] = {"ts": _time.time(), "data": d}
-                return d
+                if not d.get("unread"):
+                    _es_peer_stats_cache[e["key"]] = {"ts": _time.time(), "data": d}
+                    return d
+                if not hit:
+                    return d            # the peer's own answer: its last known value with its time, or no number
         except Exception:
             pass
         if hit:
-            return hit["data"]
-        return {"total_events": 0, "unique_agents": 0, "event_counts": {}, "unreachable": True}
+            return _es_last_known(hit["data"], hit["ts"])
+        return {**_es_never_read(), "unreachable": True}
 
     @app.get("/api/v1/public/supply-invariant", tags=["Public"])
     async def public_supply_invariant():

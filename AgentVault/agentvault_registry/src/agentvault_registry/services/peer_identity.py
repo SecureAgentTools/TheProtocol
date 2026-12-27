@@ -140,6 +140,20 @@ def _answers_to(row: Any, forms: set) -> bool:
     return bool(card is not None and name_forms(card_registry_name(card)) & forms)
 
 
+def answers_to_name(row: Any, name: Any) -> bool:
+    """Does `row` answer to `name` in any way a registry is named: its own name or its signed card's in a published spelling, its
+    name as a slug, or the operator segment of its SPIFFE id."""
+    from agentvault_registry.core.federation_auth import _norm_slug
+    forms, slug = name_forms(name), _norm_slug(str(name or ""))
+    if not forms:
+        return False
+    if _answers_to(row, forms) or (slug and _norm_slug(str(getattr(row, "name", "") or "")) == slug):
+        return True
+    m = _SPIFFE.match(str(getattr(row, "spiffe_id", "") or ""))
+    parts = m.group(2).split("/") if m else []
+    return len(parts) >= 2 and parts[0].lower() == "operator" and bool(slug) and _norm_slug(parts[1]) == slug
+
+
 def peer_named_among(rows: List[Any], trust_domain: Any, name: Any) -> Optional[Any]:
     """The ACTIVE row for the registry `name` of `trust_domain`: among that trust domain's rows (any state), those whose own name, or
     whose signed card's registry name, is `name` in any published spelling; a frame (its row, or a twin carrying its card) is the

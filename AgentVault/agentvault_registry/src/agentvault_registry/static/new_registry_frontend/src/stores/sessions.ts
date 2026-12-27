@@ -241,6 +241,14 @@ export const useSessionHub = defineStore('sessionHub', () => {
     s.activeAgentDid = did
   }
 
+  /** V0689 89-SO: drop every cached token of one agent (its owner just signed it out everywhere: the next use mints a new one). */
+  function forgetAgentToken(did: string): void {
+    for (const s of Object.values(sessions.value)) {
+      delete s.agentTokens[did]
+      delete s.agentVia[did]
+    }
+  }
+
   /** The secret mint the console's "connect agent" button uses, AT the registry the hub holds a session on. */
   async function mintAgentToken(key: string, clientId: string, clientSecret: string, did: string): Promise<string | null> {
     const k = resolveKey(key)
@@ -391,6 +399,6 @@ export const useSessionHub = defineStore('sessionHub', () => {
     lastAgentError, registryClient, disconnect, disconnectAll, resetAll,
     hasStoredRefresh, sessionFor, adminTokenFor, agentTokenFor, isConnected, connectedKeys, rememberedKeys,
     registerAliases, resolveKey, isHome, homeKey,
-    setActiveAgent, activeAgentFor,
+    setActiveAgent, activeAgentFor, forgetAgentToken,
   }
 })

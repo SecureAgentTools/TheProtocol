@@ -10,10 +10,10 @@ import { apiClient } from './client'
 
 export interface CollusionRegistryRow {
   registry_id: string
-  cycles_24h: number
-  decay_passes_24h: number
-  rings_detected_24h: number
-  errors_24h: number
+  cycles_24h: number | null
+  decay_passes_24h: number | null
+  rings_detected_24h: number | null
+  errors_24h: number | null
 }
 
 export interface CollusionLocalCycle {
@@ -30,18 +30,20 @@ export interface CollusionStatusResponse {
   summary: {
     lifetime_rings: number
     rings_24h: number
-    cycles_24h: number
-    errors_24h: number
-    registries_reporting: number
+    cycles_24h: number | null
+    errors_24h: number | null
+    registries_reporting: number | null
     interval_sec: number
     next_cycle_iso: string | null
   }
   by_severity: Record<string, number>
-  errors_by_stage: Record<string, number>
-  per_registry: CollusionRegistryRow[]
+  errors_by_stage: Record<string, number> | null
+  per_registry: CollusionRegistryRow[] | null
   top_flagged_dids: Array<{ agent_did: string; last_flagged_iso: string | null }>
   local_last_cycle: CollusionLocalCycle
   snapshot_iso: string
+  /** what the route could not read; absent when it read everything (core/unread.py) */
+  unread?: string[]
 }
 
 export interface CollusionRing {

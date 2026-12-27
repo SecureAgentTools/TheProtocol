@@ -965,17 +965,32 @@ def _mentions(node, name):
     return any(isinstance(x, ast.Name) and x.id == name for x in ast.walk(node))
 
 
+def _leaves_when_reached(test):
+    """Whether an `if` with this test is taken whenever `_maybe_reached` is true: the name itself, or an `or` that holds it."""
+    if isinstance(test, ast.Name):
+        return test.id == "_maybe_reached"
+    return isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or) and any(_leaves_when_reached(v) for v in test.values)
+
+
 def twopc_guards(src):
-    """In _cross_registry_transfer_run (the route's work), after `_maybe_reached = False`: every NO_FUNDS_MOVED sits under
+    """In _two_phase_send (V0689 89-NT: the two-phase rail's send, a first one and a repeat), after `_maybe_reached` is set: every
+    NO_FUNDS_MOVED sits under
     a condition that reads `_maybe_reached` (an IfExp's test or an If's test on the way down), the 402 raise is preceded
     by a raise of OUTCOME_UNKNOWN under `if _maybe_reached`, and the ledger refusal is raised only under
     `not _maybe_reached`.
     Returns the list of what is wrong (empty when every guard holds)."""
-    fn = _fn(ast.parse(src), "_cross_registry_transfer_run")  # §REPATLANE-5: the route's work, under its attempt
-    start = next(n.lineno for n in ast.walk(fn) if isinstance(n, ast.Assign)
-                 and any(isinstance(t, ast.Name) and t.id == "_maybe_reached" for t in n.targets)
-                 and isinstance(n.value, ast.Constant) and n.value.value is False)
+    fn = _fn(ast.parse(src), "_two_phase_send")
+    start = min(n.lineno for n in ast.walk(fn) if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "_maybe_reached" for t in n.targets))
     wrong, guarded = [], set()
+
+    def walk_block(stmts, conds):
+        for st in stmts:
+            walk(st, conds)
+            # a guard clause: after `if _maybe_reached: raise ...` the rest of the block runs only while nothing was reached
+            if isinstance(st, ast.If) and not st.orelse and isinstance(st.body[-1], (ast.Raise, ast.Return)) \
+                    and _leaves_when_reached(st.test):
+                conds = conds + [st.test]
 
     def walk(node, conds):
         if isinstance(node, ast.IfExp):
@@ -985,16 +1000,21 @@ def twopc_guards(src):
             return
         if isinstance(node, (ast.If, ast.While)):
             walk(node.test, conds)
-            for b in node.body + node.orelse:
-                walk(b, conds + [node.test])
+            for b in (node.body, node.orelse):
+                walk_block(b, conds + [node.test])
             return
         if isinstance(node, ast.Name) and node.id == "NO_FUNDS_MOVED" and node.lineno > start:
             if any(_mentions(c, "_maybe_reached") for c in conds):
                 guarded.add(node.lineno)
             else:
                 wrong.append(f"line {node.lineno}: NO_FUNDS_MOVED with no _maybe_reached guard")
-        for ch in ast.iter_child_nodes(node):
-            walk(ch, conds)
+        for _name, value in ast.iter_fields(node):
+            if isinstance(value, list) and value and isinstance(value[0], ast.stmt):
+                walk_block(value, conds)
+            else:
+                for ch in value if isinstance(value, list) else [value]:
+                    if isinstance(ch, ast.AST):
+                        walk(ch, conds)
     walk(fn, [])
     if len(guarded) < 3:
         wrong.append(f"only {len(guarded)} guarded NO_FUNDS_MOVED after the TEG call (expected the 400, 401, transport)")
@@ -1019,7 +1039,9 @@ def test_the_2pc_branch_proves_nothing_after_an_attempt_that_may_have_reached_th
     ("if not _maybe_reached and any(str(error_msg).startswith(_m) for _m in _TEG_CLEAN_ABORTS):",
      "if any(str(error_msg).startswith(_m) for _m in _TEG_CLEAN_ABORTS):"),
     ("if _refusal is not None and not _maybe_reached:", "if _refusal is not None:"),
-    ('+ ("" if _maybe_reached else f" {NO_FUNDS_MOVED}")', '+ f" {NO_FUNDS_MOVED}"'),
+    ('                if _maybe_reached:\n                    raise _lost("the ledger refused this registry\'s sign-in after an '
+     'attempt that may have reached it")\n', ''),
+    ('            if _maybe_reached:\n                raise _lost("the ledger did not answer")\n', ''),
 ])
 def test_control_each_guard_removed_is_seen(old, new):
     src = (_PKG / "routers" / "teg_integration.py").read_text(encoding="utf-8")
@@ -1037,9 +1059,11 @@ def test_the_clean_aborts_are_the_coordinators_own_sentences():
     assert 'f"This TEG ({settings.teg_id}) is not the source TEG"' in router
     assert ti._TEG_CLEAN_ABORTS == ("Failed to lock funds", "Target TEG rejected transfer", "This TEG (")
     # what a 2PC failure that may have moved money says is not a clean abort
-    for moved in ("Partial commit - manual intervention required", "Transfer coordination timeout"):
+    for moved in ("Partial commit: the transfer is decided, the paid ledger has not confirmed it yet. ",
+                  "Partial commit: whether the transfer was decided could not be read. ", "Transfer coordination timeout"):
         assert not any(moved.startswith(m) for m in ti._TEG_CLEAN_ABORTS)
-        assert f'"{moved}"' in coord
+        assert f'"{moved}' in coord
+        assert po.classify_stored({"status": "failed", "error_message": moved}).kind == po.HOLD
 
 
 def test_fx_move_answers_409_while_a_leg_is_in_flight():

@@ -123,25 +123,27 @@ async def advance_workflow(wid: str, request: Request = None, agent: models.Agen
     # that permit, read again at each post (services/workflows._advance_org)
     _require_enabled()
     from agentvault_registry.routers.org_commission import _presented_permit
-    return await svc.advance(db, agent, wid, permit=_presented_permit(request))
+    return await svc.advance(db, agent, wid, permit=_presented_permit(request), request=request)
 
 
 @router.post("/api/v1/workflows/{wid}/steps/{step_key}/post-again",
              summary="Post a step that waits for an act again (its order ended, settled with no pass, or it parked)")
-async def post_step_again(wid: str, step_key: str, agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db)):
+async def post_step_again(wid: str, step_key: str, request: Request = None, agent: models.Agent = Depends(get_current_agent),
+                          db: AsyncSession = Depends(get_db)):
     """V0677 77-WF2. The run's commissioner (an organization's run) or the workflow's owner. A parked step that keeps an order id is
     posted under that id and key; any other takes a new attempt (a new order id, and at the organization's door a new key). An
     organization's step is posted within this request, so a compliance pack's hold reads its `Idempotency-Key` and `X-Approval-Id`."""
     _require_enabled()
-    return await svc.post_again(db, agent, wid, step_key)
+    return await svc.post_again(db, agent, wid, step_key, request=request)
 
 
 @router.post("/api/v1/workflows/{wid}/steps/{step_key}/skip", summary="Skip a step that waits for an act, so the steps after it go on")
-async def skip_step(wid: str, step_key: str, agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db)):
+async def skip_step(wid: str, step_key: str, request: Request = None, agent: models.Agent = Depends(get_current_agent),
+                    db: AsyncSession = Depends(get_db)):
     """V0677 77-WF2. The run's commissioner (an organization's run) or the workflow's owner. Its receipt says it was skipped, by whom,
     with no output; the steps that depend on it go on. A parked step that keeps an order id is never skipped: post it again."""
     _require_enabled()
-    return await svc.skip(db, agent, wid, step_key)
+    return await svc.skip(db, agent, wid, step_key, request=request)
 
 
 @router.post("/api/v1/workflows/{wid}/cancel", summary="Cancel a workflow once no step order is open (owner)")

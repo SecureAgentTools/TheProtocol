@@ -335,7 +335,14 @@ Each move runs as two legs through the market's escrow account and **requires an
 
 ### Deleting an organization
 
-`DELETE /api/v1/organizations/{org_id}` (owner only) refuses with **409 and a checklist** while value would be stranded: an AGORA listing that is not delisted (`"kind": "exchange_listing"`), or an own treasury that still holds a balance (`"kind": "funded_treasury"`). The refusal's `detail` carries the checklist as a JSON object serialized into a string:
+`DELETE /api/v1/organizations/{org_id}` (owner only) refuses with **409 and a checklist** while value would be stranded or work would be left without an owner:
+
+- an AGORA listing that is not delisted (`"kind": "exchange_listing"`),
+- an own treasury that still holds a balance (`"kind": "funded_treasury"`),
+- a [Guild](/docs/26) order that has not ended, posted from the treasury or won by the organization as a firm (`"kind": "open_order"`, or `"held_payout"` while its payout is held),
+- a contract that is offered or running with the organization on a side or as the payee (`"kind": "open_contract"`).
+
+Each row of the orders and contracts carries its id, its title and its amount, so the organization page links to it. The refusal's `detail` carries the checklist as a JSON object serialized into a string:
 
 ```json
 {"message": "Organization cannot be deleted yet: resolve these first",

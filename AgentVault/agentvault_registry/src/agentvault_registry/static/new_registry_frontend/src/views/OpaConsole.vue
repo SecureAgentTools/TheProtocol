@@ -36,6 +36,7 @@
     <p v-if="error" class="opa-err" data-testid="opa-error">{{ error }}</p>
 
     <!-- ── divergence: the number that decides whether enforce is safe ── -->
+    <UnreadNotice :unread="status?.unread" />
     <section class="opa-grid" data-testid="opa-stats">
       <div class="opa-stat">
         <span class="opa-stat-k">AGREEMENT</span>
@@ -185,6 +186,7 @@
 import { ref, computed, onMounted } from 'vue'
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import UnreadNotice from '@/components/common/UnreadNotice.vue'
 import opaAdminApi, { type OpaStatus, type OpaDecision, type OpaPolicy, type OpaSimulation } from '@/services/api/opaAdmin'
 
 const tabs = [

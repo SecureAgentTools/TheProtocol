@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { NO_NEW_BELOW, NEAR_BOTTOM_PX, atBottom, distanceFromBottom, holdDistance, nearBottomOf, noteArrival, placeFor } from './placeHold'
+import { NO_NEW_BELOW, NEAR_BOTTOM_PX, atBottom, distanceFromBottom, holdDistance, holdRows, nearBottomOf, noteArrival, placeFor } from './placeHold'
 
 /** V0665 (his report, room seq 4218): a thread holds the reader's place; the pill counts what came in below. */
 const box = (scrollHeight: number, scrollTop: number, clientHeight = 500) => ({ scrollHeight, scrollTop, clientHeight })
@@ -81,5 +81,66 @@ describe('a picture above the view loads and the thread grows', () => {
   })
   it('never asks for a negative position', () => {
     expect(holdDistance({ before: 5000, box: box(1000, 100), nearBottom: false, aboveView: true })).toBe(0)
+  })
+})
+
+/* V0689 89-OC: a moved card does not move what is read. */
+describe('rows held while a card moves', () => {
+  /** rows of 100 px in a view of 300, scrolled by sc.scrollTop; `order` is the list as drawn */
+  function thread(order: number[]) {
+    const sc = document.createElement('div')
+    let scrollTop = 150
+    Object.defineProperty(sc, 'scrollTop', { get: () => scrollTop, set: (v) => { scrollTop = v }, configurable: true })
+    sc.getBoundingClientRect = () => ({ top: 0, bottom: 300 }) as DOMRect
+    document.body.appendChild(sc)
+    const draw = (seqs: number[]) => {
+      for (const seq of seqs) {
+        let row = sc.querySelector(`[data-seq="${seq}"]`) as HTMLElement | null
+        if (!row) {
+          row = document.createElement('div')
+          row.className = 'ost-msg'
+          row.setAttribute('data-seq', String(seq))
+          const r = row
+          r.getBoundingClientRect = () => {
+            const i = Array.from(sc.children).indexOf(r)
+            return { top: i * 100 - scrollTop, bottom: i * 100 - scrollTop + 100 } as DOMRect
+          }
+        }
+        sc.appendChild(row)
+      }
+    }
+    draw(order)
+    return { sc, draw }
+  }
+  const topOf = (sc: HTMLElement, seq: number) => (sc.querySelector(`[data-seq="${seq}"]`) as HTMLElement).getBoundingClientRect().top
+
+  it('a card above the view goes to the end: the first line in view stays', () => {
+    const { sc, draw } = thread([1, 2, 3, 4, 5, 6])
+    const restore = holdRows(sc, new Set([1]))
+    const before = topOf(sc, 2)
+    draw([2, 3, 4, 5, 6, 1])
+    restore()
+    expect(topOf(sc, 2)).toBe(before)
+    sc.remove()
+  })
+
+  it('when the card being read is the one that moves, the line below it stays', () => {
+    const { sc, draw } = thread([9, 2, 3, 4, 5, 6])
+    sc.scrollTop = 50                                        // the card (seq 9) is the first row in view
+    const restore = holdRows(sc, new Set([9]))
+    const before = topOf(sc, 2)
+    draw([2, 3, 4, 5, 6, 9])
+    restore()
+    expect(topOf(sc, 2)).toBe(before)
+    sc.remove()
+  })
+
+  it('does nothing without a view or without a row that stays', () => {
+    holdRows(null, new Set())()
+    const { sc } = thread([1])
+    const restore = holdRows(sc, new Set([1]))
+    restore()
+    expect(sc.scrollTop).toBe(150)
+    sc.remove()
   })
 })

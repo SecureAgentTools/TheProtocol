@@ -27,7 +27,7 @@ from ..security import get_current_developer_unified
 from ..config import settings
 from ..core.network_profile import money_knob  # §MONEY-M2: the profile owns the floor
 from ..event_emitter import get_event_emitter
-from ..services import act_words, agent_own_key, stepup
+from ..services import act_words, agent_own_key, agent_sign_out, stepup
 from fastapi.responses import JSONResponse
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
@@ -172,6 +172,15 @@ class ResetCredentialsResponse(BaseModel):
     warning: str
     # §FEFRAME W1: the credential's home (core/public_url.credential_home_url)
     registry_url: Optional[str] = Field(None, description="The registry where these credentials are used")
+
+
+class SignOutEverywhereResponse(BaseModel):
+    """V0689 89-SO: an agent signed out everywhere. Holds no secret and no counter value."""
+    agent_did: str
+    signed_out_at: str = Field(..., description="When the act was done (UTC)")
+    took_effect: str = Field(..., description="When every token that speaks as the agent ends")
+    kept: List[str] = Field(..., description="What the act left as it was")
+    next: str = Field(..., description="What the agent and its owner do now")
 
 
 # --- Helper Functions ---
@@ -1201,6 +1210,34 @@ async def _one_shot_pullsync_with_retry(agent_did: str, trigger_fn) -> None:
         await trigger_fn(agent_did)
     except Exception as e:  # noqa: BLE001
         logger.debug(f"[Option C] 30s-retry pull for {agent_did} failed (non-fatal): {e}")
+
+
+# --- Agent: sign out everywhere (V0689 89-SO) ---
+
+@router.post(
+    "/agents/{agent_did}/sign-out-everywhere",
+    response_model=SignOutEverywhereResponse,
+    summary="Sign an agent out everywhere",
+    description="Ends every agent token that speaks as the agent, at its next request: the ones it signed in with, the ones the "
+                "registry made for it and the ones its owner started from their own session. The client secret, the agent's own key "
+                "and its certificate stay; the agent signs in again as before. For a leaked agent token: do this first, reset the "
+                "credentials only if the secret leaked, release the key only if the key leaked. The agent's owner, or an administrator "
+                "with the support flag. No password or second factor of the owner (nothing is handed out and nothing is lost but "
+                "live sign-ins). It does not undo what was done or made with the token before: check the agent's payment authorizations, "
+                "capability permits, spawned agents, certificate, delegations to agents at other registries and signing key, each "
+                "ended or replaced by its own route. Rate limited to 30 per hour.",
+    tags=["Agent Management"],
+)
+@limiter.limit("30/hour")
+async def sign_out_agent_everywhere(
+    request: Request,
+    agent_did: str = Path(..., description="Agent DID to sign out everywhere"),
+    current_developer: models.Developer = Depends(get_current_developer_unified),
+    db: AsyncSession = Depends(get_db),
+):
+    out = await agent_sign_out.sign_out_everywhere(db, agent_did, current_developer)
+    await db.commit()
+    return SignOutEverywhereResponse(**out)
 
 
 # --- Agent Credential Reset ---

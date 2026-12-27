@@ -12,6 +12,16 @@ profile. Two things use it, and they use THIS module, so they cannot differ:
 
 STANDARD LIBRARY ONLY, on purpose: a roll script runs it outside the registry's environment (a test pins the imports).
 
+89-OPX: a switch may name the `service` it belongs to (`registry`, the default, or `teg`, the ledger service). An operator's
+two services load the same .env.operator, so both are written there; the field says which compose block can override it: an
+`environment:` value beats the env file, so `apply` refuses a compose that sets the switch to something else. `compare-frame`
+reads the other way: a switch that every operator of a frame carries and the list does not name (the `elsewhere` groups say
+which names are not the list's, and why).
+
+89-OPX: `follows_parent` names, per profile, a switch that has no value of its own there: the operator carries what its parent
+frame runs (the provisioner inherits it, PARENT_POSTURE_KEYS). `compare-frame` takes such an operator as
+OPERATOR_STACK@FRAME_STACK and says, by name, where the two differ.
+
 A switch's value is a plain word. The list never holds a secret: a secret-shaped name or a value with a quote, a space, a `$`,
 a `#` or a newline is refused by `validate`, so a line it writes is safe in a compose env_file.
 """
@@ -35,6 +45,12 @@ _VALUE_RE = re.compile(r"^[A-Za-z0-9_.:/-]+$")
 _RELEASE_RE = re.compile(r"^V\d{4}$")
 _SECRET_RE = re.compile(r"(SECRET|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|TOKEN|APIKEY|(^|_)KEY($|_))")
 _COMMENT_TAIL = re.compile(r"\s+#.*$")
+SERVICES = {"registry": "registry", "teg": "teg-layer"}     # the list's word -> the service name in the operator's compose
+_SWITCH_NAME_RE = re.compile(r"(_MODE|_ENABLED|_ENFORCE|_REQUIRED|_DISABLED)$")
+_SWITCH_WORDS = frozenset("true false on off enforce shadow permissive enabled disabled yes no".split())
+FRAME_COMPOSE, FRAME_ENV = "docker-compose.frame-test.yml", ".env.frame-test"     # what a frame stack is made of
+_VARIABLE = re.compile(r"\$\{([A-Z0-9_]+)(?:(:?[-?])([^}]*))?\}")
+_PATTERN_RE = re.compile(r"^[A-Z][A-Z0-9_]*\*?$")
 
 
 class SwitchListError(ValueError):
@@ -97,6 +113,8 @@ def validate(doc: dict) -> List[str]:
                 p.append(f"{where}: 'supersedes' holds plain values only")
         if key in retired:
             p.append(f"{where}: the key is also listed as retired")
+        if s.get("service", "registry") not in SERVICES:
+            p.append(f"{where}: 'service' is one of {', '.join(SERVICES)}")
         profs = s.get("profiles")
         if not isinstance(profs, list) or not profs:
             p.append(f"{where}: it names no profile"); continue
@@ -127,6 +145,37 @@ def validate(doc: dict) -> List[str]:
             p.append(f"{where}: 'retired_in' must be a release such as V0674")
         if not str(r.get("note", "")).strip():
             p.append(f"{where}: it needs a note")
+    followed: set = set()
+    for i, f in enumerate(doc.get("follows_parent", [])):
+        where = f"follows_parent #{i} {f.get('key') if isinstance(f, dict) else f!r}"
+        if not isinstance(f, dict) or not isinstance(f.get("key"), str) or not _KEY_RE.match(f["key"]):
+            p.append(f"{where}: the key must be uppercase letters, digits and underscores"); continue
+        if "value" in f:
+            p.append(f"{where}: a switch that follows the parent carries no value")
+        if _SECRET_RE.search(f["key"]):
+            p.append(f"{where}: the name looks like a secret")
+        if f.get("service", "registry") not in SERVICES:
+            p.append(f"{where}: 'service' is one of {', '.join(SERVICES)}")
+        if not _RELEASE_RE.match(str(f.get("added", ""))) or not str(f.get("note", "")).strip():
+            p.append(f"{where}: it needs 'added' (a release such as V0689) and a note")
+        if not isinstance(f.get("profiles"), list) or not f["profiles"]:
+            p.append(f"{where}: it needs a list of 'profiles'"); continue
+        for prof in f["profiles"]:
+            if prof not in profiles:
+                p.append(f"{where}: the profile {prof!r} is not declared")
+            if (f["key"], prof) in seen:
+                p.append(f"{where}: the profile {prof!r} already gives it a value")
+            if (f["key"], prof) in followed:
+                p.append(f"{where}: listed twice for the profile {prof!r}")
+            followed.add((f["key"], prof))
+    for i, g in enumerate(doc.get("elsewhere", [])):
+        where = f"elsewhere #{i}"
+        keys = g.get("keys") if isinstance(g, dict) else None
+        if not isinstance(keys, list) or not str(g.get("reason", "")).strip():
+            p.append(f"{where}: it needs a 'reason' and a list of 'keys'"); continue
+        for k in keys:
+            if not isinstance(k, str) or not _PATTERN_RE.match(k):
+                p.append(f"{where}: {k!r} is not a switch name (a trailing * means every name that starts so)")
     return p
 
 
@@ -240,8 +289,13 @@ def apply_to_env_file(path: str, profile: str, doc: Optional[dict] = None, *, ba
     res = ApplyResult(bak=bak)
     refused: List[str] = []
     plan: List[tuple] = []
+    compose = compose_values(os.path.dirname(os.path.abspath(path)))
     for s in entries:
         k, want = s["key"], s["value"]
+        service = s.get("service", "registry")
+        if compose.get(service, {}).get(k, want) != want:
+            refused.append(f"{k} is set to another value in the operator's compose ({SERVICES[service]}), which beats the env file")
+            continue
         idx = [i for i, l in enumerate(lines) if l.startswith(k + "=")]
         if not idx:
             plan.append(("add", s, None)); continue
@@ -304,13 +358,48 @@ class CompareReport:
         return "\n".join(rows)
 
 
-def compare_env_text(env_text: str, profile: str, doc: Optional[dict] = None) -> CompareReport:
+def compose_values(stack_dir: str) -> Dict[str, Dict[str, str]]:
+    """The literal `environment:` values of the operator's compose files, per list service ('registry', 'teg').
+
+    Read with a line scanner (no YAML library on a roll host): the `environment:` block of each of the two services, in
+    docker-compose.operator.yml and then its override files in name order (the last wins). A value that takes a variable
+    (`$`) is left out: it comes from the env file."""
+    out: Dict[str, Dict[str, str]] = {s: {} for s in SERVICES}
+    directory = Path(stack_dir)
+    base = directory / "docker-compose.operator.yml"
+    if not base.is_file():
+        return out
+    by_name = {v: k for k, v in SERVICES.items()}
+    for f in [base] + sorted(p for p in directory.glob("docker-compose.operator.*.yml") if p != base):
+        service, in_env, in_services = None, False, False
+        for line in f.read_text(encoding="utf-8").split("\n"):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if indent == 0:
+                in_services, service, in_env = line.startswith("services:"), None, False
+            elif in_services and indent == 2:
+                service, in_env = by_name.get(line.strip().split(":")[0]), False
+            elif service and indent == 4:
+                in_env = line.strip() == "environment:"
+            elif service and in_env:
+                m = re.match(r"^\s*(?:-\s*)?([A-Z][A-Z0-9_]*)\s*[:=]\s*(.*)$", line)
+                if m and "$" not in m.group(2):
+                    out[service][m.group(1)] = _COMMENT_TAIL.sub("", m.group(2)).strip().strip("\"'")
+    return out
+
+
+def compare_env_text(env_text: str, profile: str, doc: Optional[dict] = None,
+                     compose: Optional[Dict[str, Dict[str, str]]] = None) -> CompareReport:
     d = _doc(doc)
     rep = CompareReport(profile=profile)
     lines = [l for l in env_text.split("\n") if l and not l.startswith("#")]
     for s in switches_for(profile, d):
         k = s["key"]
         mine = [l for l in lines if l.startswith(k + "=")]
+        literal = (compose or {}).get(s.get("service", "registry"), {}).get(k)
+        if literal is not None:
+            mine = [f"{k}={literal}"]
         if not mine:
             rep.missing.append(k)
         elif len(mine) > 1:
@@ -326,6 +415,97 @@ def compare_env_text(env_text: str, profile: str, doc: Optional[dict] = None) ->
     present = {l.split("=", 1)[0] for l in lines}
     rep.retired_present = sorted(present & retired_keys(d))
     return rep
+
+
+# ── the other direction: a switch every operator carries and the list does not name ─────────────────────────────
+
+def _effective_values(path: str) -> Dict[str, str]:
+    """One operator's values by name: a stack dir (its .env.operator and compose literals) or an env file alone."""
+    env_path = os.path.join(path, ".env.operator") if os.path.isdir(path) else path
+    with open(env_path, encoding="utf-8") as fh:
+        text = fh.read()
+    values = {l.split("=", 1)[0]: _value_of(l, l.split("=", 1)[0]) for l in text.split("\n")
+              if "=" in l and not l.lstrip().startswith("#")}
+    for literals in compose_values(os.path.dirname(os.path.abspath(env_path))).values():
+        values.update(literals)
+    return values
+
+
+def _excepted(key: str, doc: dict) -> bool:
+    return any(key == k or (k.endswith("*") and key.startswith(k[:-1])) for g in doc.get("elsewhere", []) for k in g["keys"])
+
+
+def shared_unnamed(profile: str, operators: List[str], doc: Optional[dict] = None) -> List[str]:
+    """The names of the switches EVERY given operator carries that neither the profile nor `elsewhere` names.
+
+    A switch is a name that ends like one (_MODE, _ENABLED, ...) or whose value is one of the switch words; a secret-shaped
+    name never is. Only names come back, never a value."""
+    d = _doc(doc)
+    named = owned_keys(profile, d) | retired_keys(d) | derived_keys(d) | {f["key"] for f in followed_entries(profile, d)}
+    shared: Optional[Dict[str, str]] = None
+    for path in operators:
+        values = _effective_values(path)
+        shared = values if shared is None else {k: v for k, v in shared.items() if k in values}
+    return sorted(k for k, v in (shared or {}).items()
+                  if k not in named and not _excepted(k, d) and not _SECRET_RE.search(k) and _KEY_RE.match(k)
+                  and (_SWITCH_NAME_RE.search(k) or v.strip().lower() in _SWITCH_WORDS))
+
+
+# ── a switch that follows the parent frame ──────────────────────────────────────────────────────────────────────
+
+def followed_entries(profile: str, doc: Optional[dict] = None) -> List[dict]:
+    """The switches that have no value of their own in this profile: an operator carries its parent frame's."""
+    return [f for f in _doc(doc).get("follows_parent", []) if profile in f["profiles"]]
+
+
+def frame_values(frame_dir: str, service: str = "registry") -> Dict[str, str]:
+    """What a frame stack's service runs, by name: its env file, then the service's `environment:` block in the frame's
+    compose with `${VAR}` and `${VAR:-default}` filled from that env file. Raises when the stack has no such service."""
+    directory = Path(frame_dir)
+    env: Dict[str, str] = {}
+    for line in (directory / FRAME_ENV).read_text(encoding="utf-8").split("\n"):
+        if "=" in line and not line.lstrip().startswith("#"):
+            key = line.split("=", 1)[0].strip()
+            env[key] = _value_of(line, line.split("=", 1)[0]).strip("\"'")     # compose drops the quotes
+
+    def filled(m) -> str:
+        name, how, other = m.group(1), m.group(2), m.group(3)
+        if how == ":-":
+            return env.get(name) or other
+        if how == "-":
+            return env.get(name, other)
+        return env.get(name, "")
+
+    values, found, mine, in_env, services = dict(env), False, False, False, False
+    for line in (directory / FRAME_COMPOSE).read_text(encoding="utf-8").split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= 2:
+            name = line.strip().split(":")[0]
+            services = line.startswith("services:") if indent == 0 else services
+            mine = services and indent == 2 and name.endswith("-" + service) and "-nginx-" not in name
+            found, in_env = found or mine, False
+        elif mine and indent == 4:
+            in_env = line.strip() == "environment:"
+        elif mine and in_env:
+            m = re.match(r"^\s*(?:-\s*)?([A-Z][A-Z0-9_]*)\s*[:=]\s*(.*)$", line)
+            if m:
+                values[m.group(1)] = _VARIABLE.sub(filled, _COMMENT_TAIL.sub("", m.group(2)).strip().strip("\"'"))
+    if not found:
+        raise ValueError(f"no {service} service in {FRAME_COMPOSE}")
+    return values
+
+
+def differs_from_parent(profile: str, operator: str, frame: str, doc: Optional[dict] = None) -> List[str]:
+    """The followed switches whose value on this operator is not its parent frame's. Names only, never a value."""
+    mine = _effective_values(operator)
+    out = []
+    for f in followed_entries(profile, doc):
+        theirs = frame_values(frame, f.get("service", "registry"))
+        if mine.get(f["key"], "").strip("\"' ").lower() != theirs.get(f["key"], "").strip("\"' ").lower():
+            out.append(f["key"])
+    return sorted(out)
 
 
 # ── the check: a roll script that sets a switch the list does not carry ─────────────────────────────────────────
@@ -428,7 +608,8 @@ def check_script_text(text: str, doc: Optional[dict] = None, name: str = "script
 
 def _main(argv: List[str]) -> int:
     import argparse
-    ap = argparse.ArgumentParser(prog="operator_switches.py", description="the operator switch list: lines, check, apply, compare")
+    ap = argparse.ArgumentParser(prog="operator_switches.py",
+                                 description="the operator switch list: lines, check, apply, compare, compare-frame")
     ap.add_argument("--file", default=None, help="the list (default: OPERATOR_SWITCHES_FILE or config/ beside src/)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("validate")
@@ -437,6 +618,8 @@ def _main(argv: List[str]) -> int:
     ck = sub.add_parser("check"); ck.add_argument("scripts", nargs="+")
     ap_ = sub.add_parser("apply"); ap_.add_argument("profile"); ap_.add_argument("envfile"); ap_.add_argument("--bak", required=True)
     cm = sub.add_parser("compare"); cm.add_argument("profile"); cm.add_argument("envfile")
+    cf = sub.add_parser("compare-frame"); cf.add_argument("profile")
+    cf.add_argument("operators", nargs="+", metavar="OPERATOR[@FRAME]")
     a = ap.parse_args(argv)
     try:
         doc = load(a.file)
@@ -463,7 +646,32 @@ def _main(argv: List[str]) -> int:
                   + (f"; retired and still present: {', '.join(r.retired_present)}" if r.retired_present else ""))
         elif a.cmd == "compare":
             with open(a.envfile, encoding="utf-8") as fh:
-                print(compare_env_text(fh.read(), a.profile, doc).render())
+                text = fh.read()
+            print(compare_env_text(text, a.profile, doc, compose_values(os.path.dirname(os.path.abspath(a.envfile)))).render())
+        elif a.cmd == "compare-frame":
+            pairs = [o.partition("@")[::2] for o in a.operators]     # (operator stack, its parent frame's stack or "")
+            names = shared_unnamed(a.profile, [op for op, _ in pairs], doc)
+            print(f"profile {a.profile}: {len(a.operators)} operator(s) read")
+            print(f"  on all of them and not in the list ({len(names)}): {', '.join(names) if names else '-'}")
+            followed = sorted(f["key"] for f in followed_entries(a.profile, doc))
+            differs, unread = False, False
+            for op, frame in pairs if followed else []:
+                label = os.path.basename(op.rstrip("/"))
+                if not frame:
+                    print(f"  {label}: follows its parent and no parent was given, not compared ({len(followed)}): "
+                          f"{', '.join(followed)}")
+                    unread = True
+                    continue
+                try:
+                    diff = differs_from_parent(a.profile, op, frame, doc)
+                except (OSError, ValueError) as e:
+                    print(f"  {label}: its parent could not be read ({type(e).__name__}), not compared")
+                    unread = True
+                    continue
+                print(f"  {label}: differs from its parent {os.path.basename(frame.rstrip('/'))} ({len(diff)}): "
+                      f"{', '.join(diff) or '-'}")
+                differs = differs or bool(diff)
+            return 1 if names or differs else 2 if unread else 0
     except ApplyRefused as e:
         print(f"[operator-switches] {e}")
         return 2

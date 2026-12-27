@@ -19,6 +19,8 @@ import { organizationService } from '@/services/api/organizationService'
 import { guildApi } from '@/services/api/guild'
 import { commissionerOf, heldPayout } from '@/services/organizations/agentDoor'
 import { onNetwork } from '@/services/guild/otherNetwork'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
+import { SendKey, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
 
 const { t, tp } = useI18n()
 const uiStore = useUIStore()
@@ -39,7 +41,10 @@ const listErr = ref('')
 
 // Post form
 const showForm = ref(false)
-const fTitle = ref(''); const fSpec = ref(''); const fBounty = ref(''); const fDeadline = ref('')
+const fTitle = ref(''); const fSpec = ref(''); const fDeadline = ref('')
+// a number field hands its model a number once digits are typed, a string while it is empty: read it as text
+const fBounty = ref<string | number>('')
+const bountyText = computed(() => String(fBounty.value).trim())
 const posting = ref(false); const postErr = ref('')
 
 // Expanded order (bids + actions)
@@ -57,22 +62,30 @@ async function load() {
   } finally { loading.value = false }
 }
 
+// V0689 89-NT: one key per filled form (the bounty is escrowed from the organization's treasury): a second press of the same form is the
+// same order until the server has answered it with a success or a refusal; a changed form is a new one
+const postKey = new SendKey(newIdempotencyKey, 'org-order')
 async function post() {
-  if (posting.value || !fTitle.value.trim() || !fBounty.value.trim()) return
+  if (posting.value || !fTitle.value.trim() || !bountyText.value) return
   posting.value = true; postErr.value = ''
   try {
-    const body: any = { title: fTitle.value.trim(), bounty: fBounty.value.trim() }
+    const body: any = { title: fTitle.value.trim(), bounty: bountyText.value }
     if (fSpec.value.trim()) body.spec = fSpec.value.trim()
     const dl = parseInt(fDeadline.value, 10)
     if (!Number.isNaN(dl) && dl > 0) body.deadline_seconds = dl * 3600
-    const idem = `orgwork-${props.orgId.slice(0, 8)}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
-    await organizationService.postOrgWorkOrder(props.orgId, body, idem)
+    await organizationService.postOrgWorkOrder(props.orgId, body, postKey.for(`${props.orgId}|${JSON.stringify(body)}`))
+    postKey.answered()
     uiStore.showSuccess(t('orgWork.postedTitle', 'Work order posted'),
       t('orgWork.postedBody', 'The bounty is escrowed from the org treasury.'))
     showForm.value = false; fTitle.value = ''; fSpec.value = ''; fBounty.value = ''; fDeadline.value = ''
     await load()
   } catch (e: any) {
-    postErr.value = e?.detail || e?.message || 'Failed to post work order'
+    if (postKey.failed(failedSendOutcome(e)) === 'unknown') {
+      // the order may have been posted and its bounty escrowed: the key stays, so pressing again cannot post it twice
+      postErr.value = unknownOutcomeText(t('orgWork.unknownOutcome', 'Not known yet. Do not post it again another way. Pressing the button again asks once more with the same request, which never posts or pays twice.'), e)
+    } else {
+      postErr.value = e?.response?.data?.detail || e?.detail || e?.message || 'Failed to post work order'
+    }
   } finally { posting.value = false }
 }
 
@@ -171,7 +184,7 @@ onMounted(load)
                :placeholder="t('orgWork.fBounty', 'Bounty')" data-testid="owo-bounty" />
         <input v-model="fDeadline" type="number" min="1" class="owo-input owo-input--num"
                :placeholder="t('orgWork.fDeadline', 'Deadline (hours, optional)')" />
-        <button class="owo-btn owo-btn--primary" :disabled="posting || !fTitle.trim() || !fBounty.trim()"
+        <button class="owo-btn owo-btn--primary" :disabled="posting || !fTitle.trim() || !bountyText"
                 data-testid="owo-submit" @click="post">
           {{ posting ? t('orgWork.posting', 'Posting…') : t('orgWork.submit', 'Escrow & post') }}
         </button>

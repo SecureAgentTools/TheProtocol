@@ -318,6 +318,19 @@ async def test_a_payment_is_kept_room_for_verified_and_settled_out_of_it(world, 
         assert (await db.execute(select(models.FxRouteDeadLetter))).scalars().all() == [], "a swap that was paid is held nowhere"
 
 
+async def test_a_stopped_payers_payment_to_another_network_is_not_verified_until_the_stop_is_lifted(world):
+    """89-LH: the cross-network verify asks the payer's living row in its claim, as the local one does."""
+    w = world
+    token, tid = await _given(w)
+    await _write(w, models.Agent, models.Agent.did == PAYER, status="suspended")
+    said = await _verify(w, token)
+    assert (said["valid"], said["error"]) == (False, "The client cannot commit units at the moment"), said
+    assert (await _token(w, tid)).status == "authorized"
+    await _write(w, models.Agent, models.Agent.did == PAYER, status="active")
+    assert (await _verify(w, token))["valid"] is True
+    assert (await _token(w, tid)).status == "consumed"
+
+
 async def test_a_payment_to_a_payee_on_this_network_takes_none_of_these_steps(world, monkeypatch):
     w = world
     asked = []
@@ -518,6 +531,9 @@ async def test_only_what_this_wallet_still_promises_counts(world):
         await db.commit()
     out = await _authorize(w, "600")
     assert out.status_code == 200, out.text
+    # 89-LH: the token above still reads authorized and can never be paid; the new one can, and it is counted
+    again = await _authorize(w, "600")
+    assert again.status_code == 402 and "already authorized in 1 open payment(s)" in again.json()["detail"], again.text
 
 
 async def test_a_promise_is_paid_to_its_payee_from_its_wallet_and_once(world):

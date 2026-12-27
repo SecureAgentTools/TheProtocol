@@ -1,53 +1,26 @@
 <template>
   <div class="drc-view">
 
-    <!-- Ambient background layer (matches AdminCanaries) -->
-    <div class="drc-ambient" aria-hidden="true">
-      <div class="drc-grid"></div>
-      <div class="drc-scan"></div>
-      <div class="drc-glow drc-glow-1"></div>
-      <div class="drc-glow drc-glow-2"></div>
-    </div>
-
-    <!-- Hero strip — mirrors canary hero pattern -->
-    <section class="drc-hero">
-      <div class="drc-hero-inner">
-        <div class="drc-chip-hero"><span class="drc-chip-dot"></span>{{ t('disputesView.hero.chip') }}</div>
-        <h1 class="drc-h1">
-          {{ t('disputesView.hero.h1a') }}<span class="drc-accent">{{ t('disputesView.hero.h1Accent') }}</span>{{ t('disputesView.hero.h1b') }}
-        </h1>
-        <p class="drc-lead">
-          {{ t('disputesView.hero.lead') }}
-        </p>
-      </div>
-    </section>
-
     <!-- ── Page Header ──────────────────────────────────────────────────────── -->
     <div class="drc-header">
       <div class="drc-header__left">
-        <h2 class="drc-title" data-tour="dsp-hero">{{ t('disputesView.title') }}</h2>
-        <p class="drc-subtitle">{{ t('disputesView.subtitle') }}</p>
+        <h1 class="drc-title" data-tour="dsp-hero">{{ t('disputesView.title') }}</h1>
       </div>
       <div class="drc-header__right">
         <div class="drc-tabs" data-tour="dsp-tabs" role="tablist">
           <button type="button" role="tab" :aria-selected="activeTab === 'disputes'" :class="['drc-tab', activeTab === 'disputes'  && 'drc-tab--active']" @click="activeTab = 'disputes'">{{ t('disputesView.tabs.disputes') }}</button>
-          <button type="button" role="tab" :aria-selected="activeTab === 'analytics'" :class="['drc-tab', activeTab === 'analytics' && 'drc-tab--active']" data-tour="dsp-analytics" @click="activeTab = 'analytics'">{{ t('disputesView.tabs.analytics') }}</button>
+          <button type="button" role="tab" :aria-selected="activeTab === 'analytics'" :class="['drc-tab', activeTab === 'analytics' && 'drc-tab--active']" data-tour="dsp-analytics" data-testid="dsp-tab-figures" @click="activeTab = 'analytics'">{{ t('disputesView.tabs.figures', 'Figures') }}</button>
           <!-- V0657 (a), item 3: the ruler's queue (every open record, and disputed orders and contracts with none) -->
-          <button v-if="isAdmin" type="button" role="tab" :aria-selected="activeTab === 'queue'" :class="['drc-tab', activeTab === 'queue' && 'drc-tab--active']" data-testid="dsp-tab-queue" @click="activeTab = 'queue'">{{ t('disputesView.v2.queueTab', 'Ruler\'s queue') }}</button>
+          <button v-if="isAdmin" type="button" role="tab" :aria-selected="activeTab === 'queue'" :class="['drc-tab', activeTab === 'queue' && 'drc-tab--active']" data-testid="dsp-tab-queue" @click="activeTab = 'queue'">{{ toDecide > 0 ? tp('disputesView.tabs.toDecideN', 'To decide {n}', { n: toDecide }) : t('disputesView.tabs.toDecide', 'To decide') }}</button>
         </div>
       </div>
     </div>
 
     <!-- ── Analytics View ──────────────────────────────────────────────────── -->
-    <DisputeAnalytics v-if="activeTab === 'analytics'" />
-    <RulerQueue v-else-if="activeTab === 'queue' && isAdmin" class="drc-queue" @open="openById" />
-
-    <!-- ── Disputes View ───────────────────────────────────────────────────── -->
-    <div v-else>
-
+    <div v-if="activeTab === 'analytics'">
       <!-- Stat Cards -->
       <div class="drc-stats">
-        <div class="drc-stat-card" data-tour="dsp-stats">
+        <div class="drc-stat-card">
           <div class="drc-stat-card__accent" style="background:var(--drc-orange)"></div>
           <div class="drc-stat-card__body">
             <div class="drc-stat-card__icon" style="color:var(--drc-orange)">
@@ -114,31 +87,26 @@
           </div>
         </div>
       </div>
+      <DisputeAnalytics />
+    </div>
+    <RulerQueue v-else-if="activeTab === 'queue' && isAdmin" class="drc-queue" @open="openById" />
+
+    <!-- ── Disputes View ───────────────────────────────────────────────────── -->
+    <div v-else>
 
       <!-- Command Bar -->
       <div class="drc-cmd-bar">
-        <!-- Smart filter pills -->
-        <div class="drc-pills">
-          <button
-            v-for="f in smartFilters" :key="f.id"
-            :class="['drc-pill', activeSmartFilter === f.id && 'drc-pill--active']"
-            @click="toggleSmartFilter(f)"
-          >
+        <!-- V0689 89-CP: the figures filter the list -->
+        <div class="drc-pills" data-tour="dsp-stats">
+          <button v-for="f in figures" :key="f.id" type="button" :class="['drc-pill', figure === f.id && 'drc-pill--active']" :aria-pressed="figure === f.id"
+                  :data-testid="`dsp-figure-${f.id}`" @click="pick(f.id)">
             {{ f.label }}
-            <span v-if="f.count > 0" class="drc-pill__badge">{{ f.count }}</span>
+            <span class="drc-pill__badge" :class="{ 'drc-pill__badge--yours': f.id === 'waiting' && f.count > 0 }">{{ f.count }}</span>
           </button>
         </div>
 
         <!-- Right controls -->
         <div class="drc-cmd-bar__right">
-          <!-- Status filter -->
-          <select v-model="statusFilter" class="drc-select" :aria-label="t('disputesView.statusFilterAria', 'Filter disputes by status')">
-            <option value="all">{{ t('disputesView.status.all') }}</option>
-            <option value="open">{{ t('disputesView.status.open') }}</option>
-            <option value="resolved">{{ t('disputesView.status.resolved') }}</option>
-            <option value="dismissed">{{ t('disputesView.status.dismissed') }}</option>
-          </select>
-
           <!-- Search -->
           <div class="drc-search-wrap">
             <svg class="drc-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -178,15 +146,15 @@
       <ReadFailedNotice v-else-if="disputesStore.listFailed && !disputesStore.disputes.length" :retry="refresh" />
       <!-- "none" is an answer the list gives: with no agent known the page reads nothing (the census: the agents' read
            failed, the page never asked, and said "No disputes filed yet") -->
-      <div v-else-if="disputesStore.listRead && filteredDisputes.length === 0" class="drc-empty">
+      <div v-else-if="disputesStore.listRead && listed.length === 0" class="drc-empty">
         <svg class="drc-empty__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
-        <p class="drc-empty__title">{{ statusFilter !== 'all' ? t('disputesView.empty.titleFiltered') : t('disputesView.empty.titleEmpty') }}</p>
+        <p class="drc-empty__title">{{ narrowed ? t('disputesView.empty.titleFiltered') : t('disputesView.empty.titleEmpty') }}</p>
         <p class="drc-empty__sub">
-          <template v-if="statusFilter !== 'all'">{{ t('disputesView.empty.subFiltered') }}</template>
+          <template v-if="narrowed">{{ t('disputesView.empty.subFiltered') }}</template>
           <template v-else>{{ t('disputesView.empty.subEmpty') }}</template>
         </p>
         <button
-          v-if="statusFilter === 'all'"
+          v-if="!narrowed"
           class="drc-file-btn drc-empty__cta"
           @click="showFileModal = true"
         >
@@ -197,7 +165,7 @@
       <!-- Dispute cards -->
       <div v-else class="drc-list">
         <!-- §COCKPITDESK (2026-10-15): the list is the registry's newest page; the tiles count them all -->
-        <p v-if="statsRead && disputesStore.statusFilter === 'all' && !disputesStore.searchQuery && stats.total_disputes > shownDisputes.length"
+        <p v-if="statsRead && figure === 'all' && disputesStore.statusFilter === 'all' && !disputesStore.searchQuery && stats.total_disputes > shownDisputes.length"
            class="drc-list-note" data-testid="dsp-list-note">
           {{ tp('disputesView.list.newestOf', 'Showing the newest {n} of {total} disputes; the counts above cover them all.', { n: shownDisputes.length, total: stats.total_disputes + (stats.capped ? '+' : '') }) }}
         </p>
@@ -249,9 +217,9 @@
           </div>
         </div>
         <!-- §COCKPITDESK (2026-10-15): twenty cards at a time (a hundred made a 21,000 px page) -->
-        <button v-if="shownDisputes.length < filteredDisputes.length" type="button" class="drc-more" data-testid="dsp-show-more"
+        <button v-if="shownDisputes.length < listed.length" type="button" class="drc-more" data-testid="dsp-show-more"
                 @click="shownCount += SHOW_STEP">
-          {{ tp('disputesView.list.showMore', 'Show {n} more', { n: Math.min(SHOW_STEP, filteredDisputes.length - shownDisputes.length) }) }}
+          {{ tp('disputesView.list.showMore', 'Show {n} more', { n: Math.min(SHOW_STEP, listed.length - shownDisputes.length) }) }}
         </button>
       </div>
     </div>
@@ -271,6 +239,12 @@
               <span class="drc-detail-id">{{ t('disputesView.detail.dispute') }} #{{ selectedDispute.id }}</span>
             </div>
             <button type="button" class="drc-detail-close" :aria-label="t('common.close', 'Close')" @click="showDetail = false"><span aria-hidden="true">✕</span></button>
+          </div>
+
+          <!-- V0689 89-CP: what comes next, before anything else -->
+          <div v-if="nextSentence" class="drc-next" :class="{ 'drc-next--yours': yoursNext }" data-testid="dsp-next">
+            <p>{{ nextSentence }}</p>
+            <button v-if="canAdd" type="button" class="drc-btn drc-btn--primary" data-testid="dsp-next-add" @click="openEvidence">{{ t('disputesView.evidenceTab.submitBtn') }}</button>
           </div>
 
           <!-- Tabs -->
@@ -330,7 +304,7 @@
             <div v-if="selectedDispute.evidence.length === 0" class="drc-detail-empty">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="width:32px;height:32px;color:#8193ab"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>
               <p>{{ t('disputesView.evidenceTab.empty') }}</p>
-              <button v-if="canSubmitEvidence(selectedDispute)" class="drc-btn drc-btn--primary" @click="openEvidence">{{ t('disputesView.evidenceTab.submitBtn') }}</button>
+              <button v-if="canAdd" class="drc-btn drc-btn--primary" @click="openEvidence">{{ t('disputesView.evidenceTab.submitBtn') }}</button>
             </div>
             <div v-else class="drc-evidence-list">
               <div v-for="ev in selectedDispute.evidence" :key="ev.id" class="drc-ev-item">
@@ -339,11 +313,19 @@
                 </div>
                 <div class="drc-ev-body">
                   <div class="drc-ev-meta">
-                    <span class="drc-ev-who">{{ shortDid(ev.submitted_by) }}</span>
+                    <span class="drc-ev-who">{{ writerOf(ev.submitted_by) }}</span>
                     <span class="drc-ev-when">{{ fmtDate(ev.submitted_at) }}</span>
                   </div>
-                  <p class="drc-ev-content">{{ ev.content }}</p>
+                  <p v-if="ev.content" class="drc-ev-content">
+                    <a v-if="ev.type === 'link' && webLink(ev.content)" :href="safeExternalUrl(webLink(ev.content))" target="_blank" rel="noopener noreferrer">{{ ev.content }}</a>
+                    <template v-else>{{ ev.content }}</template>
+                  </p>
                   <p v-if="ev.description && ev.description !== ev.content" class="drc-ev-sub">{{ ev.description }}</p>
+                  <p v-if="ev.file" class="drc-ev-file" data-testid="dsp-ev-file">
+                    <span class="drc-ev-file__name">{{ ev.file.name }}</span> <span class="drc-ev-sub">{{ humanSize(ev.file.bytes) }}</span>
+                    <button v-if="ev.file.available" type="button" class="drc-ev-file__get" data-testid="dsp-ev-download" :disabled="fetching === ev.id" @click="download(ev)">{{ t('disputesView.file.download', 'Download') }}</button>
+                    <span v-else class="drc-ev-sub">{{ t('disputesView.file.gone', 'This file is no longer stored here.') }}</span>
+                  </p>
                 </div>
               </div>
             </div>
@@ -470,7 +452,7 @@
           <!-- Detail footer -->
           <div class="drc-detail-footer">
             <div class="drc-detail-footer__left">
-              <button v-if="canSubmitEvidence(selectedDispute)" class="drc-btn drc-btn--primary" @click="openEvidence">{{ t('disputesView.evidenceTab.submitBtn') }}</button>
+              <button v-if="canAdd" class="drc-btn drc-btn--primary" @click="openEvidence">{{ t('disputesView.evidenceTab.submitBtn') }}</button>
             </div>
             <div class="drc-detail-footer__right">
               <button v-if="isAdmin && selectedDispute.status === 'open'" class="drc-btn drc-btn--success" @click="openRuling">{{ t('disputesView.ruling.makeRuling') }}</button>
@@ -501,7 +483,13 @@
               <p v-else-if="selectedEvidenceRoute.parties.length === 1" class="tp-hint">{{ tp('disputesView.evidenceModal.asOne', 'Added as {name}, your agent in this dispute.', { name: partyName(selectedEvidenceRoute.parties[0]) }) }}</p>
               <p v-else class="tp-hint">{{ t('disputesView.evidenceModal.asYours', 'Added as your agent in this dispute.') }}</p>
             </div>
+            <p v-if="lastPiece" class="tp-hint" role="status" data-testid="dsp-ev-tenth">{{ t('disputesView.file.tenth', 'This is the tenth piece your side adds, and the last.') }}</p>
             <div class="tp-field">
+              <label class="tp-label" for="dsp-ev-file">{{ t('disputesView.file.label', 'A file (picture, PDF or text, up to 5 MB)') }}</label>
+              <input id="dsp-ev-file" type="file" class="tp-input" :accept="ACCEPT" data-testid="dsp-ev-pick" @change="picked" />
+              <p v-if="fileRefusal" class="tp-hint" role="alert" data-testid="dsp-ev-refusal">{{ fileRefusal }}</p>
+            </div>
+            <div v-if="!pickedFile" class="tp-field">
               <label class="tp-label" for="dsp-ev-type">{{ t('disputesView.evidenceModal.type') }}</label>
               <select id="dsp-ev-type" v-model="evidenceForm.type" class="tp-select">
                 <option value="text">{{ t('disputesView.evidenceModal.typeText') }}</option>
@@ -510,17 +498,18 @@
               </select>
             </div>
             <div class="tp-field">
-              <label class="tp-label" for="dsp-ev-content">{{ t('disputesView.evidenceModal.content') }} <span style="color:#ef4444">*</span></label>
-              <textarea id="dsp-ev-content" v-model="evidenceForm.content" class="tp-textarea" rows="4" :placeholder="t('disputesView.evidenceModal.contentPh')"></textarea>
+              <label class="tp-label" for="dsp-ev-content">{{ t('disputesView.evidenceModal.content') }} <span v-if="!pickedFile" style="color:#ef4444">*</span></label>
+              <textarea id="dsp-ev-content" v-model="evidenceForm.content" class="tp-textarea" rows="4" :maxlength="pickedFile ? 500 : undefined" :placeholder="t('disputesView.evidenceModal.contentPh')"></textarea>
             </div>
-            <div class="tp-field">
+            <div v-if="!pickedFile" class="tp-field">
               <label class="tp-label" for="dsp-ev-desc">{{ t('disputesView.evidenceModal.descLabel') }}</label>
               <input id="dsp-ev-desc" v-model="evidenceForm.description" class="tp-input" :placeholder="t('disputesView.evidenceModal.descPh')" />
             </div>
           </div>
           <div class="tp-modal-footer">
+            <p v-if="sideFull" class="tp-hint" role="status" data-testid="dsp-ev-full">{{ t('disputesView.file.full', 'Your side has added ten pieces. No more can be added.') }}</p>
             <button class="tp-btn tp-btn--ghost" @click="showEvidenceModal = false">{{ t('disputesView.evidenceModal.cancel') }}</button>
-            <button class="tp-btn tp-btn--primary" :disabled="!evidenceForm.content || evidenceNeedsParty || submittingEvidence" @click="submitEvidence">
+            <button class="tp-btn tp-btn--primary" data-testid="dsp-ev-send" :disabled="(!evidenceForm.content && !pickedFile) || evidenceNeedsParty || submittingEvidence || sideFull" @click="submitEvidence">
               <span v-if="submittingEvidence"><span class="tp-spinner"></span> {{ t('disputesView.evidenceModal.submitting') }}</span>
               <span v-else>{{ t('disputesView.evidenceModal.submit') }}</span>
             </button>
@@ -582,8 +571,12 @@ import CorrectionPanel from '@/components/disputes/CorrectionPanel.vue'
 import DisputeEvidence from '@/components/disputes/DisputeEvidence.vue'
 import RulerQueue from '@/components/disputes/RulerQueue.vue'
 import { evidenceRoute, type EvidenceRoute } from '@/services/disputes/evidenceAs'
+import { PIECES_PER_SIDE, isOpen, mySides, piecesBy, waitsForYou, webLink } from '@/services/disputes/sides'
+import { ACCEPT, classify, humanSize } from '@/services/chat/attachments'
+import type { Evidence } from '@/services/api/disputes'
 import { useRoute } from 'vue-router'
 import { useEscapeClose } from '@/composables/useEscapeClose'
+import { safeExternalUrl } from '@/utils/safeUrl'
 import '@/components/disputes/tp-disputes-modals.css'
 
 dayjs.extend(relativeTime)
@@ -600,7 +593,8 @@ const uiStore      = useUIStore()
 const activeTab        = ref<'disputes' | 'analytics' | 'queue'>('disputes')
 const showCorrection   = ref(false)
 const route            = useRoute()
-const activeSmartFilter = ref<string | null>(null)
+type Figure = 'waiting' | 'open' | 'decided' | 'all'
+const figure           = ref<Figure>('all')
 const showFileModal    = ref(false)
 const showDetail       = ref(false)
 const showEvidenceModal = ref(false)
@@ -619,19 +613,19 @@ const loading          = computed(() => disputesStore.loading)
 const filteredDisputes = computed(() => disputesStore.filteredDisputes)
 const SHOW_STEP = 20
 const shownCount = ref(SHOW_STEP)
-const shownDisputes = computed(() => filteredDisputes.value.slice(0, shownCount.value))
+const inFigure = (d: Dispute, f: Figure) => f === 'all' || (f === 'open' ? isOpen(d) : f === 'decided' ? !isOpen(d) : waitsForYou(d, mine.value))
+const listed = computed(() => filteredDisputes.value.filter(d => inFigure(d, figure.value)))
+// V0689 89-CP: a figure, a status or a search that leaves nothing is not "none filed"
+const narrowed = computed(() => figure.value !== 'all' || disputesStore.statusFilter !== 'all' || !!disputesStore.searchQuery)
+const shownDisputes = computed(() => listed.value.slice(0, shownCount.value))
 // a new filter or search starts at the top again
-watch(() => [disputesStore.statusFilter, disputesStore.searchQuery], () => { shownCount.value = SHOW_STEP })
+watch(() => [disputesStore.statusFilter, disputesStore.searchQuery, figure.value], () => { shownCount.value = SHOW_STEP })
 const stats            = computed(() => disputesStore.stats)
 const statsRead        = computed(() => disputesStore.statsRead)
 const myDid            = computed(() => authStore.activeAgent?.did || authStore.activeAgent?.agent_did || '')
 // OWL-17 FIX-D07: use is_admin not role
 const isAdmin          = computed(() => (authStore.user as any)?.is_admin === true)
 
-const statusFilter = computed({
-  get: () => disputesStore.statusFilter,
-  set: (v) => disputesStore.setStatusFilter(v)
-})
 const searchQuery = computed({
   get: () => disputesStore.searchQuery,
   set: (v) => disputesStore.setSearchQuery(v)
@@ -644,33 +638,21 @@ const detailTabs = computed(() => [
   { id: 'ruling',    label: t('disputesView.detail.tabs.ruling') }
 ])
 
-const smartFilters = computed(() => {
-  const all = disputesStore.disputes
-  return [
-    {
-      id: 'my-disputes',
-      label: t('disputesView.smartFilters.mine'),
-      count: all.filter(d => d.claimant_did === myDid.value || d.respondent_did === myDid.value).length,
-      apply: () => {
-        disputesStore.setStatusFilter('all')
-        // filter by DID client-side via search
-        disputesStore.setSearchQuery(myDid.value)
-      }
-    },
-    {
-      id: 'open',
-      label: t('disputesView.smartFilters.open'),
-      count: all.filter(d => d.status === 'open').length,
-      apply: () => { disputesStore.setStatusFilter('open'); disputesStore.setSearchQuery('') }
-    },
-    {
-      id: 'resolved',
-      label: t('disputesView.smartFilters.resolved'),
-      count: all.filter(d => d.status === 'resolved').length,
-      apply: () => { disputesStore.setStatusFilter('resolved'); disputesStore.setSearchQuery('') }
-    }
-  ]
-})
+/* V0689 89-CP: the four figures, counted over the disputes read; a second press on one shows all again */
+const figures = computed(() => ([
+  { id: 'waiting' as Figure, label: t('disputesView.figures.waiting', 'Wait for you') },
+  { id: 'open' as Figure, label: t('disputesView.figures.open', 'Open') },
+  { id: 'decided' as Figure, label: t('disputesView.figures.decided', 'Decided') },
+  { id: 'all' as Figure, label: t('disputesView.figures.all', 'All') },
+].map(f => ({ ...f, count: disputesStore.disputes.filter(d => inFigure(d, f.id)).length }))))
+function pick(f: Figure) { figure.value = figure.value === f ? 'all' : f }
+
+/* how many the administrator has to decide: the ruler's queue's own count */
+const toDecide = ref(0)
+watch(isAdmin, async admin => {
+  if (!admin) return
+  try { toDecide.value = (await disputesApi.rulerQueue()).total || 0 } catch { /* the tab says it without a number */ }
+}, { immediate: true })
 
 // ── Methods ────────────────────────────────────────────────────────────────
 async function refresh() {
@@ -678,16 +660,6 @@ async function refresh() {
     await disputesStore.fetchDisputes()
   } catch (e: any) {
     uiStore.showError(t('disputesView.error.loadFailed'), t('disputesView.error.loadFailedMsg'))
-  }
-}
-
-function toggleSmartFilter(f: any) {
-  if (activeSmartFilter.value === f.id) {
-    activeSmartFilter.value = null
-    disputesStore.clearFilters()
-  } else {
-    activeSmartFilter.value = f.id
-    f.apply()
   }
 }
 
@@ -701,6 +673,8 @@ function openEvidence() {
   const r = selectedEvidenceRoute.value
   evidenceForm.value = { type: 'text', content: '', description: '',
                          asDid: r?.route === 'owner' && r.parties.length === 1 ? r.parties[0] : '' }
+  pickedFile.value = null
+  fileRefusal.value = ''
   showEvidenceModal.value = true
 }
 
@@ -790,14 +764,15 @@ const outcomeLines = computed<string[]>(() => {
 })
 
 async function submitEvidence() {
-  if (!selectedDispute.value || !evidenceForm.value.content) return
+  if (!selectedDispute.value || (!evidenceForm.value.content && !pickedFile.value) || sideFull.value) return
   submittingEvidence.value = true
   try {
     const r = selectedEvidenceRoute.value
     await disputesStore.submitEvidence(selectedDispute.value.id, {
       type: evidenceForm.value.type,
       content: evidenceForm.value.content,
-      description: evidenceForm.value.description || undefined
+      description: evidenceForm.value.description || undefined,
+      ...(pickedFile.value ? { file: pickedFile.value } : {})
     }, r?.route === 'owner' ? { agentDid: evidenceForm.value.asDid || undefined } : undefined)
     showEvidenceModal.value = false
     // Refresh the dispute in the list
@@ -831,6 +806,73 @@ function canSubmitEvidence(d: Dispute) {
   return routeFor(d) !== null
 }
 
+/* V0689 89-CP: the side the form files for, and what the registry's cap of ten means for it */
+const mine = computed(() => [myDid.value, ...ownedDids.value].filter(Boolean) as string[])
+const filingAs = computed(() => {
+  const r = selectedEvidenceRoute.value
+  if (!r) return ''
+  return r.route === 'agent' ? r.asDid : (evidenceForm.value.asDid || (r.parties.length === 1 ? r.parties[0] : ''))
+})
+const written = computed(() => (selectedDispute.value && filingAs.value ? piecesBy(selectedDispute.value, filingAs.value) : 0))
+const sideFull = computed(() => written.value >= PIECES_PER_SIDE)
+const lastPiece = computed(() => written.value === PIECES_PER_SIDE - 1)
+const canAdd = computed(() => {
+  const d = selectedDispute.value
+  if (!d || !canSubmitEvidence(d)) return false
+  const sides = mySides(d, mine.value)
+  return !sides.length || sides.some(did => piecesBy(d, did) < PIECES_PER_SIDE)
+})
+
+const writerOf = (did: string) => {
+  const p: any = (selectedDispute.value as any)?.parties
+  const name = p?.complainant?.did === did ? p.complainant.name : p?.defendant?.did === did ? p.defendant.name : ''
+  return name || (selectedDispute.value && partyName(did) !== did ? partyName(did) : shortDid(did))
+}
+
+/* what comes next, in one sentence: nothing for a dispute that has ended (its ruling tab says what was decided) */
+const yoursNext = computed(() => !!selectedDispute.value && waitsForYou(selectedDispute.value, mine.value))
+const nextSentence = computed(() => {
+  const d = selectedDispute.value
+  if (!d || !isOpen(d)) return ''
+  const sides = mySides(d, mine.value)
+  if (!sides.length) return t('disputesView.next.admin', 'An administrator decides this dispute.')
+  if (yoursNext.value) return t('disputesView.next.yours', 'An administrator decides. Say what speaks for you: your side has said nothing yet.')
+  return t('disputesView.next.said', 'An administrator decides. Your side has spoken; you can add more until then.')
+})
+
+/* a file: judged here by the rules of files in a room, and by the registry again */
+const pickedFile = ref<File | null>(null)
+const fileRefusal = ref('')
+function picked(ev: Event) {
+  const file = (ev.target as HTMLInputElement).files?.[0] || null
+  pickedFile.value = null
+  fileRefusal.value = ''
+  if (!file) return
+  const verdict = classify(file, 0)
+  if (verdict.ok) { pickedFile.value = file; return }
+  fileRefusal.value = verdict.reason === 'too_big' ? t('disputesView.file.tooBig', 'The file is larger than 5 MB.')
+    : verdict.reason === 'empty' ? t('disputesView.file.empty', 'The file is empty.')
+      : t('disputesView.file.type', 'Only a picture, a PDF or a text file can be attached.')
+}
+
+const fetching = ref('')
+async function download(ev: Evidence) {
+  if (!selectedDispute.value || !ev.file) return
+  fetching.value = ev.id
+  try {
+    const url = URL.createObjectURL(await disputesApi.evidenceFile(selectedDispute.value.id, ev.id))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = ev.file.name
+    a.click()
+    URL.revokeObjectURL(url)
+  } catch {
+    uiStore.showError(t('disputesView.file.failed', 'The file was not read'), t('disputesView.file.failedMsg', 'Try again in a moment.'))
+  } finally {
+    fetching.value = ''
+  }
+}
+
 function buildTimeline(d: Dispute) {
   const items: any[] = [{
     id: 'created',
@@ -845,7 +887,7 @@ function buildTimeline(d: Dispute) {
       id: `ev-${i}`,
       type: 'evidence_submitted',
       title: t('disputesView.timeline.evidenceSubmitted'),
-      description: ev.content.substring(0, 100),
+      description: (ev.content || ev.file?.name || '').substring(0, 100),
       timestamp: ev.submitted_at,
       metadata: { evidence_type: ev.type, submitted_by: shortDid(ev.submitted_by) }
     })
@@ -947,72 +989,26 @@ onUnmounted(() => clearInterval(timer))
   --drc-text-muted:  var(--nc-text-muted, #6b7785);
 }
 .drc-view {
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
   position: relative;
   min-height: 100vh;
-  padding: 0 0 32px 0;
+  padding: 16px 0 32px;
   /* §pass50.4 — opaque background removed; DashboardLayout's <ViewAmbient> paints. */
   color: var(--drc-text-bright);
   transition: color 240ms ease;
   z-index: 1;
 }
 
-/* ── Ambient background ─────────────────────────────────────────────────── */
-.drc-ambient {
-  position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden;
-}
-.drc-grid {
-  position: absolute; inset: 0;
-  background-image:
-    linear-gradient(rgba(var(--drc-cyan-rgb), 0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(var(--drc-cyan-rgb), 0.03) 1px, transparent 1px);
-  background-size: 60px 60px;
-  /* §DESKCHROME 2026-08-28: grid is STATIC — perpetual drift removed (Commander) */
-}
-.drc-scan {
-  position: absolute; inset: 0;
-  background: repeating-linear-gradient(
-    180deg,
-    transparent 0, transparent 3px,
-    rgba(var(--drc-cyan-rgb), 0.025) 3px, rgba(var(--drc-cyan-rgb), 0.025) 4px
-  );
-}
-.drc-glow {
-  position: absolute; border-radius: 50%; filter: blur(120px); opacity: 0.18;
-}
-.drc-glow-1 { width: 480px; height: 480px; background: rgba(var(--drc-cyan-rgb), 0.6); top: -100px; right: -100px; }
-.drc-glow-2 { width: 360px; height: 360px; background: rgba(239, 68, 68, 0.4); bottom: -80px; left: -80px; }
+/* V0689 89-CP: what comes next, the figure that waits for you, and a file among the evidence */
+.drc-next { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 20px 0; padding: 10px 14px; border: 1px solid var(--drc-border, rgba(128,128,128,.3)); border-left-width: 3px; border-radius: 4px; }
+.drc-next--yours { border-left-color: var(--drc-cyan); }
+.drc-next p { margin: 0; flex: 1; min-width: 220px; }
+.drc-pill__badge--yours { color: var(--drc-cyan); font-weight: 700; }
+.drc-ev-file { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin: 4px 0 0; }
+.drc-ev-file__name { overflow-wrap: anywhere; min-width: 0; }
+.drc-ev-file__get { background: transparent; border: 0; padding: 0; color: var(--drc-cyan); text-decoration: underline; cursor: pointer; font: inherit; }
 
-/* ── Hero strip ─────────────────────────────────────────────────────────── */
-.drc-hero {
-  position: relative; z-index: 1;
-  padding: 48px 32px 24px;
-}
-.drc-hero-inner { max-width: 1400px; margin: 0 auto; }
-.drc-chip-hero {
-  display: inline-flex; align-items: center; gap: 8px;
-  font-family: var(--drc-mono); font-size: 10px; font-weight: 600;
-  letter-spacing: 0.18em; color: var(--drc-cyan);
-  padding: 4px 12px;
-  border: 1px solid rgba(var(--drc-cyan-rgb), 0.25);
-  border-radius: 99px; margin-bottom: 14px;
-  background: rgba(var(--drc-cyan-rgb), 0.04);
-}
-.drc-chip-dot {
-  width: 6px; height: 6px; border-radius: 50%;
-  background: var(--drc-cyan);
-  box-shadow: 0 0 8px var(--drc-cyan);
-  animation: drcPulse 1.6s ease-in-out infinite;
-}
-@keyframes drcPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
-.drc-h1 {
-  font-family: 'Orbitron', 'IBM Plex Sans', sans-serif;
-  font-weight: 800; font-size: 34px; letter-spacing: 0.02em;
-  margin: 0 0 10px; color: var(--drc-text-bright); line-height: 1.15;
-}
-.drc-accent { color: var(--drc-cyan); text-shadow: 0 0 14px rgba(var(--drc-cyan-rgb), 0.45); }
-.drc-lead { color: var(--drc-text-muted); font-size: 14px; max-width: 760px; line-height: 1.7; margin: 0; }
-
-/* All inner sections render above the ambient layer */
+/* The page's sections */
 .drc-header, .drc-stats, .drc-cmd, .drc-list, .drc-card, .drc-detail-overlay {
   position: relative; z-index: 1;
 }
@@ -1027,49 +1023,37 @@ onUnmounted(() => clearInterval(timer))
 /* ── Header ────────────────────────────────────────────────────────────── */
 .drc-header {
   display: flex;
+  flex-wrap: wrap;   /* beside a long title the switch went past the edge of a phone */
   align-items: flex-start;
   justify-content: space-between;
   margin-bottom: 2rem;
   gap: 1rem;
 }
 .drc-title {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 1.6rem;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 1.3rem;
   font-weight: 700;
-  color: var(--drc-cyan);
-  letter-spacing: -0.02em;
-}
-.drc-subtitle {
-  font-size: 0.8rem;
-  color: #8193ab;
-  margin-top: 0.3rem;
-  letter-spacing: 0.04em;
+  color: var(--drc-text-bright);
 }
 .drc-tabs {
   display: flex;
-  gap: 2px;
-  background: rgba(0,0,0,0.3);
-  border: 1px solid var(--drc-border);
-  border-radius: 8px;
-  padding: 3px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .drc-tab {
-  padding: 0.4rem 1.1rem;
-  border-radius: 6px;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #8a9bb0;
+  padding: 0.35rem 0.9rem;
+  border-radius: 4px;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--drc-text-muted);
   background: transparent;
-  border: none;
+  border: 1px solid var(--border-color, rgba(128,128,128,.4));
   cursor: pointer;
-  transition: all 0.15s;
 }
 .drc-tab--active {
-  background: rgba(var(--nc-primary-rgb),0.12);
   color: var(--drc-cyan);
+  border-color: var(--drc-cyan);
 }
 
 /* ── Stat cards ────────────────────────────────────────────────────────── */
@@ -1129,24 +1113,22 @@ onUnmounted(() => clearInterval(timer))
 .drc-pills { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 .drc-pill {
   display: flex; align-items: center; gap: 0.3rem;
-  padding: 0.35rem 0.9rem;
-  border-radius: 9999px;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.7rem; font-weight: 600;
-  letter-spacing: 0.07em; text-transform: uppercase;
-  background: rgba(255,255,255,0.04);
-  border: 1px solid var(--drc-border);
-  color: #8a9bb0;
-  cursor: pointer; transition: all 0.15s;
+  padding: 0.35rem 0.8rem;
+  border-radius: 4px;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 0.85rem; font-weight: 500;
+  background: transparent;
+  border: 1px solid var(--border-color, rgba(128,128,128,.4));
+  color: var(--drc-text-muted);
+  cursor: pointer;
 }
-.drc-pill:hover  { background: rgba(var(--nc-primary-rgb),0.08); color: var(--drc-cyan); }
-.drc-pill--active { background: rgba(var(--nc-primary-rgb),0.15); color: var(--drc-cyan); border-color: rgba(var(--nc-primary-rgb),0.4); }
+.drc-pill:hover { color: var(--drc-cyan); }
+.drc-pill--active { color: var(--drc-cyan); border-color: var(--drc-cyan); box-shadow: inset 0 -2px 0 var(--drc-cyan); }
 .drc-pill__badge {
-  background: rgba(var(--nc-primary-rgb),0.2);
-  color: var(--drc-cyan);
+  border: 1px solid currentColor;
   border-radius: 9999px;
   padding: 0 0.4rem;
-  font-size: 0.65rem;
+  font-size: 0.7rem;
   min-width: 18px; text-align: center;
 }
 
@@ -1173,7 +1155,7 @@ onUnmounted(() => clearInterval(timer))
 .drc-select {
   background: var(--drc-surface);
   border: 1px solid var(--drc-border);
-  border-radius: 7px;
+  border-radius: 4px;
   color: #c8d6e8;
   padding: 0 0.85rem;
   font-size: 0.82rem;
@@ -1189,7 +1171,7 @@ onUnmounted(() => clearInterval(timer))
 .drc-search {
   background: var(--drc-surface);
   border: 1px solid var(--drc-border);
-  border-radius: 7px;
+  border-radius: 4px;
   color: #c8d6e8;
   padding: 0 0.85rem 0 2.1rem;
   font-size: 0.82rem;
@@ -1201,7 +1183,7 @@ onUnmounted(() => clearInterval(timer))
 
 .drc-icon-btn {
   width: 34px;
-  border-radius: 7px;
+  border-radius: 4px;
   background: var(--drc-surface);
   border: 1px solid var(--drc-border);
   color: #8a9bb0;
@@ -1216,17 +1198,15 @@ onUnmounted(() => clearInterval(timer))
 
 .drc-file-btn {
   padding: 0 1.1rem;
-  border-radius: 7px;
-  background: var(--drc-cyan);
-  color: #060b14;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.72rem; font-weight: 700;
-  letter-spacing: 0.08em; text-transform: uppercase;
-  border: none; cursor: pointer;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--drc-cyan);
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 0.85rem; font-weight: 600;
+  border: 1px solid currentColor; cursor: pointer;
   display: inline-flex; align-items: center; gap: .45rem; /* §COCKPITDESK (2026-10-15): the icon touched its label */
-  transition: background 0.15s;
 }
-.drc-file-btn:hover { background: rgba(var(--nc-primary-rgb),0.85); }
+.drc-file-btn:hover { background: rgba(var(--nc-primary-rgb),0.08); }
 
 /* ── Loader / empty ────────────────────────────────────────────────────── */
 .drc-loader {
@@ -1292,14 +1272,13 @@ onUnmounted(() => clearInterval(timer))
 
 /* Status pills */
 .drc-status-pill {
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.65rem; font-weight: 600;
-  letter-spacing: 0.08em; text-transform: uppercase;
-  padding: 0.2rem 0.6rem; border-radius: 9999px;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 0.75rem; font-weight: 600;
+  padding: 0.1rem 0.5rem; border-radius: 4px; border: 1px solid currentColor;
 }
-.drc-status-pill--open        { background: rgba(239,68,68,0.12); color: var(--drc-red); }
-.drc-status-pill--resolved    { background: rgba(34,197,94,0.12); color: var(--drc-green); }
-.drc-status-pill--dismissed   { background: rgba(107,114,128,0.15); color: #9ca3af; }
+.drc-status-pill--open { color: var(--drc-red); }
+.drc-status-pill--resolved { color: var(--drc-green); }
+.drc-status-pill--dismissed { color: #9ca3af; }
 
 
 .drc-card__desc {
@@ -1485,16 +1464,15 @@ onUnmounted(() => clearInterval(timer))
 /* Shared buttons (used in detail modal + evidence modal) */
 .drc-btn {
   display: inline-flex; align-items: center; gap: 0.4rem;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.7rem; font-weight: 600;
-  letter-spacing: 0.1em; text-transform: uppercase;
-  padding: 0.5rem 1rem;
-  border-radius: 6px; border: 1px solid transparent;
-  cursor: pointer; transition: all 0.15s;
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 0.85rem; font-weight: 600;
+  padding: 0.45rem 1rem;
+  border-radius: 4px; border: 1px solid transparent;
+  cursor: pointer;
 }
 .drc-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.drc-btn--primary { background: var(--drc-cyan); color: #060b14; border-color: var(--drc-cyan); }
-.drc-btn--primary:hover:not(:disabled) { background: rgba(var(--nc-primary-rgb),0.85); }
+.drc-btn--primary { background: transparent; color: var(--drc-cyan); border-color: currentColor; }
+.drc-btn--primary:hover:not(:disabled) { background: rgba(var(--nc-primary-rgb),0.08); }
 .drc-btn--ghost   { background: transparent; color: #8fa3be; border-color: rgba(var(--nc-primary-rgb),0.2); }
 .drc-btn--ghost:hover:not(:disabled)   { background: rgba(var(--nc-primary-rgb),0.08); color: var(--drc-cyan); }
 .drc-btn--success { background: rgba(34,197,94,0.12); color: var(--drc-green); border-color: rgba(34,197,94,0.3); }

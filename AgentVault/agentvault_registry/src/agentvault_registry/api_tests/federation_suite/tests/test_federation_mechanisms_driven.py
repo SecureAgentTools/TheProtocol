@@ -34,11 +34,12 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from agentvault_registry.api_tests.federation_suite import throwaways
+from agentvault_registry.api_tests.federation_suite import nothing_ceiling, throwaways
 from agentvault_registry.api_tests.federation_suite.decorator import federation_test
 from agentvault_registry.api_tests.federation_suite.rig import (
     FederationTestRig, AssertionResult, PreconditionUnmet, ensure_bonded, member_mode, target_switches,
 )
+from agentvault_registry.api_tests.multiframe_helpers import REG_DB_A, REG_DB_B, run_psql_in_db_container
 from agentvault_registry.api_tests.federation_suite.tests.test_ironkey_authority_clamp import (
     _call, _rest, _detail,
 )
@@ -707,8 +708,14 @@ async def _start_cycle(rig, cn: Dict[str, Any], home_admin: str, peer: str, host
     pid = cn.get("proposal_id")
     if cn.get("local_status") != "PASSED" or not pid:
         return f"not started: this run's local proposal {pid} is {cn.get('local_status')}, not PASSED"
-    st_e, fed = await _rest(rig, "POST", "/api/v1/governance/federation/propose", label=home_admin,
-                            body={"local_proposal_id": pid, "duration_seconds": _BALLOT_SECONDS})
+    if nothing_ceiling.gated():
+        # 89-MT5: where the target is torn down, through the tool itself. The tool takes no voting window, so the route's
+        # seven days apply; this run finishes the cycle
+        fed, refused = await _call(rig, home_admin, "federationProposeRaise", {"proposal_id": pid})
+        st_e, fed = (201, fed) if not refused else (0, {"detail": refused})
+    else:
+        st_e, fed = await _rest(rig, "POST", "/api/v1/governance/federation/propose", label=home_admin,
+                                body={"local_proposal_id": pid, "duration_seconds": _BALLOT_SECONDS})
     fid = (fed.get("id") or fed.get("proposal_id")) if isinstance(fed, dict) else None
     n["elevate"] = (st_e, fid or _detail(fed)[:120], fed.get("ballot_mode") if isinstance(fed, dict) else None)
     if st_e not in (200, 201) or not fid:
@@ -726,6 +733,99 @@ async def _start_cycle(rig, cn: Dict[str, Any], home_admin: str, peer: str, host
     return "; ".join(said)
 
 
+async def _end_members_votes(n: Dict[str, Any], home: str, peer: str, fid: str) -> str:
+    """89-MT4: end this run's members' votes by moving their end time in the frames' own databases; only ever called where
+    the target is torn down after its run. A members' vote lasts at least an hour, a suite run some minutes. Floor, quorum,
+    ballots and tally still go through the product's routes. Returns what the row's evidence says about it."""
+    dbs = {_A: REG_DB_A, _B: REG_DB_B}
+    ended = 0
+    for key, frame in (("home_members_vote", home), ("members_vote", peer)):
+        lid = (n.get(key) or {}).get("local_proposal_id")
+        if lid is None:
+            continue
+        if not re.fullmatch(r"[0-9A-Za-z-]{8,64}", fid):
+            raise PreconditionUnmet(f"cycle_started: the federation proposal id {fid[:40]!r} is not one; no vote was ended")
+        rc, out = await asyncio.to_thread(run_psql_in_db_container, dbs[frame], (
+            "UPDATE governance_proposals SET end_timestamp = now() - interval '5 seconds' "
+            f"WHERE id = {int(lid)} AND federation_ref LIKE '%/{fid}' AND end_timestamp > now() RETURNING id;"))
+        if rc != 0 or (out or "").strip().splitlines()[:1] != [str(int(lid))]:
+            raise PreconditionUnmet(f"cycle_started: the members' vote {lid} at {frame} could not be ended early "
+                                    f"(rc={rc}: {(out or '')[:120]}); nothing about the ballots was measured")
+        ended += 1
+    if not ended:
+        return "no registry of the cycle counts members: nothing was waited for"
+    votes = "the two members' votes by moving their" if ended == 2 else "the members' vote by moving its"
+    return (f"the run ended {votes} end time in the pair's databases; the hour of waiting is not measured")
+
+
+async def _finish_cycle(rig, n: Dict[str, Any], fid: str, host_name: str, home: str, peer: str, home_member: bool,
+                        peer_member: bool) -> Tuple[Optional[bool], Optional[str]]:
+    """Cast both ballots on `fid` and tally once: (passed, why not). (None, None) where the home cannot cast yet."""
+    ha, pa = home + "-admin", peer + "-admin"
+    f: Dict[str, Any] = {"proposal_id": fid}
+    n["finish"] = f
+    body = {"host": host_name, "proposal_id": fid}
+    if not peer_member:
+        body["choice"] = "for"                  # a registry without members: its operator's choice is the ballot
+    st_c, cast = await _rest(rig, "POST", "/api/v1/admin/federation/ballots", label=pa, body=body)
+    err = cast.get("error") if isinstance(cast, dict) else None
+    f["peer_cast"] = (st_c, err or (cast.get("choice") if isinstance(cast, dict) else _detail(cast)[:120]))
+    if st_c == 409 and err == "local_vote_open":
+        raise PreconditionUnmet(f"cycle_pending: the members' vote at {peer} on {fid} closes at "
+                                f"{cast.get('ends_at')}; a run after that casts both ballots and tallies")
+    if st_c == 409 and err == "members_must_vote":
+        started = await _open_members_vote(rig, host_name, fid, peer, n)
+        raise PreconditionUnmet(f"cycle_pending: no members' vote was open for {fid}, now: {started}")
+    if st_c != 201 or not (isinstance(cast, dict) and cast.get("recorded")):
+        return False, f"the peer's ballot on {fid} was refused: HTTP {st_c} {json.dumps(cast, default=str)[:240]}"
+    basis = cast.get("basis") if isinstance(cast.get("basis"), dict) else {}
+    f["peer_basis"] = basis
+    home_body = {"host": "self", "proposal_id": fid}
+    if not home_member:
+        home_body["choice"] = "for"             # a home without members: its operator's choice is its ballot
+    st_h, own = await _rest(rig, "POST", "/api/v1/admin/federation/ballots", label=ha, body=home_body)
+    herr = own.get("error") if isinstance(own, dict) else None
+    f["home_cast"] = (st_h, (herr or own.get("choice")) if isinstance(own, dict) else _detail(own)[:120])
+    if home_member and st_h == 409 and herr in ("members_must_vote", "local_vote_open"):
+        # a cycle begun before the home's members voted (or whose vote is still open) cannot be finished here:
+        # not a refusal of the product; a fresh cycle (both members' votes) is started below
+        f["home_pending"] = herr
+        return None, None
+    st_t, tally = await _rest(rig, "POST", f"/api/v1/governance/federation/proposals/{fid}/tally", label=ha, body={})
+    row = ({k: tally.get(k) for k in ("ballot_mode", "status", "cast", "eligible", "for", "against", "abstain",
+                                      "quorum_met", "participation_met", "multi_registry_met", "two_thirds_met",
+                                      "not_counted")}
+           if isinstance(tally, dict) else {"answer": _detail(tally)[:160]})
+    f["tally"] = (st_t, row)
+    by_members = (basis.get("mode") == "members" and int(basis.get("voters") or 0) >= 1) if peer_member else True
+    home_basis = own.get("basis") if isinstance(own, dict) and isinstance(own.get("basis"), dict) else {}
+    home_by_members = home_basis.get("mode") == "members" if home_member else True
+    verdict = (st_t == 200 and row.get("ballot_mode") is True and row.get("status") == "PASSED"
+               and row.get("multi_registry_met") is True and int(row.get("cast") or 0) >= 2 and by_members
+               and home_by_members)
+    if verdict:
+        return True, None
+    return False, (f"proposal {fid}: the peer's ballot {f['peer_cast']} on basis {basis}, the home's {f['home_cast']}, "
+                   f"the tally {f['tally']}" + ("" if by_members else "; the peer's ballot was not its members' result")
+                   + ("" if home_by_members else "; the home's ballot was not its members' result"))
+
+
+async def _veto_once(rig, n: Dict[str, Any], home_admin: str, fid: str) -> Tuple[bool, Optional[str]]:
+    """89-MT5, only where the target is torn down after its run: the home's administrator vetoes the proposal that just
+    passed, and a second veto is refused because the proposal stands vetoed."""
+    args = {"proposal_id": fid, "reason": "federation suite: the veto of the suite's own passed proposal"}
+    first, refused = await _call(rig, home_admin, "federationVetoProposal", args)
+    status = str((first or {}).get("status") or "") if isinstance(first, dict) else ""
+    n["veto"] = {"first": refused or status}
+    if refused or status.upper() != "VETOED":
+        return False, f"the veto of the passed proposal {fid} did not take: {str(refused or first)[:200]}"
+    again, refused_again = await _call(rig, home_admin, "federationVetoProposal", args)
+    n["veto"]["second"] = str(refused_again or again)[:200]
+    if not refused_again or "VETOED" not in refused_again:
+        return False, f"a second veto of {fid} was not refused for the proposal standing vetoed: {n['veto']['second']}"
+    return True, None
+
+
 @federation_test(
     name="federation_elevation_reaches_the_peer_floor",
     category=_CAT, budget_sec=900.0, severity="medium", requires=_REQ,
@@ -735,7 +835,8 @@ async def test_elevation_reaches_the_peer_floor(rig: FederationTestRig) -> Asser
     """The cross-frame half of governance, by registry ballots (§MEMBERSHIP D2). Red from 2026-09-13 to V0555 as
     §FEDPROOF F7 (FINDINGS_2026-09-13_FEDPROOF.md): the elevated proposal lived in the home's store and the peer tallied
     its own. Two-phase across runs (the comment above the helpers): a run FINISHES the oldest cycle the peer has not
-    cast in, then STARTS one when none is pending."""
+    cast in, then STARTS one when none is pending. Where the target is torn down after its run it starts, finishes and
+    then vetoes its own proposal (89-MT5)."""
     t0 = time.time()
     c = await _policy_cycle(rig)
     _cycle_or_skip(c)
@@ -767,65 +868,36 @@ async def test_elevation_reaches_the_peer_floor(rig: FederationTestRig) -> Asser
     n["open_suite_proposals"] = [(str(p.get("id")), p.get("cast_here"), p.get("end_timestamp")) for p in open_][:6]
     verdict: Optional[bool] = None
     detail: Optional[str] = None
+    finished = str(pending[0].get("id")) if pending else ""
     if pending:
-        fid = str(pending[0].get("id"))
-        f: Dict[str, Any] = {"proposal_id": fid}
-        n["finish"] = f
-        body = {"host": entry.get("host"), "proposal_id": fid}
-        if not peer_member:
-            body["choice"] = "for"              # a registry without members: its operator's choice is the ballot
-        st_c, cast = await _rest(rig, "POST", "/api/v1/admin/federation/ballots", label=pa, body=body)
-        err = cast.get("error") if isinstance(cast, dict) else None
-        f["peer_cast"] = (st_c, err or (cast.get("choice") if isinstance(cast, dict) else _detail(cast)[:120]))
-        if st_c == 409 and err == "local_vote_open":
-            raise PreconditionUnmet(f"cycle_pending: the members' vote at {peer} on {fid} closes at "
-                                    f"{cast.get('ends_at')}; a run after that casts both ballots and tallies")
-        if st_c == 409 and err == "members_must_vote":
-            started = await _open_members_vote(rig, str(entry.get("host")), fid, peer, n)
-            raise PreconditionUnmet(f"cycle_pending: no members' vote was open for {fid}, now: {started}")
-        if st_c != 201 or not (isinstance(cast, dict) and cast.get("recorded")):
-            return _done(False, "the peer registry casts its ballot", 900.0, t0, 0, n,
-                         f"the peer's ballot on {fid} was refused: HTTP {st_c} {json.dumps(cast, default=str)[:240]}")
-        basis = cast.get("basis") if isinstance(cast.get("basis"), dict) else {}
-        f["peer_basis"] = basis
-        home_body = {"host": "self", "proposal_id": fid}
-        if not home_member:
-            home_body["choice"] = "for"         # a home without members: its operator's choice is its ballot
-        st_h, own = await _rest(rig, "POST", "/api/v1/admin/federation/ballots", label=ha, body=home_body)
-        herr = own.get("error") if isinstance(own, dict) else None
-        f["home_cast"] = (st_h, (herr or own.get("choice")) if isinstance(own, dict) else _detail(own)[:120])
-        if home_member and st_h == 409 and herr in ("members_must_vote", "local_vote_open"):
-            # a cycle begun before the home's members voted (or whose vote is still open) cannot be finished here:
-            # not a refusal of the product; a fresh cycle (both members' votes) is started below
-            f["home_pending"] = herr
-    if pending and (n.get("finish") or {}).get("home_pending"):
-        verdict = None
-    elif pending:
-        st_t, tally = await _rest(rig, "POST", f"/api/v1/governance/federation/proposals/{fid}/tally", label=ha, body={})
-        row = ({k: tally.get(k) for k in ("ballot_mode", "status", "cast", "eligible", "for", "against", "abstain",
-                                          "quorum_met", "participation_met", "multi_registry_met", "two_thirds_met",
-                                          "not_counted")}
-               if isinstance(tally, dict) else {"answer": _detail(tally)[:160]})
-        f["tally"] = (st_t, row)
-        by_members = (basis.get("mode") == "members" and int(basis.get("voters") or 0) >= 1) if peer_member else True
-        home_basis = own.get("basis") if isinstance(own, dict) and isinstance(own.get("basis"), dict) else {}
-        home_by_members = home_basis.get("mode") == "members" if home_member else True
-        verdict = (st_t == 200 and row.get("ballot_mode") is True and row.get("status") == "PASSED"
-                   and row.get("multi_registry_met") is True and int(row.get("cast") or 0) >= 2 and by_members
-                   and home_by_members)
-        if not verdict:
-            detail = (f"proposal {fid}: the peer's ballot {f['peer_cast']} on basis {basis}, the home's {f['home_cast']}, "
-                      f"the tally {f['tally']}" + ("" if by_members else "; the peer's ballot was not its members' result")
-                      + ("" if home_by_members else "; the home's ballot was not its members' result"))
+        verdict, detail = await _finish_cycle(rig, n, str(pending[0].get("id")), str(entry.get("host")), home, peer,
+                                              home_member, peer_member)
     if len(pending) <= 1:                       # the oldest was finished just now, or none was pending
         n["start"] = await _start_cycle(rig, cn, ha, peer, str(entry.get("host")), peer_member, n,
                                         home=home, home_member=home_member)
+    waiting: Optional[str] = None
+    started = n.get("elevate") or (None, None, None)
+    if not pending and started[0] in (200, 201) and started[2] and nothing_ceiling.gated():
+        # 89-MT4: this target is torn down after its run, so no later run finishes the cycle: its members' votes are
+        # ended now and it is finished here
+        waiting = await _end_members_votes(n, home, peer, str(started[1]))
+        n["waiting"] = waiting
+        finished = str(started[1])
+        verdict, detail = await _finish_cycle(rig, n, str(started[1]), str(entry.get("host")), home, peer,
+                                              home_member, peer_member)
     if verdict is None:
         hp = (n.get("finish") or {}).get("home_pending")
         if hp:
             raise PreconditionUnmet(f"cycle_pending: the home counts members and {n['finish']['proposal_id']} has no "
                                     f"closed members' vote there ({hp}; a cycle begun before the home's members voted); "
                                     f"{n.get('start')}")
-        raise PreconditionUnmet(f"cycle_started: {n.get('start')}; a later run casts the two ballots and tallies")
+        later = ("" if nothing_ceiling.gated() else "; a later run casts the two ballots and tallies (a vote is ended early "
+                                                    "only where the target is torn down after its run)")
+        raise PreconditionUnmet(f"cycle_started: {n.get('start')}{later}")
+    vetoed = ""
+    if verdict and nothing_ceiling.gated():
+        verdict, detail = await _veto_once(rig, n, ha, finished)
+        vetoed = "; its home then vetoed it, and a second veto was refused"
     return _done(verdict, "an elevated proposal is decided by registry ballots: the peer's (its members' result) and "
-                          "the home's are counted and it passes the registry floor", 900.0, t0, 0, n, detail)
+                          "the home's are counted and it passes the registry floor"
+                          + (f"; {waiting}" if waiting else "") + vetoed, 900.0, t0, 0, n, detail)

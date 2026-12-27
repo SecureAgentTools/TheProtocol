@@ -38,6 +38,8 @@ from typing import Dict, Iterable, Set
 
 import httpx
 
+from ..core.typed_refusal import AGENT_SUSPENDED
+
 logger = logging.getLogger(__name__)
 
 
@@ -50,8 +52,9 @@ def _teg():
 
 
 async def escrow_deposit(source_did: str, amount: Decimal, ref: str, *,
-                         reason: str = "escrow_hold") -> dict:
+                         reason: str = "escrow_hold", returns_stage: bool = False) -> dict:
     """<source> → treasury. Holds funds under ``ref`` (the FULL reference, caller-composed).
+    ``returns_stage`` (89-LH): units staged on ``source`` go back; a suspended source does not keep them.
     Fee-free admin move (TEG admin/treasury/receive). Raises ``EscrowError`` on failure so the
     caller aborts (and, if it claimed a status first, reverts its claim)."""
     if amount <= 0:
@@ -61,7 +64,7 @@ async def escrow_deposit(source_did: str, amount: Decimal, ref: str, *,
         resp = await client.post(
             f"{base}{pfx}/admin/treasury/receive",
             json={"source_agent_id": source_did, "amount": str(amount),
-                  "reason": reason, "reference_id": ref},
+                  "reason": reason, "reference_id": ref, **({"returns_stage": True} if returns_stage else {})},
             headers={"Authorization": f"Bearer {key}",
                      "Idempotency-Key": ref}, timeout=20.0,
         )
@@ -72,7 +75,7 @@ async def escrow_deposit(source_did: str, amount: Decimal, ref: str, *,
         if _refusal is not None:
             raise EscrowError(503, _refusal.detail, headers=_refusal.headers)
         detail = _detail(resp)
-        raise EscrowError(resp.status_code, f"escrow deposit failed: {detail}")
+        raise EscrowError(resp.status_code, f"escrow deposit failed: {detail}", payer_stopped=_payer_is_stopped(resp))
     return resp.json()
 
 
@@ -153,8 +156,19 @@ def _detail(resp) -> str:
         return resp.text[:200]
 
 
+def _payer_is_stopped(resp) -> bool:
+    """The ledger's refusal of a suspended account: 403 with a message that starts "agent_suspended:". Its detail names why."""
+    if resp.status_code != 403:
+        return False
+    try:
+        return str(resp.json().get("message", "")).startswith(f"{AGENT_SUSPENDED}:")
+    except Exception:  # noqa: BLE001 - a body that says nothing is no such refusal
+        return False
+
+
 class EscrowError(Exception):
-    def __init__(self, status_code: int, message: str, headers=None):
+    def __init__(self, status_code: int, message: str, headers=None, payer_stopped: bool = False):
+        self.payer_stopped = payer_stopped   # 89-LH: the paying account is stopped: the reason is not for the other side
         self.status_code = status_code
         self.message = message
         self.headers = headers   # §LEDGERGATE (V0598): the TEG's Retry-After when its ledger refused

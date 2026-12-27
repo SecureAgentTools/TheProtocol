@@ -21,6 +21,8 @@ the reason, and the sweep's pinned refusals still measure each route's refusal.
     requestFrame                 a request of the run's own (no account made), read back pending in Frame Management
     rejectOperatorApplication    an application of the run's own (the public form's route: no MCP tool submits one),
                                  rejected; read back rejected, with the reason as its notes
+    backfillPullTokens           (89-MT5) it issues a pull token to each approved operator that has none; the pair's
+                                 operator has one, so its token stays the same one. No token of the answer is kept
     adminDownloadOperatorBundle  the pair's operator's bundle: status, content type, size and whether the answer gives a
                                  digest; never a byte of it (the row keeps no excerpt of the answer), and an answer that
                                  carries the bundle's first bytes is a finding
@@ -28,6 +30,10 @@ the reason, and the sweep's pinned refusals still measure each route's refusal.
                                  is in no row
     suspendOperator              suspended, read back; then reinstateOperator, read back approved
     revokeOperatorAccess         last: revoked, read back, and the application's pull token cleared with it
+  the registry's own signing key (89-MT5), the very last act on the frame: a peer that holds the old key refuses its
+  signatures until it fetches the new one, and nothing of the pair asks a peer anything any more
+    rotateRegistrySigningKey     the published key list gains the key the answer names, which it did not hold before,
+                                 and keeps every key it held (the retired one has 7 days of grace)
   Not run: setCanaryMaintenance. No route makes a canary path and a pair holds none, so the call could only answer
   updated_paths 0, which shows nothing; it stays out of every lifecycle (mcp_admin_lifecycles' never-invoke guard).
 """
@@ -37,6 +43,7 @@ import asyncio
 import base64
 import binascii
 import hashlib
+import json
 import re
 import secrets
 import struct
@@ -44,6 +51,7 @@ import time
 import zlib
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from agentvault_registry.api_tests.contracts import flow_guard
 from agentvault_registry.api_tests.contracts.earned_ad_ephemeral import EPHEMERAL_ENV, ephemeral_target
 from agentvault_registry.api_tests.contracts.earned_fixtures import (
     REFUSAL, bare, effect, effect_name, effect_unmeasured, lc, said, step, tool_row,
@@ -61,13 +69,16 @@ REINSTATE = "theprotocol_reinstateOperator"
 REVOKE = "theprotocol_revokeOperatorAccess"
 APPLICATION = "theprotocol_getAdminOperatorApplication"
 APPLICATIONS = "theprotocol_listAdminOperatorApplications"
+BACKFILL = "theprotocol_backfillPullTokens"
+SIGNING = "theprotocol_rotateRegistrySigningKey"
+JWKS = "/.well-known/registry-jwks.json"
 ADMIN_REQUEST = "theprotocol_adminRequest"
 # the pair's own operator, in the order they run: revokeOperatorAccess ends it, so it is last
-OPERATOR_TOOLS = (BUNDLE, ROTATE, SUSPEND, REINSTATE, REVOKE)
+OPERATOR_TOOLS = (BACKFILL, BUNDLE, ROTATE, SUSPEND, REINSTATE, REVOKE)
 OWN_TOOLS = (REQUEST_FRAME, REJECT)
 # every row of this phase is an `admin_effect: ` row (requestFrame's too: the runner files a request of its own and an
 # admin read in Frame Management shows it) or a `refusal: ` row, never a tool's own name, which the sweep has written
-PHASE8_PREFIXES = ("admin_effect: ", REFUSAL)
+PHASE8_PREFIXES = ("admin_effect: ", REFUSAL, flow_guard.ROW_PREFIX)
 
 SUSPEND_REASON = "The MCP tester suspends the pair's own operator, then reinstates it (Phase 8, the pair only)."
 REVOKE_REASON = "The MCP tester revokes the pair's own operator as its very last step (Phase 8, the pair only)."
@@ -392,6 +403,84 @@ async def _rotate(bag: Any, parse: Any, outcomes: Dict[str, dict], aid: str) -> 
     outcomes[name]["contract_tier"] = "admin_effect"
 
 
+async def _backfill(bag: Any, parse: Any, outcomes: Dict[str, dict], aid: str) -> None:
+    """89-MT5. The answer lists each new token in the clear, once: it is counted in this process and kept nowhere."""
+    name = effect_name(BACKFILL)
+    ok0, a0, code0 = await _application(bag, parse, aid)
+    prefix0 = a0.get("docker_pull_token_prefix")
+    if not (ok0 and prefix0):
+        return effect_unmeasured(outcomes, BACKFILL, f"the pair's operator was not read holding a pull token before the "
+                                                     f"call (HTTP {code0}), so that it is given no second one cannot "
+                                                     f"be seen")
+    t0 = time.monotonic()
+    ok, ans, code = await _admin(bag, parse, BACKFILL, {})
+    ms = int((time.monotonic() - t0) * 1000)
+    tokens = ans.get("tokens") if ok and isinstance(ans, dict) else None
+    issued = len(tokens) if isinstance(tokens, list) else None
+    counted = ans.get("backfilled") if isinstance(ans, dict) else None
+    del tokens, ans   # never kept past this line
+    kept = False
+    fail = None
+    if not ok:
+        fail = f"backfillPullTokens answered HTTP {code}"
+    elif issued is None or counted != issued:
+        fail = f"BUG-FIND: backfillPullTokens: the answer counts {counted!r} issued and lists {issued!r} tokens"
+    else:
+        ok1, a1, code1 = await _application(bag, parse, aid)
+        kept = bool(ok1 and a1.get("docker_pull_token_prefix") == prefix0)
+        if not ok1:
+            fail = f"backfillPullTokens: the application could not be read afterwards (HTTP {code1})"
+        elif not kept:
+            fail = "BUG-FIND: backfillPullTokens: it changed the token of an operator that had one"
+    tool_row(name, outcomes, "admin_effect", ok and fail is None, code, ms, fail,
+             {"issued": issued, "the_operator_kept_its_token": kept, "token_kept": "none"})
+    outcomes[name]["contract_tier"] = "admin_effect"
+
+
+async def _published_kids(bag: Any) -> Optional[Set[str]]:
+    """The key ids the registry publishes now, read inside the target; None where they could not be read."""
+    raw, _unread = await _served(bag, JWKS)
+    try:
+        keys = json.loads((raw or b"").decode("utf-8"))["keys"]
+        return {str(k["kid"]) for k in keys}
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+async def lifecycle_last_registry_signing_key(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
+    """89-MT5: the frame's own registry signing key, rotated as the run's last act on it (the module docstring)."""
+    if not ephemeral_target():
+        return effect_unmeasured(outcomes, SIGNING, NOT_EPHEMERAL)
+    if getattr(bag, "rpc_admin", None) is None or getattr(bag, "http_b64_in_target", None) is None:
+        return effect_unmeasured(outcomes, SIGNING, "this flow carries no admin bridge (bag.rpc_admin) or no read of "
+                                                    "served bytes (bag.http_b64_in_target)")
+    before = await _published_kids(bag)
+    if not before:
+        return effect_unmeasured(outcomes, SIGNING, "the keys the target publishes could not be read before the rotation")
+    name = effect_name(SIGNING)
+    t0 = time.monotonic()
+    ok, ans, code = await _admin(bag, parse, SIGNING, {})
+    ms = int((time.monotonic() - t0) * 1000)
+    ans = ans if isinstance(ans, dict) else {}
+    kid = f"{ans.get('registry_spiffe_id')}#{ans.get('rotation_seq')}"
+    after = await _published_kids(bag) if ok else None
+    seen = {"new_key_published": bool(after and kid in after and kid not in before),
+            "earlier_keys_still_published": bool(after and before <= after)}
+    fail = None
+    if not ok:
+        fail = f"rotateRegistrySigningKey answered HTTP {code}"
+    elif after is None:
+        fail = "rotateRegistrySigningKey: the published keys could not be read afterwards"
+    elif not seen["new_key_published"]:
+        fail = ("BUG-FIND: rotateRegistrySigningKey: the key the answer names is not a new one in the published list")
+    elif not seen["earlier_keys_still_published"]:
+        fail = ("BUG-FIND: rotateRegistrySigningKey: a key that was published before is gone, though a retired key "
+                "keeps 7 days of grace")
+    tool_row(name, outcomes, "admin_effect", ok and fail is None, code, ms, fail,
+             {**seen, "rotation_seq": ans.get("rotation_seq")})
+    outcomes[name]["contract_tier"] = "admin_effect"
+
+
 async def lifecycle_last_pair_operators(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
     """A frame request and an application of the run's own, then the pair's own operator, revoked last (the module
     docstring)."""
@@ -420,6 +509,7 @@ async def lifecycle_last_pair_operators(rpc: Any, parse: Any, bag: Any, outcomes
             effect_unmeasured(outcomes, tool, why)
         return
     aid = str(op["id"])
+    await _backfill(bag, parse, outcomes, aid)
     await _bundle(bag, parse, outcomes, aid)
     await _rotate(bag, parse, outcomes, aid)
     await effect(bag, parse, SUSPEND, {"application_id": aid, "reason": SUSPEND_REASON}, outcomes,
@@ -449,6 +539,7 @@ async def lifecycle_last_pair_operators(rpc: Any, parse: Any, bag: Any, outcomes
 LAST_LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "last_registry_icon", "runner": lifecycle_last_registry_icon},
     {"name": "last_pair_operators", "runner": lifecycle_last_pair_operators},   # revokeOperatorAccess is its last step
+    {"name": "last_registry_signing_key", "runner": lifecycle_last_registry_signing_key},   # the frame's last act
 ]
 
 
@@ -457,7 +548,7 @@ async def run_last(rpc: Any, parse: Any, bag: Any) -> Dict[str, dict]:
     rows: Dict[str, dict] = {}
     for item in LAST_LIFECYCLES:
         try:
-            await item["runner"](rpc, parse, bag, rows)
+            await flow_guard.start(item, rpc, parse, bag, rows)
         except Exception as e:                                         # noqa: BLE001
             name = f"admin_effect: phase8 {item['name']}"
             rows[name] = lc()._make_outcome(name, "admin_effect", False, "0", 0,

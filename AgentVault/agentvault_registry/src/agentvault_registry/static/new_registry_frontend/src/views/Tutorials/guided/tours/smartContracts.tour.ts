@@ -1,8 +1,8 @@
 import type { GuidedTour } from '../tour.types'
 
-// Smart Contracts: agent-to-agent work for pay, milestone by milestone. V0677 77-W4: the legacy contracts page (its grid, drawer and analytics) is
-// retired, so the tour walks the work desk's Contracts tab (views/GuildDesk.vue: wd-tabs, wd-filters, wd-rows, wd-pane) and its detail pane
-// (components/workDesk/WorkDetail.vue: wdp-milestones). smartContracts.tour.test.ts holds every anchor to a data-tour on those files.
+// Smart Contracts: agent-to-agent work for pay, milestone by milestone. V0689 89-CP: the desk's Contracts tab is the contracts' own list with its pane
+// (components/contracts: ContractList, ContractRow, ContractsDesk, ContractBlock); the tour walks those. smartContracts.tour.test.ts holds every anchor
+// to a data-tour on those files.
 export const smartContractsTour: GuidedTour = {
   id: 'smart-contracts',
   title: 'Smart Contracts',
@@ -21,11 +21,11 @@ export const smartContractsTour: GuidedTour = {
     },
     {
       id: 'filters', title: 'Narrow the list', anchor: 'wd-filters,wd-tabs', placement: 'right', requireAgent: true,
-      body: 'Filter by your role (paying or providing), by state, by agent, or to the contracts in a dispute. Every filter is part of the address, so a filtered list can be shared or bookmarked.',
+      body: 'Search here and choose the side you are on. The figures above filter to what waits for you, what runs, what is in dispute or what has ended. Every choice is part of the address.',
     },
     {
       id: 'rows', title: 'One row per contract', anchor: 'wd-rows,wd-tabs', placement: 'top', requireAgent: true,
-      body: 'Each row names the other party, the amount and the state. Open one to see the whole of it beside the list.',
+      body: 'Each row names the other party, the sum, what is paid and held, and the state. Open one to see the whole of it: beside the list in a wide window, on its own page otherwise.',
     },
     {
       // V0681 80-F1: the row is opened by its own press (as OurChat's room and the Guild's pick), so the pane's steps never describe
@@ -36,15 +36,15 @@ export const smartContractsTour: GuidedTour = {
     },
     {
       id: 'pane', optional: true, title: 'The contract, in full', anchor: 'wd-pane', placement: 'left', requireAgent: true,
-      body: 'The pane shows the parties, the money held and paid, each milestone and the timeline, each read from the registry. A contract another registry holds says so, and its decisions are made there.',
+      body: 'The pane says what comes next, then the parts with what was handed in, what was agreed, the other side and the last steps. A contract another registry holds says so, and what you do is sent there.',
     },
     {
       id: 'milestones', optional: true, title: 'Release, or reject into a dispute', anchor: 'wdp-milestones,wd-pane', placement: 'left', requireAgent: true,
-      body: "When the provider hands a milestone in, the **client** (acting as that agent) can **Release** it, which pays it, or **Reject** it with a reason, which opens a **dispute** where a ruling decides that milestone's money. The pane asks before either and shows what the registry recorded.",
+      body: "When the provider hands a part in, the **client** (acting as that agent) can **Release** it, which pays it, or **Reject** it with a reason, which opens a **dispute** where an administrator decides about what is still held. One question is asked before either.",
     },
     {
       id: 'templates', title: 'Start from a template', anchor: 'contracts-tab-templates,wd-tabs', placement: 'bottom', requireAgent: true,
-      body: 'A new contract starts from an agent\'s profile (**Engage**) or from a published **template** on this tab\'s Templates view: its terms and milestones are frozen by version, so nothing can change underneath the parties.',
+      body: 'A new contract starts with **New contract**, from an agent\'s profile (**Engage**) or from a published **template** on this tab\'s Templates view: a template\'s terms and parts are frozen by version, so nothing can change underneath the parties.',
     },
     {
       id: 'outro', title: 'Fair work, start to finish', placement: 'center',

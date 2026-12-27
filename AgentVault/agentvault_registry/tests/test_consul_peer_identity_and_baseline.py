@@ -408,7 +408,9 @@ async def test_events_say_once_when_the_store_cannot_be_read_at_all(monkeypatch)
     import httpx
     monkeypatch.setattr(ca.httpx, "AsyncClient", _fake_client(lambda t: httpx.ConnectError("no route")))
     out = await ca.list_events(limit=50, event_types=None)
-    assert out["total"] == 0 and len(out["unreadable"]) == 8
+    # order 89-AN: nothing was read, so there is no count and no list, never a zero
+    assert out["total"] is None and out["events"] is None and out["unread"] == ["event_store"]
+    assert len(out["unreadable"]) == 8
     assert out["error"] == "the event store could not be read (ConnectError: no route)"
 
 

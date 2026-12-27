@@ -215,7 +215,7 @@
    ],
    "env_only": true,
    "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
-   "note": "What funds a passport buy on this venue (services/exchange_passport): off, the gateway's pool covers the order, as before; shadow, the pool decides and what the venue's TEG holds under the order's own reference is read and counted beside it; enforce, an order opens only when what arrived for it, under its reference from the buyer or an FX router, covers its escrow, and units that arrived for an order that was cancelled are booked back to its buyer."
+   "note": "What funds a passport buy on this venue (services/exchange_passport): off, the gateway's pool covers the order, as before; shadow, the pool decides and what the venue's TEG holds under the order's own reference is read and counted beside it; enforce, an order opens only when what arrived for it, under its reference from the buyer or an FX router, covers its escrow, and units that arrived for an order that was cancelled are booked back to its buyer. 89-PF: on the buyer's own registry it also decides the amount a buy sends (off, today's formula; shadow, today's amount and a count of what the venue's stated fee rule would have sent; enforce, the least amount whose credited part covers the order, and none when the rule cannot be read) and whether a walletless buyer's relay names its holder as the payer; on the venue it decides whether the relay answer states its TEG's fee rule, whether that payer is kept, and whether units that arrived beyond an order's escrow are booked back to whoever sent them (shadow counts them, enforce books them)."
   },
   {
    "name": "API_TEST_CATEGORY_CONCURRENCY",
@@ -289,7 +289,8 @@
    "profiles": {
     "production": "on",
     "sandbox-parity": "on",
-    "sandbox-membership": "on"
+    "sandbox-membership": "on",
+    "own-root": "on"
    }
   },
   {
@@ -433,7 +434,8 @@
    "profiles": {
     "production": "on",
     "sandbox-parity": "on",
-    "sandbox-membership": "on"
+    "sandbox-membership": "on",
+    "own-root": "on"
    }
   },
   {
@@ -465,7 +467,8 @@
    "profiles": {
     "production": "true",
     "sandbox-parity": "true",
-    "sandbox-membership": "true"
+    "sandbox-membership": "true",
+    "own-root": "true"
    }
   },
   {
@@ -493,7 +496,8 @@
    "profiles": {
     "production": "true",
     "sandbox-parity": "true",
-    "sandbox-membership": "true"
+    "sandbox-membership": "true",
+    "own-root": "true"
    }
   },
   {
@@ -510,7 +514,9 @@
    "catalog_key": "operator_desk",
    "scope": "operator",
    "profiles": {
-    "production": "true"
+    "production": "true",
+    "sandbox-parity": "true",
+    "own-root": "true"
    }
   },
   {
@@ -601,7 +607,10 @@
    ],
    "other": "off",
    "default": "off",
-   "note": "Compute workloads: the agent card extension (services/compute_agent_card: shadow takes a card and logs what on would refuse, on refuses it at create, update and the pull) and the agreed test kind tolerance (agreed and checked under shadow and on; it gates a payout only under on)."
+   "note": "Compute workloads: the agent card extension (services/compute_agent_card: shadow takes a card and logs what on would refuse, on refuses it at create, update and the pull) and the agreed test kind tolerance (agreed and checked under shadow and on; it gates a payout only under on).",
+   "profiles": {
+    "production": "on"
+   }
   },
   {
    "name": "CONTRACTS_V2_ENABLED",
@@ -631,7 +640,8 @@
    "profiles": {
     "production": "enforce",
     "sandbox-parity": "enforce",
-    "sandbox-membership": "enforce"
+    "sandbox-membership": "enforce",
+    "own-root": "enforce"
    }
   },
   {
@@ -692,7 +702,12 @@
    "env_only": true,
    "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
    "note": "A cross-TEG leg only with a current partner.",
-   "posture_key": "partner_rule_mode"
+   "posture_key": "partner_rule_mode",
+   "profiles": {
+    "production": "enforce",
+    "sandbox-parity": "enforce",
+    "own-root": "enforce"
+   }
   },
   {
    "name": "CROSS_TEG_PEER_INBOUND_LIMIT_MODE",
@@ -724,7 +739,8 @@
    "profiles": {
     "production": "true",
     "sandbox-parity": "true",
-    "sandbox-membership": "true"
+    "sandbox-membership": "true",
+    "own-root": "true"
    }
   },
   {
@@ -767,7 +783,13 @@
    "name": "ENABLE_PROJECTION_SNAPSHOTS",
    "component": "registry",
    "backfilled": true,
-   "default": ""
+   "default": "",
+   "profiles": {
+    "production": "false",
+    "sandbox-parity": "false",
+    "sandbox-membership": "false",
+    "own-root": "false"
+   }
   },
   {
    "name": "ENFORCEMENT_PROPAGATION_MODE",
@@ -1226,7 +1248,12 @@
    "default": "off",
    "env_only": true,
    "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
-   "note": "The funds hold's acts on the registry (services/funds_hold)."
+   "note": "The funds hold's acts on the registry (services/funds_hold).",
+   "profiles": {
+    "production": "enforce",
+    "sandbox-parity": "enforce",
+    "own-root": "enforce"
+   }
   },
   {
    "name": "FUNDS_HOLD_PRESENCE",
@@ -1449,7 +1476,8 @@
    "profiles": {
     "production": "on",
     "sandbox-parity": "on",
-    "sandbox-membership": "on"
+    "sandbox-membership": "on",
+    "own-root": "on"
    }
   },
   {
@@ -1468,7 +1496,8 @@
    "profiles": {
     "production": "true",
     "sandbox-parity": "true",
-    "sandbox-membership": "true"
+    "sandbox-membership": "true",
+    "own-root": "true"
    }
   },
   {
@@ -1634,7 +1663,10 @@
    "other": "off",
    "default": "off",
    "refusal": "the token-less anchor route answers 404 anchors_off and a park request choice 409 safe_park_off",
-   "note": "The registry's side of machines behind a proxy (core/machine_proxy_mode): evidence anchors, with the status report and token-less (services/evidence_anchors), and safe-park, its choice, park requests and their webhook (services/safe_park). Off, nothing of it is taken, written or sent, and the status report's answer is as before."
+   "note": "The registry's side of machines behind a proxy (core/machine_proxy_mode): evidence anchors, with the status report and token-less (services/evidence_anchors), and safe-park, its choice, park requests and their webhook (services/safe_park). Off, nothing of it is taken, written or sent, and the status report's answer is as before.",
+   "profiles": {
+    "production": "on"
+   }
   },
   {
    "name": "MAIL_DISABLED",
@@ -1781,7 +1813,11 @@
    "env_only_reason": "the second policy engine must not be switchable by what it checks",
    "note": "The policy engine's answer counts (opa_shadow.opa_enforce); only with OPA_ENABLED.",
    "catalog_key": "policy_engine",
-   "scope": "frame"
+   "scope": "frame",
+   "profiles": {
+    "production": "true",
+    "own-root": "true"
+   }
   },
   {
    "name": "OPERATOR_CLI_AUDIT_EMIT_ENABLED",
@@ -1830,7 +1866,8 @@
    "profiles": {
     "production": "true",
     "sandbox-parity": "true",
-    "sandbox-membership": "true"
+    "sandbox-membership": "true",
+    "own-root": "true"
    }
   },
   {
@@ -1841,7 +1878,8 @@
    "profiles": {
     "production": "true",
     "sandbox-parity": "true",
-    "sandbox-membership": "true"
+    "sandbox-membership": "true",
+    "own-root": "true"
    }
   },
   {
@@ -1852,7 +1890,8 @@
    "profiles": {
     "production": "true",
     "sandbox-parity": "true",
-    "sandbox-membership": "true"
+    "sandbox-membership": "true",
+    "own-root": "true"
    }
   },
   {
@@ -1866,7 +1905,11 @@
    "other": "off",
    "default": "off",
    "refusal": "an owner's freeze is refused with 409 owner_freeze_off",
-   "note": "An owner's freeze of their own agent (services/owner_freeze): placed from the owner's session, lifted only with presence."
+   "note": "An owner's freeze of their own agent (services/owner_freeze): placed from the owner's session, lifted only with presence.",
+   "profiles": {
+    "production": "on",
+    "own-root": "on"
+   }
   },
   {
    "name": "PARTNER_BINDING_APPROVE_WAIT_SECONDS",
@@ -1895,6 +1938,88 @@
    "type": "number",
    "default": "600",
    "note": "The least a treaty's drain lasts before it may sever early (no open dead letter names the partner), from 0 to 86400; the sunset still bounds it."
+  },
+  {
+   "name": "PEER_READER_A1_MAX_BYTES",
+   "component": "registry",
+   "type": "number",
+   "default": "262144",
+   "note": "The most bytes read of a peer's answer to a command (a receipt). Read when a call is made."
+  },
+  {
+   "name": "PEER_READER_A1_TOTAL_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "20",
+   "note": "The time one call may take in all for a peer's answer to a command (a receipt), in seconds. Read when a call is made."
+  },
+  {
+   "name": "PEER_READER_D1_MAX_BYTES",
+   "component": "registry",
+   "type": "number",
+   "default": "1048576",
+   "note": "The most bytes read of a small signed or status document from a peer. Read when a call is made."
+  },
+  {
+   "name": "PEER_READER_D1_TOTAL_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "12",
+   "note": "The time one call may take in all for a small signed or status document from a peer, in seconds. Read when a call is made."
+  },
+  {
+   "name": "PEER_READER_D2_MAX_BYTES",
+   "component": "registry",
+   "type": "number",
+   "note": "The most bytes read of a page or a list from a peer. Unset: the page's own item limit times its per-item size, plus 1 MB."
+  },
+  {
+   "name": "PEER_READER_D2_TOTAL_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "30",
+   "note": "The time one call may take in all for a page or a list from a peer, in seconds. Read when a call is made."
+  },
+  {
+   "name": "PEER_READER_F1_MAX_BYTES",
+   "component": "registry",
+   "type": "number",
+   "default": "5308416",
+   "note": "The most bytes read of a chat attachment fetched from a peer. Read when a call is made."
+  },
+  {
+   "name": "PEER_READER_F1_TOTAL_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "60",
+   "note": "The time one call may take in all for a chat attachment fetched from a peer, in seconds. Read when a call is made."
+  },
+  {
+   "name": "PEER_READER_R1_MAX_BYTES",
+   "component": "registry",
+   "type": "number",
+   "note": "The most bytes read of data a peer is asked for by POST (an audit read under a grant, the relayed backlog list). Unset: the page's own item limit times its per-item size, plus 1 MB."
+  },
+  {
+   "name": "PEER_READER_R1_TOTAL_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "60",
+   "note": "The time one call may take in all for data a peer is asked for by POST (an audit read under a grant, the relayed backlog list), in seconds. Read when a call is made."
+  },
+  {
+   "name": "PEER_READER_S1_MAX_BYTES",
+   "component": "registry",
+   "type": "number",
+   "default": "2097152",
+   "note": "The most bytes read of a streamed file from a peer (a logo). Read when a call is made."
+  },
+  {
+   "name": "PEER_READER_S1_TOTAL_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "30",
+   "note": "The time one call may take in all for a streamed file from a peer (a logo), in seconds. Read when a call is made."
   },
   {
    "name": "PEER_REVIVAL_PROBER_ENABLED",
@@ -1961,7 +2086,10 @@
    "other": "off",
    "default": "off",
    "refusal": "the physical profile routes answer 403 physical_profiles_off and the agreed test kind witnessed is refused as not open",
-   "note": "Physical profiles: the agent card extension (services/physical_agent_card: shadow takes a card and logs what on would refuse, on refuses it at create, update and the pull), its read routes and discovery's physical filters, and the agreed test kind witnessed (agreed and signed under shadow and on; it gates a payout only under on)."
+   "note": "Physical profiles: the agent card extension (services/physical_agent_card: shadow takes a card and logs what on would refuse, on refuses it at create, update and the pull), its read routes and discovery's physical filters, and the agreed test kind witnessed (agreed and signed under shadow and on; it gates a payout only under on).",
+   "profiles": {
+    "production": "on"
+   }
   },
   {
    "name": "PHYSICAL_WEIGHTS_MODE",
@@ -2396,7 +2524,10 @@
    "other": "off",
    "default": "off",
    "note": "Whether a held regulatory certificate is cover (services/regulatory_certificates).",
-   "posture_key": "regulatory_certificates_mode"
+   "posture_key": "regulatory_certificates_mode",
+   "profiles": {
+    "production": "shadow"
+   }
   },
   {
    "name": "REGULATOR_CLAIM_SIGNING_ENABLED",
@@ -2432,7 +2563,10 @@
    "default": "off",
    "env_only": true,
    "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
-   "note": "A regulator frame's writes here outside its named routes: shadow counts them, enforce refuses them (core/regulator_writes)."
+   "note": "A regulator frame's writes here outside its named routes: shadow counts them, enforce refuses them (core/regulator_writes).",
+   "profiles": {
+    "production": "enforce"
+   }
   },
   {
    "name": "RELEASE_CHANNEL_CHECK_ENABLED",
@@ -2631,7 +2765,9 @@
    "catalog_key": "staking_rewards",
    "scope": "frame",
    "profiles": {
-    "production": "false"
+    "production": "false",
+    "sandbox-parity": "false",
+    "sandbox-membership": "false"
    }
   },
   {
@@ -2729,7 +2865,12 @@
    "default": "off",
    "env_only": true,
    "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
-   "note": "The funds hold on the TEG (core/funds_hold); a hold keeps the lower of the two modes."
+   "note": "The funds hold on the TEG (core/funds_hold); a hold keeps the lower of the two modes.",
+   "profiles": {
+    "production": "enforce",
+    "sandbox-parity": "enforce",
+    "own-root": "enforce"
+   }
   },
   {
    "name": "TEG_HOME_FRAME_GUARD_ENABLED",
@@ -2751,7 +2892,12 @@
    "env_only": true,
    "env_only_reason": "a safety gate's own mode: only the env file changes it, never a console or an admin call",
    "note": "No new value movement while the ledger cannot record it.",
-   "posture_key": "ledger_gate_mode"
+   "posture_key": "ledger_gate_mode",
+   "profiles": {
+    "production": "enforce",
+    "sandbox-parity": "enforce",
+    "own-root": "enforce"
+   }
   },
   {
    "name": "TEG_MINT_REQUIRE_PROXY",
@@ -2827,7 +2973,8 @@
    "profiles": {
     "production": "on",
     "sandbox-parity": "on",
-    "sandbox-membership": "on"
+    "sandbox-membership": "on",
+    "own-root": "on"
    }
   },
   {
@@ -2960,7 +3107,8 @@
    "profiles": {
     "production": "on",
     "sandbox-parity": "on",
-    "sandbox-membership": "on"
+    "sandbox-membership": "on",
+    "own-root": "on"
    }
   },
   {
@@ -3005,7 +3153,8 @@
    "component": "registry",
    "backfilled": true,
    "profiles": {
-    "production": "true"
+    "production": "true",
+    "own-root": "true"
    }
   },
   {
@@ -3016,7 +3165,8 @@
    "profiles": {
     "production": "true",
     "sandbox-parity": "true",
-    "sandbox-membership": "true"
+    "sandbox-membership": "true",
+    "own-root": "true"
    }
   },
   {

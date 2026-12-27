@@ -689,7 +689,7 @@
     <!-- ── Events feed ───────────────────────────────────────────────── -->
     <section class="cm-section">
       <div class="cm-section-head">
-        <h3>Recent compliance events · {{ store.events.length }}</h3>
+        <h3>Recent compliance events · {{ store.eventsRead ? store.events.length : '—' }}</h3>
         <span class="cm-dim">poll cycles, mode changes, baselines, dry-run drifts, quarantines</span>
       </div>
       <div v-if="store.eventsError" class="cm-error" data-testid="cm-events-error">{{ store.eventsError }}</div>
@@ -697,7 +697,7 @@
         Not shown, the event store did not answer for:
         <template v-for="(u, i) in store.eventsUnreadable" :key="u.event_type"><code>{{ u.event_type }}</code> ({{ u.reason }})<template v-if="i < store.eventsUnreadable.length - 1">, </template></template>.
       </p>
-      <div v-if="!store.events.length && !store.loadingEvents && !store.eventsError" class="cm-empty">
+      <div v-if="!store.events.length && !store.loadingEvents && !store.eventsError && !store.eventsUnread.length" class="cm-empty">
         No compliance events on the ledger yet.
       </div>
       <ul class="cm-event-feed">

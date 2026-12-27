@@ -19,6 +19,7 @@ from agentvault_registry.api_tests.federation_suite.decorator import (
     REGISTRY, TestOutcome, execute_test, finish_deferred,
 )
 from agentvault_registry.api_tests.federation_suite.reporter import aggregate
+from agentvault_registry.api_tests.federation_suite import standing_accounts
 from agentvault_registry.api_tests.federation_suite.rig import FederationTestRig
 from agentvault_registry.api_tests.probe_meter import self_probe_ok
 from agentvault_registry.api_tests.federation_suite.rig import (
@@ -275,10 +276,15 @@ async def run_federation_suite(
     reset_upstream_error_rewrites()
     t_start = time.time()
 
-    outcomes = await execute_all(candidates, rig, _fed_concurrency())
+    try:
+        outcomes = await execute_all(candidates, rig, _fed_concurrency())
+    finally:
+        # 89-AM: no standing account keeps an admin right between two runs
+        rights_left = await standing_accounts.take_rights_back(rig)
 
     wall_s = time.time() - t_start
     summary = aggregate(outcomes)
+    summary["standing_rights_left"] = rights_left      # [] all given back; None: could not be checked
 
     # U1 — a zero probe count is a claim about the METER until the meter has
     # been seen to count. Ask it directly, and publish the answer beside the

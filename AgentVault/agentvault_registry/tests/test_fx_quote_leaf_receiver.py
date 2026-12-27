@@ -147,7 +147,7 @@ def _calls(tree, fn_name, callee):
 
 def test_the_transfer_the_quote_and_the_pool_ask_one_predicate():
     tree = ast.parse(_SRC.read_text(encoding="utf-8"))
-    for fn in ("_cross_registry_transfer_run", "fx_quote", "fx_pool"):  # §REPATLANE-5: the transfer route's work
+    for fn in ("_cross_registry_transfer_run", "price_fx", "fx_pool"):  # §REPATLANE-5: the transfer route's work
         assert _calls(tree, fn, "_fx_leaf_gateway") == 1, f"{fn} must ask _fx_leaf_gateway"
         # a second copy of the predicate would look the gateway up itself (the pre-V0528 transfer path did, inline)
         assert _calls(tree, fn, "_fx_route_gateway_for_currency") == 0, f"{fn} asks the gateway itself again"

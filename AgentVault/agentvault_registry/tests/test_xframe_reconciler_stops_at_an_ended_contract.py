@@ -38,10 +38,10 @@ def _replicas(statuses):
     eng = sa.create_engine("sqlite://", poolclass=StaticPool)
     conn = eng.connect()
     conn.execute(sa.text("CREATE TABLE contract_replicas (cid TEXT PRIMARY KEY, home_registry TEXT, digest TEXT, "
-                         "seq INTEGER, status TEXT, last_synced_at TIMESTAMP)"))
+                         "seq INTEGER, status TEXT, last_synced_at TIMESTAMP, payload TEXT)"))
     t0 = datetime.datetime(2026, 10, 16, 12, 0, 0)
     for i, st in enumerate(statuses):
-        conn.execute(sa.text("INSERT INTO contract_replicas VALUES (:c, 'eu', 'd', 1, :s, :t)"),
+        conn.execute(sa.text("INSERT INTO contract_replicas VALUES (:c, 'eu', 'd', 1, :s, :t, NULL)"),
                      {"c": f"ctr_{st}", "s": st, "t": t0 + datetime.timedelta(seconds=i)})
     return _Db(conn)
 

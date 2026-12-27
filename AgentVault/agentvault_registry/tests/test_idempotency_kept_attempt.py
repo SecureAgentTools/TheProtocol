@@ -359,10 +359,12 @@ def test_a_held_key_whose_store_cannot_be_read_sends_nothing(redis):
             await _begin()
         return e.value
     e = _run(_go())
-    assert e.status_code == 503 and po.NO_FUNDS_MOVED in e.detail
+    # V0689 89-NT: nothing was sent, and nothing is said about the earlier request but that it is not known
+    assert e.status_code == 503 and po.OUTCOME_UNKNOWN in e.detail and po.NO_FUNDS_MOVED not in e.detail
 
 
-def test_a_store_that_cannot_be_used_runs_the_request_unkeyed(redis):
+def test_without_a_store_a_broken_one_runs_the_request_unkeyed(redis, monkeypatch):
+    monkeypatch.delenv("REDIS_URL", raising=False)      # V0689 89-NT: with a store that is configured, it is not run at all
     redis.fail.add("eval")
     w = _Work(answer={"status": "completed"})
     assert _kept(w)[0] == "ran" and _kept(w)[0] == "ran" and w.runs == 2
@@ -517,6 +519,7 @@ def test_the_lane_reads_a_kept_error_as_held(redis):
 
 def test_the_texts_are_the_lanes():
     assert cache._OUTCOME_UNKNOWN == po.OUTCOME_UNKNOWN and cache._NO_FUNDS_MOVED == po.NO_FUNDS_MOVED
+    assert cache._NOT_SENT == po.NOT_SENT
     assert any(s in cache.kept_claim_message("k") for s in po._CLAIMED)
     assert po.OUTCOME_UNKNOWN in cache.ended_without_answer_message("k")
 
