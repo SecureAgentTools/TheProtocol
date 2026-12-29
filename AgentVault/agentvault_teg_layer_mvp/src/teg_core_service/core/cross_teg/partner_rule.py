@@ -145,6 +145,32 @@ def same_peer(partner: Dict[str, Any], teg_id: Any) -> bool:
     return bool(key) and key in (peer_key(partner.get("teg_id")), peer_key(partner.get("registry_id")))
 
 
+def same_ledger(a: Any, b: Any) -> bool:
+    """True when two SPIFFE identities are one ledger's: the trust domain and the kind, and for an operator its name. (A frame's
+    ledger and registry are one frame.) False when either is no SPIFFE identity: the shared key names no ledger."""
+    one, two = identity(a), identity(b)
+    if one is None or two is None or one[0] != two[0] or one[1] != two[1]:
+        return False
+    return one[1] != "operator" or name_key(one[2]) == name_key(two[2])
+
+
+def is_payer(caller: Any, *, prepared_by: Optional[str], payer_teg_id: Any, partners: Iterable[Dict[str, Any]],
+             own_trust_domain: str, own_operator: Optional[str]) -> bool:
+    """90-HS: whether the caller's VERIFIED identity is the ledger a record of the paid side names as its payer. With the identity
+    kept at the prepare, that one and no other. Without it (an older release made the record): an operator by its name, a frame
+    by the current partner entry that the record's source_teg_id names, and this TEG's own frame as every leg treats it."""
+    if identity(caller) is None:
+        return False
+    if prepared_by:
+        return same_ledger(prepared_by, caller)
+    peer = peer_of(caller, own_trust_domain=own_trust_domain, own_operator=own_operator)
+    if peer is None:
+        return identity(caller)[1] == "service"
+    if peer.get("kind") == "operator":
+        return bool(peer.get("name")) and peer.get("name") == peer_key(payer_teg_id)
+    return any(isinstance(p, dict) and names_peer(p, peer) and same_peer(p, payer_teg_id) for p in (partners or ()))
+
+
 def find_partner_by_teg_id(partners: Iterable[Dict[str, Any]], teg_id: Any) -> Optional[Dict[str, Any]]:
     """The entry with this teg_id, else the first entry naming the same peer."""
     rows = [p for p in (partners or ()) if isinstance(p, dict)]

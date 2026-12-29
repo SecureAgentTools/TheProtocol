@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from pydantic import TypeAdapter
 
 from agentvault_registry import security
 from agentvault_registry.config import settings
@@ -327,9 +328,16 @@ VALUES = [None, "", "true", "false", "1", "0", "yes", "no", "on", "off", "shadow
           "required", "follow", "optional", "closing", "zz-garbage"]
 
 
+def _as_settings_bool(value):
+    try:
+        return TypeAdapter(bool).validate_python(value)
+    except ValueError:
+        return False
+
+
 def _readers():
     from agentvault_registry import agent_authz, opa_client, opa_shadow
-    from agentvault_registry.background_tasks import gateway_float_keeper, reactor_poller, swarm_scanner
+    from agentvault_registry.background_tasks import audit_words_cleanup, gateway_float_keeper, reactor_poller, swarm_scanner
     from agentvault_registry.core.registry_environment import registry_environment
     from agentvault_registry.middleware import readonly_mode
     from agentvault_registry.routers import liability, operator_applications, teg_integration
@@ -342,6 +350,8 @@ def _readers():
     from agentvault_registry.core.slash_attestation_mode import slash_attestation_mode
     from agentvault_registry.mcp import learned_toolsets
     from agentvault_registry.services import agent_home
+    from agentvault_registry.routers import guild
+    from agentvault_registry.services import acceptance, guild_reputation, guild_self_dealing, org_door_permits
     return {
         "GATEWAY_KEEPER_ENABLED": lambda: gateway_float_keeper.env_inputs()["GATEWAY_KEEPER_ENABLED"],
         "EXCHANGE_PASSPORT_ENABLED": exchange_passport.passport_enabled,
@@ -397,10 +407,21 @@ def _readers():
         "TREATY_GUILD_MODE": lambda: treaty_acts.mode(treaty_acts.GUILD),
         # F8: what a passport order is opened from at the venue; off for any word that is not exactly shadow or enforce
         "AGORA_PASSPORT_FUNDING_MODE": exchange_passport.funding_mode,
+        # V0690 90-OP: the Guild's and the door permits' switches, described for the operator chapter on chat, the Guild
+        # and organizations; the permit switch's own word (its needs are depends_on, judged by the tree)
+        "GUILD_ENABLED": guild.guild_enabled,
+        "GUILD_ACCEPTANCE_MODE": acceptance.mode,
+        "GUILD_ORG_BID_MODE": guild._org_bid_mode,
+        "GUILD_SELF_DEALING_MODE": guild_self_dealing.mode,
+        "TRUST_FOLD_MODE": guild_reputation.fold_mode,
+        "ORG_DOOR_PERMITS_ENABLED": org_door_permits._switch_on,
+        # V0689 89-LI: a settings bool; the words pydantic refuses stop the boot, so none of them reads on
+        "LIABILITY_ABSENT_RING": lambda: _as_settings_bool(settings.LIABILITY_ABSENT_RING),
+        "MCP_AUDIT_WORDS_CLEANUP_ENABLED": audit_words_cleanup.enabled,     # V0690 90-ER: the stored tool records, once
     }
 
 
-SETTINGS_READ = {"LIABILITY_MODE", "JURISDICTION_MODE"}      # read from the settings object, filled from the env at boot
+SETTINGS_READ = {"LIABILITY_MODE", "JURISDICTION_MODE", "LIABILITY_ABSENT_RING"}      # read from the settings object, filled from the env at boot
 # a reader that folds a need into its answer: OPA_ENFORCE counts only with OPA_ENABLED (opa_shadow.opa_enforce), so its
 # answer is the tree's resolved state, over each value of the switch it needs
 STACKED = {"OPA_ENFORCE": ("OPA_ENABLED", (None, "true", "TRUE", "false", "yes"))}

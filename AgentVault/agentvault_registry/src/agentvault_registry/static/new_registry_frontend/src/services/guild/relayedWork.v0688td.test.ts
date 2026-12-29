@@ -46,17 +46,16 @@ describe('which of an agent\'s relayed bids a contract mirror belongs to', () =>
 })
 
 describe('the host\'s refusal as the proxy passes it on', () => {
-  const err = (detail: any) => ({ response: { status: 409, data: { detail } } })
-  it('reads the reason out of the host\'s JSON', () => {
-    expect(hostRefusal(err('Host registry returned 409: {"detail":"This task is not open"}'))).toEqual({ status: 409, why: 'This task is not open' })
-    expect(hostRefusal(err('Host registry returned 403: {"detail":{"message":"Not the worker"}}'))).toEqual({ status: 403, why: 'Not the worker' })
+  const answer = (status: number, data: any) => ({ response: { status, data } })
+  const by = { name: 'North Registry', host: 'https://north.example' }
+  it('reads the status, the sentence and who said it', () => {
+    expect(hostRefusal(answer(409, { detail: 'This task is not open', refused_by: by })))
+      .toEqual({ status: 409, why: 'This task is not open', host: 'North Registry' })
+    expect(hostRefusal(answer(422, { detail: 'x'.repeat(400), refused_by: by }))!.why).toHaveLength(300)
   })
-  it('reads the sentence of an answer the proxy cut at 300 characters', () => {
-    expect(hostRefusal(err('Host registry returned 422: {"detail":"The deliverable is empty","errors":[{"loc":["body","deliv'))).toEqual({ status: 422, why: 'The deliverable is empty' })
-  })
-  it('keeps plain text as it is, and is null for anything the proxy did not word', () => {
-    expect(hostRefusal(err('Host registry returned 502: bad gateway'))).toEqual({ status: 502, why: 'bad gateway' })
-    expect(hostRefusal(err('Order not found'))).toBeNull()
+  it('is null for anything that is no refusal of the host, among them a call that brought no answer', () => {
+    expect(hostRefusal(answer(503, { detail: 'Failed to reach host registry: refused', no_answer_from: { ...by, may_have_it: false } }))).toBeNull()
+    expect(hostRefusal(answer(404, { detail: 'Order not found' }))).toBeNull()
     expect(hostRefusal({})).toBeNull()
   })
 })

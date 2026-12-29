@@ -419,6 +419,7 @@ async def test_the_agent_door_hands_a_named_test_to_the_post_and_nothing_when_no
     await door.oc.post_org_order(door.oc.OrgAgentOrderCreate(title="t", bounty="10"), org_id=ORG, idempotency_key="k-2",
                                  agent=_agent(), db=_Db())
     (_b1, _p1, kw1), (_b2, _p2, kw2) = door.posted
+    assert all(kw.pop("order_id").startswith("gwo_") and kw.pop("at_door") is True for kw in (kw1, kw2))          # 90-GW
     assert kw1 == {"room_principal": AGENT, "actor_did": AGENT, "acceptance": TEST}
     assert kw2 == {"room_principal": AGENT, "actor_did": AGENT}, "a post without a test is handed over as before"
 
@@ -473,6 +474,18 @@ def _dev_door(monkeypatch, posted, hashed, owners=None):
     monkeypatch.setattr(org_treasury, "_procurement_cap_or_raise", _nothing)
     monkeypatch.setattr(cache, "idempotency_lookup", _lookup)
     monkeypatch.setattr(cache, "idempotency_store", _nothing)
+    async def _begin(scope, key, body, principal=None):
+        hashed.append(dict(body))
+        return types.SimpleNamespace(replay=None)
+
+    async def _run(attempt, fn, **kw):
+        return await fn()
+
+    async def _standing(db, oid):
+        return None
+    monkeypatch.setattr(cache, "begin_attempt", _begin)
+    monkeypatch.setattr(cache, "run_kept", _run)
+    monkeypatch.setattr(guild, "_posted_answer", _standing)
     monkeypatch.setattr(mover, "agent_balance", _balance)
     monkeypatch.setattr(guild, "_post_order", _post)
     monkeypatch.setattr(admin_audit, "log_admin_action", _nothing)
@@ -491,6 +504,7 @@ async def test_the_developer_door_hands_a_test_and_hashes_a_body_without_one_as_
     # the body a key was hashed with before this part (V0669 T9: intended_worker_did and room_id are left out when not named)
     assert set(hashed[0]) == {"title", "spec", "bounty", "currency", "required_skills", "min_reputation", "deadline_seconds", "stake_required"}
     assert hashed[1]["test"] == TEST
+    assert all(kw.pop("order_id").startswith("gwo_") and kw.pop("at_door") is True for _, kw in posted)          # 90-GW
     assert posted[0][1] == {} and posted[1][1] == {"acceptance": TEST}
 
 

@@ -109,6 +109,7 @@ def door(monkeypatch):
     from agentvault_registry.routers import guild
     from agentvault_registry.routers import org_commission as oc
     from agentvault_registry.services import admin_audit, guild_live_card, jurisdiction, organization_service, workflow_live_card
+    from agentvault_registry.services import escrow
     from agentvault_registry.services import workflows as W
     from agentvault_registry.services.idempotency import cache
     from agentvault_registry.services.exchange_service import mover
@@ -154,6 +155,10 @@ def door(monkeypatch):
     monkeypatch.setattr(mover, "agent_balance", _balance)
     monkeypatch.setattr(jurisdiction, "check_jurisdiction", _nothing)
     monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _deposit)
+
+    async def _moved(db, refs):                    # the ledger's rows: what the deposit doubles recorded, under each order's reference
+        return {f"guildref:{oid}:hold": amt for _, amt, oid in d.deposits if f"guildref:{oid}:hold" in refs}
+    monkeypatch.setattr(escrow, "moved_under", _moved)
     monkeypatch.setattr(guild, "_emit", lambda *a, **k: None)
     monkeypatch.setattr(guild_live_card, "refresh_soon", lambda *a, **k: None)
     monkeypatch.setattr(admin_audit, "log_admin_action", _audit)
@@ -357,6 +362,7 @@ async def test_a_deposit_that_moved_before_the_escrow_answered_400_keeps_its_id_
 
     async def _moved_then_400(did, amount, oid, *a, **k):
         moved.append((did, Decimal(str(amount)), oid))
+        door.deposits.append((did, Decimal(str(amount)), oid))                  # the ledger's row: the cancel asks for it
         raise guild.guild_escrow.GuildEscrowError(400, "escrow deposit failed: Treasury receive failed")
     monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _moved_then_400)
     seed = await _seed(mk)
@@ -965,3 +971,264 @@ async def test_the_steps_claim_alone_lets_one_of_two_posts_at_once_through_and_t
     assert len(door.door_calls) == 1, f"the door was asked {len(door.door_calls)} times: the refused post asks nothing"
     assert await _orders(mk, seed) == [(oid,)] and len(door.deposits) == 1
     assert await _rows(mk, "SELECT order_id FROM agent_workflow_steps WHERE workflow_id = :w", w=wid) == [(oid,)]
+
+
+# --- 90-GW: an order posted again is the same order, for a run's step too ------------------------------------------------------------------
+
+class _Ledger:
+    """The TEG's escrow as a post sees it: one move per key, a key it has forgotten moves again, and every move stays on its row."""
+
+    def __init__(self):
+        self.keys, self.rows, self.lose, self.unreached, self.refuse, self.unreadable = set(), [], 0, 0, None, False
+        self.gated = []                 # the agent's spend gate, once per count against its day
+
+    async def deposit(self, did, amount, oid, *a, **k):
+        import httpx
+        from agentvault_registry.routers import guild
+        if self.unreached:
+            self.unreached -= 1
+            raise httpx.ConnectError("the ledger was not reached")
+        if self.refuse:
+            raise guild.guild_escrow.GuildEscrowError(self.refuse, "escrow deposit failed: insufficient balance")
+        if oid not in self.keys:
+            self.keys.add(oid)
+            self.rows.append((did, Decimal(str(amount)), oid))
+        if self.lose:
+            self.lose -= 1
+            raise httpx.ReadTimeout("the answer was lost")
+
+    async def moved_under(self, db, refs):
+        from agentvault_registry.services import forensic_readers
+        if self.unreadable:
+            raise forensic_readers.ReadFailed("TEG rows: the ledger is down")
+        sent = {ref: sum(a for _, a, o in self.rows if ref == f"guildref:{o}:hold") for ref in refs}
+        return {ref: amount for ref, amount in sent.items() if amount}
+
+
+async def _own_run(door, mk, monkeypatch, *budgets):
+    """An agent's own run (no organization), its spend gate open, on a ledger of its own."""
+    from agentvault_registry import security
+    from agentvault_registry.routers import guild
+    from agentvault_registry.services import escrow
+    ledger = _Ledger()
+
+    async def _gate(db, did, amount, **k):
+        ledger.gated.append((did, Decimal(str(amount))))
+    monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", ledger.deposit)
+    monkeypatch.setattr(escrow, "moved_under", ledger.moved_under)
+    monkeypatch.setattr(security, "enforce_agent_spend", _gate)
+    seed = await _seed(mk)
+    return ledger, seed, await _make(door, mk, seed, *budgets, who="own", org=False)
+
+
+async def _claim(mk, wid):
+    return (await _rows(mk, "SELECT order_id FROM agent_workflow_steps WHERE workflow_id = :w ORDER BY position", w=wid))[0][0]
+
+
+async def _cancel(door, mk, seed, wid, who="own"):
+    async with mk() as db:
+        return await door.W.cancel(db, _as(seed, who), wid)
+
+
+async def _status(mk, wid):
+    return (await _rows(mk, "SELECT status FROM agent_workflows WHERE id = :w", w=wid))[0][0]
+
+
+async def test_an_agents_own_step_keeps_its_id_after_a_lost_answer_and_takes_its_bounty_once(mk, door, monkeypatch):
+    """The bounty moved and its answer was lost. The step keeps the order's id, the run is neither cancelled nor finished, and the next
+    advance, a day later (the ledger's key forgotten), writes that order and moves nothing."""
+    import httpx
+    ledger, seed, wid = await _own_run(door, mk, monkeypatch, 5)
+    ledger.lose = 1
+    with pytest.raises(HTTPException) as e:
+        await _advance(door, mk, seed, wid, who="own")
+    assert e.value.status_code == 502 and e.value.detail == door.W.NO_ANSWER_OWN, e.value.detail
+    kept = await _claim(mk, wid)
+    assert kept and [o for _, _, o in ledger.rows] == [kept]
+    assert await _rows(mk, "SELECT id FROM guild_work_orders WHERE id = :o", o=kept) == []
+    with pytest.raises(HTTPException) as e:
+        await _cancel(door, mk, seed, wid)
+    assert e.value.status_code == 409
+    assert e.value.detail == door.W.UNWRITTEN_SENTENCE.format(steps="s1", next=door.W.UNWRITTEN_OWN)
+    assert await _status(mk, wid) == "draft" and await _claim(mk, wid) == kept
+    ledger.keys.clear()
+    out = await _advance(door, mk, seed, wid, who="own")
+    assert out["posted_order_id"] == kept and len(ledger.rows) == 1, ledger.rows
+    assert ledger.gated == [(seed.own, Decimal(5))], ledger.gated          # one count of the agent's day, one move, one order
+    assert await _rows(mk, "SELECT id, poster_did FROM guild_work_orders WHERE id = :o", o=kept) == [(kept, seed.own)]
+    with pytest.raises(HTTPException) as e:                  # now there is an order to cancel first, and the sentence says so
+        await _cancel(door, mk, seed, wid)
+    assert e.value.detail.startswith("Cancel or settle the open step order first"), e.value.detail
+
+
+@pytest.mark.parametrize("never_reached", [False, True], ids=["on the first try", "after a try that never reached the ledger"])
+async def test_the_ledgers_refusal_frees_the_step(mk, door, monkeypatch, never_reached):
+    """A refusal that proves nothing was taken: the step has no id any more, and the run can be cancelled."""
+    import httpx
+    ledger, seed, wid = await _own_run(door, mk, monkeypatch, 5)
+    if never_reached:
+        ledger.unreached = 1
+        with pytest.raises(HTTPException) as e:
+            await _advance(door, mk, seed, wid, who="own")
+        assert e.value.status_code == 502
+        assert await _claim(mk, wid) is not None
+    ledger.refuse = 402
+    with pytest.raises(HTTPException) as e:
+        await _advance(door, mk, seed, wid, who="own")
+    assert e.value.status_code == 402 and await _claim(mk, wid) is None and ledger.rows == []
+    assert (await _cancel(door, mk, seed, wid))["status"] == "cancelled"
+
+
+async def test_a_refusal_before_the_deposit_says_nothing_about_an_earlier_try(mk, door, monkeypatch):
+    """The step keeps the id of a try whose outcome is not known, whatever the next try is refused for before it reaches the ledger."""
+    import httpx
+    from agentvault_registry import security
+    ledger, seed, wid = await _own_run(door, mk, monkeypatch, 5)
+    ledger.lose = 1
+    with pytest.raises(HTTPException):
+        await _advance(door, mk, seed, wid, who="own")
+    kept = await _claim(mk, wid)
+    ledger.unreadable = True
+    with pytest.raises(HTTPException) as e:
+        await _advance(door, mk, seed, wid, who="own")
+    assert e.value.status_code == 503 and e.value.detail.endswith("Try again in a moment."), e.value.detail
+    assert await _claim(mk, wid) == kept
+    ledger.unreadable = False
+
+    async def _no(*a, **k):
+        raise HTTPException(403, "the spend policy says no")
+    ledger.rows, moved = [], ledger.rows                     # the ledger's row is not there, so the gate is asked
+    monkeypatch.setattr(security, "enforce_agent_spend", _no)
+    with pytest.raises(HTTPException) as e:
+        await _advance(door, mk, seed, wid, who="own")
+    assert e.value.status_code == 403 and await _claim(mk, wid) == kept and moved
+
+
+async def test_a_fresh_step_that_cannot_ask_the_ledger_is_not_claimed(mk, door, monkeypatch):
+    ledger, seed, wid = await _own_run(door, mk, monkeypatch, 5)
+    ledger.unreadable = True
+    with pytest.raises(HTTPException) as e:
+        await _advance(door, mk, seed, wid, who="own")
+    assert e.value.status_code == 503 and await _claim(mk, wid) is None and ledger.rows == []
+
+
+async def test_an_organizations_run_with_no_order_yet_says_that_it_asks_again_by_itself(mk, door, monkeypatch):
+    import httpx
+    from agentvault_registry.routers import guild
+    from agentvault_registry.services import escrow
+    ledger = _Ledger()
+    ledger.lose = 1
+    monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", ledger.deposit)
+    monkeypatch.setattr(escrow, "moved_under", ledger.moved_under)
+    seed = await _seed(mk)
+    wid = await _make(door, mk, seed, 5)
+    with pytest.raises(httpx.ReadTimeout):              # a machine's caller keeps the raw error, and the step its id
+        await _advance(door, mk, seed, wid)
+    with pytest.raises(HTTPException) as e:
+        await _cancel(door, mk, seed, wid, who="colleague")
+    assert e.value.detail == door.W.UNWRITTEN_SENTENCE.format(steps="s1", next=door.W.UNWRITTEN_ORG), e.value.detail
+    assert await _status(mk, wid) == "running" and len(ledger.rows) == 1
+
+
+# --- 90-GW: a cancel of a run whose step has an id and no order asks the ledger ---------------------------------------------------------
+
+async def _left_open(mk, door, monkeypatch, *, landed: bool):
+    """An agent's own run whose last post ended with its outcome not known, with the bounty on the ledger or not."""
+    ledger, seed, wid = await _own_run(door, mk, monkeypatch, 5)
+    if landed:
+        ledger.lose = 1
+    else:
+        ledger.unreached = 1
+    with pytest.raises(HTTPException) as e:
+        await _advance(door, mk, seed, wid, who="own")
+    assert e.value.status_code == 502 and e.value.detail == door.W.NO_ANSWER_OWN
+    [(step_id, kept)] = await _rows(mk, "SELECT id, order_id FROM agent_workflow_steps WHERE workflow_id = :w", w=wid)
+    assert kept and door.redis.kv.get(door.W._unsure_key(step_id)) and not door.redis.kv.get(door.W._lock_key(step_id))
+    return ledger, seed, wid, step_id, kept
+
+
+async def _stays_open(mk, door, seed, wid, kept, code, sentence, who="own"):
+    before = await _status(mk, wid)
+    with pytest.raises(HTTPException) as e:
+        await _cancel(door, mk, seed, wid, who=who)
+    assert e.value.status_code == code and e.value.detail == sentence, e.value.detail
+    assert await _status(mk, wid) == before != "cancelled" and await _claim(mk, wid) == kept
+
+
+async def test_a_cancel_with_the_bounty_on_the_ledger_is_refused(mk, door, monkeypatch):
+    ledger, seed, wid, step_id, kept = await _left_open(mk, door, monkeypatch, landed=True)
+    await door.redis.delete(door.W._unsure_key(step_id))                      # however long ago it was
+    await _stays_open(mk, door, seed, wid, kept, 409, door.W.UNWRITTEN_SENTENCE.format(steps="s1", next=door.W.UNWRITTEN_OWN))
+    assert door.redis.kv.get(door.W._lock_key(step_id)) is None               # the cancel let the posting lock go again
+
+
+async def test_a_cancel_waits_while_an_empty_ledger_cannot_be_believed_yet(mk, door, monkeypatch):
+    """Nothing is on the ledger, and the last try's outcome was not known: a deposit may still be on its way. Once that is over the cancel
+    goes through and no step keeps an id."""
+    ledger, seed, wid, step_id, kept = await _left_open(mk, door, monkeypatch, landed=False)
+    await _stays_open(mk, door, seed, wid, kept, 409, door.W.BEING_POSTED)
+    await door.redis.delete(door.W._unsure_key(step_id))                      # its 120 seconds ran out
+    await door.redis.set(door.W._lock_key(step_id), "1")                      # a call is posting it right now
+    await _stays_open(mk, door, seed, wid, kept, 409, door.W.BEING_POSTED)
+    assert door.redis.kv.get(door.W._lock_key(step_id)) == "1"                # that call's lock is not this cancel's to drop
+    await door.redis.delete(door.W._lock_key(step_id))
+    assert (await _cancel(door, mk, seed, wid))["status"] == "cancelled"
+    assert await _claim(mk, wid) is None and ledger.rows == [] and door.redis.kv.get(door.W._lock_key(step_id)) is None
+
+
+async def test_a_cancel_that_cannot_read_the_ledger_leaves_the_run_open(mk, door, monkeypatch):
+    ledger, seed, wid, step_id, kept = await _left_open(mk, door, monkeypatch, landed=False)
+    await door.redis.delete(door.W._unsure_key(step_id))
+    ledger.unreadable = True
+    await _stays_open(mk, door, seed, wid, kept, 503, door.W.CANCEL_UNREAD)
+    assert door.redis.kv.get(door.W._lock_key(step_id)) is None
+
+
+async def test_a_run_cancelled_while_an_advance_was_on_its_way_posts_nothing(mk, door, monkeypatch):
+    ledger, seed, wid, step_id, kept = await _left_open(mk, door, monkeypatch, landed=False)
+    real = door.redis.set
+
+    async def _cancelled_first(key, value, **kw):
+        if key == door.W._lock_key(step_id):                                  # between this call's read of the run and its post
+            async with mk() as db:
+                await db.execute(text("UPDATE agent_workflows SET status = 'cancelled' WHERE id = :w"), {"w": wid})
+                await db.commit()
+        return await real(key, value, **kw)
+    monkeypatch.setattr(door.redis, "set", _cancelled_first)
+    with pytest.raises(HTTPException) as e:
+        await _advance(door, mk, seed, wid, who="own")
+    assert e.value.status_code == 409 and e.value.detail == door.W.CANCELLED
+    assert ledger.rows == [] and await _rows(mk, "SELECT id FROM guild_work_orders WHERE id = :o", o=kept) == []
+
+
+@pytest.mark.parametrize("answer", [409, None], ids=["the ledger says an earlier one still runs", "a lost answer"])
+async def test_an_organizations_parked_step_is_freed_only_when_its_last_try_is_over(mk, door, monkeypatch, answer):
+    """An organization's run has the same dead end: a step that keeps an id of a deposit that never moved. The cancel asks the ledger."""
+    import httpx
+    from agentvault_registry.routers import guild
+    from agentvault_registry.services import escrow
+    ledger = _Ledger()
+
+    async def _says(did, amount, oid, *a, **k):
+        if answer:
+            raise guild.guild_escrow.GuildEscrowError(answer, "escrow deposit failed: in progress")
+        raise httpx.ReadTimeout("the answer was lost")
+    monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _says)
+    monkeypatch.setattr(escrow, "moved_under", ledger.moved_under)
+    seed = await _seed(mk)
+    wid = await _make(door, mk, seed, 5)
+    if answer:
+        out = await _advance(door, mk, seed, wid)
+        assert out["parked"]["step"] == "s1"
+    else:
+        with pytest.raises(httpx.ReadTimeout):
+            await _advance(door, mk, seed, wid)
+    [(step_id, kept)] = await _rows(mk, "SELECT id, order_id FROM agent_workflow_steps WHERE workflow_id = :w", w=wid)
+    assert kept and door.redis.kv.get(door.W._unsure_key(step_id))
+    with pytest.raises(HTTPException) as e:
+        await _cancel(door, mk, seed, wid, who="colleague")
+    assert e.value.detail == door.W.BEING_POSTED and await _claim(mk, wid) == kept, e.value.detail
+    await door.redis.delete(door.W._unsure_key(step_id))
+    await door.redis.delete(door.W._lock_key(step_id))                        # the organization's run holds it after a lost answer
+    assert (await _cancel(door, mk, seed, wid, who="colleague"))["status"] == "cancelled"
+    assert await _claim(mk, wid) is None

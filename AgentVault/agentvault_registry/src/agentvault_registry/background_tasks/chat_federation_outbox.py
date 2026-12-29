@@ -17,6 +17,8 @@ Three properties it is built for, each earned somewhere in this project:
   * IT GIVES UP LOUDLY. After MAX_ATTEMPTS a row stops being retried and stays
     in the table with its last error — visible, diagnosable, and not silently
     dropped. A dead peer costs one row, not an infinite loop.
+    One kind goes on (90-ER): an erase is tried once a day for ERASE_RETRY_DAYS, because the words
+    stay on that registry until it takes it. It holds no later line back.
 
 Δ-irrelevant: it moves messages, never value.
 """

@@ -34,7 +34,9 @@ A reader whose table read fails answers as before: the home check fails closed, 
 from __future__ import annotations
 
 import logging
+import os
 import re
+from urllib.parse import urlsplit
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -280,6 +282,96 @@ def currency_map_among(rows: List[Any]) -> Dict[str, Tuple[str, Optional[str]]]:
     return {k: next(iter(by_peer.values())) for k, by_peer in claims.items() if len(by_peer) == 1}
 
 
+# ── V0690 90-RM: the networks that are gone, as the mirrored cards' sources name them ────────────────────────────────────────
+
+def _url_origin(row: Any) -> str:
+    u = urlsplit(str(getattr(row, "base_url", "") or "").strip())
+    return f"{u.scheme}://{u.netloc}".lower() if u.scheme and u.netloc else ""
+
+
+def _taken_down(row: Any) -> bool:
+    """INACTIVE with a recorded reason, as peer_revival_prober reads it: somebody decided this, it is no missed sync."""
+    return not _active(row) and bool(str(getattr(row, "deactivated_reason", "") or "").strip())
+
+
+def _source_names(row: Any) -> set:
+    """The names a row's registry may stamp on its cards' sources: the row's, its signed card's, its SPIFFE id's operator segment."""
+    forms = name_forms(getattr(row, "name", None))
+    card = _own_card(row)
+    if card is not None:
+        forms |= name_forms(card_registry_name(card))
+    m = _SPIFFE.match(str(getattr(row, "spiffe_id", "") or ""))
+    parts = m.group(2).split("/") if m else []
+    if len(parts) >= 2 and parts[0].lower() == "operator":
+        forms |= name_forms(parts[1])
+    return forms
+
+
+def gone_source_patterns(rows: List[Any], own_trust_domain: Any, own_url: Any = "") -> Tuple[Optional[str], Optional[str]]:
+    """The mirrored cards whose network is gone, as two regular expressions over a card's source (lowercased): the first matches
+    them, the second takes back what is alive under a gone network's trust domain. (None, None): nothing is gone.
+
+    A network is gone only on positive evidence: a row of it was taken down with a recorded reason and no row of it is up. A
+    network is told by its trust domain and by the origin of its address, never by the name of one row (a frame has a twin
+    under its card's name that is inactive while the frame is up). Our own trust domain is never gone; an operator under it
+    can be. A source no row speaks about stays listed."""
+    own_td = _low(own_trust_domain)
+    u = urlsplit(str(own_url or "").strip())
+    own_origin = f"{u.scheme}://{u.netloc}".lower() if u.scheme and u.netloc else ""
+    rows = [r for r in rows if not own_origin or _url_origin(r) != own_origin]     # a row that names us says nothing about another
+    up = {_url_origin(r) for r in rows if _active(r)} - {""}
+    by_td: Dict[str, List[Any]] = {}
+    for r in rows:
+        td = _low(getattr(r, "trust_domain", ""))
+        if td:
+            by_td.setdefault(td, []).append(r)
+
+    def alternatives(forms: set) -> str:
+        return "|".join(sorted(re.escape(f) for f in forms))
+
+    gone: List[str] = []
+    alive: List[str] = []
+    for td in sorted(by_td):
+        here = by_td[td]
+        frames = [r for r in here if _ptype(r) not in OPERATOR_ROW_TYPES]
+        operators = [r for r in here if _ptype(r) in OPERATOR_ROW_TYPES]
+        frame_gone = (td != own_td and not any(_active(r) for r in frames) and any(_taken_down(r) for r in frames)
+                      and not any(_url_origin(r) in up for r in frames if _taken_down(r)))
+        up_forms = set().union(*[_source_names(r) for r in operators if _active(r)]) if operators else set()
+        if frame_gone:
+            gone.append(f"spiffe://{re.escape(td)}/")
+            if up_forms:
+                alive.append(f"spiffe://{re.escape(td)}/(operator|registry)/({alternatives(up_forms)})(/|$)")
+        for r in operators:
+            if not _taken_down(r) or _url_origin(r) in up:
+                continue
+            forms = _source_names(r) - up_forms
+            if forms:
+                gone.append(f"spiffe://{re.escape(td)}/(operator|registry)/({alternatives(forms)})(/|$)")
+
+    def joined(parts: List[str]) -> Optional[str]:
+        return "^(" + "|".join(parts) + ")" if parts else None
+    return joined(gone), joined(alive)
+
+
+async def gone_source_binds(db: Any, rows: Optional[List[Any]] = None) -> Dict[str, Optional[str]]:
+    """The two binds GONE_SOURCE_SQL reads. An unreadable peer table hides nothing."""
+    from agentvault_registry.services.chat_federation import self_base_url
+    try:
+        rows = rows if rows is not None else await peer_rows(db)
+        gone, alive = gone_source_patterns(rows, os.environ.get("SPIRE_TRUST_DOMAIN"), self_base_url())
+    except Exception as e:  # noqa: BLE001 — a listing that cannot judge lists: nothing is hidden on a failed read
+        logger.warning("[PEER-ID] the gone networks were not worked out (%s)", e)
+        gone = alive = None
+    return {"gone_sources": gone, "alive_sources": alive}
+
+
+#: the condition for a listing of cards: `source` is the SQL expression of a card's source_registry. A local card has none
+GONE_SOURCE_SQL = ("(CAST(:gone_sources AS text) IS NULL OR {source} IS NULL "
+                   "OR NOT (lower({source}) ~ CAST(:gone_sources AS text)) "
+                   "OR COALESCE(lower({source}) ~ CAST(:alive_sources AS text), FALSE))")
+
+
 # ── the readers' doors: the peer table (its few dozen rows, the columns the rule reads) ─────────────────────────────────────────
 
 async def peer_rows(db: Any) -> List[Any]:
@@ -287,7 +379,8 @@ async def peer_rows(db: Any) -> List[Any]:
     from sqlalchemy import select
     from agentvault_registry import models
     P = models.PeerRegistry
-    return list((await db.execute(select(P.id, P.name, P.status, P.peer_type, P.trust_domain, P.cached_registry_card, P.base_url))).all())
+    return list((await db.execute(select(P.id, P.name, P.status, P.peer_type, P.trust_domain, P.cached_registry_card, P.base_url,
+                                         P.spiffe_id, P.deactivated_reason))).all())
 
 
 async def same_peer(db: Any, name_a: Any, name_b: Any) -> bool:

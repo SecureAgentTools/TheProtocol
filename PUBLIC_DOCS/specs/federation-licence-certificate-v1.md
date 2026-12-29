@@ -22,7 +22,7 @@ The software of a TheProtocol registry is free to run. Membership in a federatio
 - **A separate key.** The licence-signing key is not the key that signs the registry card. The card key rotates with a short grace period; a certificate must outlive that.
 - **Revocation by list.** Every issuer publishes a signed list of the certificates it issued and their states. A certificate counts as licensed only while its issuer's list, fetched recently enough, says it is active.
 
-On the public network (informative): the genesis is EU, trust domain `eu.theprotocol.cloud`. The hash of its genesis certificate, which a registry may pin (section 6.2), is `e83551e2b8adbf7ed702ca6976e05862e1c9e8a9c8eec0d837a93e569f429901`, and `https://eu.theprotocol.cloud/.well-known/federation-licence.json` serves the certificate itself. EU and ASIA, the two production frames, run in `enforce` mode (section 6.7).
+On the public network (informative): the genesis is EU, trust domain `eu.theprotocol.cloud`. The hash of its genesis certificate, which a registry may pin (section 6.2), is `e83551e2b8adbf7ed702ca6976e05862e1c9e8a9c8eec0d837a93e569f429901`, and `https://eu.theprotocol.cloud/.well-known/federation-licence.json` serves the certificate itself. Each registry states its mode in `GET /api/v1/federation/licence/verdicts` (`mode`, section 6.7); the reference implementation's default is `off`.
 
 ## 2. Certificate format
 

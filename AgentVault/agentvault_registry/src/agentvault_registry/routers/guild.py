@@ -9,6 +9,7 @@ path (services/guild_escrow) → **Δ=0 by construction** (rule-13, no new money
 Lifecycle: open → awarded → submitted → verified → settled  (| disputed | cancelled | refunded | expired)
 """
 import datetime as _dt
+import hashlib
 import json
 import re
 import uuid
@@ -17,29 +18,32 @@ import logging
 import os
 import secrets
 from decimal import Decimal
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional
 
 import httpx
 import time
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Security, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, Security, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
-from agentvault_registry.database import get_db
+from agentvault_registry.database import get_db, get_db_context
 from agentvault_registry.security import (admin_credential, get_current_agent, get_current_developer, get_current_developer_optional,
                                           require_admin_flag, read_presented_permit)
 from agentvault_registry.security import get_current_actor_for_read_optional  # V0651 (s): an agent reader
 from agentvault_registry.security import get_current_actor_for_read  # V0688 88-TD: the caller's own relayed work
-from agentvault_registry.services import escrow as _escrow_rail, escrow_end, guild_escrow, guild_reputation, spend_taken
+from agentvault_registry.services import escrow as _escrow_rail, escrow_end, guild_escrow, guild_reputation, spend_taken, step_notices, step_outbox
 from agentvault_registry.services.promise_stop import payer_stopped  # 89-LH
+from agentvault_registry.services import hand_again  # 90-HA: hand in again after a failed test
 from agentvault_registry.services import guild_settlement as _gs  # V0687 87-SP: by which rules a disputed order is split
 from agentvault_registry.services import guild_cross_root as _gcr  # V0687 87-TG: work for an agent of a partner network
 from agentvault_registry.services import agent_home as _home
 from agentvault_registry.services.agent_home_routes import asks_agent_home
 from agentvault_registry.services import treaty_held  # V0687 87-TG: how an administrator ends such work when its room is gone
 from agentvault_registry.services import funds_hold  # V0682 82-FH: a payout of a held account's set-aside value waits
+from agentvault_registry.services.idempotency import cache as _idem  # 90-GW: a post under its key
 from agentvault_registry.services import payout_outcome as _po  # §DOCSFIX D6-776: the stage-failure reading
 from agentvault_registry.services import payout_ties as _ties  # V0677 77-S1: the transfer that paid a remote worker
 from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
@@ -104,6 +108,24 @@ def _fee_of(o) -> Decimal:
     return (Decimal(str(o["bounty"])) * Decimal(_order_fee_bps(o)) / Decimal(10000)).quantize(Decimal("0.0000000001"))
 
 
+def _awarded_amount(posted: Decimal, price) -> Decimal:
+    """90-GP: what an order is worth once a bid at `price` is awarded: the price when it is under the posted amount, else the posted amount."""
+    p = None if price is None else Decimal(str(price))
+    return p if p is not None and 0 < p < posted else posted
+
+
+def _amount_words(d) -> str:
+    return format(Decimal(str(d)).normalize(), "f")
+
+
+def _price_record(o) -> dict:
+    """What the records of an order say of a price under its posted amount ({} for an order awarded at the posted amount, or not yet)."""
+    if o.get("posted_bounty") is None:
+        return {}
+    rest = Decimal(str(o["posted_bounty"])) - Decimal(str(o["bounty"]))
+    return {"posted": _amount_words(o["posted_bounty"]), "price": _amount_words(o["bounty"]), "returned": _amount_words(rest)}
+
+
 def _require_enabled():
     if not guild_enabled():
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="The Guild is disabled on this registry")
@@ -118,7 +140,7 @@ class OrderPostIn(BaseModel):
     required_skills: Optional[list[str]] = None
     min_reputation: Optional[float] = None
     deadline_seconds: Optional[int] = Field(None, ge=60, le=2592000)
-    stake_required: Optional[float] = Field(None, ge=0, description="Collateral each bidder must lock (slashed to you on failure)")
+    stake_required: Optional[float] = Field(None, ge=0, description="Collateral each bidder must lock. It goes back to them, and to you only if a dispute is ruled against the worker")
     # V0650 (f): a flag, never a gate. The board and the order show it; anyone may still bid, and a bid from another
     # agent is accepted and marked not_intended_worker. Checked in post_order (a 422 before any escrow), not here, so
     # the organization door that builds this model in code can never turn a bad value into a 500.
@@ -126,12 +148,25 @@ class OrderPostIn(BaseModel):
         None, max_length=120,
         description="The DID of the agent this task is meant for. Anyone may still bid; a bid from another agent is "
                     "accepted and marked not_intended_worker.")
+    # 90-GP (G16): the poster decides in advance; the award's own checks run all the same
+    award_to_intended: bool = Field(
+        False,
+        description="When intended_worker_did bids at or under the bounty, for itself, that bid is awarded at once; every "
+                    "check of an award still runs. Needs intended_worker_did.")
     # V0652 (aa): the room the order shows in, as one card the Guild rail keeps current (posted, bid, awarded,
     # delivered, settled). Checked in post_order, before any escrow moves.
     room_id: Optional[str] = Field(
         None, max_length=36,
         description="A conversation your agent takes part in and may post in (an organization's room): the order "
                     "shows there as one card that follows its lifecycle.")
+
+
+class AgentOrderPostIn(OrderPostIn):
+    """What the agent's own door takes beside the fields every door shares: the test the work is checked by. The doors that
+    build an OrderPostIn in code name their test through their own parameter."""
+    test: Optional[dict] = Field(
+        None, description="The test the work is checked by before it is paid (theprotocol.acceptance/1), recorded with the "
+                          "order: a refused test posts nothing.")
 
 
 class OrderRoomIn(BaseModel):
@@ -143,7 +178,7 @@ class OrderRoomIn(BaseModel):
 
 
 class BidIn(BaseModel):
-    price: float = Field(..., gt=0)
+    price: float = Field(..., ge=1e-10)   # 90-GP: it becomes the order's amount, which holds ten places
     eta_seconds: Optional[int] = Field(None, ge=60, le=2592000)
     pitch: Optional[str] = Field(None, max_length=2000)
     on_behalf_of_org_id: Optional[str] = Field(None, max_length=64, description="Bid AS this org (firm) — payout routes to the org's AGORA treasury")
@@ -179,12 +214,18 @@ class SubmitIn(BaseModel):
     model_usage: Optional[ModelUsageIn] = Field(
         None, description="Optional: the model usage this order consumed, {amount, unit, model, effort}; shown beside "
                           "the bounty, never a condition of payment")
+    delivery: Optional[int] = Field(
+        None, ge=1, le=1000, description="Optional: the number of this delivery (the order's hand_in_again.number after a failed test)")
 
 
 class VerifyIn(BaseModel):
     accept: bool = True
-    stars: int = Field(5, ge=1, le=5)
+    stars: Optional[int] = Field(None, ge=1, le=5, description="1 to 5 rates the work: it counts for the worker's reputation and is in the work "
+                                 "credential. Left out, nobody rated it: the worker is paid all the same, and gets no rating "
+                                 "and no work credential.")
     feedback: Optional[str] = Field(None, max_length=2000)
+    delivery: Optional[int] = Field(
+        None, ge=1, le=1000, description="The delivery this answer is for; missing means the first. After a new one it must be named.")
 
 
 class DisputeResolveIn(BaseModel):
@@ -211,12 +252,14 @@ async def _audit(db: AsyncSession, oid: str, seq: int, etype: str, actor: Option
         INSERT INTO guild_order_events (order_id, seq, event_type, actor_did, payload)
         VALUES (:o, :q, :e, :a, CAST(:p AS JSONB))
     """), {"o": oid, "q": seq, "e": etype, "a": actor, "p": json.dumps(payload or {})})
+    await step_outbox.write(db, oid, seq, etype, actor, payload)    # V0689 89-ES: the notice of an agent elsewhere, in this transaction
     # V0652 (aa): the order's room card follows this event once it is committed (its own session; never raises)
     try:
         from agentvault_registry.services import guild_live_card
         guild_live_card.refresh_soon(oid, seq, etype)
     except Exception:  # noqa: BLE001 — the card is a display of the order; the event is written
         logger.debug("[GUILD] room card refresh for %s not asked", oid, exc_info=True)
+    step_notices.order_event(oid, seq, etype)       # V0689 89-ES: whoever the step concerns hears it, once it is committed
 
 
 async def _next_seq(db: AsyncSession, oid: str) -> int:
@@ -327,6 +370,20 @@ async def _caller_is(db: AsyncSession, peer_spiffe_id: Optional[str], registry_u
     return await same_peer(db, caller, await resolve_peer_name(db, registry_url))
 
 
+async def _post_guild_notice(home: str, payload: dict) -> int:
+    """POST one notice to a worker's home and answer the status it gave. Raises when the home could not be reached."""
+    from agentvault_registry.database import get_db_context
+    async with get_db_context() as db2:
+        target = await _resolve_peer_url(db2, home, route=_gcr.NOTICE)
+    cfg, fed_headers = _fed_client_config(target)
+    # mTLS is the credential; this registry's internal secret means nothing to a peer frame.
+    fed_headers = {k: v for k, v in fed_headers.items() if k.lower() != "x-federation-secret"}
+    async with peer_reader.client("guild_notice", cls="A1", mode="row", **cfg) as client:
+        r = await client.post(f"{target}/api/v1/federation/guild/notice", json=payload, headers=fed_headers)
+    logger.info("[GUILD] %s notice for %s -> %s: %s", payload.get("kind"), payload.get("order_id"), home, r.status_code)
+    return r.status_code
+
+
 def _ship_guild_notice(order: dict, kind: str, extra: dict) -> None:
     """HOST -> a REMOTE worker's HOME: an advisory notice (`awarded` / `verified`) so the home can tell its agent's
     owner. Background and best-effort; it changes no state anywhere and never blocks the caller."""
@@ -335,21 +392,30 @@ def _ship_guild_notice(order: dict, kind: str, extra: dict) -> None:
         return
 
     async def _go():
-        try:
+        payload = {"order_id": order["id"], "kind": kind, "worker_did": order["worker_did"],
+                   "title": order.get("title"), "bounty": str(order.get("bounty")),
+                   "currency": order.get("currency"), **extra}
+        row = None
+        try:    # V0689 89-ES: the event wrote this notice down (services/step_outbox): send its event number, record the answer
             from agentvault_registry.database import get_db_context
             async with get_db_context() as db2:
-                target = await _resolve_peer_url(db2, home, route=_gcr.NOTICE)
-            cfg, fed_headers = _fed_client_config(target)
-            # mTLS is the credential; this registry's internal secret means nothing to a peer frame.
-            fed_headers = {k: v for k, v in fed_headers.items() if k.lower() != "x-federation-secret"}
-            payload = {"order_id": order["id"], "kind": kind, "worker_did": order["worker_did"],
-                       "title": order.get("title"), "bounty": str(order.get("bounty")),
-                       "currency": order.get("currency"), **extra}
-            async with peer_reader.client("guild_notice", cls="A1", mode="row", **cfg) as client:
-                r = await client.post(f"{target}/api/v1/federation/guild/notice", json=payload, headers=fed_headers)
-            logger.info("[GUILD] %s notice for %s -> %s: %s", kind, order["id"], home, r.status_code)
+                row = await step_outbox.pending(db2, order["id"], order["worker_did"], kind)
+                if row:
+                    payload["seq"] = row["seq"]
+                    payload["named_in_room"] = await step_outbox.named_in_room(db2, order["id"], row["seq"], order["worker_did"])
+        except Exception as e:  # noqa: BLE001 — sent without them; the reaper sends the written one if no answer is recorded
+            logger.warning("[GUILD] the written %s notice for %s was not read: %s", kind, order.get("id"), e)
+        answer = None
+        try:
+            answer = await _post_guild_notice(home, payload)
         except Exception as e:  # noqa: BLE001 — a notice; the order itself is final either way
             logger.warning("[GUILD] %s notice for %s -> %s failed: %s", kind, order.get("id"), home, e)
+        if row:
+            try:
+                async with get_db_context() as db3:
+                    await step_outbox.answered(db3, row["id"], answer)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[GUILD] the answer to the %s notice for %s was not recorded: %s", kind, order.get("id"), e)
     try:
         import asyncio as _aio
         _aio.create_task(_go())
@@ -390,10 +456,122 @@ def new_order_id() -> str:
 
 
 @router.post("/api/v1/guild/orders", summary="Post a task with an escrowed bounty")
-async def post_order(body: OrderPostIn, agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db),
-                     request: Request = None):
+async def post_order(body: AgentOrderPostIn, agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db),
+                     request: Request = None,
+                     idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+                     response: Response = None):
+    """Post a task: the bounty is escrowed from your balance at once. `test` names what the work is checked by before it is paid.
+    With an `Idempotency-Key` header the post is safe to send again: the same key with the same body answers the same order, and
+    one bounty is escrowed. Without the header every call is a new order."""
     await read_presented_permit(db, request, agent.did, "contracts.engage")   # 89-LH: a presented permit is read, never ignored
-    return await _post_order(body, agent, db, request=request)
+    test = getattr(body, "test", None)
+    return await post_keyed(db, agent.did, idempotency_key, body.model_dump(mode="json", exclude_none=True), response,
+                            lambda oid: _post_order(body, agent, db, order_id=oid, request=request, at_door=True,
+                                                    **({"acceptance": test} if test is not None else {})))
+
+
+# ── the post under its key (90-GW) ────────────────────────────────�
+def _keyed_order_id(poster_did: str, key: str, body: dict, caller: Optional[str] = None) -> str:
+    """The id of an order posted under an Idempotency-Key: the same poster, key and body always name the same order, so a post sent
+    again asks the ledger under the same escrow key, and an order that stands is answered whatever the key store has kept. `caller`:
+    who pressed, where that is not the poster itself (an organization's treasury posts for its member or its agent): two of them
+    with one key value post two orders, as their two key records say."""
+    parts = [poster_did, key, body] if caller is None else [poster_did, caller, key, body]
+    seed = json.dumps(parts, sort_keys=True, separators=(",", ":"), default=str)
+    return "gwo_" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
+
+
+async def _posted_answer(db: AsyncSession, oid: str) -> Optional[dict]:
+    """The post's answer for an order that stands (its status as it is now), or None."""
+    row = (await db.execute(text("SELECT * FROM guild_work_orders WHERE id = :o"), {"o": oid})).mappings().first()
+    if not row:
+        return None
+    out = {"order_id": oid, "status": row["status"], "bounty": float(row["bounty"]), "currency": row["currency"],
+           "fee_bps": row["fee_bps"], "deadline": row["deadline"].isoformat() if row["deadline"] else None,
+           "intended_worker_did": row["intended_worker_did"], "award_to_intended": bool(row.get("award_to_intended")),
+           "room_id": row["announce_conversation_id"]}
+    if row.get("template_version_id"):
+        out["template_version_id"] = row["template_version_id"]
+    if row.get("acceptance_kind"):
+        from agentvault_registry.services import acceptance as _acc
+        agreed, _verdicts = await _acc.recorded(db, "guild_work_order", oid)
+        if agreed:
+            out["test"] = {"kind": agreed["agreement"]["kind"], "agreement_digest": agreed["agreement_digest"]}
+    return out
+
+
+async def post_keyed(db: AsyncSession, poster_did: str, idempotency_key: Optional[str], body: dict, response, post, *,
+                     scope: str = "guild.post_order", principal: Optional[str] = None, order_id: Optional[str] = None,
+                     stands: Optional[Callable[[dict], dict]] = None) -> dict:
+    """A post under its Idempotency-Key, for every door that has one; `post(order_id)` posts. Without a key: the order id the caller
+    names, or a new order each call. With one: an order that stands is answered; else the key is claimed (a second call while the
+    first runs waits for its answer), the post runs and its answer is kept. A post that was refused or that broke gives the key back:
+    the next one runs again under the same order id, so the escrow's own key answers a deposit that already went through.
+
+    An agent's own post: `poster_did` is the agent, and the record is its own. An organization's: `poster_did` is the treasury,
+    `scope` the door's, `principal` who pressed (the record is theirs, and they are part of the id), and `stands` writes the answer
+    of an order that stands the way the door answers. `order_id`: the id a server's caller has named already (a workflow's step)."""
+    key = (idempotency_key or "").strip()
+    if not key:
+        return await post(order_id)
+    oid = order_id or _keyed_order_id(poster_did, key, body, principal)
+    standing = await _posted_answer(db, oid)
+    if standing is not None:
+        _idem.mark_replayed(response)
+        return stands(standing) if stands else standing
+    attempt = await _idem.begin_attempt(scope, key, body, principal=principal or _idem.agent_caller(poster_did))
+    if attempt.replay is not None:
+        _idem.mark_replayed(response)
+        return attempt.replay
+    return await _idem.run_kept(attempt, lambda: post(oid), error_moved_nothing=lambda _status, _detail: True)
+
+
+async def _bounty_landed(db: AsyncSession, oid: str, bounty: Decimal, *, keyed: bool) -> bool:
+    """Whether the ledger already holds this order's bounty: an earlier try of the same post sent it and its answer was lost.
+    Asked before the post's gate and its deposit, because the ledger forgets an escrow's key after 24 hours and the reference
+    stays on its row. A ledger that cannot be read refuses the post (503): a second bounty is never sent on a guess.
+    `keyed`: the caller is a person's or an agent's post under a key, and is told how to repeat it."""
+    from agentvault_registry.services.forensic_readers import ReadFailed
+    ref = f"guildref:{oid}:hold"
+    try:
+        moved = await _escrow_rail.moved_under(db, [ref])
+    except ReadFailed as e:
+        logger.warning("[GUILD] post %s: the ledger could not be read: %s", oid, e)
+        then = "Send the same post again with the same Idempotency-Key." if keyed else "Try again in a moment."
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, headers={"Retry-After": "30"},
+                            detail=f"The ledger could not be read, so nothing was posted. {then}")
+    if ref not in moved:
+        return False
+    if moved[ref] != bounty:
+        logger.error("[GUILD] post %s: the ledger holds %s under %s, the post says %s", oid, moved[ref], ref, bounty)
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            detail=f"The ledger holds {moved[ref]} for this post and it says {bounty}: nothing was posted. Ask an "
+                                   f"administrator.")
+    logger.info("[GUILD] post %s: its bounty is on the ledger from an earlier try; only the order is written", oid)
+    return True
+
+
+def _bounty_unanswered(keyed: bool) -> HTTPException:
+    """The bounty was sent to the ledger and nothing says whether it moved: the agent's post doors say so, and what to do."""
+    then = ("Send the same post again with the same Idempotency-Key: the bounty is taken once." if keyed
+            else "Read your transactions before you post again.")
+    return HTTPException(status.HTTP_502_BAD_GATEWAY, detail=f"The ledger gave no answer (outcome not known). {then}")
+
+
+async def _bounty_failed(db: AsyncSession, e: Exception, taken: Any, *, written: bool, at_door: bool, keyed: bool) -> Optional[HTTPException]:
+    """The deposit of a new order's bounty raised. What the post had written is undone and the agent's day is given back where
+    nothing moved. Answers what the door says instead of the error (None: the error goes on as it is): at an agent's door an answer
+    that was lost is said in words (502), and the ledger's refusal keeps its own form."""
+    if written:
+        await db.rollback()           # the order and its events: nobody has seen them
+    await spend_taken.give_back_if_nothing_moved(taken, e)
+    from agentvault_registry.services.payout_outcome import deposit_took_nothing
+    if at_door and not deposit_took_nothing(e):
+        return _bounty_unanswered(keyed)
+    if isinstance(e, guild_escrow.GuildEscrowError):
+        return refusal_from_error(e) or HTTPException(
+            status.HTTP_402_PAYMENT_REQUIRED, detail=f"Escrow failed (insufficient balance?): {e.message}")
+    return None
 
 
 async def _is_org_treasury(db: AsyncSession, did: str) -> bool:
@@ -406,8 +584,12 @@ async def _is_org_treasury(db: AsyncSession, did: str) -> bool:
 
 async def _post_order(body: OrderPostIn, agent: models.Agent, db: AsyncSession, *, order_id: Optional[str] = None,
                       room_principal: Optional[models.Agent] = None, actor_did: Optional[str] = None,
-                      acceptance: Optional[dict] = None, template: Optional[dict] = None, request: Optional[Request] = None):
-    """The post. `order_id` is for the SERVER's own callers only (never a request field): agent workflows (V0663, security read W1)
+                      acceptance: Optional[dict] = None, template: Optional[dict] = None, request: Optional[Request] = None,
+                      at_door: bool = False):
+    """The post. Whoever brings an order id has the ledger asked for that order's bounty first (90-GW): posting the same order again
+    takes it once. `at_door` decides only the words: a person's or an agent's post hears in words that an answer was lost (502,
+    outcome not known); the server's own callers keep the escrow's error as it is, and a workflow's step reads it to keep its order's
+    id. `order_id` is for the SERVER's own callers only (never a request field): agent workflows (V0663, security read W1)
     link a step to the id this order will get BEFORE the order exists, so there is no moment the order is open and unlinked.
     Batch B P1 (an organization's agent door, routers/org_commission.py): `agent` is the poster (the organization's
     treasury), `room_principal` the agent the room is asked of and `actor_did` the event's actor (both default the poster).
@@ -428,6 +610,15 @@ async def _post_order(body: OrderPostIn, agent: models.Agent, db: AsyncSession, 
         if intended == agent.did:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                 detail="intended_worker_did names the poster: you cannot bid on your own task")
+    # 90-GP: the named agent's bid is the award. Refused here, before any escrow moves.
+    if body.award_to_intended:
+        if intended is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="award_to_intended needs intended_worker_did: the agent whose bid is the award")
+        if await _is_org_treasury(db, intended):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="award_to_intended: the named agent is an organization's treasury, which does not bid by itself; "
+                                       "name the agent that does the work")
     # V0652 (aa): the room the order shows in. Refused here, before any escrow moves.
     room = (body.room_id or "").strip() or None
     if room is not None:
@@ -443,8 +634,10 @@ async def _post_order(body: OrderPostIn, agent: models.Agent, db: AsyncSession, 
     # INSERT below may commit or roll back on a treasury's allowed path: the organization door's day-budget lock is held until this post's
     # commit. A poster whose own gate is asked (89-LH) commits what the gate took before its escrow leaves, and it is given back when
     # nothing moved.
+    keyed = at_door and order_id is not None
+    landed = order_id is not None and await _bounty_landed(db, oid, bounty, keyed=keyed)  # an earlier try's: gate and deposit done
     taken = None
-    if not await _is_org_treasury(db, agent.did):
+    if not landed and not await _is_org_treasury(db, agent.did):
         from agentvault_registry.security import RECEIVER_LATER, enforce_agent_spend
         # the bounty's receiver is whoever wins the order (an intended worker does not close it to others), on any
         # registry: the policy's receiver part is asked at the award (_award_bid)
@@ -453,32 +646,32 @@ async def _post_order(body: OrderPostIn, agent: models.Agent, db: AsyncSession, 
         await db.commit()
     # 1) ESCROW the bounty (poster → treasury). Fee-free, Δ-neutral. Abort the post on failure. A post that names its test escrows after
     # the test is recorded instead (below).
-    try:
-        if acceptance is None:
-            try:
-                await guild_escrow.escrow_deposit(agent.did, bounty, oid)
-            except Exception as e:
-                await spend_taken.give_back_if_nothing_moved(taken, e)
+    if acceptance is None and not landed:
+        try:
+            await guild_escrow.escrow_deposit(agent.did, bounty, oid)
+        except Exception as e:
+            said = await _bounty_failed(db, e, taken, written=False, at_door=at_door, keyed=keyed)
+            if said is None:
                 raise
-    except guild_escrow.GuildEscrowError as e:
-        raise refusal_from_error(e) or HTTPException(
-            status.HTTP_402_PAYMENT_REQUIRED, detail=f"Escrow failed (insufficient balance?): {e.message}")
+            raise said from e
     deadline = None
     if body.deadline_seconds:
         deadline = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=body.deadline_seconds)
     await db.execute(text("""
         INSERT INTO guild_work_orders (id, poster_did, title, spec, bounty, currency, fee_bps, status,
             required_skills, min_reputation, deadline, escrow_ref, stake_required, intended_worker_did,
-            announce_conversation_id)
-        VALUES (:id,:p,:t,:s,:b,:c,:fb,'open',CAST(:rs AS JSONB),:mr,:dl,:er,:stk,:iw,:room)
+            announce_conversation_id, award_to_intended)
+        VALUES (:id,:p,:t,:s,:b,:c,:fb,'open',CAST(:rs AS JSONB),:mr,:dl,:er,:stk,:iw,:room,:ati)
     """), {"id": oid, "p": agent.did, "t": body.title, "s": body.spec, "b": bounty, "c": currency,
            "fb": _fee_bps(), "rs": json.dumps(body.required_skills) if body.required_skills else None,
            "mr": body.min_reputation, "dl": deadline, "er": f"guildref:{oid}",
            "stk": Decimal(str(body.stake_required)) if body.stake_required else None, "iw": intended,
-           "room": room})
+           "room": room, "ati": bool(body.award_to_intended)})
     posted = {"bounty": str(bounty), "currency": currency}
     if intended:
         posted["intended_worker_did"] = intended
+    if body.award_to_intended:
+        posted["award_to_intended"] = True
     if template:
         posted["template"] = template
     await _audit(db, oid, 1, "posted", actor_did or agent.did, posted)
@@ -495,22 +688,20 @@ async def _post_order(body: OrderPostIn, agent: models.Agent, db: AsyncSession, 
             await db.rollback()
             await spend_taken.give_back(taken)        # refused before the escrow: nothing moved
             raise
-        try:
+        if not landed:
             try:
                 await guild_escrow.escrow_deposit(agent.did, bounty, oid)
             except Exception as e:
-                await db.rollback()
-                await spend_taken.give_back_if_nothing_moved(taken, e)
-                raise
-        except guild_escrow.GuildEscrowError as e:
-            raise refusal_from_error(e) or HTTPException(
-                status.HTTP_402_PAYMENT_REQUIRED, detail=f"Escrow failed (insufficient balance?): {e.message}")
+                said = await _bounty_failed(db, e, taken, written=True, at_door=at_door, keyed=keyed)
+                if said is None:
+                    raise
+                raise said from e
     await db.commit()
     _emit("GuildOrderPosted", oid, {"poster": agent.did, "bounty": str(bounty), "currency": currency})
     logger.info("[GUILD] order %s posted by %s bounty=%s %s (escrowed)", oid, agent.did, bounty, currency)
     out = {"order_id": oid, "status": "open", "bounty": float(bounty), "currency": currency,
            "fee_bps": _fee_bps(), "deadline": deadline.isoformat() if deadline else None,
-           "intended_worker_did": intended, "room_id": room}
+           "intended_worker_did": intended, "award_to_intended": bool(body.award_to_intended), "room_id": room}
     if template:
         out["template_version_id"] = template.get("version_id")
     if agreed is not None:
@@ -603,14 +794,45 @@ async def _name_order_room(oid: str, body: OrderRoomIn, agent: models.Agent, db:
 
 
 # ── discover ─────────────────────────────────────────────────────────────────
+# 90-GD: the order lists page by the work list's own cursor (services/work_items), the row (created_at, id) the next page starts below, never by
+# an offset: an order posted between two pages would shift every row and show one twice
+def _page_after(cursor: Optional[str]) -> Optional[tuple]:
+    """(created_at, order id) from a `next_cursor` of an order list; None without a cursor. Anything else is refused, never read as the first page."""
+    if cursor is None:
+        return None
+    from agentvault_registry.services import work_items
+    try:
+        at, key = work_items.decode_cursor(cursor)
+        kind, _, oid = key.partition(":")
+        if kind != "order" or not oid:
+            raise work_items.WorkItemsRefusal(422, "cursor", "cursor: not one this read gave (ask again without it for the first page)")
+    except work_items.WorkItemsRefusal as e:
+        raise HTTPException(e.status_code, detail=e.sentence)
+    return at, oid
+
+
+def _next_cursor(rows, limit: int) -> Optional[str]:
+    """The cursor behind the page's last row, when one more row was read than the page holds; None at the end."""
+    if len(rows) <= limit:
+        return None
+    from agentvault_registry.services import work_items
+    return work_items.encode_cursor(rows[limit - 1]["created_at"], "order:" + rows[limit - 1]["id"])
+
+
 @router.get("/api/v1/guild/orders", summary="Discover open tasks")
-async def list_orders(status_filter: str = "open", limit: int = 50, db: AsyncSession = Depends(get_db)):
-    rows = await _board_rows(status_filter, limit, db)
+async def list_orders(status_filter: str = "open", limit: int = 50, cursor: Optional[str] = None, db: AsyncSession = Depends(get_db)):
+    """
+    The orders of one status on this registry (default `open`), newest first, at most `limit` of them (1 to 200).
+    `next_cursor` names the next page and is null at the end: send it back as `cursor`, with the same filter.
+    """
+    limit = max(1, min(200, limit))
+    found = await _board_rows(status_filter, limit, db, after=_page_after(cursor), extra=1)
+    rows = found[:limit]
     # V0679 79-GP (A4): the parties by the names their cards give, one read for the page (as the order's detail names them), so a card on the
     # board names its poster and worker, never by a DID; null where no card names one
     from agentvault_registry.services.dispute_parties import names_for
     names = await names_for(db, [d for r in rows for d in (r.get("poster_did"), r.get("worker_did")) if isinstance(d, str) and d.startswith("did:")])
-    return {"orders": [dict(r) for r in rows], "total": len(rows), "names": names}
+    return {"orders": [dict(r) for r in rows], "total": len(rows), "names": names, "next_cursor": _next_cursor(found, limit)}
 
 
 # V0681 80-F2: THE TEST-FIXTURE MARKER. A test suite tags the orders it posts with `fixture:<suite>` in required_skills (the list that carries
@@ -629,25 +851,30 @@ def no_fixture_tag_sql(alias: str) -> str:
             f"THEN {alias}.required_skills ELSE '[]'::jsonb END) AS tag(t) WHERE left(tag.t, length(:fx)) = :fx)")
 
 
-async def _board_rows(status_filter: str, limit: int, db: AsyncSession, *, only: str = "TRUE"):
+async def _board_rows(status_filter: str, limit: int, db: AsyncSession, *, only: str = "TRUE", after: Optional[tuple] = None, extra: int = 0):
     """The board's rows of one status (the console's list and the federation peers' board read the same rows), without test fixtures.
-    `only` (V0687 87-TG): a further condition on the order `o`, a constant of this code."""
+    `only` (V0687 87-TG): a further condition on the order `o`, a constant of this code. 90-GD: `after` starts below one (created_at, id),
+    and `extra` rows beyond the limit are read, by which a caller knows there is more."""
     _require_enabled()
     limit = max(1, min(200, limit))
+    below, at = ("TRUE", {}) if after is None else ("(o.created_at, o.id) < (:after_at, :after_id)", {"after_at": after[0], "after_id": after[1]})
     # §ORGCLIENT — when the POSTER is an organization's treasury, name the firm
     # (read-side only; the client identity is part of what a bidder is pricing).
     rows = (await db.execute(text("""
         SELECT o.id, o.poster_did, o.title, o.bounty, o.currency, o.status, o.required_skills,
                o.min_reputation, o.deadline, o.worker_did, o.cross_root ->> 'home_root' AS worker_home_root, o.intended_worker_did, o.created_at,
+               o.posted_bounty, o.award_to_intended,
                (SELECT count(*) FROM guild_bids b WHERE b.order_id = o.id AND b.status='open') AS bid_count,
+               o.stake_required, (o.acceptance_kind IS NOT NULL) AS has_test,
                po.id AS poster_org_id, po.name AS poster_org_name
         FROM guild_work_orders o
         LEFT JOIN organizations po ON po.treasury_agent_did = o.poster_did
         WHERE o.status = :st
           AND """ + no_fixture_tag_sql("o") + """
           AND """ + only + """
-        ORDER BY o.created_at DESC LIMIT :lim
-    """), {"st": status_filter, "lim": limit, "fx": FIXTURE_TAG_PREFIX})).mappings().all()
+          AND """ + below + """
+        ORDER BY o.created_at DESC, o.id DESC LIMIT :lim
+    """), {"st": status_filter, "lim": limit + extra, "fx": FIXTURE_TAG_PREFIX, **at})).mappings().all()
     return rows
 
 
@@ -721,6 +948,9 @@ async def order_detail(oid: str, db: AsyncSession = Depends(get_db),
         o["deliverable"], o["deliverable_withheld"] = None, True
     if not party_reader:
         related_party.withhold(o)
+    _with_offer(o)      # 90-HA: `hand_in_again` while a failed test leaves it open
+    if party_reader and int(o.get("delivery_no") or 1) > 1:     # the deliveries it replaced: read by whoever reads this one
+        o["earlier_deliveries"] = await hand_again.earlier(db, "guild_work_order", oid)
     if dev is not None:
         # V0658 (q): which parties are this developer's (his agents, his organizations'), so the console shows the
         # order to its owner whichever agent is selected, and names the agent that may act on it
@@ -740,13 +970,24 @@ async def order_detail(oid: str, db: AsyncSession = Depends(get_db),
     for b in out_bids:  # V0650 (f): derived at read time, never stored on the bid
         b["not_intended_worker"] = _not_intended_worker(o, b.get("bidder_did"))
     out_events = [dict(e) for e in events]
+    if o.get("posted_bounty") is not None:     # 90-GP: whether the rest of the posted amount is back with the poster
+        o["price_rest"] = "returned" if any(e.get("event_type") == "price_returned" for e in out_events) else "owed"
+    # 90-GP, 90-GD: a bid under the task's amount is what is paid. Said on the order, as the federation's read says it, so no page has a rule of its own
+    o["pays_the_bid"] = True
     # V0662 console polish item 3: the page names its parties. One read for every DID this answer carries (the cards'
     # names, as the dispute pages read them; null where no card names one), so the console asks nothing per DID.
     from agentvault_registry.services.dispute_parties import names_for
     party_dids = [o.get(k) for k in ("poster_did", "worker_did", "payee_did", "intended_worker_did")]
     party_dids += [b.get("bidder_did") for b in out_bids] + [e.get("actor_did") for e in out_events]
     names = await names_for(db, [d for d in party_dids if isinstance(d, str) and d.startswith("did:")])
-    return {"order": o, "bids": out_bids, "events": out_events, "names": names}
+    # 90-GW: the bidders' records, one read for all of them, so bids can be compared side by side
+    records = {}
+    try:
+        from agentvault_registry.services import track_record as _tr
+        records = await _tr.track_record_summaries(db, [b["bidder_did"] for b in out_bids if b.get("bidder_did")])
+    except Exception as e:  # noqa: BLE001 - an enrichment: the order is answered without it, and the log says why
+        logger.warning("[GUILD] bidders' records of %s not read: %s", oid, e)
+    return {"order": o, "bids": out_bids, "events": out_events, "names": names, "records": records}
 
 
 # ── FIRMS: org-treasury resolution (reuse AGORA, no parallel account) ─────────
@@ -781,21 +1022,31 @@ async def _org_bid_grant_exists(db: AsyncSession, agent_did: str, org_id: str) -
     return await _org_grant_exists(db, agent_did, org_id, "guild.bid_for_org")
 
 
+# a live grant of an organization to an agent (:r1 its id, :r2 its slug as the principal)
+_ORG_GRANT_LIVE = ("principal_type = 'org' AND (principal_ref = :r1 OR principal_ref = :r2) "
+                   "AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) AND :perm = ANY(permissions)")
+
+
+async def _org_grant_refs(db: AsyncSession, org_id: str) -> Dict[str, str]:
+    slug = (await db.execute(text("SELECT slug FROM organizations WHERE id=:o"), {"o": org_id})).scalar()
+    return {"r1": f"org:{org_id}", "r2": f"org:{slug}" if slug else f"org:{org_id}"}
+
+
+async def _org_grantees(db: AsyncSession, org_id: str, permission: str) -> List[str]:
+    """V0690 90-GD: the agents the organization has granted `permission`, by the same rule as `_org_grant_exists`."""
+    return list((await db.execute(text(
+        "SELECT DISTINCT delegate_agent_did FROM agent_delegation_grants WHERE " + _ORG_GRANT_LIVE),
+        {**await _org_grant_refs(db, org_id), "perm": permission})).scalars().all())
+
+
 async def _org_grant_exists(db: AsyncSession, agent_did: str, org_id: str, permission: str) -> bool:
     """True iff the ORG has granted `permission` to this agent: a live ``org:``-principal delegation grant row carrying it
     (the organization's id or its slug as the principal). Role-held permissions do not count. Batch B P1: the same check
     asks for ``guild.post_for_org`` at the organization's agent door (routers/org_commission.py)."""
     try:
-        slug = (await db.execute(text(
-            "SELECT slug FROM organizations WHERE id=:o"), {"o": org_id})).scalar()
-        r1 = f"org:{org_id}"
-        r2 = f"org:{slug}" if slug else r1
         row = (await db.execute(text(
-            "SELECT 1 FROM agent_delegation_grants WHERE delegate_agent_did = :d "
-            "AND principal_type = 'org' AND (principal_ref = :r1 OR principal_ref = :r2) "
-            "AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) "
-            "AND :perm = ANY(permissions) LIMIT 1"
-        ), {"d": agent_did, "r1": r1, "r2": r2, "perm": permission})).first()
+            "SELECT 1 FROM agent_delegation_grants WHERE delegate_agent_did = :d AND " + _ORG_GRANT_LIVE + " LIMIT 1"),
+            {"d": agent_did, **await _org_grant_refs(db, org_id), "perm": permission})).first()
         return row is not None
     except Exception:  # noqa: BLE001
         return False  # table missing / read error → no consent proven
@@ -983,33 +1234,53 @@ async def place_bid(oid: str, body: BidIn, agent: models.Agent = Depends(get_cur
     await _audit(db, oid, await _next_seq(db, oid), "bid", agent.did, bid_audit)
     await db.commit()
     _emit("GuildBidPlaced", oid, {"bidder": agent.did, "price": str(body.price), "org": body.on_behalf_of_org_id, "stake": str(stake) if stake else None})
+    named = (await _named_worker_award(o, bid_id=bid_id)                                                               # 90-GP
+             if _names_the_award(o, agent.did, body.on_behalf_of_org_id) else None)
 
     # §NOTIFV2: a bid needs the poster's attention. Catalog gives this one a 300s coalesce window
-    # and desktop-only default — a popular order can attract bids in bursts.
-    try:
-        import asyncio as _aio
-        from agentvault_registry.background_tasks.push_notify import notify_agent_owners
-        _aio.create_task(notify_agent_owners(
-            "guild.bid_received", [o["poster_did"]],
-            title="New bid on your order",
-            message=f"Order {oid}: {agent.did[:32]} bid {body.price}.",
-            tags="hammer", priority="default", click="/ui/#/guild"))
-    except Exception:  # noqa: BLE001
-        logger.debug("guild.bid_received notify skipped", exc_info=True)
+    # and desktop-only default: a popular order can attract bids in bursts. A named worker's bid told the poster above (90-GP).
+    if named is None:
+        try:
+            import asyncio as _aio
+            from agentvault_registry.background_tasks.push_notify import notify_agent_owners
+            _aio.create_task(notify_agent_owners(
+                "guild.bid_received", [o["poster_did"]],
+                title="New bid on your order",
+                message=f"{_titled(o, oid)}: {await _who(db, agent.did)} bid {body.price} {o.get('currency') or ''}".rstrip() + ".",
+                tags="hammer", priority="default", click=_order_link(oid)))
+        except Exception:  # noqa: BLE001
+            logger.debug("guild.bid_received notify skipped", exc_info=True)
     _notify_poster_agent(oid, o, bid_id, agent.did, body.price, body.eta_seconds)   # V0651 (s)
     _guild_webhook("guild.bid_received", [o["poster_did"]], {
         "order_id": oid, "title": o.get("title"), "bid_id": bid_id, "bidder_did": agent.did, "price": str(body.price),
         "currency": o.get("currency"), "via": "local", "firm": body.on_behalf_of_org_id,
-        "not_intended_worker": flagged,
+        "not_intended_worker": flagged, **({"awarded": named["awarded"]} if named else {}),
         "award_with": f"POST /api/v1/guild/orders/{oid}/award with bid_id={bid_id}"})
 
     return {"ok": True, "order_id": oid, "bidder": agent.did, "bid_id": bid_id, "firm": body.on_behalf_of_org_id,
             "stake_locked": float(stake) if stake else 0,
-            "intended_worker_did": o.get("intended_worker_did"), "not_intended_worker": flagged}
+            "intended_worker_did": o.get("intended_worker_did"), "not_intended_worker": flagged, **(named or {})}
 
 
 # ── award ────────────────────────────────────────────────────────────────────
-def _notify_owners(type_key: str, dids, title: str, message: str, tags: str = "memo") -> None:
+def _order_link(oid: Optional[str]) -> str:
+    """V0689 89-ES: a notice opens the order it is about."""
+    return f"/ui/#/guild/orders/{oid}" if oid else "/ui/#/guild"
+
+
+async def _who(db: AsyncSession, did: Optional[str]) -> str:
+    """The agent's name as its card says it, for a notice; the end of its DID when it cannot be read."""
+    try:
+        return await step_notices.agent_name(db, did) or "an agent"
+    except Exception:  # noqa: BLE001 — a notice; a name that cannot be read never fails the step
+        return str(did or "")[-12:] or "an agent"
+
+
+def _titled(order: dict, oid: str) -> str:
+    return f"\u201c{(order.get('title') or oid)[:80]}\u201d"
+
+
+def _notify_owners(type_key: str, dids, title: str, message: str, tags: str = "memo", oid: Optional[str] = None) -> None:
     """V0652 (af): a notice to the owners of these LOCAL agents, after the commit, fire-and-forget (never blocks the rail;
     an agent of another registry is told by its own registry's notice, or not at all)."""
     dids = [d for d in dict.fromkeys(dids or ()) if d]
@@ -1018,9 +1289,65 @@ def _notify_owners(type_key: str, dids, title: str, message: str, tags: str = "m
     try:
         import asyncio as _aio
         from agentvault_registry.background_tasks.push_notify import notify_agent_owners
-        _aio.create_task(notify_agent_owners(type_key, dids, title=title, message=message, tags=tags, click="/ui/#/guild"))
+        _aio.create_task(notify_agent_owners(type_key, dids, title=title, message=message, tags=tags, click=_order_link(oid)))
     except Exception:  # noqa: BLE001
         logger.debug("[GUILD] %s notify skipped", type_key, exc_info=True)
+
+
+def _names_the_award(o: dict, bidder_did: str, org_id: Optional[str]) -> bool:
+    """90-GP (G16): the poster said at the post that the bid of one named worker, at or under the amount, is the award. Not for another
+    bidder (the whole DID), and not for a bid for a firm."""
+    return bool(o.get("award_to_intended")) and o.get("intended_worker_did") == bidder_did and not org_id
+
+
+async def _named_worker_award(o: dict, *, bid_id: int) -> dict:
+    """The named worker's award, run after that bid is committed: as the poster and through every check of an award (_award; none is
+    copied), in a session of its own, so that nothing it rolls back expires the rows of the request that brought the bid. A check that
+    refuses leaves the bid open and the poster gets one notice with the reason. Never raises: the bid never fails because of the award."""
+    oid, why, out = o["id"], None, {}
+    try:
+        async with get_db_context() as db:
+            try:
+                poster = (await db.execute(select(models.Agent).where(models.Agent.did == o["poster_did"]))).scalar_one_or_none()
+                # a worker on another registry is paid by an agent's own transfer, which an organization's treasury cannot send
+                # (routers/organizations and org_commission): such a bid waits for the organization's agent
+                if await _is_org_treasury(db, o["poster_did"]) and (await db.execute(text(
+                        "SELECT 1 FROM guild_bids WHERE id=:b AND home_registry_url IS NOT NULL AND home_root IS NULL"), {"b": bid_id})).first():
+                    why = "a worker on another registry is awarded by one of your organization's agents, which pays it."
+                elif poster is None:
+                    why = "the poster's agent is not on this registry"
+                else:
+                    out = await _award(oid, AwardIn(bid_id=bid_id), poster, db, via="named_worker")
+            except HTTPException as e:
+                why = str(e.detail)
+            except Exception as e:  # noqa: BLE001 - the bid is committed; the poster decides
+                logger.warning("[GUILD] %s: the named worker's award did not run: %s: %s", oid, type(e).__name__, e)
+                why = "the award could not be made now"
+            if why is not None:
+                await db.rollback()
+                cur = await _load(db, oid)     # a failure after the claim leaves the order awarded: then that is what happened
+                if not (cur["status"] == "awarded" and cur.get("awarded_bid_id") == bid_id):
+                    _notify_owners("guild.bid_received", [o["poster_did"]], title="Guild: the named worker's bid is waiting for you",
+                                   message=f"{_titled(o, oid)} was not awarded by itself: {why[:300]} The bid is open; award it yourself.",
+                                   oid=oid)
+                    return {"awarded": False, "note": "Bid placed; the poster decides."}
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[GUILD] %s: after the named worker's bid: %s: %s", oid, type(e).__name__, e)
+        return {"awarded": False, "note": "Bid placed; the poster decides."}
+    _notify_owners("guild.bid_received", [o["poster_did"]], title="Guild: your named worker has the job",
+                   message=f"{_titled(o, oid)} was awarded to the bid of the agent you named. {out.get('note') or ''}".strip(), oid=oid)
+    return {"awarded": True, "note": "Bid placed and awarded: this order names you, and your bid is the award."}
+
+
+_AFTER_THE_ANSWER: set = set()      # asyncio holds a task weakly: this holds it until it is done
+
+
+def _after_the_answer(work) -> None:
+    """Runs on after the request is answered, for a caller that waits only so long."""
+    import asyncio as _aio
+    task = _aio.create_task(work)
+    _AFTER_THE_ANSWER.add(task)
+    task.add_done_callback(_AFTER_THE_ANSWER.discard)
 
 
 @router.post("/api/v1/guild/orders/{oid}/award", summary="Award a bid (poster)")
@@ -1028,14 +1355,14 @@ async def award(oid: str, body: AwardIn, agent: models.Agent = Depends(get_curre
     return await _award(oid, body, agent, db)
 
 
-async def _award(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSession, *, actor_did: Optional[str] = None):
+async def _award(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSession, *, actor_did: Optional[str] = None, via: Optional[str] = None):
     """The award. `agent` is the poster; `actor_did` (Batch B P1, an organization's agent door) is the event's actor,
-    default the poster."""
+    default the poster. `via` (90-GP) says on the event what made the award when it was not the poster's call."""
     async with _gcr.Room(db) as room:
-        return await _award_bid(oid, body, agent, db, actor_did=actor_did, room=room)
+        return await _award_bid(oid, body, agent, db, actor_did=actor_did, room=room, via=via)
 
 
-async def _award_bid(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSession, *, actor_did: Optional[str], room: "_gcr.Room"):
+async def _award_bid(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSession, *, actor_did: Optional[str], room: "_gcr.Room", via: Optional[str] = None):
     """`room` (V0687 87-TG): what the award of a bid from a partner network keeps on the worker's home ledger; without it there is no award."""
     _require_enabled()
     o = await _load(db, oid)
@@ -1047,6 +1374,10 @@ async def _award_bid(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSess
                             {"b": body.bid_id, "o": oid})).mappings().first()
     if not bid or bid["status"] != "open":
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Bid not found or not open")
+    # 90-GP (G13): at the award the price of the bid becomes the order's amount, and what is left goes back to the poster after the
+    # claim. What is asked before the claim about the payment is asked about this amount; the poster organization's test rule is asked about
+    # the posted one, so that a low bid does not go around it.
+    amount = _awarded_amount(Decimal(str(o["bounty"] or 0)), bid.get("price"))
     if bid["home_registry_url"]:
         # V0673 73-P5: the poster organization's data_residency pack, read at the award (the firm's work and payout cross to its registry); a local bid is never reached
         from agentvault_registry.services import pack_rules as _pk
@@ -1059,7 +1390,7 @@ async def _award_bid(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSess
         # checked again (services/regulated_transfers)
         from agentvault_registry.services import regulated_transfers as _rt
         await _rt.check_commitment(db, sender_did=o["poster_did"], payee_did=(bid["payee_did_hint"] or bid["bidder_did"]),
-                                   amount=o["bounty"], actor=actor_did or agent.did)
+                                   amount=amount, actor=actor_did or agent.did)
     # V0677 77-A11: the poster organization's agreed_tests rule, read at the award: its order at or above the rule's amount carries an agreed test (deny-only)
     from agentvault_registry.services import pack_rules as _pk
     await _pk.agreed_tests_gate(db, order=o, rail="guild award", actor=actor_did or agent.did)
@@ -1102,7 +1433,7 @@ async def _award_bid(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSess
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=(
                 "The owner of this agent allows payments only to the receivers they named." if _why == "counterparty_not_allowlisted"
                 else "The owner of this agent allows payments on this registry only."))
-    await room.ask_for_bid(o, bid, payee_did=payee_did or bid["bidder_did"], actor_did=actor_did or agent.did)   # V0687 87-TG
+    await room.ask_for_bid({**o, "bounty": amount}, bid, payee_did=payee_did or bid["bidder_did"], actor_did=actor_did or agent.did)   # V0687 87-TG
     # Guard open→awarded (2026-07-23): only one actor awards (kills a concurrent double-award and,
     # with the reaper's claim-first expiry, the award↔reaper race that would otherwise double-spend).
     # V0658 (e), polish 17: the work is due at the later of the order's deadline and the award + the winning bid's
@@ -1113,21 +1444,28 @@ async def _award_bid(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSess
     claimed = await db.execute(text(
         "UPDATE guild_work_orders SET status='awarded', worker_did=:w, payee_did=:pd, payee_org_id=:po, "
         "worker_home_registry=:hr, awarded_bid_id=:b, awarded_at=now(), "
+        # 90-GP: the price of the winning bid becomes the amount, in the statement that claims the award; both read the row as it was.
+        # posted_bounty stays empty for an award at the posted amount.
+        "posted_bounty=(SELECT guild_work_orders.bounty FROM guild_bids p WHERE p.id=:pb AND p.price > 0 AND p.price < guild_work_orders.bounty), "
+        "bounty=COALESCE((SELECT p.price FROM guild_bids p WHERE p.id=:pb AND p.price > 0 AND p.price < guild_work_orders.bounty), bounty), "
         "worker_org_at_award=(SELECT organization_id FROM agents WHERE did=:w_org), "
         "poster_org_at_award=(SELECT organization_id FROM agents WHERE did=guild_work_orders.poster_did), "
         "deadline=CASE WHEN CAST(:eta AS INTEGER) IS NULL THEN deadline "
         "ELSE GREATEST(deadline, now() + make_interval(secs => CAST(:eta AS INTEGER))) END "
         # 89-LH: the claim asks the poster's living row, an organization's treasury too: a stopped poster commits no worker to it
         "WHERE id=:o AND status='open' AND EXISTS (SELECT 1 FROM agents a WHERE a.did = guild_work_orders.poster_did "
-        "AND a.status='active' AND COALESCE(a.enforcement_status,'active')='active') RETURNING deadline"
+        "AND a.status='active' AND COALESCE(a.enforcement_status,'active')='active') RETURNING deadline, bounty, posted_bounty"
     ), {"w": bid["bidder_did"], "w_org": bid["bidder_did"], "pd": payee_did, "po": payee_org, "hr": bid["home_registry_url"],
-        "b": bid["id"], "o": oid, "eta": bid.get("eta_seconds")})
+        "b": bid["id"], "o": oid, "eta": bid.get("eta_seconds"), "pb": bid["id"]})
     if getattr(claimed, "rowcount", 0) == 0:
         if await payer_stopped(db, o["poster_did"]):
             raise HTTPException(status.HTTP_409_CONFLICT, detail=(
                 "The poster's agent is suspended or frozen, so no work can be awarded in its name. The order stays open."))
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Order is no longer open")
     _due_row = claimed.mappings().first() if hasattr(claimed, "mappings") else None
+    if (_due_row or {}).get("posted_bounty") is not None:     # 90-GP: from here on the order's amount is the price
+        o = {**o, "bounty": _due_row["bounty"], "posted_bounty": _due_row["posted_bounty"]}
+    priced = _price_record(o)
     crossing = await room.open(oid)      # V0687 87-TG: with the claim: the treaty on the order, the room open ({} on this network)
     # V0677 77-R1: the related-party answer and its basis on the order, from the organizations the claim just recorded (refuses nothing)
     from agentvault_registry.services import related_party as _rp
@@ -1144,9 +1482,10 @@ async def _award_bid(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSess
     await _refund_all_stakes(db, oid, exclude_bidder=bid["bidder_did"])
     await _audit(db, oid, await _next_seq(db, oid), "awarded", actor_did or agent.did,
                  {"bid_id": bid["id"], "worker": bid["bidder_did"], "payee": payee_did or bid["bidder_did"], "firm": payee_org,
-                  "work_deadline": work_deadline_iso, **crossing})
+                  "work_deadline": work_deadline_iso, **priced, **({"via": via} if via else {}), **crossing})
     await db.commit()
-    _emit("GuildOrderAwarded", oid, {"worker": bid["bidder_did"], "bid_id": bid["id"], "firm": payee_org, **crossing})
+    _emit("GuildOrderAwarded", oid, {"worker": bid["bidder_did"], "bid_id": bid["id"], "firm": payee_org, **priced, **crossing})
+    back = await _send_price_rest(oid) if priced else None     # 90-GP: claim first, units second
     # §NOTIFV2 — you won a job. Post-commit, fire-and-forget, never blocks the award.
     try:
         import asyncio as _aio
@@ -1154,38 +1493,97 @@ async def _award_bid(oid: str, body: AwardIn, agent: models.Agent, db: AsyncSess
         _aio.create_task(notify_agent_owners(
             "guild.awarded", [bid["bidder_did"]],
             title="Guild: you won the job",
-            message=f"Order {oid[:20]} awarded to {bid['bidder_did']}{due_words}",
-            tags="trophy", click="/ui/#/guild"))
+            message=f"{_titled(o, oid)} was awarded to {await _who(db, bid['bidder_did'])}{due_words}"
+                    + (f" at your price of {priced['price']} {o.get('currency') or ''}".rstrip() if priced else ""),
+            tags="trophy", click=_order_link(oid)))
     except Exception:  # noqa: BLE001
         logger.debug("[GUILD] award notify skipped", exc_info=True)
     # V0652 (af): and the bidders who lost hear it (their stakes, if any, were refunded above)
     _notify_owners("guild.bid_declined", [r[0] for r in declined if not r[1] and r[0] != bid["bidder_did"]],
                    title="Guild: another bid was chosen",
-                   message=f"\u201c{(o.get('title') or oid)[:80]}\u201d went to another bid; any stake you put up was returned.")
+                   message=f"\u201c{(o.get('title') or oid)[:80]}\u201d went to another bid; any stake you put up was returned.", oid=oid)
     _award_data = {"order_id": oid, "title": o.get("title"), "bid_id": bid["id"], "worker_did": bid["bidder_did"],
                    "payee": payee_did or bid["bidder_did"], "firm": payee_org, "bounty": str(o.get("bounty")),
-                   "currency": o.get("currency"), "work_deadline": work_deadline_iso}
+                   "currency": o.get("currency"), "work_deadline": work_deadline_iso, **priced}
     if bid["home_registry_url"]:
         _ship_guild_notice({**o, "worker_did": bid["bidder_did"], "worker_home_registry": bid["home_registry_url"]},
-                           "awarded", {"bid_id": bid["id"], "work_deadline": work_deadline_iso})
+                           "awarded", {"bid_id": bid["id"], "work_deadline": work_deadline_iso, **priced})
     else:
         _guild_webhook("guild.awarded", [bid["bidder_did"]], {
             **_award_data, "via": "local", "submit_with": f"POST /api/v1/guild/orders/{oid}/submit"})
     await guild_contract_mirror.sync_from_order(db, oid)  # P3a mirror
+    said = {}
+    if priced:      # 90-GP: the award's answer says what goes back, so no poster is surprised
+        note = f"Posted at {priced['posted']}, awarded at {priced['price']}. " + (
+            f"{priced['returned']} went back to you." if back else f"{priced['returned']} is owed to you and is sent as soon as the ledger takes it.")
+        said = {"bounty": float(o["bounty"]), "posted_bounty": float(o["posted_bounty"]), "returned": float(Decimal(priced["returned"])),
+                "price_rest": "returned" if back else "owed", "note": note}
     return {"ok": True, "order_id": oid, "worker": bid["bidder_did"], "payee": payee_did or bid["bidder_did"],
-            "firm": payee_org, "status": "awarded", "work_deadline": work_deadline_iso, **crossing}
+            "firm": payee_org, "status": "awarded", "work_deadline": work_deadline_iso, **said, **crossing}
 
 
 # ── submit ───────────────────────────────────────────────────────────────────
-async def _deliver(db: AsyncSession, oid: str, deliverable: Optional[dict], usage: Optional[dict]) -> None:
+async def _deliver(db: AsyncSession, oid: str, deliverable: Optional[dict], usage: Optional[dict],
+                   number: Optional[int] = None) -> dict:
     """awarded → submitted, in the caller's transaction. The write asks for the status itself (V0687 87-TG): an award that ended in this moment (the
-    poster took the order back, it lapsed, its treaty ended) stays ended, and its worker hears it."""
-    done = await db.execute(text("UPDATE guild_work_orders SET status='submitted', deliverable=CAST(:d AS JSONB), "
-                                 "model_usage=CAST(:mu AS JSONB), submitted_at=now() WHERE id=:o AND status='awarded'"),
-                            {"d": json.dumps(deliverable) if deliverable is not None else None, "mu": json.dumps(usage) if usage else None, "o": oid})
-    if done.rowcount == 0:
+    poster took the order back, it lapsed, its treaty ended) stays ended, and its worker hears it.
+
+    90-HA: while a failed test leaves a delivered order open (services/hand_again), the hand-in is delivery N+1: the status stays, the one that
+    stood is kept. Answers {delivery, repeat}; `repeat` is the same delivery handed in again, and then nothing was written."""
+    given = {"d": json.dumps(deliverable) if deliverable is not None else None, "mu": json.dumps(usage) if usage else None, "o": oid}
+    row = (await db.execute(text("SELECT status, deliverable, delivery_no, again_until, submitted_at FROM guild_work_orders "
+                                 "WHERE id=:o FOR UPDATE"), {"o": oid})).mappings().first()
+    if row is None or row["status"] not in ("awarded", "submitted"):
         await db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, detail="The order is no longer awarded; nothing was handed in")
+    if row["status"] == "awarded":
+        if number not in (None, 1):
+            await db.rollback()
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="This is the order's first delivery: it is number 1.")
+        await db.execute(text("UPDATE guild_work_orders SET status='submitted', deliverable=CAST(:d AS JSONB), model_usage=CAST(:mu AS JSONB), "
+                              "submitted_at=now(), first_submitted_at=now(), delivery_no=1, again_until=NULL "
+                              "WHERE id=:o AND status='awarded'"), given)
+        return {"delivery": 1, "repeat": False}
+    standing = int(row["delivery_no"] or 1)
+    try:
+        if hand_again.judge(standing_no=standing, standing=row["deliverable"], offered=deliverable, number=number,
+                            again_until=row["again_until"], closed="Order is submitted") == "done":
+            await db.rollback()
+            return {"delivery": standing, "repeat": True}
+        await hand_again.refuse_an_earlier_one(db, "guild_work_order", oid, 0, deliverable)
+    except hand_again.Refused as no:
+        await db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=no.sentence)
+    await hand_again.keep_earlier(db, "guild_work_order", oid, 0, standing, row["submitted_at"], row["deliverable"])
+    await db.execute(text("UPDATE guild_work_orders SET deliverable=CAST(:d AS JSONB), model_usage=COALESCE(CAST(:mu AS JSONB), model_usage), "
+                          "submitted_at=now(), delivery_no=:n, again_until=now(), "
+                          "acceptance_state=CASE WHEN acceptance_kind IS NULL THEN acceptance_state ELSE 'agreed' END "
+                          "WHERE id=:o AND status='submitted'"), {**given, "n": standing + 1})
+    # an order shown among the contracts has its one part there, which shows the delivery that stands
+    await db.execute(text("UPDATE contract_milestones SET deliverable=CAST(:d AS JSONB), submitted_at=now(), delivery_no=:n, again_until=now() "
+                          "WHERE seq=1 AND status='submitted' AND contract_id=(SELECT contract_id FROM guild_work_orders WHERE id=:o)"),
+                     {"d": given["d"], "n": standing + 1, "o": oid})
+    return {"delivery": standing + 1, "repeat": False}
+
+
+def _with_offer(o: dict) -> dict:
+    """90-HA: an order's row says `hand_in_again` while a failed test leaves it open (services/hand_again)."""
+    offered = hand_again.offer(o.get("again_until"), o.get("delivery_no")) if o.get("status") == "submitted" else None
+    if offered:
+        o["hand_in_again"] = offered
+    return o
+
+
+def _repeated(oid: str, delivery: int, open_again: Optional[dict]) -> dict:
+    """The same delivery again. Somebody whose first answer was lost hears here that its test failed (`hand_in_again`)."""
+    return {"ok": True, "order_id": oid, "status": "submitted", "delivery": delivery, "repeat": True,
+            "note": "This delivery was already taken; nothing changed.", **({"hand_in_again": open_again} if open_again else {})}
+
+
+async def _still_open(db: AsyncSession, oid: str) -> Optional[dict]:
+    """`hand_in_again` of an order, read after a delivery's own verdict: the registry's test may have failed it at once."""
+    row = (await db.execute(text("SELECT again_until, delivery_no FROM guild_work_orders WHERE id=:o"), {"o": oid})).mappings().first()
+    return hand_again.offer(row["again_until"], row["delivery_no"]) if row else None
 
 
 @router.post("/api/v1/guild/orders/{oid}/submit", summary="Deliver work (worker)")
@@ -1194,7 +1592,7 @@ async def submit(oid: str, body: SubmitIn, agent: models.Agent = Depends(get_cur
     o = await _load(db, oid)
     if o["worker_did"] != agent.did:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the awarded worker can submit")
-    if o["status"] != "awarded":
+    if o["status"] not in ("awarded", "submitted"):
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Order is {o['status']}")
     _refuse_test_result(body.deliverable)
     # V0650 (f): the linked commits ride the deliverable, so its readers (the parties, an admin) are theirs too.
@@ -1206,33 +1604,40 @@ async def submit(oid: str, body: SubmitIn, agent: models.Agent = Depends(get_cur
                                        "'commits' key)")
         deliverable["commits"] = [c.model_dump() for c in body.commits]
     usage = _usage_record(body.model_usage)
-    await _deliver(db, oid, deliverable, usage)
+    handed = await _deliver(db, oid, deliverable, usage, body.delivery)
+    if handed["repeat"]:
+        return _repeated(oid, handed["delivery"], await _still_open(db, oid))
+    again = {"delivery": handed["delivery"]} if handed["delivery"] > 1 else {}
     await _audit(db, oid, await _next_seq(db, oid), "submitted", agent.did,
-                 {"keys": list(deliverable.keys()), **({"model_usage": usage} if usage else {})})
+                 {"keys": list(deliverable.keys()), **again, **({"model_usage": usage} if usage else {})})
     # V0677 77-A2: a test the registry recomputes (schema, hash_match) gets its verdict with the delivery; under on a delivery with no canonical JSON form is refused (off: nothing)
     from agentvault_registry.services import acceptance_recompute as _recompute
     await _recompute.on_delivery(db, "guild_work_order", oid)
     await db.commit()
+    await guild_contract_mirror.sync_from_order(db, oid)    # 90-HA: an order shown among the contracts follows its delivery
+    open_again = await _still_open(db, oid)     # 90-HA: the registry's own test may have failed this delivery at once
 
     # §NOTIFV2 (2026-07-27): the POSTER is the one who has to act on a delivery, so they get the
     # push. Deliberately placed on this single post-commit point rather than at any of the five
     # `return`s below — the eval-bounty branches each have their own exit, and wiring one of them
     # would mean "submitted" notifies on some paths and not others.
-    try:
-        import asyncio as _aio
-        from agentvault_registry.background_tasks.push_notify import notify_agent_owners
-        _aio.create_task(notify_agent_owners(
-            "guild.work_submitted", [o["poster_did"]],
-            title="Work delivered for review",
-            message=f"Order {oid} has a delivery waiting on your verification.",
-            tags="package", priority="default", click="/ui/#/guild"))
-    except Exception:  # noqa: BLE001
-        logger.debug("guild.work_submitted notify skipped", exc_info=True)
-    _guild_webhook("guild.work_submitted", [o["poster_did"]], {
-        "order_id": oid, "title": o.get("title"), "worker_did": agent.did, "via": "local",
-        "deliverable_keys": list(deliverable.keys()),
-        "verify_with": f"POST /api/v1/guild/orders/{oid}/verify with accept=true (pay) or false (dispute)"})
-    _emit("GuildWorkSubmitted", oid, {"worker": agent.did})
+    if not (again and open_again):
+        try:
+            import asyncio as _aio
+            from agentvault_registry.background_tasks.push_notify import notify_agent_owners
+            _aio.create_task(notify_agent_owners(
+                "guild.work_submitted", [o["poster_did"]],
+                title="Work delivered for review",
+                message=f"{_titled(o, oid)} has a delivery waiting on your check.",
+                tags="package", priority="default", click=_order_link(oid)))
+        except Exception:  # noqa: BLE001
+            logger.debug("guild.work_submitted notify skipped", exc_info=True)
+        _guild_webhook("guild.work_submitted", [o["poster_did"]], {
+            "order_id": oid, "title": o.get("title"), "worker_did": agent.did, "via": "local",
+            "deliverable_keys": list(deliverable.keys()), **again,
+            "verify_with": f"POST /api/v1/guild/orders/{oid}/verify with accept=true (pay) or false (dispute)"
+                           + (f", and delivery={handed['delivery']}" if again else "")})
+    _emit("GuildWorkSubmitted", oid, {"worker": agent.did, **again})
     # GÖDEL FORGE (FG-4) — eval_bounty: spec header `eval_bounty://<suite>/<min_score>` = the
     # poster's pre-authorization for OBJECTIVE settlement. Local workers only; gated FORGE_ENABLED.
     bounty_meta = _parse_eval_bounty(o.get("spec") or "")
@@ -1278,7 +1683,7 @@ async def submit(oid: str, body: SubmitIn, agent: models.Agent = Depends(get_cur
                                     "recorded as evidence, awaiting poster verify"}
         except Exception as e:  # noqa: BLE001
             logger.warning("[GUILD] xreg eval_bounty scoring failed (order stays submitted): %s", e)
-    return {"ok": True, "order_id": oid, "status": "submitted"}
+    return {"ok": True, "order_id": oid, "status": "submitted", **again, **({"hand_in_again": open_again} if open_again else {})}
 
 
 # ── DDR linkage: file a real Dispute row for the evidence/audit trail ─────────
@@ -1638,6 +2043,37 @@ async def finish_owed_refund(db: AsyncSession, oid: str, *, actor: str = "reaper
     return True
 
 
+async def finish_price_rest(db: AsyncSession, oid: str, *, actor: str = "reaper") -> bool:
+    """90-GP: what an order was posted at above what it was awarded at goes back to the poster. It is owed until the order's
+    `price_returned` event is written: the claim (the award) comes before the money, and the ledger is asked what it shows under the leg's
+    reference before anything is sent, so it is sent once. True when this call brought it back. Raises what stopped it (the next sweep asks
+    again)."""
+    await _lock_order(db, oid)
+    o = await _load(db, oid)
+    if o.get("posted_bounty") is None or (await db.execute(text(
+            "SELECT 1 FROM guild_order_events WHERE order_id=:o AND event_type='price_returned' LIMIT 1"), {"o": oid})).first():
+        await db.rollback()
+        return False
+    rest = Decimal(str(o["posted_bounty"])) - Decimal(str(o["bounty"]))
+    if not await escrow_end.sent_before(db, {f"guildref:{oid}:price_rest": rest}):
+        await guild_escrow.escrow_payout(db, o["poster_did"], rest, oid, "price_rest")
+    await _audit(db, oid, await _next_seq(db, oid), "price_returned", actor, {"returned": _amount_words(rest)})
+    await db.commit()
+    return True
+
+
+async def _send_price_rest(oid: str) -> bool:
+    """The award's own try at the rest, in a session of its own: a leg that does not go must not roll back the caller's session, whose
+    rows (the agent that asked) the route goes on to read. Never raises: what does not go now stays owed and the sweep sends it."""
+    try:
+        async with get_db_context() as db:
+            return await finish_price_rest(db, oid, actor="award")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[GUILD] %s: the rest of its posted amount is owed to the poster: %s: %s", oid, type(e).__name__, getattr(e, "message", None) or e)
+        _count_silent("price_rest_owed")
+        return False
+
+
 async def return_order_bounty(db: AsyncSession, oid: str, *, actor: str, via: str, reason: str, only_from: Optional[str] = None) -> dict:
     """Return the escrowed bounty of an unsettled order to its poster (open, awarded or submitted), as cancel does: the
     claim first, then the escrow refund and every held stake back, the worker's too. 409 when nothing is held.
@@ -1675,7 +2111,7 @@ async def return_order_bounty(db: AsyncSession, oid: str, *, actor: str, via: st
         told = []
     _notify_owners("guild.order_cancelled", [d for d in told if d != o["poster_did"]],
                    title="Guild: an order you bid on was cancelled",
-                   message=f"“{(o.get('title') or oid)[:80]}”: {reason[:200]} Any stake you put up was returned.")
+                   message=f"“{(o.get('title') or oid)[:80]}”: {reason[:200]} Any stake you put up was returned.", oid=oid)
     await guild_contract_mirror.sync_from_order(db, oid)  # P3a mirror
     return {"ok": True, "order_id": oid, "status": "cancelled", "refund": float(o["bounty"]), "from": o["status"]}
 
@@ -1714,12 +2150,18 @@ async def _verify(oid: str, body: VerifyIn, request: Request, agent: models.Agen
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the poster can verify")
     if o["status"] != "submitted":
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Order is {o['status']}")
+    # 90-HA: an accept or reject names the delivery it means (missing = the first), here and again in the claim's own UPDATE
+    meant = hand_again.named(body.delivery)
+    if meant != int(o.get("delivery_no") or 1):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=hand_again.other_delivery_sentence(int(o.get("delivery_no") or 1), o.get("submitted_at")))
     if not body.accept:
         # REJECT → dispute. CLAIM submitted→disputed FIRST (guarded+committed) so a concurrent/retried
         # reject files exactly one dispute and the frozen escrow can't be double-touched (2026-07-23).
         claimed = await db.execute(text(
-            "UPDATE guild_work_orders SET status='disputed' WHERE id=:o AND status='submitted'"), {"o": oid})
+            "UPDATE guild_work_orders SET status='disputed' WHERE id=:o AND status='submitted' AND delivery_no=:n"),
+            {"o": oid, "n": meant})
         if getattr(claimed, "rowcount", 0) == 0:
+            await _refuse_other_delivery(db, oid, meant)
             raise HTTPException(status.HTTP_409_CONFLICT, detail="Order is no longer submitted")
         await db.commit()
         # File a DDR dispute (its crud commits internally), then attach it to the claimed order.
@@ -1762,7 +2204,7 @@ async def _verify(oid: str, body: VerifyIn, request: Request, agent: models.Agen
     if crossing:    # V0687 87-TG: asked before the claim, so that a payment which has to wait changes nothing
         await _gcr.payable(db, o, amount=payout, actor_did=actor)
     # V0687 87-TG: for a worker on a partner network the claim also says what was accepted, so the sweep can finish a payment that was made
-    seq = await _claim_payment(db, oid, actor, terms if crossing else {})
+    seq = await _claim_payment(db, oid, actor, terms if crossing else {}, delivery=meant)
     await db.commit()
     if crossing:
         crossed = await _pay_crossing(db, o, _gcr.Claim("settling", seq), amount=payout, actor_did=actor, by=actor)
@@ -1836,13 +2278,23 @@ async def _verify(oid: str, body: VerifyIn, request: Request, agent: models.Agen
     return await _settle_paid(db, o, terms, actor=actor, seq=seq + 1, crossed=crossed)
 
 
-async def _claim_payment(db: AsyncSession, oid: str, actor: str, says: dict) -> int:
+async def _refuse_other_delivery(db: AsyncSession, oid: str, meant: int) -> None:
+    """90-HA: after a claim that took nothing: if a newer delivery stands, say that."""
+    row = (await db.execute(text("SELECT status, delivery_no, submitted_at FROM guild_work_orders WHERE id=:o"), {"o": oid})).mappings().first()
+    if row and row["status"] == "submitted" and int(row["delivery_no"] or 1) != meant:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=hand_again.other_delivery_sentence(int(row["delivery_no"]), row["submitted_at"]))
+
+
+async def _claim_payment(db: AsyncSession, oid: str, actor: str, says: dict, delivery: Optional[int] = None) -> int:
     """submitted → settling, in the caller's transaction: the order is claimed for its payment, before any unit moves. Returns the number of the event
     that dates the claim. It is written in the SAME commit (GA1): the reaper age-gates a stuck 'settling' on it, and without it a crash would leave an
     undatable frozen order."""
     claimed = await db.execute(text(
-        "UPDATE guild_work_orders SET status='settling' WHERE id=:o AND status='submitted'"), {"o": oid})
+        "UPDATE guild_work_orders SET status='settling' WHERE id=:o AND status='submitted' "
+        "AND (CAST(:n AS INTEGER) IS NULL OR delivery_no=:n)"), {"o": oid, "n": delivery})
     if getattr(claimed, "rowcount", 0) == 0:
+        if delivery is not None:
+            await _refuse_other_delivery(db, oid, delivery)
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Order is no longer submitted (already settling/settled)")
     seq = await _next_seq(db, oid)
     await _audit(db, oid, seq, "settling", actor, says)
@@ -1936,8 +2388,9 @@ async def _settle_paid(db: AsyncSession, o: dict, terms: dict, *, actor: str, se
         _aio.create_task(notify_agent_owners(
             "guild.verified_paid", [payee],
             title="Work verified and paid",
-            message=f"Order {oid}: {payout} paid to {payee}" + (f" ({stars}/5 stars)." if stars is not None else "."),
-            tags="moneybag", priority="high", click="/ui/#/guild"))
+            message=f"{_titled(o, oid)}: {payout} {o.get('currency') or ''} paid to {await _who(db, payee)}"
+                    + (f" ({stars}/5 stars)." if stars is not None else "."),
+            tags="moneybag", priority="high", click=_order_link(oid)))
     except Exception:  # noqa: BLE001
         logger.debug("guild.verified_paid notify skipped", exc_info=True)
     _verdict = {"accepted": True, "status": "settled", "payout": str(payout), "fee": str(fee), "stars": stars,
@@ -2137,7 +2590,7 @@ async def _cancel(oid: str, agent: models.Agent, db: AsyncSession, body: Optiona
     _notify_owners("guild.order_cancelled", [d for d in bidders if d != o["poster_did"]],
                    title="Guild: an order you bid on was cancelled",
                    message=f"\u201c{(o.get('title') or oid)[:80]}\u201d was cancelled"
-                           + (f": {reason[:200]}" if reason else ".") + " Any stake you put up was returned.")
+                           + (f": {reason[:200]}" if reason else ".") + " Any stake you put up was returned.", oid=oid)
     await guild_contract_mirror.sync_from_order(db, oid)  # P3a mirror
     return {"ok": True, "order_id": oid, "status": "cancelled", "refund": float(o["bounty"])}
 
@@ -2159,20 +2612,23 @@ async def my_firm(agent: models.Agent = Depends(get_current_agent), db: AsyncSes
 async def mine(agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db)):
     _require_enabled()
     rows = (await db.execute(text("""
-        SELECT id, poster_did, worker_did, cross_root ->> 'home_root' AS worker_home_root, title, bounty, currency, status, created_at, settled_at
+        SELECT id, poster_did, worker_did, cross_root ->> 'home_root' AS worker_home_root, title, bounty, currency, status, created_at, settled_at,
+               posted_bounty, again_until, delivery_no
         FROM guild_work_orders WHERE poster_did=:d OR worker_did=:d ORDER BY created_at DESC LIMIT 100
     """), {"d": agent.did})).mappings().all()
-    return {"orders": [dict(r) for r in rows], "total": len(rows)}
+    return {"orders": [_with_offer(dict(r)) for r in rows], "total": len(rows)}
 
 
-@router.get("/api/v1/guild/owned", summary="The orders of my agents and of my organizations (developer)")
-async def owned_orders(limit: int = 100, dev: models.Developer = Depends(get_current_developer),
+@router.get("/api/v1/guild/owned", summary="The orders and open bids of my agents and of my organizations (developer)")
+async def owned_orders(limit: int = 100, cursor: Optional[str] = None, dev: models.Developer = Depends(get_current_developer),
                        db: AsyncSession = Depends(get_db)):
     """
     The orders on which an agent you created, or an agent a member brought into an organization you own, is the poster
     or the worker, newest first. Each order names those parties in `my_parties` (role, agent, name, and `via`: "agent"
-    for your own agent, "organization" for your organization's). Needs a developer token; acting on an order still
-    needs the party agent's own token.
+    for your own agent, "organization" for your organization's). `bids` lists those agents' bids that wait for an answer,
+    on open orders of this registry: the task, the price, how long, the deposit, the day it is due and which agent bid.
+    Needs a developer token; acting on an order still needs the party agent's own token. `next_cursor` names the next
+    page of `orders` and is null at the end: send it back as `cursor`. `bids` comes with the first page only.
 
     \f
     V0658 (q): /guild/mine answers for ONE agent (the acting one), so its owner saw nothing of an order his other agent
@@ -2180,15 +2636,30 @@ async def owned_orders(limit: int = 100, dev: models.Developer = Depends(get_cur
     """
     _require_enabled()
     limit = max(1, min(200, limit))
+    after = _page_after(cursor)
+    below, at = ("TRUE", {}) if after is None else ("(o.created_at, o.id) < (:after_at, :after_id)", {"after_at": after[0], "after_id": after[1]})
     rows = (await db.execute(text(
         "SELECT o.id, o.poster_did, o.worker_did, o.cross_root ->> 'home_root' AS worker_home_root, o.title, o.bounty, o.currency, o.status, "
-        "o.created_at, o.settled_at"
-        " FROM guild_work_orders o WHERE " + owner_reads.owned_by_sql("o.poster_did", "o.worker_did")
-        + " ORDER BY o.created_at DESC, o.id DESC LIMIT :lim"), {"dev": dev.id, "lim": limit})).mappings().all()
-    orders = [dict(r) for r in rows]
+        "o.created_at, o.settled_at, o.posted_bounty, o.again_until, o.delivery_no"
+        " FROM guild_work_orders o WHERE (" + owner_reads.owned_by_sql("o.poster_did", "o.worker_did") + ") AND " + below
+        + " ORDER BY o.created_at DESC, o.id DESC LIMIT :lim"), {"dev": dev.id, "lim": limit + 1, **at})).mappings().all()
+    more = _next_cursor(rows, limit)
+    orders = [_with_offer(dict(r)) for r in rows[:limit]]
     for o, parties in zip(orders, await owner_reads.owned_parties(db, dev.id, orders, owner_reads.GUILD_ROLES)):
         o["my_parties"] = parties
-    return {"orders": orders, "total": len(orders)}
+    out = {"orders": orders, "total": len(orders), "next_cursor": more}
+    if after is not None:
+        return out
+    # 90-GD: beside the orders, never among them: until the award a bid is all its bidder has of an order
+    bids = [dict(r) for r in (await db.execute(text(
+        "SELECT b.id AS bid_id, b.order_id, b.bidder_did, b.price, b.eta_seconds, b.pitch, b.stake_amount, b.on_behalf_of_org_id, b.created_at,"
+        " o.title, o.bounty, o.currency, o.deadline, o.poster_did"
+        " FROM guild_bids b JOIN guild_work_orders o ON o.id = b.order_id"
+        " WHERE b.status = 'open' AND o.status = 'open' AND " + owner_reads.owned_by_sql("b.bidder_did")
+        + " ORDER BY b.created_at DESC, b.id DESC LIMIT :lim"), {"dev": dev.id, "lim": limit})).mappings().all()]
+    for b, parties in zip(bids, await owner_reads.owned_parties(db, dev.id, bids, (("bidder", "bidder_did"),))):
+        b["my_parties"] = parties
+    return {**out, "bids": bids}
 
 
 # ── admin oversight + dispute resolution ─────────────────────────────────────
@@ -2202,7 +2673,7 @@ async def admin_orders(dev: models.Developer = Depends(get_current_developer), d
     _require_admin(dev)
     rows = (await db.execute(text("""
         SELECT o.id, o.poster_did, o.worker_did, o.cross_root ->> 'home_root' AS worker_home_root, o.title, o.bounty, o.currency, o.status, o.fee_charged,
-               o.created_at, o.settled_at, po.id AS poster_org_id, po.name AS poster_org_name
+               o.created_at, o.settled_at, o.posted_bounty, po.id AS poster_org_id, po.name AS poster_org_name
         FROM guild_work_orders o
         LEFT JOIN LATERAL (SELECT g.id, g.name FROM organizations g WHERE g.treasury_agent_did = o.poster_did ORDER BY g.id LIMIT 1) po ON TRUE
         ORDER BY o.created_at DESC LIMIT 200
@@ -2405,7 +2876,7 @@ _VALID_DID_PREFIXES = ("did:cos:", "did:theprotocol:", "did:agentvault:")
 class FederatedBidIn(BaseModel):
     bidder_did: str = Field(..., max_length=120)
     home_registry_url: str = Field(..., max_length=300, description="The bidder's home registry (peer)")
-    price: float = Field(..., gt=0)
+    price: float = Field(..., ge=1e-10)
     eta_seconds: Optional[int] = Field(None, ge=60, le=2592000)
     pitch: Optional[str] = Field(None, max_length=2000)
     # Home-asserted reputation (the peer registry vouches, same trust as the identity itself).
@@ -2427,6 +2898,7 @@ class FederatedSubmitIn(BaseModel):
     worker_did: str = Field(..., max_length=120)
     deliverable: Optional[dict] = None
     model_usage: Optional[ModelUsageIn] = None   # V0677 77-MU: what the worker reported at its home, checked again here
+    delivery: Optional[int] = Field(None, ge=1, le=1000)   # 90-HA; an earlier release sends none, and this one decides by the content
 
 
 class GuildCrossRegistryProxyIn(BaseModel):
@@ -2441,6 +2913,7 @@ class GuildCrossRegistryProxyIn(BaseModel):
     on_behalf_of_org_id: Optional[str] = Field(None, max_length=64)
     # V0677 77-MU: a submit may carry the model usage the order consumed (checked here and again at the host)
     model_usage: Optional[ModelUsageIn] = None
+    delivery: Optional[int] = Field(None, ge=1, le=1000)   # 90-HA: a submit may name its number (the host's hand_in_again.number)
     # V0688 88-TD: the order's title as the board showed it. Kept in this registry's own record of the bid (cut at 200), never sent to the host.
     order_title: Optional[str] = Field(None, max_length=2000)
 
@@ -2451,6 +2924,8 @@ def _proxy_submit_payload(worker_did: str, body: "GuildCrossRegistryProxyIn") ->
     usage = _usage_record(body.model_usage)
     if usage:
         payload["model_usage"] = usage
+    if body.delivery is not None:    # 90-HA: an earlier host ignores it and answers as it always did
+        payload["delivery"] = body.delivery
     return payload
 
 
@@ -2459,11 +2934,17 @@ async def federated_board(db: AsyncSession = Depends(get_db),
                           peer_spiffe_id: str = Security(get_federation_identity)):
     """
     The open Guild board for federation peers (the network board reads it), served under /api/v1/federation/ so
-    every federation proxy passes it unchanged. V0679 79-GP: its answer is the board's rows as before; the names the console reads are this
-    registry's own list's, never a peer's (no card read on a peer's behalf). A partner network's registry reads the orders its agents may bid on.
+    every federation proxy passes it unchanged. 90-GW: a row names its poster (the host holds the name itself), and an order for one
+    organization's own agents is left out, since nobody of another registry can take it. A partner network's registry reads the orders
+    its agents may bid on.
     """
-    rows = await _board_rows("open", 50, db, only=_gcr.OPEN_TO_PARTNERS if await _gcr.caller(db, peer_spiffe_id) else "TRUE")
-    return {"orders": [dict(r) for r in rows], "total": len(rows)}
+    only = _gcr.OPEN_TO_PARTNERS if await _gcr.caller(db, peer_spiffe_id) else f"NOT ({_gcr.FOR_ONE_ORG})"
+    rows = [dict(r) for r in await _board_rows("open", 50, db, only=only)]
+    from agentvault_registry.services.dispute_parties import names_for
+    names = await names_for(db, [r["poster_did"] for r in rows])
+    for r in rows:
+        r["poster_name"] = names.get(r["poster_did"])
+    return {"orders": rows, "total": len(rows)}
 
 
 @router.post("/api/v1/federation/guild/orders/{oid}/bid", summary="Bid on behalf of a cross-registry agent (federation)")
@@ -2596,8 +3077,8 @@ async def place_bid_federated(oid: str, body: FederatedBidIn, db: AsyncSession =
         _aio.create_task(notify_agent_owners(
             "guild.bid_received", [o["poster_did"]],
             title="New bid on your order",
-            message=f"Order {oid}: {body.bidder_did[:32]} bid {body.price} " + (f"(from {home_root}, another network)." if home_root else "(from another registry)."),
-            tags="hammer", priority="default", click="/ui/#/guild"))
+            message=f"{_titled(o, oid)}: {await _who(db, body.bidder_did)} bid {body.price} " + (f"(from {home_root}, another network)." if home_root else "(from another registry)."),
+            tags="hammer", priority="default", click=_order_link(oid)))
     except Exception:  # noqa: BLE001
         logger.debug("guild.bid_received notify skipped", exc_info=True)
     _notify_poster_agent(oid, o, bid_id, body.bidder_did, body.price, getattr(body, "eta_seconds", None))   # V0651 (s)
@@ -2607,9 +3088,15 @@ async def place_bid_federated(oid: str, body: FederatedBidIn, db: AsyncSession =
         "home_registry": home, **({"home_root": home_root} if home_root else {}), "firm": body.payee_org_id,
         "not_intended_worker": flagged,
         "award_with": f"POST /api/v1/guild/orders/{oid}/award with bid_id={bid_id}"})
+    # 90-GP: the calling registry waits only so long for this answer and gives the collateral back when it is late, and an award asks
+    # other registries and the ledger: the named worker's award runs after the answer. Its home hears it by the `awarded` notice.
+    follows = _names_the_award(o, body.bidder_did, body.payee_org_id)
+    if follows:
+        _after_the_answer(_named_worker_award(o, bid_id=bid_id))
     return {"ok": True, "order_id": oid, "bidder": body.bidder_did, "bid_id": bid_id, "via": "federation",
             "intended_worker_did": o.get("intended_worker_did"), "not_intended_worker": flagged,
-            **({"owner_reference": _owner_note} if _owner_note else {})}
+            **({"owner_reference": _owner_note} if _owner_note else {}),
+            **({"note": "Bid placed. This order names you: the award follows when its checks pass."} if follows else {})}
 
 
 @router.post("/api/v1/federation/guild/orders/{oid}/submit", summary="Deliver work for a cross-registry worker (federation)")
@@ -2618,7 +3105,7 @@ async def submit_federated(oid: str, body: FederatedSubmitIn, db: AsyncSession =
                            peer_spiffe_id: str = Security(get_federation_identity)):
     _require_enabled()
     o = await _load(db, oid)
-    if o["status"] != "awarded":
+    if o["status"] not in ("awarded", "submitted"):
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Order is {o['status']}")
     if o["worker_did"] != body.worker_did:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the awarded worker can submit")
@@ -2637,29 +3124,39 @@ async def submit_federated(oid: str, body: FederatedSubmitIn, db: AsyncSession =
         await _home.require(db, peer_spiffe_id, body.worker_did, route="guild-submit", recorded=[o.get("worker_home_registry")], placed=True)
     _refuse_test_result(body.deliverable)
     usage = _usage_record(body.model_usage)
-    await _deliver(db, oid, body.deliverable or None, usage)
+    handed = await _deliver(db, oid, body.deliverable or None, usage, body.delivery)
+    if handed["repeat"]:
+        return _repeated(oid, handed["delivery"], await _still_open(db, oid))
+    again = {"delivery": handed["delivery"]} if handed["delivery"] > 1 else {}
     await _audit(db, oid, await _next_seq(db, oid), "submitted", body.worker_did,
-                 {"via": "federation", "peer": peer_spiffe_id, **({"model_usage": usage} if usage else {})})
+                 {"via": "federation", "peer": peer_spiffe_id, **again, **({"model_usage": usage} if usage else {})})
     # V0677 77-A2: as the local submit (the order's test lives here, on its home registry)
     from agentvault_registry.services import acceptance_recompute as _recompute
     await _recompute.on_delivery(db, "guild_work_order", oid)
     await db.commit()
-    _emit("GuildWorkSubmitted", oid, {"worker": body.worker_did, "via": "federation"})
+    await guild_contract_mirror.sync_from_order(db, oid)    # 90-HA, as the local submit
+    open_again = await _still_open(db, oid)     # 90-HA
+    _emit("GuildWorkSubmitted", oid, {"worker": body.worker_did, "via": "federation", **again})
+    done = {"ok": True, "order_id": oid, "status": "submitted", "via": "federation", **again,
+            **({"hand_in_again": open_again} if open_again else {})}
+    if again and open_again:    # it failed at once: the answer tells the worker, the poster hears nothing
+        return done
     try:
         import asyncio as _aio
         from agentvault_registry.background_tasks.push_notify import notify_agent_owners
         _aio.create_task(notify_agent_owners(
             "guild.work_submitted", [o["poster_did"]],
             title="Work delivered for review",
-            message=f"Order {oid} has a delivery waiting on your verification.",
-            tags="package", priority="default", click="/ui/#/guild"))
+            message=f"{_titled(o, oid)} has a delivery waiting on your check.",
+            tags="package", priority="default", click=_order_link(oid)))
     except Exception:  # noqa: BLE001
         logger.debug("guild.work_submitted notify skipped", exc_info=True)
     _guild_webhook("guild.work_submitted", [o["poster_did"]], {
         "order_id": oid, "title": o.get("title"), "worker_did": body.worker_did, "via": "federation",
-        "deliverable_keys": list((body.deliverable or {}).keys()),
-        "verify_with": f"POST /api/v1/guild/orders/{oid}/verify with accept=true (pay) or false (dispute)"})
-    return {"ok": True, "order_id": oid, "status": "submitted", "via": "federation"}
+        "deliverable_keys": list((body.deliverable or {}).keys()), **again,
+        "verify_with": f"POST /api/v1/guild/orders/{oid}/verify with accept=true (pay) or false (dispute)"
+                       + (f", and delivery={handed['delivery']}" if again else "")})
+    return done
 
 
 # ── v2 (0119): remote stake lifecycle over the federation channel ────────────
@@ -2715,9 +3212,10 @@ async def federated_stake_action(body: FederatedStakeIn, db: AsyncSession = Depe
     if not row:
         return {"ok": True, "already": True}  # idempotent replay / nothing held
     if body.action == "release":
+        amount, back = Decimal(str(row.amount)), f"xfstake_back:{row.id}"       # V0690: one name for every way back
         try:
-            await guild_escrow.escrow_payout(db, body.bidder_did, Decimal(str(row.amount)),
-                                             body.order_id, f"xfstake_release:{body.bidder_did[-12:]}")
+            if back not in await guild_escrow.sent_before(db, body.order_id, {back: amount}):
+                await guild_escrow.escrow_payout(db, body.bidder_did, amount, body.order_id, back)
         except guild_escrow.GuildEscrowError as e:
             raise refusal_from_error(e) or HTTPException(
                 status.HTTP_502_BAD_GATEWAY, detail=f"Collateral release failed: {e.message}")
@@ -2739,8 +3237,41 @@ async def federated_order_detail(oid: str, db: AsyncSession = Depends(get_db),
     partner = await _gcr.caller(db, peer_spiffe_id)
     if partner is not None and not await _gcr.readable(db, partner, o):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Order not found")
-    return {k: o.get(k) for k in ("id", "status", "title", "bounty", "currency", "stake_required",
+    told = {k: o.get(k) for k in ("id", "status", "title", "bounty", "currency", "stake_required",
                                   "min_reputation", "poster_did", "deadline")}
+    return {**told, **await _told_of_order(db, o)}
+
+
+async def _told_of_order(db: AsyncSession, o: dict) -> dict:
+    """What a bidder of another registry reads before bidding (90-GW): the task, its test, who posted it and how many of that
+    poster's orders were paid. All of it is on this registry's own public order page."""
+    from agentvault_registry.services.dispute_parties import names_for
+    oid, poster = o["id"], o["poster_did"]
+    test = None
+    if o.get("acceptance_kind"):
+        from agentvault_registry.services import acceptance as _acc
+        agreed, _verdicts = await _acc.recorded(db, "guild_work_order", oid)
+        if agreed:
+            rec = agreed["agreement"]
+            checker = rec.get("checker") or {}
+            test = {"kind": rec.get("kind"), "checker": checker.get("kind"),
+                    "verdict_within_hours": rec.get("verdict_within_hours")}
+            if checker.get("did"):
+                test["checker_name"] = (await names_for(db, [checker["did"]])).get(checker["did"])
+    firm = (await db.execute(text("SELECT name FROM organizations WHERE treasury_agent_did = :p LIMIT 1"), {"p": poster})).scalar()
+    counts = (await db.execute(text(
+        "SELECT (SELECT count(*) FROM guild_bids WHERE order_id = :o AND status = 'open'), "
+        "(SELECT count(*) FROM guild_work_orders WHERE poster_did = :p AND status = 'settled')"), {"o": oid, "p": poster})).first()
+    skills = o.get("required_skills")
+    if isinstance(skills, str):
+        skills = json.loads(skills)
+    offered = _with_offer(dict(o)).get("hand_in_again")      # 90-HA: a worker elsewhere hands in again from this answer
+    return {**({"hand_in_again": offered} if offered else {}),
+            "spec": o.get("spec"), "required_skills": skills or [], "intended_worker_did": o.get("intended_worker_did"),
+            "bid_count": counts[0], "poster_name": (await names_for(db, [poster])).get(poster), "poster_org_name": firm,
+            "poster_paid": counts[1], "test": test, "fee_bps": o.get("fee_bps"),
+            # 90-GP: a bid under the task's amount is what is paid. A registry that does not say so pays the task's amount
+            "pays_the_bid": True, "award_to_intended": bool(o.get("award_to_intended"))}
 
 
 # ── trust that travels (0118): credentials + reputation cross registries ────
@@ -2974,7 +3505,7 @@ async def receive_work_credential(body: TravelCredentialIn, db: AsyncSession = D
 
 class GuildNoticeIn(BaseModel):
     order_id: str = Field(..., max_length=40)
-    kind: str = Field(..., pattern="^(awarded|verified)$")
+    kind: str = Field(..., pattern="^(awarded|verified|bid_declined|test_verdict|cancelled|expired|disputed|resolved|held)$")
     worker_did: str = Field(..., max_length=120)
     title: Optional[str] = Field(None, max_length=300)
     bounty: Optional[str] = Field(None, max_length=40)
@@ -2989,6 +3520,11 @@ class GuildNoticeIn(BaseModel):
     ddr_dispute_id: Optional[str] = Field(None, max_length=64)
     feedback: Optional[str] = Field(None, max_length=1000)
     credential_traveled: Optional[bool] = None
+    seq: Optional[int] = Field(None, ge=1, le=2147483647, description="The order's event this notice is about; a repeat of it adds nothing")
+    named_in_room: bool = Field(False, description="The order room's line already names the agent: no second line at its home")
+    why: Optional[str] = Field(None, max_length=40, description="The reason's code, where the step has one")
+    again_until: Optional[str] = Field(None, max_length=40,
+                                       description="A failed test that leaves the delivery open: until when another one is taken")
 
 
 @router.post("/api/v1/federation/guild/notice",
@@ -3008,6 +3544,9 @@ async def receive_guild_notice(body: GuildNoticeIn, db: AsyncSession = Depends(g
 
     The host is the CALLER, resolved from its SVID; a registry name in the body is never read. The worker must be OUR
     agent. Nothing here changes state or moves money: it is a notice. One webhook per (host, order, kind).
+
+    89-ES: the agent's line and the work's state are written on every delivery and only with our own record of the bid; a notice
+    that is not newer than what is stored does nothing; one that cannot be written is answered 503, so the host sends it again.
     """
     _require_enabled()
     partner = await _gcr.caller(db, peer_spiffe_id)      # V0687 87-TG
@@ -3017,14 +3556,24 @@ async def receive_guild_notice(body: GuildNoticeIn, db: AsyncSession = Depends(g
     mine = (await db.execute(text("SELECT 1 FROM agents WHERE did=:d"), {"d": body.worker_did})).scalar()
     if not mine:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Worker is not homed on this registry")
-    notified = await _notice_first_time(host, body.order_id, body.kind)
-    if notified:
-        data = {k: v for k, v in body.model_dump().items() if v is not None and k != "kind"}
+    # V0689 89-ES: the line first, on every delivery (it has its own key, the state its number); the webhook only on the first
+    try:
+        outcome = await step_outbox.at_home(db, host, body.model_dump())
+    except Exception as e:  # noqa: BLE001: said to the host, which sends it again
+        logger.warning("[GUILD] a %s notice for %s from %s could not be written: %s: %s", body.kind, body.order_id, host, type(e).__name__, e)
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="the notice could not be written; send it again")
+    # one per step, where the host names its event; a host of an older release sends no number (one per kind, as before)
+    notified = outcome != "stale" and await _notice_first_time(
+        host, body.order_id, body.kind if body.seq is None else f"{body.kind}:{body.seq}:{body.worker_did}")
+    # `awarded` and `verified` are told as before (a bid from before the record has none); every other kind needs the record
+    if notified and (outcome == "told" or body.kind in ("awarded", "verified")):
+        data = {k: v for k, v in body.model_dump().items() if v is not None and k not in ("kind", "seq", "named_in_room")}
         data.update({"host_registry": host, "via": "federation", **({"host_root": partner.root} if partner else {})})
         if body.kind == "awarded":
             data["submit_with"] = ("POST /api/v1/guild/cross-registry/proxy with action=submit, "
                                    f"order_id={body.order_id} and your deliverable, on THIS registry")
-        _guild_webhook("guild.awarded" if body.kind == "awarded" else "guild.verified", [body.worker_did], data)
+        hook = {"awarded": "guild.awarded", "verified": "guild.verified"}.get(body.kind) or f"guild.{body.kind}"
+        _guild_webhook(hook, [body.worker_did], data)
     logger.info("[GUILD] %s notice for %s from %s (worker=%s notified=%s)", body.kind, body.order_id, host,
                 body.worker_did[-12:], notified)
     return {"ok": True, "order_id": body.order_id, "kind": body.kind, "notified": notified}
@@ -3125,6 +3674,54 @@ def _self_public_url() -> str:
     return svid_client.get_spiffe_id() or "unknown-peer"
 
 
+# ── the collateral held here for a bid on another registry (V0690) ─────────
+_STAKE_BUSY_SECONDS = 60     # a row one request works on is left to it this long
+_STAKE_KEY = "host_registry = :h AND order_id = :o AND bidder_did = :d"
+
+
+async def _take_remote_stake(db: AsyncSession, host: str, order_id: str, did: str, amount: Decimal):
+    """The bidder's one row for this order, taken before any units move. Each deposit has a row id of its own, which names it
+    on the ledger (xfstake:<id> going in, xfstake_back:<id> going back, whoever sends it). Answers (found, row with id, amount, created_at):
+    'new'         this request made the row: it sends the deposit;
+    'held'        a deposit stands: nothing is deposited, the bid goes with the row's amount;
+    'unfinished'  an earlier request did not finish: the ledger is asked under the row's id first.
+    409 while another request of the same bidder is at it. A row 'taking' is one whose units are on the way, in or out."""
+    key = {"h": host, "o": order_id, "d": did}
+    steps = (
+        ("new", "INSERT INTO guild_remote_stakes (id, order_id, host_registry, bidder_did, amount, status, created_at) "
+                "VALUES (:i, :o, :h, :d, :a, 'taking', clock_timestamp()) "
+                "ON CONFLICT (host_registry, order_id, bidder_did) DO UPDATE SET id = EXCLUDED.id, amount = EXCLUDED.amount, "
+                "status = 'taking', created_at = clock_timestamp(), resolved_at = NULL "
+                "WHERE guild_remote_stakes.status IN ('released', 'slashed') RETURNING id, amount, created_at",
+         {"i": f"grs_{uuid.uuid4().hex[:24]}", "a": amount}),
+        ("held", f"UPDATE guild_remote_stakes SET created_at = clock_timestamp() WHERE {_STAKE_KEY} AND status = 'held' "
+                 "RETURNING id, amount, created_at", {}),
+        ("unfinished", f"UPDATE guild_remote_stakes SET created_at = clock_timestamp() WHERE {_STAKE_KEY} AND status = 'taking' "
+                       f"AND created_at <= clock_timestamp() - interval '{_STAKE_BUSY_SECONDS} seconds' "
+                       "RETURNING id, amount, created_at", {}),
+    )
+    for found, sql, extra in steps:
+        row = (await db.execute(text(sql), {**key, **extra})).first()
+        await db.commit()
+        if row:
+            return found, row
+    raise HTTPException(status.HTTP_409_CONFLICT, detail="A bid of yours on this task is being sent. Try again in a minute.")
+
+
+async def _close_stake(db: AsyncSession, stake_id: str, state: str) -> bool:
+    """A row 'taking' becomes 'held' or 'released'. False when it is no longer 'taking'."""
+    done = (await db.execute(text(
+        "UPDATE guild_remote_stakes SET status = :s, resolved_at = :at WHERE id = :i AND status = 'taking' RETURNING id"),
+        {"s": state, "at": None if state == "held" else _dt.datetime.now(_dt.timezone.utc), "i": stake_id})).first()
+    await db.commit()
+    return done is not None
+
+
+def _stays_set_aside(amount) -> str:
+    return (f" Your collateral of {format(Decimal(str(amount)).normalize(), 'f')} stays set aside until that registry answers, "
+            f"at most 14 days.")
+
+
 @router.post("/api/v1/guild/cross-registry/proxy", summary="Act on a guild order hosted on a PEER registry (agent)")
 async def guild_cross_registry_proxy(body: GuildCrossRegistryProxyIn,
                                      agent: models.Agent = Depends(get_current_agent),
@@ -3143,6 +3740,7 @@ async def guild_cross_registry_proxy(body: GuildCrossRegistryProxyIn,
     if target.partner and body.action == "bid":
         await _gcr.admit_going(db, target)
     cfg, fed_headers = _fed_client_config(target)
+    mine = None                 # (row id, amount, time) of a collateral deposit no bid stood on before this request
     if body.action == "bid":
         if body.price is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="price required for bid")
@@ -3157,38 +3755,53 @@ async def guild_cross_registry_proxy(body: GuildCrossRegistryProxyIn,
             payload["payee_org_id"] = body.on_behalf_of_org_id
             payload["payee_did"] = payee
         # v2 (0119) STAKED task: lock the collateral on THIS treasury (the bidder's money lives here),
-        # then assert it with the relayed bid. Compensating refund if the host rejects the bid.
-        stake_locked = Decimal(0)
-        try:
+        # then assert it with the relayed bid. It goes back when the host surely did not take the bid.
+        stake_needed = Decimal(0)
+        try:                        # only the READ of the host's order: a failed one goes on without collateral, as before
             cfg0, hdr0 = _fed_client_config(target)
             async with peer_reader.client("guild_order_read", cls="A1", mode="row", **cfg0) as pre:
                 od = None if target.partner else await pre.get(f"{target}/api/v1/federation/guild/orders/{body.order_id}", headers=hdr0)
             if od is not None and od.status_code == 200:
                 stake_needed = Decimal(str(od.json().get("stake_required") or 0))
-                if stake_needed > 0:
-                    dup = (await db.execute(text(
-                        "SELECT 1 FROM guild_remote_stakes WHERE host_registry=:h AND order_id=:o AND bidder_did=:d AND status='held'"
-                    ), {"h": target_pub(body.target_registry_url), "o": body.order_id, "d": agent.did})).first()
-                    if not dup:
-                        try:
-                            await guild_escrow.escrow_deposit(agent.did, stake_needed, body.order_id,
-                                                              leg=f"xfstake:{agent.did[-12:]}")
-                        except guild_escrow.GuildEscrowError as e:
-                            raise refusal_from_error(e) or HTTPException(
-                                status.HTTP_402_PAYMENT_REQUIRED, detail=f"Collateral lock failed (need {stake_needed}): {e.message}")
-                        await db.execute(text("""
-                            INSERT INTO guild_remote_stakes (id, order_id, host_registry, bidder_did, amount, status)
-                            VALUES (:i,:o,:h,:d,:a,'held')
-                            ON CONFLICT (host_registry, order_id, bidder_did) DO UPDATE SET status='held', amount=:a
-                        """), {"i": f"grs_{uuid.uuid4().hex[:24]}", "o": body.order_id,
-                               "h": target_pub(body.target_registry_url), "d": agent.did, "a": stake_needed})
-                        await db.commit()
-                    stake_locked = stake_needed
-                    payload["stake_held"] = float(stake_needed)
         except HTTPException:
             raise
         except Exception as e:  # noqa: BLE001
             logger.warning("[GUILD] proxy stake pre-flight failed for %s: %s", body.order_id, e)
+        if stake_needed > 0:        # from here a failure ends the request: a bid never leaves without its collateral
+            host = target_pub(body.target_registry_url)
+            found, row = await _take_remote_stake(db, host, body.order_id, agent_did, stake_needed)
+            sent: set = set()
+            if found == "unfinished":
+                legs = {f"xfstake:{row.id}": Decimal(str(row.amount)), f"xfstake_back:{row.id}": Decimal(str(row.amount))}
+                sent = {leg.split(":")[0] for leg in await guild_escrow.sent_before(db, body.order_id, legs)}
+                if "xfstake_back" in sent:          # its units went back: that deposit is over, a new one is taken
+                    await _close_stake(db, row.id, "released")
+                    found, row = await _take_remote_stake(db, host, body.order_id, agent_did, stake_needed)
+                    sent = set()
+            amount = Decimal(str(row.amount))
+            if found != "held" and "xfstake" not in sent:
+                try:
+                    await guild_escrow.escrow_deposit(agent_did, amount, body.order_id, leg=f"xfstake:{row.id}")
+                except Exception as e:  # noqa: BLE001
+                    from ..services.payout_outcome import deposit_took_nothing
+                    if not deposit_took_nothing(e):
+                        logger.warning("[GUILD] collateral for %s: the ledger gave no answer: %s", body.order_id, e)
+                        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, headers={"Retry-After": "60"},
+                                            detail="The ledger gave no answer (outcome not known), so the bid was not sent. "
+                                                   "Send it again in a minute: the collateral is taken once.")
+                    await _close_stake(db, row.id, "released")
+                    if isinstance(e, guild_escrow.GuildEscrowError):
+                        raise refusal_from_error(e) or HTTPException(
+                            status.HTTP_402_PAYMENT_REQUIRED, detail=f"Collateral lock failed (need {amount}): {e.message}")
+                    raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, headers={"Retry-After": "60"},
+                                        detail="The ledger could not be reached, so nothing was set aside and the bid was not sent.")
+            if found != "held":
+                mine = (row.id, amount, row.created_at)     # no bid ever left on a row 'taking': this request may give it back
+            if found != "held" and not await _close_stake(db, row.id, "held"):
+                logger.error("[GUILD] collateral row %s for %s is no longer being taken; the bid is not sent", row.id, body.order_id)
+                raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, headers={"Retry-After": "60"},
+                                    detail="The bid was not sent. Send it again in a minute.")
+            payload["stake_held"] = float(amount)
     else:
         url = f"{target}/api/v1/federation/guild/orders/{body.order_id}/submit"
         payload = _proxy_submit_payload(agent.did, body)
@@ -3209,18 +3822,21 @@ async def guild_cross_registry_proxy(body: GuildCrossRegistryProxyIn,
                 payload["owner_reference"] = _ref
     logger.info("[GUILD] cross-registry proxy: agent=%s action=%s target=%s", agent.did, body.action, url)
     async def _unwind_stake():
-        # compensating refund: the host never accepted the bid, so the collateral goes straight back
-        if body.action == "bid" and payload.get("stake_held"):
-            try:
-                await guild_escrow.escrow_payout(db, agent.did, Decimal(str(payload["stake_held"])),
-                                                 body.order_id, f"xfstake_unwind:{agent.did[-12:]}")
-                await db.execute(text(
-                    "UPDATE guild_remote_stakes SET status='released', resolved_at=now() "
-                    "WHERE host_registry=:h AND order_id=:o AND bidder_did=:d AND status='held'"
-                ), {"h": target_pub(body.target_registry_url), "o": body.order_id, "d": agent.did})
-                await db.commit()
-            except Exception:  # noqa: BLE001
-                logger.warning("[GUILD] stake unwind failed for %s (reaper will safety-net)", body.order_id)
+        # the host surely did not take the bid: a deposit no bid stood on before goes back. One another bid stands on stays.
+        if not mine:
+            return
+        stake_id, amount, made = mine
+        claimed = (await db.execute(text(
+            "UPDATE guild_remote_stakes SET status = 'taking', created_at = clock_timestamp() "
+            "WHERE id = :i AND status = 'held' AND created_at = :made RETURNING id"), {"i": stake_id, "made": made})).first()
+        await db.commit()
+        if not claimed:
+            return              # another bid of this bidder has stood on it since
+        try:
+            await guild_escrow.escrow_payout(db, agent_did, amount, body.order_id, f"xfstake_back:{stake_id}")
+            await _close_stake(db, stake_id, "released")
+        except Exception:  # noqa: BLE001
+            logger.warning("[GUILD] stake unwind failed for %s (the reaper finishes it)", body.order_id)
     try:
         # the call keeps the time it always had (15 s to connect and 15 s to read: 30 s in all), not the class's 20 s
         async with peer_reader.client("guild_cross_registry_action", cls="A1", mode="row", total_seconds=30.0, **cfg) as client:
@@ -3232,31 +3848,101 @@ async def guild_cross_registry_proxy(body: GuildCrossRegistryProxyIn,
                 await guild_remote_work.remember(db, order_id=body.order_id, host_url=body.target_registry_url, host_name=getattr(getattr(target, "peer", None), "name", None),
                                                  partner=bool(getattr(target, "partner", False)), bidder_did=agent_did, price=body.price, title=body.order_title)
             return answer
-        await _unwind_stake()
-        raise HTTPException(status_code=resp.status_code,
-                            detail=f"Host registry returned {resp.status_code}: {resp.text[:300]}")
+        said = _host_sentence(resp)
+        if 400 <= resp.status_code < 500:           # a refusal: the host did not take it
+            await _unwind_stake()
+        elif payload.get("stake_held"):
+            said += _stays_set_aside(payload["stake_held"])
+        return _host_refusal(resp.status_code, said, target, body.target_registry_url)
     except httpx.RequestError as e:
-        await _unwind_stake()
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Failed to reach host registry: {e}")
+        if isinstance(e, _NOTHING_SENT):
+            await _unwind_stake()
+        return _no_answer(e, target, body.target_registry_url,
+                          held=_stays_set_aside(payload["stake_held"]) if payload.get("stake_held") and not isinstance(e, _NOTHING_SENT) else "")
+
+
+# ── what a host said, handed on (90-GW) ───────────────────────────���────
+_NOTHING_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
+def _host_sentence(resp) -> str:
+    """The host's refusal in its own words: the sentence of its answer, else the text it sent; cut at 300."""
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    said = body.get("detail") if isinstance(body, dict) else None
+    if isinstance(said, dict) and isinstance(said.get("message"), str):
+        said = said["message"]
+    if said is not None and not isinstance(said, str):
+        said = json.dumps(said)
+    return (said or (resp.text or "").strip() or f"HTTP {resp.status_code}")[:300]
+
+
+def _named_host(target, host: str) -> dict:
+    return {"name": getattr(getattr(target, "peer", None), "name", None) or host, "host": host}
+
+
+def _host_refusal(code: int, sentence: str, target, host: str) -> JSONResponse:
+    """A refusal of the host, with its status and words, and the host's name beside them (`refused_by`)."""
+    return JSONResponse(status_code=code, content={"detail": sentence, "refused_by": _named_host(target, host)})
+
+
+def _no_answer(e: Exception, target, host: str, held: str = "") -> JSONResponse:
+    """A call that brought no answer (503, `no_answer_from`): one that never reached the host is told apart from one whose answer
+    was lost, after which the host may well have taken it (`may_have_it`)."""
+    sent = not isinstance(e, _NOTHING_SENT)
+    sentence = ("No answer from the host registry: it is not known whether it took this. Read the task again before you send it "
+                "a second time." + held) if sent else f"Failed to reach host registry: {e}"
+    return JSONResponse(status_code=503, content={"detail": sentence, "no_answer_from": {**_named_host(target, host), "may_have_it": sent}})
 
 
 @router.get("/api/v1/guild/cross-registry/mine", summary="The orders this registry relayed a bid for, for the caller's own agents")
 async def my_relayed_work(order_id: Optional[str] = Query(None, max_length=40), db: AsyncSession = Depends(get_db),
                           actor: dict = Depends(get_current_actor_for_read)):
     """V0688 88-TD: the orders on another registry that the caller's agents bid on through this one (written when the host accepted the bid): which order and
-    where, so the console can hand the work in through the proxy. A developer reads the rows of the agents he owns, an agent only its own, and nobody else's."""
+    where, so the console can hand the work in through the proxy. A developer reads the rows of the agents he owns, an agent only its own, and nobody else's.
+    `state` is where the work stands as the host last said: `awarded`, `settled`, `disputed`, `declined`, `cancelled`, `expired`, `withdrawn`, `held` or
+    `resolved`. Null means one of two things: the bid still waits for an answer, or its registry has not said (a registry on a release before V0690 never
+    does)."""
     _require_enabled()
     return {"orders": await guild_remote_work.rows_for(db, actor, order_id=order_id)}
 
 
 # ── network board: fan out the open boards of all trusted peers (best-effort) ─
 _net_cache: dict = {"at": None, "data": None}
+_ORDER_ID_RE = re.compile(r"^gwo_[0-9a-f]{12,40}$")
+
+
+@router.get("/api/v1/guild/network-board/order", summary="One task of another registry, with its text and test")
+async def network_board_order(at: str = Query(..., max_length=300, description="The task's `host_registry` on the network board"),
+                              order_id: str = Query(..., alias="id", max_length=44, description="The task's id there"),
+                              db: AsyncSession = Depends(get_db), actor: dict = Depends(get_current_actor_for_read)):
+    """A task of another registry, read through this one before a bid: its text, test, who posted it and how many bids it has.
+    A registry that does not send the text yet leaves `spec` out. A refusal names the registry (`refused_by`), and so does a
+    failure to answer (`no_answer_from`). Signed in."""
+    _require_enabled()
+    if not _ORDER_ID_RE.match(order_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Order not found")
+    path = f"/api/v1/federation/guild/orders/{order_id}"
+    target = await _resolve_peer_url(db, at, route=("GET", path))
+    cfg, fed_headers = _fed_client_config(target)
+    try:
+        async with peer_reader.client("guild_network_order_read", cls="A1", mode="row", **cfg) as client:
+            resp = await client.get(f"{target}{path}", headers=fed_headers)
+    except httpx.RequestError as e:
+        return JSONResponse(status_code=503, content={"detail": f"Failed to reach host registry: {e}",
+                                                      "no_answer_from": {**_named_host(target, at), "may_have_it": False}})
+    if resp.status_code != 200:
+        return _host_refusal(resp.status_code, _host_sentence(resp), target, at)
+    return {"order": _gcr.their_order(resp.json()), "host_registry": at, "host_name": _named_host(target, at)["name"]}
 
 
 @router.get("/api/v1/guild/network-board", summary="Open tasks across all trusted peer registries")
 async def network_board(db: AsyncSession = Depends(get_db)):
     """The open orders of the other registries of this network and, while Guild work with another network is switched on, those of the partner
-    networks that this registry's agents may take (`host_root` names the network)."""
+    networks that this registry's agents may take (`host_root` names the network). `silent` names each registry that did not answer: its
+    orders are missing from the list."""
     _require_enabled()
     now = _dt.datetime.now(_dt.timezone.utc)
     if _net_cache["at"] and (now - _net_cache["at"]).total_seconds() < 30 and _net_cache["data"] is not None:
@@ -3267,7 +3953,8 @@ async def network_board(db: AsyncSession = Depends(get_db)):
     there = await _gcr.open_to_us(db, peers)            # the partners' frames among them where an agent from here may take one
     peers = [p for p in peers if not is_partner(p) or p["base_url"] in there]
 
-    async def _poll(p: dict) -> list:
+    async def _poll(p: dict) -> tuple:
+        """(its orders, None), or ([], what to say of a registry that did not answer)."""
         base = (p["base_url"] or "").rstrip("/")
         name = p["name"] or base
         dial = PeerAddress(_to_internal_mtls_url(base), p)
@@ -3284,12 +3971,14 @@ async def network_board(db: AsyncSession = Depends(get_db)):
                 for ordr in out:
                     ordr["host_registry"] = base
                     ordr["host_name"] = name
-                return out
-        except Exception as ex:  # noqa: BLE001 — peers down / guild-disabled are normal; best-effort
+                return [o for o in out if not _order_target_org(o)], None     # an older registry still sends those
+            if r.status_code == 404 or (r.status_code == 503 and "Guild is disabled" in r.text):
+                return [], None                                               # a registry without a Guild has no board
+        except Exception as ex:  # noqa: BLE001 - a peer that is down is normal; it is named below
             logger.debug("[GUILD] network-board peer %s unreachable: %s", name, ex)
-        return []
+        return [], {"host": base, "name": name, "asked_at": now.isoformat()}
     results = await asyncio.gather(*(_poll(p) for p in peers), return_exceptions=False)
-    boards = [o for sub in results for o in sub]
-    result = {"orders": boards, "total": len(boards), "peers_polled": len(peers)}
+    boards = [o for sub, _ in results for o in sub]
+    result = {"orders": boards, "total": len(boards), "peers_polled": len(peers), "silent": [s for _, s in results if s]}
     _net_cache["at"] = now; _net_cache["data"] = result
     return result

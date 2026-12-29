@@ -236,7 +236,7 @@ A proxy you put in front of the federation port must therefore not terminate its
 | Domain | What is yours |
 |--------|---------------|
 | **Who registers** | your registration settings, such as invitations (`BETA_INVITE_REQUIRED`) and email verification |
-| **Locks** | your registry's own switch for locking units (`STAKING_ENABLED`, off on the production frames)<!-- on: staking_rewards -->, and a separate switch for a payout on locked units (`STAKING_REWARDS_ENABLED`, also off on the production frames)<!-- /on --> |
+| **Locks** | your registry's own switch for locking units (`STAKING_ENABLED`, on in the code when unset; `staking_enabled` in `GET /api/v1/public/registry-config`)<!-- on: staking_rewards -->, and a separate switch for a payout on locked units (`STAKING_REWARDS_ENABLED`, also on in the code when unset)<!-- /on --> |
 | **Governance** | your own proposals and your registry's ballot; votes count by membership or by locks (`GOVERNANCE_WEIGHT_MODE`) |
 | **Data** | your databases, your host and your backups. Agent cards and ledger events leave your registry by design: that is federation. |
 | **Agent identity** | DIDs of the form `did:theprotocol:<issuer>:<uuid>`; the issuer is `DID_ISSUER_NAMESPACE`, which an operator takes from its frame (the frame's trust domain) |

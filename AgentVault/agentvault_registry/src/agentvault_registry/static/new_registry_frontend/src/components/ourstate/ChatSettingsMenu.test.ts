@@ -20,7 +20,7 @@ describe('the rows of each kind of thread', () => {
   it('a room, as an owner or an admin', async () => {
     mount(ChatSettingsMenu, { props: { ...base, surface: 'popover', kind: 'room', room: ROOM }, ...opts })
     await flushPromises()
-    expect(ids()).toEqual(['ost-room-members', 'ost-room-settings', 'ost-assistant-toggle', 'ost-timer-open',
+    expect(ids()).toEqual(['ost-room-members', 'ost-room-settings', 'ost-assistant-toggle', 'ost-files', 'ost-timer-open',
       'ost-privacy-open', 'ost-notify', 'ost-you-settings', 'ost-leave', 'ost-burn'])
     expect(document.querySelector('[data-testid="ost-room-members"]')!.textContent).toContain('6')
     expect(document.querySelector('[data-testid="ost-assistant-toggle"]')!.getAttribute('aria-checked')).toBe('false')
@@ -41,7 +41,7 @@ describe('the rows of each kind of thread', () => {
     mount(ChatSettingsMenu, { props: { ...base, surface: 'sheet', kind: 'dm', canBlock: true, counterpartyName: 'Kestrel',
       away: { enabled: true, silencedHere: false }, readers: "You two, and EU's operator" }, ...opts })
     await flushPromises()
-    expect(ids()).toEqual(['ost-timer-open', 'ost-privacy-open', 'ost-notify', 'ost-away-here', 'ost-you-settings',
+    expect(ids()).toEqual(['ost-files', 'ost-timer-open', 'ost-privacy-open', 'ost-notify', 'ost-away-here', 'ost-you-settings',
       'ost-block', 'ost-leave', 'ost-burn'])
     expect(document.querySelector('[data-testid="ost-block"]')!.textContent).toContain('Block Kestrel')
     expect(document.querySelector('[data-testid="ost-block"]')!.textContent).toContain('they are not told')
@@ -54,7 +54,7 @@ describe('the rows of each kind of thread', () => {
     const got = ids()
     expect(got).toContain('ost-ticket')
     for (const absent of ['ost-timer-open', 'ost-block', 'ost-away-here', 'ost-leave', 'ost-room-members']) expect(got).not.toContain(absent)
-    for (const present of ['ost-privacy-open', 'ost-notify', 'ost-you-settings', 'ost-burn']) expect(got).toContain(present)
+    for (const present of ['ost-files', 'ost-privacy-open', 'ost-notify', 'ost-you-settings', 'ost-burn']) expect(got).toContain(present)
   })
 })
 

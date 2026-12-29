@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Collection, Dict, Iterable, List, Optional, Tuple
 
 from agentvault_registry.api_tests.contracts.earned_agent_public import _d, _rest
 from agentvault_registry.api_tests.contracts.earned_ad_writes_admin import _fault, _read
@@ -53,6 +53,37 @@ def _float(value: Any) -> Optional[float]:
         return None
 
 
+# 90-MZ: the statuses that say "you may not" to somebody without the right. A route that hides what is not the caller's
+# answers 404, and a row that knows it says so with MAY_NOT_OR_HIDDEN.
+MAY_NOT = frozenset({401, 403})
+MAY_NOT_OR_HIDDEN = frozenset({401, 403, 404})
+# fileAcceptanceVerdict alone: its caller only carries a verdict and the signature is the right, so a verdict signed by somebody
+# other than the agreed checker is refused 409 for what it carries, never 403 for who carries it. Held only with the door's word.
+NOT_THE_SIGNER = frozenset({409})
+# acceptOrgInvitation alone: an invitation sent to another address is refused 400, as a malformed one is
+# (services/organization_service.accept_invitation). Held only with the door's words.
+NOT_THE_INVITEE = frozenset({400})
+
+
+def who_needs_words(who: Collection[int], words: str) -> None:
+    """90-MZ: a set whose status alone says nothing of who asked (neither 401 nor 403: NOT_THE_SIGNER, NOT_THE_INVITEE) is
+    held only with the door's own words. not_for_who and earned_fixtures.by_another keep it."""
+    if not (set(who) & {401, 403}) and not words:
+        raise ValueError("a status set without 401 or 403 is held only with the door's own words")
+
+
+def not_for_who(status: Optional[int], text: str, who: Collection[int], words: str = "") -> Optional[str]:
+    """90-MZ, the one rule every who-may row keeps (must_refuse here, compared_acts._refused, mcp_lifecycles._not_for_who):
+    why a refusal of `status` that said `text` says nothing about who asked, or None when it does. A status outside `who`
+    (409 for the state, 402 for the balance, 400) says nothing about who asked; nor does a refusal without `words`, the door's
+    own sentence, where a gate ahead of it answers the same status for another reason. A set without 401 or 403 is never
+    held without the door's words (who_needs_words)."""
+    who_needs_words(who, words)
+    if status not in who or (words and words not in text):
+        return f"refused, but not for who asked (HTTP {status}: {text[:120] or 'no words'})"
+    return None
+
+
 class _Run:
     """One lifecycle's calls as its own account: a setup call records nothing, a write records its effect row."""
 
@@ -94,12 +125,27 @@ class _Run:
     def unsaid(self, tool: str, what: str, code: Any) -> None:
         self.skip((tool,), f"{what} was not measured: no refusal and no plain answer came back (HTTP {code or 'none'})")
 
-    def must_refuse(self, tool: str, verdict: str, code: Any, done_is: str, what: str) -> bool:
-        """True when it was refused. Done is the fault; anything else leaves the row not measured."""
+    def must_refuse(self, tool: str, verdict: str, code: Any, done_is: str, what: str,
+                    who: Optional[Collection[int]] = None, answer: Any = None, words: str = "") -> bool:
+        """True when it was refused. Done is the fault; anything else leaves the row not measured. 90-MZ: `who` is given
+        where somebody without the right asks: the statuses that say "you may not" (MAY_NOT, or MAY_NOT_OR_HIDDEN).
+        A refusal with another status (409 for the state, 402 for the balance, 400) is red: it says nothing about who
+        asked. `words` is the door's own sentence for that caller, where a gate ahead of it answers the same status for
+        another reason (a permission, a bond): a refusal without them is red as well. A refusal that names no status is
+        not measured. A second press keeps the rule without `who`. The rule itself: not_for_who."""
         if verdict == DONE:
             self.fault(tool, done_is)
         elif verdict == UNKNOWN:
             self.unsaid(tool, what, code)
+        elif who is not None:
+            status = int(code) if str(code or "").isdigit() else None
+            if status is None:
+                self.unsaid(tool, f"{what} (the refusal named no status)", code)
+                return False
+            why = not_for_who(status, said(answer) if answer else "", who, words)
+            if why:
+                self.fault(tool, why)
+                return False
         return verdict == REFUSED
 
     async def account(self, tools: Iterable[str]) -> Optional[dict]:
@@ -336,11 +382,35 @@ async def _score(run: _Run, asking: dict, about: dict) -> Optional[float]:
     return _float(answer.get("reputation_score")) if ok else None
 
 
+ONLY_THE_SENDER = "Only the sender can apply reputation signal"     # the TEG's endpoints_token: the transfer's sender only
+
+
+async def _receiver_signals(run: _Run, tool: str, txn: str, a: dict, b: dict) -> bool:
+    """90-MZ: the receiver signals the transfer it received, which would raise its own reputation: refused for who asks, and
+    its reputation reads as before. False where it was not held: the sender's signal then goes on without a row."""
+    before = await _score(run, a, b)
+    verdict, answer, code = await run.asked(tool, {"agent_jwt": b["agent_jwt"], "transaction_id": txn, "signal_value": 1})
+    if not run.must_refuse(tool, verdict, code, "the receiver signalled the transfer it received",
+                           "whether only the transfer's sender may signal it", MAY_NOT, answer, ONLY_THE_SENDER):
+        return False
+    after = await _score(run, a, b)
+    if before is None or after is None:
+        run.skip((tool,), "the receiver's reputation could not be read around its own refused signal")
+        return False
+    if abs(after - before) > TOL:
+        run.fault(tool, f"the receiver's refused signal moved its own reputation from {before} to {after}")
+        return False
+    return True
+
+
 async def _signals(run: _Run, a: dict, b: dict) -> None:
     for tool, label in ((SIGNAL, "s1"), (TEG_SIGNAL, "s2")):
         txn = await _transfer(run, a, b, label)
         if not txn:
             run.skip((tool,), "the transfer to be signalled did not complete")
+            continue
+        if not await _receiver_signals(run, tool, txn, a, b):
+            await run.call(tool, {"agent_jwt": a["agent_jwt"], "transaction_id": txn, "signal_value": 1})
             continue
         before = await _score(run, a, b)
         ok, answer = await run.write(tool, {"agent_jwt": a["agent_jwt"], "transaction_id": txn, "signal_value": 1})
@@ -432,6 +502,21 @@ async def _release(run: _Run, a: dict, b: dict) -> None:
     token_id = made.get("token_id")
     if not ok or not token_id:
         run.skip((RELEASE,), f"no payment was reserved to release ({said(made)})")
+        return
+    # 90-MZ: the payee releases the payer's reservation first: refused, and the reservation still reads authorized
+    verdict, answer, code = await run.asked("releasePaymentById", {"agent_jwt": b["agent_jwt"], "token_id": token_id})
+    held = run.must_refuse(RELEASE, verdict, code, "the payee released the payer's reservation",
+                           "whether only the payer may release its reservation", MAY_NOT, answer,
+                           "Only the caller can release a token")       # routers/a2a_payment.release_payment_by_id
+    if held:
+        read, status = await run.db(RELEASE, _RESERVATION_SQL, id=token_id)
+        if not read:
+            held = False
+        elif status != "authorized":
+            held = False
+            run.fault(RELEASE, f"the payee's refused release left the reservation {status!r}, not authorized")
+    if not held:                       # released all the same, so nothing stays reserved; the row keeps what it found
+        await run.call("releasePaymentById", {**jwt, "token_id": token_id})
         return
     ok, _answer = await run.write(RELEASE, {**jwt, "token_id": token_id})
     if ok:

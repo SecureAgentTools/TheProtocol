@@ -577,23 +577,30 @@ def c_overview(a: dict, before: int, after: int) -> Optional[str]:
     return None if a["operators"] else Idle("no operator application is on this node")
 
 
-async def _series_of_the_first_family(ctx: Ctx, answer: dict) -> Any:
-    found = re.search(r"^# (?:HELP|TYPE) ([a-zA-Z_:][a-zA-Z0-9_:]*)", answer["preview"], re.M)
-    if not found:
-        return None
-    name = found.group(1)
-    got = await ctx.tool("adminPromQuery", {"query": f'count({{__name__=~"{name}(_total|_count|_created)?"}})'})
-    return (name, got.get("result"))
+async def _up_series(ctx: Ctx, answer: dict) -> Any:
+    """Prometheus' own word on the same targets: how many `up` series it holds, and how many of them read 1."""
+    def first(got: dict) -> Optional[float]:
+        rows = _rows(got.get("result"))
+        return num((rows[0].get("value") or [None, None])[1]) if rows else None
+    return first(await ctx.tool("adminPromQuery", {"query": "count(up)"})), first(await ctx.tool("adminPromQuery", {"query": "sum(up)"}))
 
 
 def c_prometheus(a: dict, before: Any, after: Any) -> Optional[str]:
-    if a["metric_count_lines"] <= 0 or a["size_bytes"] <= 0:
-        return "the metrics page is empty"
-    if after is None:
-        return "the metrics page does not start with a metric family"
-    name, result = after
-    if not result:
-        return Idle(f"Prometheus holds no series of {name}: this node's metrics may not be scraped")
+    """The summary counts the lists it stands beside, and Prometheus holds one `up` series per target it lists."""
+    s, targets, alerts = a["summary"], _rows(a["targets"]), _rows(a["alerts"])
+    up = sum(1 for t in targets if t.get("health") == "up")
+    counted = {"total_targets": len(targets), "up_count": up, "down_count": len(targets) - up,
+               "firing_alerts": sum(1 for x in alerts if x.get("state") == "firing"),
+               "pending_alerts": sum(1 for x in alerts if x.get("state") == "pending")}
+    wrong = [f"{k} reads {s.get(k)} and the lists give {v}" for k, v in counted.items() if s.get(k) != v]
+    if wrong:
+        return "; ".join(wrong)
+    series, up_series = after if isinstance(after, tuple) else (None, None)
+    if series is None:
+        return None if targets else Idle("Prometheus lists no target and holds no up series here: nothing is scraped")
+    if int(series) != len(targets) or (up_series is not None and int(up_series) != up):
+        return (f"the answer lists {len(targets)} targets, {up} of them up; Prometheus holds {int(series)} up series, "
+                f"{up_series} of them at 1")
     return None
 
 
@@ -704,8 +711,7 @@ TESTER_VIEWS = [
 TOOLS_AND_MAIL = [
     Read("getAttestationsAnalytics",
          {"stats.total": int, "stats.verified": int, "stats.revoked": int, "stats.active": int, "by_circuit": list},
-         "the attestations in the database", c_attestations, second=_attestations,
-         args=lambda before: {"period": "all"}, sweep_args={"period": "all"}),
+         "the attestations in the database", c_attestations, second=_attestations),      # the tool takes no argument
     Read("getBroadcastTemplates", {"templates": list, "total": int}, "the saved templates in the database", c_templates,
          second=_templates_count, subject=_a_template),
     Read("getEmailTemplates", {"templates": list, "themes": list}, "the preview of the first template",
@@ -749,8 +755,9 @@ OPERATIONS = [
     Read("getOperatorsLifecycleOverview",
          {"operators": list, "total_returned": int, "drift_count": int, "limit": int},
          "the operator applications in the database", c_overview, second=_applications, personal=True),
-    Read("getPrometheusMetrics", {"content_type": str, "metric_count_lines": int, "size_bytes": int, "preview": str},
-         "Prometheus' own series", c_prometheus, lookup=_series_of_the_first_family),
+    Read("getPrometheusMetrics", {"targets": list, "alerts": list, "summary.total_targets": int, "summary.up_count": int,
+                                  "summary.down_count": int, "summary.firing_alerts": int, "summary.pending_alerts": int},
+         "Prometheus' own up series", c_prometheus, lookup=_up_series),
 ]
 PROXIES = [
     Read("adminPromQuery", {"query": str, "status": str, "result": list}, "the value the query was given",
@@ -762,9 +769,10 @@ PROXIES = [
     Read("adminRequest", {"status_code": int, "ok": bool, "response": dict}, "the administrator's row in the database",
          c_admin_request, lookup=_is_admin_row, args=lambda before: {"method": "GET", "endpoint": ME_ROUTE},
          sweep_args={"method": "GET", "endpoint": ME_ROUTE}, personal=True),
+    # contract=False: its sweep contract is written by hand (mcp_contracts) and skips the call: one that expects a success
+    # is red on every registry without Grafana's password. This read measures it where one is set.
     Read("adminGrafanaQuery", {"status_code": int, "response": list}, "the same dashboard read by its id", c_grafana,
-         second=_grafana_configured, lookup=_same_dashboard, args=lambda before: dict(GRAFANA_LIST),
-         sweep_args=GRAFANA_LIST),
+         second=_grafana_configured, lookup=_same_dashboard, args=lambda before: dict(GRAFANA_LIST), contract=False),
 ]
 
 # ── answers computed from what the call says: the run knows what they must be ───────────────────────────────────────
@@ -820,6 +828,7 @@ def c_simulate(a: dict, before: Any, after: Any) -> Optional[str]:
 
 
 BAD_PRICING = {"min_eur": "10.00", "max_eur": "1.00"}
+PRICING_NOTE = "mcp-tester: a dry run that writes nothing"   # the tool requires a note of 4 to 500 characters
 
 
 def _active_config(pricing: dict) -> dict:
@@ -830,7 +839,7 @@ def _active_config(pricing: dict) -> dict:
 
 
 async def _validate_bad(ctx: Ctx, answer: dict) -> dict:
-    return await ctx.tool("validateFiatPricing", {"config": BAD_PRICING})
+    return await ctx.tool("validateFiatPricing", {"config": BAD_PRICING, "note": PRICING_NOTE})
 
 
 def c_validate_pricing(a: dict, before: dict, after: dict) -> Optional[str]:
@@ -934,8 +943,8 @@ COMPUTED = [
     Read("simulateFiatPricing", {"summary": dict, "tier_breakdown": list}, "the one purchase the call names",
          c_simulate, args=lambda before: dict(ONE_PURCHASE), sweep_args=ONE_PURCHASE),
     Read("validateFiatPricing", {"valid": bool, "errors": list}, "the active config, and one that cannot be valid",
-         c_validate_pricing, second=_pricing, args=lambda before: {"config": _active_config(before)},
-         lookup=_validate_bad, sweep_args={"config": BAD_PRICING}),
+         c_validate_pricing, second=_pricing, args=lambda before: {"config": _active_config(before), "note": PRICING_NOTE},
+         lookup=_validate_bad, sweep_args={"config": BAD_PRICING, "note": PRICING_NOTE}),
     Read("validateFederationPolicy", {"valid": bool, "violations": list},
          "a policy inside this node's bounds, and a document that is none", c_validate_policy, args=_policy_args,
          lookup=_validate_empty_policy, sweep_args={"policy": {"mcp_tester": "not a policy"}}),

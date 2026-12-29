@@ -44,10 +44,14 @@ export function applyMessageChange<T extends ChangeMsg>(have: T[], change: Chang
   const i = have.findIndex((m) => m.id === change.id)
   if (i < 0) return { messages: have, changed: false }
   const cur = have[i]
-  if (cur.deleted) return { messages: have, changed: false }
   let next: T
-  if (change.deleted) {
-    next = { ...cur, kind: 'system', body: null, card: null, mentions: [], deleted: true, reply_to: null }
+  if (cur.deleted) {
+    // 90-ER: a line taken back can be erased afterwards: the tombstone gets its mark
+    if (!change.erased || cur.erased) return { messages: have, changed: false }
+    next = { ...cur, erased: change.erased }
+  } else if (change.deleted) {
+    next = { ...cur, kind: 'system', body: null, card: null, mentions: [], deleted: true, reply_to: null,
+             ...(change.erased ? { erased: change.erased } : {}) }
   } else {
     const was = Date.parse(String(cur.edited_at || '')) || 0
     const now = Date.parse(String(change.edited_at || '')) || 0
@@ -68,7 +72,7 @@ export function changesFromUpdates(updates: any, conversationId: string): Change
   const out: ChangeMsg[] = []
   for (const u of Array.isArray(updates) ? updates : []) {
     if (!u || u.conversation_id !== conversationId || !u.id) continue
-    if (u.change === 'delete') out.push({ id: u.id, deleted: true })
+    if (u.change === 'delete') out.push({ id: u.id, deleted: true, ...(u.erased ? { erased: u.erased } : {}) })
     else if (u.change === 'edit') out.push({ id: u.id, body: u.body, edited_at: u.edited_at })
   }
   return out

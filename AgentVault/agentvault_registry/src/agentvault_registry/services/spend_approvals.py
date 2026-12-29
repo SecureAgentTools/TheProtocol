@@ -279,5 +279,7 @@ async def resolve(db: AsyncSession, developer, approval_id: str, decision: str) 
     await _audit(f"spend_approval_{decision}",
                  str(developer.id), approval_id,
                  {"by_developer_id": developer.id}, actor_type="developer")
+    from agentvault_registry.services import step_notices
+    step_notices.spend_event(approval_id, decision)        # V0689 89-ES: the agent that asked hears the answer
     return {"id": approval_id, "status": decision,
             "usable_for_minutes": APPROVED_TTL_MIN if decision == "approved" else 0}

@@ -27,9 +27,10 @@ from .reactor_helpers import remove_partner_on_teg
 
 logger = logging.getLogger(__name__)
 
-# Backwards-compatibility shim: tests reference `_remove_partner_on_teg` on this
-# module to monkeypatch the network call. Keep the symbol pointing at the helper.
-_remove_partner_on_teg = remove_partner_on_teg
+async def _remove_partner_on_teg(teg_id: str, *, source_label: str = "?") -> Optional[dict]:
+    """The shared removal, under the name the tests patch. 90-NF: its note lasts only until the ledger has answered: this
+    registry's own row says INACTIVE by then, and a peer's deactivation may name a double of a healthy partner."""
+    return await remove_partner_on_teg(teg_id, source_label=source_label, until_heard=True)
 
 
 class PeerRegistryDeactivatedReactor(EventStoreReactor):

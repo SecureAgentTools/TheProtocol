@@ -209,3 +209,17 @@ def no_teg_holds(monkeypatch) -> None:
         return []
     monkeypatch.setattr(funds_hold, "teg_holds_on", _nothing)
 
+
+def no_open_transfers(monkeypatch) -> None:
+    """A rig without a database behind the list of the sends that are out (90-HS, services/open_transfers): the list takes every
+    send and holds nothing. tests/test_open_transfers_90hs_db.py proves the list itself on a real Postgres."""
+    from agentvault_registry.services import open_transfers
+
+    async def _none(*a, **k):
+        return None
+
+    async def _false(*a, **k):
+        return False
+    for name in ("write", "close", "close_nothing_moved", "take_over", "send_under_key"):
+        monkeypatch.setattr(open_transfers, name, _none)
+    monkeypatch.setattr(open_transfers, "any_under_keys", _false)

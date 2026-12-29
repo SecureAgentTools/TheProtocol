@@ -165,6 +165,7 @@ from .tools_admin import (
     renew_funds_hold,
     release_funds_hold,
     escalate_funds_hold,
+    admin_list_open_transfers,
     get_forensic_findings,
     set_forensic_finding_state,
     get_swarm_scanner_settings,
@@ -540,6 +541,7 @@ ADMIN_TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_renewFundsHold":               renew_funds_hold,          # V0682 82-FH
     "theprotocol_releaseFundsHold":             release_funds_hold,        # V0682 82-FH
     "theprotocol_escalateFundsHold":            escalate_funds_hold,       # V0682 82-FH
+    "theprotocol_adminListOpenTransfers":       admin_list_open_transfers,  # 90-HS
     "theprotocol_getForensicFindings":          get_forensic_findings,     # V0683 83-SW
     "theprotocol_setForensicFindingState":      set_forensic_finding_state,
     "theprotocol_getSwarmScannerSettings":      get_swarm_scanner_settings,

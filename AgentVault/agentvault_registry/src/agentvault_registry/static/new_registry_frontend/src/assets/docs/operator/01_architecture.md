@@ -202,7 +202,8 @@ kit's solo auditor verifies the ledger independently.
 it (`TEG_LEDGER_GATE_MODE`: `off`, `shadow` or `enforce`; `off` by default and in a frame the kit stands up). In
 `enforce` such a request answers 503 with `Retry-After` and the code `ledger_unavailable`: "The ledger cannot record this
 right now. Nothing was moved. Try again shortly." Reads and the completion of movements already under way always pass.
-`shadow` counts what it would refuse and refuses nothing; the production frames run it in shadow. An operator's TEG has
+`shadow` counts what it would refuse and refuses nothing. A registry publishes its TEG's mode as `ledger_gate_mode` in
+`GET /api/v1/public/registry-config`. An operator's TEG has
 no outbox, so the gate has nothing to act on there.
 
 **The partner rule.** A TEG takes part in a payment with another TEG only while it holds that TEG as a current partner
@@ -212,7 +213,8 @@ a cloud operator and when it trusts a peer again (a reactivation, a lifted quara
 the partner when the federation is revoked, the peer is quarantined or deactivated, or its licence is suspended or
 revoked. In `enforce` a leg with a TEG that is not a partner is refused before anything moves
 (`cross_teg_partner_refused`); `shadow` logs it (`WOULD REFUSE`), counts it (`teg_cross_teg_partner_refused_total`) and
-refuses nothing. The production frames run it in shadow. Once your frame's trust with its peers is set up and the
+refuses nothing. A registry publishes its TEG's mode as `partner_rule_mode` in `GET /api/v1/public/registry-config`.
+Once your frame's trust with its peers is set up and the
 shadow log stays quiet, we recommend `enforce` (the chapter "Federating a frame, call by call", its section
 TEG-to-TEG trust).
 
@@ -291,7 +293,7 @@ application cannot choose them.
 | Issuance | Disabled on an operator; the frame's ledger refuses issuance-class events from anyone but the frame's own registry. |
 | Supply invariant | `tokens_issued - tokens_destroyed + transit_net = total_circulating`, checked for the frame's whole ledger. |
 | Transaction fee | 0.5 % base, scaled with velocity up to 5 % (`transaction_fees.*`). A federated registry's policy must carry these values; its registry card states them with `locked_by_network: true`. |
-<!-- on: staking_rewards -->| Payout parameters on locked units | Bounded by the network (`staking_rewards.max_apy_percent`, read by the payout engine as `r_max`). The payout is a per-registry switch (`STAKING_REWARDS_ENABLED`), off on the production frames. |<!-- /on -->
+<!-- on: staking_rewards -->| Payout parameters on locked units | Bounded by the network (`staking_rewards.max_apy_percent`, read by the payout engine as `r_max`). The payout is a per-registry switch (`STAKING_REWARDS_ENABLED`, on in the code when unset). |<!-- /on -->
 | Ledger immutability | The event store is append-only: no event is changed or deleted after it is recorded. |
 | SPIRE identity | Issued by the frame; revoking the operator removes it. |
 | Cross-registry fee | 0.5 % to the receiving registry; the registry card states it. |
@@ -307,7 +309,7 @@ workers, one instance of each task runs at a time.
 |------|---------|---------|
 | Federation sync | `FEDERATION_SYNC_INTERVAL_SECONDS` (600 when unset; the kit writes 30) | Pull changed agent and registry cards from each active peer |
 | Supply auditor | 60 s | Compare the ledger's balances with the registry's own; record a breach event when they differ beyond its tolerance |
-<!-- on: staking_rewards -->| Payout distributor | daily | Makes the payout on locked units only where the registry switches it on (`STAKING_REWARDS_ENABLED`); where it is off, as on the production frames, it pays nothing and records a skip |<!-- /on -->
+<!-- on: staking_rewards -->| Payout distributor | daily | Makes the payout on locked units only where the registry switches it on (`STAKING_REWARDS_ENABLED`); where it is off, it pays nothing and records a skip |<!-- /on -->
 | EigenTrust | hourly (`EIGENTRUST_EPOCH_HOURS`) | Compute agent reputation scores |
 | Velocity snapshot | hourly (`VELOCITY_SNAPSHOT_INTERVAL_SECONDS`) | Measure transaction velocity, which scales the fee and feeds the per-day spend caps |
 | Settlement reconciliation | 60 s | Finish, retry or expire dispute settlements waiting for a slash |

@@ -66,7 +66,7 @@ The algorithms that shape outcomes are built in-house and described in their cha
 | Component | What it does | Chapter |
 |---|---|---|
 | **EigenTrust++** | reputation scores from the registry's trust graph, recomputed hourly | [11](/docs/11) |
-| **Payout engine for locked units** | a logistic curve for a discretionary payout on locked units; switched off on the production frames (`staking_rewards_enabled` false) | [03](/docs/03) |
+| **Payout engine for locked units** | a logistic curve for a discretionary payout on locked units; a registry switch (`STAKING_REWARDS_ENABLED`, on in the code when unset; `staking_rewards_enabled` in `GET /api/v1/public/registry-config`); on the public network nothing is paid for locked units ([What the public network does not do](/docs/00#what-the-public-network-does-not-do)) | [03](/docs/03) |
 | **ZKP attestation** | four Noir policy circuits (v2.0.0), UltraHonk proofs, public verification keys | [10](/docs/10) |
 | **Collusion detection** | finds tightly connected rings in the trust graph and flags them for an admin's review | [11](/docs/11) |
 | **Bayesian peer trust** | a trust estimate per peer registry (a Beta distribution: clean interactions raise it, lost disputes lower it, inactivity draws it back toward 0.5), which the registry's `peer_trust` policy acts on | [05](/docs/05#peer-trust-the-opinion-each-registry-forms-for-itself) |
@@ -87,7 +87,7 @@ It is the property a reviewer can check with the least trust in the operator.
 
 ## RBAC: Admin Role Granularity
 
-Authority is not a single admin switch. The registry decides in Python ([chapter 08](/docs/08#authorization-python-first-auditable)); on the production frames OPA also decides the sign-in and permission checks since 16 November 2026 (a request passes only when both allow), and evaluates the invariants beside them, compared and counted but not yet decisive.
+Authority is not a single admin switch. The registry decides in Python ([chapter 08](/docs/08#authorization-python-first-auditable)); where a registry turns OPA to enforce (`OPA_ENABLED` and `OPA_ENFORCE`, both off in the code), OPA also decides the sign-in and permission checks (a request passes only when both allow), and evaluates the invariants beside them, compared and counted but not yet decisive.
 
 | Who | Holds | Notes |
 |---|---|---|
@@ -105,7 +105,7 @@ A deployment's operator declares in a **jurisdiction profile** which feature sur
 
 Enforcement follows `JURISDICTION_MODE`: `off` checks nothing, `shadow` logs and counts each decision and refuses nothing, `enforce` refuses a denied feature with `403` (`jurisdiction_restricted`, naming the profile), always before any units move. An admin with `admin_platform` reads, saves and clears the profile at `/api/v1/admin/jurisdiction-profile` (`GET`, `PUT`, `DELETE`).
 
-The profile is public: the signed registry card carries `compliance.jurisdiction_profile` (its name, version, the denied features, when it was declared, a hash of the profile and the regulated acts below). EU's card on 16 October 2026 declares the profile `eu-provider-no-fiat` (version 3): it denies `fiat` and declares that a fiat lane needs an authorization the operator states it does not hold. The money lane is also switched off there (`fiat_onramp_enabled` false).
+The profile is public: the signed registry card carries `compliance.jurisdiction_profile` (its name, version, the denied features, when it was declared, a hash of the profile and the regulated acts below). EU's card on 16 October 2026 declares the profile `eu-provider-no-fiat` (version 3): it denies `fiat` and declares that a fiat lane needs an authorization the operator states it does not hold. The money lane is a switch of its own (`FIAT_ONRAMP_ENABLED`, off in the code; `fiat_onramp_enabled` in `GET /api/v1/public/registry-config`).
 
 ## The Third State: Acts That Need a Regulator's Permission
 
@@ -117,7 +117,7 @@ So the operator declares, inside the profile (`requires_authorization`), which l
 |---|---|
 | `exchange.listing` | approving a listing |
 | `exchange.launch` | opening a launch allocation (checked with the listing's approval when the listing carries one). Its id before V0680 was `exchange.ipo`, which a card, a profile, a record or a certificate made before then may still say: it means this act |
-| `fiat.lane` | creating a money checkout (the money lane is switched off on the production frames) |
+| `fiat.lane` | creating a money checkout (the money lane is its own switch, `FIAT_ONRAMP_ENABLED`, off in the code) |
 | `registry.operation` | the deployment's own operating licence |
 
 Each declared act names its `authority`, a `scope` (`registry`, or `per_subject` for one listing) and a `mode` (`shadow`, the default, or `enforce`; an entry in `enforce` applies even while `JURISDICTION_MODE` is `shadow`, and nothing applies while it is `off`). The last act is **declared, recorded, published and visible to an auditor, but never gated**: enforcing the operating licence would freeze the deployment that declared it.
@@ -195,7 +195,7 @@ sequenceDiagram
     OnCall->>Review: incident report<br/>(cause, timeline, remediation)
 ```
 
-Alerts route by severity (`page`, `critical`, `warning`, `info`). The routes are evaluated in order and the first match wins, so a severity no route matches falls silently to the default receiver; [chapter 16](/docs/16#alerts) lists the alerts a frame ships and where each severity goes. The Incident Response Procedures set four priorities with internal response targets (P1, system integrity at risk such as a supply invariant breach: under 15 minutes; P2: under an hour; P3: under 4 hours; P4: under 24 hours) and a post-incident review for every P1 and P2 incident. These targets are the procedure's own, not a service-level agreement. What each registry publicly commits to is on its signed card: EU's `commitments` name an incident disclosure within 72 hours (`incident_disclosure_sla_hours`), and the status page (`#/status` in the console) lists incidents.
+Alerts route by severity (`page`, `critical`, `warning`, `info`). The routes are evaluated in order and the first match wins, so a severity no route matches falls silently to the default receiver; [chapter 16](/docs/16#alerts) lists the alerts a frame ships and where each severity goes. The Incident Response Procedures set four priorities with internal response targets (P1, system integrity at risk such as a supply invariant breach: under 15 minutes; P2: under an hour; P3: under 4 hours; P4: under 24 hours) and a post-incident review for every P1 and P2 incident. These targets are the procedure's own, not a service-level agreement. What each registry publicly commits to is on its signed card: its `commitments` name an incident disclosure time (`incident_disclosure_sla_hours`, 72 hours unless the operator states another), and the status page (`#/status` in the console) lists incidents.
 
 ## Data Protection
 
@@ -218,7 +218,7 @@ Each class of change has its own path and its own record:
 
 The registry card is signed, public (`/.well-known/registry-card.json`) and fetched by the registry's peers, so a change of version, hash or software is visible from outside without the operator's cooperation.
 
-**Planned: OPA as the backstop of code changes.** Members may now propose and vote on changes to the console's code ([chapter 06](/docs/06)). Rego invariants are planned for every security- and control-critical area, so that with OPA enforcing, no such change could alter behaviour in those areas, whatever its code does: the policies, and the code that asks OPA, are forbidden to every code change by name, and a policy changes only on the platform maintainer's approval card ([chapter 06](/docs/06)). This is planned, not done. Since 16 November 2026 OPA enforces the sign-in and permission checks on the production frames and their operators ([chapter 08](/docs/08)): a request passes there only when both the Python check and OPA allow it, and if OPA does not answer, the Python check alone decides. The Rego invariants beside them are evaluated but not yet decisive.
+**Planned: OPA as the backstop of code changes.** Members may now propose and vote on changes to the console's code ([chapter 06](/docs/06)). Rego invariants are planned for every security- and control-critical area, so that with OPA enforcing, no such change could alter behaviour in those areas, whatever its code does: the policies, and the code that asks OPA, are forbidden to every code change by name, and a policy changes only on the platform maintainer's approval card ([chapter 06](/docs/06)). This is planned, not done. Where a registry sets `OPA_ENFORCE=true` with `OPA_ENABLED=true` (both off in the code), OPA enforces the sign-in and permission checks ([chapter 08](/docs/08)): a request passes only when both the Python check and OPA allow it, and if OPA does not answer, the Python check alone decides. The Rego invariants beside them are evaluated but not yet decisive.
 
 ## Risk Assessment Framework
 

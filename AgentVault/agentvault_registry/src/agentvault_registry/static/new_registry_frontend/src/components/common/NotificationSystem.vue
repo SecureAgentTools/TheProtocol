@@ -2,7 +2,7 @@
 import { ref, computed, inject, TransitionGroup } from 'vue'
 import { routeLocationKey } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
-import { noticeFloor } from '@/composables/useNoticeFloor'
+import { noticeFloor, sheetOpen } from '@/composables/useNoticeFloor'
 
 const { t } = useI18n()
 
@@ -155,7 +155,7 @@ defineExpose({
   <!-- §LEDGERGATE (V0601): the stack is drawn above every page, panel and dialog (.nsys-stack below). At z-50 the beta
        banner (9999) lay over a notice's title on every page that shows it, and every overlay above 50 hid a notice
        raised from inside it; found by journal 51's photo drill, where "Ledger busy" sat under the banner. -->
-  <div class="nsys-stack fixed top-4 right-4 pointer-events-none" :class="{ 'nsys-stack--pocket': inPocket }" :style="stackStyle" data-testid="nsys-stack">
+  <div class="nsys-stack fixed top-4 right-4 pointer-events-none" :class="{ 'nsys-stack--pocket': inPocket, 'nsys-stack--sheet': inPocket && sheetOpen }" :style="stackStyle" data-testid="nsys-stack">
     <!-- A live region that exists before any toast does, so a screen reader announces each one as it arrives
          (an error is role="alert" and is announced at once). -->
     <TransitionGroup
@@ -261,6 +261,8 @@ defineExpose({
    in a thread, above the composer too (--nsys-floor: the composer's top, measured from the bottom of the screen, published by the thread) */
 .nsys-stack--pocket { top: auto; right: 12px; bottom: max(calc(4.75rem + env(safe-area-inset-bottom, 0px)), calc(var(--nsys-floor, 0px) + 0.5rem)); left: 12px; }
 .nsys-stack--pocket [data-testid="toast"] > div { margin-inline: auto; }
+/* 90-GD: a sheet is open: the bottom of the screen is its fields, so the notes go to the top */
+.nsys-stack--pocket.nsys-stack--sheet { top: max(0.5rem, env(safe-area-inset-top, 0px)); bottom: auto; }
 
 /* Notification transitions */
 .notification-enter-active,

@@ -213,7 +213,6 @@
   "delete_oauth_federation_trust": "tester",
   "delete_spire_orphan": "tester",
   "get_developer_token": "tester",
-  "get_prometheus_metrics": "tester",
   "patch_developer_quota": "tester",
   "preview_admin_email": "tester",
   "retract_broadcast": "tester",
@@ -698,5 +697,9 @@
  },
  "background_tasks/a2a_payment_expiry.py": {
   "_ask_the_ledger": "own_service"
+ },
+ "background_tasks/open_transfer_sweeper.py": {
+  "_arrived": "own_service",
+  "_local_answer": "own_service"
  }
 }

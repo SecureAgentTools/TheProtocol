@@ -232,6 +232,9 @@ async def lifecycle_earn_backlog(rpc: Any, parse: Any, bag: Any, outcomes: Dict[
                                        params={"organization_id": org_id})
             _check(outcomes, GET, item_problem(got, listed, item_id, title, org_id) if st_l == 200
                    else f"the organization's own list answered HTTP {st_l}")
+            # 90-MX: the item filed is what the member reads and the organization's own list holds once: proposeBacklogItem's row too
+            if st_l == 200:
+                _check(outcomes, PROPOSE, item_problem(got, listed, item_id, title, org_id))
         s = await t.developer("backlog-stranger")
         if not s.get("why"):
             await refusal_step(rpc, parse, GET, "1", {"item_id": item_id}, s["access_token"], outcomes,

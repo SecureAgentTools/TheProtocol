@@ -36,6 +36,7 @@ GATED = {
     "background_tasks/account_deletion_worker.py::AccountDeletionWorker._scan_and_anonymize": "F21: the deletion",
     "background_tasks/contract_reaper.py::_sweep_stuck_releasing": "a contract release the reaper re-drives",
     "background_tasks/contract_reaper.py::_sweep_owed_payouts": "a split the reaper finishes (a refund goes back to the client)",
+    "background_tasks/contract_reaper.py::finish_paid": "90-HS: a release to another network, learned to be paid, is finished",
     "background_tasks/forfeiture_retry.py::ForfeitureRetry._cycle_once": "F21: a deleted account's drain",
     "background_tasks/guild_order_reaper.py::_sweep_stuck_money_states": "a Guild payout the reaper re-drives",
     "background_tasks/guild_order_reaper.py::_sweep_owed_splits": "a split the reaper finishes (the bounty, and a stake slashed to the poster)",
@@ -67,6 +68,8 @@ OTHER_BRANCH_CLAIMS = {
 
 EXEMPT = {
     "background_tasks/guild_order_reaper.py::_sweep_once": "an expired cross-registry stake goes back to its bidder",
+    "background_tasks/guild_order_reaper.py::_finish_unsent_stakes": "V0690: the collateral of a cross-registry bid that was never "
+                                                                     "sent goes back to its bidder",
     "routers/guild.py::_refund_all_stakes": "each stake goes back to the bidder that staked it",
     "routers/guild.py::_resolve_worker_stake": "the worker's stake goes back to the worker; its slash to the poster runs "
                                                "only from _pay_split, whose callers are gated",
@@ -75,6 +78,7 @@ EXEMPT = {
     "routers/guild.py::_payout_with_royalty": "the payout helper: every caller is gated",
     "routers/guild.py::return_order_bounty": "the bounty goes back to the poster that set it aside",
     "routers/guild.py::finish_owed_refund": "V0688 87-TC: the bounty of a cancelled or expired order goes back to the poster that set it aside, each stake to its bidder",
+    "routers/guild.py::finish_price_rest": "V0690 90-GP: what an award left of the posted amount goes back to the poster that set it aside",
     "routers/guild.py::_cancel": "the bounty goes back to the poster, the stakes to their bidders",
     "routers/guild.py::federated_stake_action": "a remote bid's stake held here: a release pays the bidder that staked "
                                                 "it, a slash moves nothing out",

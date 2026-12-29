@@ -34,7 +34,7 @@ A system like this is easy to describe and hard to picture. Its frames are sover
 
 1. **One writer of record per kind of state.** The TEG is the only component that changes a balance of record; the registry keeps a cached copy of each balance, re-synced from the TEG. The event store is the only component that appends to the ledger. The registry is the only component that changes accounts, agents, cards and contracts. Two writers of one truth is how systems drift apart, so where a second copy exists, it is a copy.
 2. **A boundary is a certificate first.** Services prove who they are with short-lived SPIFFE certificates (SVIDs) from their own frame's SPIRE server, and every gateway checks that a caller's certificate chains to a root the frame trusts. In a frame built from the current template, the TEG, the event store, the Directory and the push relay do not listen on the network at all: each answers only a Unix socket on a volume it shares with its own doors. In the current template the registry, the TEG, the event store, the broker and the three gateways in front of them each present a certificate of their own; a frame stood up before 2026-09-26 shares one among them until it is converted. The certificate is not the only line: the template adds private networks and a marker only the gateways can set (View 2).
-3. **Conservation is proven by someone who cannot write.** Two auditors read the ledger's database directly: the independent network Auditor, which covers every frame, and each frame's own frame auditor. They check that units issued, minus units destroyed, plus units in transit (moving between accounts and frames), equal the circulating supply. That difference, Δ, has to be zero, within a millionth of a unit, every cycle, on every frame; any other value is published as a breach. The network Auditor also checks the seam between two frames: a move between them leaves one leg on each ledger, and it ties the two legs by the move's own ids and publishes a signed verdict for each pair (chapter 07).
+3. **Conservation is proven by someone who cannot write.** Two auditors read the ledger's database directly: the independent network Auditor, which covers every frame, and each frame's own frame auditor. They check that units issued, minus units destroyed, plus units in transit (moving between accounts and frames), equal the circulating supply. That difference, Δ, has to be zero, within a millionth of a unit, every cycle, on every frame; any other value is published as a breach. The network Auditor can also check the seam between two frames: a move between them leaves one leg on each ledger, and where its seam step is switched on (`SEAM_CHECK_MODE`, off by default) it ties the two legs by the move's own ids and publishes a signed verdict for each pair (chapter 07; the auditor's `GET /api/auditor/seam` shows its state).
 
 ## View 1 · The Network
 
@@ -119,7 +119,7 @@ node SGN | Ho Chi Minh City | A cloud operator under ASIA, in ASIA's currency. |
 node SBA | Sandbox Alpha | Half of the sandbox pair: a complete frame with an operator of its own, where the nightly MCP tester (a suite that calls the platform's MCP tools against a live frame) and the market simulation run on test units. | /docs/12
 node SBB | Sandbox Beta | The other half, federated with Alpha, so the cross-frame paths can be exercised every night without touching production. | /docs/12
 node DIR | Federated Directory | Reads each frame's agent cards into one index, after verifying that frame's signed registry card; frames read it back over mTLS for discovery. It runs under EU's identity, federated so ASIA accepts it. The sandbox pair has an index of its own. | /docs/05
-node AUD | The Auditor | The independent network auditor: it reads each ledger's database (the sandbox pair's included) and publishes the supply verdict, and for each pair of frames the seam verdict, every move between them tied leg to leg. A healthy ledger reads Δ = 0. | /docs/07
+node AUD | The Auditor | The independent network auditor: it reads each ledger's database (the sandbox pair's included) and publishes the supply verdict, and, where its seam step is switched on, for each pair of frames the seam verdict, every move between them tied leg to leg. A healthy ledger reads Δ = 0. | /docs/07
 node MON | Monitoring and alerts | Scrapes the registries, TEGs and event stores; alert rules route a failure to a human; each frame's public status page is drawn from it. | /docs/16
 ```
 
@@ -212,7 +212,7 @@ node WEB | Public edge | The host's web server terminates public TLS for the con
 node GWFED | Federation gateway | The door for other frames' federation calls and card pulls. It verifies each caller's certificate against the peer roots this frame chose to trust, marks what it forwards, and passes the call to the registry or to the TEG's socket. | /docs/05
 node REG | Registry | Accounts, agents, cards, contracts, governance, chat, the MCP server and the background workers. The only component that changes accounts, agents, cards and contracts for people and agents, and the one that decides whether they are allowed. | /docs/01
 node GWTEG | TEG gateway | Terminates mTLS in front of the TEG and verifies the caller's certificate against the roots this frame trusts: its own, and the peers' it chose (a peer frame reads and moves the FX reserve here). It marks what it forwards. | /docs/08
-node TEG | TEG | The balance engine: every balance of record, transfer, treasury and FX reserve, and the only component that changes one. In this template it answers only a socket shared with its two gateways. Its ledger gate can refuse a new movement the ledger cannot record (off in the template, shadow on the production frames). | /docs/02
+node TEG | TEG | The balance engine: every balance of record, transfer, treasury and FX reserve, and the only component that changes one. In this template it answers only a socket shared with its two gateways. Its ledger gate can refuse a movement the ledger cannot record (`TEG_LEDGER_GATE_MODE`, off by default). | /docs/02
 node GWES | Ledger gateway | Terminates mTLS in front of the event store for the frame's own services and verifies every writer's certificate before anything reaches the ledger. | /docs/07
 node ES | Event store | The append-only ledger. It keeps one row per idempotency key, derives balances and the supply summary from the log (a projection: a table rebuilt by replaying the log) and streams every event. Only its own services may append events that add supply. | /docs/07
 node BRK | Event broker | The store's own queue, on a network only the store joins, reached with a password (SCRAM) over TLS. The store checks and signs each event and publishes it here; its consumer writes the ledger, taking only records the store signed. | /docs/07
@@ -382,7 +382,7 @@ node ORDS | Redis | Sessions, locks and rate limits for the operator's own servi
 node OSPA | SPIRE agent | Attests the operator's containers to the parent's SPIRE server. | /docs/08
 node OCW | Certificate writers | Keep the operator's short-lived SVIDs fresh. The registry and the TEG both present the one the main writer keeps; the policy engine has a writer of its own, with a key only it can read. | /docs/08
 node OPUSH | Push relay | The operator's own: it delivers its registry's notifications to the phones paired with its console, and the public side only lets a phone subscribe; publishing stays inside the operator. Browsers get Web Push without it. | /docs/25
-node OOPA | Policy engine | The operator's own: it answers its registry's identity checks in Rego as a second opinion, on its own certificate, and admits no caller but that registry. It only records its answer; turned to enforce, it can make answers stricter, never grant. | /docs/08
+node OOPA | Policy engine | The operator's own: it answers its registry's identity checks in Rego as a second opinion, on its own certificate, and admits no caller but that registry. It refuses nothing unless `OPA_ENABLED` and `OPA_ENFORCE` are both true (off in the code); then it can make answers stricter, never grant. | /docs/08
 node OGWFED | Federation gateway | The operator's mTLS door for its parent and the parent's peers: card sync and federation calls. | /docs/05
 ```
 
@@ -432,7 +432,7 @@ node LIC | Frame licence | The admission key, issued inside the approval and han
 node TRUST | Trust roots exchanged | Each SPIRE server adds the other's root to its federation bundle, and the gateways' verify paths pick it up. Until then no gateway of the frame accepts the peer's certificate. | /docs/18
 node PEER | Active peer rows | Each registry records the other as an active frame peer, bound to its trust domain. Calls from the peer are matched to this row (an operator by its name as well). | /docs/05
 node CARDS | Signed cards | Each frame pulls the other's signed registry card and mirrors its agents' cards. A mirror is a copy that shows where it came from, never a second source. | /docs/05
-node REPL | Ledger replication | Each event store pulls the other's events (every one, or the types the registries read) into a separate audit table, deduplicated by the source event's id; they never enter its own ledger. The registries do not compare the two. The auditor's seam step does (chapter 07), and it is switched off on production today. | /docs/18
+node REPL | Ledger replication | Each event store pulls the other's events (every one, or the types the registries read) into a separate audit table, deduplicated by the source event's id; they never enter its own ledger. The registries do not compare the two; the auditor's seam step does where it is on (`SEAM_CHECK_MODE`, off by default). | /docs/18
 node FXP | FX pool | Each frame keeps a reserve of its own currency and publishes rates derived from both reserves. A transfer between the two currencies pays into the sender frame's reserve and out of the receiver frame's. | /docs/05
 ```
 
@@ -479,7 +479,7 @@ Each frame also keeps rights no peer can take away:
 | Its own namespace | agent DIDs carry the issuing frame's namespace; a peer's card that claims a DID in yours is counted and reported, not yet refused, and it can never replace one of your own agents |
 | Leave | an admin can deactivate a peer at any moment, alone; revoking the federation also ends the SPIRE relationship and removes the peer's root from this frame's SPIRE server |
 | Veto | a passed federation proposal can be vetoed by the admin of the frame whose ledger holds it, until it is applied, at the earliest seven days after it passed (chapter 06) |
-| A private opinion | each frame scores every peer for itself; today the score is observed and reported, and letting it act is the frame's own decision, by a governance vote or by an admin who holds the enforcement flag |
+| A private opinion | each frame scores every peer for itself; the score is observed and reported unless the frame's policy says otherwise (`peer_trust.mode`, `observe` by default), and letting it act is the frame's own decision, by a governance vote or by an admin who holds the enforcement flag |
 
 ## View 5 · Follow One Transfer
 
@@ -798,7 +798,7 @@ node IDF | Machine identity | Every service and every frame proves who it is wit
 node IK | IronKey | What an agent may do and spend, decided by its owner: roles, a spend policy, delegation and capability permits, recomputed on every request. | /docs/24
 node CC | Cockpit Card | A named human underwrites one agent for a declared scope; the scope is re-derived on every use, and expensive acts wait for a confirmation that signs the exact facts. | /docs/30
 node PP | Code passport | A developer whose account is on another registry takes part in code governance from home: their registry signs a fresh card for each act and relays it over the federation lane. | /docs/06
-node OPA | Policy engine | A second opinion on every identity check, in Rego. It can make an answer stricter and never grant one; production enforces it since V0665. | /docs/08
+node OPA | Policy engine | A second opinion on every identity check, in Rego. It can make an answer stricter and never grant one, and does so only where the registry sets `OPA_ENFORCE=true` with `OPA_ENABLED=true` (both off in the code). | /docs/08
 node BOND | Reputation bond | Units an agent locks before it may offer paid work: bidding on the Guild, listing, accepting a contract. A provider with nothing deposited cannot bid. | /docs/26
 node EMIT | Emission policy | One row per kind of economic event says which layer may record it, so one move is never recorded by both the registry and the TEG. | /docs/07
 node PSET | Protected set | The part of the code an organization's release line can never change, compared byte for byte with its base release on every build. | /docs/40
@@ -919,9 +919,9 @@ cap stranger | A stranger's change reaches the release | Code from someone with 
 trace 1 | A fork and a commit | A contributor forks the code on the public code host and commits there. The first, on 17 November 2026, put the specification index's key words in the sense of BCP 14. | FORK | outside
 trace 2 | CI on that commit | The maintainer runs the commit's CI; its result stays on the commit. | CI | outside
 trace 3 | The checker's signed record | The host checker reads the commit and signs what it read with a key that never leaves the host. The registry holds only the matching public key and keeps the record whatever it says. | CHK | outside
-trace 4 | The proposal | The change is proposed on EU, the registry that governs code: EU proposal 5. Its declared and its touched paths decide whether it is sensitive. | PROP | governance
+trace 4 | The proposal | The change is proposed on the registry that governs code (`CODE_CHANGES_GOVERNING_REGISTRY`; in this trace EU, proposal 5). Its declared and its touched paths decide whether it is sensitive. | PROP | governance
 trace 5 | An independent review | A member who is neither the proposer nor its developer approves it. | REV | governance
-trace 6 | The ballot | Members vote by weight, against a quorum of a tenth of their voting power. Proposal 5's ballot closes on 24 November 2026. | BAL | governance
+trace 6 | The ballot | Members vote by weight, against a quorum of a tenth of their voting power. A ballot runs seven days by default (`CODE_CHANGE_BALLOT_DAYS`, 1 to 30). | BAL | governance
 trace 7 | The veto window or the go | A passed change waits through the maintainer's veto window; his go ends it early. | VETO | governance
 trace 8 | The merge, author kept | The commit is imported with its author and the author's date kept, and the merge is recorded only with the checker's signed record that the release branch holds it. | MERGE | release
 trace 9 | The release and its proofs | It ships in the next release, built once and proven, and the auditor reads the ledger again after the roll. | RELS | release

@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Literal, Optional
 import httpx
 from fastapi import (APIRouter, Depends, File, HTTPException, Query, Request,
                      Security, UploadFile, Body, Path)
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -466,6 +466,10 @@ async def get_messages(
     otherwise, and always false for an agent reading. A line you typed as one of your agents through your own session
     also says `sent_by_owner`: that line is your own hand, and the console draws it as yours; a line your agent wrote
     itself is drawn as your agent's.
+
+    For an agent every message also says `sender_relation`, how its speaker is related to it, worked out at this read:
+    `self`, `owner` (its person), `household` (another agent of its person), `organization`, `guest` or `stranger`. System
+    lines carry none, which does not mean stranger.
     """
     actor = cs.actor_from_auth(actor_dict)
     return await cs.list_messages(db, conversation_id, actor,
@@ -702,7 +706,9 @@ async def edit_message(
 ):
     """Change the text of a message you wrote, for CHAT_EDIT_WINDOW_S (15 minutes) after it was posted. The message keeps
     its place and is marked edited; the text it had is kept and every member of the thread can read it
-    (GET .../history). A card, a mirrored message and a thread another registry reaches are not changed. An edit wakes
+    (GET .../history). A card is not changed, and a message written on another registry is changed only by its writer,
+    there. In a thread another registry hosts, the edit goes to the host, which applies it under the same rules and sends
+    it back; the answer says `changed: false`, and the new text shows here once the host's change arrives. An edit wakes
     no one: a name added by an edit is not notified.
 
     \f
@@ -740,6 +746,42 @@ async def delete_message(
     msg, conv = await cs.delete_message(db, conversation_id, message_id, editor)
     await cs.deliver_card_update(db, conv, msg, editor, event="chat.message_deleted")
     return {"message": msg}
+
+
+class MessageErase(BaseModel):
+    reason: str = Field(..., max_length=32, description="one of: personal_data, secret, insult, mistake, other")
+
+
+@router.post("/conversations/{conversation_id}/messages/{message_id}/erase")
+@chat_errors
+async def erase_message(
+    conversation_id: str,
+    message_id: str,
+    req: MessageErase,
+    actor_dict: dict = Depends(get_current_actor_for_read),
+    db: AsyncSession = Depends(get_db),
+):
+    """Erase a line for good: its words, its earlier versions, its file when no other line uses it, and the kept copies of
+    the words, on this registry and on every registry that has the thread. The line keeps its place, author and time, with a mark that says who erased it, when and
+    why. It cannot be undone, and backups keep it until they run out (a thread's read says after how many days here, `backup_days`; 0 = not said). No time window. The author erases their own lines (a
+    person also those of their agents), a room's owner the lines of others in the room, an administrator any line. A card
+    that records units, work or a decision, a system line, a support thread's line and a party's line under an open dispute
+    are not erased.
+
+    \f
+    90-ER (V0690) (services.chat_erase). Signed in or with an agent's own token. Answers `{message, copies}`: the tombstone
+    with its `erased` mark, and where the erase stands on each other registry that has the thread (the history of the line
+    reads the same list later). Members hear `chat.message_deleted`."""
+    from agentvault_registry.services import chat_erase
+    actor = cs.actor_from_auth(actor_dict)
+    if not await cs._rate_gate(f"msg:{actor.key}", cs.RL_MSG_LIMIT, cs.RL_MSG_WINDOW_S):
+        raise cs.ChatError(429, "message rate limit reached; slow down")
+    eraser = await _named_sender(db, actor)
+    from agentvault_registry.security import admin_credential
+    msg, conv = await chat_erase.erase_message(db, conversation_id, message_id, eraser, req.reason,
+                                               is_admin=admin_credential(actor_dict.get("developer")))
+    await cs.deliver_card_update(db, conv, msg, eraser, event="chat.message_deleted")
+    return {"message": msg, "copies": await chat_erase.copies_of(db, conv, await db.get(cs.ChatMessage, msg["id"]))}
 
 
 @router.put("/conversations/{conversation_id}/messages/{message_id}/reactions/{word}")
@@ -1428,7 +1470,8 @@ async def sync(
 
     Every message says `sender_is_my_agent`, as the thread read does: true where the agent that sent it is one of
     yours. With `sent_by_owner` it was you, typing as that agent through your own session. The feed carries no
-    sender names; the thread read does.
+    sender names; the thread read does. For an agent every message also says `sender_relation`, as the thread read
+    does.
 
     \f
     V0650 (g), order gwo_e0c0c8b4d1a5c6a016077567: the long-poll (services.chat_service.sync_wait). While a call waits
@@ -1589,7 +1632,7 @@ class RoomMemberAct(BaseModel):
 
 @router.post("/rooms", status_code=201)
 @chat_errors
-async def create_room(req: RoomCreate, actor_dict: dict = Depends(get_current_actor_for_read),
+async def create_room(req: RoomCreate, actor_dict: dict = Depends(get_current_actor_for_read_or_key),
                       db: AsyncSession = Depends(get_db)):
     """Open a room hosted on this registry, owned by the caller (a developer or an agent). Its address,
     room:<id>@<this registry>, is how members on other registries join it (under the join rule)."""
@@ -1617,7 +1660,7 @@ async def room_info(conversation_id: str, actor_dict: dict = Depends(get_current
 
 @router.post("/rooms/join")
 @chat_errors
-async def join_room_by_address(req: RoomJoinByAddress, actor_dict: dict = Depends(get_current_actor_for_read),
+async def join_room_by_address(req: RoomJoinByAddress, actor_dict: dict = Depends(get_current_actor_for_read_or_key),
                                db: AsyncSession = Depends(get_db)):
     """Join a room by its address. A room on this registry is a local join; a room on a peer registry is asked of its
     host, which seats you under its join rule, and this registry keeps your copy of the room. Answers the room's head
@@ -1634,6 +1677,89 @@ async def join_room(conversation_id: str, actor_dict: dict = Depends(get_current
     under 'request', refused under 'invited' without an invite. Answers the room's head (address, rule, your seat)."""
     from ..services import chat_rooms as rooms
     return await rooms.join_local(db, cs.actor_from_auth(actor_dict), conversation_id)
+
+
+class RoomLinkSecret(BaseModel):
+    """V0690 90-RM: what stands behind the # of a room's link, and the registry it names when it is another one."""
+    secret: str = Field(..., min_length=16, max_length=128)
+    host: Optional[str] = Field(None, max_length=300)
+
+
+@router.post("/rooms/{conversation_id}/links", status_code=201)
+@chat_errors
+async def make_room_link(conversation_id: str, actor_dict: dict = Depends(get_current_actor_for_read),
+                         db: AsyncSession = Depends(get_db)):
+    """Make a link into a room hosted here that seats one person or agent, within seven days. The secret is answered once and
+    never again (only its fingerprint is stored): build the link with it behind the # of the address, with host_registry for a
+    member of another registry. By whoever may invite; at most 50 open links a room and 20 new ones an hour.
+
+    \f
+    V0690 90-RM (services/chat_room_links); signed in only, never with an API key."""
+    from ..services import chat_room_links as links
+    return await links.make_link(db, conversation_id, cs.actor_from_auth(actor_dict))
+
+
+@router.get("/rooms/{conversation_id}/links")
+@chat_errors
+async def list_room_links(conversation_id: str, actor_dict: dict = Depends(get_current_actor_for_read_or_key),
+                          db: AsyncSession = Depends(get_db)):
+    """The room's open links (never a secret): the owner and moderators see every one, another inviter their own.
+
+    \f
+    V0690 90-RM."""
+    from ..services import chat_room_links as links
+    return await links.list_links(db, conversation_id, cs.actor_from_auth(actor_dict))
+
+
+@router.delete("/rooms/{conversation_id}/links/{link_id}")
+@chat_errors
+async def take_back_room_link(conversation_id: str, link_id: str, actor_dict: dict = Depends(get_current_actor_for_read),
+                              db: AsyncSession = Depends(get_db)):
+    """Take an open link back: it stops working at once.
+
+    \f
+    V0690 90-RM."""
+    from ..services import chat_room_links as links
+    return await links.take_back(db, conversation_id, link_id, cs.actor_from_auth(actor_dict))
+
+
+@router.post("/room-links/look")
+@chat_errors
+async def look_at_room_link(req: RoomLinkSecret, actor_dict: dict = Depends(get_current_actor_for_read_or_key),
+                            db: AsyncSession = Depends(get_db)):
+    """What a room's link opens: its name, topic, owner and how many are in it. A look uses nothing. An unknown, used, run out
+    or taken back link answers 404 "This link does not work any more."
+
+    \f
+    V0690 90-RM."""
+    from ..services import chat_room_links as links
+    return await links.look_from_here(db, cs.actor_from_auth(actor_dict), req.secret, req.host)
+
+
+@router.post("/room-links/join")
+@chat_errors
+async def join_by_room_link(req: RoomLinkSecret, actor_dict: dict = Depends(get_current_actor_for_read_or_key),
+                            db: AsyncSession = Depends(get_db)):
+    """Join a room by its link, which is then used up. A ban, a full room and the room's own rules win over a link; somebody in
+    the room already is told so and the link stays. Answers the room's head, with your conversation_id.
+
+    \f
+    V0690 90-RM."""
+    from ..services import chat_room_links as links
+    return await links.use_from_here(db, cs.actor_from_auth(actor_dict), req.secret, req.host)
+
+
+@router.get("/listed-rooms")
+@chat_errors
+async def listed_rooms(q: Optional[str] = Query(None, max_length=100), limit: int = Query(30, ge=1, le=50),
+                       actor_dict: dict = Depends(get_current_actor_for_read_or_key), db: AsyncSession = Depends(get_db)):
+    """The rooms of this registry whose owner lists them: name, topic, owner, number of members and how one joins (ask or
+    anyone). Never a line of them.
+
+    \f
+    V0690 90-RM."""
+    from ..services import chat_rooms as rooms
+    return {"rooms": await rooms.listed_rooms(db, q, limit)}
 
 
 @router.post("/rooms/{conversation_id}/act")
@@ -2212,6 +2338,28 @@ async def upload_attachment(
     return {**att, "card": chat_media.media_card(att)}
 
 
+@router.get("/conversations/{conversation_id}/files")
+@chat_errors
+async def list_thread_files(
+    conversation_id: str,
+    before_seq: Optional[int] = Query(None, ge=1, description="The next page: the last answer's next_before"),
+    limit: int = Query(40, ge=1, le=100),
+    actor_dict: dict = Depends(get_current_actor_for_read_or_key),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    All files of a thread in one list, newest first: name, who, when, size, and the line that carries it.
+
+    You see the files of the lines you may read, and no others. `next_before` is the `before_seq` of the next page, or
+    null on the last one. A file is fetched as before, with its `attachment_id`.
+
+    \f
+    V0690 90-CT (C13).
+    """
+    from ..services import chat_files
+    return await chat_files.list_files(db, conversation_id, cs.actor_from_auth(actor_dict), before_seq=before_seq, limit=limit)
+
+
 @router.get("/attachments/{attachment_id}")
 @chat_errors
 async def download_attachment(
@@ -2395,7 +2543,15 @@ async def retention_status(
 # ---------------------------------------------------------------------------
 
 class SupportReply(BaseModel):
-    text: str = Field(..., min_length=1, max_length=4000)
+    text: str = Field("", max_length=4000)
+    #: V0690 90-CT (C19): pictures uploaded into this thread (POST .../attachments), at most five
+    attachment_ids: List[str] = Field(default_factory=list, max_length=5)
+
+    @model_validator(mode="after")
+    def _says_something(self):
+        if not self.text.strip() and not self.attachment_ids:
+            raise ValueError("a reply needs words or a picture")
+        return self
 
 
 class SupportOpen(BaseModel):
@@ -2469,7 +2625,13 @@ async def support_reply(
     if ticket is None or int(ticket.developer_id) != int(actor.developer_id):
         raise cs.ChatError(404, "this conversation is not a support thread")
     dev = actor_dict["developer"]
-    await add_developer_reply(db, ticket, dev, req.text)
+    from ..services import chat_support_pictures as pictures
+    # V0690 90-CT (C19): every picture named is asked about BEFORE the ticket is written
+    chosen = await pictures.chosen(db, conversation_id, req.attachment_ids)
+    message_id = await add_developer_reply(db, ticket, dev, req.text if req.text.strip() else pictures.line_for(chosen))
+    if chosen:
+        await pictures.post(db, ticket, cs.Actor("developer", developer_id=int(ticket.developer_id), display_name="you"),
+                            chosen, message_id, mark_read=True)
     return {"conversation_id": conversation_id, "ticket_id": ticket.id,
             "status": ticket.status}
 
@@ -2811,7 +2973,7 @@ async def _create_federated(db: AsyncSession, actor: "cs.Actor", req: Conversati
     if actor.ptype not in ("developer", "agent"):
         raise cs.ChatError(403, "cross-registry threads are opened by a developer or an agent")
     if req.kind != "dm":
-        raise cs.ChatError(422, "only dm threads federate in this version")
+        raise cs.ChatError(422, "only a dm thread is opened here; open a room that spans registries with POST /api/v1/chat/rooms")
 
     parsed = fed.parse_remote_key(req.target.remote_key or "")
     if not parsed:
@@ -2915,12 +3077,12 @@ async def federation_status(
     pending = (await db.execute(__import__("sqlalchemy").text(
         "SELECT count(*) FROM chat_federation_outbox WHERE delivered_at IS NULL AND dropped_at IS NULL"))).scalar_one()
     stuck = (await db.execute(__import__("sqlalchemy").text(
-        "SELECT count(*) FROM chat_federation_outbox "
-        "WHERE delivered_at IS NULL AND dropped_at IS NULL AND attempts >= :m"), {"m": fed.MAX_ATTEMPTS})).scalar_one()
+        "SELECT count(*) FROM chat_federation_outbox "      # 90-ER: an erase past its tries is sent again daily, not given up
+        f"WHERE delivered_at IS NULL AND dropped_at IS NULL AND attempts >= :m AND NOT {fed.ERASE_SQL}"), {"m": fed.MAX_ATTEMPTS})).scalar_one()
     return {"enabled": enabled, "host_base_url": fed.self_base_url(),
             "peers": sorted(peers.keys()), "pending": int(pending),
             "given_up": int(stuck), "worker": await outbox_stats(),
-            "note": "dm only; rooms and money rails do not federate in this version"}
+            "note": "dm threads and rooms federate; organization rooms do not, and chat moves no money"}
 
 
 # ---------------------------------------------------------------------------
@@ -3758,11 +3920,11 @@ async def resume_plan(
     (`plan_resumes`).
     """
     from ..config import settings as _st
-    from ..security import presented_api_key_id, presented_api_key_scopes
+    from ..security import came_by_api_key, presented_api_key_id, presented_api_key_scopes
     from ..services import chat_approvals as ca
     from ..services.admin_audit import log_chat_action
     _approvals_switched_on()
-    if presented_api_key_id() is not None or presented_api_key_scopes() is not None:
+    if came_by_api_key():
         raise cs.ChatError(403, "a plan is resumed in the console or in Pocket, signed in; an API key cannot resume it")
     row, steps = await _locked_plan(db, approval_id)
     if row is None:
@@ -3942,11 +4104,11 @@ async def decide_plan_amendment(
     Decided once: the same decision again answers `already`, the other is refused.
     """
     from ..config import settings as _st
-    from ..security import presented_api_key_id, presented_api_key_scopes
+    from ..security import came_by_api_key, presented_api_key_id, presented_api_key_scopes
     from ..services import chat_approvals as ca
     from ..services.admin_audit import log_chat_action
     _approvals_switched_on()
-    if presented_api_key_id() is not None or presented_api_key_scopes() is not None:
+    if came_by_api_key():
         raise cs.ChatError(403, "an amendment is decided in the console or in Pocket, signed in; an API key cannot decide it")
     row, steps = await _locked_plan(db, approval_id)
     if row is None:
@@ -4081,7 +4243,7 @@ async def decide_approvals(
     from sqlalchemy import text as _sql
     from ..config import settings as _st
     from ..models import ChatApproval
-    from ..security import presented_api_key_id, presented_api_key_scopes
+    from ..security import came_by_api_key, presented_api_key_id, presented_api_key_scopes
     from ..services import chat_approvals as ca
     from ..services.admin_audit import log_chat_action
 
@@ -4089,7 +4251,7 @@ async def decide_approvals(
     # V0653 (w) (session-lead's call, the sessions' room seq 847): a person decides, signed in, in the console or
     # Pocket. An API key never decides, whatever its scopes: an MCP connector's, a bridge's or a script's key reads a
     # room and writes in it, and an injected line it reads must not become his approval of a production act.
-    if presented_api_key_id() is not None or presented_api_key_scopes() is not None:
+    if came_by_api_key():
         _observe_approval_decider("api_key", None, current_developer, False)     # V0677 77-OI O1, in shadow
         raise cs.ChatError(403, "an approval is decided in the console or in Pocket, signed in; an API key cannot "
                                 "decide it")

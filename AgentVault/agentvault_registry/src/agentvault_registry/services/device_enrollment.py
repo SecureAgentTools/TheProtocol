@@ -119,9 +119,9 @@ def _now() -> _dt.datetime:
 
 
 def refuse_api_key(what: str = "A device credential is added or removed") -> None:
-    """403 when an API key authenticated this request (presented_api_key_* is None for a session)."""
-    from agentvault_registry.security import presented_api_key_id, presented_api_key_scopes
-    if presented_api_key_id() is not None or presented_api_key_scopes() is not None:
+    """403 when an API key stands behind this request (security.came_by_api_key)."""
+    from agentvault_registry.security import came_by_api_key
+    if came_by_api_key():
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             detail=f"{what} signed in, in the console or in Pocket; an API key cannot do it.")
 

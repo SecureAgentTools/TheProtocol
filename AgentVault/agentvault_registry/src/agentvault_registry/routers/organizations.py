@@ -30,6 +30,7 @@ from agentvault_registry.security import get_current_actor_for_read_or_key
 from agentvault_registry.services import org_actor
 from agentvault_registry.services.org_audit import audited, body_names, names_of, result_id   # V0669 T6: the organization's audit trail at every door
 from agentvault_registry.services import org_mark
+from agentvault_registry.services import org_books
 from agentvault_registry.services import work_types as _work_types   # V0677 77-A10: an organization's order names its test at the door
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
@@ -2245,22 +2246,23 @@ async def fund_org_agent(
         from agentvault_registry.services.ledger_unavailable import refusal_from_error
         raise refusal_from_error(exc) or HTTPException(status_code=502, detail=internal_detail(exc, 'treasury move failed', logger))
 
+    from agentvault_registry.services.idempotency.cache import developer_caller
+    from agentvault_registry.services.org_room_events import post_org_receipt
+    from agentvault_registry.services.org_treasury import move_ref
+    ref = move_ref("fund", org_id, developer_caller(current_developer.id), idem)    # the books fold the two records by it
     try:
         from agentvault_registry.services.admin_audit import log_admin_action
         await log_admin_action(
             db, action="org.treasury_fund", actor_id=str(current_developer.id),
             target_type="organization", target_id=str(org_id), outcome="success",
-            details={"agent_did": payload.agent_did, "amount": str(payload.amount)},
+            details={"agent_did": payload.agent_did, "amount": str(payload.amount), "ref": ref},
         )
     except Exception:  # noqa: BLE001
         logger.warning("[ORGTREASURY] fund audit row failed org=%s", org_id, exc_info=True)
     # §CHATDESK C5 — the room's receipt, post-commit, best-effort; D6-777: under the move's own reference (the caller's)
-    from agentvault_registry.services.idempotency.cache import developer_caller
-    from agentvault_registry.services.org_room_events import post_org_receipt
-    from agentvault_registry.services.org_treasury import move_ref
     await post_org_receipt(db, org_id, kind="treasury.fund",
                            amount=str(payload.amount),
-                           ref=move_ref("fund", org_id, developer_caller(current_developer.id), idem),
+                           ref=ref,
                            counterparty=payload.agent_did)
     return res
 
@@ -2349,10 +2351,13 @@ async def sweep_org_treasury_route(
 
     try:
         from agentvault_registry.services.admin_audit import log_admin_action
+        from agentvault_registry.services.idempotency.cache import developer_caller
+        from agentvault_registry.services.org_treasury import move_ref
         await log_admin_action(
             db, action="org.treasury_sweep", actor_id=str(current_developer.id),
             target_type="organization", target_id=str(org_id), outcome="success",
-            details={"dest_agent_did": payload.dest_agent_did, "amount": res.get("amount")},
+            details={"dest_agent_did": payload.dest_agent_did, "amount": res.get("amount"),
+                     "ref": move_ref("sweep", org_id, developer_caller(current_developer.id), idem)},
         )
     except Exception:  # noqa: BLE001
         logger.warning("[ORGTREASURY] sweep audit row failed org=%s", org_id, exc_info=True)
@@ -2390,6 +2395,7 @@ class OrgWorkOrderCreate(BaseModel):
     stake_required: Optional[float] = Field(None, ge=0)
     # V0650 (f): the agent the task is meant for (a flag on the order, never a gate); checked by the Guild's post.
     intended_worker_did: Optional[str] = Field(None, max_length=120)
+    award_to_intended: bool = Field(False, description="The named worker's bid at or under the bounty is awarded at once (needs intended_worker_did).")
     # V0669 T9 (O4): a room the posting member takes part in and may post in: the order shows there as a live card. Asked of the MEMBER, before the escrow.
     room_id: Optional[str] = Field(None, max_length=36, description="A room you take part in and may post in: the order shows in it as a card.")
     # V0677 77-A10: the order's agreed test, named at posting by the member acting through the door (services/work_types.py); documented
@@ -2408,8 +2414,12 @@ class OrgWorkAwardIn(BaseModel):
 
 class OrgWorkVerifyIn(BaseModel):
     accept: bool = True
-    stars: int = Field(5, ge=1, le=5)
+    stars: Optional[int] = Field(None, ge=1, le=5, description="1 to 5 rates the work: it counts for the worker's reputation and is in the work "
+                                 "credential. Left out, nobody rated it: the worker is paid all the same, and gets no rating "
+                                 "and no work credential.")
     feedback: Optional[str] = Field(None, max_length=2000)
+    delivery: Optional[int] = Field(None, ge=1, le=1000,     # 90-HA: as on the Guild's own verify
+                                    description="The delivery this answer is for; missing means the first. After a new one it must be named.")
 
 
 async def _org_poster_or_raise(db: AsyncSession, org_id: str):
@@ -2463,9 +2473,7 @@ async def post_org_work_order(
     from agentvault_registry.services.org_treasury import (
         ProcurementCapExceeded, _procurement_cap_or_raise,
     )
-    from agentvault_registry.services.idempotency.cache import (
-        developer_caller, idempotency_lookup, idempotency_store,
-    )
+    from agentvault_registry.services.idempotency.cache import developer_caller
     try:
         amt = Decimal(str(payload.bounty))
     except (InvalidOperation, ValueError):
@@ -2478,61 +2486,68 @@ async def post_org_work_order(
     body_dict = payload.model_dump()
     if body_dict.get("intended_worker_did") is None:   # V0650 (f): a body without it hashes as it did on V0649
         body_dict.pop("intended_worker_did", None)
+    if not body_dict.get("award_to_intended"):         # 90-GP: and a body without the flag as it did on V0689
+        body_dict.pop("award_to_intended", None)
     if body_dict.get("room_id") is None:               # V0669 T9: and a body without a room hashes as it did on V0668
         body_dict.pop("room_id", None)
     if body_dict.get("test") is None:                  # V0677 77-A10: and a body without a test as it did on V0676
         body_dict.pop("test", None)
     me = developer_caller(current_developer.id)   # D6-777: the key is this member's, not the organization's
-    cached, idem_err = await idempotency_lookup(f"org_work_order:{org_id}", idem, body_dict, principal=me)
-    if idem_err:
-        raise HTTPException(status_code=422, detail=idem_err)
-    if cached is not None:
-        return cached
-    if payload.test is not None:
-        # V0677 77-A10: the member names the test for the organization: refused while agreed tests are off, and its attestor no relation of
-        # the member (the treasury's own relation is services/acceptance's, at the post)
-        await _work_types.member_may_name(db, payload.test, developer_id=current_developer.id)
-    # The limits after the replay check (Batch B P1, O3): a replay answers the order it made, never a refusal from a day
-    # budget that now counts that order. The day check takes a lock per organization that _post_order's commit, in this
-    # same transaction, releases: nothing between here and that commit may commit or roll back.
-    try:
-        await _procurement_cap_or_raise(db, org_id, current_developer.id, amt,
-                                        commissioning_poster=treasury_agent.did)
-    except ProcurementCapExceeded as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-
-    from agentvault_registry.services.exchange_service import mover
-    bal = await mover.agent_balance(treasury_agent.did)
-    if bal < amt:
-        raise HTTPException(status_code=409,
-                            detail=f"insufficient treasury balance: has {bal}, needs {amt}")
-
     from agentvault_registry.routers import guild as _guild
-    order_body = _guild.OrderPostIn(
-        title=payload.title, spec=payload.spec, bounty=float(amt),
-        currency=payload.currency, required_skills=payload.required_skills,
-        min_reputation=payload.min_reputation, deadline_seconds=payload.deadline_seconds,
-        stake_required=payload.stake_required, intended_worker_did=payload.intended_worker_did, room_id=payload.room_id,
-    )
-    # V0669 T9 (O4): the room is asked of the posting MEMBER (a developer principal), the poster of the order stays the treasury. The refusal comes before the escrow;
-    # the card is posted after the commit (guild._post_order, as the agent door does it).
-    res = await _guild._post_order(order_body, treasury_agent, db, room_principal=_member_actor(current_developer),
-                                   **_work_types.post_kwargs(payload.test))
-    res["org_id"] = org_id
-    res["poster_did"] = treasury_agent.did
 
-    await idempotency_store(f"org_work_order:{org_id}", idem, body_dict, res, principal=me)
-    try:
-        from agentvault_registry.services.admin_audit import log_admin_action
-        await log_admin_action(
-            db, action="org.work_order_posted", actor_id=str(current_developer.id),
-            target_type="organization", target_id=str(org_id), outcome="success",
-            details={"order_id": res.get("order_id"), "bounty": str(amt),
-                     "title": payload.title[:120]},
+    def _as_this_door(res: dict) -> dict:
+        return {**res, "org_id": org_id, "poster_did": treasury_agent.did}
+
+    async def _post_as_the_member(oid: str) -> dict:
+        if payload.test is not None:
+            # V0677 77-A10: the member names the test for the organization: refused while agreed tests are off, and its attestor no
+            # relation of the member (the treasury's own relation is services/acceptance's, at the post)
+            await _work_types.member_may_name(db, payload.test, developer_id=current_developer.id)
+        # The limits after the replay check (Batch B P1, O3): a replay answers the order it made, never a refusal from a day
+        # budget that now counts that order. The day check takes a lock per organization that _post_order's commit, in this
+        # same transaction, releases: nothing between here and that commit may commit or roll back.
+        try:
+            await _procurement_cap_or_raise(db, org_id, current_developer.id, amt,
+                                            commissioning_poster=treasury_agent.did)
+        except ProcurementCapExceeded as exc:
+            # 90-GW: an earlier try of this order may have taken its bounty before the budget was used up: then only its order is written
+            if not await _guild._bounty_landed(db, oid, Decimal(str(float(amt))), keyed=True):
+                raise HTTPException(status_code=403, detail=str(exc))
+
+        from agentvault_registry.services.exchange_service import mover
+        bal = await mover.agent_balance(treasury_agent.did)
+        # a short balance after an earlier try: the ledger is asked whether that try took this order's bounty already (90-GW)
+        if bal < amt and not await _guild._bounty_landed(db, oid, Decimal(str(float(amt))), keyed=True):
+            raise HTTPException(status_code=409,
+                                detail=f"insufficient treasury balance: has {bal}, needs {amt}")
+
+        order_body = _guild.OrderPostIn(
+            title=payload.title, spec=payload.spec, bounty=float(amt),
+            currency=payload.currency, required_skills=payload.required_skills,
+            min_reputation=payload.min_reputation, deadline_seconds=payload.deadline_seconds,
+            stake_required=payload.stake_required, intended_worker_did=payload.intended_worker_did, room_id=payload.room_id,
+            award_to_intended=payload.award_to_intended,
         )
-    except Exception:  # noqa: BLE001
-        logger.warning("[ORGCLIENT] post audit row failed org=%s", org_id, exc_info=True)
-    return res
+        # V0669 T9 (O4): the room is asked of the posting MEMBER (a developer principal), the poster of the order stays the treasury.
+        # The refusal comes before the escrow; the card is posted after the commit (guild._post_order, as the agent door does it).
+        res = _as_this_door(await _guild._post_order(order_body, treasury_agent, db, order_id=oid, at_door=True,
+                                                     room_principal=_member_actor(current_developer),
+                                                     **_work_types.post_kwargs(payload.test)))
+        try:
+            from agentvault_registry.services.admin_audit import log_admin_action
+            await log_admin_action(
+                db, action="org.work_order_posted", actor_id=str(current_developer.id),
+                target_type="organization", target_id=str(org_id), outcome="success",
+                details={"order_id": res.get("order_id"), "bounty": str(amt),
+                         "title": payload.title[:120]},
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("[ORGCLIENT] post audit row failed org=%s", org_id, exc_info=True)
+        return res
+
+    # 90-GW: the order's id comes from the treasury, this member, the key and the body; the key is given back after a refusal
+    return await _guild.post_keyed(db, treasury_agent.did, idem, body_dict, None, _post_as_the_member, scope=f"org_work_order:{org_id}",
+                                   principal=me, stands=_as_this_door)
 
 
 def _member_actor(dev):
@@ -2591,8 +2606,13 @@ async def list_org_work_orders(
         "   ORDER BY x.seq DESC LIMIT 1) h ON true "
         "WHERE poster_did = :p ORDER BY created_at DESC LIMIT :n"
     ), {"p": treasury, "n": limit})).mappings().all()
-    return {"orders": [dict(r) for r in rows], "total": len(rows),
-            "treasury_agent_did": treasury}
+    answer = {"orders": [dict(r) for r in rows], "total": len(rows),
+              "treasury_agent_did": treasury}
+    # 90-GD: a bid from another registry is awarded and paid through one of the organization's agents: an administrator is told which
+    if await OrganizationService.check_member_permission(db, org_id, current_developer.id, "admin"):
+        from agentvault_registry.routers.org_commission import agents_for_remote_bids
+        answer["remote_bids"] = await agents_for_remote_bids(db, org_id, current_developer.id)
+    return answer
 
 
 @router.post("/{org_id}/work-orders/{oid}/award",
@@ -2647,7 +2667,7 @@ async def verify_org_work_order(
                    f"(POST /api/v1/org-orders/{org_id}/{oid}/verify)")
     from agentvault_registry.routers import guild as _guild
     res = await _guild.verify(
-        oid, _guild.VerifyIn(accept=body.accept, stars=body.stars, feedback=body.feedback),
+        oid, _guild.VerifyIn(accept=body.accept, stars=body.stars, feedback=body.feedback, delivery=body.delivery),
         request, treasury_agent, db,
     )
     if body.accept and res.get("status") == "settled":
@@ -3599,7 +3619,7 @@ async def get_org_public_feed(
 # Read-side ONLY, registry records only, and ADMIN-ONLY even for a
 # transparency-opted-in org: the PUBLIC feed is the public surface (records
 # curated for outsiders); the statement is the INTERNAL ledger view. Two
-# merged sources, each row naming which:
+# merged sources, each row naming which (services/org_books: one row per movement):
 #   * the org room's RAIL-AUTHORED receipt cards (§CHATDESK designed these as
 #     the firm's books: fund / remit / dividend.declared / guild.settled /
 #     work.commissioned — amount, currency, ref, counterparty, timestamp);
@@ -3618,53 +3638,7 @@ async def get_org_statement(
 ):
     await get_organization_with_permission(org_id, current_developer, db, "admin")
 
-    rows: List[Dict[str, Any]] = []
-    room_exists = False
-    conv = (await db.execute(sa_text(
-        "SELECT id FROM conversations WHERE kind = 'org' AND org_id = :o LIMIT 1"
-    ), {"o": org_id})).first()
-    if conv:
-        room_exists = True
-        for m in (await db.execute(sa_text(
-            "SELECT created_at, card FROM chat_messages "
-            "WHERE conversation_id = :c AND deleted_at IS NULL AND kind = 'card' "
-            "AND card->>'type' = 'org.work.receipt' ORDER BY seq DESC LIMIT :n"
-        ), {"c": conv[0], "n": limit})).fetchall():
-            card = m[1] or {}
-            data = card.get("data") or {}
-            refs = card.get("refs") or {}
-            rows.append({
-                "at": m[0].isoformat() if m[0] else None,
-                "source": "receipt",
-                "kind": data.get("kind"),
-                "amount": data.get("amount"),
-                "currency": data.get("currency"),
-                "counterparty": data.get("counterparty"),
-                "memo": data.get("memo"),
-                "ref": refs.get("ref"),
-                "actor": None,
-            })
-    for a in (await db.execute(sa_text(
-        "SELECT timestamp, action, actor_id, details FROM security_audit_logs "
-        "WHERE target_type = 'organization' AND target_id = :o "
-        "AND action IN ('org.treasury_fund', 'org.treasury_sweep', 'org.treasury_created', "
-        "'org.work_order_posted', 'org.work_order_settled') "
-        "ORDER BY timestamp DESC LIMIT :n"
-    ), {"o": str(org_id), "n": limit})).fetchall():
-        det = a[3] if isinstance(a[3], dict) else {}
-        rows.append({
-            "at": a[0].isoformat() if a[0] else None,
-            "source": "audit",
-            "kind": a[1],
-            "amount": det.get("amount") or det.get("bounty") or det.get("payout"),
-            "currency": None,
-            "counterparty": det.get("agent_did") or det.get("dest_agent_did") or det.get("worker_did"),
-            "memo": det.get("title") or (f"order {det.get('order_id')}" if det.get("order_id") else None),
-            "ref": det.get("order_id"),
-            "actor": a[2],
-        })
-    rows.sort(key=lambda r: r["at"] or "", reverse=True)
-    rows = rows[:limit]
+    rows, room_exists = await org_books.statement(db, str(org_id), limit)
 
     if (format or "").lower() == "csv":
         import csv as _csv
@@ -3672,7 +3646,7 @@ async def get_org_statement(
         buf = _io.StringIO()
         w = _csv.DictWriter(buf, fieldnames=[
             "at", "source", "kind", "amount", "currency", "counterparty",
-            "memo", "ref", "actor"])
+            "memo", "ref", "actor", "state"])
         w.writeheader()
         for r in rows:
             w.writerow(r)

@@ -201,6 +201,23 @@ class WebhookService:
         "guild.awarded",
         "guild.work_submitted",
         "guild.verified",
+
+        # V0689 89-ES: every other step of the Guild, of a contract and of a spend request (services/step_notices.ROWS), to the
+        # owner of the agent it concerns. A subscription with its own list gets them when its owner adds them.
+        "guild.bid_declined",
+        "guild.test_verdict",
+        "guild.cancelled",
+        "guild.expired",
+        "guild.disputed",
+        "guild.resolved",
+        "guild.held",
+        "contract.held",
+        "contract.escrow_failed",
+        "contract.test_verdict",        # 90-HA: a contract part's agreed test did not pass
+        "contract.resolved",
+        "spend.approved",
+        "spend.refused",
+        "spend.expired",
     ]
     
     # Retry configuration
@@ -278,6 +295,11 @@ class WebhookService:
         """
         if event_type not in self.SUPPORTED_EVENTS:
             logger.warning(f"Unsupported event type: {event_type}")
+            return 0
+        # 90-ER: a chat line that was taken back or erased since it was posted goes to nobody any more
+        from agentvault_registry.services import chat_erase
+        if not await chat_erase.still_stands(chat_erase.webhook_line_id(event_type, data)):
+            logger.info(f"Webhook event {event_type} not sent: its line was taken back or erased")
             return 0
         # §DOCSFIX D6-762 (2026-10-16): the envelope's agent_did names the agent the event is about. No dispatch passed
         # it, so it read null on every event; an event about one agent carries it as data.agent_did.
@@ -445,11 +467,15 @@ class WebhookService:
 
         # Save delivery record and update webhook. Under a fan-out (`emit_event`) every task shares one session, so
         # the write is serialized by the caller's lock; a single delivery (test, redeliver, admin) passes none.
+        from agentvault_registry.services import chat_erase
+        line_id = chat_erase.webhook_line_id(event_type, data)
         if db_lock is None:
+            await chat_erase.unquoted_delivery(db, delivery, line_id)
             db.add(delivery)
             await db.commit()
         else:
             async with db_lock:
+                await chat_erase.unquoted_delivery(db, delivery, line_id)
                 db.add(delivery)
                 await db.commit()
         self._tell_failing(webhook)   # V0652 (af)
@@ -516,6 +542,14 @@ class WebhookService:
         (measured on sbx-alpha: one 404, then three copies in three minutes until the webhook was deactivated). The
         original row now carries the attempt: retry_count, the latest status, and the next slot or none.
         """
+        from agentvault_registry.services import chat_erase
+        if not await chat_erase.still_stands(chat_erase.webhook_line_id(
+                delivery.event_type, (delivery.payload or {}).get("data"))):
+            delivery.next_retry_at = None                      # 90-ER: its line was taken back or erased: no further send
+            delivery.error_message = "not sent again: the line was taken back or erased"
+            db.add(delivery)
+            await db.commit()
+            return delivery
         delivery.retry_count = (delivery.retry_count or 0) + 1
         envelope = self.stored_envelope(delivery)
         payload = {
@@ -568,6 +602,9 @@ class WebhookService:
                 webhook.is_active = False
                 await self._emit_retry_exhausted(webhook, delivery)
 
+        from agentvault_registry.services import chat_erase          # 90-ER: erased while the retry was on its way
+        await chat_erase.unquoted_delivery(db, delivery, chat_erase.webhook_line_id(
+            delivery.event_type, (delivery.payload or {}).get("data")))
         db.add(delivery)
         await db.commit()
         self._tell_failing(webhook)   # V0652 (af)

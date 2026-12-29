@@ -178,11 +178,13 @@ class TransactionFeeService:
         # A factor near the top of a float over a zero-width rise is infinity times zero, NaN: min() with the maximum
         # first answers the maximum for it, so the clamp below needs no case of its own.
         rate_pct = max(min(base_rate, max_rate), min(max_rate, rate_pct))
-        # Decimal arithmetic — no int() truncation
+        return self.fee_at(amount, rate_pct), rate_pct
+
+    @staticmethod
+    def fee_at(amount: Any, rate_pct: float) -> Decimal:
+        """The fee of one amount at a rate: Decimal arithmetic (no int() truncation), never under the floor."""
         fee = (Decimal(str(amount)) * Decimal(str(rate_pct)) / Decimal("100")).quantize(Decimal("0.000001"))
-        fee_floor = Decimal(str(FEE_FLOOR_AVT))
-        fee = max(fee_floor, fee)
-        return fee, rate_pct
+        return max(Decimal(str(FEE_FLOOR_AVT)), fee)
 
     async def get_fee_for_transfer(
         self,
@@ -219,9 +221,14 @@ class TransactionFeeService:
         transaction_id: str,
         sender_did: str,
         transfer_amount: Decimal,
+        charged: Optional[Tuple[Decimal, float]] = None,
+        commit: bool = True,
     ) -> Tuple[Decimal, float, Optional[TransactionFeeRecord]]:
         """
         Record the fee audit row after a TEG transfer. Uses Decimal precision.
+
+        `charged` (V0690 90-HL): the fee and rate the ledger moved, recorded as they are instead of derived again.
+        `commit=False`: the row is added to the caller's transaction.
 
         IMPORTANT — this method does NOT mutate any balances.  TEG handles the
         actual token movement atomically when fee_amount is passed to the TEG
@@ -245,7 +252,7 @@ class TransactionFeeService:
 
         velocity_index = await self._get_velocity_index(db, sender_did)
         fee_policy = await self._load_fee_policy(db)
-        fee_avt, rate_pct = await self.calculate_fee(db, transfer_amount, velocity_index, policy=fee_policy)
+        fee_avt, rate_pct = charged or await self.calculate_fee(db, transfer_amount, velocity_index, policy=fee_policy)
         if fee_avt <= Decimal("0"):
             return Decimal("0"), rate_pct, None
 
@@ -264,7 +271,8 @@ class TransactionFeeService:
             # created_at: server_default=func.now() — do not set manually
         )
         db.add(record)
-        await db.commit()
+        if commit:
+            await db.commit()
 
         logger.info(
             f"[FeeService] Fee audit recorded: {fee_avt} AVT ({rate_pct:.2f}%) "

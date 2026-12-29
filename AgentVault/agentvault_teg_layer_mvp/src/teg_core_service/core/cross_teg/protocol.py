@@ -6,6 +6,7 @@ Handles the distributed transfer logic between separated TEG layers.
 
 import asyncio
 import logging
+import uuid
 from contextlib import contextmanager
 from enum import Enum
 from typing import Optional, Dict, Any
@@ -19,7 +20,7 @@ from ...database.models import AgentTEGProfile, TEGTransaction, TransactionType,
 from ...database.crud import SystemConfigCRUD, AgentCRUD
 from ...database.row_locks import for_update, lock_profiles
 from ..cross_teg_security import cross_teg_security_monitor
-from .coordination_store import DECIDED, DebitShort
+from .coordination_store import DECIDED, REFUSED, DebitShort, lock_transfer
 from .fee_rule import cross_registry_fee
 from .messages import (
     CrossTEGTransferRequest,
@@ -246,6 +247,14 @@ class CrossTEGTransferProtocol:
             # For now, we'll assume it's valid
 
             with self._get_session() as session:
+                # 90-HS: the credit and this ledger's word "never" (coordination_store.refuse_for_good) take one lock
+                lock_transfer(session, request.transfer_id)
+                refused = session.execute(select(CrossTEGTransfer.phase).where(
+                    CrossTEGTransfer.transfer_id == request.transfer_id, CrossTEGTransfer.role == "target")).scalar_one_or_none()
+                if refused == REFUSED:
+                    session.rollback()
+                    return TransferAcceptResponse(transfer_id=request.transfer_id, accepted=False,
+                                                  error="refused here for good: no credit of this transfer is booked")
                 # §P2 (2026-06-09): idempotent — if this transfer was already accepted (its credit
                 # leg TEGTransaction exists), return success WITHOUT re-crediting. A re-driven commit
                 # (cross-worker replay, or the new connection-drop retry) must not double-credit.
@@ -608,6 +617,38 @@ class CrossTEGTransferProtocol:
         )
         session.add(debit_transaction)
         return debit_transaction
+
+    def book_return(self, session, move) -> None:
+        """A decided transfer its paid side will never credit (90-HS): what was taken from the payer goes back, written into
+        `session`; the caller commits. `move` is the source record. Where the debit was never written (an earlier release
+        decided the two apart), only the lock this transfer set is released."""
+        debit = session.execute(select(TEGTransaction).where(
+            TEGTransaction.transaction_id == move.transfer_id)).scalar_one_or_none()
+        # exactly what was taken, to the account that paid: the debit's own row where there is one
+        payer, amount = (debit.sender_agent_id, debit.amount) if debit is not None else (move.source_agent_id, move.amount)
+        profile = for_update(session, select(AgentTEGProfile).where(AgentTEGProfile.agent_id == payer)).scalar_one()
+        kind = "cross_teg_refund" if debit is not None else "cross_teg_escrow_release"
+        session.execute(text(
+            "SELECT set_config('teg.entry_type',:t,true), set_config('teg.entry_ref',:r,true)"
+        ), {"t": kind, "r": str(move.transfer_id)})
+        if debit is None:
+            if move.lock_transaction_id is not None:
+                profile.locked_balance = max(Decimal("0"), Decimal(str(profile.locked_balance or 0)) - move.amount)
+                move.lock_transaction_id = None
+            return
+        profile.token_balance += amount
+        profile.audited_balance = profile.token_balance
+        back = TEGTransaction(
+            transaction_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"xteg-return:{move.transfer_id}")),
+            sender_agent_id="teg:system:cross_frame_escrow",
+            receiver_agent_id=payer,
+            amount=amount,
+            fee_amount=Decimal("0"),
+            transaction_type=TransactionType.CROSS_TEG_RECEIVE.value,
+            status=TransactionStatus.COMPLETED,
+        )
+        session.add(back)
+        move.compensation_transaction_id = back.transaction_id
 
     async def _compensate_transfer(
         self,

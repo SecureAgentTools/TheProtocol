@@ -186,6 +186,41 @@ def test_a_retry_reads_the_persisted_ref_even_one_minted_per_request(monkeypatch
     assert refs == ["repbond-release-old-0123456789"]
 
 
+@pytest.mark.parametrize("shown", ["the deposit", "nothing", "unreadable"])
+def test_a_pending_bond_asks_the_ledgers_rows_before_it_sends_again(monkeypatch, shown):
+    """90-HS: the retry may come days later, when the ledger has forgotten the key. RED before: a second deposit."""
+    from fastapi import HTTPException
+    from agentvault_registry.services.forensic_readers import ReadFailed
+    pending = _row(status="pending", escrow_ref="repbond-pending-1", funder_did="did:theprotocol:first-payer", funded_by="wallet",
+                   matured_at=None, teg_transaction_id=None)
+    refs = []
+    _wire(monkeypatch, pending, 1, refs)
+
+    async def moved_under(db, asked):
+        assert list(asked) == ["repbond-pending-1"] and refs == [], "asked before anything is sent"
+        if shown == "unreadable":
+            raise ReadFailed("TEG rows: no answer")
+        return {"repbond-pending-1": Decimal("250")} if shown == "the deposit" else {}
+    monkeypatch.setattr(esc, "moved_under", moved_under)
+    agent = SimpleNamespace(did=DID, status="active", reputation_bond_amount=Decimal("0"), reputation_bond_status="none")
+    loop = asyncio.new_event_loop()
+    try:
+        again = rb.deposit(_DB(), agent, funder_did=DID, funded_by="self", actor="test", policy={})
+        if shown == "unreadable":
+            with pytest.raises(HTTPException) as e:
+                loop.run_until_complete(again)
+            assert e.value.status_code == 503 and refs == []
+            return
+        bond = loop.run_until_complete(again)
+    finally:
+        loop.close()
+    assert bond.status == "locked" and bond.amount == Decimal("250") and agent.reputation_bond_status == "locked"
+    if shown == "the deposit":
+        assert refs == [] and (bond.funder_did, bond.funded_by) == ("did:theprotocol:first-payer", "wallet"), "who paid then"
+    else:
+        assert refs == ["repbond-pending-1"] and bond.funder_did == DID
+
+
 def test_cycles_and_agents_never_share_a_key():
     a = rb._cycle_ref(f"repbond-release-{DID}", "b1", "repbond-cycle-1", "2026-09-01T00:00:00+00:00")
     assert a == rb._cycle_ref(f"repbond-release-{DID}", "b1", "repbond-cycle-1", "2026-09-01T00:00:00+00:00")

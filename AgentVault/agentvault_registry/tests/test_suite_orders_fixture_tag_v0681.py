@@ -17,7 +17,8 @@ The one named exception is 21-guild. It posts through the console's form and tes
 untagged; its afterEach cancels an order a failed run leaves open. The guard holds the exception to that.
 
 What this guard cannot see, named:
-- an order posted through the console's form (21-guild): the product builds the request, not the spec;
+- an order posted through the console's form (21-guild, and 157-guild-post-network-bids, which types the tag into the post page's skills):
+  the product builds the request, not the spec;
 - a body built any other way than a dict literal or a name bound to one (dict(...), a merge, a body passed in from a caller);
 - a tool name or route computed at run time;
 - the API tester's generic sweep (routers/admin_api_test._synthesize_body), which on a 422 synthesizes a body from the
@@ -295,7 +296,9 @@ def test_every_console_suite_order_carries_the_tag_but_the_named_exception():
 def test_the_exception_posts_through_the_form_and_cleans_up():
     src = (CONSOLE_SUITE / EXCEPTION).read_text(encoding="utf-8")
     assert ts_posts(src) == [], "21-guild posts through the form; an API post there takes the tag like any other"
-    assert src.count("#gld-post-name") == 2, "its two lifecycles post through the console's form"
+    # V0690 90-MT (point 4): since 90-GW the form is the desk's Post a task page (e2e/suite/support/guildPost.ts), no longer the board's dialog
+    assert src.count("await openPostPage(page)") == 2 and src.count("= await pressPost(page, BOUNTY)") == 2, \
+        "its two lifecycles post through the console's post page"
     assert "test.afterEach(" in src and "cancelIfOpen(" in src, "a failed run's open order is cancelled"
     hook = _call_text(src, src.index("test.afterEach("))
     assert "= leftOpen" in hook and "await cleanup()" in hook, f"the afterEach runs the cleanup it was handed: {hook[:200]}"

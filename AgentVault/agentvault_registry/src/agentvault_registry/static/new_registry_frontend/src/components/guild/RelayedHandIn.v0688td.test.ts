@@ -41,7 +41,7 @@ describe('handing in work for an order held at another registry', () => {
 
   it('shows the host\'s refusal as text, with the registry\'s name, and renders no markup from the other registry', async () => {
     const evil = '<img src=x onerror=alert(1)> <b>not open</b>'
-    h.act = vi.fn(async () => { throw { response: { status: 409, data: { detail: `Host registry returned 409: ${JSON.stringify({ detail: evil })}` } } } })
+    h.act = vi.fn(async () => { throw { response: { status: 409, data: { detail: evil, refused_by: { name: 'Alpha', host: ROW.host_registry } } } } })
     const w = mountIt()
     await tid(w, 'relayed-hand-text').setValue('done')
     await tid(w, 'relayed-hand-submit').trigger('click'); await flushPromises()

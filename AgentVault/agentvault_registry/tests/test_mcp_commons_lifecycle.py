@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import types
+import pytest
 from datetime import datetime, timedelta, timezone
 
 from agentvault_registry.api_tests.contracts import mcp_lifecycles as L
@@ -41,7 +42,9 @@ def _answers(**over):
     a = {
         "theprotocol_getCommonsSeasons": (200, {"seasons": [{"id": 3, "status": "cancelled"}], "currency": "SBXA"}),
         "theprotocol_adminCommonsOpenSeason": (201, {"id": 4, "status": "open", "budget": "1.000000"}),
-        "theprotocol_getCommonsSeason": lambda args: (200, {"id": 4, "status": _STATE["status"], "budget": "1.000000"}),
+        "theprotocol_getCommonsSeason": lambda args: (
+            (200, {"id": args["season_id"], "status": "cancelled", "cancel_reason": _STATE["reasons"][args["season_id"]]})
+            if args["season_id"] in _STATE["reasons"] else (200, {"id": 4, "status": _STATE["status"], "budget": "1.000000"})),
         "theprotocol_submitCommonsWork": (201, {"id": 9, "season_id": 4, "status": "submitted"}),
         "theprotocol_getMyCommonsSeason": (200, {"season_id": 4, "my_submissions": [{"id": 9}], "is_member": True}),
         "theprotocol_castCommonsBallot": (422, "Error: HTTP 422: own_submission: a member never gives points to their "
@@ -51,9 +54,7 @@ def _answers(**over):
         "theprotocol_adminCommonsWriteOffAward": (409, "Error: HTTP 409: season_not_closed: season 4 is open."),
         "theprotocol_adminCommonsStrikeSubmission": (200, {"id": 9, "status": "struck"}),
         "theprotocol_adminCommonsCloseSeason": lambda args: _set("closed", 200, {"id": 4, "status": "closed"}),
-        "theprotocol_adminCommonsCancelSeason": lambda args: (
-            _set("cancelled", 200, {"id": 4, "status": "cancelled"}) if args["season_id"] == 4
-            else (200, {"id": args["season_id"], "status": "cancelled"})),
+        "theprotocol_adminCommonsCancelSeason": lambda args: _cancel(args),
     }
     a.update(over)
     return a
@@ -67,8 +68,19 @@ def _set(status, code, body):
     return code, body
 
 
-def _run(answers, config=None):
-    _STATE["status"] = "open"
+def _cancel(args):
+    """routers/commons.cancel_season: the season keeps the reason given (90-MX reads it back); `lie` keeps it open or keeps
+    another reason."""
+    sid = args["season_id"]
+    if _STATE.get("lie") != "cancel_keeps_nothing":
+        _STATE["reasons"][sid] = "another reason" if _STATE.get("lie") == "cancel_keeps_another_reason" else args["reason"]
+    if sid == 4:
+        return _set("cancelled", 200, {"id": 4, "status": "cancelled"})
+    return 200, {"id": sid, "status": "cancelled"}
+
+
+def _run(answers, config=None, lie=""):
+    _STATE.update(status="open", reasons={}, lie=lie)
     seen, outcomes = [], {}
     bag = types.SimpleNamespace(developer_jwt="dev", sentinel_jwt="sentinel", rpc_admin=_fake_rpc(answers, seen),
                                 admin_lifecycle_rows={}, event_verifier=None, flow_values={})
@@ -189,14 +201,15 @@ def test_a_tester_season_left_open_by_an_earlier_run_is_cancelled_first():
     seen, rows, admin = _run(_answers(**{"theprotocol_getCommonsSeasons": _listing(
         _tester_season(7, "open", yesterday))}))
     tools = [(t, a.get("season_id")) for t, a in seen]
-    assert tools[:3] == [("theprotocol_getCommonsSeasons", None), ("theprotocol_adminCommonsCancelSeason", 7),
-                         ("theprotocol_adminCommonsOpenSeason", None)]
+    assert tools[:4] == [("theprotocol_getCommonsSeasons", None), ("theprotocol_adminCommonsCancelSeason", 7),
+                         ("theprotocol_getCommonsSeason", 7), ("theprotocol_adminCommonsOpenSeason", None)]
     assert tools[-2:] == [("theprotocol_adminCommonsCancelSeason", 4), ("theprotocol_getCommonsSeason", 4)]
     # one opened today and left open: cancelled, and the day's slot is taken (the cancel row is the measurement)
     now = datetime.now(timezone.utc)
     seen, rows, admin = _run(_answers(**{"theprotocol_getCommonsSeasons": _listing(_tester_season(6, "open", now))}))
     assert [(t, a.get("season_id")) for t, a in seen] == [("theprotocol_getCommonsSeasons", None),
-                                                          ("theprotocol_adminCommonsCancelSeason", 6)]
+                                                          ("theprotocol_adminCommonsCancelSeason", 6),
+                                                          ("theprotocol_getCommonsSeason", 6)]
     assert admin["theprotocol_adminCommonsCancelSeason"]["healthy"]
     assert "ran today at" in admin["theprotocol_adminCommonsOpenSeason"]["skip_reason"]
 
@@ -214,3 +227,14 @@ def test_a_season_a_person_opened_is_never_touched_even_beside_a_tester_orphan()
     seen, rows, admin = _run(_answers(**{"theprotocol_getCommonsSeasons": _listing(lookalike)}))
     assert [t for t, _ in seen] == ["theprotocol_getCommonsSeasons"]
 
+
+
+@pytest.mark.parametrize("lie", ["cancel_keeps_nothing", "cancel_keeps_another_reason"])
+def test_a_cancel_the_season_does_not_keep_is_a_finding_on_the_cancels_row(lie):
+    """90-MX: the season read after the cancel (the run's own, and an earlier tester run's that holds the day's slot) must read
+    cancelled with the reason given."""
+    seen, rows, admin = _run(_answers(), lie=lie)
+    assert "BUG-FIND" in str(admin["theprotocol_adminCommonsCancelSeason"]["fail_reason"]), admin["theprotocol_adminCommonsCancelSeason"]
+    now = datetime.now(timezone.utc)
+    seen, rows, admin = _run(_answers(**{"theprotocol_getCommonsSeasons": _listing(_tester_season(6, "open", now))}), lie=lie)
+    assert "BUG-FIND" in str(admin["theprotocol_adminCommonsCancelSeason"]["fail_reason"]), admin["theprotocol_adminCommonsCancelSeason"]

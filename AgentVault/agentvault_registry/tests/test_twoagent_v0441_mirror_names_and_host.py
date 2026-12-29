@@ -261,7 +261,7 @@ async def test_a_host_developers_message_goes_out_under_the_key_its_seat_is_list
     db = _WireDb(handle=handle)
     conv = types.SimpleNamespace(id="c-h", kind="dm", title=None, host_registry=None)
     msg = types.SimpleNamespace(id="m-o", seq=4, sender_ptype="developer", sender_id="12", kind="text",
-                                body="The Scrivener's owner here", card=None, client_ref="o-1", created_at=T0)
+                                body="The Scrivener's owner here", card=None, client_ref="o-1", created_at=T0, reply_to=None)
     assert await fed.enqueue_delivery(db, conv, msg, "scrivener-eu") == 1
     payload = db.added[0].payload
     sender = payload["message"]["sender"]

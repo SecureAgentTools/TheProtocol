@@ -2043,6 +2043,7 @@ async function executeDeleteOrg() {
               :can-manage="canManageTreasury"
               :my-cap="myProcurementCapText"
               :agent-names="agentNameByDid"
+              @open-agents="activeTab = 'agents'"
             />
 
             <!-- §CHATPOLISH — §ORGCLIENT's whole surface used to disappear when

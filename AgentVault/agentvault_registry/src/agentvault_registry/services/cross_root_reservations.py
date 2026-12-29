@@ -271,7 +271,7 @@ async def _write_asked(rid: str, *, act: str, reference: str, payee_did: str, wa
     from ..models import Agent
     R = model()
     async with _session() as own:
-        if not treaty_acts.units_in_escrow(act):
+        if not treaty_acts.units_in_escrow(act) and act != treaty_acts.SEND:   # 90-HS: a send's debit is decided by the ledger
             await own.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"cross-root-wallet:{act}:{wallet_did}"})
             balance = Decimal(str((await own.execute(select(Agent.liquid_balance).where(Agent.did == wallet_did))).scalar_one_or_none() or 0))
             held = (await own.execute(select(R.amount).where(R.wallet_did == wallet_did, R.act == act, R.state != ENDED))).scalars().all()
@@ -420,7 +420,7 @@ async def payable(db: Any, act: str, reference: str, *, payee_did: str, wallet_d
 
 
 async def pay(row: Any, swap: Callable[..., Awaitable[Any]], *, amount: Optional[Decimal] = None,
-              still: Optional[Callable[[Any], Awaitable[Optional[str]]]] = None) -> Any:
+              still: Optional[Callable[[Any], Awaitable[Optional[str]]]] = None, swap_id: Optional[str] = None) -> Any:
     """Run the payout's swap under this reservation. The swap asks `starting` right before its first leg, and that writes its id on the row
     with the `amount` it sends (None: the whole amount), if the row is still open and no other payout runs under it. Until then whatever stops
     the payment leaves nothing behind. From then on an answer that proves nothing moved takes the id off again and keeps the sentence, so the
@@ -432,7 +432,7 @@ async def pay(row: Any, swap: Callable[..., Awaitable[Any]], *, amount: Optional
     long is thereby not made after its act was decided another way."""
     from . import payout_outcome as po
     R = model()
-    swap_id, started = str(uuid.uuid4()), False
+    swap_id, started = swap_id or str(uuid.uuid4()), False       # 90-HS: a passport order's send keeps the order's own id
 
     async def starting() -> None:
         nonlocal started
@@ -649,12 +649,107 @@ async def _close_held_swaps() -> Dict[str, int]:
     return out
 
 
-async def give_up(db: Any, act: str, reference: str, why: str) -> None:
+async def give_up(db: Any, act: str, reference: str, why: str) -> bool:
     """End the open reservation of a payment nobody will ask for, in the caller's transaction. One a swap ran under stays: what became of that
     swap decides."""
     R = model()
-    await db.execute(update(R).where(R.act == act, R.reference == reference, R.state == OPEN, R.swap_id.is_(None))
-                     .values(state=ENDED, reason=_clean(why, 400), ended_at=utc_now()).execution_options(synchronize_session=False))
+    done = await db.execute(update(R).where(R.act == act, R.reference == reference, R.state == OPEN, R.swap_id.is_(None))
+                            .values(state=ENDED, reason=_clean(why, 400), ended_at=utc_now()).execution_options(synchronize_session=False))
+    return done.rowcount == 1
+
+
+# -- a plain send (90-HS) ----------------------------------------------------------------------------------------------------------------
+# A plain send to a partner network keeps room like an act does, so that one whose answer is lost can be asked about and ended. It is
+# best effort: where the other ledger says no, the send goes as it did before there was room for sends.
+SEND_NOT_KEPT = (403, 404, 409, 422, 429)     # answers that say no: an older ledger (no act "send", no route), no room, too many open
+TELL_NOW_SECONDS = 5.0
+
+
+async def for_send(db: Any, *, payee_did: str, wallet_did: str, amount: Decimal, actor_did: str) -> Optional[TransferCommitment]:
+    """Room on the payee's ledger for one plain send: exactly what it moves out of that reserve (the credit and the fee that leaves it),
+    without a margin. That ledger takes it without a switch and counts it under the cap only. None: it keeps none, and the send goes as
+    before. Raises, before the first leg, when it gives no answer: that silence is where unknown outcomes come from."""
+    from ..routers import teg_integration as ti
+    partner_td = await ti._partner_target(db, payee_did)
+    frame = await ti._partner_frame(db, receiver_did=payee_did, partner_td=partner_td, actor_did=actor_did)
+    base, price = await ti._partner_quote(db, frame, amount)
+    ask = (price.net + price.fee_to_collector).quantize(Decimal("0.000001"), rounding=ROUND_UP)
+    rid, reference = f"crr_{uuid.uuid4().hex}", f"send_{uuid.uuid4().hex}"
+    await _write_asked(rid, act=treaty_acts.SEND, reference=reference, payee_did=payee_did, wallet_did=wallet_did, amount=amount,
+                       ask=ask, frame=frame)
+    body = {"reservation_id": rid, "act": treaty_acts.SEND, "payee_did": payee_did, "amount": plain(ask),
+            "work_share_pct": plain(work_share_pct())}
+    try:
+        resp = await ti._partner_teg_post(base, ONE_PATH, body, timeout=ASK_TIMEOUT)
+        said, status = _json(resp), resp.status_code
+    except Exception as exc:  # noqa: BLE001
+        said, status, resp = {}, None, type(exc).__name__
+    kept = said.get("reservation") if isinstance(said.get("reservation"), dict) else {}
+    if status == 200 and kept.get("reservation_id") == rid and kept.get("state") == OPEN:
+        await _keep_answer(partner_td, said)
+        async with _session() as own:
+            await open_in(own, rid)
+            await own.commit()
+        return TransferCommitment(act=treaty_acts.SEND, reference=reference)
+    if status in SEND_NOT_KEPT:
+        await end(rid, f"that ledger keeps none for it (HTTP {status}: {_sentence(resp, 200)})", told=True)
+        logger.info("[cross-root] %s keeps no room for a plain send (HTTP %s): it goes without", partner_td, status)
+        return None
+    what = resp if status is None else f"HTTP {status}"       # it may hold the room: given back at once
+    why = f"its ledger gave no answer it could be read by ({what})"
+    await end(rid, why)
+    await _tell_at_once(partner_td)
+    raise _refused(503, f"The ledger of {partner_td} gave no answer to the request for room ({what}); try again {NO_FUNDS_MOVED}")
+
+
+async def give_back_send(reference: str) -> None:
+    """A plain send that was refused: its room goes back at once. One whose swap left its id there (its outcome is not known, or it
+    was paid) keeps it. Best effort: it never replaces the send's own answer."""
+    try:
+        async with _session() as own:
+            await give_up(own, treaty_acts.SEND, reference, "the send was refused: nothing was sent under it")
+            await own.commit()
+            row = await newest(own, treaty_acts.SEND, reference)
+        if row is not None and row.state == ENDED and row.told_at is None:
+            await _tell_at_once(row.partner_frame)
+    except Exception as exc:  # noqa: BLE001 - the next pass tells that ledger
+        logger.warning("[cross-root] the room of %s could not be given back now: %s", reference, type(exc).__name__)
+
+
+async def _tell_at_once(frame: str) -> None:
+    """Tell a partner ledger now what was given up toward it, not with the next cycle's list."""
+    try:
+        await asyncio.wait_for(_tell(frame, whole=False), TELL_NOW_SECONDS)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("[cross-root] %s is told with the next list (%s)", frame, type(exc).__name__)
+
+
+async def _tell_sender(type_key: str, wallet_did: str, title: str, message: str) -> None:
+    """One notice to the sender of a plain send. Best effort: the send has ended whether or not anybody hears of it."""
+    try:
+        from ..background_tasks.push_notify import notify_agent_owners
+        await notify_agent_owners(type_key, [wallet_did], title=title, message=message, tags="money_with_wings", click="/ui#/economy")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[90-HS] the sender could not be told: %s", type(exc).__name__)
+
+
+async def _sends_came_back() -> int:
+    """A plain send that was not known, ended by the partner ledger's word with its units back at the sender (its letter closed with
+    nothing owed, or refunded by the keeper): its row ends and its sender is told once."""
+    told = 0
+    try:
+        async with _session() as db:
+            async for reference, why in came_back(db, treaty_acts.SEND):
+                row = await newest(db, treaty_acts.SEND, reference)
+                if row is None:
+                    continue
+                told += 1
+                logger.warning("[90-HS] the send %s to %s did not arrive: %s", reference, row.payee_did, why)
+                await _tell_sender("money.send_not_sent", row.wallet_did, "Your send did not arrive",
+                                   f"{plain(row.amount)} {row.currency} to {row.payee_did} did not arrive. The units are in your account.")
+    except Exception as exc:  # noqa: BLE001 - the next pass sees to them
+        logger.warning("[cross-root] the sends whose units came back could not be read: %s", type(exc).__name__)
+    return told
 
 
 # -- an act whose units are in escrow ----------------------------------------------------------------------------------------------------
@@ -829,6 +924,8 @@ async def ledger_pass(*, whole: bool = True) -> Dict[str, Any]:
     told = dict(zip(frames, await asyncio.gather(*map(_one, frames))))
     if whole:   # after the word of those ledgers, which ends what it can: only the swaps still held are read one by one
         await _close_held_swaps()
+        await _sends_came_back()
+    await _finish_parts()
     return told
 
 
@@ -852,6 +949,12 @@ async def _tell(frame: str, *, whole: bool) -> Dict[str, Any]:
         if r.state == ASKED and (utc_now() - aware(r.created_at)).total_seconds() > ASKED_SECONDS:
             if await end(r.id, "its act was never committed", asked_only=True):
                 stale.add(r.id)
+        elif (r.act == treaty_acts.SEND and r.state == OPEN and r.swap_id is None   # 90-HS: nobody comes back to pay it
+                and (utc_now() - aware(r.created_at)).total_seconds() > ASKED_SECONDS):
+            async with _session() as own:
+                if await give_up(own, r.act, r.reference, "its send stopped before anything left"):
+                    stale.add(r.id)
+                await own.commit()
     owed = (sorted(stale) + owed)[:MAX_IDS]
     ids = [r.id for r in live if r.id not in stale]
     # the whole list or none: a list that is cut would close what it leaves out
@@ -930,6 +1033,24 @@ async def _go_on(db: Any, row: Any, rid: str) -> None:
              reserved_currency=row.reserved_currency, cross_root=dict(row.cross_root), state=OPEN, opened_at=utc_now(), treaty_until=row.treaty_until))
 
 
+# 90-HS: the contract parts (reference_of) that another network's word has just settled, to be written on their contracts. Drained by the
+# pass that heard it, outside any pass's time limit; the contract reaper stays the net below (a restart loses this set).
+_PARTS: set = set()
+
+
+async def _finish_parts() -> None:
+    while _PARTS:
+        reference = _PARTS.pop()
+        try:
+            from ..background_tasks.contract_reaper import finish_paid
+            cid, _, seq = reference.rpartition(":m")
+            async with _session() as db:
+                await finish_paid(db, cid, int(seq))
+        except Exception as exc:  # noqa: BLE001 - the reaper finishes it later
+            logger.warning("[cross-root] the contract part %s could not be written as paid now: %s: %s", reference, type(exc).__name__,
+                           str(exc)[:160])
+
+
 async def _rows_say(frame: str, named: Dict[str, Dict[str, Any]], owed: Collection[str], was_open: Collection[str],
                     goes_on: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """What a ledger says of reservations, on their rows: paid and closed ones end, an ended one it no longer holds is confirmed. `was_open`: the
@@ -949,6 +1070,8 @@ async def _rows_say(frame: str, named: Dict[str, Dict[str, Any]], owed: Collecti
     from .fx_held_close import HELD_PHASE
     R = model()
     now, counts = utc_now(), {"paid": 0, "closed": 0, "confirmed": 0}
+    arrived: List[Tuple[str, str, str]] = []     # 90-HS: the plain sends this answer settles, told after the commit
+    parts: List[str] = []      # 90-HS: the contract parts whose payment it settles: written on the contract in this same step
 
     def _end(row: Any, reason: str, what: str) -> None:
         row.state, row.reason, row.ended_at = ENDED, _clean(reason, 400), now
@@ -967,6 +1090,10 @@ async def _rows_say(frame: str, named: Dict[str, Dict[str, Any]], owed: Collecti
                 letter = letters.get(row.swap_id)
                 if letter == (HELD_PHASE, "pending", "credit") and _credited(row.swap_id, named[row.id]):
                     _end(row, PAID, "paid")   # the swap this frame ran under it was paid: that wins over any other end
+                    if row.act == treaty_acts.SEND:
+                        arrived.append((row.wallet_did, f"{plain(row.swap_amount or row.amount)} {row.currency}", row.payee_did))
+                    elif row.act == treaty_acts.CONTRACTS:
+                        parts.append(row.reference)
                 elif letter is not None:
                     logger.error("[cross-root] %s says that reservation %s was paid, and swap %s here is %s, %s, stopped at its %s, with another "
                                  "credit than the one it names or none: nothing is settled on that word", frame, row.id, row.swap_id, *letter)
@@ -995,6 +1122,9 @@ async def _rows_say(frame: str, named: Dict[str, Dict[str, Any]], owed: Collecti
         await db.flush()
         await _delivered(db, frame)
         await db.commit()
+    for wallet_did, what, payee_did in arrived:
+        await _tell_sender("money.send_arrived", wallet_did, "Your send arrived", f"{what} to {payee_did} arrived.")
+    _PARTS.update(parts)
     return counts
 
 

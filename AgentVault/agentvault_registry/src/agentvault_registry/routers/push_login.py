@@ -245,23 +245,8 @@ async def approval_challenge(approval_id: str, db: AsyncSession = Depends(get_db
             "requested_ip": row["requested_ip"], "expires_at": row["expires_at"]}
 
 
-@router.post("/{approval_id}/approve-direct",
-             summary="Approve with a biometric assertion, no session required")
-async def approve_login_direct(approval_id: str, body: DirectApproveIn, request: Request,
-                               db: AsyncSession = Depends(get_db)):
-    """
-    The assertion is the authentication: a WebAuthn assertion over this registry's challenge, verified against a
-    credential the account enrolled, with user verification set, approves the sign-in without a session (on a phone,
-    the device approving may be the device signing in).
-
-    \f
-    The assertion IS the authentication.
-
-    Requiring a logged-in session to approve created a deadlock: on the phone itself, the device
-    that must approve is the device trying to log in (Commander-found). A WebAuthn assertion over
-    our challenge, verified against a credential this account enrolled, with the UV bit set, is
-    strictly stronger evidence than a bearer token — so it stands on its own.
-    """
+async def _waiting_approval(db: AsyncSession, approval_id: str):
+    """The pending sign-in an answer without a session is about: (developer_id, challenge_hash), else 404, 409 or 410."""
     row = (await db.execute(text(
         "SELECT developer_id, challenge_hash, status, expires_at FROM login_approvals WHERE id = :i"
     ), {"i": approval_id})).first()
@@ -275,7 +260,12 @@ async def approve_login_direct(approval_id: str, body: DirectApproveIn, request:
                          {"i": approval_id})
         await db.commit()
         raise HTTPException(status.HTTP_410_GONE, detail="Approval expired")
+    return dev_id, challenge_hash
 
+
+async def _asserted_device(db: AsyncSession, dev_id: int, challenge_hash: str, body: DirectApproveIn, request: Request):
+    """The enrolled device whose key signed this sign-in's challenge with its owner verified, and the key's counter; else 401.
+    One proof for both answers: yes and no."""
     devices = (await db.execute(text(
         "SELECT id, webauthn_credential_id, webauthn_public_key FROM device_push_registrations "
         "WHERE developer_id = :d AND enabled AND webauthn_public_key IS NOT NULL AND key_revoked_at IS NULL"
@@ -298,20 +288,61 @@ async def approve_login_direct(approval_id: str, body: DirectApproveIn, request:
         )
         last = reason or last
         if ok:
-            await db.execute(text(
-                "UPDATE login_approvals SET status='approved', method='webauthn_uv', device_id=:dv, "
-                "resolved_at=now() WHERE id=:i AND status='pending'"), {"dv": d["id"], "i": approval_id})
-            if sign_count:
-                await db.execute(text("UPDATE device_push_registrations SET webauthn_sign_count=:c WHERE id=:i"),
-                                 {"c": sign_count, "i": d["id"]})
-            await db.commit()
-            return {"ok": True, "status": "approved", "method": "webauthn_uv"}
+            return d["id"], sign_count
     raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=f"Biometric verification failed ({last})")
+
+
+async def _answer_direct(db: AsyncSession, approval_id: str, body: DirectApproveIn, request: Request, answer: str) -> dict:
+    dev_id, challenge_hash = await _waiting_approval(db, approval_id)
+    device_id, sign_count = await _asserted_device(db, dev_id, challenge_hash, body, request)
+    await db.execute(text(
+        "UPDATE login_approvals SET status=:s, method='webauthn_uv', device_id=:dv, resolved_at=now() "
+        "WHERE id=:i AND status='pending'"), {"s": answer, "dv": device_id, "i": approval_id})
+    if sign_count:
+        await db.execute(text("UPDATE device_push_registrations SET webauthn_sign_count=:c WHERE id=:i"),
+                         {"c": sign_count, "i": device_id})
+    await db.commit()
+    return {"ok": True, "status": answer, "method": "webauthn_uv"}
+
+
+@router.post("/{approval_id}/approve-direct",
+             summary="Approve with a biometric assertion, no session required")
+async def approve_login_direct(approval_id: str, body: DirectApproveIn, request: Request,
+                               db: AsyncSession = Depends(get_db)):
+    """
+    The assertion is the authentication: a WebAuthn assertion over this registry's challenge, verified against a
+    credential the account enrolled, with user verification set, approves the sign-in without a session (on a phone,
+    the device approving may be the device signing in).
+
+    \f
+    The assertion IS the authentication.
+
+    Requiring a logged-in session to approve created a deadlock: on the phone itself, the device
+    that must approve is the device trying to log in (Commander-found). A WebAuthn assertion over
+    our challenge, verified against a credential this account enrolled, with the UV bit set, is
+    strictly stronger evidence than a bearer token — so it stands on its own.
+    """
+    return await _answer_direct(db, approval_id, body, request, "approved")
+
+
+@router.post("/{approval_id}/deny-direct", summary="Reject a sign-in with a biometric assertion, no session required")
+async def deny_login_direct(approval_id: str, body: DirectApproveIn, request: Request,
+                            db: AsyncSession = Depends(get_db)):
+    """
+    The same proof as approving without a session: a WebAuthn assertion over this registry's challenge, verified against a
+    credential the account enrolled, with user verification set, refuses the sign-in (a signed-out phone can answer both ways).
+    """
+    return await _answer_direct(db, approval_id, body, request, "denied")
 
 
 @router.post("/{approval_id}/deny", summary="Reject this sign-in")
 async def deny_login(approval_id: str, dev: models.Developer = Depends(get_current_developer),
                      db: AsyncSession = Depends(get_db)):
+    # V0689 89-LI: only the account's own request is answered "denied"; another account's is unknown here (the phone then
+    # refuses it with its fingerprint, deny-direct)
+    owner = (await db.execute(text("SELECT developer_id FROM login_approvals WHERE id = :i"), {"i": approval_id})).scalar()
+    if owner != dev.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Unknown approval")
     await db.execute(text("UPDATE login_approvals SET status='denied', resolved_at=now() "
                           "WHERE id=:i AND developer_id=:d AND status='pending'"),
                      {"i": approval_id, "d": dev.id})

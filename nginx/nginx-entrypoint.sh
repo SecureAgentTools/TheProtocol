@@ -9,6 +9,7 @@
 # Environment:
 #   CERT_DIR     - certificate directory (default: /certs)
 #   RELOAD_SEC   - nginx reload interval in seconds (default: 300)
+#   WATCH_SEC    - how often the certificate and trust files are looked at (default: 10)
 #   SERVICE_NAME - for logging (default: unknown)
 # =============================================================
 
@@ -55,14 +56,31 @@ NGINX_PID=$!
 
 echo "[nginx:${SERVICE_NAME}] nginx started (PID: ${NGINX_PID})"
 
-# Cert reload loop — sends SIGHUP to nginx to reload certs
-echo "[nginx:${SERVICE_NAME}] Starting cert reload loop (every ${RELOAD_SEC}s)"
+# Cert reload loop. nginx keeps the certificate and the trust file it loaded, so it is reloaded when one of them changes (a look every WATCH_SEC seconds) and every RELOAD_SEC seconds besides.
+# What the certificate writer brings (a partner's roots after a treaty is opened or reopened, a certificate renewed after a sleep) is served within seconds of arriving, not up to RELOAD_SEC later;
+# the writer's own interval (300 s) is unchanged. A configuration test that fails keeps the loaded files and looks again.
+WATCH_SEC="${WATCH_SEC:-10}"
+cert_state() { cat "${CERT_DIR}"/*.pem "${CERT_DIR}"/*.key 2>/dev/null | md5sum; }
+seen=$(cert_state)
+warned=""
+since=0
+echo "[nginx:${SERVICE_NAME}] Starting cert reload loop (a look every ${WATCH_SEC}s, a reload on a change and every ${RELOAD_SEC}s)"
 while kill -0 ${NGINX_PID} 2>/dev/null; do
-    sleep "${RELOAD_SEC}"
-    
-    if kill -0 ${NGINX_PID} 2>/dev/null; then
+    sleep "${WATCH_SEC}"
+    since=$((since + WATCH_SEC))
+    now=$(cert_state)
+    if [ "${now}" = "${seen}" ] && [ "${since}" -lt "${RELOAD_SEC}" ]; then continue; fi
+    kill -0 ${NGINX_PID} 2>/dev/null || break
+    if why=$(nginx -t 2>&1); then
         echo "[nginx:${SERVICE_NAME}] Reloading nginx for cert rotation..."
         nginx -s reload 2>&1 || echo "[nginx:${SERVICE_NAME}] WARNING: reload signal failed"
+        seen="${now}"
+        since=0
+    elif [ "${warned}" != "${now}" ]; then
+        cause=$(printf '%s\n' "${why}" | grep -F '[emerg]' | head -n 1)
+        [ -n "${cause}" ] || cause=$(printf '%s\n' "${why}" | head -n 1)
+        echo "[nginx:${SERVICE_NAME}] WARNING: configuration test failed, the loaded certificates stay; looking again: ${cause}"
+        warned="${now}"
     fi
 done
 

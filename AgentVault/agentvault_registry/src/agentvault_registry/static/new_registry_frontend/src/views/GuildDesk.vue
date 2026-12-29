@@ -10,23 +10,26 @@
   <div class="wd" :class="{ narrow }" data-testid="wd-root">
     <nav ref="tabs" class="wd-tabs" :aria-label="t('guildDesk.tabs.aria', 'The Guild')" data-tour="wd-tabs">
       <template v-for="tb in shownTabs" :key="tb.key">
-        <RouterLink :to="tabTo(tb.key)" class="wd-tab" :class="{ on: tab === tb.key }"
-          :aria-current="tab === tb.key ? 'page' : undefined" :data-testid="`wd-tab-${tb.key}`">{{ tb.label }}</RouterLink>
-        <!-- V0688 88-TD part 3: the other networks' open orders and the bid form are the board's Network tab (views/GuildHome renders the board for ?network=1 at any width) -->
-        <RouterLink v-if="tb.key === 'board'" :to="{ name: 'guild', query: { network: '1' } }" class="wd-tab" data-testid="wd-tab-network">{{ t('guild.tab.network', 'Network') }}</RouterLink>
+        <RouterLink :to="tabTo(tb.key)" class="wd-tab" :class="{ on: tab === tb.key && !page }"
+          :aria-current="tab === tb.key && !page ? 'page' : undefined" :data-testid="`wd-tab-${tb.key}`">{{ tb.label }}</RouterLink>
+        <!-- 90-GW: the other registries' open tasks are a page of the desk (?view=network) -->
+        <RouterLink v-if="tb.key === 'board'" :to="{ name: 'guild', query: { view: 'network' } }" class="wd-tab" :class="{ on: page === 'network' }"
+          :aria-current="page === 'network' ? 'page' : undefined" data-testid="wd-tab-network">{{ t('guild.tab.network', 'Network') }}</RouterLink>
       </template>
-      <!-- V0678 (the console proof's group A): the board's own Post a task form (views/GuildHome renders the board for ?post=1 at any width) -->
-      <RouterLink v-if="tab === 'board' && signedIn" :to="{ name: 'guild', query: { post: '1' } }" class="wd-tab wd-post" data-testid="wd-post"
-        data-tour="guild-post">{{ t('guildDesk.post', 'Post a task') }}</RouterLink>
+      <RouterLink v-if="signedIn" :to="{ name: 'guild', query: { view: 'post' } }" class="wd-tab wd-post" :class="{ on: page === 'post' }"
+        :aria-current="page === 'post' ? 'page' : undefined" data-testid="wd-post" data-tour="guild-post">{{ t('guildDesk.post', 'Post a task') }}</RouterLink>
     </nav>
     <!-- V0679 79-GP (B1): the desk re-reads while it is on screen; the time of the last read is said, and a re-read that failed says so over the rows -->
-    <p v-if="readAt && !onContracts" class="wd-read" :class="{ stale: !!pollFailed }" data-testid="wd-read-at" role="status">
+    <p v-if="readAt && !noList" class="wd-read" :class="{ stale: !!pollFailed }" data-testid="wd-read-at" role="status">
       {{ pollFailed ? tp('guildDesk.read.stale', 'Read {time}; the next read failed: {why}', { time: readAt, why: pollFailed }) : tp('guildDesk.read.at', 'Read {time}', { time: readAt }) }}
     </p>
 
     <!-- V0689 89-CP: the Contracts tab is the contracts' own pages (components/contracts): the list with its pane, and by address the form of a
          new one (?view=new), the open offers (?view=offers) and the templates (?view=templates) -->
-    <template v-if="onContracts">
+    <!-- 90-GW: "Post a task" and "Network" are pages of the desk, each its own address -->
+    <PostTask v-if="page === 'post'" />
+    <NetworkTasks v-else-if="page === 'network'" />
+    <template v-else-if="onContracts">
       <ContractForm v-if="q.view === 'new'" />
       <OpenOffers v-else-if="q.view === 'offers'" />
       <template v-else-if="templatesView">
@@ -68,12 +71,15 @@
           <button type="button" class="wd-f" :class="{ on: q.in_dispute === '1' }" :aria-pressed="q.in_dispute === '1' ? 'true' : 'false'"
             data-testid="wd-f-in_dispute" @click="toggle('in_dispute', '1')">{{ t('guildDesk.filters.inDispute', 'In dispute') }}</button>
         </div>
-        <label class="wd-fgroup wd-ftext"><span class="wd-k">{{ t('guildDesk.filters.agent', 'Agent') }}</span>
-          <input v-model.trim="agentDraft" type="text" maxlength="255" spellcheck="false" placeholder="did:theprotocol:..." data-testid="wd-f-agent"
-            @keydown.enter.prevent="setText('agent', agentDraft)" @blur="setText('agent', agentDraft)" /></label>
+        <!-- V0690 90-GD (G12): both chosen by name; the address keeps the id, the screen never shows it -->
+        <div class="wd-fgroup wd-ftext"><span class="wd-k">{{ t('guildDesk.filters.agent', 'Agent') }}</span>
+          <AgentFinder :model-value="agentChosen" :label="t('guildDesk.filters.agent', 'Agent')" testid="wd-f-agent" :suggested="myAgents" @update:model-value="pickAgent" /></div>
         <label class="wd-fgroup wd-ftext"><span class="wd-k">{{ t('guildDesk.filters.org', 'Organization') }}</span>
-          <input v-model.trim="orgDraft" type="text" maxlength="255" spellcheck="false" data-testid="wd-f-org"
-            @keydown.enter.prevent="setText('org', orgDraft)" @blur="setText('org', orgDraft)" /></label>
+          <select :value="q.org || ''" data-testid="wd-f-org" @focus="readOrgs" @change="setText('org', ($event.target as HTMLSelectElement).value)">
+            <option value="">{{ t('guildDesk.filters.anyOrg', 'Any organization') }}</option>
+            <option v-for="o in orgs" :key="o.id" :value="o.id">{{ o.name }}</option>
+            <option v-if="q.org && !orgs.some((o) => o.id === q.org)" :value="q.org">{{ t('guildDesk.filters.chosenOrg', 'The chosen organization') }}</option>
+          </select></label>
         <button v-if="hasFilters" type="button" class="wd-link" data-testid="wd-f-clear" @click="clearFilters">{{ t('guildDesk.filters.clear', 'Clear the filters') }}</button>
 
         <div v-if="saved.length || hasFilters" class="wd-fgroup wd-saved">
@@ -91,6 +97,8 @@
       </details>
 
       <section class="wd-work" :aria-busy="loading ? 'true' : 'false'">
+        <!-- V0690 90-GD: the bids that wait for an answer are no work yet, so they stand above it -->
+        <WaitingBids v-if="tab === 'my-work'" :tick="polls" />
         <p v-if="notApplied.length" class="wd-note" data-testid="wd-not-applied">
           {{ t('guildDesk.notApplied', 'Not applied:') }} <template v-for="(n, i) in notApplied" :key="n.name">{{ i ? '; ' : '' }}{{ n.name }} ({{ n.why || n.reason }})</template>
         </p>
@@ -151,7 +159,7 @@
           <span class="wd-mute">{{ selected.kind === 'order' ? t('guildDesk.kind.order', 'Guild order') : t('guildDesk.kind.contract', 'Contract') }}</span>
           <span v-if="selected.deadline" class="wd-mute">· <DueCell :iso="selected.deadline" :now="now" :done="DONE_PHASES.includes(selected.state.phase)" /></span></p>
         <!-- V0677 77-W2b: the detail pane, read through the shared modules (components/workDesk/WorkDetail) -->
-        <WorkDetail :item="selected" />
+        <WorkDetail :item="selected" @acted="poll" />
         </template>
       </aside>
       <p v-else-if="itemError" class="wd-pane wd-error" data-testid="wd-pane-missing">{{ itemError }}</p>
@@ -164,10 +172,16 @@ import { computed, defineComponent, h, nextTick, onMounted, onUnmounted, reactiv
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
 import { getWorkItem, listWorkItems, type WorkItem } from '@/services/api/workItems'
-import { DONE_PHASES, PHASES, TABS, deadlineWords, filtersFromQuery, isTab, itemRef, kindChipsShown, partyCell, phaseChips, savedFilters, tabQuery, type DeskTab,
+import { DONE_PHASES, PHASES, TABS, deadlineWords, filtersFromQuery, isTab, pageOf, itemRef, kindChipsShown, partyCell, phaseChips, savedFilters, tabQuery, type DeskTab,
   type PartyCell as PartyCellWords, type SavedFilter } from '@/services/workDesk/desk'
 import { useAuthStore } from '@/stores/auth'
 import WorkDetail from '@/components/workDesk/WorkDetail.vue'
+import WaitingBids from '@/components/workDesk/WaitingBids.vue'
+import PostTask from '@/components/guild/PostTask.vue'
+import NetworkTasks from '@/components/guild/NetworkTasks.vue'
+import AgentFinder from '@/components/guild/AgentFinder.vue'
+import type { MeantFor } from '@/services/guild/postTask'
+import { organizationService } from '@/services/api/organizationService'
 import ContractPane from '@/components/contracts/ContractPane.vue'
 import TemplatesTab from '@/components/contracts/TemplatesTab.vue'
 import ContractForm from '@/components/contracts/ContractForm.vue'
@@ -195,6 +209,8 @@ const q = computed<Record<string, string>>(() => {
 })
 const fixed = computed(() => tabQuery(tab.value))
 const question = computed(() => filtersFromQuery(tab.value, q.value))
+// 90-GW: the board's own pages (?view=post, ?view=network; the older ?post=1 and ?network=1 land on them too)
+const page = computed<'' | 'post' | 'network'>(() => pageOf(tab.value, q.value))
 const phases = computed(() => question.value.state || [])
 const isAdmin = computed(() => !!auth?.user?.is_admin || !!auth?.isAdmin)
 const signedIn = computed(() => !!auth?.isAuthenticated)
@@ -225,6 +241,7 @@ const sentenceOf = (e: any, fallback: string): string => {
 const readAt = ref('')
 const pollFailed = ref('')
 const now = ref(Date.now())
+const polls = ref(0)     // 90-GD: what stands beside the list is read again with each poll
 const stamp = () => { now.value = Date.now(); readAt.value = new Date(now.value).toLocaleTimeString(undefined, { hour12: false }) }
 
 async function load(cursor: string | null = null) {
@@ -255,7 +272,7 @@ const more = () => { if (nextCursor.value) void load(nextCursor.value) }
 // V0679 79-GP (B1): the re-read. It asks the first page again (the rows the person paged in beyond it are kept, each once), updates the rows in
 // place (each keyed), never shows "Reading", and a re-read that failed keeps the rows and says so: the list is never emptied by a poll.
 async function poll() {
-  if (loading.value || onContracts.value || offSentence.value || error.value) return
+  if (loading.value || noList.value || offSentence.value || error.value) return
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
   const mine = seq
   try {
@@ -267,6 +284,7 @@ async function poll() {
     if (!rest.length) nextCursor.value = page.next_cursor
     pollFailed.value = ''
     stamp()
+    polls.value++
   } catch (e: any) {
     if (mine === seq) pollFailed.value = sentenceOf(e, t('guildDesk.readError', 'The work could not be read; try again.'))
   }
@@ -289,21 +307,23 @@ const shownPhases = computed(() => phaseChips(tab.value, items.value.map((x) => 
 const filterCount = computed(() => FILTER_KEYS.filter((k) => !!q.value[k]).length)
 // V0677 77-W4: the Contracts tab's templates view (the legacy page's TemplatesTab, moved here) reads no work list
 const onContracts = computed(() => tab.value === 'contracts')     // V0689 89-CP: reads no work list either
+const noList = computed(() => onContracts.value || !!page.value)
 const templatesView = computed(() => onContracts.value && q.value.view === 'templates')
 const viewTo = (v: string | null) => ({ name: 'guild-tab', params: { tab: 'contracts' }, query: v ? { view: v } : {} })
 // a template instantiated here opens the new contract's row on the Contracts view
 function onMinted(c: any) { void go(keep({ view: undefined, item: c?.id ? String(c.id) : undefined })) }
-watch(() => [tab.value, JSON.stringify(question.value)], () => { if (!onContracts.value) void load() }, { immediate: true })
+watch(() => [tab.value, noList.value, JSON.stringify(question.value)], () => { if (!noList.value) void load() }, { immediate: true })
 
 // the row the address names: on this page, else read by its id (a contract link, a row further down)
-const ref_ = computed(() => itemRef(q.value))
+const ref_ = computed(() => (noList.value && !onContracts.value ? null : itemRef(q.value)))
 const onPage = computed(() => {
   const r = ref_.value
   return r ? items.value.find((x) => x.key === r || x.order_id === r || x.contract_id === r) || null : null
 })
 const selected = computed(() => onPage.value || (fetched.value && ref_.value ? fetched.value : null))
-watch([ref_, () => items.value.length, loading], async ([r]) => {
+watch([ref_, () => items.value.length, loading, onContracts], async ([r]) => {
   itemError.value = ''
+  if (onContracts.value) { fetched.value = null; return }       // that tab's own pane reads the contract its address names
   if (!r || onPage.value || loading.value) { if (!r) fetched.value = null; return }
   if (fetched.value && [fetched.value.key, fetched.value.order_id, fetched.value.contract_id].includes(r as string)) return
   try { fetched.value = (await getWorkItem(r as string)).item } catch (e: any) { fetched.value = null; itemError.value = sentenceOf(e, t('guildDesk.noItem', 'No work item by that id that you may read.')) }
@@ -333,7 +353,7 @@ function centreTab() {
     if (row && on && row.scrollWidth > row.clientWidth) row.scrollLeft = on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2
   })
 }
-watch(tab, centreTab)
+watch([tab, page], centreTab)
 onMounted(centreTab)
 function toggle(k: string, v: string) { void go(keep({ [k]: q.value[k] === v ? undefined : v })) }
 function togglePhase(p: string) {
@@ -341,11 +361,39 @@ function togglePhase(p: string) {
   if (on.has(p)) on.delete(p); else on.add(p)
   void go(keep({ state: PHASES.filter((x) => on.has(x)).join(',') || undefined }))
 }
-const agentDraft = ref(q.value.agent || '')
-const orgDraft = ref(q.value.org || '')
+const pickedNames = reactive<Record<string, string>>({})
+const myAgents = computed<MeantFor[]>(() => ((auth as any).availableAgents || []).filter((a: any) => a?.did && a?.name).slice(0, 6)
+  .map((a: any) => ({ kind: 'agent' as const, id: String(a.did), name: String(a.name) })))
+/** The filtered agent by name: as picked, as one of mine, or as a row on screen names it. An address opened cold says "the chosen agent". */
+const agentChosen = computed<MeantFor | null>(() => {
+  const did = q.value.agent
+  if (!did) return null
+  const name = pickedNames[did] || myAgents.value.find((a) => a.id === did)?.name
+    || items.value.flatMap((it) => [it.parties.payer, it.parties.provider]).find((p) => p?.did === did)?.name
+  return { kind: 'agent', id: did, name: name || t('guildDesk.filters.chosenAgent', 'The chosen agent') }
+})
+function pickAgent(v: MeantFor | null) {
+  if (v) pickedNames[v.id] = v.name
+  setText('agent', v?.id || '')
+}
+const orgs = ref<Array<{ id: string; name: string }>>([])
+let orgsAsked = false
+/** Mine and the listed ones, read when the filter is first used (or an address already carries one). */
+async function readOrgs() {
+  if (orgsAsked) return
+  orgsAsked = true
+  const [mine, listed] = await Promise.all([
+    organizationService.listOrganizations().catch(() => [] as any[]),
+    organizationService.listListedOrganizations().then((r) => r.organizations || []).catch(() => [] as any[]),
+  ])
+  const byId = new Map<string, string>()
+  for (const o of [...(mine || []), ...(listed || [])] as any[]) if (o?.id && o?.name) byId.set(String(o.id), String(o.name))
+  orgs.value = [...byId].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
+}
+watch(() => q.value.org, (v) => { if (v) void readOrgs() }, { immediate: true })
 function setText(k: 'agent' | 'org', v: string) { if ((q.value[k] || '') !== v) void go(keep({ [k]: v || undefined })) }
 const hasFilters = computed(() => FILTER_KEYS.some((k) => !!q.value[k]))
-function clearFilters() { agentDraft.value = ''; orgDraft.value = ''; void go(keep(Object.fromEntries(FILTER_KEYS.map((k) => [k, undefined])))) }
+function clearFilters() { void go(keep(Object.fromEntries(FILTER_KEYS.map((k) => [k, undefined])))) }
 function tabTo(k: DeskTab) {
   const query: Record<string, string> = {}
   for (const key of FILTER_KEYS) if (q.value[key]) query[key] = q.value[key]
@@ -470,7 +518,7 @@ const DueCell = defineComponent({
   display: inline-flex; align-items: center; gap: 6px; }
 .wd-f.on { color: var(--accent); border-color: var(--accent); }
 .wd-f:disabled { opacity: .45; cursor: default; }
-.wd-ftext input, .wd-saved-new input { width: 100%; min-height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; background: transparent;
+.wd-ftext input, .wd-ftext select, .wd-saved-new input { width: 100%; min-height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; background: transparent;
   color: inherit; font: 12px 'IBM Plex Mono', monospace; }
 .wd-saved-one { display: inline-flex; align-items: center; gap: 4px; }
 .wd-saved-new { display: flex; gap: 6px; width: 100%; }

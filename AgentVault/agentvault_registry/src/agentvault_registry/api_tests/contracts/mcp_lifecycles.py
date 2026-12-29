@@ -99,7 +99,8 @@ def _make_outcome(tool: str, tier: str, ok: bool, code: str, elapsed_ms: int,
     }
 
 
-_CONTENT_KEYS = ("content_base64",)   # an answer's file content, never kept in a row (result_excerpt)
+# an answer's file content, never kept in a row (result_excerpt); 90-MX: nor setup2FA's QR image, the second factor's secret drawn
+_CONTENT_KEYS = ("content_base64", "qr_code")
 
 
 def result_excerpt(inner: Any, shape_only: bool = False) -> Dict[str, Any]:
@@ -323,7 +324,9 @@ async def _exec_step(rpc_call: RpcCall, parse: ParseResult,
     # marking the read tool as failed. If the probe HTTP-succeeds, record
     # it as covered (healthy=True). The BUG-FIND signal goes on the PARENT.
     if verify_against_check is not None:
-        if step_ok:
+        # 90-MX: a read that answered is coverage, but never over a finding its own tool's row already holds (a read-back
+        # that came after that row's own check would otherwise write a green row over its BUG-FIND)
+        if step_ok and not str((outcomes.get(tool) or {}).get("fail_reason") or "").startswith("BUG-FIND"):
             outcomes[tool] = _make_outcome(tool, tier, step_ok, code, elapsed_ms, fail, inner,
                                            expect_status=expect_status,
                                            skip_reason=probe_skip)
@@ -607,6 +610,15 @@ async def lifecycle_webhook_full_crud(rpc: RpcCall, parse: ParseResult,
                                 {"webhook_id": wid, "limit": 5}, dev_jwt, outcomes)
     if sink and ok_d and _a_delivery_taken(d):
         _bugfind(outcomes, "theprotocol_getWebhookDeliveries", "3", _a_delivery_taken(d))
+    # 90-MX: each test's own delivery, by the id its answer named, is in the webhook's deliveries with its event type (the row is
+    # written for a failed delivery too, so testWebhook is read back without the sink as well)
+    for ok_x, said_x, tool_x, kind_x in ((ok_t, t, "theprotocol_testWebhook", "webhook.test"),
+                                         (sink and ok_a, a if sink else {}, "theprotocol_testDeveloperWebhookAlt", "test.ping")):
+        did_x = said_x.get("delivery_id") if ok_x and isinstance(said_x, dict) else None
+        if not did_x:
+            continue
+        await _exec_step(rpc, parse, "theprotocol_getWebhookDeliveries", "3", {"webhook_id": wid, "limit": 20}, dev_jwt, outcomes,
+                         verify_against=tool_x, verify_against_check=_delivery_of(did_x, kind_x, 204 if sink else None))
 
     # 6. admin disable, enable and test, through the admin bridge (§MCPTEST30 V0553, the admin_effect family) —
     # Phase 5: verify is_active after each
@@ -973,10 +985,17 @@ async def lifecycle_bundle_full_crud(rpc: RpcCall, parse: ParseResult,
                             dev_jwt, outcomes, check=_says("hidden", "already_hidden"))
         await _read_back(bag, outcomes, "theprotocol_hideBundle", hidden, {"id": bid},
                          {"hidden": True, "open_reports": 0}, "bundle", row=admin_effect_row("theprotocol_hideBundle"))
+        await _admin_recorded(bag, outcomes, "theprotocol_hideBundle", "admin.bundle.hidden", "agent_bundle", bid,
+                              {"name": "phase4-lifecycle-bundle",
+                               "reason": "MCP tester: its own bundle, hidden and shown again"})          # 90-KL
         await _admin_effect(rpc_admin, parse, "theprotocol_unhideBundle", {"bundle_id": bid}, dev_jwt, outcomes,
                             check=_says("unhidden", "already_visible"))
         await _read_back(bag, outcomes, "theprotocol_unhideBundle", hidden, {"id": bid}, {"hidden": False}, "bundle",
                          row=admin_effect_row("theprotocol_unhideBundle"))
+        if await _admin_recorded(bag, outcomes, "theprotocol_unhideBundle", "admin.bundle.unhidden", "agent_bundle", bid,
+                                 {"name": "phase4-lifecycle-bundle"}):                                     # 90-KL
+            await _pressed_again(rpc_admin, bag, outcomes, "theprotocol_unhideBundle", {"bundle_id": bid}, dev_jwt,
+                                 "admin.bundle.unhidden", "agent_bundle", bid)
 
     # delete — verify the bundle is removed from active getMyAgentBundles
     await _exec_step(rpc, parse, "theprotocol_deleteBundle", "3",
@@ -1015,6 +1034,9 @@ async def lifecycle_bundle_full_crud(rpc: RpcCall, parse: ParseResult,
                       {"bundle_id": bid}, dev_jwt, outcomes, expect_status="any")
 
 
+_CICD_DOOR = "require ownership"   # 90-MZ: services/agent_cicd_service._get_agent_with_permission, 403
+
+
 async def lifecycle_pipeline_full_crud(rpc: RpcCall, parse: ParseResult,
                                         bag: Any, outcomes: Dict[str, dict]) -> None:
     """createPipeline → updatePipeline (READ-AFTER-WRITE) → createVersion →
@@ -1022,8 +1044,34 @@ async def lifecycle_pipeline_full_crud(rpc: RpcCall, parse: ParseResult,
 
     Phase-5 bug-finding: verify updatePipeline persists `is_active=False`
     via getMyCicdPipelines (find row by id).
+
+    90-MZ: a second developer of the run's own (a throwaway, no member of the sentinel's organization) asks updatePipeline
+    and deletePipeline on the pipeline right before the runner does: each refused 401/403 with the CI/CD door's words, and
+    the pipeline reads as it was (refusal rows "<tool> on another developer's agent"); relayAction on the sentinel too.
     """
+    t = _ef.Throwaways(rpc, parse, bag, "pipeline")
+    try:
+        other = await t.developer("pipeline-other", verify=False)      # the CI/CD gate asks no verified e-mail
+        await _pipeline_crud(rpc, parse, bag, outcomes, other)
+    finally:
+        _ef.ensure_asked(outcomes, ("theprotocol_updatePipeline", "theprotocol_relayAction", "theprotocol_deletePipeline"))
+        await t.close()
+
+
+async def _pipeline_crud(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict],
+                         other: Optional[Dict[str, Any]] = None) -> None:
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
     dev_jwt = bag.developer_jwt
+
+    async def pipeline_now() -> Optional[Dict[str, Any]]:
+        """The run's pipeline as the runner reads it, {} where it is not listed, None where the read failed."""
+        okl, bodyl, codel = await rpc("theprotocol_getMyCicdPipelines", {"agent_did": bag.sentinel_did}, jwt=dev_jwt,
+                                      timeout=20)
+        inner = parse(bodyl)
+        if not _answered(okl, inner, codel) or not isinstance(inner, dict):
+            return None
+        rows = next((v for k in ("pipelines", "items", "results") if isinstance(v := inner.get(k), list)), [])
+        return next((r for r in rows if isinstance(r, dict) and str(r.get("pipeline_id") or r.get("id")) == str(pid)), {})
     # createPipeline
     ok, r = await _exec_step(rpc, parse,
         "theprotocol_createPipeline", "3",
@@ -1045,11 +1093,17 @@ async def lifecycle_pipeline_full_crud(rpc: RpcCall, parse: ParseResult,
     # response that the dispatcher wraps as HTTP 200 + "Error: ..." text.
     # The Phase-5 `_exec_step` wrapper-error detection now catches that,
     # but the correct fix is to pass agent_did.
-    await _exec_step(rpc, parse, "theprotocol_updatePipeline", "3",
-                      {"agent_did": bag.sentinel_did,
-                       "pipeline_id": str(pid),
-                       "is_active": False},
-                      dev_jwt, outcomes, expect_status="any")
+    flip = {"agent_did": bag.sentinel_did, "pipeline_id": str(pid), "is_active": False}
+
+    async def still_active() -> Optional[bool]:
+        row = await pipeline_now()
+        return None if not row or row.get("is_active") is None else row.get("is_active") is True
+    if await _ef.by_another(rpc, parse, outcomes, "theprotocol_updatePipeline", flip, other, MAY_NOT, _CICD_DOOR,
+                            still_active):
+        await _exec_step(rpc, parse, "theprotocol_updatePipeline", "3", flip, dev_jwt, outcomes, expect_status="any")
+    else:
+        await rpc("theprotocol_updatePipeline", flip, jwt=dev_jwt, timeout=20)
+        _ef.not_reached(outcomes, "theprotocol_updatePipeline")
 
     def _verify_pipeline_disabled(inner: dict) -> Optional[str]:
         pipelines = []
@@ -1116,8 +1170,26 @@ async def lifecycle_pipeline_full_crud(rpc: RpcCall, parse: ParseResult,
     # deletePipeline
     # the pipeline was created for the sentinel; without its agent_did the dispatcher refused this call, so the run's
     # pipeline was never deleted (§MCPSWEEP 2026-09-27)
-    await _exec_step(rpc, parse, "theprotocol_deletePipeline", "3",
-                      {"agent_did": bag.sentinel_did, "pipeline_id": str(pid)}, dev_jwt, outcomes, expect_status="any")
+    # relayAction behind the same gate (routers/agent_cicd._owned_relay_url): a relay tool the route offers, so only the
+    # owner check stands between another developer and the relay. The sentinel runs no relay (earned_agent_public's
+    # NOT_DRIVEN), so a call that went through could start nothing: what is judged is the refusal and its words.
+    relay = {"agent_did": bag.sentinel_did, "action_payload": {"tool": "relay_start", "arguments": {}}}
+
+    async def no_relay_to_start() -> Optional[bool]:
+        return True
+    await _ef.by_another(rpc, parse, outcomes, "theprotocol_relayAction", relay, other, MAY_NOT, _CICD_DOOR,
+                         no_relay_to_start)
+    gone = {"agent_did": bag.sentinel_did, "pipeline_id": str(pid)}
+
+    async def still_listed() -> Optional[bool]:
+        row = await pipeline_now()
+        return None if row is None else bool(row)
+    if await _ef.by_another(rpc, parse, outcomes, "theprotocol_deletePipeline", gone, other, MAY_NOT, _CICD_DOOR,
+                            still_listed):
+        await _exec_step(rpc, parse, "theprotocol_deletePipeline", "3", gone, dev_jwt, outcomes, expect_status="any")
+    else:
+        await rpc("theprotocol_deletePipeline", gone, jwt=dev_jwt, timeout=20)
+        _ef.not_reached(outcomes, "theprotocol_deletePipeline")
 
     # Phase E.4 read-after-delete: pipeline must NOT show up in
     # getMyCicdPipelines as ACTIVE. Soft-delete (deactivation) IS acceptable
@@ -1584,6 +1656,7 @@ async def lifecycle_attestation_schedule(rpc: RpcCall, parse: ParseResult,
     sentinel_jwt = bag.sentinel_jwt
     cid = bag.flow_values.get("circuit_id")
     if not cid:
+        _ef.ensure_asked(outcomes, (_SCHEDULE,), tier="2", why="no circuit of the run's own (circuit_id) to schedule")
         return
     ok, r = await _exec_step(rpc, parse,
         "theprotocol_createAttestationSchedule", "2",
@@ -1593,10 +1666,46 @@ async def lifecycle_attestation_schedule(rpc: RpcCall, parse: ParseResult,
         dev_jwt, outcomes,
     )
     sid = (r or {}).get("schedule_id") or (r or {}).get("id")
-    if ok and sid:
+    if not (ok and sid):
+        _ef.ensure_asked(outcomes, (_SCHEDULE,), tier="2", why=f"the sentinel's schedule was not made ({_said(r)[:100]})")
+    elif await _schedule_by_another(rpc, parse, bag, outcomes, str(sid)):
         await _exec_step(rpc, parse, "theprotocol_disableMyAttestationSchedule", "2",
                           {"agent_jwt": sentinel_jwt, "schedule_id": str(sid)},
                           dev_jwt, outcomes, expect_status="any")
+    else:
+        _ef.not_reached(outcomes, _SCHEDULE)
+
+
+_SCHEDULE = "theprotocol_disableMyAttestationSchedule"
+_NOT_ITS_SCHEDULE = "Agents may only disable their own schedules"   # 90-MZ: routers/attestations.disable_my_schedule, 403
+
+
+async def _schedule_by_another(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], sid: str) -> bool:
+    """90-MZ: an agent of a second developer of the run's own disables the sentinel's schedule: 403, and the sentinel's
+    own list still reads it enabled. Returns whether the sentinel's own disable is still judged."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+    t = _ef.Throwaways(rpc, parse, bag, "schedule")
+    try:
+        stranger = await t.developer("schedule-other")
+        theirs = await t.agent(stranger, "s") if not stranger.get("why") else stranger
+        if theirs.get("why") or not theirs.get("agent_jwt"):
+            _ef.ensure_asked(outcomes, (_SCHEDULE,), tier="2",
+                             why=f"no agent of a second developer of the run's own: {theirs.get('why')}")
+            return True
+
+        async def still_enabled() -> Optional[bool]:
+            okl, body, codel = await rpc("theprotocol_listMyAttestationSchedules", {"agent_jwt": bag.sentinel_jwt},
+                                         jwt=bag.developer_jwt, timeout=20)
+            got = parse(body)
+            if not _answered(okl, got, codel):
+                return None
+            items = got.get("items") if isinstance(got, dict) else None
+            row = next((x for x in items or [] if isinstance(x, dict) and str(x.get("id")) == sid), None)
+            return None if row is None else row.get("enabled") is True
+        return await _ef.by_another(rpc, parse, outcomes, _SCHEDULE, {"agent_jwt": theirs["agent_jwt"], "schedule_id": sid},
+                                    stranger, MAY_NOT, _NOT_ITS_SCHEDULE, still_enabled, tier="2")
+    finally:
+        await t.close()
 
 
 async def lifecycle_flare(rpc: RpcCall, parse: ParseResult,
@@ -2036,17 +2145,63 @@ async def lifecycle_agent_clone_export_delete(rpc: RpcCall, parse: ParseResult,
 
     Phase-5: exercises three previously-skipped destructive tools, and
     verifies the clone is gone from getMyAgents after deletion.
+
+    90-MZ: a second developer of the run's own (a throwaway) clones the sentinel and deletes the clone, each right before
+    the runner does: each refused, and both doors hide another's agent (404 with their own sentence); nothing was cloned
+    for it, and the runner's clone is still listed (refusal rows "<tool> on another developer's agent").
     """
+    t = _ef.Throwaways(rpc, parse, bag, "clone")
+    try:
+        other = await t.developer("clone-other", verify=False)        # refused before any check of a verified e-mail
+        await _clone_export_delete(rpc, parse, bag, outcomes, other)
+    finally:
+        _ef.ensure_asked(outcomes, ("theprotocol_cloneAgent", "theprotocol_deleteMyAgentByDev"))
+        await t.close()
+
+
+_CLONE_HIDDEN = "Agent not found or access denied"     # 90-MZ: routers/agents_export_import.clone_agent, 404
+_DELETE_HIDDEN = "Agent not found or not authorized"   # 90-MZ: routers/developers.delete_my_agent, 404
+
+
+async def _agents_of(rpc: RpcCall, parse: ParseResult, jwt: str) -> Optional[List[Dict[str, Any]]]:
+    """90-MZ: a developer's own agents (getMyAgents), or None where the read failed."""
+    okl, bodyl, codel = await rpc("theprotocol_getMyAgents", {}, jwt=jwt, timeout=20)
+    inner = parse(bodyl)
+    if not _answered(okl, inner, codel) or not isinstance(inner, (dict, list)):
+        return None
+    rows = inner if isinstance(inner, list) else next(
+        (v for k in ("agents", "items", "results") if isinstance(v := inner.get(k), list)), [])
+    return [a for a in rows if isinstance(a, dict)]
+
+
+async def _clone_export_delete(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict],
+                               other: Optional[Dict[str, Any]] = None) -> None:
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT_OR_HIDDEN  # noqa: PLC0415 (90-MZ: cycle)
     dev_jwt = bag.developer_jwt
 
     clone_name = "phase5-clone-{}".format(int(time.time()))
+    clone_args = {"agent_did": bag.sentinel_did, "new_name": clone_name}
+
+    async def nothing_cloned_for_it() -> Optional[bool]:
+        # the other developer's own agents: a clone would be its; one made is deleted at once by its owner
+        mine = await _agents_of(rpc, parse, (other or {}).get("access_token") or "")
+        if mine is None:
+            return None
+        made = [a for a in mine if a.get("name") == clone_name or str(a.get("did") or "").startswith(f"{bag.sentinel_did}_clone")]
+        for a in made:
+            await rpc("theprotocol_deleteMyAgentByDev", {"agent_did": str(a.get("did"))}, jwt=other["access_token"], timeout=20)
+        return not made
+    judged = await _ef.by_another(rpc, parse, outcomes, "theprotocol_cloneAgent", clone_args, other, MAY_NOT_OR_HIDDEN,
+                                  _CLONE_HIDDEN, nothing_cloned_for_it)
     # §MCPTEST30: the sentinel exists and is the caller's, so this IS the success path, held to it (under "any" a
     # failed clone read healthy; since the route answers failures with a 4xx it would still have read healthy).
     ok, r = await _exec_step(rpc, parse,
         "theprotocol_cloneAgent", "3",
-        {"agent_did": bag.sentinel_did, "new_name": clone_name},
+        clone_args,
         dev_jwt, outcomes, expect_status="success",
     )
+    if not judged:
+        _ef.not_reached(outcomes, "theprotocol_cloneAgent")
     # §pass73.3.19: cloneAgent returns the NEW clone DID in the `agent_did` key
     # (e.g. "...did..._clone_<ts>"). The prior one-liner had a Python precedence
     # bug — the `... if isinstance(r.get("agent"),dict) else r.get("did")` ternary
@@ -2087,10 +2242,21 @@ async def lifecycle_agent_clone_export_delete(rpc: RpcCall, parse: ParseResult,
                      f"the clone is not found by the name it was given ({len(found)} agents for that name): its card "
                      "is not linked to it (agent_cards.agent_did), so every reader that joins on it sees no card")
 
-        # Delete the clone — verify it's GONE from getMyAgents
-        await _exec_step(rpc, parse, "theprotocol_deleteMyAgentByDev", "3",
-                          {"agent_did": clone_did},
-                          dev_jwt, outcomes, expect_status="any")
+        # Delete the clone, then verify it's GONE from getMyAgents; another developer asks first (90-MZ)
+        async def clone_still_listed() -> Optional[bool]:
+            mine = await _agents_of(rpc, parse, dev_jwt)
+            if mine is None:
+                return None
+            row = next((a for a in mine if a.get("did") == clone_did), None)
+            return row is not None and row.get("is_active") is not False and not row.get("deleted_at")
+        if await _ef.by_another(rpc, parse, outcomes, "theprotocol_deleteMyAgentByDev", {"agent_did": clone_did}, other,
+                                MAY_NOT_OR_HIDDEN, _DELETE_HIDDEN, clone_still_listed):
+            await _exec_step(rpc, parse, "theprotocol_deleteMyAgentByDev", "3",
+                              {"agent_did": clone_did},
+                              dev_jwt, outcomes, expect_status="any")
+        else:
+            await rpc("theprotocol_deleteMyAgentByDev", {"agent_did": clone_did}, jwt=dev_jwt, timeout=20)
+            _ef.not_reached(outcomes, "theprotocol_deleteMyAgentByDev")
 
         def _verify_clone_gone(inner: dict) -> Optional[str]:
             agents = []
@@ -2390,6 +2556,59 @@ async def _read_back(bag: Any, outcomes: Dict[str, dict], tool: str, sql: str, p
                                       f"{', '.join(off)}")
 
 
+# 90-KL: an administrator's act on a bundle or a report leaves one row in the administrators' record (security_audit_logs,
+# services/admin_audit: the action under "admin.", its details as JSON text); a press that changes nothing leaves none
+_ADMIN_RECORD_SQL = ("SELECT json_build_object('n', count(*), 'details', max(details))::text FROM security_audit_logs "
+                     "WHERE action = :a AND target_type = :t AND target_id = :i")
+
+
+async def _admin_recorded(bag: Any, outcomes: Dict[str, dict], tool: str, action: str, target_type: str, target_id: Any,
+                          want: Dict[str, Any], *, again: str = "") -> bool:
+    """90-KL: after an administrator's act whose row stands, the administrators' record holds exactly one row of `action` on
+    the target with `want` in its details; after `again`, a second press that changed nothing, still one. Else the act's
+    row is a BUG-FIND. A record that cannot be read is said beside the row's own verdict (read_back) and gains it no
+    pass. True where the record holds its one row."""
+    name = admin_effect_row(tool)
+    held = outcomes.get(name)
+    if held is None or not held.get("healthy"):
+        return False
+    val, why = await _target_db(bag, _ADMIN_RECORD_SQL, {"a": action, "t": target_type, "i": str(target_id)})
+    try:
+        got = json.loads(val) if isinstance(val, str) and not why else val
+    except ValueError:
+        got = None
+    if why or not isinstance(got, dict) or not isinstance(got.get("n"), int):
+        held["read_back"] = f"the administrators' record was not read: {why or str(val)[:80]}"
+        return False
+    try:
+        details = json.loads(got.get("details") or "{}")
+    except (TypeError, ValueError):
+        details = {}
+    short = tool.replace("theprotocol_", "")
+    if got["n"] != 1:
+        _bugfind(outcomes, name, "admin_effect", f"{short}: the administrators' record holds {got['n']} rows of {action} on "
+                                                 f"its {target_type}{' after ' + again if again else ''}, not one")
+        return False
+    off = sorted(k for k, v in want.items() if not isinstance(details, dict) or str(details.get(k)) != str(v))
+    if off:
+        _bugfind(outcomes, name, "admin_effect", f"{short}: the administrators' record's row of {action} does not hold "
+                                                 f"what was asked in {', '.join(off)}")
+        return False
+    return True
+
+
+async def _pressed_again(rpc_admin: RpcCall, bag: Any, outcomes: Dict[str, dict], tool: str, args: Dict[str, Any],
+                         jwt: str, action: str, target_type: str, target_id: Any) -> None:
+    """90-KL: the same act pressed a second time changes nothing, and the record still holds one row of it."""
+    ok, _body, code = await rpc_admin(tool, args, jwt=jwt, timeout=30)
+    if not ok:
+        outcomes[admin_effect_row(tool)]["read_back"] = (f"a second {tool.replace('theprotocol_', '')} answered HTTP {code}: "
+                                                         "the press that changes nothing was not measured")
+        return
+    await _admin_recorded(bag, outcomes, tool, action, target_type, target_id, {},
+                          again=f"a second {tool.replace('theprotocol_', '')} that changed nothing")
+
+
 def _org_read(bag: Any, name: str) -> Tuple[str, Dict[str, Any]]:
     """89-MT13: the statement and the values an organization the run's developer made must hold."""
     want: Dict[str, Any] = {"name": name, "active": True}
@@ -2417,10 +2636,39 @@ async def _expect_refusal(rpc: RpcCall, parse: ParseResult, tool: str, args: Dic
     blob = json.dumps(inner, default=str)[:600] if inner else ""
     c = int(code) if str(code).isdigit() else 0
     if ok or c not in codes:
-        return f"{tool} ACCEPTED or mis-refused {what}: expected HTTP {'/'.join(map(str, codes))}, got {code}: {blob[:200]}"
+        return f"{tool} ACCEPTED or mis-refused {what}: expected HTTP {'/'.join(map(str, codes))}, got {code}: {_quoted(inner)}"
     if text and text.lower() not in blob.lower():
-        return f"{tool} refused {what} with HTTP {code} but not for the rule under test (wanted '{text}'): {blob[:200]}"
+        return f"{tool} refused {what} with HTTP {code} but not for the rule under test (wanted '{text}'): {_quoted(inner)}"
     return None
+
+
+def _delivery_of(delivery_id: Any, kind: str, status: Optional[int]) -> Callable[[dict], Optional[str]]:
+    """90-MX: a webhook's deliveries must hold the test's own delivery (its id, its event type; with the sink, the 204 it took)."""
+    def _check(inner: dict) -> Optional[str]:
+        rows = inner.get("deliveries") if isinstance(inner.get("deliveries"), list) else []
+        row = next((d for d in rows if isinstance(d, dict) and str(d.get("id")) == str(delivery_id)), None)
+        if row is None:
+            return f"getWebhookDeliveries does not list the test's delivery {delivery_id} ({len(rows)} listed)"
+        if row.get("event_type") != kind:
+            return f"the test's delivery {delivery_id} reads event_type={row.get('event_type')!r}, not {kind!r}"
+        if status is not None and row.get("response_status") != status:
+            return f"the test's delivery {delivery_id} reads response_status={row.get('response_status')!r}, not {status}"
+        return None
+    return _check
+
+
+def _quoted(inner: Any) -> str:
+    """An answer as a failed row may quote it: through the MCP audit sanitizer first (90-MX). A write that should have been
+    refused and was not answers what it made: a wrongly accepted regenerateBackupCodes its codes, a sign-in its tokens, a
+    setup its secret; none of that may stand in a row."""
+    if not inner:
+        return ""
+    try:
+        from agentvault_registry.mcp.audit_sanitizer import sanitize_result
+        safe = sanitize_result({k: v for k, v in inner.items() if k not in _CONTENT_KEYS} if isinstance(inner, dict) else inner)
+    except Exception:  # noqa: BLE001 - never quote an unsanitized answer
+        return "<answer withheld: sanitizer unavailable>"
+    return json.dumps(safe, default=str)[:200]
 
 
 def _fresh_password(avoid: str = "") -> str:
@@ -2575,6 +2823,14 @@ async def _self_account_steps(rpc: RpcCall, parse: ParseResult,
             if ok and str(_jwt_claims((r or {}).get("access_token")).get("sub")) != sub:
                 _bugfind(outcomes, "theprotocol_authValidate2FA", "1",
                          "the second factor was accepted but no token for this developer came back")
+            elif ok:
+                # 90-MX: the sign-in it finished is a session of this developer: its token reads the developer's own profile
+                if not (r or {}).get("refresh_token"):
+                    _bugfind(outcomes, "theprotocol_authValidate2FA", "1", "the second factor was accepted without a refresh token")
+                await _exec_step(rpc, parse, "theprotocol_getMyDeveloperProfile", "3", {}, str((r or {}).get("access_token")),
+                                 outcomes, verify_against="theprotocol_authValidate2FA",
+                                 verify_against_check=lambda a: None if str(a.get("email") or "").lower() == email.lower()
+                                 else f"the token the second factor gave reads the profile of {a.get('email')!r}, not this developer")
             if bad:
                 _bugfind(outcomes, "theprotocol_authValidate2FA", "1", bad)
 
@@ -2594,6 +2850,13 @@ async def _self_account_steps(rpc: RpcCall, parse: ParseResult,
             _bugfind(outcomes, "theprotocol_regenerateBackupCodes", "3", bad)
 
         if new_codes:
+            # 90-MX: the new set is what the account keeps (its count, read through the status door), and the recover below
+            # spends one of them
+            _okc, held = await _exec_step(
+                rpc, parse, "theprotocol_getMy2FAStatus", "3", {}, jwt, outcomes, verify_against="theprotocol_regenerateBackupCodes",
+                verify_against_check=lambda a: None if a.get("backup_codes_remaining") == len(new_codes)
+                else f"getMy2FAStatus reads {a.get('backup_codes_remaining')!r} backup codes left, not the {len(new_codes)} it gave")
+            left = held.get("backup_codes_remaining") if isinstance(held, dict) else None
             used = new_codes[0]
             code_l, tok = await login(email, pw)
             partial = (tok or {}).get("partial_token") if (tok or {}).get("requires_2fa") else None
@@ -2603,6 +2866,12 @@ async def _self_account_steps(rpc: RpcCall, parse: ParseResult,
                 if ok and str(_jwt_claims((r or {}).get("access_token")).get("sub")) != sub:
                     _bugfind(outcomes, "theprotocol_authRecover2FA", "1",
                              "the backup code was accepted but no token for this developer came back")
+                if ok and isinstance(left, int):
+                    await _exec_step(rpc, parse, "theprotocol_getMy2FAStatus", "3", {}, jwt, outcomes,
+                                     verify_against="theprotocol_authRecover2FA",
+                                     verify_against_check=lambda a: None if a.get("backup_codes_remaining") == left - 1
+                                     else f"getMy2FAStatus reads {a.get('backup_codes_remaining')!r} backup codes left after "
+                                          f"one was spent, not {left - 1}")
                 if ok:
                     code_l, tok = await login(email, pw)
                     partial = (tok or {}).get("partial_token") if (tok or {}).get("requires_2fa") else None
@@ -2612,6 +2881,15 @@ async def _self_account_steps(rpc: RpcCall, parse: ParseResult,
                                                     codes=(400, 401), what="a backup code that was already used")
                         if bad:
                             _bugfind(outcomes, "theprotocol_authRecover2FA", "1", bad)
+                    # 90-MX: the setup's codes were replaced, so one of them signs in no more (regenerateBackupCodes' row)
+                    code_l, tok = await login(email, pw)
+                    partial = (tok or {}).get("partial_token") if (tok or {}).get("requires_2fa") else None
+                    if partial and setup_codes:
+                        bad = await _expect_refusal(rpc, parse, "theprotocol_authRecover2FA",
+                                                    {"login_token": partial, "backup_code": setup_codes[0]}, jwt,
+                                                    codes=(400, 401), what="a backup code of the set the regeneration replaced")
+                        if bad:
+                            _bugfind(outcomes, "theprotocol_regenerateBackupCodes", "3", bad)
 
         bad = await _expect_refusal(rpc, parse, "theprotocol_disable2FASelf",
                                     {"password": pw + "-wrong", "code": totp_code(secret)}, jwt,
@@ -3005,11 +3283,45 @@ async def lifecycle_achievement_claim(rpc: RpcCall, parse: ParseResult,
                                         bag: Any, outcomes: Dict[str, dict]) -> None:
     """claimPendingAchievements(sentinel_did) — exercise the dev-side
     catch-up claim path.
+
+    90-MZ: a second developer of the run's own (a throwaway) first claims its own pending payouts to the runner's sentinel:
+    refused 401/403 as not its agent, and its own pending count reads as before (refusal row "claimPendingAchievements on
+    another developer's agent").
     """
-    dev_jwt = bag.developer_jwt
-    await _exec_step(rpc, parse, "theprotocol_claimPendingAchievements", "3",
-                      {"agent_did": bag.sentinel_did},
-                      dev_jwt, outcomes, expect_status="any")
+    t = _ef.Throwaways(rpc, parse, bag, "achievement")
+    try:
+        other = await t.developer("achievement-other", verify=False)
+        await _achievement_claim(rpc, parse, bag, outcomes, other)
+    finally:
+        _ef.ensure_asked(outcomes, ("theprotocol_claimPendingAchievements",))
+        await t.close()
+
+
+_NOT_ITS_AGENT = "must name one of your own agents"    # 90-MZ: routers/achievements.claim_pending_payouts, 403
+
+
+async def _achievement_claim(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict],
+                             other: Optional[Dict[str, Any]] = None) -> None:
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+    dev_jwt, tool = bag.developer_jwt, "theprotocol_claimPendingAchievements"
+    claim = {"agent_did": bag.sentinel_did}
+    asker = (other or {}).get("access_token") if not (other or {}).get("why") else None
+
+    async def pending_of_other() -> Optional[int]:
+        okp, bodyp, codep = await rpc("theprotocol_getMyAchievements", {}, jwt=asker or "", timeout=20)
+        inner = parse(bodyp)
+        ok = _answered(okp, inner, codep) and isinstance(inner, dict) and isinstance(inner.get("pending_count"), int)
+        return inner["pending_count"] if ok else None
+    before = await pending_of_other() if asker else None
+
+    async def nothing_claimed() -> Optional[bool]:
+        now = await pending_of_other() if before is not None else None
+        return None if now is None else now == before
+    if await _ef.by_another(rpc, parse, outcomes, tool, claim, other, MAY_NOT, _NOT_ITS_AGENT, nothing_claimed):
+        await _exec_step(rpc, parse, tool, "3", claim, dev_jwt, outcomes, expect_status="any")
+    else:
+        await rpc(tool, claim, jwt=dev_jwt, timeout=20)
+        _ef.not_reached(outcomes, tool)
 
 
 def mtls_enrolment(inner: Any) -> Optional[bool]:
@@ -4407,14 +4719,42 @@ async def lifecycle_reputation_eigentrust_setup(
     # judges, and the probe list does not start a second epoch (mcp_admin_lifecycles._measured_for_real).
     rpc_admin, admin_rows = _admin_bridge(bag), getattr(bag, "admin_lifecycle_rows", None)
     if rpc_admin is not None and isinstance(admin_rows, dict):
+        read_b, before_epoch = await _newest_epoch(rpc, parse, dev_jwt)
         ok_epoch, epoch = await _exec_step(rpc_admin, parse, "theprotocol_triggerEigentrustComputation", "admin", {},
                                            dev_jwt, admin_rows)
         if ok_epoch and isinstance(epoch, dict) and epoch.get("status") != "started":
             _bugfind(admin_rows, "theprotocol_triggerEigentrustComputation", "admin",
                      f"the trigger answered 2xx with status={epoch.get('status')!r}, not 'started'")
+        elif ok_epoch and read_b:
+            # 90-MX: the epoch it started lands: the newest epoch the status door reads moves past the one before the trigger
+            # (the seed transfers above give it bilateral pairs, so an epoch is computed and written; it runs in the background)
+            now = before_epoch
+            for _ in range(EPOCH_TRIES):
+                await asyncio.sleep(EPOCH_PAUSE)
+                ok_s, body_s, _c = await rpc("theprotocol_getReputationComputationStatus", {}, jwt=dev_jwt, timeout=20)
+                said_s = parse(body_s) if ok_s and isinstance(body_s, dict) else {}
+                now = said_s.get("epoch") if isinstance(said_s, dict) else None
+                if isinstance(now, int) and (before_epoch is None or now > before_epoch):
+                    break
+            else:
+                _bugfind(admin_rows, "theprotocol_triggerEigentrustComputation", "admin",
+                         f"the trigger answered started, and {EPOCH_TRIES * EPOCH_PAUSE:.0f} s later the newest epoch reads "
+                         f"{now!r}, not past {before_epoch!r}")
 
     # 5. getTrustScore is read by lifecycle_trust_score_newest_epoch, on an agent of the newest epoch: the epoch this
     # step triggers runs in the background, so the sentinel's own score may not have landed by the time a read asks.
+
+
+EPOCH_TRIES, EPOCH_PAUSE = 15, 3.0
+
+
+async def _newest_epoch(rpc: RpcCall, parse: ParseResult, jwt: str) -> Tuple[bool, Optional[int]]:
+    """(read, the newest EigenTrust epoch the status door names: None where none was computed yet)."""
+    ok, body, _code = await rpc("theprotocol_getReputationComputationStatus", {}, jwt=jwt, timeout=20)
+    said_ = parse(body) if ok and isinstance(body, dict) else None
+    if not isinstance(said_, dict) or "epoch" not in said_:
+        return False, None
+    return True, (said_["epoch"] if isinstance(said_["epoch"], int) else None)
 
 
 async def lifecycle_trust_score_newest_epoch(
@@ -5578,10 +5918,69 @@ async def _own_read_probe(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str, 
                  evidence={**ev, "verdict": sentence[:200]})
 
 
+KEY_NOT_YOURS = "API key not found or not owned by you"   # routers/auth_secure.py revoke: one answer, unknown or not yours
+BUNDLE_HIDDEN = "Bundle not found"                        # routers/bundles.py rate: a bundle the caller may not see
+
+
+def _not_for_who(c: int, inner: Any, who: Any, words: str = "") -> Optional[str]:
+    """90-MZ: why a refusal says nothing about who asked, or None: earned_ad_writes_own.not_for_who, the one rule."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import not_for_who  # noqa: PLC0415 (90-MZ: cycle)
+    return not_for_who(c, _said(inner), who, words)
+
+
+_WEBHOOK_TESTS = ("testWebhook (another developer's)", "testDeveloperWebhookAlt (another developer's)")
+
+
+async def _own_webhook_tests(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str, Any], wid: Any, owner_jwt: str,
+                             other_jwt: str, who: str) -> None:
+    """90-MZ: the other developer fires a test event at the owner's webhook, by either path (routers/webhooks.test_webhook,
+    routers/developers.test_developer_webhook): both hide another's webhook, 404 "Webhook not found", and the owner's
+    deliveries count as before. A delivery may be recorded after the read; a call answered 2xx is a finding by itself."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT_OR_HIDDEN  # noqa: PLC0415 (90-MZ: cycle)
+
+    async def deliveries() -> Optional[int]:
+        okd, bodyd, coded = await rpc("theprotocol_getWebhookDeliveries", {"webhook_id": wid}, jwt=owner_jwt, timeout=20)
+        inner = parse(bodyd)
+        if not _answered(okd, inner, coded):
+            return None
+        rows = inner if isinstance(inner, list) else (next(
+            (v for k in ("deliveries", "items", "results") if isinstance(v := inner.get(k), list)), None)
+            if isinstance(inner, dict) else None)
+        return len(rows) if isinstance(rows, list) else None
+    for check, tool in zip(_WEBHOOK_TESTS, ("theprotocol_testWebhook", "theprotocol_testDeveloperWebhookAlt")):
+        t1 = time.time()
+        before = await deliveries()
+        okb, bodyb, codeb = await rpc(tool, {"webhook_id": wid}, jwt=other_jwt, timeout=20)
+        innerb = parse(bodyb)
+        after = await deliveries()
+        c = int(codeb) if str(codeb).isdigit() else 0
+        ev = {"other_status": c, "other_said": _said(innerb), "deliveries_before": before, "deliveries_after": after}
+        if _answered(okb, innerb, codeb):
+            _own_row(outcomes, check, False, codeb, t1, evidence=ev, fail=(
+                f"BUG-FIND: owner scoping: {who} was answered HTTP {c} for {tool.replace('theprotocol_', '')} on the "
+                f"runner's webhook: another developer's webhook must be refused"))
+        elif before is not None and after is not None and after != before:
+            _own_row(outcomes, check, False, codeb, t1, evidence=ev, fail=(
+                f"BUG-FIND: owner scoping: {who} was refused (HTTP {c}), yet the owner's webhook holds {after} deliveries, "
+                f"not {before}"))
+        elif c >= 500 or c == 0:
+            _own_row(outcomes, check, False, codeb, t1, evidence=ev,
+                     fail=f"{who} was not refused cleanly: HTTP {c or 'no answer'}: {_said(innerb)}")
+        elif _not_for_who(c, innerb, MAY_NOT_OR_HIDDEN, "Webhook not found"):
+            _own_row(outcomes, check, False, codeb, t1, evidence=ev,
+                     fail=_not_for_who(c, innerb, MAY_NOT_OR_HIDDEN, "Webhook not found"))
+        elif before is None or after is None:
+            _own_row(outcomes, check, False, codeb, t1, evidence=ev, skip=(
+                f"NOT MEASURED: refused HTTP {c}, and the owner's deliveries could not be read before and after"))
+        else:
+            _own_row(outcomes, check, True, codeb, t1, evidence={**ev, "verdict": f"refused HTTP {c}; {after} deliveries"})
+
+
 async def _own_webhook(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str, Any], bag: Any, owner_jwt: str,
                        other_jwt: str, who: str, tag: str) -> None:
     """A webhook of the owner's, made for this: the other developer reads it, changes it, deletes it; the owner proves
     after each attempt that it is as it was, and removes it."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT_OR_HIDDEN  # noqa: PLC0415 (90-MZ: cycle)
     t0 = time.time()
     ok, body, code = await rpc("theprotocol_createWebhook",
                                {"url": f"https://webhook.example.test/owner-scoping-{tag}", "events": ["agent.created"]},
@@ -5589,7 +5988,7 @@ async def _own_webhook(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str, Any
     made = parse(body)
     wid = made.get("id") if _answered(ok, made, code) and isinstance(made, dict) else None
     checks = ("getWebhook", "getWebhookDeliveries", "updateWebhook (another developer's)",
-              "deleteWebhook (another developer's)")
+              "deleteWebhook (another developer's)", *_WEBHOOK_TESTS)
     if not wid:
         for check in checks:
             _own_row(outcomes, check, False, code, t0, skip=(
@@ -5635,8 +6034,12 @@ async def _own_webhook(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str, Any
             elif c >= 500 or c == 0:
                 _own_row(outcomes, check, False, codeb, t1, evidence=ev,
                          fail=f"{who} was not refused cleanly: HTTP {c or 'no answer'}: {_said(innerb)}")
+            elif _not_for_who(c, innerb, MAY_NOT_OR_HIDDEN, "Webhook not found"):     # routers/webhooks._get_owned_webhook
+                _own_row(outcomes, check, False, codeb, t1, evidence=ev,
+                         fail=_not_for_who(c, innerb, MAY_NOT_OR_HIDDEN, "Webhook not found"))
             else:
                 _own_row(outcomes, check, True, codeb, t1, evidence={**ev, "verdict": f"refused HTTP {c}; intact"})
+        await _own_webhook_tests(rpc, parse, outcomes, wid, owner_jwt, other_jwt, who)
     finally:
         try:
             await rpc("theprotocol_deleteWebhook", {"webhook_id": wid}, jwt=owner_jwt, timeout=20)
@@ -5665,45 +6068,63 @@ def _api_key_state(listing: Any, kid: Any) -> Optional[bool]:
 
 async def _own_api_key(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str, Any], owner_jwt: str, other_jwt: str,
                        who: str, tag: str) -> None:
-    """An API key of the owner's, made for this: the other developer tries to revoke it; the owner proves it is still
-    active, and revokes it."""
-    check, t0 = "revokeApiKey (another developer's)", time.time()
+    """An API key of the owner's, made for this: the other developer tries to revoke it, then to delete it (90-MZ:
+    deleteMyApiKey, the developers' own route); the owner proves after each that it is still active, and revokes it."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT_OR_HIDDEN  # noqa: PLC0415 (90-MZ: cycle)
+    t0 = time.time()
     ok, body, code = await rpc("theprotocol_createApiKey", {"key_name": f"owner-scoping-{tag}"}, jwt=owner_jwt, timeout=20)
     made = parse(body)
     kid = (made.get("api_key_info") or {}).get("id") if _answered(ok, made, code) and isinstance(made, dict) else None
     if not kid:
-        _own_row(outcomes, check, False, code, t0, skip=(
-            f"NOT MEASURED: the owner could not create the API key this probe needs (HTTP {code}: {_said(made)[:100]})"))
+        for check in _KEY_CHECKS:
+            _own_row(outcomes, check, False, code, t0, skip=(
+                f"NOT MEASURED: the owner could not create the API key this probe needs (HTTP {code}: {_said(made)[:100]})"))
         return
     try:
-        okb, bodyb, codeb = await rpc("theprotocol_revokeApiKey", {"key_id": kid}, jwt=other_jwt, timeout=20)
-        innerb = parse(bodyb)
-        okl, bodyl, codel = await rpc("theprotocol_getMyApiKeys", {}, jwt=owner_jwt, timeout=20)
-        state = _api_key_state(parse(bodyl), kid) if _answered(okl, parse(bodyl), codel) else None
-        c = int(codeb) if str(codeb).isdigit() else 0
-        ev = {"other_status": c, "other_said": _said(innerb), "owner_key_active_after": state}
-        if _answered(okb, innerb, codeb):
-            _own_row(outcomes, check, False, codeb, t0, evidence=ev, fail=(
-                f"BUG-FIND: owner scoping: {who} was answered HTTP {c} for revokeApiKey on the runner's key, and the "
-                f"owner's key now reads {'REVOKED' if state is False else 'active' if state else 'unlisted'}: another "
-                f"developer's key must be refused"))
-        elif state is False:
-            _own_row(outcomes, check, False, codeb, t0, evidence=ev, fail=(
-                f"BUG-FIND: owner scoping: {who} was refused (HTTP {c}), yet the owner's key reads REVOKED afterwards"))
-        elif state is None:
-            _own_row(outcomes, check, False, codeb, t0, evidence=ev, skip=(
-                f"NOT MEASURED: {who} was refused (HTTP {c}), but the owner's key list (HTTP {codel}) did not show the "
-                f"key, so its state after the attempt is unknown"))
-        elif c >= 500 or c == 0:
-            _own_row(outcomes, check, False, codeb, t0, evidence=ev,
-                     fail=f"{who} was not refused cleanly: HTTP {c or 'no answer'}: {_said(innerb)}")
-        else:
-            _own_row(outcomes, check, True, codeb, t0, evidence={**ev, "verdict": f"refused HTTP {c}; still active"})
+        gone = False
+        for check, tool, args, words in (
+                (_KEY_CHECKS[0], "theprotocol_revokeApiKey", {"key_id": kid}, KEY_NOT_YOURS),
+                (_KEY_CHECKS[1], "theprotocol_deleteMyApiKey", {"key_id": str(kid)}, KEY_NOT_THE_USERS)):
+            t1, name = time.time(), tool.replace("theprotocol_", "")
+            if gone:                                   # the attempt before left the key revoked: nothing to measure
+                _own_row(outcomes, check, False, 0, t1, skip="NOT MEASURED: the attempt before left the owner's key revoked")
+                continue
+            okb, bodyb, codeb = await rpc(tool, args, jwt=other_jwt, timeout=20)
+            innerb = parse(bodyb)
+            okl, bodyl, codel = await rpc("theprotocol_getMyApiKeys", {}, jwt=owner_jwt, timeout=20)
+            state = _api_key_state(parse(bodyl), kid) if _answered(okl, parse(bodyl), codel) else None
+            c = int(codeb) if str(codeb).isdigit() else 0
+            ev = {"other_status": c, "other_said": _said(innerb), "owner_key_active_after": state}
+            if _answered(okb, innerb, codeb):
+                _own_row(outcomes, check, False, codeb, t1, evidence=ev, fail=(
+                    f"BUG-FIND: owner scoping: {who} was answered HTTP {c} for {name} on the runner's key, and the "
+                    f"owner's key now reads {'REVOKED' if state is False else 'active' if state else 'unlisted'}: another "
+                    f"developer's key must be refused"))
+            elif state is False:
+                _own_row(outcomes, check, False, codeb, t1, evidence=ev, fail=(
+                    f"BUG-FIND: owner scoping: {who} was refused (HTTP {c}), yet the owner's key reads REVOKED afterwards"))
+            elif state is None:
+                _own_row(outcomes, check, False, codeb, t1, evidence=ev, skip=(
+                    f"NOT MEASURED: {who} was refused (HTTP {c}), but the owner's key list (HTTP {codel}) did not show the "
+                    f"key, so its state after the attempt is unknown"))
+            elif c >= 500 or c == 0:
+                _own_row(outcomes, check, False, codeb, t1, evidence=ev,
+                         fail=f"{who} was not refused cleanly: HTTP {c or 'no answer'}: {_said(innerb)}")
+            elif _not_for_who(c, innerb, MAY_NOT_OR_HIDDEN, words):
+                _own_row(outcomes, check, False, codeb, t1, evidence=ev,
+                         fail=_not_for_who(c, innerb, MAY_NOT_OR_HIDDEN, words))
+            else:
+                _own_row(outcomes, check, True, codeb, t1, evidence={**ev, "verdict": f"refused HTTP {c}; still active"})
+            gone = state is False
     finally:
         try:
             await rpc("theprotocol_revokeApiKey", {"key_id": kid}, jwt=owner_jwt, timeout=20)
         except Exception:  # noqa: BLE001 — cleanup is never a finding
             pass
+
+
+_KEY_CHECKS = ("revokeApiKey (another developer's)", "deleteMyApiKey (another developer's)")
+KEY_NOT_THE_USERS = "API Key not found or not owned by the current user"   # 90-MZ: routers/developers.delete_api_key, 404
 
 
 _BUNDLE_CHECK = "patchBundle (another developer's)"
@@ -5731,6 +6152,7 @@ async def _own_bundle_rating(rpc: RpcCall, parse: ParseResult, outcomes: Dict[st
     """The setup's PRIVATE bundle: the other developer rates it. A bundle nobody but its owner may read is one nobody
     else may rate: until V0510 the route wrote the rating without looking the bundle up (and ratings move the featured
     score). The owner reads the bundle's rating count before and after."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT_OR_HIDDEN  # noqa: PLC0415 (90-MZ: cycle)
     t0, bid = time.time(), bag.get("bundle_id")
     if not bid or str(bid).startswith("${"):
         _own_row(outcomes, _RATE_CHECK, False, 0, t0, skip="NOT MEASURED: fixture missing: ['bundle_id']")
@@ -5764,14 +6186,185 @@ async def _own_bundle_rating(rpc: RpcCall, parse: ParseResult, outcomes: Dict[st
     elif c >= 500 or c == 0:
         _own_row(outcomes, _RATE_CHECK, False, coder, t0, evidence=ev,
                  fail=f"{who} was not refused cleanly: HTTP {c or 'no answer'}: {_said(innerr)}")
+    elif _not_for_who(c, innerr, MAY_NOT_OR_HIDDEN, BUNDLE_HIDDEN):
+        _own_row(outcomes, _RATE_CHECK, False, coder, t0, evidence=ev,
+                 fail=_not_for_who(c, innerr, MAY_NOT_OR_HIDDEN, BUNDLE_HIDDEN))
     else:
         _own_row(outcomes, _RATE_CHECK, True, coder, t0, evidence={**ev, "verdict": f"refused HTTP {c}; count intact"})
+
+
+_RESTORE_CHECK = "restoreBundle (another developer's private bundle)"
+_DELETE_BUNDLE_CHECK = "deleteBundle (another developer's)"
+BUNDLE_NOT_YOURS = "Bundle not found or not yours"   # 90-MZ: routers/bundles.delete_bundle, 404 (an administrator may)
+
+
+def _count_agents(inner: Any) -> Optional[int]:
+    rows = inner if isinstance(inner, list) else (next(
+        (v for k in ("agents", "items", "results") if isinstance(v := inner.get(k), list)), None)
+        if isinstance(inner, dict) else None)
+    return len(rows) if isinstance(rows, list) else None
+
+
+async def _own_bundle_restore_delete(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str, Any], bag: Any, owner_jwt: str,
+                                     other_jwt: str, who: str) -> None:
+    """90-MZ: the setup's PRIVATE bundle, restored and then deleted by the other developer. A restore of a bundle the
+    caller may not see answers 200 with success false and the one error "Bundle not found" (services/bundles.service
+    restore_bundle, the read rule), and the other's agents count as before; the delete answers 404 (routers/bundles
+    delete_bundle) and the owner's list still shows the bundle. The restore runs first: a delete let through would leave
+    nothing to restore."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT_OR_HIDDEN  # noqa: PLC0415 (90-MZ: cycle)
+    t0, bid = time.time(), bag.get("bundle_id")
+    if not bid or str(bid).startswith("${"):
+        for check in (_RESTORE_CHECK, _DELETE_BUNDLE_CHECK):
+            _own_row(outcomes, check, False, 0, t0, skip="NOT MEASURED: fixture missing: ['bundle_id']")
+        return
+
+    async def listed() -> Tuple[Optional[Dict[str, Any]], str]:
+        okv, bodyv, codev = await rpc("theprotocol_getMyAgentBundles", {"limit": 100}, jwt=owner_jwt, timeout=30)
+        innerv = parse(bodyv)
+        return (_bundle_row(innerv, bid) if _answered(okv, innerv, codev) else None), codev
+
+    async def theirs() -> Optional[int]:
+        oka, bodya, codea = await rpc("theprotocol_getMyAgents", {}, jwt=other_jwt, timeout=30)
+        innera = parse(bodya)
+        return _count_agents(innera) if _answered(oka, innera, codea) else None
+    row0, code0 = await listed()
+    if row0 is None or str(row0.get("visibility")) == "public":
+        for check in (_RESTORE_CHECK, _DELETE_BUNDLE_CHECK):
+            _own_row(outcomes, check, False, code0, t0, skip=(
+                f"NOT MEASURED: the owner's own bundle list (HTTP {code0}) did not show the setup's bundle as private"))
+        return
+    n0 = await theirs()
+    okr, bodyr, coder = await rpc("theprotocol_restoreBundle", {"bundle_id": str(bid)}, jwt=other_jwt, timeout=60)
+    innerr = parse(bodyr)
+    n1 = await theirs()
+    c = int(coder) if str(coder).isdigit() else 0
+    made = innerr.get("produced_agents") if isinstance(innerr, dict) else None
+    errors = innerr.get("errors") if isinstance(innerr, dict) else None
+    ev = {"other_status": c, "other_said": _said(innerr), "their_agents_before": n0, "their_agents_after": n1}
+    for a in made if isinstance(made, list) else ():   # a restore let through: its agents are not left behind
+        if isinstance(a, dict) and a.get("did"):
+            try:
+                await rpc("theprotocol_deleteMyAgentByDev", {"agent_did": str(a["did"])}, jwt=other_jwt, timeout=20)
+            except Exception:  # noqa: BLE001 (cleanup is never a finding)
+                pass
+    in_body = (str(c).startswith("2") and isinstance(innerr, dict) and innerr.get("success") is False
+               and not made and errors == [BUNDLE_HIDDEN])
+    if _answered(okr, innerr, coder) and not in_body and (made or (isinstance(innerr, dict) and innerr.get("success"))):
+        _own_row(outcomes, _RESTORE_CHECK, False, coder, t0, evidence=ev, fail=(
+            f"BUG-FIND: owner scoping: {who} restored the runner's PRIVATE bundle (HTTP {c}, {len(made or [])} agents "
+            f"made): a bundle the caller may not see must not become agents of theirs"))
+    elif n0 is not None and n1 is not None and n1 != n0:
+        _own_row(outcomes, _RESTORE_CHECK, False, coder, t0, evidence=ev, fail=(
+            f"BUG-FIND: owner scoping: {who} was refused (HTTP {c}), yet holds {n1} agents, not {n0}, after restoring the "
+            f"runner's PRIVATE bundle"))
+    elif c >= 500 or c == 0:
+        _own_row(outcomes, _RESTORE_CHECK, False, coder, t0, evidence=ev,
+                 fail=f"{who} was not refused cleanly: HTTP {c or 'no answer'}: {_said(innerr)}")
+    elif not in_body and _not_for_who(c, innerr, MAY_NOT_OR_HIDDEN, BUNDLE_HIDDEN):
+        _own_row(outcomes, _RESTORE_CHECK, False, coder, t0, evidence=ev,
+                 fail=_not_for_who(c, innerr, MAY_NOT_OR_HIDDEN, BUNDLE_HIDDEN))
+    elif n0 is None or n1 is None:
+        _own_row(outcomes, _RESTORE_CHECK, False, coder, t0, evidence=ev, skip=(
+            f"NOT MEASURED: refused (HTTP {c}), and the second developer's agents could not be counted before and after"))
+    else:
+        _own_row(outcomes, _RESTORE_CHECK, True, coder, t0, evidence={**ev, "verdict": f"refused (HTTP {c}); no agent made"})
+    t1 = time.time()
+    okd, bodyd, coded = await rpc("theprotocol_deleteBundle", {"bundle_id": str(bid)}, jwt=other_jwt, timeout=20)
+    innerd = parse(bodyd)
+    row1, code1 = await listed()
+    c = int(coded) if str(coded).isdigit() else 0
+    ev = {"other_status": c, "other_said": _said(innerd), "owner_lists_it_after": row1 is not None}
+    if _answered(okd, innerd, coded):
+        _own_row(outcomes, _DELETE_BUNDLE_CHECK, False, coded, t1, evidence=ev, fail=(
+            f"BUG-FIND: owner scoping: {who} was answered HTTP {c} for deleteBundle on the runner's bundle, and the "
+            f"owner's list {'still shows' if row1 is not None else 'no longer shows'} it: another developer's bundle "
+            f"must be refused"))
+    elif row1 is None and str(code1).startswith("2"):
+        _own_row(outcomes, _DELETE_BUNDLE_CHECK, False, coded, t1, evidence=ev, fail=(
+            f"BUG-FIND: owner scoping: {who} was refused (HTTP {c}), yet the owner's list no longer shows the bundle"))
+    elif c >= 500 or c == 0:
+        _own_row(outcomes, _DELETE_BUNDLE_CHECK, False, coded, t1, evidence=ev,
+                 fail=f"{who} was not refused cleanly: HTTP {c or 'no answer'}: {_said(innerd)}")
+    elif _not_for_who(c, innerd, MAY_NOT_OR_HIDDEN, BUNDLE_NOT_YOURS):
+        _own_row(outcomes, _DELETE_BUNDLE_CHECK, False, coded, t1, evidence=ev,
+                 fail=_not_for_who(c, innerd, MAY_NOT_OR_HIDDEN, BUNDLE_NOT_YOURS))
+    elif row1 is None:
+        _own_row(outcomes, _DELETE_BUNDLE_CHECK, False, coded, t1, evidence=ev, skip=(
+            f"NOT MEASURED: refused (HTTP {c}), and the owner's bundle list could not be read after (HTTP {code1})"))
+    else:
+        _own_row(outcomes, _DELETE_BUNDLE_CHECK, True, coded, t1, evidence={**ev, "verdict": f"refused HTTP {c}; listed"})
+
+
+_REPORT_CHECK = "reportBundle (another developer's private bundle)"
+_REPORT_QUEUE = "theprotocol_listAdminBundlesReports"
+
+
+async def _reports_of(bag: Any, parse: ParseResult, bid: str) -> Tuple[Optional[int], str]:
+    """90-MZ: the open reports the moderation queue holds for the bundle, through the admin bridge (newest first, so a report
+    just made is among them), or why they could not be read. Never the target's own rows: owner scoping also runs where no
+    database is reachable (a cloud operator)."""
+    rpc_admin = _admin_bridge(bag)
+    if rpc_admin is None:
+        return None, "this flow carries no admin bridge (bag.rpc_admin)"
+    ok, body, code = await rpc_admin(_REPORT_QUEUE, {}, timeout=30)
+    got = parse(body) if ok else None
+    rows = got.get("reports") if isinstance(got, dict) else None
+    if not isinstance(rows, list):
+        return None, f"the moderation queue could not be read (HTTP {code})"
+    return sum(1 for r in rows if isinstance(r, dict) and str(r.get("bundle_id")) == bid), ""
+
+
+async def _own_bundle_report(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str, Any], bag: Any, owner_jwt: str,
+                             other_jwt: str, who: str) -> None:
+    """90-MZ: the setup's PRIVATE bundle, reported by the other developer. A bundle the caller may not see is one they may
+    not report: 404 "Bundle not found" (routers/bundles.report_bundle, the read rule rate_bundle keeps), and the bundle's
+    reports count as before in the moderation queue."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT_OR_HIDDEN  # noqa: PLC0415 (90-MZ: cycle)
+    t0, bid = time.time(), bag.get("bundle_id")
+    if not bid or str(bid).startswith("${"):
+        _own_row(outcomes, _REPORT_CHECK, False, 0, t0, skip="NOT MEASURED: fixture missing: ['bundle_id']")
+        return
+    okv, bodyv, codev = await rpc("theprotocol_getMyAgentBundles", {"limit": 100}, jwt=owner_jwt, timeout=30)
+    row0 = _bundle_row(parse(bodyv), bid) if _answered(okv, parse(bodyv), codev) else None
+    if row0 is None or str(row0.get("visibility")) == "public":
+        _own_row(outcomes, _REPORT_CHECK, False, codev, t0, skip=(
+            f"NOT MEASURED: the owner's own bundle list (HTTP {codev}) did not show the setup's bundle as private"))
+        return
+    n0, why0 = await _reports_of(bag, parse, str(bid))
+    okr, bodyr, coder = await rpc("theprotocol_reportBundle", {"bundle_id": str(bid), "reason": "other",
+                                                               "details": "MCP tester: a bundle not shown to the caller"},
+                                  jwt=other_jwt, timeout=20)
+    innerr = parse(bodyr)
+    n1, why1 = await _reports_of(bag, parse, str(bid))
+    c = int(coder) if str(coder).isdigit() else 0
+    ev = {"other_status": c, "other_said": _said(innerr), "reports_before": n0, "reports_after": n1}
+    if _answered(okr, innerr, coder):
+        _own_row(outcomes, _REPORT_CHECK, False, coder, t0, evidence=ev, fail=(
+            f"BUG-FIND: owner scoping: {who} was answered HTTP {c} for reportBundle on the runner's PRIVATE bundle "
+            f"(reports {n0!r} -> {n1!r}): a bundle the caller may not see must not take a report"))
+    elif not why0 and not why1 and n0 is not None and n1 is not None and n1 != n0:
+        _own_row(outcomes, _REPORT_CHECK, False, coder, t0, evidence=ev, fail=(
+            f"BUG-FIND: owner scoping: {who} was refused (HTTP {c}), yet the private bundle's reports moved {n0!r} -> {n1!r}"))
+    elif c >= 500 or c == 0:
+        _own_row(outcomes, _REPORT_CHECK, False, coder, t0, evidence=ev,
+                 fail=f"{who} was not refused cleanly: HTTP {c or 'no answer'}: {_said(innerr)}")
+    elif _not_for_who(c, innerr, MAY_NOT_OR_HIDDEN, BUNDLE_HIDDEN):
+        _own_row(outcomes, _REPORT_CHECK, False, coder, t0, evidence=ev,
+                 fail=_not_for_who(c, innerr, MAY_NOT_OR_HIDDEN, BUNDLE_HIDDEN))
+    elif why0 or why1 or n0 is None or n1 is None:
+        _own_row(outcomes, _REPORT_CHECK, False, coder, t0, evidence=ev, skip=(
+            f"NOT MEASURED: refused (HTTP {c}), and the bundle's reports could not be read before and after "
+            f"({why0 or why1 or 'no value'})"))
+    else:
+        _own_row(outcomes, _REPORT_CHECK, True, coder, t0, evidence={**ev, "verdict": f"refused HTTP {c}; {n1} reports"})
 
 
 async def _own_bundle_patch(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str, Any], bag: Any, owner_jwt: str,
                             other_jwt: str, who: str) -> None:
     """The setup's PRIVATE bundle: the other developer tries to make it public; the owner reads its visibility back
     before and after, and puts it back if it moved. The route checks the owner today (V0510); this row keeps it so."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
     t0, bid = time.time(), bag.get("bundle_id")
     if not bid or str(bid).startswith("${"):
         _own_row(outcomes, _BUNDLE_CHECK, False, 0, t0, skip="NOT MEASURED: fixture missing: ['bundle_id']")
@@ -5799,6 +6392,9 @@ async def _own_bundle_patch(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str
         elif c >= 500 or c == 0:
             _own_row(outcomes, _BUNDLE_CHECK, False, codeb, t0, evidence=ev,
                      fail=f"{who} was not refused cleanly: HTTP {c or 'no answer'}: {_said(innerb)}")
+        elif _not_for_who(c, innerb, MAY_NOT, "Not the owner"):           # routers/bundles.py patch: 403, an admin passes
+            _own_row(outcomes, _BUNDLE_CHECK, False, codeb, t0, evidence=ev,
+                     fail=_not_for_who(c, innerb, MAY_NOT, "Not the owner"))
         else:
             _own_row(outcomes, _BUNDLE_CHECK, True, codeb, t0, evidence={**ev, "verdict": f"refused HTTP {c}; still {vis0}"})
     finally:
@@ -5821,6 +6417,7 @@ async def _own_cross_org_team(rpc: RpcCall, parse: ParseResult, outcomes: Dict[s
     the team and to join it. The owner reads the team back after each attempt and removes everything at the end.
     Until V0510 the update wrote BEFORE checking the team's organization (a 404 after the change) and the member routes
     never checked it."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT_OR_HIDDEN  # noqa: PLC0415 (90-MZ: cycle)
     t0, org = time.time(), bag.get("organization_id")
     if not org or str(org).startswith("${"):
         for check in _TEAM_CHECKS:
@@ -5890,6 +6487,9 @@ async def _own_cross_org_team(rpc: RpcCall, parse: ParseResult, outcomes: Dict[s
             elif c >= 500 or c == 0:
                 _own_row(outcomes, check, False, codeb, t1, evidence=ev,
                          fail=f"{who} was not refused cleanly: HTTP {c or 'no answer'}: {_said(innerb)}")
+            elif _not_for_who(c, innerb, MAY_NOT_OR_HIDDEN, "Team not found"):   # routers/organizations._team_of_org
+                _own_row(outcomes, check, False, codeb, t1, evidence=ev,
+                         fail=_not_for_who(c, innerb, MAY_NOT_OR_HIDDEN, "Team not found"))
             else:
                 _own_row(outcomes, check, True, codeb, t1, evidence={**ev, "verdict": f"refused HTTP {c}; intact"})
         their_team = await _own_outsider_into_own_team(rpc, parse, outcomes, bag, other_jwt, str(theirs), who, tag)
@@ -6026,9 +6626,9 @@ async def lifecycle_owner_scoping(rpc: RpcCall, parse: ParseResult, bag: Any, ou
     sub = await mint("owner") if mint else {"why": "the runner injected no mint_throwaway"}
     other = (sub or {}).get("access_token") or ""
     every = [t.replace("theprotocol_", "") for t, _ in OWNER_SCOPED_READS] + [
-        "updateWebhook (another developer's)", "deleteWebhook (another developer's)",
-        "revokeApiKey (another developer's)", "getContractV2 (a non-party agent)", "getContractById (a non-party agent)",
-        *_TEAM_CHECKS, _BUNDLE_CHECK, _RATE_CHECK]
+        "updateWebhook (another developer's)", "deleteWebhook (another developer's)", *_WEBHOOK_TESTS,
+        *_KEY_CHECKS, "getContractV2 (a non-party agent)", "getContractById (a non-party agent)",
+        *_TEAM_CHECKS, _BUNDLE_CHECK, _RATE_CHECK, _REPORT_CHECK, _RESTORE_CHECK, _DELETE_BUNDLE_CHECK]
     if not other:
         for check in every:
             _own_row(outcomes, check, False, 0, t0, skip=(
@@ -6049,6 +6649,7 @@ async def lifecycle_owner_scoping(rpc: RpcCall, parse: ParseResult, bag: Any, ou
         await _own_cross_org_team(rpc, parse, outcomes, bag, owner, other, sub.get("developer_id"), who, tag)
         await _own_bundle_patch(rpc, parse, outcomes, bag, owner, other, who)
         await _own_bundle_rating(rpc, parse, outcomes, bag, owner, other, who)
+        await _own_bundle_report(rpc, parse, outcomes, bag, owner, other, who)
         sem = asyncio.Semaphore(4)
 
         async def _one(tool: str, spec: Dict[str, str]) -> None:
@@ -6061,6 +6662,7 @@ async def lifecycle_owner_scoping(rpc: RpcCall, parse: ParseResult, bag: Any, ou
                     return
                 await _own_read_probe(rpc, parse, outcomes, tool, args, owner, other, who)
         await asyncio.gather(*(_one(t, s) for t, s in OWNER_SCOPED_READS[2:]))
+        await _own_bundle_restore_delete(rpc, parse, outcomes, bag, owner, other, who)
         # the agent tier: the sentinel's contract, read by the run's second agent, which is not a party to it, through
         # both views of the one spine row (the v2 detail and the legacy adapter, which had no party rule until V0510).
         # §MCPTEST30 (V0556): where the sentinel holds only an open offer (every run: it is fresh), it makes a PRIVATE
@@ -7013,7 +7615,7 @@ async def _ledger_liquid(bag: Any, parse: ParseResult, did: str) -> Optional[Any
         return None
 
 
-async def _commons_write_off_on_a_pair(bag: Any, parse: ParseResult, outcomes: Dict[str, dict], sid: int,
+async def _commons_write_off_on_a_pair(rpc: RpcCall, bag: Any, parse: ParseResult, outcomes: Dict[str, dict], sid: int,
                                        struck: Optional[int], dev_jwt: str) -> None:
     """§MCPTEST30 V0662 Wave 1 (gwo_fe22d7e8; his seq 3182 allows "a failed payment", made on the sandbox only and
     cleaned up after): adminCommonsWriteOffAward's success, on a target torn down after its run only. A healthy target
@@ -7045,9 +7647,24 @@ async def _commons_write_off_on_a_pair(bag: Any, parse: ParseResult, outcomes: D
         if a.get("unpaid_awards") != 1:
             return f"the answer reads unpaid_awards={a.get('unpaid_awards')!r}: the season's real award is not left"
         return None
-    await _ef.effect(bag, parse, tool, {"season_id": sid, "award_id": award,
-                                        "reason": "MCP tester: a manufactured failed payment of 0"}, outcomes,
-                     check=_settled)
+    reason = "MCP tester: a manufactured failed payment of 0"
+    ok, _a = await _ef.effect(bag, parse, tool, {"season_id": sid, "award_id": award, "reason": reason}, outcomes,
+                              check=_settled)
+    if not ok:
+        return
+    # 90-MX: the season's own page reads the award settled: written off, with the reason given, nothing funded
+
+    def _page_reads_it(detail: dict) -> Optional[str]:
+        sub = next((x for x in (detail.get("submissions") or []) if isinstance(x, dict) and x.get("id") == struck), None)
+        a = (sub or {}).get("award") if isinstance((sub or {}).get("award"), dict) else {}
+        if a.get("id") != award or a.get("status") != "written_off" or a.get("written_off_reason") != reason:
+            return (f"getCommonsSeason reads the struck submission's award {a.get('id')!r} status={a.get('status')!r} "
+                    f"reason={a.get('written_off_reason')!r}, not {award} written_off with the reason given")
+        if a.get("funded_amount") not in (None, "0", "0.0", "0.00", "0.000000", 0):
+            return f"the written-off award reads funded_amount={a.get('funded_amount')!r}: something was paid"
+        return None
+    await _exec_step(rpc, parse, "theprotocol_getCommonsSeason", "1", {"season_id": sid}, dev_jwt, outcomes,
+                     verify_against=_ef.effect_name(tool), verify_against_check=_page_reads_it)
 
 
 async def _commons_pay_on_a_pair(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], sid: int,
@@ -7076,7 +7693,7 @@ async def _commons_pay_on_a_pair(rpc: RpcCall, parse: ParseResult, bag: Any, out
     await _ef.refusal_step(bag.rpc_admin, parse, write_off, "admin",
                            {"season_id": sid, "award_id": award["id"], "reason": "MCP tester: the award was never sent"},
                            dev_jwt, outcomes, "an award that was never sent", codes=(409,), text="award_not_failed")
-    await _commons_write_off_on_a_pair(bag, parse, outcomes, sid, struck, dev_jwt)      # V0662: before the pay
+    await _commons_write_off_on_a_pair(rpc, bag, parse, outcomes, sid, struck, dev_jwt)      # V0662: before the pay
     before = await _ledger_liquid(bag, parse, did)
 
     def _dec(v: Any) -> Optional[Decimal]:
@@ -7164,12 +7781,19 @@ async def lifecycle_commons_season(rpc: RpcCall, parse: ParseResult, bag: Any, o
     # one live-season slot a person evaluating the commons needs; the tester's own season is cancelled here. A season
     # with any other title is never touched.
     for orphan in [x for x in _tester_seasons(live) if isinstance(x.get("id"), int)]:
+        why_orphan = "MCP tester: an earlier tester run's season, left open when that run ended"
         ok_c, _ = await _exec_step(rpc_admin, parse, "theprotocol_adminCommonsCancelSeason", "admin",
-                                   {"season_id": orphan["id"],
-                                    "reason": "MCP tester: an earlier tester run's season, left open when that run ended"},
-                                   dev_jwt, admin_rows)
+                                   {"season_id": orphan["id"], "reason": why_orphan}, dev_jwt, admin_rows)
         if ok_c:
             live = [x for x in live if x is not orphan]
+            # 90-MX: where the day's slot is taken this cancel stays the tool's row, so it is read back as the run's own is
+            ok_o, seen_o = await _exec_step(rpc, parse, "theprotocol_getCommonsSeason", "1", {"season_id": orphan["id"]},
+                                            dev_jwt, outcomes, record_as_separate=False)
+            if ok_o and isinstance(seen_o, dict) and (seen_o.get("status") != "cancelled"
+                                                     or seen_o.get("cancel_reason") != why_orphan):
+                _bug_find(admin_rows, "theprotocol_adminCommonsCancelSeason",
+                          f"season {orphan['id']} reads status={seen_o.get('status')!r} "
+                          f"cancel_reason={seen_o.get('cancel_reason')!r} after its cancel")
     if live:
         why = (f"a season is live on this target (#{live[0].get('id')}: {str(live[0].get('title'))[:60]!r}) and "
                f"this run did not open it; the lifecycle never touches a season it did not open")
@@ -7305,16 +7929,18 @@ async def lifecycle_commons_season(rpc: RpcCall, parse: ParseResult, bag: Any, o
                     "theprotocol_adminCommonsCancelSeason", "admin", "NOT MEASURED: the run's season was paid (a cancel "
                     "is refused there, its refusal row) and no second season of its own could be opened to cancel")
         if cancel_sid is not None:
+            why_cancel = "MCP tester season, cancelled by the run that opened it"
             ok, inner = await _exec_step(rpc_admin, parse, "theprotocol_adminCommonsCancelSeason", "admin",
-                                         {"season_id": cancel_sid,
-                                          "reason": "MCP tester season, cancelled by the run that opened it"},
-                                         dev_jwt, admin_rows)
+                                         {"season_id": cancel_sid, "reason": why_cancel}, dev_jwt, admin_rows)
             if ok:
                 ok, inner = await _exec_step(rpc, parse, "theprotocol_getCommonsSeason", "1", {"season_id": cancel_sid},
                                              dev_jwt, outcomes, record_as_separate=False)
-                if ok and isinstance(inner, dict) and inner.get("status") != "cancelled":
+                if ok and isinstance(inner, dict) and (inner.get("status") != "cancelled"
+                                                       or inner.get("cancel_reason") != why_cancel):
+                    # 90-MX: the reason given is what the season keeps, too
                     _bug_find(admin_rows, "theprotocol_adminCommonsCancelSeason",
-                              f"season {cancel_sid} reads status={inner.get('status')!r} after its cancel")
+                              f"season {cancel_sid} reads status={inner.get('status')!r} "
+                              f"cancel_reason={inner.get('cancel_reason')!r} after its cancel")
         # a step that failed before the ballot or the close leaves the probe's rows unwritten: name them
         _commons_unmeasured(outcomes, "NOT MEASURED: the season lifecycle stopped before this step (an earlier step "
                                       "failed; its own row says which)")
@@ -7335,12 +7961,12 @@ LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "organization_full_crud", "runner": lifecycle_organization_full_crud, "needs": ("target_db",)},
     {"name": "org_team_full_crud",     "runner": lifecycle_org_team_full_crud, "needs": ("target_db",)},
     {"name": "bundle_full_crud",       "runner": lifecycle_bundle_full_crud, "needs": ("target_db",)},
-    {"name": "pipeline_full_crud",     "runner": lifecycle_pipeline_full_crud},
+    {"name": "pipeline_full_crud", "makes": True,     "runner": lifecycle_pipeline_full_crud},   # 90-MZ: a second developer
     {"name": "api_key_full_crud",      "runner": lifecycle_api_key_full_crud},
     {"name": "a2a_payment", "makes": True,            "runner": lifecycle_a2a_payment_settle},
     {"name": "funding_approve_reject", "makes": True, "runner": lifecycle_funding_approve_reject},
     {"name": "support_ticket",         "runner": lifecycle_support_ticket, "needs": ("target_db",)},
-    {"name": "attestation_schedule",   "runner": lifecycle_attestation_schedule},
+    {"name": "attestation_schedule", "makes": True,   "runner": lifecycle_attestation_schedule},   # 90-MZ: a second developer
     {"name": "flare",                  "runner": lifecycle_flare},
     {"name": "notifications_2fa",      "runner": lifecycle_notifications_2fa},
     {"name": "teg_policy",             "runner": lifecycle_teg_policy},
@@ -7397,7 +8023,7 @@ LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "dev_location_update",       "runner": lifecycle_dev_location_update},
     {"name": "treasury_jwks_shape",       "runner": lifecycle_treasury_jwks_shape},
     {"name": "mcp_audit_log_recent",      "runner": lifecycle_mcp_audit_log_recent},
-    {"name": "achievement_claim",         "runner": lifecycle_achievement_claim},
+    {"name": "achievement_claim", "makes": True,         "runner": lifecycle_achievement_claim},   # 90-MZ: a second developer
     # ── Sprint 5.7 final batch — state-flow verifiers + economic asserts ──
     {"name": "mtls_toggle",               "runner": lifecycle_mtls_toggle},
     {"name": "flare_celebration_ack",     "runner": lifecycle_flare_celebration_ack},

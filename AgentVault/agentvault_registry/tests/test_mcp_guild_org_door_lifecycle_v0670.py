@@ -40,11 +40,12 @@ class _World:
     """The registry as the lifecycle sees it: an organization with a treasury, the agent door's rules, the Guild's orders."""
 
     def __init__(self, *, env="sandbox", door_on=True, grant=True, replay_makes_second=False, treasury_not_debited=False, cancel_not_refunded=False,
-                 verify_pays_nobody=False, room_not_named=False, post_names_other_poster=False):
+                 verify_pays_nobody=False, room_not_named=False, post_names_other_poster=False, verify_settles_nothing=False):
         self.env, self.door_on, self.grant = env, door_on, grant
         self.replay_makes_second, self.treasury_not_debited = replay_makes_second, treasury_not_debited
         self.cancel_not_refunded, self.verify_pays_nobody = cancel_not_refunded, verify_pays_nobody
         self.room_not_named, self.post_names_other_poster = room_not_named, post_names_other_poster
+        self.verify_settles_nothing = verify_settles_nothing
         self.org, self.treasury_did, self.treasury = "org-1", "did:treasury", Decimal(0)
         self.orders, self.bids, self.keys, self.calls, self.n = {}, {}, {}, [], 0
         self.assigned, self.granted, self.org_deleted = set(), False, False
@@ -113,7 +114,9 @@ class _World:
             return True, _answer({"status": "awarded"}), "200"
         if tool == "theprotocol_guildOrgVerify":
             assert o["status"] == "submitted"
-            o["status"] = "settled"
+            if not self.verify_settles_nothing or o.get("verified_once"):
+                o["status"] = "settled"
+            o["verified_once"] = True
             return True, _answer({"status": "settled"}), "200"
         if tool == "theprotocol_guildOrgCancel":
             assert o["status"] == "open"
@@ -213,6 +216,13 @@ def test_CONTROL_a_door_that_breaks_a_post_rule_fails_the_posts_row(monkeypatch,
 def test_CONTROL_a_room_that_is_not_named_is_a_bug_find_on_the_room_row(monkeypatch):
     out, _ = _run(monkeypatch, _World(room_not_named=True))
     assert out["theprotocol_guildOrgSetRoom"]["healthy"] is False and "announce_conversation_id" in str(out["theprotocol_guildOrgSetRoom"]["fail_reason"])
+
+
+def test_CONTROL_a_verify_that_answers_settled_and_settles_nothing_is_a_bug_find_on_its_row(monkeypatch):
+    """90-MW: the order is read back after the verify; the cleanup's second verify then closes it."""
+    out, _ = _run(monkeypatch, _World(verify_settles_nothing=True))
+    row = out["theprotocol_guildOrgVerify"]
+    assert row["healthy"] is False and "the order reads 'submitted' afterwards" in str(row["fail_reason"]), row
 
 
 def test_CONTROL_a_cancel_that_does_not_refund_ends_the_treasury_short(monkeypatch):

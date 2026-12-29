@@ -33,10 +33,15 @@ export function useRelayHold(opts: { send: (payload: SendPayload) => Promise<any
       await opts.send(payload)
       put(sentLine(find(ref_) || cur))
     } catch (e: any) {
+      if (e?.keptElsewhere) { drop(ref_); return }      // V0689 89-LI: the sender kept the line (as a draft): nothing waits here any more
       const l = find(ref_) || cur
       // a limit, or a send that did not reach anyone (no status): try again later; any other refusal is the host's answer
       put(!e?.status || e.status === 429 ? held(l, e) : failedLine(l, e))
     } finally { busy.delete(ref_) }
+  }
+  function drop(ref_: string) {
+    lines.value = lines.value.filter((l) => l.clientRef !== ref_)
+    payloads.delete(ref_)
   }
   async function onTick() {
     timer = null

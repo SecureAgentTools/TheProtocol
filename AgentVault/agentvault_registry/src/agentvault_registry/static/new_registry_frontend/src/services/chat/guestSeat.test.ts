@@ -3,17 +3,15 @@ import { canSeatGuests, guestTarget } from './guestSeat'
 
 /** V0662 (OurChat lane): guest seat, the console's rules. BASE (2d8181416): the module does not exist. */
 
-describe('whom a person named', () => {
-  it('an agent DID', () => {
-    expect(guestTarget('did:theprotocol:eu.test:quantum-session')).toEqual({ agent_did: 'did:theprotocol:eu.test:quantum-session' })
-    expect(guestTarget('  did:cos:453d4a48  ')).toEqual({ agent_did: 'did:cos:453d4a48' })
+describe('whom the search named', () => {
+  it('an agent by its key', () => {
+    expect(guestTarget('agt:did:theprotocol:eu.test:quantum-session')).toEqual({ agent_did: 'did:theprotocol:eu.test:quantum-session' })
   })
-  it('a developer id', () => {
-    expect(guestTarget('42')).toEqual({ developer_id: 42 })
-    expect(guestTarget(' 7 ')).toEqual({ developer_id: 7 })
+  it('a person by their key', () => {
+    expect(guestTarget('dev:42')).toEqual({ developer_id: 42 })
   })
-  it('nothing for anything else: names, markup, zero, negative, a path, too long, empty', () => {
-    for (const bad of ['Mira', '0', '-3', '4.5', '12345678901', '<b>', 'did:', 'did:x y', '../x', '', '   ', null, undefined]) {
+  it('nothing for anything else: a typed id or name, another registry\'s address, zero, empty', () => {
+    for (const bad of ['42', 'did:cos:453d4a48', 'Mira', 'dev:0', 'dev:x', 'agt:', 'agt:Mira', 'lena@https://b.example', '', null, undefined]) {
       expect(guestTarget(bad as any), String(bad)).toBeNull()
     }
   })

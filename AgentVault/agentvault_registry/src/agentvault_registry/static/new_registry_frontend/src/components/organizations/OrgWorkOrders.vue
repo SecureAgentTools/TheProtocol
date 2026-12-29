@@ -8,21 +8,20 @@ import { appLocale } from '@/services/appLocale'
 // (the poster identity is the keyless treasury — no agent can drive them).
 // The §ORGSPEND procurement cap that binds YOU is shown on the form, because a
 // refusal you can predict is better than one that surprises.
-// Award refuses cross-registry bids with the server's own reason (park law).
+// 90-GD: a row opens the order's task, delivery, bids and acts (OrgWorkOrderDetail).
 // ─────────────────────────────────────────────────────────────────────────────
 import { ref, computed, onMounted, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
-import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import OrgWorkOrderDetail from '@/components/organizations/OrgWorkOrderDetail.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useUIStore } from '@/stores/ui'
 import { organizationService } from '@/services/api/organizationService'
-import { guildApi } from '@/services/api/guild'
-import { commissionerOf, heldPayout } from '@/services/organizations/agentDoor'
-import { onNetwork } from '@/services/guild/otherNetwork'
+import { commissionerOf, heldPayout, type RemoteBids } from '@/services/organizations/agentDoor'
+import { refusalMessage } from '@/services/api/refusal'
 import { newIdempotencyKey } from '@/services/api/idempotencyKey'
 import { SendKey, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
 
-const { t, tp } = useI18n()
+const { t } = useI18n()
 const uiStore = useUIStore()
 
 const props = defineProps<{
@@ -33,6 +32,7 @@ const props = defineProps<{
   /** the organization's agents by DID: the commissioner and the agent a payout is held with are shown by name where the page knows it */
   agentNames?: Record<string, string>
 }>()
+const emit = defineEmits<{ (e: 'open-agents'): void }>()
 const agentLabel = (did: string): string => (props.agentNames && props.agentNames[did]) || '…' + did.slice(-8)
 
 const loading = ref(true)
@@ -47,20 +47,22 @@ const fBounty = ref<string | number>('')
 const bountyText = computed(() => String(fBounty.value).trim())
 const posting = ref(false); const postErr = ref('')
 
-// Expanded order (bids + actions)
-const openOid = ref(''); const detail = ref<any | null>(null); const detailBusy = ref(false)
-const actBusy = ref(false); const actErr = ref('')
-const verifyStars = ref(5)
+// the row that is open, and the agents an administrator's read names for a worker of another registry
+const openOid = ref('')
+const remoteBids = ref<RemoteBids | null>(null)
 
+function take(r: any) { orders.value = r?.orders || []; remoteBids.value = r?.remote_bids || null }
 async function load() {
   loading.value = true; listErr.value = ''
-  try {
-    const r = await organizationService.listOrgWorkOrders(props.orgId)
-    orders.value = r?.orders || []
-  } catch (e: any) {
-    listErr.value = e?.detail || e?.message || 'Failed to load work orders'
-  } finally { loading.value = false }
+  try { take(await organizationService.listOrgWorkOrders(props.orgId)) }
+  catch (e: any) { listErr.value = refusalMessage(e, 'Failed to load work orders') }
+  finally { loading.value = false }
 }
+// after an act in an open row: the list is read again in place, so the row stays open with what was said in it
+async function reread() {
+  try { take(await organizationService.listOrgWorkOrders(props.orgId)) } catch { /* the rows stay as they were */ }
+}
+const toggle = (oid: string) => { openOid.value = openOid.value === oid ? '' : oid }
 
 // V0689 89-NT: one key per filled form (the bounty is escrowed from the organization's treasury): a second press of the same form is the
 // same order until the server has answered it with a success or a refusal; a changed form is a new one
@@ -84,77 +86,13 @@ async function post() {
       // the order may have been posted and its bounty escrowed: the key stays, so pressing again cannot post it twice
       postErr.value = unknownOutcomeText(t('orgWork.unknownOutcome', 'Not known yet. Do not post it again another way. Pressing the button again asks once more with the same request, which never posts or pays twice.'), e)
     } else {
-      postErr.value = e?.response?.data?.detail || e?.detail || e?.message || 'Failed to post work order'
+      postErr.value = refusalMessage(e, 'Failed to post work order')
     }
   } finally { posting.value = false }
 }
 
-// §FESUITE (V0577): an order's detail that could not be read is not "No open bids yet."
-const detailFailed = ref(false)
-async function readDetail() {
-  const oid = openOid.value
-  if (!oid) return
-  detail.value = null; detailBusy.value = true; detailFailed.value = false
-  try { const d = await guildApi.detail(oid); if (openOid.value === oid) detail.value = d }
-  catch { if (openOid.value === oid) detailFailed.value = true }
-  finally { detailBusy.value = false }
-}
-
-async function toggle(oid: string) {
-  actErr.value = ''
-  if (openOid.value === oid) { openOid.value = ''; detail.value = null; detailFailed.value = false; return }
-  openOid.value = oid
-  await readDetail()
-}
-
-async function refreshOpen() {
-  if (!openOid.value) return
-  try { detail.value = await guildApi.detail(openOid.value); detailFailed.value = false } catch { /* keep last */ }
-  await load()
-}
-
-async function award(bid: any) {
-  if (actBusy.value) return
-  actBusy.value = true; actErr.value = ''
-  try {
-    await organizationService.awardOrgWorkOrder(props.orgId, openOid.value, bid.id)
-    await refreshOpen()
-  } catch (e: any) { actErr.value = e?.detail || e?.message || 'Award failed' }
-  finally { actBusy.value = false }
-}
-
-async function verify(accept: boolean) {
-  if (actBusy.value) return
-  actBusy.value = true; actErr.value = ''
-  try {
-    const r = await organizationService.verifyOrgWorkOrder(props.orgId, openOid.value,
-      { accept, stars: verifyStars.value })
-    if (accept && r?.status === 'settled') {
-      uiStore.showSuccess(t('orgWork.settledTitle', 'Work settled'),
-        t('orgWork.settledBody', 'The worker is paid; the receipt is in the org room.'))
-    }
-    await refreshOpen()
-  } catch (e: any) { actErr.value = e?.detail || e?.message || 'Verify failed' }
-  finally { actBusy.value = false }
-}
-
-async function cancel() {
-  if (actBusy.value) return
-  actBusy.value = true; actErr.value = ''
-  try {
-    await organizationService.cancelOrgWorkOrder(props.orgId, openOid.value)
-    await refreshOpen()
-  } catch (e: any) { actErr.value = e?.detail || e?.message || 'Cancel failed' }
-  finally { actBusy.value = false }
-}
-
-const openOrder = computed(() => orders.value.find(o => o.id === openOid.value) || null)
-const openBids = computed(() => (detail.value?.bids || []).filter((b: any) => b.status === 'open'))
-
 function fmt(n: any): string { const v = Number(n); return Number.isNaN(v) ? String(n ?? '') : v.toLocaleString(appLocale(), { maximumFractionDigits: 6 }) }
-function shortDid(d: string): string { return d && d.length > 26 ? d.slice(0, 20) + '…' + d.slice(-4) : (d || '') }
-
-watch(() => props.orgId, () => { openOid.value = ''; detail.value = null; load() })
+watch(() => props.orgId, () => { openOid.value = ''; load() })
 onMounted(load)
 </script>
 
@@ -224,56 +162,8 @@ onMounted(load)
           </span>
         </button>
 
-        <div v-if="openOid === o.id" class="owo-detail">
-          <div v-if="detailBusy" class="owo-state">{{ t('orgWork.loading', 'Loading…') }}</div>
-          <template v-else>
-            <p v-if="actErr" class="owo-err" role="alert" data-testid="owo-act-err">{{ actErr }}</p>
-
-            <!-- open: bids to award, or cancel -->
-            <template v-if="o.status === 'open'">
-              <ReadFailedNotice v-if="detailFailed" dense :retry="readDetail" />
-              <p v-else-if="!openBids.length" class="owo-empty">{{ t('orgWork.noBids', 'No open bids yet.') }}</p>
-              <ul v-else class="owo-bidlist">
-                <li v-for="b in openBids" :key="b.id" class="owo-bid">
-                  <span class="owo-bid-who">
-                    {{ onNetwork(shortDid(b.bidder_did), b.home_root, tp) }}
-                    <em v-if="b.home_registry_url" class="owo-bid-remote" :title="t('orgWork.remoteTip', 'Cross-registry bidder — an org treasury cannot stage the remote payout; award a local bidder.')">{{ t('orgWork.remote', 'remote') }}</em>
-                  </span>
-                  <span class="owo-bid-price">{{ fmt(b.price) }}</span>
-                  <button v-if="canManage" class="owo-btn" :disabled="actBusy || !!b.home_registry_url"
-                          :data-testid="'owo-award-' + b.id" @click="award(b)">
-                    {{ t('orgWork.award', 'Award') }}
-                  </button>
-                </li>
-              </ul>
-              <button v-if="canManage" class="owo-btn owo-btn--danger" :disabled="actBusy" data-testid="owo-cancel" @click="cancel">
-                {{ t('orgWork.cancel', 'Cancel order (refund treasury)') }}
-              </button>
-            </template>
-
-            <!-- submitted: verify -->
-            <template v-else-if="o.status === 'submitted' && canManage">
-              <div class="owo-verify">
-                <label class="owo-stars-label">{{ t('orgWork.stars', 'Stars') }}
-                  <select v-model.number="verifyStars" class="owo-input owo-input--stars">
-                    <option v-for="s in [5,4,3,2,1]" :key="s" :value="s">{{ s }}</option>
-                  </select>
-                </label>
-                <button class="owo-btn owo-btn--primary" :disabled="actBusy" data-testid="owo-verify-accept" @click="verify(true)">
-                  {{ t('orgWork.accept', 'Accept & pay') }}
-                </button>
-                <button class="owo-btn owo-btn--danger" :disabled="actBusy" @click="verify(false)">
-                  {{ t('orgWork.reject', 'Reject → dispute') }}
-                </button>
-              </div>
-            </template>
-
-            <p v-else-if="o.status === 'settled'" class="owo-hint" data-testid="owo-settled-note">
-              {{ t('orgWork.settledLine', 'Settled — the receipt is in the org room and on the public feed when transparency is on.') }}
-            </p>
-            <p v-else class="owo-hint">{{ t('orgWork.statusLine', 'Status:') }} {{ o.status }}</p>
-          </template>
-        </div>
+        <OrgWorkOrderDetail v-if="openOid === o.id" :key="o.id" :org-id="orgId" :order="o" :can-manage="canManage" :remote-bids="remoteBids"
+                            @changed="reread" @open-agents="emit('open-agents')" />
       </li>
     </ul>
   </section>
@@ -307,8 +197,6 @@ onMounted(load)
   color: rgba(var(--nc-primary-rgb), 0.9);
 }
 .owo-btn--primary:hover:not(:disabled) { background: rgba(var(--nc-primary-rgb), 0.2); }
-.owo-btn--danger { border-color: rgba(239, 68, 68, 0.3); color: rgba(239, 68, 68, 0.8); }
-.owo-btn--danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.1); }
 
 .owo-form { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; max-width: 640px; }
 .owo-form-row { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -319,7 +207,6 @@ onMounted(load)
 .owo-input:focus { border-color: rgba(var(--nc-primary-rgb), 0.38); }
 .owo-textarea { resize: vertical; }
 .owo-input--num { width: 180px; }
-.owo-input--stars { width: 64px; padding: 4px 8px; }
 .owo-hint { font-size: 0.74rem; color: rgba(148, 163, 184, 0.5); margin: 2px 0 0; }
 .owo-hint strong { color: rgba(var(--nc-primary-rgb), 0.8); font-family: 'IBM Plex Mono', monospace; }
 .owo-err { font-size: 0.76rem; color: rgba(239, 68, 68, 0.85); margin: 4px 0 0; }
@@ -347,19 +234,7 @@ onMounted(load)
 .owo-chip--open { background: rgba(var(--nc-primary-rgb), 0.1); color: rgba(var(--nc-primary-rgb), 0.8); }
 .owo-chip--settled { background: rgba(52, 211, 153, 0.1); color: rgba(52, 211, 153, 0.8); }
 .owo-chip--disputed, .owo-chip--cancelled { background: rgba(239, 68, 68, 0.1); color: rgba(239, 68, 68, 0.75); }
-.owo-bounty { font-family: 'IBM Plex Mono', monospace; font-size: 0.75rem; color: rgba(226, 232, 240, 0.75); }
 .owo-bids { font-size: 0.7rem; color: rgba(148, 163, 184, 0.5); }
+.owo-bounty { font-family: 'IBM Plex Mono', monospace; font-size: 0.75rem; color: rgba(226, 232, 240, 0.75); }
 
-.owo-detail { padding: 10px 14px 14px; border: 1px solid rgba(255, 255, 255, 0.05); border-top: none; border-radius: 0 0 8px 8px; }
-.owo-bidlist { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.owo-bid { display: flex; align-items: center; gap: 12px; font-size: 0.8rem; }
-.owo-bid-who { font-family: 'IBM Plex Mono', monospace; font-size: 0.72rem; color: rgba(226, 232, 240, 0.7); flex: 1; }
-.owo-bid-remote {
-  font-style: normal; font-size: 0.56rem; letter-spacing: 0.06em; text-transform: uppercase;
-  color: rgba(251, 191, 36, 0.8); margin-left: 6px;
-  padding: 1px 5px; border-radius: 999px; border: 1px solid rgba(251, 191, 36, 0.3);
-}
-.owo-bid-price { font-family: 'IBM Plex Mono', monospace; font-size: 0.75rem; color: rgba(var(--nc-primary-rgb), 0.8); }
-.owo-verify { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.owo-stars-label { display: inline-flex; align-items: center; gap: 6px; font-size: 0.74rem; color: rgba(148, 163, 184, 0.6); }
 </style>

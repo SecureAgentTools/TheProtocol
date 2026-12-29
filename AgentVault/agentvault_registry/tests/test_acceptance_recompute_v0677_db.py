@@ -264,7 +264,7 @@ async def test_one_verdict_per_delivery_and_the_gate_recomputes_only_when_none_s
 
 
 async def test_a_new_delivery_gets_its_own_verdict_and_an_old_pass_does_not_count_for_it(w, rc):
-    """The v1 contract rail takes a new pr_url on a submitted milestone (the only redelivery a route offers today)."""
+    """90-HA: a second delivery is taken while a failed test leaves the work open; the v1 contract rail takes its new pr_url."""
     from agentvault_registry.routers import contracts as C
     from agentvault_registry.services import contract_settlement as cs
     good = "https://git.example.invalid/team/project/pulls/7"
@@ -273,11 +273,16 @@ async def test_a_new_delivery_gets_its_own_verdict_and_an_old_pass_does_not_coun
     async with w.mk() as s:
         await s.execute(text("UPDATE contracts SET status='agreed', provider_did=:p, escrow_ref='ctrref:ctr_v1' WHERE id='ctr_v1'"), {"p": WORKER})
         await s.commit()
-    for pr_url in (good, "https://git.example.invalid/team/project/pulls/8"):
+    for pr_url in ("https://git.example.invalid/team/project/pulls/8", good):
         async with w.mk() as s:
             await C._do_submit(s, await cs.load_contract(s, "ctr_v1"), pr_url, actor=WORKER, via=None)
     verdicts = [p["verdict"] for _a, p in await _events(w, "ctr_v1", "test_verdict", rail="contract_milestone")]
-    assert [v["outcome"] for v in verdicts] == ["passed", "failed"] and verdicts[0]["delivery_digest"] != verdicts[1]["delivery_digest"]
+    assert [v["outcome"] for v in verdicts] == ["failed", "passed"] and verdicts[0]["delivery_digest"] != verdicts[1]["delivery_digest"]
+    await _gate(w, "ctr_v1", "contract_milestone", 1)
+    async with w.mk() as s:      # a delivery the pass does not name: the registry judges it anew, and the earlier pass does not count
+        await s.execute(text("UPDATE contract_milestones SET deliverable=CAST(:d AS JSONB) WHERE contract_id='ctr_v1' AND seq=1"),
+                        {"d": '{"pr_url": "https://git.example.invalid/team/project/pulls/9"}'})
+        await s.commit()
     assert (await _refusal(_gate(w, "ctr_v1", "contract_milestone", 1))).startswith("acceptance_verdict_failed")
 
 

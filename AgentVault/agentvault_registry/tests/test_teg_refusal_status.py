@@ -76,3 +76,58 @@ def test_a_route_passes_the_tegs_refusal_through(monkeypatch):
         asyncio.run(T.get_teg_policy("mcp-probe", current_developer=object()))
     assert ei.value.status_code == 422
     assert ei.value.detail == "The TEG refused the request (HTTP 422): policy_id is not a UUID"
+
+
+@pytest.mark.parametrize("body,want", [
+    ({"error_code": "AUTH_005", "message": "Only the sender can apply reputation signal"}, 403),     # the ledger's error body
+    ({"detail": "Only the sender can apply reputation signal"}, 403),
+    ({"detail": "Invalid service token"}, 503),                        # this registry's own credential: an outage to a caller
+])
+def test_a_signal_by_somebody_else_than_the_sender_reaches_the_caller_as_403(monkeypatch, body, want):
+    """90-NF: both shapes of the ledger's refusal pass with its sentence; another 403 stays as it was."""
+    class _C:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, *a, **k):
+            return _R(403, body)
+
+    async def token(*a, **k):
+        return "t"
+    monkeypatch.setattr(T.httpx, "AsyncClient", _C)
+    monkeypatch.setattr(T, "get_teg_token_for_agent", token)
+    agent = type("A", (), {"id": 1, "did": "did:a:one"})()
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(T.apply_reputation_signal(transaction_id="tx-1", request=T.TEGReputationSignalRequest(signal_value=1),
+                                              current_agent=agent))
+    assert e.value.status_code == want
+    if want == 403:
+        assert e.value.detail == "Only the sender can apply reputation signal"
+
+
+def test_the_other_door_to_a_signal_says_403_too(monkeypatch):
+    """90-NF: POST /token/{id}/reputation-signal through the registry's ledger client: the ledger's 403 stays a 403."""
+    from agentvault_registry import teg_client as client_module
+    from agentvault_registry.routers import reputation_signal as S
+
+    class _Http:
+        async def post(self, *a, **k):
+            return _R(403, {"detail": "Only the transaction sender can submit signals"})
+
+    monkeypatch.setattr(client_module.TEGClient, "_client", property(lambda self: _Http()))   # built per call from the certificate
+    ledger = client_module.TEGClient.__new__(client_module.TEGClient)
+    ledger.base_url, ledger.api_prefix = "http://teg", "/api/v1"
+    ledger.get_service_token = lambda: "t"
+    monkeypatch.setattr(S, "get_teg_client", lambda: ledger)
+    agent = type("A", (), {"id": 1, "did": "did:a:one"})()
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(S.submit_reputation_signal(transaction_id="tx-1", signal_request=S.ReputationSignalRequest(signal_value=1),
+                                               db=None, current_agent=agent))
+    assert (e.value.status_code, e.value.detail) == (403, "Only the transaction sender can submit signals")
+

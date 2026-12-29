@@ -152,7 +152,9 @@ describe('/order', () => {
     expect(h.guildPost).not.toHaveBeenCalled()
   })
   it('shows the rail\'s refusal as its sentence and keeps the sheet open', async () => {
-    h.guildPost = vi.fn().mockRejectedValue(Object.assign(new Error('x'), { detail: 'Escrow failed (insufficient balance?): not enough' }))
+    // V0690 90-RM (C12): the shape the API client really gives: the registry's words are in the answer's body, not on the error
+    h.guildPost = vi.fn().mockRejectedValue(Object.assign(new Error('Request failed with status code 400'),
+      { response: { status: 400, data: { detail: 'Escrow failed (insufficient balance?): not enough' } } }))
     const w = await open([line()])
     await typeCmd(w, '/order 20 ECU Review the PR')
     await tid(w, 'ost-order-post').trigger('click')

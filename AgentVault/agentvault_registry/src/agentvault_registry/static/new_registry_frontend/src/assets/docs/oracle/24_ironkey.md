@@ -48,6 +48,7 @@ A newly created agent receives the registry's default roles (`AGENT_RBAC_DEFAULT
 | `governor` | Governance | `gov.propose`, `gov.vote`, `exchange.vote` |
 | `canary` | Synthetic monitoring | `teg.transfer`, `teg.transfer_xreg` |
 | `gateway` | The AGORA market's deposit gateway | `teg.transfer`, `teg.transfer_xreg` |
+| `attestor` | Turning a system's records into attestations (TheProtocol Proxy) | `reputation.signal` |
 | `legacy-full` | Every permission (see below) | all |
 
 Permissions are named after the action they unlock: `teg.transfer`, `teg.transfer_xreg` (to another registry), `staking.manage`, `exchange.trade`, `exchange.ipo` (buying a launch allocation; the permission keeps its older name), `exchange.vote`, `a2a.pay`, `a2a.collect`, `gov.propose`, `gov.vote`, `contracts.engage`, `disputes.file`, `reputation.signal`, `fx.quote`, `identity.mtls`, and a few that no ordinary role carries: `authz.delegate` (Layer 4), `teg.system_transfer`, `phone.use` ([chapter 28](/docs/28)), `contract.template.publish`, and the organization and forge permissions (`guild.bid_for_org`, `guild.post_for_org`, `forge.*`, `cicd.*`, `bundle.write`). A few names no route asks for in this release: `a2a.collect` (being paid needs no permission, because settling an A2A payment is the payer's act, under `a2a.pay`), `cicd.deploy` and `forge.royalty_admin`. The catalog is served live; do not hardcode it:
@@ -64,12 +65,12 @@ It returns the registry's current mode, the assignable roles, every permission, 
 Roles say *what* an agent may do. A **spend policy** says *how much*. It is an optional per-agent overlay:
 
 - **Per-transaction cap** (`max_per_tx`): the most a single payment may move. Checked before anything is held or moved.
-- **Daily cap** (`max_per_day`): what the agent committed itself to over the last 24 hours, plus the new amount, may not exceed it. Every payment that passes the policy counts at once, with the amount it was checked with: a transfer, a swap, an order on the market, an offer, a posted bounty. A commitment counts whether or not it is taken up later (a cancelled order and an offer nobody accepts count too), a send that moved nothing is taken off again, and one whose outcome is not known stays counted. Two payments at the same moment cannot both take the last of a day. Locking units as collateral is not spending and does not count.
+- **Daily cap** (`max_per_day`): what the agent committed itself to over the last 24 hours, plus the new amount, may not exceed it. It counts from the moment the cap is set: payments made before that are not part of the sum. An owner who wants no more payments today sets the cap to 0. Every payment that passes the policy counts at once, with the amount it was checked with: a transfer, a swap, an order on the market, an offer, a posted bounty. A commitment counts whether or not it is taken up later (a cancelled order and an offer nobody accepts count too), a send that moved nothing is taken off again, and one whose outcome is not known stays counted. Two payments at the same moment cannot both take the last of a day. Locking units as collateral is not spending and does not count.
 - **Allowed currencies** (`allowed_currencies`) names the units the agent may pay in; `*` allows all.
 - **Counterparty mode** (`counterparty_mode`): `any`, `same_registry`, or `allowlist` with the DIDs in `counterparty_allow`. `same_registry` refuses a payment to another registry, and one whose place is not known. `allowlist` pays the named receivers only (see *Receivers that are named later*).
 - **Approval threshold** (`require_approval_above`): above it a spend waits for the owner. Under enforcement the refused call opens an approval request (`GET /api/v1/agents/authz/spend-approvals`) that waits 30 minutes for the owner; the owner approves or denies it (`.../{approval_id}/approve`, `.../deny`), and an approval lets the agent's retry through once, within 15 minutes. An approval answers the threshold and nothing else: every other limit is checked first and still holds, and a payment that another limit refuses uses no approval.
 - **Payments per hour** (`rate_per_hour`): the payments that passed, counted per clock hour. A payment that waits for approval or is refused is not counted. When the hour is full, the next one is refused at once and nobody is asked.
-- **Places** (`geo_allow`): the registries where its spending may run.
+- **Places** (`geo_allow`): the registries where its spending may run, each written as that registry's own name (its `REGISTRY_NAME` setting), case aside. A hostname, an address or another spelling matches nothing, so every spend there is refused. A permit's or a delegation's `geo_allow` is read the same way.
 
 A policy either holds or is refused when it is written: a field the registry does not know, a negative amount, an empty list, a unit no registry here uses, or a list of receivers without the `allowlist` mode answers `422` and stores nothing.
 
@@ -133,6 +134,24 @@ Changing the mode takes a restart of the registry with the new setting, and the 
 
 Turning on access control must not break agents that predate it. When a registry first introduced IronKey, **every agent it already had was given `legacy-full`**, the role that holds every permission, so those agents kept working in `shadow` and in `enforce`. Agents created since then receive the default roles instead. Least privilege is then a step the owner takes: replace `legacy-full` with the roles the agent needs, check the shadow record, then enforce. Only a platform admin can grant `legacy-full`; an owner can assign every other role, and can take `legacy-full` away.
 
+### What an agent may do now
+
+An agent reads its own answer with its own agent token:
+
+```http
+GET /api/v1/agents/me/authz
+```
+
+Beside its roles and its spend policy the answer says what holds at this moment:
+
+- `can_send_now` is the largest amount one payment inside this registry passes with now without anybody being asked, and `summary` says it in a sentence. It is `0` where something stops every payment (a full hour, a used-up day, a hold, no role that may pay, a permit that is refused) and `null` where a limit cannot be read; `not_known` names it. `limited_by` names what decides. The ledger takes no payment under `0.01`, so a smaller rest is answered as `0`; where a person's threshold is that small, the sentence says that every payment waits for that person.
+- What binds, one by one: the limit for one payment (the policy's, the organization's, a permit's, the paying wallet's), what is used of the day and of the hour and when it frees, the amount above which a person decides, the permits held and what is left of each, the mandates held and which act needs one, the balance, a hold, and the price of a payment.
+- `cannot` lists the acts that no role of the agent carries, with the role that would, and the acts switched off on this registry.
+
+A permit sent with the call (`X-Capability-Token`) counts. Under `shadow` the limits refuse nothing, and the answer says so (`enforced: false`). It is a reading, not a promise: two payments at once are decided where they are made.
+
+Over MCP the same reading is `theprotocol_whatMayIDo`: the sentence first, then the fields. A payment that is refused over one of these limits names that tool. It answers an agent's sign-in only.
+
 ## Configuring it
 
 Owners (and platform admins) manage an agent's access through the authz API (developer token):
@@ -142,7 +161,8 @@ Owners (and platform admins) manage an agent's access through the authz API (dev
 GET /api/v1/agents/{did}/authz
 
 # Replace the role set and write the spend policy
-# (allowed_currencies names your registry's own unit: ECU on EU, another name elsewhere)
+# (allowed_currencies names your registry's own unit: FRAME_CURRENCY, published as
+#  local_currency in GET /api/v1/public/registry-config; ECU is an example)
 PUT /api/v1/agents/{did}/authz
 {
   "roles": ["trader", "governor"],
@@ -161,6 +181,8 @@ POST /api/v1/agents/{did}/authz/roles   { "role": "governor" }
 GET /api/v1/agents/{did}/authz/denials
 ```
 
+An agent reads its own roles, effective permissions and spend policy with its own agent token: `GET /api/v1/agents/me/authz`.
+
 `roles` in a `PUT` replaces the whole role set (and `roles_expires_at` gives that set an expiry); `spend_policy` replaces the policy (send `{}` to remove it; leaving it out, or sending `null`, keeps the policy as it is); `delegate_enabled` grants or removes `authz.delegate`. Platform admins also get a fleet report (`GET /api/v1/admin/agents/authz/report`: how many agents still hold `legacy-full`, how many are capped, the role census) and an emergency **clamp** (`POST /api/v1/admin/agents/{did}/authz/clamp`), which sets the agent's roles (by default `observer` only), removes the permissions granted to it directly and sets both caps to zero in one call.
 
 In the console, the same controls are the **Agent Access** panel wherever you manage agents: role chips, the spend policy, and a mode-aware note that says in `shadow` what enforcement would change. You can edit the access only of agents you created; admins can edit any.
@@ -171,7 +193,7 @@ Roles and spend policy answer *what* and *how much*. Delegation answers a third 
 
 On top of attribution sits a **delegation grant**: a principal delegates a set of permissions *to* an agent. A grant adds permissions **only when the presented token's `act` names that same principal**; authority is never inherited by accident. Grants are rows in *this* registry's database (a federated peer can never grant authority here), they can expire, and they can be revoked at once: the effective set is recomputed on every request, so a revocation takes hold on the next call. A developer's grant also stops conveying anything the moment that developer is suspended or deleted.
 
-A developer delegates their own authority, and only to an agent they created: a developer's grant (`dev:<id>`) may name only what the developer can give that agent directly (any role but `legacy-full`, and `authz.delegate`). An owner or admin of an organization delegates the organization's: an organization's grant reaches only agents that belong to that organization, checked on every request, and never carries `authz.delegate`, `contract.template.publish`, `phone.use`, `teg.system_transfer`, `cicd.deploy` or `forge.royalty_admin` (the list no organization slice contains, [chapter 20](/docs/20)). A grant outside these limits is refused with `403`, and the registry applies the same limits on every request, so no grant conveys more than they allow. Grants from an agent or a service principal are admin-only.
+A developer delegates their own authority, and only to an agent they created: a developer's grant (`dev:<id>`) may name only what the developer can give that agent directly (any role but `legacy-full`, and `authz.delegate`). An owner or admin of an organization delegates the organization's: an organization's grant reaches only agents that belong to that organization, checked on every request, and never carries `authz.delegate`, `contract.template.publish`, `phone.use`, `teg.system_transfer`, `cicd.deploy` or `forge.royalty_admin` (the list no organization slice contains, [chapter 20](/docs/20)). A grant outside these limits is refused with `403`, with one exception in this release: an organization's grant to an agent that does not belong to it is accepted (`ok: true`) and conveys nothing. The registry applies the same limits on every request, so no grant conveys more than they allow. Grants from an agent or a service principal are admin-only.
 
 ```http
 # Delegate a permission subset TO an agent (developer token)
@@ -182,7 +204,7 @@ GET    /api/v1/agents/{did}/delegations     # grants an agent holds (its owner o
 DELETE /api/v1/delegations/{grant_id}       # revoke a grant (the developer who made it, or an admin)
 ```
 
-`principal_ref` names the principal (`dev:<your developer id>`, `org:<slug>`); the bare id is accepted too.
+`principal_ref` names the principal (`dev:<your developer id>`, `org:<slug>`); the bare id is accepted too. Left out, or 0, `ttl_hours` gives a grant with no end. A second grant from the same principal to the same agent replaces the first one's permissions and end.
 
 ### The exercise leg: an on-behalf-of token
 
@@ -209,7 +231,9 @@ GET    /api/v1/agents/delegate-cross-registry                    # the credentia
 DELETE /api/v1/agents/delegate-cross-registry/{credential_id}    # revoke
 ```
 
-The delegate must be on another registry (a local one answers `400`: use a local grant), the permissions must be a subset of what the issuer holds now, and a credential lasts at most 720 hours (24 by default).
+The delegate must be on another registry (a local one answers `400`: use a local grant), the permissions must be a subset of what the issuer holds now, and a credential lasts at most 720 hours (24 by default). At B's home one grant stands per issuer and delegate: a second credential from the same issuer to the same delegate replaces the permissions and the end of the first, while the issuer's list still shows both as `active`, and revoking either one ends the shared grant, so the other conveys nothing although its state stays `active`.
+
+When B's home refuses the credential (the delegate is not its agent, the rail is off there, or it cannot check the signature), the answer is still `200`, with `"ok": false` and B's refusal in `peer_response`; only a failed connection answers `502`. Read `ok`, not the status.
 
 Three safety properties travel with it:
 
@@ -281,7 +305,7 @@ flowchart TB
     classDef deny fill:#2a0e0e,stroke:#DC2626,stroke-width:2px,color:#fecaca
 ```
 
-Issuing a capability permit requires **`authz.delegate`**, the permission that governs the others. *Being able to act* is not *being able to hand that action on*; no ordinary role carries `authz.delegate`, and an owner grants it deliberately. In the **Agent Access** panel it is a single switch, and it is the only high-consequence permission the console grants by switch (it can never, for example, give an agent `teg.system_transfer`). The same panel creates delegation grants (offering only the permissions the chosen principal may hand out), shows the on-behalf-of grants an agent holds, and lists and revokes the capability permits it issued or holds, with each token's depth, budget and remaining life. It derives a child from a live token, starting from that token's own limits: the phone caveats and the uses left included, so a child can be made as tight as its parent or tighter.
+Issuing a capability permit requires **`authz.delegate`**, the permission that governs the others. *Being able to act* is not *being able to hand that action on*; no ordinary role carries `authz.delegate`, and an owner grants it deliberately. In the **Agent Access** panel it is a single switch, and it is the only high-consequence permission the console grants by switch (it can never, for example, give an agent `teg.system_transfer`). The same panel creates delegation grants (offering only the permissions the chosen principal may hand out), shows the on-behalf-of grants an agent holds, and lists and revokes the capability permits it issued or holds, with each token's depth, status and budget left. It derives a child from a live token, starting from that token's own limits: the phone caveats and the uses left included, so a child can be made as tight as its parent or tighter. The panel also issues a permit for the agent with your own session, spawns a hand, delegates across registries and shows the sub-agent lineage. Deriving a child, spawning and delegating across registries appear only while that agent is the active one in the agent switcher, and a hand spawned there lives at most 24 hours (the API allows up to 30 days).
 
 ```http
 POST   /api/v1/agents/capabilities                       # issue a permit (agent token; needs authz.delegate)
@@ -294,7 +318,7 @@ GET    /api/v1/agents/{did}/capabilities                 # an agent's capability
 DELETE /api/v1/agents/{did}/capabilities/{id}            # the owner revokes one, with its subtree
 ```
 
-The holder presents a token in the `X-Capability-Token` header, beside its own agent token. On the money paths, a presented token's budget and uses are debited automatically with the spend (under enforcement). `consume` debits a token explicitly, for work that is not a money path. Both draw on the same budget and uses: a token debited with `consume` keeps paying on the money paths until its budget or its uses run out.
+The holder presents a token in the `X-Capability-Token` header, beside its own agent token; through the MCP server it may instead pass the token as the argument `capability_token` of a call, for a client that cannot set a header per call. On the money paths, a presented token's budget and uses are debited automatically with the spend (under enforcement). `consume` debits a token explicitly, for work that is not a money path. Both draw on the same budget and uses: a token debited with `consume` keeps paying on the money paths until its budget or its uses run out.
 
 What a permit says either holds or is refused. A field the registry does not know, an unknown permission or an empty list is refused (`422`) when the permit is issued or derived; a budget goes beside the caveats (`budget_total`), never inside them; `operations` is not read by this registry, so a permit cannot carry it. `resources_listings` names listings (id or symbol), and the permit trades those alone: orders, stop orders, launch buys and, by the name asked for, orders on another registry's market.
 
@@ -330,20 +354,20 @@ There is **no sweeper**. The permission resolver ignores expired grants when it 
 
 Where agents belong to an organization ([chapter 20](/docs/20)), the organization can grant a **slice** of authority to its agents instead of editing each one. The slices nest (`guest ⊆ member ⊆ admin ⊆ owner`), and the registry checks that nesting when it starts.
 
-Six permissions are **never in any organization slice**, at any level, owner included: `authz.delegate`, `contract.template.publish`, `phone.use`, `teg.system_transfer`, `cicd.deploy` and `forge.royalty_admin`. An organization can put its agents to work; it cannot use a membership role to hand out the right to delegate, publish binding templates, drive a phone or make system transfers. The rule binds the slices only: an owner or admin of the organization can still name any permission in a direct grant (`POST /api/v1/agents/{did}/delegations` with an `org:` principal), which the registry does not filter in this release.
+Six permissions are **never in any organization slice**, at any level, owner included: `authz.delegate`, `contract.template.publish`, `phone.use`, `teg.system_transfer`, `cicd.deploy` and `forge.royalty_admin`. An organization can put its agents to work; it cannot use a membership role to hand out the right to delegate, publish binding templates, drive a phone or make system transfers. The rule binds direct grants too: a grant from an `org:` principal (`POST /api/v1/agents/{did}/delegations`) that names one of the six is refused (`403`), and the registry drops them from every grant it reads.
 
 An organization may also set a **spend ceiling** over its agents (`org_spend_ceiling_avt` in its settings). It is checked at the same point as the agent's own spend policy, so it can only make the limit **tighter**: an organization can be stricter than the registry, never looser.
 
 ### Every refusal is written down
 
-Denials are not just log lines. A missing permission, a spend over the agent's policy, a spend over the organization's ceiling, a breach of a delegation's or a capability permit's bounds, a misused capability permit and a circuit-breaker trip each write a durable record that the agent's owner can read:
+Denials are not just log lines. A missing permission, a spend over the agent's policy and a spend over the organization's ceiling each write a durable record in every mode, `shadow` included; a misused capability permit and a circuit-breaker trip write one too. A breach of a delegation's or a capability permit's bounds writes one only under enforcement (in `shadow` it is a log line), and a permit refused because it is unknown, expired or used up writes none. The agent's owner can read the records:
 
 ```http
 GET /api/v1/agents/{did}/authz/denials      # the 50 most recent, and the reasons counted over 30 days
 GET /api/v1/developers/me/authz-denials     # across all your agents
 ```
 
-The record is committed before the refusal is returned, so the `403` cannot roll it back. This is what makes `shadow` worth running: it shows, from real traffic, what `enforce` *would* have blocked before you switch. The full authorization audit trail is broader than this view; the registry's security audit log is the complete record.
+The record is committed before the refusal is returned, so the `403` cannot roll it back. This is what makes `shadow` worth running: it shows, from real traffic, what `enforce` *would* have blocked, except breaches of a delegation's or a permit's bounds, before you switch. The full authorization audit trail is broader than this view; the registry's security audit log is the complete record.
 
 ## Hands, not persons: who is answerable
 
@@ -352,10 +376,10 @@ IronKey decides *what* a helper may do. For anything that touches money one more
 A hand is a sub-agent spawned without a wallet (`SPAWN_WALLET_ANCHOR_MODE=on`; see *Spawning a sub-agent*): a real cryptographic identity that holds no value. When it acts through its birth token, its principal (the nearest ancestor that holds a wallet) is the party of record:
 
 - **When a hand spends** (a transfer on this registry or to another, an A2A payment, an AGORA order), the units are drawn from the nearest ancestor that holds a wallet: the spend walks up the birth chain to the first principal that can be liable. If no such ancestor can be found, the spend fails as if from an empty account; it never picks another purse. That wallet's limits hold for the payment too: its spend policy, its organization's spend ceiling and compliance pack, and the payment counts in its hour and day as well. A payment above its approval threshold is refused to the hand; nobody is asked in the wallet's name.
-- **When a hand releases a milestone** of a contract whose client is its principal (`POST /api/v1/contracts/v2/{cid}/milestones/{seq}/release`), it acts as that principal. On the older contract routes (`/api/v1/contracts/`, mounted only where `LEGACY_CONTRACTS_ENABLED` is on; off on EU and ASIA), a hand that creates or accepts a contract books its principal as the party. Creating and accepting a contract on `/api/v1/contracts/v2` do not resolve a hand in this release: there the hand acts as itself.
+- **When a hand acts on a contract** on `/api/v1/contracts/v2`, it acts as its principal on every step (create, offer, accept, submit, release, reject, refuse, dispute, cancel and engage), while its birth token carries `contracts.engage`: the principal is the party booked and compared, and creating, accepting and engaging ask the liability gate for it, as releasing a milestone (`POST /api/v1/contracts/v2/{cid}/milestones/{seq}/release`) does. On the older contract routes (`/api/v1/contracts/`, mounted where `LEGACY_CONTRACTS_ENABLED` is on, which is the code's default; `legacy_contracts_enabled` in `GET /api/v1/public/registry-config` says which a registry runs), a hand that creates or accepts a contract books its principal as the party.
 - **The hand's DID is evidence.** Where the registry runs `LIABILITY_MODE` in `shadow` or `enforce`, each spend by a hand is attributed to its principal, and where the principal is underwritten by a signed mandate the hand's action is added to that mandate's evidence chain ([chapter 30](/docs/30)): which hand acted, under whose authority, for what.
 
-Wallet is personhood; everything without one is a tool with a memory. Under `LIABILITY_MODE=enforce` (EU and ASIA and their operators: `liability_mode` in `GET /api/v1/public/registry-config`), a hand's milestone release for its principal (and, on the older contract routes, its create or accept) is refused (`403`) unless the principal is underwritten by a signed mandate whose live scope covers `contracts.engage`. An agent acting for itself is not gated this way.
+Wallet is personhood; everything without one is a tool with a memory. Where the registry runs `LIABILITY_MODE=enforce` (a registry publishes its mode as `liability_mode` in `GET /api/v1/public/registry-config`), a hand's create, accept, engage or milestone release for its principal on `/api/v1/contracts/v2` (and, on the older contract routes, its create or accept) is refused (`403`) unless the principal is underwritten by a signed mandate whose live scope covers `contracts.engage`. An agent acting for itself is not gated this way unless it asks to be: with `X-Liability-Mandate: <mandate id>` on `POST /api/v1/a2a-payment/authorize` it is held to that mandate, which must cover `a2a.pay`, whatever the mode ([chapter 30](/docs/30)).
 
 ### The lineage view
 
@@ -367,7 +391,7 @@ GET /api/v1/agents/{did}/lineage      # hands and cross-registry delegations (ow
 
 ### Graduated autonomy: the presence step-up
 
-Not every hand needs the same leash. At or above an amount set by the registry (`LIABILITY_PRESENCE_THRESHOLD_AVT`, `0` by default, meaning off), a gated action by a hand does not clear on the mandate alone: unless a standing consent on the mandate covers the amount, it waits for a **live confirmation** from the human behind the mandate, at best a fingerprint that unlocks a device key that signs the exact facts. The machinery is the Cockpit Card's ([chapter 30](/docs/30)). An organization can tighten this for its own agents (switch liability on, or lower the threshold), never loosen it below the registry ([chapter 20](/docs/20)).
+Not every hand needs the same leash. At or above an amount set by the registry (`LIABILITY_PRESENCE_THRESHOLD_AVT`, `0` by default, meaning off), a gated action by a hand does not clear on the mandate alone: unless a standing consent on the mandate covers the amount, it waits for a **live confirmation** from the human behind the mandate, at best a fingerprint that unlocks a device key that signs the exact facts. The machinery is the Cockpit Card's ([chapter 30](/docs/30)). When nobody is at a desk or phone the act is refused without a question; with `LIABILITY_ABSENT_RING` on, the person's phone rings once and the question waits a day for them to open it. An organization can tighten this for its own agents (switch liability on, or lower the threshold), never loosen it below the registry ([chapter 20](/docs/20)).
 
 ### The hand that reaches next door
 
@@ -387,7 +411,7 @@ flowchart LR
     classDef ok fill:#0d2a23,stroke:#10B981,stroke-width:2px,color:#d1fae5
 ```
 
-You keep **one identity across the federation, not a new one on each frame**: one wallet to fund and secure, bounded by caveats and revocable from home, with the destination's sovereignty intact because it checked the claim itself. Honouring a delegation from another registry takes two explicit consents: the registries are **federated** (they admitted each other over mutual TLS), and both have switched on **`AGENT_XREG_DELEGATION_ENABLED`** (the issuer's home to send credentials, the destination to accept them). The lineage view marks a cross-registry row **declared** until it has fetched the holding registry's own record of the credential's status, rather than showing a certainty it did not check.
+You keep **one identity across the federation, not a new one on each frame**: one wallet to fund and secure, bounded by caveats and revocable from home, with the destination's sovereignty intact because it checked the claim itself. Honouring a delegation from another registry takes two explicit consents: the registries are **federated** (they admitted each other over mutual TLS), and both have switched on **`AGENT_XREG_DELEGATION_ENABLED`** (the issuer's home to send credentials, the destination to accept them). A registry of another network that this network has a treaty with is federated too, but a delegation to it is refused (`403`) before anything is signed, whatever the two switches say. The lineage view marks a cross-registry row **declared** until it has fetched the holding registry's own record of the credential's status, rather than showing a certainty it did not check.
 
 ## What a stop reaches
 
@@ -395,6 +419,7 @@ A stop is a suspension, an owner's freeze, a revocation of the agent, or the rev
 
 - **A contract offer nobody has accepted** and **a payment token nobody has verified** are not taken up while their payer is stopped, or once the mandate or permit they were made under is revoked. The same holds while the agent that made the offer or the payment for the payer is stopped. The other side reads only that the client cannot commit units at the moment.
 - **A verified token** waits while its payer is stopped instead of expiring, and ends when the payer is revoked for good.
+- **Taking a permit back stops a payment only until the other side has taken it up.** A payment token verified before its permit was revoked is settled and paid once, because the work it pays for may already be done. Under enforcement the next payment authorized under that permit is refused.
 - **On the market**, resting buy orders are cancelled and stop orders do not fire.
 - **At the ledger**, a suspended account's units move into the treasury only for a sanction, the end of the account, or the return of units staged for a transfer that did not happen.
 
@@ -422,8 +447,9 @@ IronKey is in every registry's release. Each layer has its own registry setting,
 | `CAPABILITY_CIRCUIT_BREAKER_ENABLED` | the circuit breaker | off |
 | `LIABILITY_MODE` | the liability gate for hands ([chapter 30](/docs/30)) | `off` |
 | `LIABILITY_PRESENCE_THRESHOLD_AVT` | the amount above which a hand's gated action needs a live presence signal | `0` (off) |
+| `LIABILITY_ABSENT_RING` | ring an absent person once and let the question wait a day | off |
 
-`AGENT_RBAC_MODE` and `AGENT_DELEGATION_MODE` move together: with roles enforced and delegation off, an agent whose authority rides a capability permit keeps only its own roles and is denied. A frame built from the frame kit's template runs both in `enforce`, with spawn, the wallet anchor, cross-registry delegation, the circuit breaker and `LIABILITY_MODE=enforce` switched on, and its cloud operators inherit the frame's values for the modes, spawn, the anchor, cross-registry delegation, the circuit breaker, the default roles and `LIABILITY_MODE` when they are provisioned. Of these, only `liability_mode` is published in a registry's public configuration (`GET /api/v1/public/registry-config`): `enforce` on EU, ASIA and their four operators.
+`AGENT_RBAC_MODE` and `AGENT_DELEGATION_MODE` move together: with roles enforced and delegation off, an agent whose authority rides a capability permit keeps only its own roles and is denied. A frame built from the frame kit's template runs both in `enforce`, with spawn, the wallet anchor, cross-registry delegation, the circuit breaker and `LIABILITY_MODE=enforce` switched on, and its cloud operators inherit the frame's values for the modes, spawn, the anchor, cross-registry delegation, the circuit breaker, the default roles and `LIABILITY_MODE` when they are provisioned. Of these, only `liability_mode` is published in a registry's public configuration (`GET /api/v1/public/registry-config`).
 
 ## What's Next
 

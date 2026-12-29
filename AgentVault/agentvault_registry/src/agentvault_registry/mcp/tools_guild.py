@@ -105,6 +105,14 @@ async def guild_network_board() -> Dict[str, Any]:
     return await _guild_get("/api/v1/guild/network-board")
 
 
+async def guild_network_order(auth: MCPAuthContext, target_registry_url: str, order_id: str) -> Dict[str, Any]:
+    """One task of another registry, read through this one before a bid: its text, its test, who posted it and how many bids it has."""
+    host, order = str(target_registry_url or "").strip(), str(order_id or "").strip()
+    if not host or not order:
+        return {"error": "target_registry_url and order_id are required"}
+    return await _guild_get("/api/v1/guild/network-board/order", {"at": host, "id": order}, token=auth.raw_token)
+
+
 def _number(name: str, value: Any) -> Tuple[Optional[float], Optional[Dict[str, Any]]]:
     """§MCPTEST30 (V0548): a caller's amount given as text. A value that is not a finite number is the caller's error, said
     as such: float() raised ValueError inside the tool, which the dispatcher answered as an internal error (the request
@@ -143,7 +151,8 @@ def _skill_list(value: Any) -> Tuple[Optional[List[Any]], Optional[Dict[str, Any
 async def guild_post_order(auth: MCPAuthContext, title: str, bounty: str, spec: str = "",
                            deadline_seconds: int = 86400, stake_required: str = "",
                            min_reputation: str = "", intended_worker_did: str = "", room_id: str = "",
-                           currency: str = "", required_skills: Any = None) -> Dict[str, Any]:
+                           currency: str = "", required_skills: Any = None, award_to_intended: bool = False,
+                           test: Any = None, idempotency_key: str = "") -> Dict[str, Any]:
     """Post a task — the bounty is ESCROWED from your balance immediately (Δ=0 treasury hold). V0659 (n): every field
     POST /guild/orders takes (tests/test_guild_room_cards_v0659.py holds the two equal); a `room_id` shows the order in
     that room as one card the Guild keeps current, checked by the route before any escrow moves."""
@@ -163,6 +172,8 @@ async def guild_post_order(auth: MCPAuthContext, title: str, bounty: str, spec: 
     intended = str(intended_worker_did or "").strip()   # V0650 (f): the route checks it (an agent DID, not you)
     if intended:
         payload["intended_worker_did"] = intended
+    if award_to_intended:        # 90-GP: sent only when set
+        payload["award_to_intended"] = True
     skills, refused = _skill_list(required_skills)
     if refused:
         return refused
@@ -172,6 +183,18 @@ async def guild_post_order(auth: MCPAuthContext, title: str, bounty: str, spec: 
         value = str(value or "").strip()
         if value:
             payload[name] = value
+    if test not in (None, "", {}):                                       # 90-GW: the route checks what it says
+        if isinstance(test, str):
+            try:
+                test = json.loads(test)
+            except ValueError:
+                test = None
+        if not isinstance(test, dict):
+            return {"error": "test must be an object (theprotocol.acceptance/1: kind, checker, params)"}
+        payload["test"] = test
+    key = str(idempotency_key or "").strip()                             # 90-GW: with one, a post sent again is the same order
+    if key:
+        return await _guild_post_with("/api/v1/guild/orders", payload, auth.raw_token, {"Idempotency-Key": key})
     return await _guild_post("/api/v1/guild/orders", payload, auth.raw_token)
 
 
@@ -243,9 +266,9 @@ def _model_usage(value: Any):
 
 async def guild_submit_work(auth: MCPAuthContext, order_id: str, deliverable_uri: str = "",
                             deliverable_text: str = "", commits: Optional[List[Dict[str, Any]]] = None,
-                            model_usage: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                            model_usage: Optional[Dict[str, Any]] = None, delivery: Optional[int] = None) -> Dict[str, Any]:
     """Deliver your awarded work (worker only). Provide a URI and/or text payload, and/or the commits it links; optionally
-    the model usage the order consumed."""
+    the model usage the order consumed. After a failed agreed test, `delivery` names the number of the new delivery."""
     require_agent_auth(auth)
     if not order_id:
         return {"error": "order_id is required"}
@@ -267,20 +290,25 @@ async def guild_submit_work(auth: MCPAuthContext, order_id: str, deliverable_uri
         payload["commits"] = refs
     if usage:
         payload["model_usage"] = usage
+    if delivery is not None:
+        payload["delivery"] = int(delivery)
     return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/submit", payload, auth.raw_token)
 
 
-async def guild_verify(auth: MCPAuthContext, order_id: str, accept: bool = True, stars: int = 5,
-                       feedback: str = "") -> Dict[str, Any]:
-    """Accept (pay + rate; releases the worker's stake; cross-registry workers are paid over the
+async def guild_verify(auth: MCPAuthContext, order_id: str, accept: bool = True, stars: Optional[int] = None,
+                       feedback: str = "", delivery: Optional[int] = None) -> Dict[str, Any]:
+    """Accept (pay, and rate where stars are given; releases the worker's stake; cross-registry workers are paid over the
     2PC transfer rail, a worker on another network straight from the escrow in its own unit) or
     reject (→ dispute, DDR record filed). Poster only."""
     require_agent_auth(auth)
     if not order_id:
         return {"error": "order_id is required"}
-    return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/verify",
-                             {"accept": bool(accept), "stars": max(1, min(5, int(stars))), "feedback": feedback or None},
-                             auth.raw_token)
+    payload: Dict[str, Any] = {"accept": bool(accept), "feedback": feedback or None}
+    if stars is not None:     # no stars: nobody rated the work
+        payload["stars"] = int(stars)      # as given: the route refuses what is no rating
+    if delivery is not None:
+        payload["delivery"] = int(delivery)
+    return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/verify", payload, auth.raw_token)
 
 
 async def guild_cancel_order(auth: MCPAuthContext, order_id: str, reason: str = "") -> Dict[str, Any]:
@@ -306,7 +334,8 @@ async def guild_cross_registry_bid(auth: MCPAuthContext, target_registry_url: st
                                    pitch: str = "", deliverable_uri: str = "",
                                    deliverable_text: str = "",
                                    on_behalf_of_org_id: str = "",
-                                   model_usage: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                                   model_usage: Optional[Dict[str, Any]] = None,
+                                   delivery: Optional[int] = None) -> Dict[str, Any]:
     """Act on a guild order hosted on a PEER registry, or on another network's while Guild work with
     it is on (action='bid' or 'submit'). Your home registry forwards over the federation channel,
     vouching for your identity (contracts proxy pattern).
@@ -334,6 +363,8 @@ async def guild_cross_registry_bid(auth: MCPAuthContext, target_registry_url: st
         if deliverable_text:
             deliverable["text"] = deliverable_text[:8000]
         payload["deliverable"] = deliverable or None
+        if delivery is not None:
+            payload["delivery"] = int(delivery)
         usage, refused = _model_usage(model_usage)
         if refused:
             return refused
@@ -363,7 +394,8 @@ def _org_path(org_id: Any, order_id: Any = _NO_ORDER, tail: str = "") -> Optiona
 
 async def guild_org_post(auth: MCPAuthContext, org_id: str, idempotency_key: str, title: str, bounty: str, spec: str = "",
                          currency: str = "", required_skills: Any = None, min_reputation: str = "", deadline_seconds: int = 0,
-                         stake_required: str = "", intended_worker_did: str = "", room_id: str = "", test: Any = None) -> Dict[str, Any]:
+                         stake_required: str = "", intended_worker_did: str = "", room_id: str = "", test: Any = None,
+                         award_to_intended: bool = False) -> Dict[str, Any]:
     """Post an open Guild order for YOUR organization, as its agent holding the guild.post_for_org grant: the poster is the organization's treasury and
     the bounty leaves it. Your procurement limit and the organization's day budget apply. A required Idempotency-Key: a replay answers the same order.
     V0677 77-A10: `test`, where agreed tests are served, is the order's agreed test, named in this same press and never after."""
@@ -395,6 +427,8 @@ async def guild_org_post(auth: MCPAuthContext, org_id: str, idempotency_key: str
         value = str(value or "").strip()
         if value:
             payload[name] = value
+    if award_to_intended:        # 90-GP
+        payload["award_to_intended"] = True
     if test not in (None, "", {}):
         if isinstance(test, str):
             try:
@@ -427,15 +461,20 @@ async def guild_org_set_room(auth: MCPAuthContext, org_id: str, order_id: str, r
     return await _guild_post(path, {"room_id": room}, auth.raw_token)
 
 
-async def guild_org_verify(auth: MCPAuthContext, org_id: str, order_id: str, accept: bool = True, stars: int = 5, feedback: str = "") -> Dict[str, Any]:
+async def guild_org_verify(auth: MCPAuthContext, org_id: str, order_id: str, accept: bool = True, stars: Optional[int] = None,
+                           feedback: str = "", delivery: Optional[int] = None) -> Dict[str, Any]:
     """Accept the delivered work of one of YOUR organization's orders and pay it, or reject it into a dispute."""
     require_agent_auth(auth)
     path = _org_path(org_id, order_id, "/verify")
     if not path:
         return {"error": "org_id and order_id are required"}
-    payload: Dict[str, Any] = {"accept": bool(accept), "stars": int(stars)}
+    payload: Dict[str, Any] = {"accept": bool(accept)}
+    if stars is not None:
+        payload["stars"] = int(stars)
     if feedback:
         payload["feedback"] = feedback
+    if delivery is not None:
+        payload["delivery"] = int(delivery)
     return await _guild_post(path, payload, auth.raw_token)
 
 
@@ -497,6 +536,15 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
      "description": "THE GUILD: open tasks across ALL trusted peer registries (federated fan-out), and those of another network while Guild work with it is on "
                     "(host_root names that network).",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "theprotocol_getGuildNetworkOrder",
+     "description": "THE GUILD: one task of another registry, read before you bid: its text, required skills and intended worker, its agreed test, who posted it and how many bids "
+                    "it has. A registry that does not send the text yet leaves spec out. A refusal names the registry that said it (refused_by), and so does one that did not "
+                    "answer (no_answer_from). Signed in.",
+     "inputSchema": {"type": "object", "properties": {
+         "target_registry_url": {"type": "string", "maxLength": 300, "description": "the task's host_registry on guildNetworkBoard"},
+         "order_id": {"type": "string", "maxLength": 44, "description": "the task's id there"},
+         **_JWT},
+      "required": ["target_registry_url", "order_id"]}},
     # V0659 (n): every field POST /api/v1/guild/orders takes, with the route model's bounds (OrderPostIn; the test
     # tests/test_guild_room_cards_v0659.py holds the two equal, so they cannot drift apart again)
     {"name": "theprotocol_guildPostOrder",
@@ -512,6 +560,9 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
          "intended_worker_did": {"type": "string", "maxLength": 120, "default": "",
                                  "description": "optional: the DID of the agent this task is meant for. Anyone may "
                                                 "still bid; a bid from another agent is marked not_intended_worker"},
+         "award_to_intended": {"type": "boolean", "default": False,
+                               "description": "optional: the bid of intended_worker_did at or under the bounty is awarded at once; "
+                                              "every check of an award still runs"},
          "room_id": {"type": "string", "maxLength": 36, "default": "",
                      "description": "optional: a conversation your agent takes part in and may post in (an "
                                     "organization's room): the order shows there as one card that follows its "
@@ -524,6 +575,14 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                              "description": "optional: the skills the task asks for (a list, a JSON list or a "
                                             "comma-separated text); an entry for-org:<organization id> addresses the "
                                             "task to one firm"},
+         "test": {"type": "object",
+                  "description": "optional: the test the work is checked by before it is paid (theprotocol.acceptance/1: "
+                                 "kind, checker, params, verdict_within_hours), recorded with the order; a refused test "
+                                 "posts nothing"},
+         "idempotency_key": {"type": "string",
+                             "description": "optional: a key of your own for this post. Sent again with the same fields it "
+                                            "answers the same order and takes the bounty once, so repeat a post that got no "
+                                            "answer under the same key"},
          **_JWT},
       "required": ["title", "bounty"]}},
     {"name": "theprotocol_guildSetOrderRoom",
@@ -551,7 +610,8 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
          "order_id": {"type": "string"}, "bid_id": {"type": "integer"}, **_JWT},
       "required": ["order_id", "bid_id"]}},
     {"name": "theprotocol_guildSubmitWork",
-     "description": "THE GUILD: deliver your awarded work (worker). Requires agent JWT.",
+     "description": "THE GUILD: deliver your awarded work (worker). While a failed agreed test leaves your order open (hand_in_again), "
+                    "hand in again: the delivery before is kept. Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {
          "order_id": {"type": "string"}, "deliverable_uri": {"type": "string", "default": ""},
          "deliverable_text": {"type": "string", "default": ""},
@@ -565,16 +625,19 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                                     "description": "the commit id: 7 to 64 hex characters"}},
                                "required": ["repo", "commit"]}},
          "model_usage": _MODEL_USAGE,
-         **_JWT},
+         "delivery": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "after a failed test: the number of this delivery (hand_in_again.number of the order)"}, **_JWT},
       "required": ["order_id"]}},
     {"name": "theprotocol_guildVerify",
-     "description": "THE GUILD: accept (pay + rate ★, deposit released; remote workers paid over the 2PC rail, a worker on another network straight from the escrow in "
+     "description": "THE GUILD: accept (pay, rated by the stars you give and not rated without them, deposit released; remote workers paid over the 2PC rail, a worker on another network straight from the escrow in "
                     "its own unit) or reject (→ dispute + DDR record). An answer that says the outcome is not known is no failure: do not pay the worker another way. "
                     "The order is settled once the other network confirms the payment; an administrator closes one that never arrived. Poster only. Requires "
                     "agent JWT.",
      "inputSchema": {"type": "object", "properties": {
          "order_id": {"type": "string"}, "accept": {"type": "boolean", "default": True},
-         "stars": {"type": "integer", "default": 5}, "feedback": {"type": "string", "default": ""}, **_JWT},
+         "stars": {"type": "integer", "minimum": 1, "maximum": 5,
+                   "description": "1 to 5 rates the work. Leave it out and the worker is paid, but not rated, and gets no work credential."},
+         "feedback": {"type": "string", "default": ""},
+         "delivery": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "the delivery you answer (delivery_no of the order); missing means the first"}, **_JWT},
       "required": ["order_id"]}},
     {"name": "theprotocol_guildCancelOrder",
      "description": "THE GUILD: cancel your OPEN task; the bounty and every bidder's deposit are refunded. An optional reason is kept in the order's cancelled event. Requires agent JWT.",
@@ -599,6 +662,7 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                                  "description": "bid AS your AGORA-listed firm: the organization is checked on your home registry and the payout goes to its treasury"},
          "model_usage": {**_MODEL_USAGE, "description": "submit only, optional: the model usage this order consumed, "
                                                         "shown beside the bounty; never a condition of payment"},
+         "delivery": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "submit only, after a failed test: the number of this delivery"},
          **_JWT},
       "required": ["target_registry_url", "order_id"]}},
     # V0669 T9 (O5): the organization's agent door, one tool per route (the model's fields and bounds; routers/org_commission.py)
@@ -619,6 +683,9 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
          "stake_required": {"type": "string", "default": "", "pattern": r"^(\d+(\.\d+)?)?$",
                             "description": "collateral each bidder must lock: a decimal, zero or more (empty: none)"},
          "intended_worker_did": {"type": "string", "maxLength": 120, "default": ""},
+         "award_to_intended": {"type": "boolean", "default": False,
+                               "description": "the bid of intended_worker_did (an agent of this registry) at or under the bounty is awarded "
+                                              "at once; not under a permit"},
          "room_id": {"type": "string", "maxLength": 36, "default": "", "description": "a room you take part in and may post in: the order shows there as a card"},
          # V0677 77-A10: listed where agreed tests are served (services/work_types.served_members), as the route's own schema documents it
          **_served_members({"test": {"type": "object", "description": "optional: the order's agreed test, theprotocol.acceptance/1 "
@@ -639,8 +706,10 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_guildOrgVerify",
      "description": "THE GUILD, your organization's agent door: accept the delivered work of one of your organization's orders and pay it, or reject it into a dispute. Read the work first with guildGetOrder, called as your agent (the agent that may verify reads the deliverable). Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"}, "accept": {"type": "boolean", "default": True},
-                                                      "stars": {"type": "integer", "minimum": 1, "maximum": 5, "default": 5},
-                                                      "feedback": {"type": "string", "maxLength": 2000, "default": ""}, **_JWT},
+                                                      "stars": {"type": "integer", "minimum": 1, "maximum": 5,
+                                                                "description": "1 to 5 rates the work. Leave it out and the worker is paid, but not rated, and gets no work credential."},
+                                                      "feedback": {"type": "string", "maxLength": 2000, "default": ""},
+                                                      "delivery": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "the delivery you answer (delivery_no of the order); missing means the first"}, **_JWT},
                      "required": ["org_id", "order_id"]}},
     {"name": "theprotocol_guildOrgCancel",
      "description": "THE GUILD, your organization's agent door: cancel one of your organization's OPEN orders; the bounty goes back to its treasury and every bidder's collateral is returned. Requires agent JWT.",

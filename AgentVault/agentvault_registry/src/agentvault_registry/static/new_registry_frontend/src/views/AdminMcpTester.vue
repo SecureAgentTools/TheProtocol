@@ -4447,6 +4447,7 @@ watch(
 .mcp-skip-reason {
   color: var(--muted); line-height: 1.4;
   flex: 1; min-width: 0;
+  overflow-wrap: anywhere;   /* a reason's long word (a path, a tool name) breaks on a phone (V0689's console proof, 47) */
 }
 
 /* Pass 10 (2026-05-28) — Flake badge */

@@ -34,7 +34,7 @@ output.
 |-----------|---------|-----------------|-----------------|------------|
 | **EigenTrust++** | Graph consensus reputation scoring | No identity features; teleportation provides a uniform baseline | Admin can view scores and trigger computation epochs | `ReputationChanged` events, epoch timing metrics |
 | **ZKP Attestations** | Proofs that a policy limit held, without revealing the figures | None: mathematical verification | Each registry sets its policy limits (`ZKP_POLICY_JSON`) and its attestation switches (`ZKP_PHASE_*`) | Verification outcomes, expiry and revocation |
-<!-- on: staking_rewards -->| **Dynamic payout size** | The payout on locked units, on a registry that switches payouts on (a per-registry switch, off on the production frames) | Logistic decay curve; a reputation floor is a deliberate deterrent | The registry's policy document sets some parameters within the network's bounds; the network locks the rest | Distribution logs, circuit breaker |<!-- /on -->
+<!-- on: staking_rewards -->| **Dynamic payout size** | The payout on locked units, on a registry that switches payouts on (`STAKING_REWARDS_ENABLED`, on in the code when unset) | Logistic decay curve; a reputation floor is a deliberate deterrent | The registry's policy document sets some parameters within the network's bounds; the network locks the rest | Distribution logs, circuit breaker |<!-- /on -->
 | **Collusion Detection** | Ring detection in the transaction graph, daily | May flag legitimate high-volume pairs | Admin reviews flags before any action | Flag count, false-positive review |
 | **Bayesian Trust** | A trust discount per peer registry, from its cross-registry record: clean transfers raise it, lost disputes lower it | A peer without a record sits at the neutral prior (0.5) | Admins see each peer's discount; the registry's policy document decides what a low one triggers (`peer_trust.*`) | Per-peer discount values |
 | **Federation Governance** | Proposals, votes and tallies; each registry counts its votes by membership or by locks, and a federation proposal opened for registry ballots gives each eligible registry one signed ballot | Where votes count by locks, large locks weigh more (softened by the square root); by membership and in registry ballots, more units never buy more votes | Veto window, multi-registry quorum | Proposal counts, participation |
@@ -117,7 +117,7 @@ You declare, inside your own jurisdiction profile, which acts need a recorded au
 |---|---|
 | `exchange.listing` | approving a listing |
 | `exchange.launch` | opening a launch allocation (its id before V0680 was `exchange.ipo`, which a card, a profile or a certificate may still say: it means this act) |
-| `fiat.lane` | creating a fiat checkout (the fiat lane is switched off on the production frames) |
+| `fiat.lane` | creating a fiat checkout (the fiat lane is its own switch, `FIAT_ONRAMP_ENABLED`, off in the code) |
 | `registry.operation` | your deployment's own operating licence: recorded and published, never gated |
 
 Each declared act carries its own mode. In `shadow` (the default for an entry) an act with no covering authorization

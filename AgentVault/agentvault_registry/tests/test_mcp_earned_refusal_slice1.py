@@ -338,8 +338,18 @@ def test_the_unverified_account_is_made_only_on_a_sandbox_and_only_for_the_runs_
         assert "name LIKE 'mcp-throwaway-%'" in sql and params == {"id": 42, "email": dev["email"]}
 
 
-def test_the_failed_commons_award_is_made_on_the_runs_own_struck_submission_and_written_off(monkeypatch):
+@pytest.mark.parametrize("lie", ["", "award_still_failed", "another_reason", "something_funded"])
+def test_the_failed_commons_award_is_made_on_the_runs_own_struck_submission_and_written_off(monkeypatch, lie):
     seen: List[str] = []
+    reason = "MCP tester: a manufactured failed payment of 0"
+
+    async def rpc(tool, args, jwt="", timeout=20):
+        """90-MX: the season's own page, read after the write-off: the struck submission's award as the target keeps it."""
+        assert tool == "theprotocol_getCommonsSeason" and args == {"season_id": 9}
+        award = {"id": 501, "status": "failed" if lie == "award_still_failed" else "written_off",
+                 "written_off_reason": "another" if lie == "another_reason" else reason,
+                 "funded_amount": "0.5" if lie == "something_funded" else "0"}
+        return True, {"id": 9, "status": "closed", "submissions": [{"id": 77, "status": "struck", "award": award}]}, "200"
 
     async def target_db(bag, sql, params, write=False):
         seen.append(sql)
@@ -356,8 +366,11 @@ def test_the_failed_commons_award_is_made_on_the_runs_own_struck_submission_and_
     monkeypatch.setattr(ML, "_target_db", target_db)
     monkeypatch.setattr(ML._ef, "effect", effect)
     out: Dict[str, dict] = {}
-    asyncio.run(ML._commons_write_off_on_a_pair(_Bag(_World()), _parse, out, 9, 77, DEV))
-    assert out["admin_effect: adminCommonsWriteOffAward"]["healthy"] and len(seen) == 2
+    asyncio.run(ML._commons_write_off_on_a_pair(rpc, _Bag(_World()), lambda b: b, out, 9, 77, DEV))
+    row = out["admin_effect: adminCommonsWriteOffAward"]
+    assert len(seen) == 2
+    assert bool(row["healthy"]) is (lie == ""), row
+    assert lie == "" or str(row.get("fail_reason")).startswith("BUG-FIND"), row
 
 
 def test_the_write_off_rides_the_pairs_only_payment_before_the_pay():

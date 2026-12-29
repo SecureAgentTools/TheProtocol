@@ -135,12 +135,12 @@ export function deliveryOf(text: string, uri: string, repo: string, branch: stri
 export async function perform(button: Button, cid: string, input: Input = {}): Promise<any> {
   const reason = (input.reason || '').trim()
   switch (button.act) {
-    case 'release': return contractsV2Api.releaseMilestone(cid, button.seq!, input.stars)
-    case 'reject': return contractsV2Api.rejectMilestone(cid, button.seq!, reason)
+    case 'release': return contractsV2Api.releaseMilestone(cid, button.seq!, input.stars, button.delivery)
+    case 'reject': return contractsV2Api.rejectMilestone(cid, button.seq!, reason, button.delivery)
     case 'accept':
     case 'take': return contractsV2Api.accept(cid, { expectedStatuses: [403, 409] })
     case 'refuse': return contractsV2Api.refuse(cid, reason)
-    case 'hand_in': return contractsV2Api.submitMilestone(cid, button.seq!, input.delivery || {})
+    case 'hand_in': return contractsV2Api.submitMilestone(cid, button.seq!, input.delivery || {}, button.delivery)
     case 'cancel':
     case 'withdraw':
     case 'delete_draft': return contractsV2Api.cancel(cid)

@@ -132,7 +132,7 @@ import './tp-disputes-modals.css'
 import { useCurrency } from '@/composables/useCurrency'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 
-const props = defineProps<{ modelValue: boolean }>()
+const props = defineProps<{ modelValue: boolean; against?: string }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void; (e: 'filed'): void }>()
 
 const authStore = useAuthStore()
@@ -175,13 +175,13 @@ const canSubmit = computed(() =>
   !errors.value.defendant_did
 )
 
-// Reset on open
+// Reset on open; the other side stays when the page was reached with one (V0690 90-RM)
 watch(() => props.modelValue, (v) => {
   if (v) {
-    form.value = { defendant_did: '', category: '', description: '', amount_disputed: undefined }
+    form.value = { defendant_did: props.against || '', category: '', description: '', amount_disputed: undefined }
     errors.value = { defendant_did: '', category: '', description: '' }
   }
-})
+}, { immediate: true })
 
 function validateDid() {
   const did = form.value.defendant_did.trim()

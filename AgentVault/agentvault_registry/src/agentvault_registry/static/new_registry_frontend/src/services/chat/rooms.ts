@@ -42,6 +42,45 @@ export function joinAddressFromQuery(query: Record<string, unknown>): string | n
   return parseRoomAddress(v) ? String(v).trim() : null
 }
 
+/* V0690 90-RM: a room's link works once and ends after seven days. Its secret stands behind the # of the console's address,
+   which a browser sends to no server, and travels in the body of a request, never in a path or a query. */
+export interface RoomLink { secret: string; host: string | null }
+
+const LINK_SECRET = /^[A-Za-z0-9_-]{16,128}$/
+const LINK_IN_TEXT = /[?&]roomlink=([A-Za-z0-9_-]{16,128})(?![A-Za-z0-9_-])(?:&host=([^&\s"'<>]+))?/
+
+function originOf(raw: unknown): string | null {
+  try {
+    const u = new URL(String(raw ?? '').replace(/[.,;:!?)\]}]+$/, ''))
+    return u.protocol === 'https:' || u.protocol === 'http:' ? `${u.protocol}//${u.host}`.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
+/** The link to hand on: this console's own address, the secret and the room's registry behind the #. */
+export function roomLinkUrl(consolePage: string, secret: string, host: string): string {
+  return `${consolePage}#/ourchat?roomlink=${encodeURIComponent(secret)}&host=${encodeURIComponent(host)}`
+}
+
+/** The link a ?roomlink= query carries. */
+export function roomLinkFromQuery(query: Record<string, unknown>): RoomLink | null {
+  const one = (v: unknown) => String((Array.isArray(v) ? v[0] : v) ?? '')
+  const secret = one(query?.roomlink)
+  return LINK_SECRET.test(secret) ? { secret, host: originOf(one(query?.host)) } : null
+}
+
+/** A link somebody pasted, also inside other words. */
+export function roomLinkFromText(raw: unknown): RoomLink | null {
+  const m = LINK_IN_TEXT.exec(String(raw ?? ''))
+  if (!m) return null
+  let host: string | null = null
+  if (m[2]) {
+    try { host = originOf(decodeURIComponent(m[2])) } catch { host = null }
+  }
+  return { secret: m[1], host }
+}
+
 export interface RoomMember {
   key: string
   name: string

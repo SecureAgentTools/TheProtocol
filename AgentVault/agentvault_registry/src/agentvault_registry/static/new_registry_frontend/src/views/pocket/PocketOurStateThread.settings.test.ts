@@ -230,3 +230,105 @@ describe('back closes the top settings sheet, not the thread (session-lead, seq 
     expect(w.find('[data-testid="ost-root"]').exists()).toBe(true)
   })
 })
+
+describe('the files of this thread (V0690 90-CT)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    h.chat = {}
+    h.route.params.id = 'room-a'
+    h.route.query = {}
+    localStorage.clear()
+  })
+  afterEach(() => { document.body.innerHTML = '' })
+
+  it('the menu row opens the list of this thread; Escape closes it', async () => {
+    wide(true)
+    const w = await open()
+    h.chat.threadFiles = vi.fn().mockResolvedValue({ files: [{ attachment_id: 'a1', name: 'notes.txt', mime: 'text/plain',
+      bytes: 10, seq: 3, message_id: 'm3', created_at: '2026-12-20T10:00:00+00:00', sender_name: 'Kestrel' }], next_before: null })
+    await w.find('[data-testid="ost-menu"]').trigger('click')
+    await w.find('[data-testid="ost-files"]').trigger('click')
+    await flushPromises()
+    expect(h.chat.threadFiles).toHaveBeenCalledWith('dev.tok', 'room-a', undefined)
+    expect(w.find('[data-testid="ost-files"]').exists()).toBe(false)             // the menu closed
+    expect(w.find('[data-testid="ost-files-sheet"] [data-testid="cfs-file"]').text()).toContain('notes.txt')
+    esc()
+    await flushPromises()
+    expect(w.find('[data-testid="cfs-file"]').exists()).toBe(false)
+  })
+
+  it('on a phone, back closes the list and keeps the thread', async () => {
+    wide(false)
+    const w = await open()
+    await w.find('[data-testid="ost-menu"]').trigger('click')
+    h.route.query = { settings: '1' }            // the router's push
+    await flushPromises()
+    await w.find('[data-testid="ost-files"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="cfs-close"]').exists()).toBe(true)
+    h.route.query = {}                           // the back gesture
+    await flushPromises()
+    expect(w.find('[data-testid="cfs-close"]').exists()).toBe(false)
+    expect(w.find('[data-testid="ost-root"]').exists()).toBe(true)
+  })
+})
+
+describe('pictures in a support thread (V0690 90-CT)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    h.chat = {}
+    h.route.params.id = 'room-a'
+    h.route.query = {}
+    localStorage.clear()
+    URL.createObjectURL = vi.fn(() => 'blob:x') as any; URL.revokeObjectURL = vi.fn() as any
+  })
+  afterEach(() => { document.body.innerHTML = '' })
+
+  const support = async () => {
+    wide(true)
+    h.chat.supportState = vi.fn().mockResolvedValue({ ticket: { id: 1, status: 'open', subject: 'Help' } })
+    h.chat.supportReply = vi.fn().mockResolvedValue({ status: 'open' })
+    return open({ kind: 'support', room: null, counterparty: null })
+  }
+  async function pick(w: Awaited<ReturnType<typeof open>>, files: File[]) {
+    const input = w.find('[data-testid="ost-file"]')
+    Object.defineProperty(input.element, 'files', { value: files, configurable: true })
+    await input.trigger('change')
+  }
+  const png = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' })
+
+  it('offers pictures only, and says why it left a file out', async () => {
+    const w = await support()
+    expect(w.find('[data-testid="ost-attach"]').attributes('aria-label')).toBe('Attach a picture')
+    expect(w.find('[data-testid="ost-file"]').attributes('accept')).toContain('image/png')
+    expect(w.find('[data-testid="ost-file"]').attributes('accept')).not.toContain('pdf')
+    await pick(w, [new File(['x'], 'notes.txt', { type: 'text/plain' })])
+    expect(w.find('[data-testid="ost-staged"]').text()).toContain('a support thread takes pictures only')
+    expect(w.findAll('[data-testid^="ost-staged-"]')).toHaveLength(0)
+  })
+
+  it('Send uploads the picture, then ONE reply carries it through the ticket', async () => {
+    const w = await support()
+    h.chat.uploadAttachment = vi.fn().mockResolvedValue({ attachment_id: 'att-1' })
+    await pick(w, [png])
+    await w.find('[data-testid="ost-input"]').setValue('see here')
+    await w.find('[data-testid="ost-send"]').trigger('click')
+    await flushPromises()
+    expect(h.chat.uploadAttachment).toHaveBeenCalledTimes(1)
+    expect(h.chat.supportReply.mock.calls).toEqual([['dev.tok', 'room-a', 'see here', ['att-1']]])
+    expect(h.chat.postMessage).toBeUndefined()
+    expect(w.find('[data-testid="ost-staged"]').exists()).toBe(false)
+  })
+
+  it('a picture can go alone, and a refused send keeps it', async () => {
+    const w = await support()
+    h.chat.uploadAttachment = vi.fn().mockResolvedValue({ attachment_id: 'att-1' })
+    h.chat.supportReply = vi.fn().mockRejectedValue(Object.assign(new Error('no'), { status: 409, detail: 'the ticket is gone' }))
+    await pick(w, [png])
+    await w.find('[data-testid="ost-send"]').trigger('click')
+    await flushPromises()
+    expect(h.chat.supportReply.mock.calls[0]![2]).toBe('')
+    expect(w.find('[data-testid="ost-staged"]').text()).toContain('shot.png')
+    expect(w.find('[data-testid="ost-hint"]').text()).toContain('the ticket is gone')
+  })
+})

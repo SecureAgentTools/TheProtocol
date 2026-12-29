@@ -237,6 +237,7 @@ async def say_named(db: AsyncSession, conv: Any, msg: Any, new: List[dict], edit
         rail = cs.Actor("system", display_name="Room", system_id="room-named")
         card = {"by": editor_key, "by_name": editor_name, "action": "named",
                 "target_name": ", ".join(str(m.get("token") or "") for m in new), "message_id": str(msg.id),
+                "message_seq": int(msg.seq),      # a copy knows the edited line by the host's number, not by its id
                 "at": cs._as_utc(msg.created_at).isoformat() if msg.created_at else None}
 
         async def _to_copies(line) -> None:

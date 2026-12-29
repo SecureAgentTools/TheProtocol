@@ -186,6 +186,9 @@ async def _consume_path(rpc: Any, parse: Any, ajwt: str, djwt: str, conv: str, t
         why = _opened(c)
         if why:
             _bug(outcomes, CONSUME, why)
+        # 90-MX: the use is what the approval keeps: the agent's status read names it, as the answer did
+        await step(rpc, parse, STATUS, "2", {"agent_jwt": ajwt, "approval_id": aid, "wait_seconds": 0}, djwt, outcomes,
+                   verify_against=CONSUME, verify_against_check=_opened)
         await refusal_step(rpc, parse, CONSUME, "2", dict(base, approval_id=aid), djwt, outcomes,
                            "a second use of one approval", codes=(409,), text=f"already used: it opened '{label}'")
 
@@ -251,6 +254,10 @@ async def lifecycle_earn_chat_approvals(rpc: Any, parse: Any, bag: Any, outcomes
                            outcomes)
         if ok and str(_approval(s).get("status")) != "pending":
             _bug(outcomes, STATUS, f"the undecided request reads {_approval(s).get('status')!r}, not 'pending'")
+        if ok and (str(_approval(s).get("status")) != "pending" or str(_approval(s).get("id")) != aid):
+            # 90-MX: the request made is what the agent's status read names: requestChatApproval's row too
+            _bug(outcomes, REQUEST, f"the agent's status read names request {_approval(s).get('id')!r} "
+                                    f"{_approval(s).get('status')!r}, not {aid} pending")
 
         # V0651 (y): the request waits in its owner's approvals list, and an agent cannot read that list
         t_list = time.time()

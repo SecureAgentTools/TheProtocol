@@ -141,6 +141,10 @@ async def test_the_bell_read_carries_the_rooms_title_the_sender_the_seq_and_a_bo
     monkeypatch.setattr(cs, "unread_mention_rows_stmt", lambda actor, floors, limit: select(models.ChatMessage).where(
         models.ChatMessage.conversation_id == "room-a", models.ChatMessage.seq > floors["room-a"]).order_by(
         models.ChatMessage.seq.desc()).limit(limit))
+
+    async def no_calls(db_, actor, msgs):      # the calls by an edit are read with JSONB too (test_chat_named_edit_mentions_v0690_db.py)
+        return {}, {}
+    monkeypatch.setattr(cs, "_edit_calls", no_calls)
     out = await cs.unread_mention_items(db, DEV, limit=20)
     assert out["total"] == 2 and out["available"] is True
     assert [m["seq"] for m in out["mentions"]] == [4, 3]                # above the mark of 2, newest first

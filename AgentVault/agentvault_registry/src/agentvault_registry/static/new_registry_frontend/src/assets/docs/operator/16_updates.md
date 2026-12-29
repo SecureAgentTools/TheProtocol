@@ -15,7 +15,7 @@ or a hotfix is newer than what you run. Nothing updates itself.
 One JSON document, `https://theprotocol.cloud/downloads/frame-kit/latest.json`, signed with an Ed25519 key whose
 public half ships in every reader (the registry, the operator CLI, the kit's `frame-update.py`). A reader trusts
 nothing in it before the signature verifies; an unsigned or altered document reads as "no channel". The document
-lists up to ten releases, newest first. Each names its version, its kind (`stable`, `hotfix` or `security`), the
+lists the two newest releases (the current one and the one before it), newest first. Each names its version, its kind (`stable`, `hotfix` or `security`), the
 registry software version it carries, the kit tarball's sha256 and URL, the digests of the six images, the oldest
 version it upgrades from, a rollback note, and release notes. The registry's admin page shows the oldest version a
 release upgrades from; `frame-update.py` and the CLI do not check it, so read it before you apply.

@@ -56,6 +56,11 @@
           <span class="csm-tx">{{ tp('ourstate.settings.ticket', 'Ticket #{id}', { id: String(ticket.id) }) }}<small>{{ t('ourstate.support.decides', 'Support sets the status; replying here reopens a closed ticket.') }}</small></span>
           <span class="csm-val">{{ ticket.status }}</span>
         </div>
+        <button class="csm-row" role="menuitem" data-csm-row data-testid="ost-files" @click="pick('files')">
+          <Icon name="mdi:paperclip" class="csm-ic" />
+          <span class="csm-tx">{{ t('ourstate.files.title', 'Files') }}<small>{{ t('ourstate.settings.filesSub', 'Everything sent here, newest first') }}</small></span>
+          <span class="csm-chev" aria-hidden="true">›</span>
+        </button>
         <button v-if="kind !== 'support'" class="csm-row" role="menuitem" data-csm-row data-testid="ost-timer-open" @click="pick('timer')">
           <Icon name="mdi:timer-sand" class="csm-ic" />
           <span class="csm-tx">{{ t('ourstate.thread.timerMenu', 'Disappearing messages') }}<small>{{ timerEditable
@@ -128,7 +133,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from '@/components/Icon.vue'
 import { useI18n } from '@/composables/useI18n'
 
-type SettingsAction = 'members' | 'room' | 'assistant' | 'timer' | 'privacy' | 'notify' | 'away' | 'block'
+type SettingsAction = 'members' | 'room' | 'assistant' | 'files' | 'timer' | 'privacy' | 'notify' | 'away' | 'block'
   | 'you' | 'burn' | 'leave'
 
 const props = withDefaults(defineProps<{

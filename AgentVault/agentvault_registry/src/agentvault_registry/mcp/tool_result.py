@@ -12,6 +12,14 @@ from __future__ import annotations
 from typing import Any
 
 
+class SaidFirst(dict):
+    """A result whose text begins with one sentence in plain words, then the fields. The structured content is the fields."""
+
+    def __init__(self, sentence: str, fields: Any):
+        super().__init__(fields)
+        self.sentence = sentence
+
+
 def is_failure(result: Any) -> bool:
     """True when a tool result reports a failure: a dict whose `error` is set to something (not None, not blank)."""
     if not isinstance(result, dict) or "error" not in result:

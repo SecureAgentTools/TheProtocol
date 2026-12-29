@@ -22,7 +22,12 @@ from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 UTC = dt.timezone.utc
-NOW = dt.datetime.now(UTC)
+
+
+def now():
+    """Read at each use: a whole suite can take longer than the hour these tests add to it."""
+    return dt.datetime.now(UTC)
+
 PID = "5f1c0b9e-0000-4000-8000-0000000000d2"
 
 
@@ -107,7 +112,7 @@ async def test_the_members_decide_and_a_tie_abstains(session):
     ref = fb.federation_ref("a.test", PID)
     assert await fb.member_basis(session, ref) is None
     p = GovernanceProposal(proposer_did="registry:a.test/Alpha", title="Federation ballot: x", description="d",
-                           status="VOTING", proposal_type="federation_ballot", end_timestamp=NOW + dt.timedelta(hours=1),
+                           status="VOTING", proposal_type="federation_ballot", end_timestamp=now() + dt.timedelta(hours=1),
                            federation_ref=ref)
     session.add(p)
     await session.commit()
@@ -153,7 +158,7 @@ async def test_the_host_receives_only_a_verified_eligible_ballot(session, monkey
 
     async def proposal(pid):
         return {"id": pid, "ballot_mode": True, "status": "VOTING",
-                "end_timestamp": (NOW + dt.timedelta(days=1)).isoformat()}
+                "end_timestamp": (now() + dt.timedelta(days=1)).isoformat()}
     recorded = []
 
     async def record(pid, env, voter):
@@ -181,12 +186,12 @@ async def test_the_host_receives_only_a_verified_eligible_ballot(session, monkey
     forged = envelope()
     forged["ballot"] = {**forged["ballot"], "choice": "against"}
     assert await refused(beta, forged) == "bad_signature"
-    assert await refused(beta, envelope(cast_at=(NOW + dt.timedelta(hours=1)).isoformat())) == "cast_in_future"
+    assert await refused(beta, envelope(cast_at=(now() + dt.timedelta(hours=1)).isoformat())) == "cast_in_future"
     for broken in ({"cast_at": None}, {"cast_at": "2026-10-02T12:00:00"}, {"choice": "maybe"}, {"proposal_id": None}):
         assert await refused(beta, envelope(**broken)) == "not_a_ballot", broken
 
     async def closed(pid):
-        return {"id": pid, "ballot_mode": True, "status": "PASSED", "end_timestamp": NOW.isoformat()}
+        return {"id": pid, "ballot_mode": True, "status": "PASSED", "end_timestamp": now().isoformat()}
     monkeypatch.setattr(fb, "host_proposal", closed)
     assert await refused(beta, envelope()) == "proposal_closed"
     monkeypatch.setattr(fb, "host_proposal", proposal)

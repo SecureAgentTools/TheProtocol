@@ -384,6 +384,7 @@ button:not(:disabled),
   border: revert;
   border-radius: revert;
   background-color: revert;
+  color: revert;   /* V0690 90-RM: with the background the browser's, the text must be too: a dark theme's white stood on it */
   opacity: revert;
 }
 

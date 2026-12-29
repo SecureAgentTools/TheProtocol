@@ -71,7 +71,7 @@ def _tables():
         s.add(models.Agent(id=n, did=did, client_id=f"c{n}", hashed_client_secret="x", creator_developer_id=1, status="active"))
     s.commit()
     s.execute(text("CREATE TABLE guild_work_orders (id TEXT PRIMARY KEY, poster_did TEXT, status TEXT, worker_did TEXT, deliverable TEXT, "
-                   "announce_conversation_id TEXT, acceptance_kind TEXT, acceptance_state TEXT)"))   # V0677 77-WF3: the run reads A10's copy of the order's test
+                   "announce_conversation_id TEXT, acceptance_kind TEXT, acceptance_state TEXT, bounty NUMERIC, posted_bounty NUMERIC)"))   # V0677 77-WF3: the run reads A10's copy of the order's test
     s.execute(text("CREATE TABLE guild_order_events (order_id TEXT, seq INTEGER, event_type TEXT, actor_did TEXT, payload TEXT)"))   # V0677 77-WF2: the pass rule reads the settle event
     s.execute(text("""CREATE TABLE agent_workflows (id TEXT PRIMARY KEY, owner_did TEXT, title TEXT, ruleset TEXT, ruleset_hash TEXT,
         total_budget NUMERIC, currency TEXT, status TEXT DEFAULT 'draft', created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -96,7 +96,7 @@ def rig(monkeypatch):
     """The workflow engine over SQLite, the door's real commission_post, and every outside effect of the door recorded or stubbed."""
     from agentvault_registry.routers import organizations
     from agentvault_registry.routers import org_commission as oc
-    from agentvault_registry.services import admin_audit, org_treasury, organization_service, workflow_live_card
+    from agentvault_registry.services import admin_audit, escrow, org_treasury, organization_service, workflow_live_card
     from agentvault_registry.services import workflows as W
     from agentvault_registry.services.idempotency import cache
     from agentvault_registry.services.exchange_service import mover
@@ -139,7 +139,8 @@ def rig(monkeypatch):
         r.ids.append(f"gwo_wf{len(r.ids) + 1}")
         return r.ids[-1]
 
-    async def _post(body, agent, db, *, order_id=None, room_principal=None, actor_did=None, request=None):
+    async def _post(body, agent, db, *, order_id=None, room_principal=None, actor_did=None, request=None, at_door=False):
+        assert at_door is False                  # a run's post is not at a door: the run keeps the raw error
         r.posted.append((body, agent.did, {k: getattr(v, "did", v) for k, v in
                                            (("order_id", order_id), ("room_principal", room_principal), ("actor_did", actor_did)) if v is not None}))
         if len(r.posted) in r.fail_post:
@@ -162,6 +163,10 @@ def rig(monkeypatch):
     monkeypatch.setattr(G, "_org_grant_exists", _grant)
     monkeypatch.setattr(G, "new_order_id", _new_id)
     monkeypatch.setattr(G, "_post_order", _post)
+    async def _moved(db, refs):                  # 90-GW: the ledger's rows (asked for a short balance, a used-up limit, a cancel)
+        return {ref: r.on_ledger[ref] for ref in refs if ref in r.on_ledger}
+    r.on_ledger = {}
+    monkeypatch.setattr(escrow, "moved_under", _moved)
     monkeypatch.setattr(organizations, "_org_poster_or_raise", _poster)
     monkeypatch.setattr(cache, "idempotency_lookup", _lookup)
     monkeypatch.setattr(cache, "idempotency_store", _store)
@@ -348,8 +353,8 @@ async def test_a_refused_retry_of_a_kept_id_parks_and_still_keeps_the_id(rig):
 
 async def test_a_cancel_waits_while_a_parked_step_keeps_an_id(rig):
     """Review fix 4: a parked step that keeps an id may have its bounty in escrow with no order, which neither the Guild's cancel nor its
-    reaper can refund: cancelling the run would leave it there for good. The cancel waits, naming the step and the id; the step's next post
-    (the same id) is the way out."""
+    reaper can refund: cancelling the run would leave it there for good. The cancel waits while the ledger holds it, naming the step and the
+    id; the step's next post (the same id) is the way out."""
     W = rig.W
     rig.fail_post = {1}
     v = await _make(rig)
@@ -360,10 +365,14 @@ async def test_a_cancel_waits_while_a_parked_step_keeps_an_id(rig):
     out = await W.advance(rig.db, _agent(), v["id"])
     assert out["parked"] == {"step": "build", "sentence": GRANT_SENTENCE}
     assert out["steps"][0]["parked"]["kept_order_id"] == "gwo_wf1"              # the view says the deposit may be held under it
+    rig.on_ledger = {"guildref:gwo_wf1:hold": Decimal(10)}                     # 90-GW: and it is: the cancel asks the ledger
     with pytest.raises(HTTPException) as e:
         await W.cancel(rig.db, _agent(COLLEAGUE), v["id"])
     assert e.value.status_code == 409 and e.value.detail == W.HELD_SENTENCE.format(steps="build (order id gwo_wf1)")
     assert (await W.view(rig.db, v["id"]))["status"] == "running"
+    rig.on_ledger = {}                                                          # it never moved: no dead end, the run can be cancelled
+    rig.redis.kv.clear()
+    assert (await W.cancel(rig.db, _agent(COLLEAGUE), v["id"]))["status"] == "cancelled"
 
 
 async def test_a_retry_of_a_kept_id_reads_no_balance_in_front_of_its_escrow(rig):

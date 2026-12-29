@@ -21,8 +21,8 @@ ROW = lambda tool: "admin_effect: " + tool.removeprefix("theprotocol_")
 class Target:
     """The registry's state and the tools over it. honest=False: every write measured answers well and does nothing."""
 
-    def __init__(self, honest=True):
-        self.honest = honest
+    def __init__(self, honest=True, lie=""):
+        self.honest, self.lie = honest, lie
         self.prefs, self.toolsets, self.members, self.schedules, self.calls = None, {}, {}, {}, []
         self.removed_bundles = []
         self.agents = {"did:a": DEV, "did:b": DEV}
@@ -38,6 +38,8 @@ class Target:
         name = tool.removeprefix("theprotocol_")
         self.calls.append(name)
         answer = getattr(self, name)(args)
+        if "error" in answer:              # 90-MZ: a route's refusal, as the rig files it
+            return False, answer, answer["error"][5:8] if answer["error"].startswith("HTTP ") else "403"
         return True, answer, "200"
 
     async def admin(self, tool, args, jwt=None, timeout=30):
@@ -170,12 +172,28 @@ class Target:
     def getAgentReputation(self, args):
         return {"reputation_score": self.score[args["agent_id"]]}
 
+    def _not_the_sender(self, args):
+        """90-MZ: the receiver signalling the transfer it received; None where the sender asks or the lie lets it through."""
+        if self.agent_of(args["agent_jwt"]) == "did:a" or self.lie == "signal_by_receiver":
+            return None
+        if self.lie == "signal_refused_but_counted":
+            self.score["did:b"] += 1
+        if self.lie == "signal_refused_for_state":
+            return {"error": "HTTP 409: You have already signaled this transaction"}
+        return {"error": "HTTP 403: Only the sender can apply reputation signal"}
+
     def applyReputationSignal(self, args):
+        refused = self._not_the_sender(args)
+        if refused:
+            return refused
         if self.honest:
             self.score["did:b"] += 1
         return {"new_receiver_reputation": self.score["did:b"] + (0 if self.honest else 1)}
 
     def tegReputationSignal(self, args):
+        refused = self._not_the_sender(args)
+        if refused:
+            return refused
         if self.honest:
             self.score["did:b"] += 1
         return {"success": True, "affected_agent": "did:b"}
@@ -185,6 +203,13 @@ class Target:
         return {"token_id": "tok1", "token": "apt_x"}
 
     def releasePaymentById(self, args):
+        if self.agent_of(args["agent_jwt"]) != "did:a":         # the payer is the run's first agent
+            if self.lie == "release_refused_but_released":
+                self.reservations[args["token_id"]] = "released"
+            if self.lie != "release_by_payee":
+                if self.lie == "release_refused_for_state":
+                    return {"error": "HTTP 409: Cannot release token in status: authorized"}
+                return {"error": "HTTP 403: Only the caller can release a token"}
         if self.honest:
             self.reservations[args["token_id"]] = "released"
         return {"token_id": "tok1", "status": "released"}
@@ -297,6 +322,36 @@ def test_every_write_that_answers_well_and_changes_nothing_is_red(group, monkeyp
     assert green == [], green
     failed = [t for t in tools if str(got.get(ROW(t), {}).get("fail_reason")).startswith("BUG-FIND")]
     assert len(failed) >= len(tools) - 1, {t: got.get(ROW(t), {}).get("skip_reason") for t in set(tools) - set(failed)}
+
+
+@pytest.mark.parametrize("lie, says", [("release_by_payee", "the payee released the payer's reservation"),
+                                       ("release_refused_but_released", "refused release left the reservation 'released'"),
+                                       ("release_refused_for_state", "refused, but not for who asked (HTTP 409: ")])
+def test_the_payees_release_is_refused_and_read_right_after(lie, says, monkeypatch):
+    """90-MZ: the payee releasing the payer's reservation, let through or refused and done all the same, turns the row red."""
+    got = run(own.lifecycle_writes_money, Target(lie=lie), monkeypatch)
+    row = got[ROW(own.RELEASE)]
+    assert not row.get("healthy") and says in str(row.get("fail_reason")), row
+    assert [t for t in own.MONEY_TOOLS if not got[ROW(t)].get("healthy")] == [own.RELEASE]
+
+
+@pytest.mark.parametrize("lie, says", [("signal_by_receiver", "the receiver signalled the transfer it received"),
+                                       ("signal_refused_but_counted", "refused signal moved its own reputation"),
+                                       ("signal_refused_for_state", "refused, but not for who asked (HTTP 409: ")])
+def test_the_receivers_own_signal_is_refused_and_its_reputation_read_right_after(lie, says, monkeypatch):
+    """90-MZ: on both signal tools the receiver asks first; let through, counted though refused, or refused for another reason
+    turns each row red."""
+    got = run(own.lifecycle_writes_money, Target(lie=lie), monkeypatch)
+    for tool in (own.SIGNAL, own.TEG_SIGNAL):
+        row = got[ROW(tool)]
+        assert not row.get("healthy") and says in str(row.get("fail_reason")), row
+    assert [t for t in own.MONEY_TOOLS if not got[ROW(t)].get("healthy")] == [own.SIGNAL, own.TEG_SIGNAL]
+
+
+def test_the_signers_409_is_never_held_without_the_doors_word():
+    """90-MZ: NOT_THE_SIGNER (fileAcceptanceVerdict alone) holds a 409 only together with the door's own word."""
+    with pytest.raises(ValueError, match="door's own word"):
+        own._Run.must_refuse(None, "t", own.REFUSED, "409", "done", "what", own.NOT_THE_SIGNER)
 
 
 def test_what_a_write_makes_is_adopted_to_be_cleared_away(monkeypatch):

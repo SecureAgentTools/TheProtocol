@@ -26,8 +26,9 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional, List
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status, Query, Security
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status, Query, Security
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func as sa_func
 from sqlalchemy.orm import selectinload
@@ -36,6 +37,7 @@ from agentvault_registry import models, security
 from agentvault_registry.database import get_db
 from agentvault_registry.routers.websocket import manager as ws_manager
 from agentvault_registry.core.client_ip import effective_client_ip
+from agentvault_registry.routers.chat import chat_errors
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +63,25 @@ class TicketCreate(BaseModel):
 
 class TicketReply(BaseModel):
     message: str = Field(..., min_length=1)
+
+
+class DeskReply(BaseModel):
+    message: str = ""
+    #: V0690 90-CT (C19): pictures uploaded for this ticket (POST .../pictures), at most five
+    attachment_ids: List[str] = Field(default_factory=list, max_length=5)
+
+    @model_validator(mode="after")
+    def _says_something(self):
+        if not self.message.strip() and not self.attachment_ids:
+            raise ValueError("a reply needs words or a picture")
+        return self
+
+
+class PictureOut(BaseModel):
+    attachment_id: str
+    name: str
+    mime: str
+    bytes: int
 
 
 class TicketStatusUpdate(BaseModel):
@@ -123,6 +144,7 @@ class MessageOut(BaseModel):
     sender_name: Optional[str]
     message: str
     created_at: datetime
+    pictures: List[PictureOut] = []   # V0690 90-CT (C19): sent with this message, read by the two sides of the ticket
 
     model_config = {"from_attributes": True}
 
@@ -535,7 +557,7 @@ async def get_ticket(
     ticket = result.scalar_one_or_none()
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found")
-    return ticket
+    return await _with_pictures(db, ticket)
 
 
 @router.post(
@@ -569,12 +591,22 @@ async def reply_to_ticket(
         select(models.SupportTicket)
         .where(models.SupportTicket.id == ticket.id)
         .options(selectinload(models.SupportTicket.messages))
+        .execution_options(populate_existing=True)     # read again: the list loaded above is from before the write
     )
-    return result.scalar_one()
+    return await _with_pictures(db, result.scalar_one())
+
+
+async def _with_pictures(db: AsyncSession, ticket: models.SupportTicket) -> models.SupportTicket:
+    """V0690 90-CT (C19): the pictures each message of this ticket was sent with, for the answer about to leave."""
+    from agentvault_registry.services import chat_support_pictures
+    found = await chat_support_pictures.by_message(db, ticket.id)
+    for message in ticket.messages:
+        message.pictures = found.get(message.id, [])
+    return ticket
 
 
 async def add_developer_reply(db: AsyncSession, ticket: models.SupportTicket,
-                              dev: models.Developer, text: str) -> None:
+                              dev: models.Developer, text: str) -> Optional[int]:
     """THE developer-side reply writer. Commits, then mirrors.
 
     §OURSTATE-7 D factored this out of the route so the chat composer's
@@ -583,12 +615,13 @@ async def add_developer_reply(db: AsyncSession, ticket: models.SupportTicket,
     typed on. A second copy is how the thread and the ticket start disagreeing
     about what was said (the §FANOUTFIX class).
     """
-    db.add(models.SupportMessage(
+    written = models.SupportMessage(
         ticket_id=ticket.id,
         sender_type="user",
         sender_name=dev.display_name or dev.name or dev.email,
         message=text,
-    ))
+    )
+    db.add(written)
     # Replying reopens a resolved/closed ticket — the ticket rail's rule, kept
     # here rather than re-decided by chat.
     old_status = ticket.status
@@ -610,6 +643,7 @@ async def add_developer_reply(db: AsyncSession, ticket: models.SupportTicket,
     # A second emit at the route would have covered one surface and quietly
     # missed the other (the §FANOUTFIX class: two sites asking one question).
     await _emit_support_event(ticket, "reply")
+    return getattr(written, "id", None)
 
 
 @router.post(
@@ -681,8 +715,9 @@ async def set_my_ticket_status(
         select(models.SupportTicket)
         .where(models.SupportTicket.id == ticket.id)
         .options(selectinload(models.SupportTicket.messages))
+        .execution_options(populate_existing=True)     # read again: the list loaded above is from before the write
     )
-    return result.scalar_one()
+    return await _with_pictures(db, result.scalar_one())
 
 
 # ---------------------------------------------------------------------------
@@ -798,10 +833,73 @@ async def admin_get_ticket(
         logger.error("[CHATDESK] thread_read audit row failed for ticket #%s: %s", ticket_id, e)
 
     dev = ticket.developer
-    out = AdminTicketOut.model_validate(ticket)
+    out = AdminTicketOut.model_validate(await _with_pictures(db, ticket))
     out.developer_email = dev.email if dev else None
     out.developer_name = (dev.display_name or dev.name) if dev else None
     return out
+
+
+@router.post(
+    "/api/v1/admin/support/tickets/{ticket_id}/pictures",
+    status_code=201,
+    summary="Upload a picture for a reply to a ticket (admin)",
+)
+@chat_errors
+async def admin_upload_ticket_picture(
+    ticket_id: int,
+    file: UploadFile = File(...),
+    current_admin: models.Developer = Security(security.require_admin_flag("admin_support")),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Store a picture (PNG, JPEG, WebP or GIF) to send with a reply. Nobody else sees it until a reply names it in
+    `attachment_ids`.
+
+    \f
+    V0690 90-CT (C19).
+    """
+    from agentvault_registry.services import chat_media, chat_support, chat_support_pictures
+    ticket = (await db.execute(select(models.SupportTicket).where(models.SupportTicket.id == ticket_id))).scalar_one_or_none()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    chat_support_pictures.require_picture(file.content_type)
+    data = await file.read()
+    conv = await chat_support.ensure_thread(db, ticket)
+    if conv is None:
+        raise HTTPException(status_code=409, detail="this ticket has no thread")
+    conv_id = conv.id
+    await db.commit()
+    att = await chat_media.store(db, conversation_id=conv_id, uploader_key=f"dev:{int(current_admin.id)}",
+                                 filename=file.filename or "picture", declared_mime=file.content_type or "",
+                                 data=data, thread_state="active")
+    return {"attachment_id": att["attachment_id"], "name": att["filename"], "mime": att["mime"], "bytes": att["bytes"]}
+
+
+@router.get(
+    "/api/v1/admin/support/tickets/{ticket_id}/pictures/{attachment_id}",
+    summary="A picture sent in a ticket's thread (admin)",
+)
+async def admin_get_ticket_picture(
+    ticket_id: int,
+    attachment_id: str,
+    current_admin: models.Developer = Security(security.require_admin_flag("admin_support")),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    The bytes of a picture that was sent in this ticket's thread, as a download.
+
+    \f
+    V0690 90-CT (C19): the desk is no participant of the thread, so it reads a picture by the ticket. Only a picture that
+    a reply carried, and only under its own ticket.
+    """
+    import os
+    from agentvault_registry.services import chat_support_pictures
+    att = await chat_support_pictures.sent_picture(db, ticket_id, attachment_id)
+    if att is None or not os.path.exists(att["path"]):
+        raise HTTPException(status_code=404, detail="no such picture on this ticket")
+    return FileResponse(att["path"], media_type="application/octet-stream", filename=att["filename"],
+                        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
+                                 "Cache-Control": "private, no-store"})
 
 
 @router.post(
@@ -809,9 +907,10 @@ async def admin_get_ticket(
     response_model=TicketOut,
     summary="Admin reply to a support ticket",
 )
+@chat_errors
 async def admin_reply_to_ticket(
     ticket_id: int,
-    payload: TicketReply,
+    payload: DeskReply,
     current_admin: models.Developer = Security(security.require_admin_flag("admin_support")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -835,11 +934,18 @@ async def admin_reply_to_ticket(
     # NAME never auto-reaches a customer. An admin who wants their name on
     # replies sets display_name in their own profile; one-line reversible.
     desk_name = current_admin.display_name or "Support"
+    # V0690 90-CT (C19): every picture named is asked about BEFORE the ticket is written
+    from agentvault_registry.services import chat_support, chat_support_pictures
+    pictures = []
+    if payload.attachment_ids:
+        conv = await chat_support.ensure_thread(db, ticket)
+        pictures = await chat_support_pictures.chosen(db, conv.id, payload.attachment_ids)
+    words = payload.message if payload.message.strip() else chat_support_pictures.line_for(pictures)
     message = models.SupportMessage(
         ticket_id=ticket.id,
         sender_type="admin",
         sender_name=desk_name,
-        message=payload.message,
+        message=words,
     )
     db.add(message)
 
@@ -854,14 +960,18 @@ async def admin_reply_to_ticket(
     # §OURSTATE-7 D — mirror FIRST, then notify: the notification's click
     # target is the thread, and a link that resolves before the thread exists
     # would land the owner on an empty page.
-    from agentvault_registry.services import chat_support
     # §ORGMARKET S11 — the AUTO status move writes the SAME visible system row
     # an explicit change writes (it used to happen silently, so the owner saw
     # the ticket flip state with nothing in the trail saying when or why).
     if auto_progressed:
         await _mirror(chat_support.mirror_status, db, ticket, "open", "in_progress",
                       by_name=desk_name)
-    await _mirror(chat_support.mirror_desk_message, db, ticket, desk_name, payload.message)
+    await _mirror(chat_support.mirror_desk_message, db, ticket, desk_name, words)
+    if pictures:
+        from agentvault_registry.services import chat_service as cs
+        await chat_support_pictures.post(
+            db, ticket, cs.Actor("system", display_name=desk_name[:120], system_id="support"), pictures, message.id,
+            mark_read=False)
 
     await _send_ticket_notification(
         db=db,
@@ -871,7 +981,7 @@ async def admin_reply_to_ticket(
         title=f"Support Ticket #{ticket.id}: New Reply",
         # V0652 (ai): the one notice of a desk reply carries its words (the thread's own chat notice, which did, is
         # gone: one notice per desk act)
-        body=f"\"{_excerpt(ticket.subject, 80)}\": {_excerpt(payload.message)}",
+        body=f"\"{_excerpt(ticket.subject, 80)}\": {_excerpt(payload.message) or _excerpt(words)}",
     )
     await _emit_support_event(ticket, "reply")
 
@@ -880,8 +990,9 @@ async def admin_reply_to_ticket(
         select(models.SupportTicket)
         .where(models.SupportTicket.id == ticket.id)
         .options(selectinload(models.SupportTicket.messages))
+        .execution_options(populate_existing=True)     # read again: the list loaded above is from before the write
     )
-    return result.scalar_one()
+    return await _with_pictures(db, result.scalar_one())
 
 
 async def apply_admin_status(db: AsyncSession, ticket: models.SupportTicket, admin: models.Developer, status: str,
@@ -962,8 +1073,9 @@ async def admin_change_ticket_status(
         select(models.SupportTicket)
         .where(models.SupportTicket.id == ticket.id)
         .options(selectinload(models.SupportTicket.messages))
+        .execution_options(populate_existing=True)     # read again: the list loaded above is from before the write
     )
-    return result.scalar_one()
+    return await _with_pictures(db, result.scalar_one())
 
 
 @router.get(
@@ -1090,7 +1202,7 @@ async def admin_triage_ticket(
     if after == before:
         # Nothing moved. Don't write an audit row claiming a change.
         dev = ticket.developer
-        out = AdminTicketOut.model_validate(ticket)
+        out = AdminTicketOut.model_validate(await _with_pictures(db, ticket))
         out.developer_email = dev.email if dev else None
         out.developer_name = (dev.display_name or dev.name) if dev else None
         return out
@@ -1123,7 +1235,7 @@ async def admin_triage_ticket(
     )
     ticket = result.scalar_one()
     dev = ticket.developer
-    out = AdminTicketOut.model_validate(ticket)
+    out = AdminTicketOut.model_validate(await _with_pictures(db, ticket))
     out.developer_email = dev.email if dev else None
     out.developer_name = (dev.display_name or dev.name) if dev else None
     return out

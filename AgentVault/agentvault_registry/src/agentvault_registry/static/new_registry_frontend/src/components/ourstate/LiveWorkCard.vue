@@ -13,6 +13,7 @@
     <div class="lwc-title">{{ v.title }}</div>
     <div class="lwc-facts">
       <span class="lwc-sum">{{ v.sum }}</span>
+      <span v-if="v.sumNote" class="lwc-usage" data-testid="lwc-sum-note">{{ say(tp, v.sumNote) }}</span>
       <span data-testid="lwc-parties">{{ partiesLine }}</span>
       <span v-if="usage" class="lwc-usage" data-testid="osc-guild-usage" :title="t(MODEL_USAGE_TITLE_KEY, MODEL_USAGE_TITLE)">
         {{ modelUsageLine(usage, tp, appLocale()) }}</span>

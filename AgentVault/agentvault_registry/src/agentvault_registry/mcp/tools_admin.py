@@ -1562,21 +1562,12 @@ async def get_docker_stats(auth: MCPAuthContext) -> Dict[str, Any]:
 
 
 async def get_prometheus_metrics(auth: MCPAuthContext) -> Dict[str, Any]:
-    """Raw Prometheus metric scrape (all registered metrics for this registry). Useful for ad-hoc PromQL composition."""
-    require_admin_auth(auth)
-    effective_token = _get_effective_jwt(auth)
-    try:
-        async with httpx.AsyncClient(timeout=HTTPX_TIMEOUT, verify=get_httpx_verify()) as client:
-            r = await client.get(
-                f"{REGISTRY_SELF_URL}/api/v1/admin/prometheus-metrics",
-                headers={"Authorization": f"Bearer {effective_token}"},
-            )
-        if r.status_code == 200:
-            return {"content_type": r.headers.get("content-type"), "metric_count_lines": r.text.count('\n'), "size_bytes": len(r.text), "preview": r.text[:1500]}
-        return {"error": f"HTTP {r.status_code}: {refusal_reason(r)}"}
-    except Exception as e:
-        logger.error(f"getPrometheusMetrics error: {e}", exc_info=True)
-        return {"error": format_tool_exception(e)}
+    """Prometheus' scrape targets and the active alerts, as the admin health page reads them: every target with its health,
+    every alert with its state, and `summary` counting both (targets up and down, alerts firing and pending). Admin only.
+
+    V0689's pair proof: this tool called the same route and presented its answer as a raw metrics scrape, counting the
+    newlines of one line of JSON as metric lines (always 0). It answers what the route answers now."""
+    return await _admin_get(auth, "/api/v1/admin/prometheus-metrics")
 
 
 async def get_operator_lifecycle(auth: MCPAuthContext) -> Dict[str, Any]:
@@ -1879,6 +1870,12 @@ async def escalate_funds_hold(auth: MCPAuthContext, agent_did: str, hold_id: str
         body["escalation_id"] = escalation_id
     return await _funds_hold_call(
         auth, "POST", f"/api/v1/admin/enforcement/agents/{seg(agent_did)}/funds-hold/{seg(hold_id)}/escalate", body)
+
+
+# ── 90-HS: the two-phase sends whose end nobody knows (routers/teg_integration /open-transfers) ──────────
+async def admin_list_open_transfers(auth: MCPAuthContext) -> Dict[str, Any]:
+    """The sends that are out without a known end for more than an hour. Reading only; needs the treasury admin flag."""
+    return await _admin_get(auth, "/api/v1/teg/open-transfers")
 
 
 async def pause_agent_rewards(
@@ -3952,6 +3949,11 @@ ADMIN_TOOL_SCHEMAS = [
                 "developer_jwt": {
                     "type": "string",
                     "description": "Optional: developer JWT from adminGetDeveloperToken. Overrides bridge token for registry endpoints."
+                },
+                "headers": {
+                    "type": "object",
+                    "description": ("Optional request headers. Only Idempotency-Key, X-Capability-Token, If-None-Match and "
+                                    "If-Match are passed on; others are dropped.")
                 }
             },
             "required": ["method", "endpoint"]
@@ -4071,7 +4073,8 @@ ADMIN_TOOL_SCHEMAS = [
         "name": "theprotocol_supportReplyTicket",
         "description": (
             "Reply to a support ticket as admin. Automatically notifies the user "
-            "via broadcast. Use this to respond to developer support requests."
+            "via broadcast. Use this to respond to developer support requests. Text only: "
+            "pictures are added on the page."
         ),
         "inputSchema": {
             "type": "object",
@@ -4641,7 +4644,7 @@ ADMIN_TOOL_SCHEMAS = [
     },
     # ─── §pass70 Sprint 9 (Admin — 15 new) ────────────────────────────────
     {"name": "theprotocol_getDockerStats", "description": "Docker container stats snapshot (CPU/RAM/disk per container). Admin only.", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "theprotocol_getPrometheusMetrics", "description": "Raw Prometheus metric scrape for this registry. Admin only.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "theprotocol_getPrometheusMetrics", "description": "Prometheus' scrape targets with their health and the active alerts with their state (JSON), with a summary counting both. Admin only.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getOperatorLifecycle", "description": "Local operator lifecycle state (operator self-view: pull-token, license, last-activity, frame). Admin only.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getAdminFlags", "description": "Fleet-wide admin feature flags (rollout toggles, A/B test gates). Admin only.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getAdminRegistryCard", "description": "View this registry's full Registry Card v0.6 (admin view incl. all editable fields). Admin only.", "inputSchema": {"type": "object", "properties": {}}},
@@ -4663,6 +4666,7 @@ ADMIN_TOOL_SCHEMAS = [
     {"name": "theprotocol_renewFundsHold", "description": "DESTRUCTIVE: renew a funds hold for its source's term from now (every hold ends unless a person renews it). Needs presence: a current totp_code or a challenge approved on the phone. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "hold_id": {"type": "string"}, "totp_code": {"type": "string", "maxLength": 16}, "challenge_id": {"type": "string", "maxLength": 44}, "act_id": {"type": "string", "minLength": 8, "maxLength": 64}}, "required": ["agent_did", "hold_id"]}},
     {"name": "theprotocol_releaseFundsHold", "description": "DESTRUCTIVE: end a funds hold, released or resolved; a suspension placed with it stays until someone reinstates the agent. Needs a challenge approved on the phone (a fingerprint; a code is not enough). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "hold_id": {"type": "string"}, "reason": {"type": "string", "enum": ["released", "resolved"], "default": "released"}, "challenge_id": {"type": "string", "maxLength": 44}, "act_id": {"type": "string", "minLength": 8, "maxLength": 64}}, "required": ["agent_did", "hold_id"]}},
     {"name": "theprotocol_escalateFundsHold", "description": "HIGHLY DESTRUCTIVE: let one slash that waits for approval take up to max_amount (its bond, locks and units together) out of a held account (the only way units leave it); the owner is told. Needs a challenge approved on the phone (a fingerprint). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "hold_id": {"type": "string"}, "max_amount": {"type": "string", "description": "the most the slash may take, more than 0"}, "slash_ref": {"type": "string", "minLength": 7, "maxLength": 300, "description": "the slash, as its answer names it: slash-<enforcement action id> or settlement-approve-<settlement id>"}, "escalation_id": {"type": "string", "minLength": 8, "maxLength": 64}, "challenge_id": {"type": "string", "maxLength": 44}, "act_id": {"type": "string", "minLength": 8, "maxLength": 64}}, "required": ["agent_did", "hold_id", "max_amount", "slash_ref"]}},
+    {"name": "theprotocol_adminListOpenTransfers", "description": "The sends to another network, and the payments inside this registry, whose end nobody knows for more than an hour, oldest first: who pays, who was to receive, the amount, when it was sent and last asked, and what the ledger said (rows: at most 200; count: all of them). Reading only: the registry's job keeps asking; units of a send to another network are given back on the Treasury page, not by a tool, and a payment inside this registry has nothing to give back: the ledger alone ends it. Admin only, with the treasury flag.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getForensicFindings", "description": "The frame's findings inbox, every scanner's (the rails scanner and the swarm scanner), newest first, with each finding's detector, window, account, evidence and state, and whether each scanner runs and its last cycle. Filter by status (open, acked, resolved, dismissed) or detector (fanin, peel, or a rail scanner's source). Admin only; never public.", "inputSchema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["open", "acked", "resolved", "dismissed"]}, "detector": {"type": "string", "maxLength": 64}}}},
     {"name": "theprotocol_setForensicFindingState", "description": "A person's decision on a finding: acked (seen), resolved (dealt with), dismissed (not a problem) or open again, with an optional note. The finding keeps it until its scanner sees it grow or, once resolved, sees it again on later payments. Acts on no account. Admin only.", "inputSchema": {"type": "object", "properties": {"finding_key": {"type": "string", "maxLength": 400}, "state": {"type": "string", "enum": ["open", "acked", "resolved", "dismissed"]}, "note": {"type": "string", "maxLength": 2000}}, "required": ["finding_key", "state"]}},
     {"name": "theprotocol_getSwarmScannerSettings", "description": "The swarm scanner's mode, its settings in force (the defaults with the newest saved version over them), the saved versions, the day's reading of what counts as a small payment and a new account here, and the accounts it leaves out. Admin only.", "inputSchema": {"type": "object", "properties": {}}},

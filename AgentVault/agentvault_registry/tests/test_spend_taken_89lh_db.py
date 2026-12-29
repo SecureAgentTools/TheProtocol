@@ -201,6 +201,8 @@ def ledger(monkeypatch, gate):
             return False
 
         async def post(self, url, **kw):
+            if url.endswith("/token/transfer/outcome"):
+                return _Answer(404, {"detail": "Not Found"})       # a ledger that books no ids of the caller's
             what = outcome["next"]
             if isinstance(what, Exception):
                 raise what
@@ -549,14 +551,22 @@ async def test_an_earlier_payments_take_on_the_same_request_stays_when_the_next_
     assert await _debit(maker) == 4
 
 
+def _the_real_move():
+    from agentvault_registry.services import exchange_service
+    return exchange_service.ExchangeMover.move
+
+
+REAL_MOVE = _the_real_move()      # the venue fixture replaces it
+
+
 # --- the market --------------------------------------------------------------------------------------------------------------------
 
 def _mover(monkeypatch, svc, outcome):
     async def move(self, *a, **k):
         if outcome["next"] == "unreached":
             raise svc.MoverError(502, "exchange mover unreachable: ConnectError") from httpx.ConnectError("no")
-        if outcome["next"] == "refused":
-            raise svc.MoverError(400, "exchange mover 400: insufficient", refused="insufficient")
+        if outcome["next"] == "refused":       # the ledger's refusal for the balance, which it gives after its lookup
+            raise svc.MoverError(400, "exchange mover 400: insufficient", refused="insufficient", nothing_under_key=True)
         if outcome["next"] == "lost":
             raise svc.MoverError(502, "exchange mover timeout: ReadTimeout") from httpx.ReadTimeout("late")
         return {"status": "ok", "transaction_id": "t"}
@@ -635,6 +645,52 @@ async def test_a_repeat_that_never_arrives_does_not_end_what_a_lost_send_may_hav
     async with maker() as s:
         await sweep(s)
     assert await status() == (done if then == "ok" else "rejected")
+
+
+@pytest.mark.parametrize("status", [401, 403, 422, 429])
+@pytest.mark.parametrize("kind", ["order", "launch purchase"])
+async def test_a_repeat_refused_before_the_ledger_looked_leaves_the_row_until_the_sign_in_is_right(venue, monkeypatch, kind, status):
+    """90-HS: the deposit landed and its answer was lost; the repeat is refused before the ledger looked for the finished move. The
+    row stays; asked again once the sign-in is right, it opens, once."""
+    maker, _, svc = venue
+    said = {"next": "lost"}
+
+    class _Ledger:
+        def __call__(self, *a, **k):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, *a, **k):
+            request = httpx.Request("POST", url)
+            if said["next"] == "lost":
+                raise httpx.ReadTimeout("late")
+            if said["next"] == "refused":
+                return httpx.Response(status, json={"message": "Admin access required", "detail": "bad key"}, request=request)
+            return httpx.Response(200, json={"status": "completed", "transaction_id": "t", "idempotent_replay": True}, request=request)
+    monkeypatch.setattr(svc.ExchangeMover, "move", REAL_MOVE)
+    monkeypatch.setattr(svc.httpx, "AsyncClient", _Ledger())
+    monkeypatch.setattr(svc, "FUNDING_RETRY_AFTER_SEC", -60)
+    request = await _permit_request(maker)
+    async with maker() as s:
+        try:
+            if kind == "order":
+                await svc.place_order(s, BUYER, "lst-1", "buy", "limit", 2, price=Decimal("2"), admit=_admit(s, request))
+            else:
+                await svc.ipo_buy(s, BUYER, "lst-1", 2, admit=_admit(s, request))
+        except svc.ExchangeError:
+            pass
+    sweep, table, done = ((svc.sweep_funding_orders, "exchange_orders", "open") if kind == "order"
+                          else (svc.sweep_funding_ipo, "exchange_ipo_purchases", "allocated"))
+    for answer, after in (("refused", "funding"), ("refused", "funding"), ("right", done)):
+        said["next"] = answer
+        async with maker() as s:
+            await sweep(s)
+        assert await _count(maker, f"SELECT status FROM {table} LIMIT 1") == after, answer
 
 
 async def _funding_order(maker, oid="o-f", agent=BUYER):

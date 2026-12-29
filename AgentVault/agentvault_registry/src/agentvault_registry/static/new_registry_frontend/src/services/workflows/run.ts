@@ -37,8 +37,8 @@ export function runMoney(view: Pick<WorkflowView, 'steps' | 'total_budget' | 'cu
     if (!s.order_id || !st || ENDED.includes(st)) continue
     if (PAID.includes(st)) {
       if (s.no_pass) ruled += 1
-      else paid += num(s.budget)
-    } else held += num(s.budget)
+      else paid += num(s.awarded_amount ?? s.budget)
+    } else held += num(s.awarded_amount ?? s.budget)
   }
   return { budget: num(view.total_budget), held: Math.round(held * 1e6) / 1e6, paid: Math.round(paid * 1e6) / 1e6, ruled, currency: view.currency }
 }

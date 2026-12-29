@@ -42,6 +42,7 @@ from .utils import get_current_agent
 from agentvault_registry.security import require_agent_permission, spend_receiver_refusal  # IRONKEY
 from ..security import get_current_actor_for_read
 from ..services import contract_settlement as cs
+from ..services import hand_again  # 90-HA: hand in again after a failed test
 from ..services.contract_views import DELETED_DRAFT
 from ..services import escrow as escrow_rail
 from ..services import reputation_bond as _rb
@@ -109,6 +110,8 @@ class ContractAccept(BaseModel):
 class ContractSubmit(BaseModel):
     """Request model for submitting completed work."""
     pr_url: str = Field(..., max_length=500, description="URL of the pull request containing the work")
+    delivery: Optional[int] = Field(
+        None, ge=1, le=1000, description="Optional: the number of this delivery (hand_in_again.number after a failed test)")
 
     @field_validator("pr_url")
     @classmethod
@@ -126,6 +129,7 @@ class ContractApproveRequest(BaseModel):
     """Optional request body for approve-completion. `payment_token` is accepted for backward
     compatibility but NOT settled — settlement is the escrow release (see module docstring)."""
     payment_token: Optional[str] = Field(None, description="A2A payment token (legacy; ignored for settlement)")
+    delivery: Optional[int] = Field(None, ge=1, le=1000, description="The delivery this approval pays; missing means the first.")
 
 
 class ContractResponse(BaseModel):
@@ -457,14 +461,17 @@ async def submit_contract_work(
             detail=("Only the assigned upgrader can submit work. A provider homed on another registry delivers "
                     "there (POST /api/v1/contracts/v2/{cid}/milestones/{seq}/submit), which carries it here.")
         )
-    out = await _do_submit(db, c, submit_data.pr_url, actor=current_agent.did, via=None)
-    await _emit_legacy("ContractWorkSubmitted", out, pr_url=submit_data.pr_url,
-                       submitted_by=current_agent.did)
+    out = await _do_submit(db, c, submit_data.pr_url, actor=current_agent.did, via=None, number=submit_data.delivery)
+    if not out.pop("repeat", False):      # 90-HA: the same delivery again is not a second event
+        await _emit_legacy("ContractWorkSubmitted", out, pr_url=submit_data.pr_url,
+                           submitted_by=current_agent.did)
     return _to_response(out, await _m1(db, out["id"]))
 
 
 async def _do_submit(db: AsyncSession, c: dict, pr_url: str, *, actor: str,
-                     via: Optional[str]) -> dict:
+                     via: Optional[str], number: Optional[int] = None) -> dict:
+    """90-HA: a delivery that waits is replaced only while a failed test leaves the part open (services/hand_again): it is
+    then delivery N+1 and the one that stood is kept. The same delivery again changes nothing."""
     cs.refuse_mirrored(c)
     cid = c["id"]
     at = await cs.lock_contract(db, cid)      # V0686 86-DS: as it stands now, and nothing is delivered before the units are set aside
@@ -473,27 +480,58 @@ async def _do_submit(db: AsyncSession, c: dict, pr_url: str, *, actor: str,
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Contract not in correct status for submission")
     cs.refuse(at.no_delivery())
-    res = await db.execute(text(
-        "UPDATE contract_milestones SET status='submitted', submitted_at=now(), "
-        "deliverable=CAST(:d AS JSONB) WHERE contract_id=:c AND seq=1 "
-        "AND status IN ('pending','submitted')"),
-        {"c": cid, "d": json.dumps({"pr_url": pr_url})})
-    if getattr(res, "rowcount", 0) == 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=f"Contract not in correct status for submission")
+    new = {"pr_url": pr_url}
+    part = (await db.execute(text(
+        "SELECT status, deliverable, delivery_no, again_until, submitted_at FROM contract_milestones "
+        "WHERE contract_id=:c AND seq=1 FOR UPDATE"), {"c": cid})).mappings().first()
+    delivery = 1
+    if part is not None and part["status"] == "submitted":
+        standing = int(part["delivery_no"] or 1)
+        was = part["deliverable"]
+        if isinstance(was, str):
+            was = json.loads(was)
+        try:
+            if hand_again.judge(standing_no=standing, standing=was, offered=new, number=number, again_until=part["again_until"],
+                                closed="A delivery waits for the client; another one is taken only while a failed test leaves "
+                                       "the work open.") == "done":
+                await db.rollback()
+                return {**await cs.load_contract(db, cid), "repeat": True}
+            await hand_again.refuse_an_earlier_one(db, "contract_milestone", cid, 1, new)
+        except hand_again.Refused as no:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=no.sentence)
+        await hand_again.keep_earlier(db, "contract_milestone", cid, 1, standing, part["submitted_at"], was)
+        delivery = standing + 1
+        await db.execute(text(
+            "UPDATE contract_milestones SET deliverable=CAST(:d AS JSONB), submitted_at=now(), delivery_no=:n, again_until=now() "
+            "WHERE contract_id=:c AND seq=1 AND status='submitted'"), {"c": cid, "n": delivery, "d": json.dumps(new)})
+    else:
+        if number not in (None, 1):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This is the first delivery: it is number 1.")
+        res = await db.execute(text(
+            "UPDATE contract_milestones SET status='submitted', submitted_at=now(), first_submitted_at=now(), delivery_no=1, "
+            "again_until=NULL, deliverable=CAST(:d AS JSONB) WHERE contract_id=:c AND seq=1 AND status='pending'"),
+            {"c": cid, "d": json.dumps(new)})
+        if getattr(res, "rowcount", 0) == 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail=f"Contract not in correct status for submission")
     await db.execute(text(
         "UPDATE contracts SET status='in_progress', updated_at=now() WHERE id=:c AND status='agreed'"),
         {"c": cid})
     await _patch_terms(db, cid, {"pr_url": pr_url})
+    again = {"delivery": delivery} if delivery > 1 else {}
     await cs.audit(db, cid, await cs.next_seq(db, cid), "milestone_submitted", actor,
-                   {"seq": 1, "via": via or "local"})
+                   {"seq": 1, "via": via or "local", **again})
     # V0677 77-A2: a test the registry recomputes gets its verdict with the delivery, a new pr_url its own (off: nothing)
     from agentvault_registry.services import acceptance_recompute as _recompute
     await _recompute.on_delivery(db, "contract_milestone", cid, 1)
     await db.commit()
     out = await cs.load_contract(db, cid)
-    cs.emit("ContractMilestoneSubmitted", cid, {"seq": 1, "by": actor})
-    cs.webhook("contract.milestone_submitted", out, {"seq": 1})
+    stands = (await db.execute(text("SELECT again_until, delivery_no FROM contract_milestones WHERE contract_id=:c AND seq=1"),
+                               {"c": cid})).mappings().first()
+    open_again = hand_again.offer(stands["again_until"], stands["delivery_no"]) if stands else None
+    cs.emit("ContractMilestoneSubmitted", cid, {"seq": 1, "by": actor, **again})
+    if not (again and open_again):     # 90-HA: a new delivery that failed at once is not told to the client
+        cs.webhook("contract.milestone_submitted", out, {"seq": 1, **again})
     # §DEALTHREADS — delivery card (covers the FEDERATED submit; existing thread only)
     from agentvault_registry.services import deal_thread_events as dte
     await dte.post_milestone(db, out, 1)
@@ -538,7 +576,11 @@ async def approve_contract_completion(
                                    "cancel and re-create it")
     auth_header = request.headers.get("Authorization", "") if request else ""
     claim = None      # the number of this call's own claim; none when the release was already under way (V0686 86-DS)
+    meant = hand_again.named(body.delivery if body else None)      # 90-HA
     if m1["status"] == "submitted":
+        if meant != int(m1.get("delivery_no") or 1):     # before any gate; the claim asks again
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=hand_again.other_delivery_sentence(int(m1.get("delivery_no") or 1), m1.get("submitted_at")))
         # V0660 (b): a milestone with an acceptance test releases on its passing verdict, by this route too (on
         # refuses, shadow reports; under off nothing is read). Before the claim, so a refusal leaves it submitted.
         # V0677 77-A1: the one gate (quantum's test behind it, as before; then the agreed test, under GUILD_ACCEPTANCE_MODE)
@@ -552,7 +594,7 @@ async def approve_contract_completion(
         c = at.row
         res = await db.execute(text(
             "UPDATE contract_milestones SET status='releasing' WHERE contract_id=:c AND seq=1 "
-            "AND status='submitted'"), {"c": c["id"]})
+            "AND status='submitted' AND delivery_no=:n"), {"c": c["id"], "n": meant})
         if getattr(res, "rowcount", 0) > 0:
             claim = await cs.claim_release(db, c["id"], 1, approver)
         await db.commit()
@@ -748,6 +790,7 @@ class CrossRegistryContractProxy(BaseModel):
     upgrader_agent_did: Optional[str] = Field(None, description="Upgrader DID (required for accept)")
     pr_url: Optional[str] = Field(None, description="PR URL (required for submit)")
     seq: Optional[int] = Field(None, ge=1, description="Milestone to deliver (submit); default 1")
+    delivery: Optional[int] = Field(None, ge=1, le=1000, description="After a failed test: the number of this delivery (submit)")
 
 
 # §TWOAGENT (V0437, 2026-09-23): the two peer routes below are RETIRED. They let a federated peer accept or deliver a
@@ -817,7 +860,7 @@ async def proxy_contract_action(
     if not proxy_data.pr_url:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="pr_url required for submit action")
-    return await v2.submit_milestone(cid, int(proxy_data.seq or 1), v2.SubmitIn(deliverable={"pr_url": proxy_data.pr_url}),
+    return await v2.submit_milestone(cid, int(proxy_data.seq or 1), v2.SubmitIn(deliverable={"pr_url": proxy_data.pr_url}, delivery=proxy_data.delivery),
                                      request=request, agent=current_agent, db=db)
 
 

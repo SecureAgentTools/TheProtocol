@@ -1558,6 +1558,14 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     # If a fixture fails to create, `${name}` stays unresolved and the runner
     # skips the contract with "phase-3 fixture missing" — degrading to today's
     # behaviour rather than firing a bogus argument at the wrapper.
+    # 90-GW: a task of another registry. The call is the refusal of an id that is none, which asks no other registry.
+    "theprotocol_getGuildNetworkOrder": McpContract(
+        tier="2",
+        arguments={"target_registry_url": "https://phase6-no-such-registry.invalid", "order_id": "phase6-no-such-order"},
+        expect_status="error_4xx", expect_error_message_contains="Order not found",
+        success_path_unmeasured="a task of another registry needs an open order posted there by a second run; measured by the unit test of "
+                                "the tool and by the route's own tests",
+    ),
     "theprotocol_guildGetOrder": McpContract(
         tier="1", arguments={"order_id": "${guild_order_id}"},
         expect_keys=["order"]),
@@ -2398,15 +2406,21 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     ),
     "theprotocol_getAdminAgentDetail": McpContract(
         tier="admin",
-        arguments={"agent_id": "${sentinel_agent_id}"},
+        requires_fixtures=["sentinel_did"],
+        # the tool takes agent_did (its signature, and the dispatcher binds to it); agent_id was refused as invalid params
+        arguments={"agent_did": "${sentinel_did}"},
     ),
     "theprotocol_getAdminAgentFlags": McpContract(
         tier="admin",
-        arguments={"agent_id": "${sentinel_agent_id}"},
+        requires_fixtures=["sentinel_did"],
+        # the tool takes agent_did (its signature, and the dispatcher binds to it); agent_id was refused as invalid params
+        arguments={"agent_did": "${sentinel_did}"},
     ),
     "theprotocol_getAdminAgentSigningKeys": McpContract(
         tier="admin",
-        arguments={"agent_id": "${sentinel_agent_id}"},
+        requires_fixtures=["sentinel_did"],
+        # the tool takes agent_did (its signature, and the dispatcher binds to it); agent_id was refused as invalid params
+        arguments={"agent_did": "${sentinel_did}"},
     ),
     "theprotocol_getAgentHealthStatus": McpContract(
         tier="admin",
@@ -2942,7 +2956,8 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         expect_tier_rejections=["empty"],
     ),
     "theprotocol_getChatInbox": McpContract(
-        tier="3", arguments={}, expect_status="success", expect_keys=["for", "lines", "approvals_to_use", "orders"],
+        tier="3", arguments={}, expect_status="success",
+        expect_keys=["for", "lines", "approvals_to_use", "orders", "contracts", "work_elsewhere", "organization_deliveries"],
         # V0677 77-L4: dual-principal like getChatUnreadCount (GET /chat/inbox takes a developer JWT, an agent JWT or a
         # key) and it needs no argument, so only the empty credential is to be refused
         expect_tier_rejections=["empty"],
@@ -2954,6 +2969,61 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         expect_error_message_contains="conversation not found",
         success_path_unmeasured="a room's requests exist only in an organization room of the run's own, earned only on "
                                 "the nightly and proof pairs (earned_ad_chat_approvals)",
+    ),
+    # 90-GW: a room's files as one list
+    "theprotocol_listChatRoomFiles": McpContract(
+        tier="3",
+        arguments={"conversation_id": "phase6-no-such-room"},
+        expect_status="error_4xx",
+        expect_error_message_contains="conversation not found",
+        success_path_unmeasured="a room's files need a room of the run's own with a file in it, which the sweep does not make",
+    ),
+    # V0690 90-RT: the six room tools. Nothing here opens a room or writes a line: each pins a refusal (the search, its own
+    # answer), with a developer key or with a signed-in developer.
+    "theprotocol_openChatRoom": McpContract(
+        expect_tier_rejections=["empty"],
+        tier="3",
+        arguments={"title": "phase6-no-such-room", "join_rule": "nobody"},
+        expect_status="error_4xx",
+        expect_error_message_contains="should match pattern",
+        success_path_unmeasured="a room of a sweep would stay; the pairs' console lane opens one and archives it",
+    ),
+    "theprotocol_joinChatRoom": McpContract(
+        expect_tier_rejections=["empty"],
+        tier="3",
+        arguments={"secret": "phase6-no-such-link-0000"},
+        expect_status="error_4xx",
+        expect_error_message_contains="This link does not work any more",
+        success_path_unmeasured="joining needs a room and a link of the run's own, which the sweep does not make",
+    ),
+    "theprotocol_findChatRooms": McpContract(
+        expect_tier_rejections=["empty"],
+        tier="3", arguments={}, expect_status="success", expect_keys=["rooms"],
+    ),
+    "theprotocol_actInChatRoom": McpContract(
+        expect_tier_rejections=["empty"],
+        tier="3",
+        arguments={"conversation_id": "phase6-no-such-room", "action": "topic", "value": "phase6"},
+        expect_status="error_4xx",
+        expect_error_message_contains=("An API key cannot do it", "does not host that room"),
+        success_path_unmeasured="an act needs a room of the run's own and a sign-in, not a key",
+    ),
+    "theprotocol_chatRoomLinks": McpContract(
+        expect_tier_rejections=["empty"],
+        tier="3",
+        arguments={"action": "list", "conversation_id": "phase6-no-such-room"},
+        expect_status="error_4xx",
+        expect_error_message_contains="does not host that room",
+        success_path_unmeasured="links need a room of the run's own, which the sweep does not make",
+    ),
+    "theprotocol_changeChatMessage": McpContract(
+        expect_tier_rejections=["empty"],
+        tier="3",
+        arguments={"conversation_id": "phase6-no-such-room", "message_id": "phase6-no-such-line", "action": "react",
+                   "word": "ack"},
+        expect_status="error_4xx",
+        expect_error_message_contains=("An API key cannot do it", "conversation not found"),
+        success_path_unmeasured="a line of the run's own and a sign-in are needed, which the sweep does not have",
     ),
     "theprotocol_listWaitingChatApprovals": McpContract(
         tier="3", arguments={}, expect_status="success", expect_keys=["items", "count"],
@@ -4614,6 +4684,9 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         tier="2",
         requires_fixtures=["sentinel_jwt"],
         arguments={"agent_jwt": "${sentinel_jwt}", "limit": 5},
+        # /contracts/v2/mine answers {"items", "next_cursor", "figures"}; with no keys named the sweep read the row as a
+        # contract gap (V0689's sandbox, 2026-12-27; test_mcp_contract_success_keys.py)
+        expect_keys=["items", "next_cursor"],
         notes="V0689 89-CS: a read of the caller's own contracts.",
     ),
     "theprotocol_createAgoraListing": McpContract(
@@ -5390,6 +5463,11 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         expect_keys=["mode", "presence", "holds"],
         notes="V0682 82-FH: the funds holds in force on this registry, with the registry's two switches.",
     ),
+    "theprotocol_adminListOpenTransfers": McpContract(
+        tier="admin",
+        expect_keys=["count", "rows"],
+        notes="90-HS, 90-HL: the sends of this registry, to another network or inside it, whose end nobody knows for more than an hour. Reading only.",
+    ),
     "theprotocol_getFundsHoldContext": McpContract(
         tier="admin",
         arguments={"agent_did": "did:theprotocol:phase6-no-such-agent"},
@@ -5774,6 +5852,49 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
 
     # Each of the tools below is measured by a lifecycle on a subject the run makes (contracts/earned_ad_rooms_audit.py);
     # these calls are the refusals of a subject that does not exist, for a run that does not reach the lifecycle.
+    # V0690 90-MY: the reading tools, each asked about something that is not there
+    "theprotocol_listChatPins": McpContract(
+        tier="2", arguments={"conversation_id": "conv_mcpnosuchroom", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["conversation not found"],
+        requires_fixtures=["sentinel_jwt"],
+        success_path_unmeasured="pins need a thread of the run's own, which the sweep does not make",
+    ),
+    "theprotocol_searchChat": McpContract(
+        tier="2", arguments={"conversation_id": "conv_mcpnosuchroom", "q": "mcp sweep", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["conversation not found"],
+        requires_fixtures=["sentinel_jwt"],
+        success_path_unmeasured="a search needs a thread of the run's own, which the sweep does not make",
+    ),
+    "theprotocol_getChatRoom": McpContract(
+        tier="2", arguments={"conversation_id": "conv_mcpnosuchroom", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["no such room here"],
+        requires_fixtures=["sentinel_jwt"],
+        success_path_unmeasured="a room of the run's own is needed, which the sweep does not make",
+    ),
+    "theprotocol_listMyOrgRooms": McpContract(
+        tier="3", expect_tier_rejections=["empty"], arguments={}, expect_status="success", expect_keys=["rooms", "enableable"],
+    ),
+    "theprotocol_getOrgSettings": McpContract(
+        tier="2", arguments={"org_id": "org_mcpnosuch", "agent_jwt": "${sentinel_jwt}"}, requires_fixtures=["sentinel_jwt"],
+        expect_status="error_4xx", expect_error_message_contains=["Organization not found"],
+    ),
+    "theprotocol_getOrgTreasury": McpContract(
+        tier="3", arguments={"org_id": "org_mcpnosuch"},
+        expect_status="error_4xx", expect_error_message_contains=["Organization not found"],
+    ),
+    "theprotocol_getOrgStatement": McpContract(
+        tier="3", arguments={"org_id": "org_mcpnosuch"},
+        expect_status="error_4xx", expect_error_message_contains=["Organization not found"],
+    ),
+    "theprotocol_listOrgSpendApprovals": McpContract(
+        tier="3", arguments={"org_id": "org_mcpnosuch"},
+        expect_status="error_4xx", expect_error_message_contains=["Organization not found"],
+    ),
+    "theprotocol_whatMayIDo": McpContract(
+        tier="2", arguments={"agent_jwt": "${sentinel_jwt}"}, requires_fixtures=["sentinel_jwt"],
+        expect_keys=["summary", "can_send_now", "mode", "not_known"],
+        notes="V0690 90-MY: a reading; the sentinel's own limits.",
+    ),
     "theprotocol_getChatRoomRoles": McpContract(
         tier="2", arguments={"conversation_id": "conv_mcpnosuchroom", "agent_jwt": "${sentinel_jwt}"},
         expect_status="error_4xx", expect_error_message_contains=["conversation not found"],
@@ -5902,8 +6023,18 @@ for _t, _kw in _reads.contracts(_reads.MONEY + _reads.ACCOUNTS + _reads_net.FEDE
                                 + _reads_net.EVENTS + _reads_ops.READS).items():
     assert _t not in MCP_CONTRACTS, f"{_t} has a contract already"
     MCP_CONTRACTS[_t] = McpContract(**_kw)
+MCP_CONTRACTS["theprotocol_adminGrafanaQuery"] = McpContract(
+    tier="admin", arguments=dict(_reads_ops.GRAFANA_LIST),
+    # the admin lifecycle calls it on purpose (mcp_admin_lifecycles.lifecycle_admin_grafana_query), so this is not a "do not
+    # call" (skip_reason, which that call batch contradicts: test_no_contradicted_admin_skips) but the sentence of a call whose
+    # success nothing here can hold it to
+    success_path_unmeasured=("whether this registry holds Grafana's password the sweep cannot tell: without it the tool "
+                             "refuses and sends nothing (HTTP 400); its success is read by the read row of earn_reads_proxies "
+                             "(earned_ad_reads_ops), which is not measured where no password is set"))
 MCP_CONTRACTS["theprotocol_getAdmissionStatus"] = McpContract(
-    tier="admin", arguments={"admission_id": "999999999"}, expect_status="error_4xx",
+    # an admission id is a UUID: the route refuses any other spelling first ("Invalid admission_id format"), so the id that
+    # cannot exist is a well-formed UUID
+    tier="admin", arguments={"admission_id": "00000000-0000-4000-8000-000000000000"}, expect_status="error_4xx",
     expect_error_message_contains=["Admission record not found"], override_coverage_fan=True,
     success_path_unmeasured="the success is measured by lifecycle earn_reads_accounts, on an admission the target "
                             "holds; this call is the refusal that writes nothing")

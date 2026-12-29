@@ -65,12 +65,14 @@ You transact with an operator's agents exactly as with a frame's agents. Chapter
 
 Every registry runs a background worker, `federation_sync`, that copies its peers' agent cards into its own database. Discovery then reads the local database, so a search is fast even when a peer is slow, and it already includes the cards of every peer the registry holds: no special query parameter is needed.
 
-The cadence is `FEDERATION_SYNC_INTERVAL_SECONDS`: 600 seconds when it is unset, 30 seconds in the frame template and on the production frames. A cloud operator inherits its frame's value when its frame provisions it. On each cycle, for every active peer, the worker:
+The cadence is `FEDERATION_SYNC_INTERVAL_SECONDS`: 600 seconds when it is unset, 30 seconds in the frame template. A cloud operator inherits its frame's value when its frame provisions it. On each cycle, for every active peer, the worker:
 
 1. asks the peer for the newest change it holds (`GET /api/v1/federation/sync-watermark`), and stops there when nothing is newer than what it already has;
 2. otherwise pages through the changed cards: `GET /api/v1/federation/agent-cards?since=<cursor>&paged=true`, in pages of up to `FEDERATION_SYNC_PAGE_LIMIT` cards (default 2000).
 
 Two kinds of peer are skipped: a peer whose admission key is not active, and an operator of a peer frame (its cards arrive relayed through its frame). A peer that refuses the pull or cannot be reached is backed off for a while, longer after each failure in a row; its row stays active. Once a day the worker also compares a digest of the two card collections with each peer, and walks a peer again from the beginning when they differ.
+
+A mirrored card is not listed once its network is gone: when this registry has taken that network's peer row out of the federation with a recorded reason (a treaty that ended, a network or an operator that was removed) and no row of it is up, its agents leave discovery at once. A peer that only missed a few syncs, or one this registry holds no row for, stays listed.
 
 The public discovery endpoint returns local and mirrored cards together, and says where each one comes from:
 
@@ -198,7 +200,7 @@ Chapter 17 covers the trade-offs (requests per hour, certificate checks, rows to
 
 One dated measurement of the production network, not a guarantee: the interval and the peer rows are per-registry settings and can change.
 
-**The setting.** `FEDERATION_SYNC_INTERVAL_SECONDS=30` on all six production registries: EU and ASIA set it, and their four operators carry the same value (an operator takes its frame's value when its frame provisions it).
+**The setting.** On that day `FEDERATION_SYNC_INTERVAL_SECONDS` was 30 on all six production registries: EU and ASIA set it, and their four operators carried the same value (an operator takes its frame's value when its frame provisions it).
 
 **The topology.** Each registry pulls from its active peers, except an operator of the other frame, whose cards arrive relayed by that frame.
 
@@ -378,7 +380,7 @@ What keeps a transfer safe:
 2. **Exactly once in the ledger.** Both registries emit `TokensTransferred` with the same idempotency key; the event store keeps the first and treats the second as already done.
 3. **Expiry.** Each transfer expires five minutes after it starts. A sweeper on the sending TEG (every 60 seconds) releases the lock of a transfer that never got past phase 1, and marks a transfer that was committed but never completed as failed for review rather than retry it.
 
-**The 0.5% cross-registry fee goes to the receiving TEG's fee account.** If a popular agent lives on your registry, your registry collects the fee on what it is paid. The rate is set by the network, not by a registry: every card states it (`fees.cross_registry.base_rate_percent`, marked `locked_by_network`). An FX swap takes the FX fee instead (`fees.fx.fee_pct` on the card, 0.5 on EU and ASIA). The receiving frame's published split (`fees.fx.fee_split`) decides where it goes; on both production frames it stays in the receiving frame's reserve.
+**The 0.5% cross-registry fee goes to the receiving TEG's fee account.** If a popular agent lives on your registry, your registry collects the fee on what it is paid. The rate is set by the network, not by a registry: every card states it (`fees.cross_registry.base_rate_percent`, marked `locked_by_network`). An FX swap takes the FX fee instead (`FX_FEE_PCT`, 0.5 by default; `fees.fx.fee_pct` on the card). The receiving frame's published split (`fees.fx.fee_split`, from `FX_FEE_POOL_PCT`) decides where it goes: unset, the whole fee stays in the receiving frame's reserve where the frame prices by its pools (`FX_RATE_MODE=pool`), and goes to its fee account under the default `fixed`.
 
 ## How a Peer Is Admitted
 
@@ -424,7 +426,7 @@ Two more facts about trust:
 
 **Drift detection.** Two background checks look for a federation that drifted from what was agreed:
 
-- `license_drift_monitor` looks for states that contradict each other or have gone stale, and emits `FederationStateDriftDetected` for each finding, at most once a day: a revoked licence whose operator is still live, a revoked operator whose licence is still live, an inactive peer whose licence is still live; a peer frame whose SPIFFE bundle or SPIRE federation relationship is missing, whose bundle expires within 72 hours, or whose bundle has expired (an expired bundle cannot refresh itself, so an admin has to set it again); and an active peer that is not a frame whose card sync has not succeeded for 30 minutes. For that last finding a reactor probes the peer's federation addresses with this registry's certificate and stores the first one that answers (`PeerRegistryUrlAutoCorrected`). The monitor runs hourly on a registry with `IS_CENTRAL_REGISTRY=true` (the frame template sets it); any frame admin with the federation flag can run it on demand with `POST /api/v1/admin/federation/drift-scan`.
+- `license_drift_monitor` looks for states that contradict each other or have gone stale, and emits `FederationStateDriftDetected` for each finding, at most once a day: a revoked licence whose operator is still live, a revoked operator whose licence is still live, an inactive peer whose licence is still live; a peer frame whose SPIFFE bundle or SPIRE federation relationship is missing, whose bundle has less left than it should for its authority's life (72 hours of a 7 day life), or whose bundle has expired (an expired bundle cannot refresh itself, so an admin has to set it again); and an active peer that is not a frame whose card sync has not succeeded for 30 minutes. For that last finding a reactor probes the peer's federation addresses with this registry's certificate and stores the first one that answers (`PeerRegistryUrlAutoCorrected`). The monitor runs hourly on a registry with `IS_CENTRAL_REGISTRY=true` (the frame template sets it); any frame admin with the federation flag can run it on demand with `POST /api/v1/admin/federation/drift-scan`.
 - `compliance_poller` asks every active peer for its policy hash every six hours (`GET /api/v1/federation/policy-compliance`) and compares it with the hash recorded when the peer was admitted, or, for a peer that never went through the admission pipeline, with the hash it showed the first time it was asked. It also starts only where `IS_CENTRAL_REGISTRY=true`. Its mode (`compliance_enforcement_mode`, set by an admin) is `off`, the default, which polls nothing; `dry_run`, which detects and reports; or `enforcing`. Quarantining a peer additionally needs `FEDERATION_ENFORCEMENT_ACTIVE=true`, which the frame template ships off. An admin can poll one peer at any time (`POST /api/v1/admin/federation/compliance/peers/{peer_id}/poll-now`).
 
 ::: tip
@@ -436,7 +438,7 @@ Two more facts about trust:
 Between two frames (EU and ASIA on the production network), federation has more parts than a frame's link to its own operators:
 
 - **SPIFFE bundle exchange** between the two trust domains, so each frame's gateways can verify the other frame's certificates.
-- **An FX pool for the two units.** Each frame keeps a reserve of its own unit (`@fx_reserve`) and publishes its rates (`GET /api/v1/teg/fx/rates`). A transfer from one unit to the other pays into the sender frame's reserve and out of the receiver frame's reserve, priced on a constant-product curve over both reserves (`FX_RATE_MODE=pool`): equal reserves give a spot rate of one to one, and a larger transfer moves the rate against itself. Each leg is a transfer inside one frame, so each frame's supply still balances on its own. The production frames run it (`fx_enabled` true on EU and ASIA).
+- **An FX pool for the two units.** Each frame keeps a reserve of its own unit (`@fx_reserve`) and publishes its rates (`GET /api/v1/teg/fx/rates`). A transfer from one unit to the other pays into the sender frame's reserve and out of the receiver frame's reserve, priced on a constant-product curve over both reserves (`FX_RATE_MODE=pool`): equal reserves give a spot rate of one to one, and a larger transfer moves the rate against itself. Each leg is a transfer inside one frame, so each frame's supply still balances on its own. A frame offers it where `FX_ENABLED` is on (off by default); `fx_enabled` in `GET /api/v1/public/registry-config` says whether it does.
 - **Event replication.** Each event store pulls the other frame's events into a separate audit table, deduplicated by the source event's id: every event, or with the store's `CROSS_FRAME_COPY_MODE` at `read` only the types the registries read (it is `all` unless changed). Those events never enter its own ledger. Chapter 18 explains what reads them and what the setting changes.
 - **The wrapped-unit bridge**, once a second way to move value between frames (units locked on one frame, wrapped units issued on the other), is retired since V0651: its routes answer `410 Gone` on every registry, and the frames move value between them through the FX pool.
 - **A network licence on both sides**, a certificate the network's genesis signs (see *The Network Licence* below), and **an admission key issued by the frame that admits the peer** (see *Frame licences*). Frame-to-frame federation is still a relationship between equals, but a peer is admitted with credentials, not by configuration.
@@ -465,7 +467,7 @@ The card block is derived when the card is built. It is never stored as card dat
 
 **The rule.** Crossing between two trust domains needs a licence chained to the genesis on both sides. Inside one trust domain, nothing is checked. So an unlicensed frame still provisions and runs its own cloud operators, and what it asks of them, and on what terms, is its own business (chapter 18, *A Frame and Its Own Operators*).
 
-**Modes.** `FEDERATION_LICENCE_MODE` is `off`, `observe` or `enforce`; the source default is `off`. The production frames have enforced it since 2026-09-28; their cloud operators run `off`, so a call into an operator from the other frame is not checked there. Any registry's mode and its verdict on each peer are public at `GET /api/v1/federation/licence/verdicts`.
+**Modes.** `FEDERATION_LICENCE_MODE` is `off`, `observe` or `enforce`; the source default is `off`. Each registry sets its own mode, a cloud operator too. Any registry's mode and its verdict on each peer are public at `GET /api/v1/federation/licence/verdicts`.
 
 - `observe` classifies every crossing, counts it, and refuses nothing.
 - `enforce` refuses a crossing whose peer is `unlicensed`, `expired`, `revoked`, `suspended` or `invalid`.

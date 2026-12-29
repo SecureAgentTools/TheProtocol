@@ -1471,8 +1471,15 @@
   {
    "name": "GUILD_ACCEPTANCE_MODE",
    "component": "registry",
-   "backfilled": true,
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "on"
+   ],
+   "other": "off",
    "default": "off",
+   "note": "Agreed tests on Guild orders (services/acceptance.mode): off reads nothing, shadow records what the gate would decide, on refuses a verify without a passing result.",
    "profiles": {
     "production": "on",
     "sandbox-parity": "on",
@@ -1483,8 +1490,10 @@
   {
    "name": "GUILD_ENABLED",
    "component": "registry",
-   "backfilled": true,
+   "type": "bool",
+   "parser": "only_true",
    "default": "false",
+   "note": "The Guild (routers/guild.py guild_enabled): only true turns it on; off, every Guild route answers 503 and the order reaper does not start.",
    "catalog_key": "guild",
    "scope": "operator"
   },
@@ -1503,8 +1512,15 @@
   {
    "name": "GUILD_ORG_BID_MODE",
    "component": "registry",
-   "backfilled": true,
-   "default": "enforce"
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "enforce",
+   "default": "enforce",
+   "note": "A firm bid for an organization needs an organization grant carrying guild.bid_for_org (routers/guild.py _org_bid_mode); any other word reads enforce."
   },
   {
    "name": "GUILD_OWED_REFUND_DAYS",
@@ -1516,8 +1532,15 @@
   {
    "name": "GUILD_SELF_DEALING_MODE",
    "component": "registry",
-   "backfilled": true,
-   "default": "enforce"
+   "type": "mode",
+   "values": [
+    "off",
+    "shadow",
+    "enforce"
+   ],
+   "other": "enforce",
+   "default": "enforce",
+   "note": "Refuses an order that would pay or rate the poster's own developer (services/guild_self_dealing.mode); any other word reads enforce."
   },
   {
    "name": "IDEMPOTENCY_KEPT_SWEEP_ENABLED",
@@ -1611,6 +1634,19 @@
    "backfilled": true
   },
   {
+   "name": "LIABILITY_ABSENT_RING",
+   "component": "registry",
+   "type": "bool",
+   "parser": "settings",
+   "default": "false",
+   "note": "With presence gating on and nobody at a desk or phone (services/liability): the question is written down and the person's push address rings once; it waits a day unopened and its time starts when they open it. Off: the act is refused and nobody is asked.",
+   "profiles": {
+    "production": "true",
+    "sandbox-parity": "true",
+    "sandbox-membership": "true"
+   }
+  },
+  {
    "name": "LIABILITY_GATE_PROMPTS_PER_HOUR",
    "component": "registry",
    "type": "number",
@@ -1697,6 +1733,14 @@
    "component": "registry",
    "backfilled": true,
    "default": "false"
+  },
+  {
+   "name": "MCP_AUDIT_WORDS_CLEANUP_ENABLED",
+   "component": "registry",
+   "type": "bool",
+   "parser": "true_1_yes",
+   "default": "false",
+   "note": "Once after a start: the stored tool records of chat tools that still hold the words of a room are rewritten to ids, numbers and lengths. Harmless to run again."
   },
   {
    "name": "MCP_LEARNED_TOOLSETS",
@@ -1873,8 +1917,14 @@
   {
    "name": "ORG_DOOR_PERMITS_ENABLED",
    "component": "registry",
-   "backfilled": true,
+   "type": "bool",
+   "parser": "any_true",
+   "depends_on": [
+    "AGENT_DELEGATION_MODE=enforce",
+    "ORG_AGENT_COMMISSION_ENABLED=on"
+   ],
    "default": "false",
+   "note": "Door permits of an organization (services/org_door_permits.served, routers/org_commission): a permit counts only where AGENT_DELEGATION_MODE is enforce (shadow only records it) and the commission door is on; otherwise the permit routes answer 404.",
    "profiles": {
     "production": "true",
     "sandbox-parity": "true",
@@ -3102,8 +3152,14 @@
   {
    "name": "TRUST_FOLD_MODE",
    "component": "registry",
-   "backfilled": true,
+   "type": "mode",
+   "values": [
+    "off",
+    "on"
+   ],
+   "other": "off",
    "default": "off",
+   "note": "Under on only work between unrelated parties feeds trust (services/guild_reputation.fold_mode).",
    "profiles": {
     "production": "on",
     "sandbox-parity": "on",
@@ -3156,6 +3212,13 @@
     "production": "true",
     "own-root": "true"
    }
+  },
+  {
+   "name": "WORK_DELIVERIES_MAX",
+   "component": "registry",
+   "type": "number",
+   "default": "10",
+   "note": "How many deliveries one order or one contract part may have when an agreed test fails: the worker hands in again until the work date. 1 means one delivery, as before."
   },
   {
    "name": "WORK_ITEMS_ENABLED",
@@ -3484,6 +3547,7 @@
   "CENTRAL_REGISTRY_URL_FOR_OPERATORS",
   "CERT_DIR",
   "CHAT_APPROVAL_MAX_PENDING",
+  "CHAT_BACKUP_KEEP_DAYS",
   "CHAT_DELIVERY_LATE_SECONDS",
   "CHAT_EDIT_WINDOW_S",
   "CHAT_FEDERATION_OUTBOX_INTERVAL",
@@ -4227,6 +4291,7 @@
   "TEG_FX_PARTNERS",
   "TEG_FX_PEERS",
   "TEG_FX_RESERVATIONS_MAX",
+  "TEG_FX_SEND_RESERVATIONS_MAX",
   "TEG_ID",
   "TEG_LAYER_URL",
   "TEG_LICENCE_REFRESH_SECONDS",

@@ -1,5 +1,5 @@
 {
-  "total": 309,
+  "total": 308,
   "perFile": {
     "src/components/AgentDetailModal.vue": 2,
     "src/components/GalacticMapCanvas.vue": 7,
@@ -43,7 +43,6 @@
     "src/views/GalacticCommand.vue": 1,
     "src/views/GalacticMap.vue": 19,
     "src/views/GodelForge.vue": 7,
-    "src/views/GuildBoard.vue": 1,
     "src/views/IronhandTheatre.vue": 1,
     "src/views/MyAgents.vue": 57,
     "src/views/OperatorManagement.vue": 2,

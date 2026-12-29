@@ -1184,7 +1184,7 @@ class AgentCICDService:
         from fastapi import HTTPException as _HTTPX_EX
         from agentvault_registry.routers.teg_integration import (
             TEG_API_BASE_URL, TEG_API_V1_PREFIX, TEG_ADMIN_API_KEY,
-            get_teg_token_for_agent, get_httpx_verify,
+            get_teg_token_for_agent, get_httpx_verify, move_id_of,
         )
         if author_did and author_did == buyer_agent.did:
             # The author "buying" their own template — nothing to move, still unlocks.
@@ -1205,7 +1205,8 @@ class AgentCICDService:
                 if author_did:
                     token = await get_teg_token_for_agent(buyer_agent.id, buyer_agent.did)
                     body = {"receiver_agent_id": author_did, "amount": str(_D(price)),
-                            "message": f"cicd_template:{template_id}"}
+                            "message": f"cicd_template:{template_id}",
+                            "transaction_id": move_id_of(idem)}     # V0690 90-HL: a late retry is answered, not charged again
                     if fee_pre > 0:
                         body["fee_amount"] = str(fee_pre)
                     resp = await client.post(
@@ -1274,8 +1275,9 @@ class AgentCICDService:
                 logger.warning(f"[CICD-PAY] TokensTransferred for {tx} not emitted (non-fatal): {e}")
             if db is not None and tx:
                 try:
+                    charged = _D(str(data.get("fee_amount", fee_pre)))      # the answer's: a repeat answers with the move's own
                     await _ti._record_transfer_ancillary(db, buyer_agent.did, author_did, str(_D(str(price))), tx,
-                                                         fee_pre, fee_svc if fee_pre > 0 else None)
+                                                         charged, fee_svc if charged > 0 else None)
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"[CICD-PAY] EigenTrust signal or fee audit for {tx} failed (non-fatal): {e}")
             return

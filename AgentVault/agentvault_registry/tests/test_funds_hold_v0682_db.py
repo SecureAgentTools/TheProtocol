@@ -209,6 +209,10 @@ async def world(monkeypatch):
     monkeypatch.setattr(cs, "_teg_suspend", teg_suspend)
     monkeypatch.setattr(cs, "_teg_reinstate", teg_reinstate)
     monkeypatch.setattr(cs, "_cross_teg_set_block", cross_teg)
+    # 89-MT14: agent_mtls and revocation_drill bind the agent_spire names by import; imported before the stand-ins go in,
+    # neither keeps one after this test (test_spire_stand_ins_leave_nothing_89mt14)
+    from agentvault_registry.background_tasks import revocation_drill as _binds_spire_a  # noqa: F401
+    from agentvault_registry.routers import agent_mtls as _binds_spire_b  # noqa: F401
     monkeypatch.setattr("agentvault_registry.services.agent_spire.delete_agent_spire_entry", lambda did: None)
     monkeypatch.setattr("agentvault_registry.services.agent_spire.register_agent_spire_entry",
                         lambda did: f"spiffe://test.local/agent/{did.rsplit(':', 1)[-1]}")
@@ -722,6 +726,12 @@ async def test_a_held_buyers_template_purchase_waits_with_its_deposit_and_finish
 
     async def nothing(*a, **k):
         return None
+
+    async def moved_under(db, refs):             # 90-HS: a repeat reads what the ledger holds under each leg's reference
+        took = {ref: amount for ref, (_did, amount) in deposits.items()}
+        took.update({ref: amount for _did, amount, ref in payouts})
+        return {ref: took[ref] for ref in refs if ref in took}
+    monkeypatch.setattr(escrow, "moved_under", moved_under)
     monkeypatch.setattr(escrow, "escrow_deposit", deposit)
     monkeypatch.setattr(escrow, "escrow_payout", payout)
     monkeypatch.setattr(cs, "emit", lambda *a, **k: None)

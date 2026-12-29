@@ -25,6 +25,11 @@ from agentvault_registry.services.bundles.storage import get_bundle_storage
 logger = logging.getLogger(__name__)
 
 
+class NotYours(ValueError):
+    """90-NF: a named agent or bundle that is not the caller's to use, or that the caller may not see: the routes answer it with
+    404 and the sentence, as for one that does not exist."""
+
+
 # ── Prometheus metrics (§pass51 P50 — Grafana dashboard 32) ────────────────
 try:
     from prometheus_client import Counter, Gauge, Histogram
@@ -407,7 +412,7 @@ async def create_bundle(*,
     for did in agent_dids:
         full = await _fetch_agent_full(db, did, developer_id)
         if not full:
-            raise ValueError(f"Agent {did} not found or not owned by you")
+            raise NotYours(f"Agent {did} not found or not owned by you")
         ar = full["agent_row"]
         # Embed pipelines in the agent payload when include_cicd is true.
         # The .tpb also gets a top-level cicd/<pipeline>.yaml-ish JSON file
@@ -634,7 +639,7 @@ async def restore_bundle(*,
         """), {"id": bundle_row_id})).first()
         if not row or not bundle_visible_to(row[2], row[3], row[4], row[5], installer_dev_id,
                                             await org_reader_of(db, row[6], row[3], installer_dev_id)):
-            return {"success": False, "errors": ["Bundle not found"], "produced_agents": [], "warnings": [], "install_id": None}
+            raise NotYours("Bundle not found")
         bundle_meta = {"id": str(row[0]), "storage_key": row[1]}
         storage = get_bundle_storage()
         data = await storage.read(row[1])
@@ -1006,8 +1011,8 @@ def bundle_visible_to(source_dev_id: Any, visibility: Any, is_official: Any, is_
                       dev_id: Optional[int], org_reader: bool = False) -> bool:
     """THE read rule for one bundle by id (§MCPTEST30, 2026-10-01): its owner sees any of theirs, anybody sees a public
     or an official one, a reader of its organization (org_reader, from org_reader_of) an 'org' one, nobody sees a
-    hidden one. list_bundles states the same rule in SQL; download, manifest, rating and restore (with every fork)
-    ask this."""
+    hidden one. list_bundles states the same rule in SQL; download, manifest, rating, report and restore (with every
+    fork) ask this."""
     if is_hidden:
         return False
     return ((dev_id is not None and source_dev_id == dev_id) or visibility == "public" or bool(is_official)

@@ -93,7 +93,9 @@ async function doFork() {
   forkTarget.value = null
   uiStore.showInfo?.('Forking bundle…')
   const bps = Math.max(0, Math.min(500, Math.round(forkRoyalty.value || 0)))
-  const result = await bundlesStore.fork(id, { royalty_bps: bps })
+  let result
+  try { result = await bundlesStore.fork(id, { royalty_bps: bps }) }
+  catch (e: any) { uiStore.showError?.(refusal(e) || 'Fork failed'); return }
   if (result.success) {
     forkResult.value = result
   } else {
@@ -101,10 +103,18 @@ async function doFork() {
   }
 }
 
+// 90-NF: a bundle one may not see is refused with a status, and the sentence stands in the answer's detail
+function refusal(e: any): string {
+  const detail = e?.response?.data?.detail
+  return typeof detail === 'string' ? detail : (e?.message || '')
+}
+
 // Restore (dropzone / own-snapshot revive) keeps the plain restore semantics — no lineage.
 async function handleFork(id: string) {
   uiStore.showInfo?.('Restoring bundle…')
-  const result = await bundlesStore.restoreById(id, { conflict_resolution: 'rename', mode: 'copy', include_cicd: true })
+  let result
+  try { result = await bundlesStore.restoreById(id, { conflict_resolution: 'rename', mode: 'copy', include_cicd: true }) }
+  catch (e: any) { uiStore.showError?.(refusal(e) || 'Restore failed'); return }
   if (result.success) {
     forkResult.value = result
   } else {

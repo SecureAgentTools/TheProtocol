@@ -315,6 +315,7 @@ async def lifecycle_admin_dashboard_reads(rpc: RpcCall, parse: ParseResult,
         "theprotocol_getEnforcementPolicyDefaults",
         "theprotocol_getSlashOrder",               # V0658 (k): the slash order section
         "theprotocol_getFundsHolds",               # V0682 82-FH: the funds holds in force
+        "theprotocol_adminListOpenTransfers",      # 90-HS: the sends without a known end
         "theprotocol_getEventStoreStats",
         "theprotocol_getEventStoreRecent",
         "theprotocol_getEventStoreBalances",

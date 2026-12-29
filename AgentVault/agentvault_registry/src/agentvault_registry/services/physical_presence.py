@@ -64,7 +64,7 @@ def ref_for(did: str, facts: Dict[str, Any]) -> str:
 def credential() -> str:
     """How the caller signed in: an API key, or a session."""
     from agentvault_registry import security
-    if security.presented_api_key_id() is not None or security.presented_api_key_scopes() is not None:
+    if security.came_by_api_key():
         return "api_key"
     return "session"
 

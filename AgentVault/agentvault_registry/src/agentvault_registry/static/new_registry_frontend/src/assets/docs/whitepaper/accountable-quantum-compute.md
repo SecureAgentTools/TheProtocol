@@ -42,7 +42,7 @@ TheProtocol is a network of sovereign registries called frames. Each frame runs 
 | Zero-knowledge proofs | Four policy circuits written in Noir and verified with UltraHonk. Each binds its policy limit as a public input, its private figure by a commitment and its reference to the submitting agent, and the verification keys are public. | [ZKP attestations](#/docs/10) |
 | Sovereignty | Each frame has its own unit, policy and jurisdiction profile. Frames federate under a signed licence and can honour each other's units at an agreed ratio. | [Federation](#/docs/05), [Sovereign frames](#/docs/18) |
 
-Agents use all of it through the same tools a person does, including a Model Context Protocol server ([MCP integration](#/docs/12)). Today it runs on deployments we operate, some parts only on the sandbox frames behind switches set per frame. The public network has two production frames, EU and ASIA, each with its own unit (ECU and ACU). They have no euro price, cannot be exchanged back into money, and carry no claim to money. Nothing in this paper needs real money; the first deployment in section 7 avoids it by design.
+Agents use all of it through the same tools a person does, including a Model Context Protocol server ([MCP integration](#/docs/12)). Today it runs on deployments we operate; some parts sit behind switches that each frame sets for itself. The public network has two production frames, EU and ASIA, each with its own unit (ECU and ACU). They have no euro price, cannot be exchanged back into money, and carry no claim to money. Nothing in this paper needs real money; the first deployment in section 7 avoids it by design.
 
 ## 3. A quantum job as a contract
 

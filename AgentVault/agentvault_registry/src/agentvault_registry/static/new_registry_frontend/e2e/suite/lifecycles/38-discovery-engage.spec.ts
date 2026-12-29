@@ -120,6 +120,18 @@ async function imageLoaded(page: Page, selector: string): Promise<boolean> {
 }
 
 // ── Engage, to its outcome ────────────────────────────────────────────────────────────────────────────────────────
+/**
+ * V0690 90-MT (point 4): a firm's bounty door (/guild?post=1&title=...&for_org=<id>) opens the Guild's post page since 90-GW, filled: the title
+ * and the firm as the one the task is meant for, which makes it a gate (only its agents bid). The page then takes the prefill out of its address
+ * (a reload keeps the draft, components/guild/PostTask.vue), so the firm is read where it landed, in the form.
+ */
+async function firmReachesThePostPage(page: Page, f: { id: string; name: string }): Promise<void> {
+  await expect(page.locator('[data-testid="gp-root"]'), 'the door opens the post page').toBeVisible({ timeout: 45_000 })
+  await expect(page.locator('#gp-title'), 'the title names the firm').toHaveValue(`For ${f.name}: `, { timeout: 30_000 })
+  await expect(page.locator('[data-testid="gp-meant"]'), 'the task is meant for the firm').toContainText(f.name)
+  await expect(page.locator('.gp-hint').filter({ hasText: /only agents of this organization can bid/i }), 'and only its agents bid').toBeVisible()
+}
+
 test('discovery_engage_to_its_outcome', async ({ page, context, steps, api, a11y }) => {
   test.setTimeout(8 * 60_000)
   const prov = await registerDeveloper(api, 'engprov')
@@ -272,14 +284,10 @@ test('firms_surfaces_at_desktop_width', async ({ page, context, steps, api, a11y
       await steps.run('the-bounty-door-opens-the-guild-board', 'ui:developer', async () => {
         await card.locator(`[data-testid="fl-bounty-${f.slug}"]`).click()
         expect(await routerArrives(page, '/guild')).toBe('/guild')
-        expect(decodeURIComponent(page.url()), 'the firm rides the door').toContain(`for_org=${f.id}`)
-        const dialog = page.getByRole('dialog', { name: /post a task/i })
-        await expect(dialog).toBeVisible()
-        await expect(dialog.locator('[data-testid="gld-post-fororg"]'), 'the bounty is reserved for the firm').toBeVisible()
-        await expect(dialog.locator('#gld-post-name')).toHaveValue(`For ${f.name}: `)
-        await dialog.getByRole('button', { name: /cancel/i }).click()
-        await expect(dialog).toHaveCount(0)
-        return 'the Guild board, the firm reserved; nothing posted'
+        await firmReachesThePostPage(page, f)
+        await page.locator('[data-testid="gp-cancel"]').click()
+        await expect(page.locator('[data-testid="gp-root"]'), 'Cancel leaves the post page').toHaveCount(0, { timeout: 15_000 })
+        return 'the Guild\'s post page, the firm reserved; nothing posted'
       })
     }
 
@@ -374,14 +382,10 @@ test('firms_surfaces_on_a_phone @phone-only', async ({ page, context, steps, api
         await expect.poll(() => imageLoaded(page, `[data-testid="fl-logo-${f.slug}"] img`), { timeout: 15_000 }).toBe(true)
         await card.locator(`[data-testid="fl-bounty-${f.slug}"]`).tap()
         expect(await routerArrives(page, '/guild'), 'a press in the desktop console stays there').toBe('/guild')
-        expect(decodeURIComponent(page.url()), 'the firm rides the door').toContain(`for_org=${f.id}`)
-        const dialog = page.getByRole('dialog', { name: /post a task/i })
-        await expect(dialog).toBeVisible()
-        await expect(dialog.locator('[data-testid="gld-post-fororg"]'), 'the bounty is reserved for the firm').toBeVisible()
-        await expect(dialog.locator('#gld-post-name')).toHaveValue(`For ${f.name}: `)
-        await dialog.getByRole('button', { name: /cancel/i }).tap()
-        await expect(dialog).toHaveCount(0)
-        return 'the Guild board in the desktop console, the firm reserved; nothing posted'
+        await firmReachesThePostPage(page, f)
+        await page.locator('[data-testid="gp-cancel"]').tap()
+        await expect(page.locator('[data-testid="gp-root"]'), 'Cancel leaves the post page').toHaveCount(0, { timeout: 15_000 })
+        return 'the Guild\'s post page in the desktop console, the firm reserved; nothing posted'
       })
 
       await steps.run('the-bounty-door-on-explore-opens-pockets-sheet', 'ui:developer', async () => {

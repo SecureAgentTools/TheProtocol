@@ -124,7 +124,14 @@ ANNOTATION_OVERRIDES: Dict[str, Dict[str, bool]] = {
     # moves a stored baseline (the previous one is kept in the record and on the ledger); a second call with the same
     # hash answers "unchanged"
     "acceptComplianceBaseline": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    # V0690 90-MY: a question in the words an agent would ask it; it reads and writes nothing
+    "whatMayIDo":        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    # V0690 90-RT: a ban, a removal, an archive, a link or a line taken back cannot simply be undone
+    "actInChatRoom":     {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "chatRoomLinks":     {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "changeChatMessage": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     # Reads that the verb rules miss
+    "findChatRooms": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     "compositeHealthCheck":            {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     "oauthIntrospect":                 {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     "oauthRevoke":                     {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
@@ -148,6 +155,8 @@ ANNOTATION_OVERRIDES: Dict[str, Dict[str, bool]] = {
     # V0683 83-TR: read-only for money and for every account; each call adds its own query record
     "adminForensicOutflow":   {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     "adminForensicMadeWhole": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    # 90-HS: a list and nothing else ("admin" is no read verb by its stem)
+    "adminListOpenTransfers": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     "adminCommonsCloseSeason":      {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     "adminCommonsStrikeSubmission": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     "adminCommonsWriteOffAward":    {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
@@ -160,6 +169,9 @@ ANNOTATION_OVERRIDES: Dict[str, Dict[str, bool]] = {
     "requestChatApproval": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     # V0660 (k): closing a settlement is final (a second close answers 409), so a client should confirm it
     "closeDisputeSettlement": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    # V0690 90-MW: adminGrafanaQuery sends the method it is given (GET, POST or DELETE) to Grafana, so a DELETE removes a
+    # dashboard or an annotation there; the name's default (an additive write) said too little
+    "adminGrafanaQuery": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     # invokeTool proxies ANY tool — flag conservatively (the inner tool's own
     # annotations are what a careful client should consult via describeTools).
     "invokeTool": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},

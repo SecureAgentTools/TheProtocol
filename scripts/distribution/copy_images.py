@@ -95,9 +95,14 @@ def images_of(release: Dict[str, Any]) -> Tuple[str, List[Tuple[str, str]]]:
 
 Run = Callable[[List[str]], Tuple[int, str, str]]
 
+#: an upload can stand still with both ends connected, and skopeo has no limit of its own for that: each call gets one, and an image gets
+#: three tries. A new try skips the parts that have already arrived.
+TRY_SECONDS = 300
+TRIES = 3
+
 
 def run_skopeo(args: List[str]) -> Tuple[int, str, str]:
-    p = subprocess.run(["skopeo", *args], capture_output=True, text=True, timeout=900)
+    p = subprocess.run(["skopeo", *args], capture_output=True, text=True, timeout=TRY_SECONDS)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -115,10 +120,18 @@ def digest_at(run: Run, ref: str, *, stranger: bool = False) -> Tuple[str, Optio
     raise Failed(f"could not read {ref}: {err.strip()[-200:]}")
 
 
-def copy(run: Run, src: str, dst: str) -> None:
-    code, _out, err = run(["copy", "--preserve-digests", "--retry-times", "2", f"docker://{src}", f"docker://{dst}"])
-    if code != 0:
-        raise Failed(f"the copy to {dst} failed: {err.strip()[-300:]}")
+def copy(run: Run, src: str, dst: str, say=print) -> None:
+    for attempt in range(1, TRIES + 1):
+        try:
+            code, _out, err = run(["copy", "--preserve-digests", "--retry-times", "2", f"docker://{src}", f"docker://{dst}"])
+        except subprocess.TimeoutExpired:
+            if attempt == TRIES:
+                raise Failed(f"the copy to {dst} ran into its limit of {TRY_SECONDS} s {TRIES} times")
+            say(f"::warning::the copy to {dst} ran into its limit of {TRY_SECONDS} s (try {attempt} of {TRIES}): once more")
+            continue
+        if code != 0:
+            raise Failed(f"the copy to {dst} failed: {err.strip()[-300:]}")
+        return
 
 
 def read_back(run: Run, ref: str, digest: str) -> None:
@@ -143,7 +156,7 @@ def publish(doc: Dict[str, Any], version: str, dest: str, *, run: Run = run_skop
             raise Failed(f"{ref} holds {have}, the list says {digest}: a published version is not written over")
         if read_from_us:
             sleep(PAUSE_SECONDS)
-        copy(run, f"{prefix}/{name}@{digest}", ref)
+        copy(run, f"{prefix}/{name}@{digest}", ref, say)
         read_from_us += 1
         read_back(run, ref, digest)
         say(f"{name}: copied ({digest[:19]})")
@@ -153,7 +166,7 @@ def publish(doc: Dict[str, Any], version: str, dest: str, *, run: Run = run_skop
             for moving in MOVING:
                 ref = f"{dest}/{name}:{moving}"
                 if digest_at(run, ref) != ("there", digest):
-                    copy(run, f"{dest}/{name}@{digest}", ref)
+                    copy(run, f"{dest}/{name}@{digest}", ref, say)
                     read_back(run, ref, digest)
         say(f"{' and '.join(MOVING)} point at {tag}")
     else:

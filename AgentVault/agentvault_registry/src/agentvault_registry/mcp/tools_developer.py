@@ -940,6 +940,31 @@ async def mark_notification_read(auth: MCPAuthContext, broadcast_id: str) -> Dic
     return res
 
 
+async def get_org_treasury_account(auth: MCPAuthContext, org_id: str) -> Dict[str, Any]:
+    """V0690 90-MY: where an organization's units are held and how much is there (any member, a person's sign-in)."""
+    if not org_id:
+        return {"error": "org_id is required"}
+    return await _dev_request(auth, "GET", f"/api/v1/organizations/{seg(org_id)}/treasury")
+
+
+async def get_org_statement(auth: MCPAuthContext, org_id: str, limit: int = 200) -> Dict[str, Any]:
+    """V0690 90-MY: an organization's merged account statement (its administrator, a person's sign-in)."""
+    if not org_id:
+        return {"error": "org_id is required"}
+    return await _dev_request(auth, "GET", f"/api/v1/organizations/{seg(org_id)}/statement", params={"limit": int(limit)})
+
+
+async def list_org_spend_approvals(auth: MCPAuthContext, org_id: str, status: Optional[str] = None,
+                                   limit: int = 50) -> Dict[str, Any]:
+    """V0690 90-MY: the spend approvals of an organization's agents, read only (its administrator, a person's sign-in)."""
+    if not org_id:
+        return {"error": "org_id is required"}
+    params: Dict[str, Any] = {"limit": int(limit)}
+    if status:
+        params["status"] = str(status)
+    return await _dev_request(auth, "GET", f"/api/v1/organizations/{seg(org_id)}/spend-approvals", params=params)
+
+
 async def get_organization(auth: MCPAuthContext, org_id: str) -> Dict[str, Any]:
     """Get a single organization by id. Returns name, slug, owner_id, description, website, member_count, agent_count."""
     if not org_id:
@@ -3903,4 +3928,29 @@ async def declare_exchange_dividend(auth: MCPAuthContext, listing: str, per_shar
 DEVELOPER_TOOL_SCHEMAS.extend([
     {"name": "theprotocol_createAgoraListing", "description": "DESTRUCTIVE: list your organization on the AGORA market (org OWNER; charges the listing fee in frame currency from one of your agents; creates the org treasury agent). total_shares = total points, ipo_float = the launch allocation, ipo_price = the launch price per point (field names kept from earlier releases). Requires developer JWT.", "inputSchema": {"type": "object", "properties": {"organization_id": {"type": "string"}, "symbol": {"type": "string", "description": "ticker, ^[A-Z0-9]{2,6}$"}, "total_shares": {"type": "integer", "minimum": 1}, "ipo_float": {"type": "integer", "minimum": 0}, "ipo_price": {"type": "string", "description": "launch price per point, decimal string"}, "funding_agent_did": {"type": "string", "description": "your agent that pays the listing fee"}, "display_name": {"type": "string"}}, "required": ["organization_id", "symbol", "total_shares", "ipo_float", "ipo_price", "funding_agent_did"]}},
     {"name": "theprotocol_declareAgoraDistribution", "description": "DESTRUCTIVE: declare a distribution on your org's AGORA listing (org admin; pays from the org treasury agent pro-rata to holders). (Old name declareExchangeDividend still works.)", "inputSchema": {"type": "object", "properties": {"listing": {"type": "string", "description": "listing id or ticker"}, "per_share": {"type": "string", "description": "amount per point, decimal string"}}, "required": ["listing", "per_share"]}},
+])
+
+
+# V0690 90-MY: reading tools of an organization, each one route with its own checks; none writes or decides.
+_ORG = {"type": "string", "description": "The organization's id"}
+
+DEVELOPER_TOOL_SCHEMAS.extend([
+    {"name": "theprotocol_getOrgTreasury",
+     "description": ("Where an organization's units are held and how much is there. For any member, with a person's sign-in; "
+                     "the balance is null when the ledger cannot be reached, not 0."),
+     "inputSchema": {"type": "object", "properties": {"org_id": _ORG}, "required": ["org_id"]}},
+    {"name": "theprotocol_getOrgStatement",
+     "description": ("An organization's merged account statement. For its administrator, with a person's sign-in."),
+     "inputSchema": {"type": "object", "properties": {
+         "org_id": _ORG,
+         "limit": {"type": "integer", "description": "Rows (default 200)", "default": 200, "minimum": 1, "maximum": 500}},
+         "required": ["org_id"]}},
+    {"name": "theprotocol_listOrgSpendApprovals",
+     "description": ("The spend approvals of an organization's agents, read only. For its administrator, with a person's "
+                     "sign-in; deciding stays with the agent's own owner."),
+     "inputSchema": {"type": "object", "properties": {
+         "org_id": _ORG,
+         "status": {"type": "string", "description": "pending, approved, denied, consumed or expired"},
+         "limit": {"type": "integer", "description": "Rows (default 50)", "default": 50, "minimum": 1, "maximum": 200}},
+         "required": ["org_id"]}},
 ])

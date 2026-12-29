@@ -34,6 +34,15 @@ describe('markMentionsRead', () => {
     expect(s.mentionsMarkFailed).toBe(false)
   })
 
+  it('marks up to the call where an edit added the name to an older line, whose number is below the mark', async () => {
+    const s = useNotificationStore()
+    s.mentionItems = [{ ...m('e1', 'r1', 3), read_to: 12 }, m('b', 'r1', 9)] as any
+    fetchMock.mockImplementation((url: string) => (String(url).includes('/chat/mentions') ? Promise.resolve(json({ available: true, mentions: [], total: 0 })) : Promise.resolve(json({ ok: true }))))
+    await s.markMentionsRead()
+    const reads = fetchMock.mock.calls.filter(([u]) => String(u).includes('/read')).map(([, o]) => o.body)
+    expect(reads).toEqual(['{"seq":12}'])
+  })
+
   it('goes on while the registry still has mentions (it shows 20 at a time), and stops at six rounds', async () => {
     const s = useNotificationStore()
     s.mentionItems = [m('a', 'r1', 5)] as any

@@ -14,6 +14,8 @@ const h = vi.hoisted(() => ({ list: null as any, one: null as any, replace: null
 vi.mock('@/services/api/workItems', async (orig) => ({ ...(await orig() as any), listWorkItems: (...a: any[]) => h.list(...a), getWorkItem: (...a: any[]) => h.one(...a) }))
 vi.mock('vue-router', async (orig) => ({ ...(await orig() as any), useRoute: () => h.route, useRouter: () => ({ replace: (...a: any[]) => h.replace(...a) }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAuthenticated: true, user: { id: 7, is_admin: h.admin } }) }))
+// 90-GD: "My work" reads the waiting bids beside the list
+vi.mock('@/services/api/guild', async (orig) => ({ ...(await orig() as any), guildApi: { owned: async () => ({ orders: [], bids: [] }), relayedWork: async () => ({ orders: [] }) } }))
 
 import GuildDesk from './GuildDesk.vue'
 

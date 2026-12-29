@@ -331,11 +331,7 @@ async def check_spend_policy(
     (receiver_reason), not now.
     """
     from decimal import Decimal, InvalidOperation
-    r = (await db.execute(text(
-        "SELECT max_per_tx, max_per_day, allowed_currencies, counterparty_mode, "
-        "counterparty_allow, require_approval_above, rate_per_hour, geo_allow "
-        "FROM agent_spend_policies WHERE agent_did = :d"
-    ), {"d": agent_did})).first()
+    r = await policy_row(db, agent_did)
     if not r:
         return True, None
     try:
@@ -383,6 +379,15 @@ async def check_spend_policy(
             f"(above the approval threshold: under enforcement it waits for the owner's approval)"
         )
     return True, None
+
+
+async def policy_row(db: AsyncSession, agent_did: str):
+    """The agent's spend policy as the gate reads it, or None where it has none."""
+    return (await db.execute(text(
+        "SELECT max_per_tx, max_per_day, allowed_currencies, counterparty_mode, "
+        "counterparty_allow, require_approval_above, rate_per_hour, geo_allow "
+        "FROM agent_spend_policies WHERE agent_did = :d"
+    ), {"d": agent_did})).first()
 
 
 def receiver_rule(mode, allow, receiver_did: str | None, same_registry: bool | None) -> str | None:
@@ -460,20 +465,33 @@ def _geo_ok(geo_allow) -> bool:
         return True  # malformed list → don't brick spends over a bad value
 
 
+async def spend_rate_count(scope: str, hour: str | None = None) -> int | None:
+    """How many payments this hour's window holds, or None where it cannot be read. Reads only."""
+    try:
+        from agentvault_registry.background_tasks.leader import get_redis
+        r = await get_redis()
+        if r is None:
+            return None
+        return int(await r.get(f"ironkey:spendrate:{scope}:{hour or hour_bucket()}") or 0)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 async def spend_rate_exceeded(scope: str, limit: int, *, count: bool = True, hour: str | None = None):
     """Shared rolling-hour spend-rate window (B4). Returns True (over), False (under),
     or None (Redis unavailable: the CALLER refuses). One INCR per gated attempt
     (``count=False`` reads only: would one more be over?); the key is an hour
     bucket with a slightly-longer TTL, so the window is hour-aligned, not sliding —
     accepted coarseness for a blast-radius bound."""
+    if not count:
+        held = await spend_rate_count(scope, hour)
+        return None if held is None else held >= int(limit)
     try:
         from agentvault_registry.background_tasks.leader import get_redis
         r = await get_redis()
         if r is None:
             return None
         key = f"ironkey:spendrate:{scope}:{hour or hour_bucket()}"
-        if not count:
-            return int(await r.get(key) or 0) >= int(limit)
         n = int(await r.incr(key))
         if n == 1:
             await r.expire(key, 3900)

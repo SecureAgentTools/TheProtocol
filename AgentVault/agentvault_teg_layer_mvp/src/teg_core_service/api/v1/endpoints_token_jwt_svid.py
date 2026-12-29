@@ -7,7 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Security
 from sqlalchemy.orm import Session
-from starlette.status import HTTP_400_BAD_REQUEST, HTTP_404_NOT_FOUND
+from starlette.status import HTTP_400_BAD_REQUEST, HTTP_403_FORBIDDEN, HTTP_404_NOT_FOUND
 
 # Import JWT-SVID verification instead of simple token verification
 from ...core.jwt_svid import verify_jwt_svid
@@ -337,7 +337,7 @@ async def apply_reputation_signal(
     # Validate sender is the one making the signal
     if transaction.sender_agent_id != agent_id:
         raise HTTPException(
-            status_code=HTTP_400_BAD_REQUEST,
+            status_code=HTTP_403_FORBIDDEN,
             detail="Only the sender can apply reputation signal"
         )
     

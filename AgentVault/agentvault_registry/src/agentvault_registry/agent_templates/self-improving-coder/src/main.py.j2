@@ -86,7 +86,7 @@ class Forge:
             return None
         r = self.http.post(f"{API}/agents/bundles/{MY_BUNDLE_ID}/fork",
                            json={"royalty_bps": ROYALTY_BPS}, headers=self._h())
-        return (r.json() or {}).get("bundle_id") if r.status_code == 200 else None
+        return (r.json() or {}).get("forked_bundle_id") if r.status_code == 200 else None
 
     # ── 4. SPAWN a bounded variant (birth token = least privilege) ──────────
     def spawn_variant(self, generation: int) -> Optional[dict]:

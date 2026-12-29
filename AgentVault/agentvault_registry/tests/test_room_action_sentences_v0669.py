@@ -21,7 +21,7 @@ from agentvault_registry.services import chat_service as cs
 from tests._sqlite_db import sqlite_db
 
 ACTIONS = tuple(rooms.ROOM_ACTIONS) + ("join",)
-NEEDS_TARGET = {"invite", "mute", "unmute", "remove", "ban", "accept", "moderator", "unmoderator", "join"}
+NEEDS_TARGET = {"invite", "mute", "unmute", "remove", "ban", "accept", "moderator", "unmoderator", "offer_owner", "join"}
 VAGUE = "performed a room action"
 DID = "did:theprotocol:eu.theprotocol.cloud:8db7b75e-6d87-4a1e-b530-42effe5787ab"
 

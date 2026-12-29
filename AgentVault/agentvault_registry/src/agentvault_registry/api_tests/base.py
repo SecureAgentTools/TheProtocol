@@ -287,6 +287,8 @@ _NOT_FOR_A_SWEEP = {
     ("POST", "/auth/push-login/{approval_id}/approve"): ("for_a_person", "approves a sign-in with a phone's biometric"),
     ("POST", "/auth/push-login/{approval_id}/approve-direct"): ("for_a_person", "approves a sign-in with a biometric "
                                                                                 "assertion"),
+    ("POST", "/auth/push-login/{approval_id}/deny-direct"): ("for_a_person", "refuses a sign-in with a biometric "
+                                                                             "assertion"),
     ("POST", "/phone/sessions"): ("for_a_person", "starts a phone session (phone.use is platform-reserved)"),
     ("POST", "/phone/sessions/{sid}/act"): ("for_a_person", "performs a metered action in a live phone session"),
     # §SUITES1018 batch 7, the V0625 sweep (2026-10-19): 33 rows had read PASS on the 422 their contract sent itself

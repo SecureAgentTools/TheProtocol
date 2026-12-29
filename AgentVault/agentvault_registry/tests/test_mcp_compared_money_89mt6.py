@@ -3,6 +3,7 @@ row red. The stand-in writes its events one tick late, as the real event store d
 organization's tools only to their owner's token."""
 import asyncio
 import json
+import re
 from decimal import Decimal
 from types import SimpleNamespace
 from urllib.parse import unquote
@@ -98,8 +99,12 @@ class Target:
             return ok({"amount": "50.0000000000"})
         if endpoint == "/api/v1/contracts/v2":
             cid = self.next("ctr_")
-            self.contracts[cid] = {"client": self.agent_jwts[jwt], "provider": body["provider_did"], "total": D(body["total_amount"])}
+            self.contracts[cid] = {"client": self.agent_jwts[jwt], "provider": body["provider_did"], "total": D(body["total_amount"]),
+                                   "status": "offered", "step": "pending"}
             return ok({"id": cid})
+        if method == "GET" and endpoint.startswith("/api/v1/contracts/v2/ctr_"):
+            c = self.contracts[endpoint.split("/")[-1]]
+            return ok({"status": c["status"], "provider_did": c["provider"], "milestones": [{"seq": 1, "status": c["step"]}]})
         if endpoint.endswith("/cancel"):
             return ok({})
         if "/organizations/" in endpoint and endpoint.endswith("/treasury"):
@@ -116,7 +121,10 @@ class Target:
     # ── the tools ───────────────────────────────────────────────────────────────────────────────────────────────
     async def rpc(self, tool, args, jwt=None, timeout=30):
         answer = getattr(self, tool.removeprefix("theprotocol_"))(args, jwt)
-        return "error" not in answer, answer, "200" if "error" not in answer else "403"
+        if "error" not in answer:
+            return True, answer, "200"
+        status = re.search(r"\bHTTP (\d{3})\b", str(answer["error"]))     # as the rig reads a wrapped status
+        return False, answer, status.group(1) if status else "403"
 
     async def db(self, sql, params, write=False):
         if "a2a_payment_authorizations" in sql:
@@ -148,6 +156,17 @@ class Target:
 
     def guildBid(self, args, jwt):
         o, worker = self.orders[args["order_id"]], self.agent_jwts[args["agent_jwt"]]
+        firm = args.get("on_behalf_of_org_id")
+        if firm and worker not in self.orgs[firm]["agents"] and self.lie != "firm_bid_by_stranger":   # _validate_firm_bid
+            if self.lie == "firm_bid_refused_but_held":
+                o["bids"][len(o["bids"]) + 1] = worker
+            if self.lie == "firm_bid_refused_for_state":
+                return {"error": "HTTP 409: Organization has no treasury to be paid into as a firm"}
+            return {"error": "HTTP 403: You are not a member of that organization"}
+        if worker == o["poster"] and self.lie != "bid_by_poster":
+            if self.lie == "bid_refused_but_held":
+                self.move(worker, TREASURY, o["stake"])
+            return {"error": "Cannot bid on your own task"}
         self.move(worker, TREASURY, o["stake"])
         bid = len(o["bids"]) + 1
         o["bids"][bid] = worker
@@ -166,13 +185,35 @@ class Target:
         return {"status": "awarded"}
 
     def guildAward(self, args, jwt):
+        o, who = self.orders[args["order_id"]], self.agent_jwts[args["agent_jwt"]]
+        if who != o["poster"] and self.lie == "award_refused_but_awarded":
+            o["status"] = "awarded"
+        if who != o["poster"] and self.lie != "award_by_bidder":
+            if self.lie == "award_refused_for_state":
+                return {"error": "HTTP 409: Order is open"}
+            return {"error": "Only the poster can award"}
+        if who != o["poster"] and o["status"] == "open":
+            o["status"] = "awarded" if self.lie == "award_by_bidder" else o["status"]
+            return {"status": "awarded"}
         return self._award(args, "award")
 
     def guildGetOrder(self, args, jwt):
-        return {"order": {"status": self.orders[args["order_id"]]["status"], "fee_bps": 250}}
+        o = self.orders[args["order_id"]]
+        return {"order": {"status": o["status"], "fee_bps": 250, "announce_conversation_id": o.get("room")},
+                "bids": [{"bidder_did": w} for w in o["bids"].values()]}
 
     def guildSubmitWork(self, args, jwt):
-        return {"status": "delivered"}
+        o, who = self.orders[args["order_id"]], self.agent_jwts[args["agent_jwt"]]
+        if who != o.get("winner"):
+            if self.lie == "submit_by_loser":
+                return {"status": "submitted"}
+            if self.lie == "submit_refused_but_kept":
+                o["status"] = "submitted"
+            return {"error": "Only the awarded worker can submit"}
+        if o["status"] not in ("awarded", "submitted"):
+            return {"error": "not awarded"}
+        o["status"] = "awarded" if self.lie == "submit_keeps_awarded" and "org_agent" not in o else "submitted"
+        return {"status": "submitted"}
 
     def guildCancelOrder(self, args, jwt):
         return {"status": "cancelled"}
@@ -182,7 +223,7 @@ class Target:
         if who != o["poster"] and self.lie == "verify_by_worker_says_done":
             return {"status": "settled"}
         if who != o["poster"] and self.lie != "verify_by_worker":
-            return {"error": "only the poster verifies"}
+            return {"error": "Only the poster can verify"}
         if o["status"] == "settled" and self.lie != "verify_twice_pays":
             return {"error": "already settled"}
         o["status"] = "settled"
@@ -194,49 +235,120 @@ class Target:
 
     def createOrganization(self, args, jwt):
         org = self.next("org")
-        self.orgs[org] = {"owner": jwt, "purse": "did:x:org-purse-" + org}
+        self.orgs[org] = {"owner": jwt, "purse": "did:x:org-purse-" + org, "agents": set()}
         return {"id": org}
 
     def assignAgentToOrg(self, args, jwt):
         if self.orgs[args["org_id"]]["owner"] != jwt or self.owner_of[args["agent_did"]] != jwt:
             return {"error": "not yours"}
+        self.orgs[args["org_id"]]["agents"].add(args["agent_did"])
         return {"ok": True}
 
     def guildOrgPost(self, args, jwt):
         if self.orgs[args["org_id"]]["owner"] != jwt:
             return {"error": "not yours"}
-        return self._order(self.orgs[args["org_id"]]["purse"], args["bounty"], args["stake_required"])
+        org = self.orgs[args["org_id"]]
+        if self.agent_jwts[args["agent_jwt"]] not in org["agents"] and self.lie != "org_post_by_worker":
+            if self.lie == "org_post_refused_but_held":
+                self._order(org["purse"], args["bounty"], args["stake_required"])
+            return {"error": "only the organization's own agents commission for it"}
+        made = self._order(self.orgs[args["org_id"]]["purse"], args["bounty"], args["stake_required"])
+        self.orders[made["order_id"]]["org_agent"] = self.agent_jwts[args["agent_jwt"]]
+        return made
+
+    def sendChatMessage(self, args, jwt):
+        self.rooms = getattr(self, "rooms", 0) + 1
+        return {"conversation_id": f"conv-{self.rooms}"}
+
+    def guildOrgSetRoom(self, args, jwt):
+        o = self.orders[args["order_id"]]
+        if self.agent_jwts[args["agent_jwt"]] != o["org_agent"] and self.lie != "org_room_by_worker":
+            if self.lie == "org_room_refused_but_named":
+                o["room"] = args["room_id"]
+            return {"error": "only the organization's own agents commission for it"}
+        if self.lie != "org_room_not_named":
+            o["room"] = args["room_id"]
+        return {"order_id": args["order_id"], "room_id": args["room_id"]}
+
+    def guildOrgCancel(self, args, jwt):
+        o = self.orders[args["order_id"]]
+        o["status"] = "cancelled"
+        self.move(TREASURY, o["poster"], o["bounty"])
+        return {"status": "cancelled"}
 
     def guildOrgAward(self, args, jwt):
         if self.orgs[args["org_id"]]["owner"] != jwt:
             return {"error": "not yours"}
+        o = self.orders[args["order_id"]]
+        if self.agent_jwts[args["agent_jwt"]] != o["org_agent"]:
+            if self.lie != "org_award_by_bidder":
+                return {"error": "only the organization's own agents commission for it"}
+            self.pay(o["bids"][1], o["stake"])           # the bidder's award hands the other bidder's stake back
+            o["status"] = "awarded"
+            return {"status": "awarded"}
         if self.lie == "org_award_moves_purse" and self.orders[args["order_id"]]["status"] == "open":
             self.move(self.orgs[args["org_id"]]["purse"], TREASURY, "0.5")
         return self._award(args, "org_award")
 
     def guildOrgVerify(self, args, jwt):
+        o, who = self.orders[args["order_id"]], self.agent_jwts[args["agent_jwt"]]
+        if who != o["org_agent"] and self.lie == "org_verify_refused_but_paid":
+            self.pay(o["winner"], o["stake"])
+        if who != o["org_agent"] and self.lie != "org_verify_by_worker":
+            return {"error": "only the organization's own agents commission for it"}
+        if o["status"] != "submitted":
+            return {"error": "not submitted"}
+        o["status"] = "settled"
+        self.pay(o["winner"], o["bounty"] * D("0.975") + o["stake"])
         return {"status": "settled"}
 
     def deleteOrganization(self, args, jwt):
         return {"ok": True}
 
     def acceptContract(self, args, jwt):
-        c = self.contracts[args["contract_id"]]
+        c, who = self.contracts[args["contract_id"]], self.agent_jwts[args["agent_jwt"]]
+        if who != c["provider"]:
+            if self.lie == "accept_refused_but_kept":
+                c["provider"] = who
+            if self.lie != "accept_by_stranger":
+                if self.lie == "accept_refused_for_bond":
+                    return {"error": "HTTP 403: the provider holds no reputation bond"}
+                return {"error": "This offer names a different provider"}
+            c["provider"] = who
+        if c["status"] != "offered":
+            return {"error": "not offered"}
         self.move(c["client"], TREASURY, c["total"], event=False)          # escrow: the ledger moves it, no transfer event
-        return {"status": "accepted"}
+        c["status"] = "offered" if self.lie == "accept_not_agreed" else "agreed"
+        return {"status": "agreed"}
+
+    def _deliver(self, args, kind):
+        c, who = self.contracts[args["contract_id"]], self.agent_jwts[args["agent_jwt"]]
+        if who != c["provider"]:
+            if self.lie == kind + "_refused_but_kept":
+                c["step"] = "submitted"
+            if self.lie != kind + "_by_client":
+                return {"error": "Only the provider can submit"}
+            c["step"] = "submitted"
+            return {"status": "submitted"}
+        if c["step"] != "pending":
+            return {"error": "Milestone is no longer pending"}
+        c["step"] = "pending" if self.lie == kind + "_stays_pending" else "submitted"
+        return {"status": "submitted"}
 
     def submitContractWork(self, args, jwt):
-        return {"status": "PENDING_MERGE"}
+        return self._deliver(args, "deliver")
 
     def submitContractMilestone(self, args, jwt):
-        return {"status": "submitted"}
+        return self._deliver(args, "step")
 
     def _release(self, args, kind):
         c, who = self.contracts[args["contract_id"]], self.agent_jwts[args["agent_jwt"]]
         if who != c["client"] and self.lie == kind + "_by_provider_says_done":
             return {"status": "released"}
         if who != c["client"] and self.lie != kind + "_by_provider":
-            return {"error": "only the client releases"}
+            if self.lie == kind + "_refused_for_state":
+                return {"error": "HTTP 409: Milestone is not submitted"}
+            return {"error": "HTTP 403: Only the client can release"}
         if args["contract_id"] in self.released and self.lie != kind + "_twice":
             return {"error": "already released"}
         self.released.append(args["contract_id"])
@@ -276,7 +388,8 @@ class Target:
         who = self.agent_jwts[args["agent_jwt"]]
         if who not in self.bonded or self.lie == "bond_twice":
             self.bonded.add(who)
-            self.move(who, TREASURY, args["amount"], event=self.lie != "bond_no_event")
+            # a treasury receive: the ledger records no TokensTransferred for it (its event policy, emit_from_teg=false)
+            self.move(who, TREASURY, args["amount"], event=self.lie == "bond_records_a_transfer")
         return {"reputation_bond": {"status": "locked"}}
 
     def purchaseWorkflowTemplate(self, args, jwt):
@@ -284,7 +397,7 @@ class Target:
         if buyer not in self.bought or self.lie == "buy_twice":
             self.bought.add(buyer)
             price = D(mine.PRICE)
-            self.move(buyer, TREASURY, price)
+            self.move(buyer, TREASURY, price, event=self.lie == "buy_records_a_transfer")   # a treasury receive, as above
             self.pay(self.seller, price - D("0.01") if self.lie == "buy_seller_short" else price)
         return {"ok": True}
 
@@ -365,18 +478,57 @@ def test_an_honest_target_is_green_on_all_nine(monkeypatch):
     ("verify_short", mine.VERIFY), ("verify_keeps_stake", mine.VERIFY), ("verify_by_worker", mine.VERIFY),
     ("verify_twice_pays", mine.VERIFY), ("verify_by_worker_says_done", mine.VERIFY),
     ("org_award_no_refund", mine.ORG_AWARD), ("org_award_moves_purse", mine.ORG_AWARD), ("org_award_twice", mine.ORG_AWARD),
+    ("submit_by_loser", mine.SUBMIT), ("submit_refused_but_kept", mine.SUBMIT), ("submit_keeps_awarded", mine.SUBMIT),
+    ("org_verify_by_worker", mine.ORG_VERIFY), ("bid_refused_but_held", mine.BID), ("org_post_refused_but_held", mine.ORG_POST),
+    ("org_room_by_worker", mine.ORG_ROOM), ("org_room_refused_but_named", mine.ORG_ROOM), ("org_room_not_named", mine.ORG_ROOM),
+    ("accept_not_agreed", mine.ACCEPT), ("deliver_stays_pending", mine.DELIVER),
+    ("step_stays_pending", mine.DELIVER_STEP), ("org_verify_refused_but_paid", mine.ORG_VERIFY),
     ("approve_pays_gross", mine.APPROVE), ("approve_by_provider", mine.APPROVE), ("approve_twice", mine.APPROVE),
     ("approve_by_provider_says_done", mine.APPROVE), ("release_by_provider_says_done", mine.RELEASE),
     ("release_pays_gross", mine.RELEASE), ("release_by_provider", mine.RELEASE), ("release_twice", mine.RELEASE),
     ("authorize_moves", mine.AUTHORIZE), ("authorize_two_rows", mine.AUTHORIZE), ("authorize_over", mine.AUTHORIZE),
     ("authorize_writes_twice", mine.AUTHORIZE), ("authorize_row_of_another", mine.AUTHORIZE), ("authorize_replay_second_row", mine.AUTHORIZE),
-    ("bond_no_event", mine.BOND), ("bond_twice", mine.BOND),
-    ("buy_seller_short", mine.BUY), ("buy_twice", mine.BUY),
+    ("bond_records_a_transfer", mine.BOND), ("bond_twice", mine.BOND),
+    ("buy_seller_short", mine.BUY), ("buy_twice", mine.BUY), ("buy_records_a_transfer", mine.BUY),
     ("cross_no_event", mine.CROSS), ("cross_wrong_amount", mine.CROSS), ("cross_unknown_ok", mine.CROSS), ("cross_takes_more", mine.CROSS),
 ])
 def test_each_wrong_move_turns_its_own_row_red(lie, tool, monkeypatch):
     outcomes = run(Target(lie), monkeypatch)
     assert red(outcomes) == {tool}, {t: row(outcomes, t).get("fail_reason") for t in red(outcomes)}
+
+
+@pytest.mark.parametrize("lie, tool, after", [
+    ("award_by_bidder", mine.AWARD, {mine.SUBMIT, mine.VERIFY}), ("org_post_by_worker", mine.ORG_POST, {mine.ORG_ROOM, mine.ORG_AWARD, mine.ORG_VERIFY}), ("bid_by_poster", mine.BID, {mine.AWARD, mine.SUBMIT, mine.VERIFY}),
+    ("firm_bid_by_stranger", mine.BID, {mine.AWARD, mine.SUBMIT, mine.VERIFY}),
+    ("firm_bid_refused_but_held", mine.BID, {mine.AWARD, mine.SUBMIT, mine.VERIFY}), ("org_award_by_bidder", mine.ORG_AWARD, {mine.ORG_VERIFY}),
+    ("accept_by_stranger", mine.ACCEPT, {mine.APPROVE, mine.DELIVER}), ("deliver_by_client", mine.DELIVER, {mine.APPROVE}),
+    ("step_by_client", mine.DELIVER_STEP, {mine.RELEASE}), ("award_refused_but_awarded", mine.AWARD, {mine.SUBMIT, mine.VERIFY}),
+    ("accept_refused_but_kept", mine.ACCEPT, {mine.APPROVE, mine.DELIVER}),
+    ("deliver_refused_but_kept", mine.DELIVER, {mine.APPROVE}),
+])
+def test_a_wrong_caller_who_gets_through_turns_its_row_red_and_ends_the_way(lie, tool, after, monkeypatch):
+    """90-MZ: what somebody without the right took (an order, an offer, a delivery) is not carried on by the run: the rows
+    after it say not measured."""
+    outcomes = run(Target(lie), monkeypatch)
+    assert {t for t in mine.MONEY_TOOLS if row(outcomes, t).get("fail_reason")} == {tool}, \
+        {t: row(outcomes, t).get("fail_reason") for t in red(outcomes)}
+    assert red(outcomes) - {tool} == unmeasured(outcomes) == after
+    if "refused_but" in lie:           # answered as refused and changed all the same: the read right after the refusal says so
+        assert "the refused" in row(outcomes, tool)["fail_reason"], row(outcomes, tool)["fail_reason"]
+
+
+@pytest.mark.parametrize("lie, tool, says", [
+    ("award_refused_for_state", mine.AWARD, "refused, but not for who asked (HTTP 409: "),
+    ("release_refused_for_state", mine.RELEASE, "refused, but not for who asked (HTTP 409: "),
+    ("firm_bid_refused_for_state", mine.BID, "refused, but not for who asked (HTTP 409: "),
+    ("accept_refused_for_bond", mine.ACCEPT, "refused, but not for who asked (HTTP 403: "),
+])
+def test_a_refusal_for_another_reason_than_who_asked_is_red(lie, tool, says, monkeypatch):
+    """90-MZ: refused for the order's state, or by a gate ahead of the door's own check (the bond), says nothing about who
+    asked: the row is red, and the right one's step goes on."""
+    outcomes = run(Target(lie), monkeypatch)
+    assert red(outcomes) == {tool}, {t: row(outcomes, t).get("fail_reason") for t in red(outcomes)}
+    assert says in row(outcomes, tool)["fail_reason"], row(outcomes, tool)["fail_reason"]
 
 
 def test_what_changes_something_for_good_runs_only_on_a_torn_down_target(monkeypatch):
@@ -445,7 +597,12 @@ def test_a_crash_where_a_second_press_or_a_wrong_caller_is_claimed_leaves_that_r
     seen = crashed(monkeypatch, -1, CRASHES[how])
     run(Target(), monkeypatch)
     claims = list(seen)         # an award twice for each kind of poster, a worker and a provider asking for their own pay,
-    assert len(claims) == 12, claims        # and every second press: verify, approve, release, authorize (and over), buy, deposit
+    assert len(claims) == 23, claims        # and every second press: verify, approve, release, authorize (and over), buy, deposit;
+    #                                         90-MZ: a bidder's award for each kind of poster, a delivery by the bidder who lost, the
+    #                                         worker's verification of the organization's order, a stranger's acceptance, the
+    #                                         client's delivery on each contract, the poster's bid on its own order, a
+    #                                         worker's post for the organization, a worker's bid in an organization's name,
+    #                                         a worker naming the organization's order's room
     for at in range(len(claims)):
         monkeypatch.setattr(writes._Run, "asked", honest)
         crashed(monkeypatch, at, CRASHES[how])

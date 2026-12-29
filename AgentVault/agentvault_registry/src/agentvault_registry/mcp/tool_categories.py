@@ -96,7 +96,7 @@ PUBLIC_OVERLAY_BUCKETS: Dict[str, Tuple[str, FrozenSet[str]]] = {
             "getGovernanceProposals", "castVote", "getMyVotingPower",
             # guild loop
             "guildListOrders", "guildGetOrder", "guildBid", "guildMyWork",
-            "guildSubmitWork", "guildVerify", "guildPostOrder", "guildNetworkBoard",
+            "guildSubmitWork", "guildVerify", "guildPostOrder", "guildNetworkBoard", "getGuildNetworkOrder",
             # §POCKETDISC — the hire loop for card-advertised services: find an
             # agent (discoverAgents above), read its card by name, engage it,
             # and move the money over the EXISTING A2A payment rail. Without
@@ -107,6 +107,8 @@ PUBLIC_OVERLAY_BUCKETS: Dict[str, Tuple[str, FrozenSet[str]]] = {
             "getMyPaymentAuthorizations", "getMyContracts", "acceptContract",
             # §OURSTATE-1 — OurChat chat: the phone's conversation surface
             "listConversations", "readThread", "syncChat", "waitForMe", "sendChatMessage", "respondChatRequest",
+            "listChatRoomFiles",
+            "openChatRoom", "joinChatRoom", "findChatRooms", "actInChatRoom",   # V0690 90-RT
             "blockChatPrincipal", "unblockChatPrincipal",
             # V0652 (w): the rest of the phone client's set: read marks, the unread count, a shared text file, and the
             # approval requests (a room's, those waiting on you, one's status and its decision)
@@ -175,6 +177,13 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     # §OURSTATE-1 (2026-08-24) — OurChat chat
     "listConversations": "chat",
     "readThread": "chat",
+    "listChatRoomFiles": "chat",
+    "openChatRoom": "chat",          # V0690 90-RT, the next five too
+    "joinChatRoom": "chat",
+    "findChatRooms": "chat",
+    "actInChatRoom": "chat",
+    "chatRoomLinks": "chat",
+    "changeChatMessage": "chat",
     "syncChat": "chat",              # V0651 (t)
     "waitForMe": "chat",             # V0677 77-LM
     "sendChatMessage": "chat",
@@ -191,6 +200,15 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "getChatUnreadCount": "chat",
     "getChatInbox": "chat",   # V0677 77-L4
     "getChatRoomRoles": "chat",   # V0678 77-L5
+    "whatMayIDo": "wallet",       # V0690 90-MY
+    "listChatPins": "chat",
+    "searchChat": "chat",
+    "getChatRoom": "chat",
+    "listMyOrgRooms": "chat",
+    "getOrgSettings": "organizations",
+    "getOrgTreasury": "organizations",
+    "getOrgStatement": "organizations",
+    "listOrgSpendApprovals": "organizations",
     "listChatApprovals": "chat",
     "listWaitingChatApprovals": "chat",
     "getChatAttachment": "chat",
@@ -481,6 +499,7 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "guildListOrders": "guild",
     "guildMyWork": "guild",
     "guildNetworkBoard": "guild",
+    "getGuildNetworkOrder": "guild",
     "guildPostOrder": "guild",
     "guildSetOrderRoom": "chat",
     "guildOrgPost": "guild",
@@ -958,6 +977,7 @@ ADMIN_TOOL_CATEGORIES: Dict[str, str] = {
     "renewFundsHold": "enforcement-security",
     "releaseFundsHold": "enforcement-security",
     "escalateFundsHold": "enforcement-security",
+    "adminListOpenTransfers": "treasury-economy",       # 90-HS
     "getForensicFindings": "enforcement-security",      # V0683 83-SW
     "setForensicFindingState": "enforcement-security",
     "getSwarmScannerSettings": "enforcement-security",
@@ -1112,7 +1132,8 @@ def _members(*buckets: str) -> FrozenSet[str]:
 
 # A read-only preset is judged by each tool's readOnlyHint (mcp/tool_metadata.derive_annotations), never by its name, with two named overrides: the four Guild
 # reads lack the hint (their names start "guild"), and getPublicShowcaseCall carries it wrongly (it settles a payment from the showcase payer).
-READ_ONLY_OVERRIDES = frozenset({"guildListOrders", "guildGetOrder", "guildMyWork", "guildNetworkBoard"})
+READ_ONLY_OVERRIDES = frozenset({"guildListOrders", "guildGetOrder", "guildMyWork", "guildNetworkBoard", "getGuildNetworkOrder",
+                                 "listChatRoomFiles"})
 NOT_READ_ONLY = frozenset({"getPublicShowcaseCall"})
 READ_ONLY_PRESETS = frozenset({"scout-readonly", "auditor-readonly"})
 

@@ -38,29 +38,27 @@ describe('where the work-items read is switched off', () => {
   })
 })
 
-// V0678 (the console proof's group A): the board's post form is the board's (?post=1: Discovery's hire loop, a firm's bounty door, the
-// agent card's and the track record's doors, the desk's own Post a task). At desktop width the address used to render the desk, which has
-// no such form, so every one of those doors opened nothing.
-describe("an address that asks for the board's post form", () => {
-  it('is the board at any width, and stays the board once asked', async () => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
-    h.route = reactive({ name: 'guild', params: {}, query: { post: '1', for_org: 'org_1' } as Record<string, any>, hash: '' })
-    const w = mount(GuildHome, { global: { stubs } })
-    expect(w.find('[data-testid="stub-board"]').exists()).toBe(true)
-    h.route.query = {}                                              // the board took the form; the address may lose ?post
-    await nextTick()
-    expect(w.find('[data-testid="stub-board"]').exists()).toBe(true)
+// V0678 (the console proof's group A): every "post a task" door names ?post=1 (Discovery's hire loop, a firm's bounty door, the agent
+// card's and the track record's doors). 90-GW: posting is a page of the desk (?view=post, and the older ?post=1), at every width, so none of
+// those doors opens nothing; the page itself reads the title and the organization the address carries.
+describe("an address that asks to post a task", () => {
+  it.each([[{ post: '1', for_org: 'org_1' }], [{ view: 'post' }]])('%o is the desk on a wide window and on a phone', async (query) => {
+    for (const width of [1440, 390]) {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+      h.route = reactive({ name: 'guild', params: {}, query: { ...query } as Record<string, any>, hash: '' })
+      const w = mount(GuildHome, { global: { stubs } })
+      expect(w.find('[data-testid="stub-desk"]').exists(), `at ${width}`).toBe(true)
+      expect(w.find('[data-testid="stub-board"]').exists()).toBe(false)
+    }
   })
-  it('turns the desk into the board when a door names it later', async () => {
-    const w = at(1440, 'guild')
-    expect(w.find('[data-testid="stub-desk"]').exists()).toBe(true)
+  it('turns the phone board into the desk\'s page when a door names it later, and back', async () => {
+    const w = at(390, 'guild')
+    expect(w.find('[data-testid="stub-board"]').exists()).toBe(true)
     h.route.query = { post: '1' }
     await nextTick()
+    expect(w.find('[data-testid="stub-desk"]').exists()).toBe(true)
+    h.route.query = {}
+    await nextTick()
     expect(w.find('[data-testid="stub-board"]').exists()).toBe(true)
-  })
-  it('leaves every other tab the desk', () => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
-    h.route = reactive({ name: 'guild-tab', params: { tab: 'my-orders' }, query: { post: '1' } as Record<string, any>, hash: '' })
-    expect(mount(GuildHome, { global: { stubs } }).find('[data-testid="stub-desk"]').exists()).toBe(true)
   })
 })

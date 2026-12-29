@@ -55,6 +55,7 @@ from prometheus_client import Counter, Histogram
 
 from ..database import get_db_context
 from ..security_oauth.audit_logger import SecurityEventType, security_auditor
+from . import audit_words  # 90-ER: a room's words are never written to the record
 from .audit_sanitizer import cap_details_json, redact_text_shapes, sanitize_args, sanitize_result
 from .binary_answers import CONTENT_KEY  # §MCPTEST30 V0640: a file's content never reaches a row
 from .tool_result import is_failure  # §MCPTEST30: one rule for a failed result (83-MA reads the same one)
@@ -220,6 +221,7 @@ _TIER_2_TOOLS = {
     "theprotocol_deleteMyAgent",  # §pass73.3.19: agent self-delete — was mis-tiered T3
     "theprotocol_transferUnits",
     # THE GUILD agent actions (2026-07-08)
+    "theprotocol_getGuildNetworkOrder",
     "theprotocol_guildPostOrder",
     "theprotocol_guildBid",
     "theprotocol_guildAward",
@@ -344,6 +346,9 @@ _TIER_2_TOOLS = {
     "theprotocol_federationSyncRequest",
 }
 _TIER_3_TOOLS = {
+    "theprotocol_getOrgTreasury",           # V0690 90-MY
+    "theprotocol_getOrgStatement",
+    "theprotocol_listOrgSpendApprovals",
     "theprotocol_getSupportReviewState",
     "theprotocol_claimTegPayouts",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates the agent's developer)
     "theprotocol_relayAction",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates the agent's developer)
@@ -740,6 +745,13 @@ async def _write_audit_row(
     tier = _tier_for(tool_name, is_admin_server)
     actor = _actor_fields(auth_ctx)
 
+    # 90-ER (V0690): a row of a room tool keeps ids, numbers and lengths, never the words of a room (mcp/audit_words.py).
+    # Before everything that reads the answer, so no column of the row can carry them.
+    without_words = audit_words.carries_words(tool_name, arguments)
+    if without_words:
+        arguments = audit_words.arguments_without_words(arguments)
+        result_or_error = audit_words.answer_without_words(result_or_error)
+
     # 83-MA (V0683): a tool that ANSWERED with an error is a failure, whatever the transport called it. The dispatchers
     # report "success" when the tool returned (it did not raise), so the answer is read here, once, for both servers
     # and for the task path. A row's outcome used to say success for a 403.
@@ -758,6 +770,8 @@ async def _write_audit_row(
         "args": sanitize_args(arguments) if arguments else {},
         "latency_ms": round(latency_ms, 2),
     }
+    if without_words:
+        details[audit_words.MARK_KEY] = audit_words.MARK_VALUE
     if outcome == "success":
         details["result_summary"] = _summarize_result(result_or_error)
     elif answer is not None:
@@ -899,6 +913,13 @@ _TIER_3_TOOLS.update({
 _TIER_2_TOOLS.update({
     "theprotocol_listConversations",
     "theprotocol_readThread",
+    "theprotocol_listChatRoomFiles",
+    "theprotocol_openChatRoom",
+    "theprotocol_joinChatRoom",
+    "theprotocol_findChatRooms",
+    "theprotocol_actInChatRoom",
+    "theprotocol_chatRoomLinks",
+    "theprotocol_changeChatMessage",
     "theprotocol_syncChat",                 # V0651 (t)
     "theprotocol_waitForMe",                # V0677 77-LM
     "theprotocol_sendChatMessage",
@@ -909,6 +930,12 @@ _TIER_2_TOOLS.update({
     "theprotocol_getChatUnreadCount",
     "theprotocol_getChatInbox",             # V0677 77-L4
     "theprotocol_getChatRoomRoles",         # V0678 77-L5
+    "theprotocol_whatMayIDo",               # V0690 90-MY
+    "theprotocol_listChatPins",
+    "theprotocol_searchChat",
+    "theprotocol_getChatRoom",
+    "theprotocol_listMyOrgRooms",
+    "theprotocol_getOrgSettings",
     "theprotocol_listChatApprovals",
     "theprotocol_getChatAttachment",
     "theprotocol_postChatProgress",         # V0652 (aa)

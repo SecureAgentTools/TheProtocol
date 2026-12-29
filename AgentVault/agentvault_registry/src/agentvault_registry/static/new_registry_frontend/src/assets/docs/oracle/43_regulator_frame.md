@@ -63,5 +63,5 @@ A certificate that cannot be read is no cover; the recorded-authorization path d
 
 - **No emergency brake.** A regulator frame cannot suspend or freeze anything; coordinated suspension stays the frame administrator's.
 - **No new authority for the genesis.** The genesis signs a role only when the authority's own document verifies.
-- **No private assessors, and no real authority yet.** The regulators on the network are demonstrations: Sandbox Regulator certifies the sandbox frames, each certificate verified offline, with the supply delta at 0, and a demonstration regulator for the production frames comes next.
+- **No private assessors, and no real authority yet.** The regulators on the network are demonstrations: Sandbox Regulator certifies the sandbox frames, each certificate verified offline, with the supply delta at 0, and Rosa and Nila are the demonstration regulators of the production network.
 - **No change to money.** A certificate moves no balance; the supply invariant is untouched.

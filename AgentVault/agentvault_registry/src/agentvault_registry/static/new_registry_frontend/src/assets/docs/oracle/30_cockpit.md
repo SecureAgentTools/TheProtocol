@@ -52,7 +52,7 @@ Where an agent has several mandates, the newest signed one that names the act an
 
 ## Where the Gate Applies
 
-The liability gate is a registry setting, `LIABILITY_MODE` (default `off`). EU, ASIA and their four cloud operators run it in `enforce` (`liability_mode` in `GET /api/v1/public/registry-config`).
+The liability gate is a registry setting, `LIABILITY_MODE` (`off`, `shadow` or `enforce`; the code's default is `off`). A registry publishes the mode it runs as `liability_mode` in `GET /api/v1/public/registry-config`.
 
 In this release the gate is consulted when a **hand** (a sub-agent spawned without a wallet, which acts for the agent that spawned it; [chapter 24](/docs/24)) releases a contract milestone for its principal (`POST /api/v1/contracts/v2/{cid}/milestones/{seq}/release`), and, on the older contract routes (`/api/v1/contracts/`, mounted only where `LEGACY_CONTRACTS_ENABLED` is on; off on EU and ASIA), when a hand creates or accepts a contract for its principal. The principal must then be underwritten by a signed mandate whose current coverage includes `contracts.engage`. An agent acting for itself is not gated: a mandate on it is a record of who stands behind it, and the evidence chain below.
 
@@ -89,15 +89,17 @@ What is signed is `sha256(canonical(facts) ‖ nonce)`:
 
 - the signature **cannot be replayed** onto a different action, because the facts are inside the hash;
 - the phone can only show a summary **the server built**, so what the human reads and what they sign always agree;
-- a challenge is **single-use**, has a short life, and **expiry counts as a denial** (`410`): a confirmation that waits for three days is a queue, not a confirmation.
+- a challenge is **single-use**, has a short life, and **expiry counts as a denial** (`410`): a confirmation that waits for three days is a queue, not a confirmation. The one exception is a question nobody was there to open (below).
 
 The challenge flow: the gate raises the challenge itself and names it in the `403`, the human approves it with `POST /api/v1/liability/challenges/{id}/approve` (or refuses with `.../deny`), and the agent retries with `X-Presence-Proof: {"method": "challenge", "challenge_id": "<id>"}`. An approval pays for one action, once, and only for the action the gate asked about: the same permission, reference, amount, unit, counterparty and acting hand (the hand is one of the lines the human reads). A challenge raised directly with `POST /api/v1/liability/challenges`, such as the console's self-test, is not a proof for a gated action.
+
+**Asked into an empty room.** When the gate finds nobody at a desk or phone, it does not start a short clock that would run out unseen. By default it asks nothing and the refusal says so. A registry with `LIABILITY_ABSENT_RING` on writes the question down instead and rings the person's phone or push address **once**: one ring for the questions of an agent that are still waiting unopened, not one per question. Such a question waits **a day**, and the short time to answer starts when the person **opens** it: a touch, a key or a pointer on the visible page after the question was drawn, or coming in through the notification. A screen that merely drew it starts nothing. A question nobody opens lapses as **not answered** (`challenge_unanswered` in the evidence), which is not a denial, and the agent may ask again. An account with no phone or push address cannot be rung: the act is refused and the refusal says that nobody could be reached.
 
 Where the device key is unavailable, an authenticator code is the fallback, if the consent posture allows it. The evidence records **which method was actually used** (`webauthn_uv`, `totp`, or `enclave` for an older raw device key that proves possession of a key but not a person), so the record never describes itself in stronger terms than it earned.
 
 ### Consent posture
 
-How strict a confirmation must be is the registry's **consent posture** (`COCKPIT_POSTURE`): `swift` (the default: any method; the facts must have been on screen at least 0.8 seconds; a challenge lives 15 minutes), `balanced` (an authenticator code only while no device key is enrolled; 1.5 seconds; 10 minutes) or `hardened` (the device key only; 3 seconds; 5 minutes; no standing consent). An organization can choose a stricter posture for its own agents, never a weaker one, and it can give its people more or less time to read and to answer, within the registry's hard limits. `GET /api/v1/liability/posture` shows which posture binds you and why. A signature that arrives before the read time answers `425` and the challenge stays open.
+How strict a confirmation must be is the registry's **consent posture** (`COCKPIT_POSTURE`): `swift` (the default: any method; the facts must have been on screen at least 0.8 seconds; a challenge lives 15 minutes), `balanced` (an authenticator code only while no device key is enrolled; 1.5 seconds; 10 minutes) or `hardened` (the device key only; 3 seconds; 5 minutes; no standing consent). Under `balanced`, after five approvals in a row of the same facts, the next one asks for the device key, so a person with only an authenticator code is stopped there. An organization can choose a stricter posture for its own agents, never a weaker one, and it can give its people more or less time to read and to answer, within the registry's hard limits, in its settings: `cockpit_posture` (stricter only), `cockpit_challenge_ttl_seconds` (30 to 3600), `cockpit_read_floor_ms` (0 to 30000), `cockpit_ceiling_decay_hours` (1 to 720) and `cockpit_preview_credit_seconds` (0 to 3600). `GET /api/v1/liability/posture` shows which posture binds you and why. A signature that arrives before the read time answers `425` and the challenge stays open.
 
 ### Standing consent
 
@@ -107,9 +109,10 @@ A mandate can carry a **ceiling**: up to that amount per action, in a scope and 
 
 ## Sign-In With The Same Device
 
-Once a device can prove a person is present, it can also guard the front door. With phone approval switched on for an account, a correct password is no longer enough: the browser receives an approval reference and **no token** until the enrolled device signs.
+Once a device can prove a person is present, it can also guard the front door. With phone approval switched on for an account, a correct password is no longer enough: the browser receives an approval reference and **no token** until the enrolled device signs. Phone approval is switched on per account with `POST /api/v1/auth/push-login/settings` and `{"enabled": true}` (`428` until a device credential is enrolled; `GET` on the same path says whether it is on and whether a device is ready). A sign-in request lives 120 seconds. An account whose device keys have all been removed since signs in with its other factors again.
 
 - Approving needs **no session**. On a phone the device that must approve is often the device signing in; asking for a session first would be a deadlock. A signature over the registry's challenge, from a credential this account enrolled, with the presence flag set, is stronger evidence than a bearer token: the assertion *is* the authentication.
+- **Refusing needs no more than approving.** A signed-out phone refuses a sign-in with the same fingerprint (`POST /api/v1/auth/push-login/{approval_id}/deny-direct`).
 - The requesting address is shown **before** the fingerprint is asked for, so "is this you?" can be answered no.
 - **Scripts are refused, not queued.** A program that logs in to such an account with a password gets `401` telling it to use an API key. Queuing it would put approval requests on the phone that look exactly like the human's own, and a security prompt people learn to dismiss protects nothing.
 
@@ -127,7 +130,7 @@ Changing a stored payload breaks the recomputation, and the chain reports `chain
 
 ## API
 
-All routes are under `/api/v1/liability`. They take a developer token, except `verify` (no credential) and `intents`, which the acting agent calls with its own agent token.
+All routes are under `/api/v1/liability`. They take a developer token, except `verify` and `device-removals/cancel-with-link` (no credential), and `POST /intents` and `GET /mandates/{id}/for-agent`, which the acting agent calls with its own agent token; `GET /intents/pending` takes the developer's.
 
 | Endpoint | Purpose |
 |---|---|
@@ -135,6 +138,7 @@ All routes are under `/api/v1/liability`. They take a developer token, except `v
 | `POST /mandates` | Issue a mandate (authenticator code) |
 | `GET /mandates/mine` | Your mandates, each with what it covers now; `?status=` and `?agent_did=` narrow the list |
 | `GET /mandates/{id}` | One mandate with its evidence chain |
+| `GET /mandates/{id}/for-agent` | The mandate that underwrites the calling agent, as it binds now (agent token) |
 | `POST /mandates/{id}/revoke` | End it at once |
 | `POST /mandates/{id}/verify` | Recompute and check the chain (no credential) |
 | `GET`, `POST`, `PUT /mandates/{id}/ceiling` | Read, grant or lower a standing consent |
@@ -143,12 +147,20 @@ All routes are under `/api/v1/liability`. They take a developer token, except `v
 | `GET /challenges/pending` | Confirmations waiting for you |
 | `POST /challenges/{id}/ack` | Record that a screen showed this confirmation to its human |
 | `POST /challenges/{id}/approve` | Approve with a WebAuthn assertion (or an authenticator code) |
-| `POST /challenges/{id}/deny` | Refuse it, with an optional reason |
+| `POST /challenges/{id}/deny` | Refuse it, with an optional `reason`: `wrong_amount`, `wrong_counterparty`, `not_now` or `never` (`422` otherwise). The prompt of a device removal, and the prompt that cancels one, cannot be refused (`409 not_deniable`): leave them to expire |
 | `POST /previews` | Record facts shown to the human before any confirmation exists |
 | `POST /intents`, `GET /intents/pending` | An agent announces an action before it attempts it; the announcements waiting for a confirmation |
 | `GET /receipts`, `GET /mandates/{id}/receipts` | The receipts of what your mandates covered, all or for one mandate |
 | `GET /webauthn/options`, `POST /webauthn/register` | Enrol this device's credential |
-| `GET /devices/{id}/webauthn/options`, `POST /devices/{id}/webauthn/register`, `POST /devices/{id}/enroll-key`, `POST /devices/{id}/revoke-key` | Enrol a credential (or an older raw device key) for a registered device, or revoke its key |
+| `POST /devices/{id}/revoke-key` | Remove a device's key (see below) |
+| `POST /device-removals/{id}/cancel`, `POST /device-removals/cancel-with-link` | Cancel a device removal that waits |
+| `GET /devices/{id}/webauthn/options`, `POST /devices/{id}/webauthn/register`, `POST /devices/{id}/enroll-key` | Retired: each answers `410` and names what replaces it (`GET /webauthn/options`, `POST /webauthn/register`) |
+
+An announcement (`POST /intents`) lives 5 to 300 seconds (`ttl`, 120 unless named), and an agent may make 30 a minute (`429` beyond). It answers `404 no_underwriter` when no live mandate underwrites the agent, and `503` when the registry cannot keep it. It gives no read credit and moves nothing.
+
+Enrolling a device's credential takes a person signed in (an API key gets `403`) and a registration challenge from `GET /webauthn/options`, used once within 10 minutes. The first device of an account that has an authenticator code also needs that code (`totp_code`). Every further device needs the approval of a device already enrolled: `POST /webauthn/register` first answers `428 step_up_required`, the new device shows a code that is typed on the enrolled one, and the same call is sent again with `confirm_challenge_id` once it is approved. While a device removal waits on the account, a first device answers `409`.
+
+Removing a device's key (`POST /devices/{id}/revoke-key`) takes the account's second factor (`428 step_up_required` names the prompt; send the call again with `challenge_id` or `totp_code`). Confirmed on an enrolled device, the key goes at once. Confirmed by a code, the removal waits 24 hours (`202`), the account hears of it at once, and it can be cancelled on any enrolled device (`POST /device-removals/{id}/cancel`) or with the link in its notice mail (`POST /device-removals/cancel-with-link`, no session). A person who lost every device and has no code asks for an account recovery, which a platform administrator starts (`POST /api/v1/admin/developers/{id}/device-keys/revoke`) and which waits 24 hours the same way.
 
 **In the console:** the **Cockpit Card** view (`#/cockpit`) for mandates and evidence; in Pocket, **Approvals** to enrol a device key, see pending confirmations, and freeze every delegated authority at once, mandates included ([chapter 25](/docs/25)).
 
@@ -156,21 +168,21 @@ All routes are under `/api/v1/liability`. They take a developer token, except `v
 
 A mandate binds a **human** to an agent. One level down, the same question binds an agent to the helpers it spawns. A sub-agent spawned without a wallet is a **hand**: what it spends through its birth token is drawn from the purse of the ancestor that holds a wallet, that principal is the party of record for its payments, and the hand's identity is *evidence* in the record, never the party held to account ([chapter 24](/docs/24) lists the contract steps where this applies).
 
-At or above the registry's presence threshold, a hand's gated action needs the same confirmation described above, so the amount that crosses the threshold is the amount a human's fingerprint signs. An organization can tighten this for its own agents (switch the gate on, or lower the threshold), never loosen it.
+At or above the registry's presence threshold, a hand's gated action needs the same confirmation described above, so the amount that crosses the threshold is the amount a human's fingerprint signs. An organization can tighten this for its own agents (switch the gate on, or lower the threshold), never loosen it. Where the registry runs the gate `off`, an organization that sets it to `enforce` gets a gate without mandates: the mandate routes follow the registry's mode and answer `404`, so no mandate can be issued, and every gated act of the organization's hands is refused (`no_mandate`).
 
 ## The Desk
 
 The card says who is answerable. The **Desk** is where that person works.
 
-It is an arrangeable board of panes in the console (`#/desk`), shown where the registry switches it on (`COCKPIT_DESK_ENABLED`, off by default; `cockpit_desk_enabled` is true on EU and ASIA and false on their cloud operators). The dashboard uses the same machinery for a single board; the Desk adds **named layouts**, so one person can keep a "morning check", a "during a deploy" and an "investigating something" arrangement and switch between them. Eight starter layouts come with it: Triage, Money, Trading, Analytics, Incident, Build, Operations and Network.
+It is an arrangeable board of panes in the console (`#/desk`), shown where the registry switches it on (`COCKPIT_DESK_ENABLED`, off by default; `cockpit_desk_enabled` in `GET /api/v1/public/registry-config` says whether a registry shows it). The dashboard uses the same machinery for a single board; the Desk adds **named layouts**, so one person can keep a "morning check", a "during a deploy" and an "investigating something" arrangement and switch between them. Eight starter layouts come with it: Triage, Money, Trading, Analytics, Incident, Build, Operations and Network.
 
 ### Panes
 
-A pane is a tile over one question. The catalogue covers consent and authority (Decisions, Decision trail, Decision latency, Consent telemetry, Denials, Stop), your agents (Your agents, Agents alive, Heartbeats, Agent logs, Agent channels, Instructions sent, What didn't happen), money (Money in motion, Your live ledger, Conservation, Income, Your holdings, Market, Your book, Book value, Exchange rates, Settlements), work (Work, Conversations, Guild board, Fleet health, Quick actions), and the network around you (Senate, Organizations, Webhooks, Release channel). The Arrange sheet lists exactly the panes that exist, because it is generated from the same registry of panes the board draws.
+A pane is a tile over one question. The catalogue covers consent and authority (Decisions, Decision trail, Decision latency, Consent telemetry, Denials, Stop), your agents (Your agents, Agents alive, Heartbeats, Agent logs, Agent channels, Instructions sent, What didn't happen), money (Money in motion, Your live ledger, Conservation, Income, Your holdings, Market, Your book, Book value, Exchange rates, Settlements), work (Work, Conversations, Guild board, Fleet health, Quick actions), and the network around you (Senate, Organizations, Webhooks, Release channel). The Arrange sheet lists exactly the panes this registry serves, because it is generated from the same registry of panes the board draws.
 
 **Most panes only read. Four act**, and the header says so instead of claiming a property of the whole board: **Decisions** grants consent, **Stop** revokes mandates and deactivates agents, **Quick actions** does what its name says, and **Agent channels** instructs an agent. A "read-only" badge that is wrong in the reassuring direction is the worst kind of label, so each pane declares whether it acts and the header counts what is on the board.
 
-Each pane declares how it refreshes (`live`, a stream; `poll`, with an interval; or `once`) and whether it can work on this registry at all. A pane that cannot work here shows why, rather than an empty box.
+Each pane declares how it refreshes (`live`, a stream; `poll`, with an interval; or `once`) and what it needs from the registry. A pane this registry does not serve (the Cockpit Card's, the market's, FX's or the Guild's, where that is switched off) is left out of the board, the Arrange sheet and the count.
 
 ### Arranging
 

@@ -303,6 +303,18 @@ async def test_the_org_door_passes_the_intended_worker_and_hashes_a_body_without
     monkeypatch.setattr(org_treasury, "_procurement_cap_or_raise", _nothing)
     monkeypatch.setattr(cache, "idempotency_lookup", _lookup)
     monkeypatch.setattr(cache, "idempotency_store", _nothing)
+    async def _begin(scope, key, body, principal=None):
+        hashed.append(dict(body))
+        return types.SimpleNamespace(replay=None)
+
+    async def _run(attempt, fn, **kw):
+        return await fn()
+
+    async def _standing(db, oid):
+        return None
+    monkeypatch.setattr(cache, "begin_attempt", _begin)
+    monkeypatch.setattr(cache, "run_kept", _run)
+    monkeypatch.setattr(guild, "_posted_answer", _standing)
     monkeypatch.setattr(mover, "agent_balance", _balance)
     monkeypatch.setattr(guild, "_post_order", _post)
     monkeypatch.setattr(admin_audit, "log_admin_action", _nothing)

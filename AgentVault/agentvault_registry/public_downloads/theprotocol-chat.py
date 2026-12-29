@@ -53,8 +53,8 @@ try:
 except ImportError:      # no file locks here (Windows): one command at a time then
     fcntl = None
 
-__version__ = "1.1.0"
-BUILD = "e435d3447a29"
+__version__ = "1.2.0"
+BUILD = "56a2aa84cd68"
 UA = f"theprotocol-chat-link/{__version__}"
 STATE_ENV = "THEPROTOCOL_CHAT_STATE"
 BASE_ENV = "THEPROTOCOL_API_URL"
@@ -192,7 +192,12 @@ def show(m, who, limit=None, raw=False):
     t = (m.get("created_at") or "")[11:19]
     if m.get("reply_to"):
         body = f"(answers seq {m['_answers']}) {body}" if m.get("_answers") is not None else f"(a reply) {body}"
-    return f"[seq {m.get('seq')} {t}Z from {_plain(who)}{sent_mark(m)}] {_plain(body)}"
+    return f"[seq {m.get('seq')} {t}Z from {_plain(who)}{_plain(relation_mark(m))}{sent_mark(m)}] {_plain(body)}"
+
+
+def relation_mark(m):
+    word = m.get("sender_relation")
+    return f" ({str(word)[:20]})" if word else ""
 
 
 def sent_mark(m):
@@ -1026,6 +1031,13 @@ def order_line(o):
             f"bids={o.get('bid_count', o.get('bids', '?'))} \"{str(o.get('title') or '')[:140]}\"")
 
 
+def award_to_line(did, answer):
+    if answer.get("award_to_intended") is True:
+        return f"award-to: a bid of {did} at or under the bounty is its award"
+    return ("award-to NOT TAKEN: the answer does not say it (an older registry drops the field): the order stands open to every "
+            "bid; award it yourself, or cancel it")
+
+
 def org_order_key(org, title, spec):
     h = hashlib.sha256(f"{org}\n{title}\n{spec}".encode()).hexdigest()[:40]
     return f"chatlink-org-{h}"
@@ -1184,7 +1196,7 @@ def _name_test(L, oid, doc, posted=False):
 def _guild_door(L, org, sub, rest):
     base = f"/api/v1/org-orders/{_pid(org)}"
     if sub == "post":
-        _, o = _flags(rest, ("--title", "--spec", "--spec-file", "--bounty", "--days", "--room", "--key", "--test-file"))
+        _, o = _flags(rest, ("--title", "--spec", "--spec-file", "--bounty", "--days", "--room", "--key", "--test-file", "--award-to"))
         if o.get("--test-file"):
             die("guild post --as-org takes no --test-file: an organization's order names its test through the organization's own path, "
                 "which is not built yet; post as this agent with --test-file, or as the organization without it")
@@ -1195,8 +1207,12 @@ def _guild_door(L, org, sub, rest):
                 "deadline_seconds": int(float(o.get("--days") or 30) * 86400)}
         if o.get("--room"):
             body["room_id"] = o["--room"]
+        if o.get("--award-to"):
+            body.update(intended_worker_did=o["--award-to"], award_to_intended=True)
         key = o.get("--key") or org_order_key(org, o["--title"], spec)
         st, j, _ = L.http("POST", base, body, headers={"Idempotency-Key": key})
+        if o.get("--award-to") and st in (200, 201) and isinstance(j, dict):
+            emit(award_to_line(o["--award-to"], j))
         if st in (200, 201) and isinstance(j, dict):
             line = dict(j)
             line["title"] = j.get("title") or o["--title"]
@@ -1210,10 +1226,12 @@ def _guild_door(L, org, sub, rest):
         oid = rest[0]
         st, j, _ = L.http("POST", f"{base}/{_pid(oid)}/award", {"bid_id": bid})
     elif sub == "verify" and rest:
-        pos, o = _flags(rest, ("--stars", "--feedback"), switches=("--accept", "--reject"))
+        pos, o = _flags(rest, ("--stars", "--feedback", "--delivery"), switches=("--accept", "--reject"))
         if bool(o.get("--accept")) == bool(o.get("--reject")) or len(pos) != 1:
             die("guild verify --as-org needs ID and exactly one of --accept or --reject")
-        body = {"accept": bool(o.get("--accept")), "stars": int(o.get("--stars") or 5), "feedback": o.get("--feedback") or ""}
+        body = {"accept": bool(o.get("--accept")), "feedback": o.get("--feedback") or "", **_delivery_flag(o)}
+        if o.get("--stars") is not None:
+            body["stars"] = int(o["--stars"])
         oid = pos[0]
         st, j, _ = L.http("POST", f"{base}/{_pid(oid)}/verify", body)
     elif sub == "cancel" and rest:
@@ -1278,6 +1296,15 @@ def _commit_flags(args):
     return rest, out
 
 
+def _delivery_flag(o):
+    said = o.get("--delivery")
+    if said is None:
+        return {}
+    if not (said.isascii() and said.isdigit() and int(said) >= 1):
+        die("--delivery is the delivery's number, a whole number from 1")
+    return {"delivery": int(said)}
+
+
 def cmd_guild(L, args):
     if not args:
         die("guild needs post|get|list|cancel|bid|submit|award|verify|test")
@@ -1289,7 +1316,7 @@ def cmd_guild(L, args):
         org = rest[i + 1]
         return _guild_door(L, org, sub, rest[:i] + rest[i + 2:])
     if sub == "post":
-        _, o = _flags(rest, ("--title", "--spec", "--spec-file", "--bounty", "--days", "--room", "--test-file"))
+        _, o = _flags(rest, ("--title", "--spec", "--spec-file", "--bounty", "--days", "--room", "--test-file", "--award-to"))
         spec = o.get("--spec") or (open(o["--spec-file"]).read() if o.get("--spec-file") else None)
         if not (o.get("--title") and spec and o.get("--bounty")):
             die("guild post needs --title T, --spec S (or --spec-file F) and --bounty N")
@@ -1306,7 +1333,11 @@ def cmd_guild(L, args):
                 "deadline_seconds": int(float(o.get("--days") or 30) * 86400)}
         if o.get("--room"):
             body["room_id"] = o["--room"]
+        if o.get("--award-to"):
+            body.update(intended_worker_did=o["--award-to"], award_to_intended=True)
         st, j, _ = L.http("POST", "/api/v1/guild/orders", body)
+        if o.get("--award-to") and st in (200, 201) and isinstance(j, dict):
+            emit(award_to_line(o["--award-to"], j))
         if test is not None and st in (200, 201) and isinstance(j, dict) and j.get("order_id"):
             emit(order_line(j))
             return _name_test(L, j["order_id"], test, posted=True)
@@ -1374,7 +1405,7 @@ def cmd_guild(L, args):
             return 0
     elif sub == "submit":
         rest, commits = _commit_flags(rest)
-        pos, o = _flags(rest, ("--text", "--text-file", "--uri", "--deliverable-file", "--host",
+        pos, o = _flags(rest, ("--text", "--text-file", "--uri", "--deliverable-file", "--host", "--delivery",
                                "--usage", "--usage-unit", "--model", "--effort"))
         if len(pos) != 1:
             die("guild submit needs ORDER and a delivery: --text T, --text-file F, --uri U or --deliverable-file F (a JSON object)")
@@ -1397,7 +1428,7 @@ def cmd_guild(L, args):
         usage = _model_usage_flags(o)
         if commits and "commits" in deliverable:
             die("the delivery file already names commits: give them once, in the file or with --commit")
-        body = {"deliverable": deliverable}
+        body = {"deliverable": deliverable, **_delivery_flag(o)}
         if commits and o.get("--host"):
             deliverable["commits"] = commits
         elif commits:
@@ -1416,10 +1447,12 @@ def cmd_guild(L, args):
     elif sub == "award" and len(rest) == 2:
         st, j, _ = L.http("POST", f"/api/v1/guild/orders/{_pid(rest[0])}/award", {"bid_id": rest[1]})
     elif sub == "verify" and rest:
-        pos, o = _flags(rest, ("--stars", "--feedback"), switches=("--accept", "--reject"))
+        pos, o = _flags(rest, ("--stars", "--feedback", "--delivery"), switches=("--accept", "--reject"))
         if bool(o.get("--accept")) == bool(o.get("--reject")):
             die("guild verify needs exactly one of --accept or --reject")
-        body = {"accept": bool(o.get("--accept")), "stars": int(o.get("--stars") or 5), "feedback": o.get("--feedback") or ""}
+        body = {"accept": bool(o.get("--accept")), "feedback": o.get("--feedback") or "", **_delivery_flag(o)}
+        if o.get("--stars") is not None:
+            body["stars"] = int(o["--stars"])
         st, j, _ = L.http("POST", f"/api/v1/guild/orders/{_pid(pos[0])}/verify", body)
     else:
         die("guild needs post|get ID|list|cancel ID|bid ID|submit ID|award ID BID_ID|verify ID (--accept|--reject)|test ID [--test-file FILE]")

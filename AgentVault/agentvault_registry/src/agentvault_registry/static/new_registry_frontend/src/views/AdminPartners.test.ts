@@ -191,7 +191,7 @@ describe('the acts a treaty carries (86-AG)', () => {
 })
 
 describe('the new words, in all nine languages (86-AG)', () => {
-  const KEYS = ['actsTitle', 'actGuild', 'actContracts', 'actA2a', 'actAuditGrants', 'modeOn', 'modeClosing', 'modeOff', 'liveGrants', 'drainOff', 'drainUnread', 'drainNone', 'drainLive']
+  const KEYS = ['actsTitle', 'actGuild', 'actContracts', 'actA2a', 'actAuditGrants', 'actSend', 'modeOn', 'modeClosing', 'modeOff', 'liveGrants', 'drainOff', 'drainUnread', 'drainNone', 'drainLive']
   const block = (l: string) => JSON.parse(fs.readFileSync(path.resolve(__dirname, `../i18n/locales/${l}.json`), 'utf8')).adminPartners as Record<string, string>
   it('every bundle carries each key with the placeholders the English has; a translation is not the English text', () => {
     const E = block('en')
@@ -267,6 +267,13 @@ describe('both directions of one partner frame (86-TP)', () => {
     const w = await view(rich())
     expect(num(w, 'out', 'reserved').text()).toContain('21.2 PTNU')
     expect(num(w, 'out', 'reserved').find('[data-testid="ptn-num-sub"]').text()).toBe('A2A payments: 2 open, 21.2 PTNU')
+  })
+
+  it('names the room a plain send keeps, in its numbers and in its row (90-HS)', async () => {
+    const w = await view(rich({ outbound: outboundOf({ reservations: [reservation({ act: 'send', reference: 'send_1' })] },
+      { reserved_by_act: { send: { open: 1, amount: '5' } } }) }))
+    expect(num(w, 'out', 'reserved').find('[data-testid="ptn-num-sub"]').text()).toBe('Plain sends: 1 open, 5 PTNU')
+    expect(w.find('[data-testid="ptn-rsv-act"]').text()).toBe('Plain sends')
   })
 
   it('shows numbers and times in the reader\'s format', async () => {

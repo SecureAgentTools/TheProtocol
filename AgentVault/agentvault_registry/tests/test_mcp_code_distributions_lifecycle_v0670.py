@@ -62,7 +62,8 @@ class _World:
             if self.propose_refused:
                 return False, _answer({"error": "HTTP 403: a repository account on the governing registry"}), "403"
             # the route answers the line as an object (live, sbx-alpha V0669): {"slug": ..., "release_name": ..., "state": "active", ...}
-            self.change = {"id": "cc_1", "state": self.change_state, "code_distribution": {"slug": "other-line" if self.change_in_other_line else args["code_distribution"]}}
+            self.change = {"id": "cc_1", "state": self.change_state, "commit": args.get("commit"),
+                           "code_distribution": {"slug": "other-line" if self.change_in_other_line else args["code_distribution"]}}
             return True, _answer(dict(self.change)), "200"
         if tool == VOTE:
             return False, _answer({"error": "HTTP 409: a vote needs a change in an open ballot"}), "409"

@@ -226,6 +226,7 @@ apiClient.interceptors.request.use(
       requestConfig.headers.delete?.('Authorization')
     } else if (agentTier) {
       // §FEFRAME W3: a token about to lapse is re-minted on its own road first (an owner token lives 30 minutes)
+      const actingBefore = authStore.agentToken   // a caller that named this one named the acting agent's own
       try { await authStore.ensureFreshAgentToken?.() } catch { /* the request goes out; a 401 says the rest */ }
       // Use agent token for agent-specific endpoints
       token = authStore.agentToken
@@ -245,7 +246,10 @@ apiClient.interceptors.request.use(
        */
       const foreign = authStore.activeAgentRegistryUrl
       sent = token ? 'agent' : 'public'
-      if (foreign && !requestConfig.baseURL?.startsWith(foreign)) {
+      // 90-GD: a named token that is not the acting agent's own belongs to this registry (an organization's act by one of your agents
+      // here, while the header holds an agent of another): neither it nor the address moves
+      const namedAnother = !!callerToken && ![actingBefore, token].some((t) => !!t && callerToken === `Bearer ${t}`)
+      if (foreign && !namedAnother && !requestConfig.baseURL?.startsWith(foreign)) {
         requestConfig.baseURL = `${foreign}/api/v1`
         // §FEFRAME W1: to another registry goes that registry's agent token or nothing, never this one's
         if (!token) requestConfig.headers.delete?.('Authorization')

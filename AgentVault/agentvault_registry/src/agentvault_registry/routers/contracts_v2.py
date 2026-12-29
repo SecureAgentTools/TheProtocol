@@ -36,6 +36,7 @@ from agentvault_registry.security import (
     require_admin_flag, require_agent_permission, RECEIVER_LATER, enforce_agent_spend, spend_receiver_refusal,
 )
 from agentvault_registry.services import escrow
+from agentvault_registry.services import hand_again  # 90-HA: hand in again after a failed test
 from agentvault_registry.services import contract_settlement as cs
 from agentvault_registry.services import liability as liab
 from agentvault_registry.services import reputation_bond as _rb
@@ -290,14 +291,19 @@ class ContractCreateIn(BaseModel):
 
 class SubmitIn(BaseModel):
     deliverable: Optional[Dict[str, Any]] = None
+    delivery: Optional[int] = Field(None, ge=1, le=1000,
+                                    description="Optional: the number of this delivery (the part's hand_in_again.number after a failed test)")
 
 
 class ReleaseIn(BaseModel):
     stars: Optional[int] = Field(None, ge=1, le=5)
+    delivery: Optional[int] = Field(None, ge=1, le=1000,
+                                    description="The delivery this release pays; missing means the first. After a new one it must be named.")
 
 
 class RejectIn(BaseModel):
     reason: Optional[str] = Field(None, max_length=500)
+    delivery: Optional[int] = Field(None, ge=1, le=1000, description="The delivery this rejects; missing means the first.")
 
 
 class ReasonIn(BaseModel):
@@ -641,15 +647,52 @@ async def submit_milestone(cid: str, seq: int, body: SubmitIn, request: Request 
     rep = await _replica_row(db, cid)
     if rep is not None:  # §TWOAGENT G2: the contract lives on another frame; courier the delivery there
         actor = agent.did if rep.get("provider_did") == agent.did else party
-        return await _relay_to_home(db, rep, actor, "milestone.submit", cid=cid,
-                                    payload={"seq": seq, "deliverable": body.deliverable or {}})
+        return await _relay_delivery(db, rep, actor, cid, seq, body.deliverable or {}, body.delivery)
     c = await _must_load(db, cid)
     actor = agent.did if c["provider_did"] == agent.did else party
-    return await submit_as(db, cid, seq, actor, body.deliverable or {})
+    return await submit_as(db, cid, seq, actor, body.deliverable or {}, body.delivery)
 
 
-async def submit_as(db: AsyncSession, cid: str, seq: int, provider_did: str, deliverable: dict) -> dict:
-    """The provider's DELIVERY of a milestone, applied at the contract's home (local route and §TWOAGENT G2 relay)."""
+async def _relay_delivery(db: AsyncSession, rep: dict, actor: str, cid: str, seq: int, deliverable: dict,
+                          number: Optional[int]) -> dict:
+    """§TWOAGENT G2: a delivery carried to the contract's home. 90-HA: a new one for a part that already has one carries its
+    number, in the call's key too. A copy that says no numbers comes from a home of an earlier release, which takes no second
+    delivery: it is refused here and nothing is sent."""
+    part = await _copy_part(db, cid, seq)
+    payload: Dict[str, Any] = {"seq": seq, "deliverable": deliverable}
+    keyed = number
+    if part and part.get("status") == "submitted":
+        if not isinstance(part.get("delivery"), int):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail=f"The registry that holds this contract ({rep['home_registry']}) takes no second delivery of "
+                                       f"a part. Nothing was sent.")
+        if number is None:
+            same = part.get("deliverable") is not None and hand_again.same_content(part.get("deliverable"), deliverable)
+            keyed = part["delivery"] if same else part["delivery"] + 1
+    if number is not None:
+        payload["delivery"] = number
+    return await _relay_to_home(db, rep, actor, "milestone.submit", cid=cid, payload=payload, number=keyed)
+
+
+async def _copy_part(db: AsyncSession, cid: str, seq: int) -> Optional[dict]:
+    """A part as this registry's copy of another registry's contract holds it; None when the copy holds no parts."""
+    raw = (await db.execute(text("SELECT payload FROM contract_replicas WHERE cid = :c"), {"c": cid})).scalar()
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    view = raw.get("agreed") if isinstance(raw, dict) else None
+    parts = view.get("parts") if isinstance(view, dict) else None
+    return next((p for p in parts or [] if isinstance(p, dict) and p.get("seq") == seq), None)
+
+
+async def submit_as(db: AsyncSession, cid: str, seq: int, provider_did: str, deliverable: dict,
+                    number: Optional[int] = None) -> dict:
+    """The provider's DELIVERY of a milestone, applied at the contract's home (local route and §TWOAGENT G2 relay).
+
+    90-HA: while a failed test leaves a delivered part open (services/hand_again), this is delivery N+1: the part stays
+    submitted and the delivery that stood is kept."""
     c = await _must_load(db, cid)
     if c["provider_did"] != provider_did:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the provider can submit")
@@ -659,35 +702,82 @@ async def submit_as(db: AsyncSession, cid: str, seq: int, provider_did: str, del
     if c["status"] not in ("agreed", "in_progress"):
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}")
     cs.refuse(at.no_delivery())
-    lowest = (await db.execute(text(
-        "SELECT MIN(seq) FROM contract_milestones WHERE contract_id=:c AND status='pending'"),
-        {"c": cid})).scalar()
-    if lowest is None or int(lowest) != seq:
-        raise HTTPException(status.HTTP_409_CONFLICT,
-                            detail=f"Milestones release in order — next submittable is {lowest}")
-    res = await db.execute(text(
-        "UPDATE contract_milestones SET status='submitted', submitted_at=now(), "
-        "deliverable=CAST(:d AS JSONB) WHERE contract_id=:c AND seq=:s AND status='pending'"),
-        {"c": cid, "s": seq, "d": json.dumps(deliverable or {})})
-    if getattr(res, "rowcount", 0) == 0:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Milestone is no longer pending")
+    part = (await db.execute(text(
+        "SELECT status, deliverable, delivery_no, again_until, submitted_at FROM contract_milestones "
+        "WHERE contract_id=:c AND seq=:s FOR UPDATE"), {"c": cid, "s": seq})).mappings().first()
+    delivery = 1
+    if part is not None and part["status"] == "submitted":
+        delivery = await _take_again(db, cid, seq, part, deliverable or {}, number)
+        if delivery is None:
+            still = hand_again.offer(part["again_until"], part["delivery_no"])     # a first answer that was lost: said again here
+            return {"ok": True, "contract_id": cid, "seq": seq, "status": "submitted", "delivery": int(part["delivery_no"] or 1),
+                    "repeat": True, "note": "This delivery was already taken; nothing changed.",
+                    **({"hand_in_again": still} if still else {})}
+    else:
+        lowest = (await db.execute(text(
+            "SELECT MIN(seq) FROM contract_milestones WHERE contract_id=:c AND status='pending'"),
+            {"c": cid})).scalar()
+        if lowest is None or int(lowest) != seq:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail=f"Milestones release in order — next submittable is {lowest}")
+        if number not in (None, 1):
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="This is the part's first delivery: it is number 1.")
+        res = await db.execute(text(
+            "UPDATE contract_milestones SET status='submitted', submitted_at=now(), first_submitted_at=now(), delivery_no=1, "
+            "again_until=NULL, deliverable=CAST(:d AS JSONB) WHERE contract_id=:c AND seq=:s AND status='pending'"),
+            {"c": cid, "s": seq, "d": json.dumps(deliverable or {})})
+        if getattr(res, "rowcount", 0) == 0:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="Milestone is no longer pending")
     await db.execute(text(
         "UPDATE contracts SET status='in_progress', updated_at=now() WHERE id=:c AND status='agreed'"),
         {"c": cid})
-    await cs.audit(db, cid, await cs.next_seq(db, cid), "milestone_submitted", provider_did, {"seq": seq})
+    again = {"delivery": delivery} if delivery > 1 else {}
+    await cs.audit(db, cid, await cs.next_seq(db, cid), "milestone_submitted", provider_did, {"seq": seq, **again})
     # V0677 77-A2: a test the registry recomputes (schema, hash_match) gets its verdict with the delivery; under on a delivery with no canonical JSON form is refused (off: nothing)
     from agentvault_registry.services import acceptance_recompute as _recompute
     await _recompute.on_delivery(db, "contract_milestone", cid, seq)
     await db.commit()
-    cs.emit("ContractMilestoneSubmitted", cid, {"seq": seq, "by": provider_did})
-    cs.webhook("contract.milestone_submitted", c, {"seq": seq})
+    stands = (await db.execute(text("SELECT title, again_until, delivery_no FROM contract_milestones WHERE contract_id=:c AND seq=:s"),
+                               {"c": cid, "s": seq})).mappings().first()
+    open_again = hand_again.offer(stands["again_until"], stands["delivery_no"]) if stands else None   # 90-HA: failed at once
+    cs.emit("ContractMilestoneSubmitted", cid, {"seq": seq, "by": provider_did, **again})
+    if not (again and open_again):    # a new delivery that failed at once: the answer tells the worker, the client hears nothing
+        cs.webhook("contract.milestone_submitted", c, {"seq": seq, **again})
     # §DEALTHREADS — the delivery card (existing thread only; best-effort)
     from agentvault_registry.services import deal_thread_events as dte
-    mtitle = (await db.execute(text(
-        "SELECT title FROM contract_milestones WHERE contract_id=:c AND seq=:s"),
-        {"c": cid, "s": seq})).scalar()
-    await dte.post_milestone(db, c, seq, title=mtitle)
-    return {"ok": True, "contract_id": cid, "seq": seq, "status": "submitted"}
+    await dte.post_milestone(db, c, seq, title=stands["title"] if stands else None)
+    return {"ok": True, "contract_id": cid, "seq": seq, "status": "submitted", **again,
+            **({"hand_in_again": open_again} if open_again else {})}
+
+
+async def _refuse_other_delivery(db: AsyncSession, cid: str, seq: int, meant: int) -> None:
+    """90-HA: after a claim that took nothing: if another delivery stands than the one named, say that."""
+    row = (await db.execute(text("SELECT status, delivery_no, submitted_at FROM contract_milestones WHERE contract_id=:c AND seq=:s"),
+                            {"c": cid, "s": seq})).mappings().first()
+    if row and row["status"] == "submitted" and int(row["delivery_no"] or 1) != meant:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=hand_again.other_delivery_sentence(int(row["delivery_no"]), row["submitted_at"]))
+
+
+async def _take_again(db: AsyncSession, cid: str, seq: int, part, deliverable: dict, number: Optional[int]) -> Optional[int]:
+    """A delivery for a part that already has one, under the contract's lock: its new number, or None for a repeat of the
+    one that stands (nothing written). 409 for everything else."""
+    standing = int(part["delivery_no"] or 1)
+    was = part["deliverable"]
+    if isinstance(was, str):
+        was = json.loads(was)
+    try:
+        if hand_again.judge(standing_no=standing, standing=was, offered=deliverable, number=number, again_until=part["again_until"],
+                            closed="Milestone is no longer pending") == "done":
+            return None
+        await hand_again.refuse_an_earlier_one(db, "contract_milestone", cid, seq, deliverable)
+    except hand_again.Refused as no:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=no.sentence)
+    await hand_again.keep_earlier(db, "contract_milestone", cid, seq, standing, part["submitted_at"], was)
+    await db.execute(text(
+        "UPDATE contract_milestones SET deliverable=CAST(:d AS JSONB), submitted_at=now(), delivery_no=:n, again_until=now() "
+        "WHERE contract_id=:c AND seq=:s AND status='submitted'"),
+        {"c": cid, "s": seq, "n": standing + 1, "d": json.dumps(deliverable)})
+    return standing + 1
 
 
 @router.post("/api/v1/contracts/v2/{cid}/milestones/{seq}/release",
@@ -714,6 +804,11 @@ async def release_milestone(cid: str, seq: int, body: ReleaseIn, request: Reques
     # scopes the original Cockpit "every release needs a liable human" gate down to hands-only; a full
     # Cockpit-Card ratchet can re-widen it later — a Commander decision.)
     _m0 = await cs.load_milestone(db, cid, seq)
+    meant = hand_again.named(body.delivery)
+    # 90-HA: a release names the delivery it pays. Asked before any gate, so a wrong number spends no approval; the claim asks again
+    if _m0 and _m0["status"] == "submitted" and meant != int(_m0.get("delivery_no") or 1):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            detail=hand_again.other_delivery_sentence(int(_m0.get("delivery_no") or 1), _m0.get("submitted_at")))
     if party_did != agent.did:
         # §FACTS2 — the summary the human signs names its UNIT and its COUNTERPARTY.
         # currency comes from the CONTRACT's own column, not from this frame's env:
@@ -721,7 +816,8 @@ async def release_milestone(cid: str, seq: int, body: ReleaseIn, request: Reques
         # for a cross-frame contract the frame's currency is the wrong answer.
         # The counterparty of a release is the PROVIDER — the party about to be paid.
         await liab.check_liability_gate(
-            db, c["client_did"], "contracts.engage", action_ref=f"{cid}:m{seq}",
+            # 90-HA: from the second delivery on, the approval names it: a yes to the first never pays the second
+            db, c["client_did"], "contracts.engage", action_ref=f"{cid}:m{seq}" + (f":d{meant}" if meant > 1 else ""),
             # the Decimal straight from the row — see liability.money_str: a float
             # round-trip here would be what turns "42.50" into "42.5" in the record
             # the human signs.
@@ -780,8 +876,9 @@ async def release_milestone(cid: str, seq: int, body: ReleaseIn, request: Reques
     # CLAIM submitted→releasing FIRST (+ dated audit in the SAME commit — the reaper age-gates on it)
     res = await db.execute(text(
         "UPDATE contract_milestones SET status='releasing' WHERE contract_id=:c AND seq=:s "
-        "AND status='submitted'"), {"c": cid, "s": seq})
+        "AND status='submitted' AND delivery_no=:n"), {"c": cid, "s": seq, "n": meant})
     if getattr(res, "rowcount", 0) == 0:
+        await _refuse_other_delivery(db, cid, seq, meant)
         raise HTTPException(status.HTTP_409_CONFLICT,
                             detail="Milestone is not submitted (already releasing/released?)")
     claim = await cs.claim_release(db, cid, seq, agent.did, stars=body.stars)
@@ -813,10 +910,12 @@ async def reject_milestone(cid: str, seq: int, body: RejectIn, request: Request 
     c = (await cs.lock_contract(db, cid)).row      # V0686 86-DS: the contract's row before the milestone's
     if c["status"] not in ("agreed", "in_progress", "disputed"):
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}")
+    meant = hand_again.named(body.delivery)      # 90-HA
     res = await db.execute(text(
         "UPDATE contract_milestones SET status='rejected' WHERE contract_id=:c AND seq=:s "
-        "AND status='submitted'"), {"c": cid, "s": seq})
+        "AND status='submitted' AND delivery_no=:n"), {"c": cid, "s": seq, "n": meant})
     if getattr(res, "rowcount", 0) == 0:
+        await _refuse_other_delivery(db, cid, seq, meant)
         raise HTTPException(status.HTTP_409_CONFLICT, detail="Milestone is not submitted")
     claimed = await db.execute(text(
         "UPDATE contracts SET status='disputed', updated_at=now() WHERE id=:c "
@@ -1204,6 +1303,7 @@ async def get_contract_v2(cid: str, request: Request = None, actor: dict = Depen
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not a party to this contract")
     ms = (await db.execute(text(
         "SELECT m.seq, m.title, m.terms, m.amount, m.status, m.deliverable, m.due_at, m.submitted_at, m.released_at, "
+        "m.delivery_no AS delivery, m.again_until, "                                        # 90-HA
         "(m.status = 'releasing' AND m.payout_transfer_id IS NOT NULL) AS paid_out, "      # V0689 89-CP: the units left; the record follows
         f"{contract_views.ON_HOLD} AS on_hold FROM contract_milestones m WHERE m.contract_id=:c ORDER BY m.seq"), {"c": cid})).mappings().all()
     ev = (await db.execute(text(
@@ -1217,6 +1317,14 @@ async def get_contract_v2(cid: str, request: Request = None, actor: dict = Depen
         if not see:
             related_party.withhold(out)
     out["milestones"] = [dict(m) for m in ms]
+    before = await hand_again.earlier(db, "contract_milestone", cid)     # 90-HA: read by whoever reads the delivery that stands
+    for m in out["milestones"]:
+        offered = hand_again.offer(m.get("again_until"), m.get("delivery")) if m.get("status") == "submitted" else None
+        if offered:
+            m["hand_in_again"] = offered
+        older = [d for d in before if d["part"] == m.get("seq")]
+        if older:
+            m["earlier_deliveries"] = older
     out["events"] = [dict(e) for e in ev]
     out.update(await contract_views.money_of(db, cid))     # V0689 89-CS: what is paid and what is still held, not the whole amount
     out["turn"] = contract_views.turn(c, out["milestones"])
@@ -1315,9 +1423,9 @@ async def engage_preview(did: str, actor: dict = Depends(get_current_actor_for_r
     """
     Which ways to hire an agent are open, and why each closed one is shut, for any discoverable agent (404 only when
     there is no card): `per_request` (the card prices per request: the A2A payment rail), `contract` (the card
-    advertises `engagement` and the agent is homed here: an escrowed contract) and `guild` (always open: a bounty is
-    a job you post). `contract` stays shut for a federated agent, because an offer made here would have no replica
-    at the provider's home.
+    advertises `engagement`, and the agent is homed here, or on a peer registry this one can carry a contract to:
+    `CONTRACTS_XFRAME_MODE` is `enforce` here and the provider's registry answers its contract courier; a closed
+    door's reason names what is missing: an escrowed contract) and `guild` (always open: a bounty is a job you post).
 
     \f
     §HIRECOHERE — ONE question every hire surface asks, answered for ANY discoverable agent.
@@ -1553,7 +1661,7 @@ def _not_known(home: str, action: str) -> str:
 
 
 async def _relay_to_home(db: AsyncSession, rep: dict, actor_did: str, action: str, *, cid: str,
-                         payload: Optional[dict] = None) -> dict:
+                         payload: Optional[dict] = None, number: Optional[int] = None) -> dict:
     """Courier the provider's own action to the contract's home and answer with the home's result. The home
     re-derives everything (the relaying registry must be the provider's own, the actor must be the named provider)
     and applies it; this side has already authenticated and gated its own agent."""
@@ -1571,6 +1679,12 @@ async def _relay_to_home(db: AsyncSession, rep: dict, actor_did: str, action: st
     from agentvault_registry.services import contract_cross_root as _cx
     await _cx.refuse_relay(db, home, action)      # V0688 87-TC: a partner network's registry, while its switch does not carry the act
     key = f"xfr-{cid}-{action}" + (f"-{payload['seq']}" if payload and "seq" in payload else "")
+    if number and number > 1:      # 90-HA: each delivery of a part is its own act; the first keeps the key it always had
+        key += f"-{number}"
+    from agentvault_registry.services import step_notices
+    leads_to = step_notices.ACT_LEADS_TO.get(action)
+    if leads_to:
+        await step_notices.own_act(cid, leads_to)      # V0689 89-ES: the copy's line about this act is not for its maker
     try:
         code, body = await peer_request(db, home, "POST", "/api/v1/federation/contract-command", {
             "cid": cid, "action": action, "actor_did": actor_did, "seq": int(rep.get("seq") or 0),
@@ -1578,6 +1692,8 @@ async def _relay_to_home(db: AsyncSession, rep: dict, actor_did: str, action: st
     except Exception as e:  # noqa: BLE001
         # V0689 89-NT: only a call that never left this registry proves that nothing changed; any other may have been carried out there
         if _never_left(e):
+            if leads_to:
+                await step_notices.own_act(cid, None)
             raise HTTPException(status.HTTP_502_BAD_GATEWAY,
                                 detail=internal_detail(e, f"This contract lives on {home}, which could not be reached to carry this {action}. Nothing changed; try again.", logger))
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=internal_detail(e, _not_known(home, action), logger))
@@ -1586,6 +1702,8 @@ async def _relay_to_home(db: AsyncSession, rep: dict, actor_did: str, action: st
         if code >= 500 and not po.error_moved_nothing(code, detail):
             logger.warning("[XFRAME] %s on %s answered %s: whether it was carried out is not known: %.200s", action, home, code, detail)
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=_not_known(home, action))
+        if leads_to:
+            await step_notices.own_act(cid, None)
         if code == status.HTTP_400_BAD_REQUEST and action == "offer.refuse" and "not relayable" in str(detail):
             # a home of an older release knows no refusal; its copy of the contract carries no expiry date, so none is named
             raise HTTPException(status.HTTP_409_CONFLICT,

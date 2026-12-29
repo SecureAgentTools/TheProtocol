@@ -211,7 +211,7 @@ def test_v2_remote_money_lifts():
     src = (root / "src/agentvault_registry/routers/guild.py").read_text()
     # staked remote: home-held collateral asserted with the bid; host federated stake lifecycle
     assert "stake_held" in src and "/api/v1/federation/guild/stake" in src
-    assert "_notify_home_stake" in src and "xfstake_unwind" in src
+    assert "_notify_home_stake" in src and "xfstake_back" in src
     # host stores remote stakes with a 'remote:' escrow ref and never runs a local payout for them
     assert 'f"remote:{home}" if stake_needed > 0 else None' in src
     # dispute split v2: resolve holds, poster triggers the xf worker leg (stable idempotency key)
@@ -224,7 +224,7 @@ def test_v2_remote_money_lifts():
     # stake keys are hostname-normalized on both sides
     assert "def target_pub" in src
     reaper = (root / "src/agentvault_registry/background_tasks/guild_order_reaper.py").read_text()
-    assert "xfstake_timeout" in reaper  # stranded-collateral safety net
+    assert "xfstake_back" in reaper  # stranded-collateral safety net
 
 
 def test_v2_slash_semantics_documented():

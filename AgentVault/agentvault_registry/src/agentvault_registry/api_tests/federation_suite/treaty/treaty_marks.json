@@ -130,6 +130,22 @@
    "mark": "own",
    "reason": "reads what this registry says about itself: each side answers for itself, so a treaty does not change the answer"
   },
+  "chat_federation/room_doors_invitations": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/room_doors_erase": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/room_doors_links_and_search": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
+  "chat_federation/room_doors_owners": {
+   "mark": "refused",
+   "reason": "chat is not an act of a treaty: the sender's registry refuses it and names the other network, and nothing is sent"
+  },
   "cloud_op_self_introspection/cloud_op_self_logs_per_cloudop": {
    "mark": "not_measured",
    "reason": "needs the other network's cloud operator: the check reads or acts through an operator of EACH network, and the standing treaty network has none (the sandboxdelta role). Measurable once that network holds an operator."

@@ -21,6 +21,7 @@ from agentvault_registry.api_tests.contracts import (
     earned_ad_compared_acts,
     earned_ad_compared_doors,
     earned_ad_compared_held,
+    earned_ad_compared_limits,
     earned_ad_compared_market,
     earned_ad_compared_mine,
     earned_ad_compared_money,
@@ -28,6 +29,8 @@ from agentvault_registry.api_tests.contracts import (
     earned_ad_compared_reads,
     earned_ad_compared_rights,
     earned_ad_compared_trade,
+    earned_ad_v0690_tools,
+    earned_ad_v0690_mw,
     earned_ad_agents, earned_ad_chat_approvals, earned_ad_chat_tools, earned_ad_developers, earned_ad_devtools,
     earned_ad_ephemeral,
     earned_ad_federation, earned_ad_platform, earned_ad_retired, earned_ad_support_played, earned_refusal_slice1,
@@ -68,4 +71,7 @@ LIFECYCLES: List[Dict[str, Any]] = [
     *earned_ad_compared_doors.LIFECYCLES,  # 89-MT9: what opens or shuts something, refused first, then held against its row
     *earned_ad_compared_mine.LIFECYCLES,  # 89-MT10: every tool named "my", two of the run's own, held against the rows
     *earned_ad_compared_acts.LIFECYCLES,  # 89-MT11: what acts does it once, for the asker, and nowhere else
+    *earned_ad_compared_limits.LIFECYCLES,  # 89-MT14: an owner's limits at every door that takes units from an agent
+    *earned_ad_v0690_tools.LIFECYCLES,  # 90-MT: the tools and routes V0690 adds or changes, three rows each
+    *earned_ad_v0690_mw.LIFECYCLES,  # 90-MW: sign-out everywhere, an offer refused or withdrawn, a milestone rejected
 ]

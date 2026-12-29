@@ -47,13 +47,41 @@ except ImportError:   # this file loaded by path, outside its package (the provi
 logger = logging.getLogger(__name__)
 
 
-# SPIRE federation refresh cadence: default ca_ttl=168h (7d) with refresh-hint
-# defaulting to half the TTL → 84h between refreshes. A bundle that hasn't
-# been re-imported in >120h (5d) is overdue and federation is silently broken.
-# This is the threshold §pass53 root-caused — a 4d drift went unnoticed
-# because the existing drift detector only checks bundle presence, not age.
-BUNDLE_AGE_OVERDUE_SECONDS = 120 * 3600   # 5d (warn)
-BUNDLE_AGE_CRITICAL_SECONDS = 144 * 3600  # 6d (alert — 24h before expiry)
+# SPIRE federation refresh cadence: the refresh hint is half of the authority's life by default, so a copy that was not brought in again well after that is overdue and federation is silently
+# broken. §pass53 root-caused a 4d drift that went unnoticed because the existing drift detector only checks bundle presence, not age.
+# 90-TA (DESIGN_90SN.md 2.1): the ages follow the life the partner's authority itself names (its own start and end), never a setting. They are measured from the END, because SPIRE has the
+# successor ready at half of a life but never earlier than 30 days before it, and signs with it from a sixth of a life but never earlier than 7 days before it (pkg/server/ca/manager): so
+# the life counts as 60 days at most. At the 168 h life of today they are exactly the old numbers: warned from 120 h, alarmed from 144 h or with less than 24 h left. An authority whose
+# life cannot be read keeps those numbers.
+DEFAULT_AUTHORITY_LIFE_SECONDS = 168 * 3600
+LONG_LIFE_SECONDS = 60 * 86400
+SIGNS_BEFORE_END_SECONDS = 7 * 86400
+
+
+def authority_life_seconds(not_before: Optional[datetime], not_after: Optional[datetime]) -> Optional[float]:
+    """The life the authority names, or None where it cannot be read."""
+    if not_before is None or not_after is None:
+        return None
+    life = (not_after - not_before).total_seconds()
+    return life if life > 0 else None
+
+
+def bundle_age_limits(life_seconds: Optional[float]) -> Tuple[float, float, float]:
+    """(overdue above this age, critical above this age, critical below this much left), in seconds."""
+    life = life_seconds or DEFAULT_AUTHORITY_LIFE_SECONDS
+    short = min(life, LONG_LIFE_SECONDS)
+    return life - short * 2 / 7, life - short / 7, short / 7
+
+
+def expiring_left(life_seconds: Optional[float]) -> float:
+    """With less than this left the copy is called expiring."""
+    return min(life_seconds or DEFAULT_AUTHORITY_LIFE_SECONDS, LONG_LIFE_SECONDS) * 3 / 7
+
+
+def only_by_hand_age(life_seconds: Optional[float]) -> float:
+    """Above this age the partner signs with the successor, and a copy that does not have it is set by hand."""
+    life = life_seconds or DEFAULT_AUTHORITY_LIFE_SECONDS
+    return life - min(life / 6, SIGNS_BEFORE_END_SECONDS)
 
 
 
@@ -227,6 +255,7 @@ class BundleFreshness:
     not_after: Optional[datetime] = None
     age_seconds: Optional[float] = None
     expires_in_seconds: Optional[float] = None
+    life_seconds: Optional[float] = None
     refresh_overdue: bool = False
     refresh_critical: bool = False
     error: Optional[str] = None
@@ -238,6 +267,7 @@ class BundleFreshness:
             "not_after": self.not_after.isoformat() if self.not_after else None,
             "age_seconds": self.age_seconds,
             "expires_in_seconds": self.expires_in_seconds,
+            "life_seconds": self.life_seconds,
             "refresh_overdue": self.refresh_overdue,
             "refresh_critical": self.refresh_critical,
             "error": self.error,
@@ -927,14 +957,17 @@ class FrameTrustManager:
         now = datetime.now(timezone.utc)
         age = (now - nb).total_seconds()
         exp_in = (na - now).total_seconds()
+        life = authority_life_seconds(nb, na)                      # the newest authority's own life (two during a change: the newest is the one a copy must have)
+        overdue_age, critical_age, end_left = bundle_age_limits(life)
         return BundleFreshness(
             trust_domain=td,
             not_before=nb,
             not_after=na,
             age_seconds=age,
             expires_in_seconds=exp_in,
-            refresh_overdue=age > BUNDLE_AGE_OVERDUE_SECONDS,
-            refresh_critical=age > BUNDLE_AGE_CRITICAL_SECONDS or exp_in < 24 * 3600,
+            life_seconds=life,
+            refresh_overdue=age > overdue_age,
+            refresh_critical=age > critical_age or exp_in < end_left,
         )
 
 

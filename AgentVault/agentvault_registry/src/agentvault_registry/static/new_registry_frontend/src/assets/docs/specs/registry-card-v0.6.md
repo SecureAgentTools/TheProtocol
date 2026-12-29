@@ -151,7 +151,7 @@ The variant fields name display styles from a renderer's catalog. Visual styling
 | Field | Type | Meaning |
 |---|---|---|
 | `federation_enabled` | boolean | The registry federates. |
-| `fiat_onramp_enabled` | boolean | Whether the registry's fiat purchase lane is switched on. It is off on the EU and ASIA frames. |
+| `fiat_onramp_enabled` | boolean | Whether the registry's fiat purchase lane is switched on. The reference implementation reads it from its `FIAT_ONRAMP_ENABLED` setting, off by default. |
 | `fiat_providers` | array of `stripe`, `mollie` | Payment providers of the fiat purchase lane; empty while it is off. |
 | `minting_capability` | `sovereign` or `disabled` | `sovereign` for a central registry, which issues its own unit; `disabled` otherwise. The schema also admits the older values `genesis_only` and `limited`. |
 | `bridge_capability` | `none`, `frame_to_frame` or `multi_frame` | Cross-frame bridging. The reference implementation publishes `none` since V0651, which retired its wrapped-unit bridge on every registry (`token_bridge_enabled` is false in `/api/v1/public/registry-config`); a card from an older registry may still say `frame_to_frame`. |
@@ -232,7 +232,7 @@ The registry's declared policy posture and the network constants it is pinned to
 | `drift_status` | `compliant`, `drift_detected`, `quarantined` or `unknown` | Present only when derived from a real compliance state; otherwise omitted. |
 | `consul_compliance_state` | `active`, `stale`, `quarantined` or `unknown` | Present only when truthfully derived; otherwise omitted. |
 
-The reference implementation declares these bounded parameters: `transaction_fees.base_rate_percent`, `transaction_fees.max_rate_percent`, `transaction_fees.velocity_scaling_factor`, `staking_rewards.max_apy_percent`, `enforcement.reputation_bond_min_avt`, `enforcement.bond_maturity_min_age_days`, `governance.standard_quorum_percent`, `governance.standard_pass_percent`. The parameter names contain dots but are single object keys. It leaves out a parameter that has no value, and `staking_rewards.max_apy_percent` while `STAKING_REWARDS_ENABLED` or `STAKING_ENABLED` is off, as on the EU and ASIA frames. It does not publish `policy_modified_at`, `drift_status` or `consul_compliance_state`.
+The reference implementation declares these bounded parameters: `transaction_fees.base_rate_percent`, `transaction_fees.max_rate_percent`, `transaction_fees.velocity_scaling_factor`, `staking_rewards.max_apy_percent`, `enforcement.reputation_bond_min_avt`, `enforcement.bond_maturity_min_age_days`, `governance.standard_quorum_percent`, `governance.standard_pass_percent`. The parameter names contain dots but are single object keys. It leaves out a parameter that has no value, and `staking_rewards.max_apy_percent` while `STAKING_REWARDS_ENABLED` or `STAKING_ENABLED` is off (both are on by default). It does not publish `policy_modified_at`, `drift_status` or `consul_compliance_state`.
 
 A registry MUST publish the values it actually applies. It MUST NOT publish a placeholder, such as the lower bound of a permitted range, as if it were the applied value.
 

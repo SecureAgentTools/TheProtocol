@@ -164,6 +164,7 @@ async def deliver(
                    "sender_ptype": out.get("sender_ptype") or "remote",
                    "sender_id": out.get("sender_local") or (m_in.get("sender") or {}).get("id"),
                    "sender_name": out.get("sender_display"), "client_ref": m_in.get("client_ref"),
+                   "reply_to": out.get("reply_to"),             # 90-KL: the copy's own id of the answered line, or none
                    "mentions": out.get("mentions") or []}       # Batch B P2: the live copy names them too
         if (out.get("sender_ptype") or "remote") == "remote":      # V0670 70-C9: a remote sender's stated identity, as the thread read serves it
             _sid = (await cs.remote_identities(db, [cs.principal_key("remote", out.get("sender_local") or "")])).get(
@@ -184,12 +185,16 @@ async def deliver(
                 payload["cards"] = await cs.cards_beside(db, conv, line, "")
         # V0677 77-L1: under the copy's own kind. A copied room line was delivered as "dm", so live_wakes woke every on-call
         # agent here with every line of the room and notice_type_for made each one a direct-message notice
-        cs.deliver(
-            out["conversation_id"], conv.kind, payload, recipients,
-            str(out.get("sender_display") or ""))
+        if not m_in.get("erased"):                 # 90-ER: a line erased on the way is news to nobody
+            cs.deliver(
+                out["conversation_id"], conv.kind, payload, recipients,
+                str(out.get("sender_display") or ""))
         for did in out.get("pending_agents") or []:
             cs.spawn(cs.notify_request_received(
                 out["conversation_id"], conv.kind, did, payload, str(out.get("sender_display") or "")))
+        for developer_id in out.get("invited_developers") or []:       # V0690 90-RM: a person invited into a room
+            cs.spawn(cs.notify_room_invitation(
+                out["conversation_id"], conv.title, str(out.get("sender_display") or ""), developer_id=developer_id))
     return out
 
 
@@ -198,11 +203,12 @@ class RelayEvent(BaseModel):
     conversation_ref: str = Field(..., max_length=64, description="The HOST's conversation id")
     actor_key: str = Field(..., max_length=320, description="handle@https://their.registry")
     actor_display: str = Field("", max_length=200)
-    type: str = Field(..., pattern="^(edit|delete|reaction|pin)$")
+    type: str = Field(..., pattern="^(edit|delete|reaction|pin|erase)$")
     message_seq: int = Field(..., ge=1)
     body: Optional[str] = Field(None, max_length=8192)
     word: Optional[str] = Field(None, max_length=16)
     on: Optional[bool] = None
+    reason: Optional[str] = Field(None, max_length=32, description="erase: one of personal_data, secret, insult, mistake, other")
 
 
 @router.post("/relay-event")
@@ -345,6 +351,68 @@ async def room_join(
     try:
         return await rooms.seat_remote(db, req.room_ref, req.participant_key, req.participant_display, peer,
                                        member_mtls=req.member_mtls, identity=req.participant_identity)
+    except cs.ChatError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+
+
+class RoomLinkLook(BaseModel):
+    """V0690 90-RM: a resident's home asks what a link to a room here opens, for one of its own."""
+    secret: str = Field(..., min_length=16, max_length=128)
+    participant_key: str = Field(..., max_length=320, description="id@https://their.registry (the caller's own)")
+
+
+class RoomLinkJoin(RoomLinkLook):
+    """V0690 90-RM: and joins that one by it."""
+    participant_display: Optional[str] = Field(None, max_length=200)
+    member_mtls: Optional[Dict[str, Any]] = None
+    participant_identity: Optional[Dict[str, Any]] = None
+
+
+@router.post("/rooms/link-look")
+@asks_agent_home("participant_key")
+async def room_link_look(
+    req: RoomLinkLook,
+    peer: str = Depends(require_peer_registry_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    What a link into a room this registry hosts opens, for a resident of the calling registry: the room's name, topic, owner
+    and how many are in it. A link that is unknown, used, run out or taken back answers 404. Peer registries only (mTLS).
+
+    \f
+    V0690 90-RM: the secret travels in this body only, never in a path or a query; a look uses nothing.
+    """
+    if not fed.federation_enabled():
+        raise HTTPException(status_code=501, detail="cross-registry chat is not enabled on this registry")
+    from agentvault_registry.services import chat_room_links as links
+    await _home.require_key(db, peer, req.participant_key, route="chat-join")
+    try:
+        return await links.look_for_peer(db, req.secret, req.participant_key, peer)
+    except cs.ChatError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+
+
+@router.post("/rooms/link-join")
+@asks_agent_home("participant_key")
+async def room_link_join(
+    req: RoomLinkJoin,
+    peer: str = Depends(require_peer_registry_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    A resident of the calling registry joins a room hosted here by its link, which is then used up. A ban, a full room and
+    the room's own rules win over a link. Answers the room's head. Peer registries only (mTLS).
+
+    \f
+    V0690 90-RM (services/chat_room_links.use_for_peer): the calling registry may join only its own residents.
+    """
+    if not fed.federation_enabled():
+        raise HTTPException(status_code=501, detail="cross-registry chat is not enabled on this registry")
+    from agentvault_registry.services import chat_room_links as links
+    await _home.require_key(db, peer, req.participant_key, route="chat-join")
+    try:
+        return await links.use_for_peer(db, req.secret, req.participant_key, req.participant_display, peer,
+                                        member_mtls=req.member_mtls, identity=req.participant_identity)
     except cs.ChatError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
 

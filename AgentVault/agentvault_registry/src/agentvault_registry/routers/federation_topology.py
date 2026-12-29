@@ -23,7 +23,7 @@ try:
     SPIRE_BUNDLE_AGE = Gauge(
         "spire_federated_bundle_age_seconds",
         "Wall-clock age (seconds since cert NotBefore) of each federated SPIRE bundle. "
-        "Closes §pass53 silent-drift gap — alerts can fire on > 432000 (5d).",
+        "Closes §pass53 silent-drift gap. What age is late depends on the authority's life (frame_trust_manager.bundle_age_limits).",
         ["trust_domain"],
         multiprocess_mode='livemostrecent',
     )
@@ -553,10 +553,11 @@ async def topology_overview(
                         r, spire_has_federation=has_fed, spire_has_bundle=has_bun,
                         bundle_expires_in_seconds=_fr_for_rule.get("expires_in_seconds"),
                         bundle_freshness_error=_fr_for_rule.get("error"),
+                        bundle_life_seconds=_fr_for_rule.get("life_seconds"),
                     )
                 ))
             # §pass54: bundle freshness — flip drift flag if bundle is overdue
-            # for refresh OR within 24h of expiry. Closes the 4d silent-drift
+            # for refresh OR little of the authority's life is left. Closes the 4d silent-drift
             # gap §pass53 root-caused.
             fr = bundle_freshness_by_td.get(_peer_td)
             if fr and not fr.get("error"):
@@ -616,8 +617,8 @@ async def topology_overview(
         bucket.sort(key=lambda p: (p.get("hop_distance") or 99, p.get("name") or ""))
 
     # §pass54: bundle freshness summary across all frame peers. Buckets are
-    # mutually-exclusive against `fresh` — `overdue` >120h since not_before,
-    # `critical` >144h OR <24h to expiry, `unknown` if SPIRE query failed.
+    # mutually-exclusive against `fresh`: `overdue` = older than its authority's life allows,
+    # `critical` = much older or little of the life left (bundle_age_limits), `unknown` if SPIRE query failed.
     bundles_fresh = 0
     bundles_overdue = 0
     bundles_critical = 0

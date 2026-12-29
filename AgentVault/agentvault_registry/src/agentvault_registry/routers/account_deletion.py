@@ -703,6 +703,11 @@ async def anonymize_developer(
     # surface), wipe everything else. Mark inactive.
     await _redact_agent_cards(db, developer_id, report)
 
+    # Step 5b — V0690 90-RM: the links into rooms the account and its agents made go, the mark "used by" is emptied, and an
+    # offer of a room made to it, or by it, ends.
+    from ..services import chat_room_links
+    report.update(await chat_room_links.erase_account(db, developer_id, [agent.did for agent in agents]))
+
     # Step 6 — Wipe Developer PII in-place. The row stays so FKs hold.
     # Note on the email format: we use a sub-domain of theprotocol.cloud
     # (not `.invalid` — RFC 6761 reserved, rejected by pydantic.EmailStr

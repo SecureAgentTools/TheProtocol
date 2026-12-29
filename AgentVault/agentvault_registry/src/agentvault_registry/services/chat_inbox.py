@@ -1,7 +1,7 @@
 """V0677 77-L4 (sessionlogs2026/DESIGN_2026-11-25_CHAT_LINK.md, part L4): the chat link's inbox, one read of what waits on
 the caller.
 
-Five sections, each read from the rail that already answers it, never a second copy of its rule:
+Eight sections, each read from the rail that already answers it, never a second copy of its rule:
 - `lines`: per seat, the lines since the caller's read mark, with the newest lines' ids. The same predicates as the unread
   badge (chat_service.unread_total: the reach, the organization rule, archived and mTLS-blind rooms, muted seats, the
   room's own acts not counted), one row per seat instead of two totals; copies of rooms hosted elsewhere are seats too.
@@ -10,7 +10,13 @@ Five sections, each read from the rail that already answers it, never a second c
 - `approvals_to_use`: the caller's own requests that are approved, unused and unexpired: the conditions under which
   chat_approvals.mark_consumed would open the act.
 - `orders`: to deliver (awarded to me), to verify (submitted on an order I posted), in dispute; read through the Guild's
-  own /guild/mine (an agent) and /guild/owned (a developer: its agents' and organizations' orders, `my_parties`).
+  own /guild/mine (an agent) and /guild/owned (a developer: its agents' and organizations' orders, `my_parties`);
+- `contracts` (V0689 89-ES, an agent's): contracts that wait on it: an offer to answer, a part to hand in or to review,
+  copies of another registry's contracts too;
+- `work_elsewhere` (an agent's): orders of another registry that it bid on and that wait on it (guild_remote_work, whose
+  state its host's notices keep);
+- `organization_deliveries` (an agent's): deliveries its organization has to accept, where it holds the right to act;
+and, when a room is named, `board` and `pins` of that room, read as the room's own routes read them.
 
 A section whose read fails says so (`read_failed` with its reason) and never answers an empty list; each section runs in
 its own savepoint, so one failed read does not take the others with it. Nothing here reports what another member read.
@@ -19,6 +25,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import logging
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -27,11 +34,13 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import chat_service as cs
+from .contract_views import checked_block
 
 logger = logging.getLogger(__name__)
 
 SEATS_MAX = 100
 NEWEST_IDS = 5
+ITEMS_MAX = 50
 ORDER_STATES = {"deliver": "awarded", "verify": "submitted", "dispute": "disputed"}
 
 
@@ -154,9 +163,12 @@ def sort_orders(orders: List[dict], *, agent_did: Optional[str] = None) -> Dict[
         row = {k: o.get(k) for k in ("id", "title", "status", "bounty", "currency", "poster_did", "worker_did", "created_at")}
         if o.get("my_parties") is not None:
             row["my_parties"] = o["my_parties"]
-        if st == ORDER_STATES["deliver"] and "worker" in roles:
+        again = o.get("hand_in_again")     # 90-HA: a failed test leaves the order with its worker
+        if again:
+            row["hand_in_again"] = again
+        if (st == ORDER_STATES["deliver"] or again) and "worker" in roles:
             out["deliver"].append(row)
-        elif st == ORDER_STATES["verify"] and "poster" in roles:
+        elif st == ORDER_STATES["verify"] and "poster" in roles and not again:
             out["verify"].append(row)
         elif st == ORDER_STATES["dispute"] and roles:
             out["dispute"].append(row)
@@ -170,6 +182,92 @@ async def orders(db: AsyncSession, actor_dict: dict) -> Dict[str, Any]:
         return sort_orders(got.get("orders") or [], agent_did=actor_dict["agent_did"])
     got = await guild_router.owned_orders(limit=200, dev=actor_dict["developer"], db=db)
     return sort_orders(got.get("orders") or [])
+
+
+_AGENTS_ONLY = "this section is an agent's: a developer reads its agents' work on the console's pages"
+
+# the contracts that wait on :me, its own and the copies of those another registry holds (the provider lives here); both sides
+# of each table are indexed
+def _contracts_sql():
+    """Built at the read: the mark under which a copy's block is checked comes from this registry's secret."""
+    block = checked_block("r")
+    return sa_text(f"""
+    SELECT * FROM (
+        SELECT c.id, c.title, c.status, c.total_amount, c.currency, c.client_did, c.provider_did, NULL AS host, c.created_at AS at,
+               CASE WHEN c.provider_did = :me AND c.status = 'offered' THEN 'answer'
+                    WHEN c.provider_did = :me AND c.status IN ('agreed', 'in_progress') AND EXISTS (
+                         SELECT 1 FROM contract_milestones m WHERE m.contract_id = c.id AND (m.status = 'pending'
+                                OR (m.status = 'submitted' AND m.again_until > now()))) THEN 'hand_in'
+                    WHEN c.client_did = :me AND c.status IN ('agreed', 'in_progress') AND EXISTS (
+                         SELECT 1 FROM contract_milestones m WHERE m.contract_id = c.id AND m.status = 'submitted'
+                                AND (m.again_until IS NULL OR m.again_until <= now())) THEN 'review'
+               END AS waits
+        FROM contracts c
+        WHERE (c.provider_did = :me OR c.client_did = :me) AND c.status IN ('offered', 'agreed', 'in_progress')
+          AND COALESCE(c.origin_surface, '') <> 'guild'
+        UNION ALL
+        SELECT r.cid, r.title, r.status, CAST(r.total_amount AS NUMERIC), r.currency, r.client_did, r.provider_did, r.home_registry,
+               r.updated_at, CASE WHEN r.status = 'offered' THEN 'answer' WHEN r.status = 'agreed' THEN 'hand_in'
+                    -- 90-HA: work that runs waits here while its home says it is the provider's turn and a part is still to hand in:
+                    -- one not handed in yet, or one a failed test leaves open
+                    WHEN {block}->>'turn' = 'provider' AND EXISTS (SELECT 1 FROM jsonb_array_elements({block}->'parts') p
+                         WHERE p->>'status' = 'pending'
+                            OR (p->>'status' = 'submitted' AND CAST(p->>'again_until' AS TIMESTAMPTZ) > now())) THEN 'hand_in' END
+        FROM contract_replicas r
+        WHERE r.provider_did = :me AND r.status IN ('offered', 'agreed', 'in_progress')
+    ) w WHERE w.waits IS NOT NULL ORDER BY w.at DESC NULLS LAST, w.id LIMIT :n
+""")
+
+ELSEWHERE_SQL = sa_text("""
+    SELECT order_id, host_registry, host_name, title, price, state, updated_at FROM guild_remote_work
+    WHERE bidder_did = :me AND state IN ('awarded', 'disputed', 'held') ORDER BY updated_at DESC LIMIT :n
+""")
+
+DELIVERIES_SQL = sa_text("""
+    SELECT w.id, w.title, w.bounty, w.currency, w.worker_did, w.poster_did, w.created_at, o.id AS org_id, o.name AS org_name
+    FROM agents a
+    JOIN organizations o ON o.id = a.organization_id
+    JOIN guild_work_orders w ON w.poster_did = o.treasury_agent_did AND w.status = 'submitted'
+    WHERE a.did = :me ORDER BY w.created_at, w.id LIMIT :n
+""")
+
+
+def _rows(rows) -> Dict[str, Any]:
+    items = [{k: (v.isoformat() if isinstance(v, _dt.datetime) else str(v) if isinstance(v, Decimal) else v) for k, v in r.items()}
+             for r in rows]
+    return {"items": items, "count": len(items), "complete": len(items) < ITEMS_MAX}
+
+
+async def contracts(db: AsyncSession, actor_dict: dict) -> Dict[str, Any]:
+    if actor_dict.get("kind") != "agent":
+        return not_applying(_AGENTS_ONLY)
+    return _rows((await db.execute(_contracts_sql(), {"me": actor_dict["agent_did"], "n": ITEMS_MAX})).mappings().all())
+
+
+async def work_elsewhere(db: AsyncSession, actor_dict: dict) -> Dict[str, Any]:
+    if actor_dict.get("kind") != "agent":
+        return not_applying(_AGENTS_ONLY)
+    return _rows((await db.execute(ELSEWHERE_SQL, {"me": actor_dict["agent_did"], "n": ITEMS_MAX})).mappings().all())
+
+
+async def organization_deliveries(db: AsyncSession, actor_dict: dict) -> Dict[str, Any]:
+    if actor_dict.get("kind") != "agent":
+        return not_applying(_AGENTS_ONLY)
+    rows = (await db.execute(DELIVERIES_SQL, {"me": actor_dict["agent_did"], "n": ITEMS_MAX})).mappings().all()
+    if rows:
+        from ..routers import guild as guild_router
+        if not await guild_router._org_grant_exists(db, actor_dict["agent_did"], str(rows[0]["org_id"]), "guild.post_for_org"):
+            rows = []
+    return _rows(rows)
+
+
+async def room_board(db: AsyncSession, actor: cs.Actor, room: str) -> Dict[str, Any]:
+    from . import chat_board
+    return await chat_board.read_board(db, room, actor)
+
+
+async def room_pins(db: AsyncSession, actor: cs.Actor, room: str) -> Dict[str, Any]:
+    return await cs.list_pins(db, room, actor)
 
 
 async def approvals_to_decide(db: AsyncSession, actor_dict: dict) -> Dict[str, Any]:
@@ -196,7 +294,7 @@ async def _section(db: AsyncSession, name: str, fn, *args) -> Dict[str, Any]:
         return failed(f"{type(e).__name__}: {e}")
 
 
-async def inbox(db: AsyncSession, actor_dict: dict) -> Dict[str, Any]:
+async def inbox(db: AsyncSession, actor_dict: dict, room: Optional[str] = None) -> Dict[str, Any]:
     actor = cs.actor_from_auth(actor_dict)
     who = ({"ptype": "agent", "agent_did": actor.agent_did} if actor.ptype == "agent"
            else {"ptype": "developer", "developer_id": actor.developer_id})
@@ -206,5 +304,10 @@ async def inbox(db: AsyncSession, actor_dict: dict) -> Dict[str, Any]:
         "approvals_to_decide": await _section(db, "approvals_to_decide", approvals_to_decide, db, actor_dict),
         "approvals_to_use": await _section(db, "approvals_to_use", approvals_to_use, db, actor),
         "orders": await _section(db, "orders", orders, db, actor_dict),
+        "contracts": await _section(db, "contracts", contracts, db, actor_dict),
+        "work_elsewhere": await _section(db, "work_elsewhere", work_elsewhere, db, actor_dict),
+        "organization_deliveries": await _section(db, "organization_deliveries", organization_deliveries, db, actor_dict),
+        **({"board": await _section(db, "board", room_board, db, actor, room),
+            "pins": await _section(db, "pins", room_pins, db, actor, room)} if room else {}),
         "server_time": _dt.datetime.now(_dt.timezone.utc).isoformat(),
     }

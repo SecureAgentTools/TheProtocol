@@ -56,7 +56,7 @@ def db(monkeypatch):
     async def _post(db_, conv, actor, actor_row, action, target_name=None, value=None, **_kw):   # V0670 70-C7: target_key, outcome_for
         await db_.commit()
         posted.append((action, target_name, value))
-        return type("M", (), {"seq": len(posted)})()
+        return type("M", (), {"seq": len(posted), "card": None})()
 
     async def _caller_is(db_, peer, origin):          # the transport proves the peer: here its name IS its origin
         return peer == origin

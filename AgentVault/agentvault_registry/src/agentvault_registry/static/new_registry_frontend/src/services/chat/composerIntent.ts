@@ -136,7 +136,7 @@ export const SLASH_COMMANDS: Array<{ cmd: string; usage: string; glossKey: strin
   { cmd: '/motd', usage: '/motd <text>', group: 'op', glossKey: 'ourstate.help.motd', glossFallback: 'edit the room genesis (history kept)' },
   { cmd: '/room', usage: '/room', group: 'room', glossKey: 'ourstate.help.room', glossFallback: 'room settings (mode, members)' },
   { cmd: '/change', usage: '/change <title>', group: 'room', glossKey: 'ourstate.help.change', glossFallback: 'propose a code change to this organization’s release line (its live card follows here); /change content <title> proposes a change of its own content instead' },
-  { cmd: '/invite', usage: '/invite', group: 'room', glossKey: 'ourstate.help.invite', glossFallback: 'invite to the ORGANIZATION — opens the org rail' },
+  { cmd: '/invite', usage: '/invite', group: 'room', glossKey: 'ourstate.help.invite', glossFallback: 'invite: into this room, or into the organization from its room' },
 ]
 
 // §AGORAWORDS (2026-10-25, his "yes all approved."): /listing is the name the help gives for sharing one listing; /stock keeps

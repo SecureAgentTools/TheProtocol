@@ -17,6 +17,13 @@ const TAB_QUERY: Record<DeskTab, WorkItemsQuery> = {
   all: { scope: 'all' },
 }
 
+/** 90-GW: the page of the board an address asks for: its post form or the other registries' tasks ('' for the list itself). */
+export function pageOf(tab: string, q: Record<string, any>): '' | 'post' | 'network' {
+  if (tab !== 'board') return ''
+  if (q.view === 'post' || q.post === '1') return 'post'
+  return q.view === 'network' || q.network === '1' ? 'network' : ''
+}
+
 export function isTab(v: unknown): v is DeskTab {
   return typeof v === 'string' && (TABS as readonly string[]).includes(v)
 }

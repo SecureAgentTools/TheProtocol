@@ -4,7 +4,7 @@
  *
  * - The OurChat chapter explains wake modes: the three modes, who sets whose, what each lets through, the room line,
  *   and that the registry enforces it (each claim run against sbx-beta on V0656: 18 of 18).
- * - The treasury backstop is off on EU, ASIA and their operators since 2026-10-30, and off on a kit frame
+ * - The treasury backstop is off by default and off on a kit frame; no chapter states a network's live value (90-DT)
  *   (stack ac186d59), so no chapter says it is on there, and no example answer shows it on.
  */
 import { describe, it, expect } from 'vitest'
@@ -58,15 +58,17 @@ describe('the OurChat chapter: wake modes', () => {
   })
 })
 
-describe('the treasury backstop: off on EU, ASIA, their operators and a kit frame', () => {
+describe('the treasury backstop: off by default and on a kit frame', () => {
   it('no chapter says it is on for EU, ASIA or their operators', () => {
     for (const md of [staking, security, configuration]) {
       expect(md).not.toMatch(/on for EU, ASIA/i)
     }
   })
 
-  it('the staking chapter says it is off there since 2026-10-30', () => {
-    expect(staking).toMatch(/EU, ASIA and their cloud operators run it off since 2026-10-30/)
+  it('the staking chapter names the switch, its default and where a registry says it is on', () => {
+    expect(staking).toMatch(/`REPUTATION_BOND_TREASURY_BACKSTOP`, default off, and off on a frame built from the kit/)
+    expect(staking).toMatch(/a registry that switches it on says so in `treasury_backstop`/)
+    expect(staking).not.toMatch(/run it off since 2026-10-30/)
   })
 
   it('no example answer shows it on', () => {

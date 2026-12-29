@@ -244,5 +244,7 @@ def test_nothing_outside_the_fast_lane_reads_the_compliance_packs_so_no_rail_enf
                                                                   # enforcing touches the organization's own cards (74-RT's act), never the peer
              "services/content_changes.py",                       # V0674 74-RT: the pack write asks whether residency tightened, and touches the organization's cards
              "services/org_treasury.py",                          # V0673 73-P2: the spend gate (payments, contracts) and the treasury's draws
-             "services/pack_report.py"]                           # V0673 73-P6: reporting, the signed report on its interval
+             "services/pack_report.py",                           # V0673 73-P6: reporting, the signed report on its interval
+             "services/what_may_i.py"]                            # V0690 90-MY: tells an agent the threshold that holds its
+                                                                  # payments; it reads and enforces nothing
     assert sorted(str(p.relative_to(src)) for p in files if p.name != "pack_rules.py" and calls_the_reader(p)) == RAILS

@@ -47,7 +47,13 @@ V0689_PLACED = {"earn_chat_room_roles": "5", "earn_agent_presence": "5", "earn_b
                "earn_compared_money": "7", "earn_compared_private": "7", "earn_compared_rights": "9",
                "earn_compared_trade": "7", "earn_compared_reads": "7", "earn_compared_access": "9",
                "earn_compared_market": "7", "earn_compared_held": "7",
-               "earn_compared_doors": "9", "earn_compared_mine": "9"}
+               "earn_compared_doors": "9", "earn_compared_mine": "9",
+               "earn_compared_limits": "7",
+               # 90-MT: the V0690 tools batch joins area 5, whose sources hold the chat inbox, a thread's files and the support pictures
+               "earn_v0690_tools": "5",
+               # 90-MW: an offer refused or withdrawn and a milestone rejected join area 4 ({routers,services}/contract*.py), the
+               # sign-out everywhere area 8 (routers/onboarding.py, services/agent_sign_out.py)
+               "earn_v0690_mw_contracts": "4", "earn_v0690_mw_sign_out": "8"}
 
 
 def test_v0669s_six_areas_are_kept_exactly_and_v0670s_lifecycles_only_added():

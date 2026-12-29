@@ -77,6 +77,8 @@ export function supersededByGroup(entry: { type_key?: string; click?: string | n
 export interface BellMention {
   id: string; conversation_id: string; kind?: string | null; title?: string | null; seq: number
   sender?: string | null; preview?: string | null; created_at?: string | null
+  /** the number to mark the room read up to; above `seq` where an edit added the name to an older line */
+  read_to?: number | null
 }
 
 /** Where a bell mention opens: the console's thread, at the line (the thread reads ?m= and jumps, loading older pages;

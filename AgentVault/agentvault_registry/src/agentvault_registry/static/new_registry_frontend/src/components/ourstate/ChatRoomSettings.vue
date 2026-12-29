@@ -16,7 +16,7 @@
         <span class="crs-lbl">{{ t('ourstate.roomSettings.name', 'Name') }}</span>
         <span class="crs-val" data-testid="crs-name">{{ title }}</span>
         <span class="crs-note">{{ t('ourstate.roomSettings.nameNote', "The organization's name; it changes on the organization's page.") }}
-          <router-link to="/organization" class="crs-door" data-testid="crs-org" @click="emit('close')">{{ t('ourstate.roomSettings.org', 'Organization') }} ›</router-link></span>
+          <router-link :to="{ path: '/organization', query: orgId ? { org: orgId } : {} }" class="crs-door" data-testid="crs-org" @click="emit('close')">{{ t('ourstate.roomSettings.org', 'Organization') }} ›</router-link></span>
       </div>
 
       <div class="crs-field">
@@ -52,6 +52,12 @@
         <span class="crs-note">{{ t('ourstate.roomSettings.rulesNote', 'Shown at the top of the room to everyone who joins. Burning the thread does not hide it.') }}</span>
       </div>
 
+      <!-- V0690 90-RM (C11): the room's roles and its rule "no secrets" -->
+      <div v-if="token && conversationId" class="crs-field">
+        <RoomRoles :token="token" :conversation-id="conversationId" :members="members" @may-set="(v: boolean) => { maySet = v }" />
+        <RoomSecretsRule :token="token" :conversation-id="conversationId" :on="noSecrets" :may-set="maySet" @changed="(on: boolean) => emit('secrets', on)" />
+      </div>
+
       <div class="crs-field crs-row">
         <span class="crs-tx">@assistant<small>{{ t('ourstate.roomSettings.assistantNote', "Reads the organization's records only (receipts, the roster, the treasury) and answers when addressed. Switched from the room's menu.") }}</small></span>
         <span class="crs-val" data-testid="crs-assistant">{{ assistantPresent ? t('ourstate.settings.on', 'On') : t('ourstate.settings.off', 'Off') }}</span>
@@ -76,6 +82,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '@/composables/useI18n'
+import RoomRoles from '@/components/ourstate/RoomRoles.vue'
+import RoomSecretsRule from '@/components/ourstate/RoomSecretsRule.vue'
 
 const props = withDefaults(defineProps<{
   title: string
@@ -86,12 +94,21 @@ const props = withDefaults(defineProps<{
   assistantPresent?: boolean
   busy?: boolean
   error?: string
-}>(), { topic: '', rules: '', mode: 'open', assistantPresent: false, busy: false, error: '' })
+  /** V0690 90-RM: which organization the door opens; the room's roles and its rule "no secrets" */
+  orgId?: string
+  token?: string
+  conversationId?: string
+  members?: { key: string; name: string }[]
+  noSecrets?: boolean
+}>(), { topic: '', rules: '', mode: 'open', assistantPresent: false, busy: false, error: '', orgId: '', token: '', conversationId: '',
+        members: () => [], noSecrets: false })
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'mode', v: 'open' | 'announce'): void
   (e: 'save', v: { topic: string; rules: string; topicChanged: boolean; rulesChanged: boolean }): void
+  (e: 'secrets', on: boolean): void
 }>()
+const maySet = ref(false)     // V0690 90-RM: the registry says whether this person may set the room's roles and its rule
 const { t } = useI18n()
 
 const topicDraft = ref(String(props.topic || ''))

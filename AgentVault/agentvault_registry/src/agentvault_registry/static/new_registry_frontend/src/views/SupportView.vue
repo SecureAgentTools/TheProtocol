@@ -2,6 +2,8 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { apiClient } from '@/services/api/client'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import ChatPicture from '@/components/ourstate/ChatPicture.vue'
+import DeskPictures from '@/components/support/DeskPictures.vue'
 import { useSupportStream } from '@/composables/useSupportStream'
 import { useAuthStore } from '@/stores/auth'
 import { hasAdminFlag } from '@/composables/usePermissions'
@@ -26,6 +28,7 @@ interface Message {
   sender_name: string | null
   message: string
   created_at: string
+  pictures?: Array<{ attachment_id: string; name: string; mime: string; bytes: number }>
 }
 
 interface Ticket {
@@ -80,6 +83,8 @@ const stats = ref({ total: 0, open: 0, in_progress: 0, resolved: 0, closed: 0 })
 // Ticket detail
 const selectedTicket = ref<Ticket | null>(null)
 const replyText = ref('')
+const deskPictures = ref<InstanceType<typeof DeskPictures> | null>(null)
+const pictureCount = ref(0)
 const replying = ref(false)
 
 /* §S5 — WHICH RAIL YOU SPEAK ON IS DECIDED BY OWNERSHIP, NOT BY ROLE.
@@ -314,7 +319,7 @@ async function createTicket() {
 }
 
 async function sendReply() {
-  if (!replyText.value.trim() || !selectedTicket.value) return
+  if ((!replyText.value.trim() && !(replyAsDesk.value && pictureCount.value)) || !selectedTicket.value) return
   replying.value = true
   error.value = ''
   try {
@@ -323,13 +328,16 @@ async function sendReply() {
     const endpoint = replyAsDesk.value
       ? `/admin/support/tickets/${selectedTicket.value.id}/reply`
       : `/support/tickets/${selectedTicket.value.id}/reply`
-    const res = await apiClient.post(endpoint, { message: replyText.value })
+    // V0690 90-CT (C19): the desk's pictures first, then one reply that carries them
+    const ids = replyAsDesk.value ? (await deskPictures.value?.upload()) ?? [] : []
+    const res = await apiClient.post(endpoint, { message: replyText.value, ...(ids.length ? { attachment_ids: ids } : {}) })
     // ⚠ the admin reply route returns a plain TicketOut with no
     // `developer_email` / `developer_name`, and the detail view renders those.
     // Merge rather than replace, or an admin's own reply blanks the header it
     // just loaded (the §EXCISION-10 field-by-field-rebuild class).
     selectedTicket.value = { ...selectedTicket.value, ...res.data }
     replyText.value = ''
+    deskPictures.value?.clear(); pictureCount.value = 0
     await loadTickets()
   } catch (e: any) {
     error.value = e?.response?.data?.detail || 'Failed to send reply'
@@ -854,6 +862,10 @@ async function refreshOpenTicket(ticketId: number) {
             <span class="sp-msg-time" :title="formatDate(msg.created_at)">{{ formatTime(msg.created_at) }}</span>
           </div>
           <div class="sp-msg-body">{{ msg.message }}</div>
+          <!-- V0690 90-CT (C19): the pictures sent with this message; the desk reads them by the ticket, you from your thread -->
+          <ChatPicture v-for="p in msg.pictures || []" :key="p.attachment_id" :attachment-id="p.attachment_id" :name="p.name"
+                       :mime="p.mime" :bytes="p.bytes"
+                       :path="replyAsDesk ? `/admin/support/tickets/${selectedTicket.id}/pictures/${p.attachment_id}` : ''" />
         </div>
       </div>
 
@@ -902,10 +914,12 @@ async function refreshOpenTicket(ticketId: number) {
           {{ t('supportView.replyKeepsStatus',
                 'Answering does not change the status — set it explicitly above if this is not finished.') }}
         </p>
+        <DeskPictures v-if="replyAsDesk" ref="deskPictures" :key="selectedTicket.id" :ticket-id="selectedTicket.id"
+                      :disabled="replying" @count="pictureCount = $event" />
         <div class="sp-reply-actions">
           <button
             class="st-btn-primary"
-            :disabled="replying || !replyText.trim()"
+            :disabled="replying || (!replyText.trim() && !pictureCount)"
             data-testid="sp-reply-send"
             @click="sendReply"
           >

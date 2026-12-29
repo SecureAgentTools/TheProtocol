@@ -74,6 +74,25 @@ async def _upsert_local_trust(
     await db.flush()  # flush within the caller's transaction; commit is caller's responsibility
 
 
+async def own_pair(db: AsyncSession, from_did: str, to_did: str) -> bool:
+    """X8 (V0689 89-LI): under TRUST_FOLD_MODE=on units between one's own agents earn no trust: the same person or the same organization,
+    by the one related-party rule, a treasury's organization among what is paid. Not known stays as before, and so does everything
+    under off."""
+    from . import guild_reputation, related_party
+    if guild_reputation.fold_mode() == "off":
+        return False
+    try:
+        async with db.begin_nested():       # a failed read leaves the caller's transaction as it was
+            sender = await related_party.side(db, from_did, use_current_org=True)
+            receiver = await related_party.side(db, to_did, use_current_org=True)
+            org = receiver.treasury_of
+            return related_party.relate(sender, receiver, payee_org_id=org,
+                                        payee_org_owner=await related_party.org_owner(db, org)).related
+    except Exception:  # noqa: BLE001 - not known
+        logger.warning("LocalTrust: could not tell whose agents %s and %s are", from_did[:16], to_did[:16], exc_info=True)
+        return False
+
+
 async def on_transfer_completed(
     db: AsyncSession,
     from_did: str,
@@ -82,10 +101,12 @@ async def on_transfer_completed(
 ) -> None:
     """
     Called after a successful TEG transfer.
-    Records a positive bilateral signal from sender to receiver.
+    Records a positive bilateral signal from sender to receiver, none between one's own agents (own_pair).
 
     Must be wrapped in try/except at call site.
     """
+    if await own_pair(db, from_did, to_did):
+        return
     await _upsert_local_trust(
         db,
         from_did=from_did,
@@ -245,6 +266,8 @@ async def backfill_from_event_store(db: AsyncSession) -> int:
     now = datetime.now(timezone.utc)
     created = 0
     for (from_did, to_did), data in pair_data.items():
+        if await own_pair(db, from_did, to_did):      # the rebuild counts as a transfer does
+            continue
         s = data["satisfactory"]
         row = LocalTrustScore(
             id=str(uuid.uuid4()),

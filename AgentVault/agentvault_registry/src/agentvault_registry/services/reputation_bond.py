@@ -1128,7 +1128,8 @@ async def deposit(db: AsyncSession, agent: Agent, *, funder_did: str, funded_by:
                   policy: Optional[Dict[str, Any]] = None) -> ReputationBond:
     """Lock the bond: funder → treasury through `escrow_deposit` under a reference that is
     written to the row BEFORE the TEG call, so a retry after a half-failure re-uses the same
-    Idempotency-Key and can never charge twice (R36). Idempotent on an already-bonded agent."""
+    Idempotency-Key (R36). The ledger forgets a key after 24 hours and keeps its rows, so a retry
+    asks them first and sends nothing the ledger shows (90-HS). Idempotent on an already-bonded agent."""
     if funded_by not in ("self", "wallet"):
         raise HTTPException(http_status.HTTP_400_BAD_REQUEST, detail="funded_by must be self or wallet")
     policy = policy if policy is not None else await policy_json(db)
@@ -1141,6 +1142,12 @@ async def deposit(db: AsyncSession, agent: Agent, *, funder_did: str, funded_by:
     if bond is not None and bond.status in BONDED:
         return bond
     now = datetime.now(timezone.utc)
+    if bond is not None and bond.status == "pending" and bond.escrow_ref:
+        from .escrow import moved_before
+        took = (await moved_before(db, [bond.escrow_ref])).get(bond.escrow_ref)
+        if took is not None:     # the earlier send landed: the bond is what moved then, from who paid it then
+            bond.amount = took
+            return await _locked(db, agent, bond, None, actor)
     if bond is None:
         bond = ReputationBond(id=str(uuid.uuid4()), agent_did=agent.did)
         db.add(bond)
@@ -1185,7 +1192,14 @@ async def deposit(db: AsyncSession, agent: Agent, *, funder_did: str, funded_by:
                     f"{e.message}. Fund that agent first, or bond from a wallet agent that holds at "
                     f"least {amt} {frame_currency()}."),
         )
-    bond.teg_transaction_id = _tx_id(resp)
+    return await _locked(db, agent, bond, resp, actor)
+
+
+async def _locked(db: AsyncSession, agent: Agent, bond: ReputationBond, resp: Any, actor: str) -> ReputationBond:
+    """The bond's units are in the treasury: write it locked. `resp`: the ledger's answer to the deposit, None where its rows
+    showed an earlier one."""
+    amt, funder_did, funded_by = bond.amount, bond.funder_did, bond.funded_by
+    bond.teg_transaction_id = _tx_id(resp) if resp is not None else None
     bond.status = "locked"
     bond.locked_at = datetime.now(timezone.utc)
     bond.updated_at = bond.locked_at

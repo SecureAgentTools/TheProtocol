@@ -34,6 +34,8 @@ export interface RegistryConfig {
   // V0677 77-A1/77-A6: agreed tests (GUILD_ACCEPTANCE_MODE: off, shadow or on) and the kinds open on this registry
   guild_acceptance_mode?: string
   guild_acceptance_kinds?: string[]
+  /** the Guild's share of a settled order, in basis points (GUILD_FEE_BPS) */
+  guild_fee_bps?: number
   registry_name?: string
   fx_enabled?: boolean
   multi_frame?: boolean

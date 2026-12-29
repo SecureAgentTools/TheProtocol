@@ -29,6 +29,8 @@ export interface LiveCardView {
   tone: LiveTone
   title: string
   sum: string
+  /** beside the sum: what an order awarded below its posted amount was posted at (90-GP) */
+  sumNote?: Phrase | null
   /** the two sides, the reader's own agents as "your agent" */
   parties: { from: Phrase | string; to: Phrase | string | null }
   steps: LiveStep[]
@@ -106,7 +108,9 @@ function orderView(d: any, r: LiveReader): LiveCardView {
   const worker = String(d.worker_name || d.acts?.name || '') || p('theWorker', 'the worker').fallback
   // a card written before V0689, or by a registry that does not say where the order stands, has its events and its status only
   const steps = d.steps || stepsOfEvents(d.events)
-  const acts = d.acts || null
+  // 90-HA: a failed test leaves the order with its worker until then; once that time is over, whoever looks at the work is next
+  const againOver = !!d.again && d.acts?.what === 'hand_in' && past(d.again.until, now)
+  const acts = againOver ? { did: d.again.then, what: 'check' } : d.acts || null
   const hold = d.hold || null
   const ended = d.ended || (d.status === 'settled' ? { as: 'paid' } : d.status === 'cancelled' ? { as: 'cancelled' }
     : d.status === 'expired' ? { as: 'expired' } : null)
@@ -158,9 +162,15 @@ function orderView(d: any, r: LiveReader): LiveCardView {
   } else if (d.status === 'settling') {
     word = p('word.beingPaid', 'Being paid'); shape = 'three_quarters'
     sentence = p('beingPaid', 'The payment is on its way.')
+  } else if (d.status === 'submitted' && d.again && !againOver) {
+    word = p('word.testFailed', 'Test failed'); shape = 'half'; tone = 'orange'
+    sentence = mine ? p('order.againMine', '**The test failed.** Hand it in again by {date} {time}.', when(d.again.until))
+      : p('order.againOther', 'The test failed. {worker} can hand in again until {date} {time}.', { worker, ...when(d.again.until) })
   } else if (d.status === 'submitted') {
     word = p('word.handedIn', 'Handed in'); shape = 'three_quarters'
-    sentence = mine ? p('order.checkMine', '**The work is here.** Look at it, then pay or reject.') : p('order.checkOther', '{poster} looks at the work.', { poster })
+    sentence = !mine ? p('order.checkOther', '{poster} looks at the work.', { poster })
+      : d.again_delivery ? p('order.checkAgainMine', '**The work is here again.** Look at it, then pay or reject.')
+        : p('order.checkMine', '**The work is here.** Look at it, then pay or reject.')
   } else if (d.status === 'awarded') {
     shape = 'half'
     if (late) {
@@ -192,6 +202,7 @@ function orderView(d: any, r: LiveReader): LiveCardView {
   return {
     kind: 'order', id: String(d.order_id || ''), kindWord: p('kind.order', 'Guild order'), word, shape, tone,
     title: String(d.title || d.order_id || ''), sum,
+    sumNote: d.posted_bounty != null ? p('order.postedAt', 'posted at {sum}', { sum: f.sum(d.posted_bounty, d.currency || '') }) : null,
     parties: { from: side(d.poster_did, d.poster_name, r, p('thePoster', 'the poster')),
       to: d.worker_name || d.worker_did ? side(d.worker_did, d.worker_name, r, p('theWorker', 'the worker')) : null },
     steps: [step('first', p('step.posted', 'Posted'), steps.posted, null, 1), step('second', p('step.awarded', 'Awarded'), steps.awarded, second),
@@ -210,7 +221,8 @@ function contractView(d: any, r: LiveReader): LiveCardView {
   const parts: any[] = Array.isArray(d.parts) ? d.parts : []
   const total = num(d.parts_total) || parts.length
   const steps = d.steps || {}
-  const acts = d.acts || null
+  const againOver = !!d.again && d.acts?.what === 'hand_in' && past(d.again.until, now)       // 90-HA: as on the order's card
+  const acts = againOver ? { did: d.again.then, what: 'check', part: d.again.part, title: d.acts?.title } : d.acts || null
   const ended = d.ended || null
   // the part to act on: the card holds the first parts only, so it travels in `acts` with its title too
   const part = acts?.part ? parts.find((x) => x.seq === acts.part) || (acts.title != null ? { seq: acts.part, title: acts.title } : null) : null
@@ -263,8 +275,17 @@ function contractView(d: any, r: LiveReader): LiveCardView {
     else sentence = mine ? p('contract.answerMine', '**An offer for you.** Answer by {date}.', { date: by }) : p('contract.answerOther', '{provider} answers by {date}.', { provider, date: by })
   } else if (acts?.what === 'check' && part) {
     word = p('word.handedIn', 'Handed in'); shape = 'three_quarters'
-    sentence = mine ? p('contract.checkMine', '**Part {k} is here: {title}.** Look at it, then release or reject.', { k: part.seq, title: part.title })
-      : p('contract.checkOther', '{client} looks at part {k}.', { client, k: part.seq })
+    sentence = !mine ? p('contract.checkOther', '{client} looks at part {k}.', { client, k: part.seq })
+      : d.again_delivery ? p('contract.checkAgainMine', '**Part {k} is here again: {title}.** Look at it, then release or reject.', { k: part.seq, title: part.title })
+        : p('contract.checkMine', '**Part {k} is here: {title}.** Look at it, then release or reject.', { k: part.seq, title: part.title })
+  } else if (acts?.what === 'hand_in' && part && d.again) {
+    word = p('word.testFailed', 'Test failed'); shape = 'half'; tone = 'orange'
+    const at = { date: f.day(d.again.until), time: f.clock(d.again.until) }
+    sentence = mine
+      ? (many ? p('contract.againMinePart', '**The test failed.** Hand part {k} in again by {date} {time}.', { k: part.seq, ...at })
+        : p('contract.againMine', '**The test failed.** Hand it in again by {date} {time}.', at))
+      : (many ? p('contract.againOtherPart', 'The test failed. {provider} can hand part {k} in again until {date} {time}.', { provider, k: part.seq, ...at })
+        : p('contract.againOther', 'The test failed. {provider} can hand in again until {date} {time}.', { provider, ...at }))
   } else if (acts?.what === 'hand_in' && part) {
     word = p('word.inWork', 'In work'); shape = 'half'
     if (late) {

@@ -25,7 +25,7 @@ One signed document names the current kit ([open it](https://theprotocol.cloud/d
 https://theprotocol.cloud/downloads/frame-kit/latest.json
 ```
 
-It lists up to ten releases, newest first. Each names its version, the registry version it carries, the kit's address and SHA-256, and the digests of the six release images. On 2026-12-14 the newest is `1.0.0-beta.41`, which carries the registry V0683.
+It lists the two newest releases (the current one and the one before it), newest first. Each names its version, the registry version it carries, the kit's address and SHA-256, and the digests of the six release images. On 2026-12-14 the newest is `1.0.0-beta.41`, which carries the registry V0683.
 
 **Check the document.** It is signed with Ed25519, over the document without its `signature` member, written as canonical JSON (sorted keys, no spaces, UTF-8). The public key is the one the registry, the operator command-line tool and the kit's `frame-update.py` carry:
 

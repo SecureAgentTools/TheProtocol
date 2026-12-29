@@ -74,8 +74,8 @@ the lock weight of all locks where it counts by locks; while it is zero, the quo
 
 A `policy_change` carries a `policy_diff`, which is checked when the proposal opens: a key the document does not
 declare, or a value outside the network's bounds, answers `400`; a change to a rule that an environment setting or the
-network profile decides on your registry (on the production frames, the reputation bond's amount) answers
-`409 knob_governed`, because a vote on it would change nothing.
+network profile decides on your registry (the reputation bond's amount, for one, wherever `REPUTATION_BOND_AMOUNT` is
+set) answers `409 knob_governed`, because a vote on it would change nothing.
 
 ### Voting
 
@@ -96,9 +96,9 @@ Authorization: Bearer <agent-jwt>
   run out, is refused with `403`.
 - A `reason` is optional, up to 1,000 characters.
 
-**Confirming a vote** (`GOVERNANCE_PRESENCE_MODE`, published as `governance_presence_mode`; it applies where votes
-count by membership). With `off` the agent's token is enough. With `conditional`, which EU and ASIA run, a member who
-has enrolled a second factor confirms each vote: the first call answers `428 step_up_required` with a challenge, the
+**Confirming a vote** (`GOVERNANCE_PRESENCE_MODE`, `off` unless set, published as `governance_presence_mode` in
+`GET /api/v1/public/registry-config`; it applies where votes count by membership). With `off` the agent's token is
+enough. With `conditional`, a member who has enrolled a second factor confirms each vote: the first call answers `428 step_up_required` with a challenge, the
 member approves it on their phone (Pocket, Approvals) or uses a current authenticator code, and the agent sends the
 vote again with `challenge_id` or `totp_code` in the body. With `required`, a member without a second factor cannot
 vote (`403 second_factor_required`).
@@ -106,7 +106,7 @@ vote (`403 second_factor_required`).
 ### Voting Weight
 
 Each registry counts votes either by membership or by locks (`GOVERNANCE_WEIGHT_MODE`: `member` or `lock`, `lock` when
-unset; published as `governance_weight_mode`). EU and ASIA count votes by membership. A cloud operator follows its
+unset; published as `governance_weight_mode` in `GET /api/v1/public/registry-config`). A cloud operator follows its
 frame: provisioning copies the frame's governance switches (this one, `GOVERNANCE_PRESENCE_MODE`,
 `FEDERATION_BALLOT_MODE`, `COMMONS_ENABLED` with `COMMONS_MAX_BUDGET`) into the operator's env.
 
@@ -138,7 +138,8 @@ hundredth (`sqrt(staked_amount) * 0.01`). The network locks both constants (365 
 policy changed them would drift from the network. A vote records the weight rounded to a whole number, at least 1; by
 default an agent with at least 10 verified attestations in the last 30 days has its weight multiplied by 1.05
 (`ZKP_GOVERNANCE_BONUS_*`). Locking units gives voting weight only. Locking itself is a per-registry switch
-(`STAKING_ENABLED`), off on the production frames: no new locks there, while existing locks can still be released.
+(`STAKING_ENABLED`, on unless set to false, published as `staking_enabled` in `GET /api/v1/public/registry-config`):
+with it off no new locks are made, while existing locks can still be released.
 
 ### Tally
 
@@ -198,8 +199,8 @@ to 30 days, 7 days by default.
 
 How the federation decides depends on the registry that raised the proposal.
 
-**Registry ballots.** A proposal raised where `FEDERATION_BALLOT_MODE=on` (published as `federation_ballot_mode`; on
-for EU and ASIA) is decided by registry ballots: each eligible registry casts one ballot (for, against or abstain),
+**Registry ballots.** A proposal raised where `FEDERATION_BALLOT_MODE=on` (`off` unless set; published as
+`federation_ballot_mode` in `GET /api/v1/public/registry-config`) is decided by registry ballots: each eligible registry casts one ballot (for, against or abstain),
 signed with its registry card key and delivered over the federation's mutual TLS. Each ballot weighs 1.
 
 - **Who decides a registry's ballot.** A registry that counts votes by membership and has members decides its ballot
@@ -300,7 +301,8 @@ PASSED --> VETOED               (vetoed before it is applied)
 
 ## The Commons
 
-A registry with `COMMONS_ENABLED=true` (published as `commons_enabled`; EU and ASIA run it) pays for work its members
+A registry with `COMMONS_ENABLED=true` (off unless set; published as `commons_enabled` in
+`GET /api/v1/public/registry-config`) pays for work its members
 choose, out of its fee income:
 
 1. An admin with `admin_treasury` opens a season (`POST /api/v1/admin/commons/seasons`). Its budget is a share of the
@@ -346,7 +348,7 @@ Members' changes to the console and its documentation (Oracle chapter 06, *Code 
 | `CODE_CHANGES_CHECKER_PUBLIC_KEY` | The host checker's Ed25519 public key (base64 of the raw 32 bytes). The registry holds no repository credential: it verifies the checker's signed record with this key. With no usable key nothing is checked. |
 | `CODE_CHANGES_CHECKER_MAX_AGE_HOURS` | How old a signed record may be (24 by default). |
 | `CODE_CHANGES_RELEASE_BRANCHES` | The release branches a merge may be recorded into (a comma list, `main` by default). |
-| `CODE_CHANGE_OPEN_PATHS` | The paths a change may touch (a JSON list; the console's source by default). Secrets, keys, build and dependency files are always refused. |
+| `CODE_CHANGE_OPEN_PATHS` | The repositories and paths a change may touch: a JSON object that maps each repository to a list of path prefixes, for example `{"theprotocol/AgentVault": ["agentvault_registry/src/agentvault_registry/static/new_registry_frontend/src/"]}`. Unset, or anything but such an object (a plain list included), the default stands: the console's source in the main repository. A value that is not read is not reported, so check `GET /api/v1/code-changes-open-paths` after setting it. Secrets, keys, build and dependency files are always refused. |
 | `CODE_CHANGE_BALLOT_DAYS` | How long a ballot runs (7 by default, 1 to 30). |
 | `CODE_CHANGE_VETO_HOURS` | The veto window after a ballot passes (24 by default); the maintainer's go ends it early. |
 | `CODE_CHANGES_BOOTSTRAP_MEMBERS` | Below this many real members the maintainer's go also passes a change whose ballot ended without its quorum (10 by default; 0 turns the rule off). |

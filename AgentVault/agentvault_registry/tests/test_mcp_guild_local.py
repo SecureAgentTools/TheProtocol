@@ -56,8 +56,8 @@ class _Guild:
     """routers/guild.py's state machine for the tools the lifecycle calls, and the reads around them. `refuse` names
     (tool, order role) pairs the fake answers 409 for: an order that cannot be moved."""
 
-    def __init__(self, env="sandbox", refuse=(), list_ok=True, balance="0.10"):
-        self.env, self.refuse, self.list_ok, self.balance = env, set(refuse), list_ok, balance
+    def __init__(self, env="sandbox", refuse=(), list_ok=True, balance="0.10", lie=""):
+        self.env, self.refuse, self.list_ok, self.balance, self.lie = env, set(refuse), list_ok, balance, lie
         self.orders, self.calls, self.n = {}, [], 0
 
     def _role(self, oid):
@@ -81,24 +81,29 @@ class _Guild:
             self.n += 1
             new = f"gwo_{self.n}"
             self.orders[new] = {"id": new, "title": args["title"], "status": "open", "poster": WHO[args["agent_jwt"]],
-                                "bids": []}
+                                "bids": [], "worker": None, "events": [{"event_type": "posted"}]}
             return True, _answer({"order_id": new, "status": "open", "bounty": float(args["bounty"])}), "200"
         if tool == "theprotocol_guildGetOrder":
             if not o:
                 return False, _answer({"detail": "Order not found"}), "404"
-            return True, _answer({"order": {"id": oid, "status": o["status"]}, "bids": list(o["bids"]),
-                                  "events": []}), "200"
+            # the route's detail: the order with its worker, its bids with their price, its events (90-MX reads them back)
+            return True, _answer({"order": {"id": oid, "status": o["status"], "worker_did": o["worker"]},
+                                  "bids": list(o["bids"]), "events": list(o["events"])}), "200"
         if not o:
             return False, _answer({"detail": "Order not found"}), "404"
         if tool == "theprotocol_guildBid" and o["status"] == "open":
             self.n += 1
-            o["bids"].append({"id": self.n, "bidder_did": WHO[args["agent_jwt"]]})
+            if self.lie != "bid_not_listed":
+                o["bids"].append({"id": self.n, "bidder_did": WHO[args["agent_jwt"]], "price": str(args["price"])})
             return True, _answer({"ok": True, "order_id": oid, "bidder": WHO[args["agent_jwt"]], "bid_id": self.n}), "200"
         if tool == "theprotocol_guildAward" and o["status"] == "open":
             o["status"] = "awarded"
+            o["worker"] = next((b["bidder_did"] for b in o["bids"] if str(b["id"]) == str(args.get("bid_id"))), None)
             return True, _answer({"ok": True, "order_id": oid, "status": "awarded"}), "200"
         if tool == "theprotocol_guildSubmitWork" and o["status"] == "awarded":
             o["status"] = "submitted"
+            if self.lie != "submit_writes_no_event":
+                o["events"].append({"event_type": "submitted"})
             return True, _answer({"ok": True, "order_id": oid, "status": "submitted"}), "200"
         if tool == "theprotocol_guildVerify" and o["status"] == "submitted":
             o["status"] = "settled"
@@ -225,3 +230,12 @@ def test_the_lifecycle_is_one_an_operator_run_takes():
     assert "earned_guild_local" in names
     lc = next(lc for lc in E.LIFECYCLES if lc["name"] == "earned_guild_local")
     assert not lc.get("needs"), "it needs only the two bridges an operator run gives"
+
+
+@pytest.mark.parametrize("lie,tool,needle", [("bid_not_listed", "theprotocol_guildBid", "lists 0 bids by the worker"),
+                                             ("submit_writes_no_event", "theprotocol_guildSubmitWork", "0 'submitted' events")])
+def test_a_bid_or_a_delivery_the_order_does_not_show_is_a_finding_on_its_own_row(monkeypatch, lie, tool, needle):
+    """90-MX: guildGetOrder, read after the bid and after the delivery, must show what each made."""
+    outcomes, _rest, _closed = _run(monkeypatch, _Guild(lie=lie))
+    row = outcomes[tool]
+    assert row.get("healthy") is False and "BUG-FIND" in str(row.get("fail_reason")) and needle in str(row["fail_reason"]), row

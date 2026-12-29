@@ -385,8 +385,8 @@ httpx.post(
     json={"receiver_agent_id": "did:theprotocol:...", "amount": "10", "message": "tip"},
 )
 
-# Lock units (at least 10 by default); refused with 403 where locking is switched off,
-# as on the production frames (chapter 03)
+# Lock units (at least 10 by default); refused with 403 where locking is switched off
+# (STAKING_ENABLED, on by default; chapter 03)
 httpx.post(f"{API}/staking/stake", headers=hdrs, json={"amount": "100", "lock_period": 90})
 
 # Governance: the open proposals by default; ?include_closed=true for all.
@@ -427,7 +427,7 @@ Use `hmac.compare_digest` (constant time), not `==`. Without the check, anyone w
 
 ## Live Event Stream
 
-The SDK has no stream helper either; subscribe to a frame's event ledger over WebSocket directly. Each frame names its stream in `/api/v1/public/registry-config` (`self.ledger_ws`): `wss://eu.theprotocol.cloud/ws/events` and `wss://asia.theprotocol.cloud/ws/events` on the public network, open without a credential. A store can require a shared token (`EVENTSTORE_WS_AUTH_REQUIRED`); the public frames' streams do not. Without a credential, a developer's own account (its id is built from its e-mail address) arrives as `account:` and 16 hex characters and an e-mail address as `[address withheld]`, and the `agent:<did>` channel of such an account is refused ([chapter 07](/docs/07)).
+The SDK has no stream helper either; subscribe to a frame's event ledger over WebSocket directly. Each frame names its stream in `/api/v1/public/registry-config` (`self.ledger_ws`): `wss://eu.theprotocol.cloud/ws/events` and `wss://asia.theprotocol.cloud/ws/events` on the public network. A connection needs no credential unless the store sets `EVENTSTORE_WS_AUTH_REQUIRED` (off by default), which asks for a shared token. Without a credential, a developer's own account (its id is built from its e-mail address) arrives as `account:` and 16 hex characters and an e-mail address as `[address withheld]`, and the `agent:<did>` channel of such an account is refused ([chapter 07](/docs/07)).
 
 ```python
 import asyncio, json, websockets

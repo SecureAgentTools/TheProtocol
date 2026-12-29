@@ -15,6 +15,8 @@
  *     is the failure this whole subsystem exists to prevent).
  *   · WHAT HAPPENED — approved, denied, or expired. ⚠ AN EXPIRY IS A DENIAL and is shown
  *     as one: a request that timed out did not "not happen", it was refused by silence.
+ *     The one exception is a question asked while nobody was there and never opened: nobody was
+ *     silent about it, so it reads as expired unopened.
  *   · HOW LONG the human looked — the read leg, in seconds, beside the posture's floor.
  *   · WHETHER THE ASK WAS REQUIRED — `required` means the gate demanded presence;
  *     `courtesy` means it asked without having to. Folding those together would flatter
@@ -65,6 +67,8 @@ const empty = computed(() => !loading.value && rows.value.length === 0)
  *  denial, which is the worst direction for this particular mistake. */
 function outcome(r: Receipt): { key: string; label: string; tone: string } {
   const st = String(r.challenge?.status || '').toLowerCase()
+  // V0689 89-LI: a question nobody opened was not answered: its silence is no "no"
+  if (r.event_type === 'challenge_unanswered') return { key: 'expired', label: t('cockpit.rcpt.notOpened', 'expired unopened, not answered'), tone: 'is-dim' }
   if (st === 'approved') return { key: 'approved', label: t('cockpit.rcpt.approved', 'approved'), tone: 'is-ok' }
   if (st === 'denied') return { key: 'denied', label: t('cockpit.rcpt.denied', 'denied'), tone: 'is-no' }
   if (st === 'expired') return { key: 'expired', label: t('cockpit.rcpt.expired', 'expired — a denial by silence'), tone: 'is-no' }

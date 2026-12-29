@@ -36,7 +36,8 @@ import { apiClient } from '@/services/api/client'
 import { humanSize } from '@/services/chat/attachments'
 import { pictureBlob } from '@/services/chat/pictureBlob'
 
-const props = withDefaults(defineProps<{ attachmentId: string; name: string; mime?: string; bytes?: number; auto?: boolean }>(), { mime: '', bytes: 0, auto: true })
+/* `path`: where the bytes are read, when it is not the chat's own route (the support desk reads by the ticket) */
+const props = withDefaults(defineProps<{ attachmentId: string; name: string; mime?: string; bytes?: number; auto?: boolean; path?: string }>(), { path: '', mime: '', bytes: 0, auto: true })
 const { t, tp } = useI18n()
 const blobUrl = ref('')
 const loading = ref(false)
@@ -51,7 +52,7 @@ async function load() {
   if (loading.value || blobUrl.value) return
   loading.value = true; failed.value = false; gone.value = false; onHost.value = false
   try {
-    const r = await apiClient.get(`/chat/attachments/${props.attachmentId}`, { responseType: 'blob' })
+    const r = await apiClient.get(props.path || `/chat/attachments/${props.attachmentId}`, { responseType: 'blob' })
     const shown = await pictureBlob(r.data as Blob, props.mime)
     if (unmounted) return                                    // gone while the bytes were read: no address to leave behind
     blobUrl.value = URL.createObjectURL(shown)

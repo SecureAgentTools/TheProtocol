@@ -5009,7 +5009,12 @@ _SYNTHETIC_ROW_PREFIXES = ("mcp_protocol: ", "owner_scoping: ", "pagination: ", 
                            "earned: ",
                            # §MCPTEST30 (V0651, order (p)): a retired surface measured where it is retired
                            # (earned_ad_retired: the token bridge's six routes answer 410)
-                           "retired: ")
+                           "retired: ",
+                           # 90-MT: a tool or route V0690 adds or changes, three rows each (earned_ad_v0690_tools.row)
+                           "v0690: ",
+                           # 89-MT14: an owner's limit, and a door that takes units from an agent, measured against the
+                           # gate's own refusal and counter (earned_ad_compared_limits.door_row and its "limit: " rows)
+                           "limit: ", "door: ")
 
 
 def _real_success(d: Dict[str, Any]) -> bool:

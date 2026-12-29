@@ -126,7 +126,7 @@ async def test_what_the_host_says_no_to_comes_back_in_its_words(guild_world):
     no = {"error": {"detail": "This order asks its worker for collateral", "type": "conflict"}, "status": 409, "detail": "This order asks its worker for collateral"}
     w.there.says = {route("bid"): (409, no)}
     said = await act(w, "bid", price=4, status=409)
-    assert said["detail"].startswith("Host registry returned 409: ") and "This order asks its worker for collateral" in said["detail"]
+    assert said == {"detail": "This order asks its worker for collateral", "refused_by": {"name": "Partner Frame", "host": THEIRS}}
 
     def silent(request):
         raise httpx.ConnectError("refused", request=request)
@@ -178,7 +178,8 @@ async def test_the_network_board_shows_their_orders_as_ours_and_names_the_networ
     w.there.says = {BOARD: {"orders": [their_row()], "total": 1}}
     said = await g.here(w, "GET", NETWORK)
     shown = {k: v for k, v in their_row().items() if v is not None}
-    assert said == {"orders": [{**shown, "host_root": BTD, "host_registry": THEIRS, "host_name": "Partner Frame"}], "total": 1, "peers_polled": 1}
+    assert said == {"orders": [{**shown, "host_root": BTD, "host_registry": THEIRS, "host_name": "Partner Frame"}], "total": 1, "peers_polled": 1,
+                    "silent": []}
     (asked,) = w.there.asked
     assert not {h for h in asked["headers"] if h.startswith("x-") or h == "authorization"}, asked["headers"]
 
@@ -216,7 +217,8 @@ async def test_another_networks_board_is_asked_only_while_its_orders_may_be_take
     await comes_to(w, monkeypatch, state)
     w.dialled.clear()
     said = await g.here(w, "GET", NETWORK)
-    assert said == {"orders": [], "total": 0, "peers_polled": 1} and w.dialled == [f"GET https://{SISTER}:8443{BOARD}"], "the registries of this network are"
+    assert (said["orders"], said["total"], said["peers_polled"]) == ([], 0, 1) and w.dialled == [f"GET https://{SISTER}:8443{BOARD}"], "the registries of this network are"
+    assert [s["name"] for s in said["silent"]] == ["Sister Frame"], "nobody answers for it in this test, so it is named"
     assert set(asked) <= {BFTD}, "a treaty is no question to them"
 
 
@@ -437,7 +439,7 @@ async def test_a_bid_the_host_refused_or_that_never_arrived_and_a_hand_in_leave_
     w = guild_world
     reader(w)
     w.there.says = {route("bid"): (409, {"detail": "This task is not open"}), f"/api/v1/federation/guild/orders/{ORDER}": {"stake_required": 0}}
-    assert "409" in (await act(w, "bid", price=4, order_title="x", status=409))["detail"]
+    assert (await act(w, "bid", price=4, order_title="x", status=409))["detail"] == "This task is not open"
     assert await rows(w) == []
     w.there.says = {f"/api/v1/federation/guild/orders/{ORDER}": {"stake_required": 0}}          # a registry that answers nothing on the bid path: 404
     await act(w, "bid", price=4, order_title="x", status=404)

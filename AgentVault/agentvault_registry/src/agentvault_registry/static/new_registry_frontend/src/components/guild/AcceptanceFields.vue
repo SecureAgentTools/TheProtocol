@@ -5,10 +5,10 @@
     <legend class="acf-legend">{{ t('agreedTest.formTitle', 'Agreed test (optional)') }}</legend>
     <p class="acf-hint">{{ t('agreedTest.formHint', 'Named before the first bid and never changed after. The poster can accept only a delivery that passes it.') }}</p>
     <label class="acf-row">
-      <span>{{ t('agreedTest.formKind', 'Kind') }}</span>
+      <span>{{ label || t('agreedTest.formKind', 'Kind') }}</span>
       <select v-model="model.kind" data-testid="acceptance-kind">
-        <option value="">{{ t('agreedTest.formNone', 'No test: the poster checks the work') }}</option>
-        <option v-for="k in offered" :key="k" :value="k">{{ kindWord(k, t) }}</option>
+        <option value="">{{ noneWords || t('agreedTest.formNone', 'No test: the poster checks the work') }}</option>
+        <option v-for="k in offered" :key="k" :value="k">{{ words?.[k] || kindWord(k, t) }}</option>
       </select>
     </label>
     <label v-if="model.kind === 'schema'" class="acf-row">
@@ -20,10 +20,13 @@
       <span>{{ t('agreedTest.formDigest', 'The digest of the delivery committed to') }}</span>
       <input v-model="model.digest" data-testid="acceptance-digest" placeholder="sha256:…" spellcheck="false" />
     </label>
-    <label v-if="model.kind === 'attested'" class="acf-row">
-      <span>{{ t('agreedTest.formAttestor', 'The attestor agent (its DID): independent of both parties') }}</span>
-      <input v-model="model.attestor" data-testid="acceptance-attestor" placeholder="did:theprotocol:…" spellcheck="false" />
-    </label>
+    <!-- 90-GW: a page may choose the checking agent its own way (by name) -->
+    <slot v-if="model.kind === 'attested'" name="attestor" :model="model">
+      <label class="acf-row">
+        <span>{{ t('agreedTest.formAttestor', 'The attestor agent (its DID): independent of both parties') }}</span>
+        <input v-model="model.attestor" data-testid="acceptance-attestor" placeholder="did:theprotocol:…" spellcheck="false" />
+      </label>
+    </slot>
     <template v-if="model.kind === 'ci'">
       <label class="acf-row"><span>{{ t('agreedTest.formRepo', 'Repository (owner/name)') }}</span>
         <input v-model="model.repository" data-testid="acceptance-repo" spellcheck="false" /></label>
@@ -64,7 +67,7 @@ import { buildAgreement, KINDS, kindWord, type TestForm } from '@/services/guild
 
 const model = defineModel<TestForm>({ required: true })
 /** The kinds open on this registry (its public configuration's guild_acceptance_kinds); all four when not said. */
-const props = defineProps<{ kinds?: string[] }>()
+const props = defineProps<{ kinds?: string[]; words?: Record<string, string>; noneWords?: string; label?: string }>()
 const offered = computed(() => KINDS.filter((k) => !props.kinds || props.kinds.includes(k)))
 const emit = defineEmits<{ (e: 'change', v: { agreement: Record<string, any> | null; problems: string[] }): void }>()
 const { t } = useI18n()

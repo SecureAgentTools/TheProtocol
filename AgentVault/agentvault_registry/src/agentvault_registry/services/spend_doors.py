@@ -70,6 +70,7 @@ DOORS: Dict[Place, Union[Asks, str]] = {
     (_EXCHANGE, "_send_group"): _ROUTES,
 
     # ── not asked, and why ─────────────────────────────────────────────────────
+    (_TEG, "ledger_move_outcome"): "asks the ledger what became of a move sent under an id; it takes no units",
     (_EXCHANGE, "sweep_funding_orders"): _ADMITTED,
     (_EXCHANGE, "sweep_funding_ipo"): _ADMITTED,
     ("routers/a2a_payment.py", "_settle_via_transfer"): _SETTLEMENT,
@@ -117,7 +118,7 @@ NO_REQUEST: Dict[Place, str] = {
     ("services/agent_cicd_service.py", "purchase_template"): "a developer's own door: no agent signs in there",
     (_EXCHANGE, "create_listing"): "the listing fee at a developer's own door: no agent signs in there",
     (_EXCHANGE, "admit"): "a stop order firing by the server itself: nobody presents anything",
-    ("routers/organizations.py", "post_org_work_order"): "a member posts for the organization's treasury with their own sign-in",
-    ("routers/org_commission.py", "commission_post"): "the organization's agent door reads its own permit; the treasury posts",
+    ("routers/organizations.py", "_post_as_the_member"): "a member posts for the organization's treasury with their own sign-in",
+    ("routers/org_commission.py", "_post_as_the_agent"): "the organization's agent door reads its own permit; the treasury posts",
     ("services/backlog.py", "schedule"): "the organization's treasury posts, and the gate does not ask a treasury",
 }

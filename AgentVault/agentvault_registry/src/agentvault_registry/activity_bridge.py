@@ -72,6 +72,32 @@ ACTIVITY_MAP = {
         "description": "An upgrade contract was completed and payment released.",
         "icon": "✅"
     },
+    # the names the v2 contract routes record (contracts_v2, contract_settlement), which every contract tool drives since
+    # 89-CS; ContractCompleted above is one of them too
+    "ContractAgreed": {
+        "event_type": "CONTRACT_AGREED",
+        "title": "Contract Agreed",
+        "description": "Both sides agreed to a contract and the client's escrow is held.",
+        "icon": "🤝"
+    },
+    "ContractMilestoneSubmitted": {
+        "event_type": "CONTRACT_MILESTONE_SUBMITTED",
+        "title": "Milestone Submitted",
+        "description": "The provider submitted a milestone of a contract for review.",
+        "icon": "📦"
+    },
+    "ContractMilestoneReleased": {
+        "event_type": "CONTRACT_MILESTONE_RELEASED",
+        "title": "Milestone Released",
+        "description": "A milestone of {amount} {unit} was released to the provider.",
+        "icon": "💰"
+    },
+    "ContractCancelled": {
+        "event_type": "CONTRACT_CANCELLED",
+        "title": "Contract Cancelled",
+        "description": "A contract was cancelled; what was held in escrow went back to the client.",
+        "icon": "✖️"
+    },
     "DisputeFiled": {
         "event_type": "DISPUTE_FILED",
         "title": "Dispute Filed",

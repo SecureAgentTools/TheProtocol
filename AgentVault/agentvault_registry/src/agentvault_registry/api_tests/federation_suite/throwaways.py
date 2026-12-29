@@ -37,12 +37,13 @@ class Made:
         self.rig = rig
         self.agents: List[Tuple[str, str]] = []
         self.retired: Set[str] = set()
+        self.kept: Dict[str, str] = {}      # 90-VL: did -> why the close leaves it alone (what it holds is still to be ended)
 
     def pending(self) -> List[Tuple[str, str]]:
         seen: Set[str] = set()
         out = []
         for label, did in self.agents:
-            if did not in self.retired and did not in seen:
+            if did not in self.retired and did not in self.kept and did not in seen:
                 seen.add(did)
                 out.append((label, did))
         return out
@@ -78,6 +79,14 @@ def retired(did: Any) -> None:
     run = _RUN.get()
     if run is not None and isinstance(did, str) and did:
         run.retired.add(did)
+
+
+def kept(did: Any, why: str) -> None:
+    """90-VL: `did` stays: something it holds could not be given back, and without it nobody can end that (an awarded order
+    needs its poster). The close leaves it alone; the caller names it in its own result."""
+    run = _RUN.get()
+    if run is not None and isinstance(did, str) and did:
+        run.kept[did] = why
 
 
 def _soft(r: Any) -> Optional[str]:

@@ -22,9 +22,10 @@ import base64
 import json
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
-from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from agentvault_registry.api_tests.contracts import unit_moves as um
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, MAY_NOT_OR_HIDDEN, not_for_who
 from agentvault_registry.api_tests.contracts.earned_fixtures import DONE, REFUSED, Throwaways, effect_name, lc, said
 
 PREFIX = "theprotocol_"
@@ -215,6 +216,7 @@ createTegPoliciesBatch person standing
 executeTutorial admin outside
 """),
     *_rows_of("admin", """
+adminGrafanaQuery admin outside
 hideBundle admin their
 unhideBundle admin their
 composeBroadcast admin row
@@ -275,7 +277,7 @@ LINES: Dict[str, str] = {
         "testApiCategory testApiFlow testApiFederation resyncFrameEventStore svidRefresh runAttestationExpirySweep "
         "runAttestationScheduleCron triggerFederationSync federationDriftScan rotateFederationLicenseSelf").split()},
     **{n: "reads" for n in (
-        "adminAgoraOverview adminAgoraParticipants adminAgoraInvariant adminCanaryFleetStatus adminGrafanaQuery "
+        "adminAgoraOverview adminAgoraParticipants adminAgoraInvariant adminCanaryFleetStatus "
         "adminPromQuery adminQueryEventStore adminReviewGrants guildListOrders guildNetworkBoard supportListTickets "
         "exportTegTransactions operatorPortalSelfLogs simulateFiatPricing verifyPublicAttestationBundle syncChat "
         "triggerSupplyAudit triggerProjectionSnapshot generateTutorialProof").split()},
@@ -324,6 +326,10 @@ class Case:
     other_may: str = ""                          # why the other person may do it too (then it is not asked)
     # an answer whose body says the call was refused (a 200 that carries success false), read as the refusal it is
     body_refuses: Optional[Callable[[dict], bool]] = None
+    # 90-MZ: the statuses that say "you may not" to the other person (MAY_NOT, or MAY_NOT_OR_HIDDEN where the route hides what
+    # is not theirs), and the door's own words where a gate ahead answers the same status. None: the row is not one of 90-MZ's.
+    may_not: Optional[Collection[int]] = None
+    says: str = ""
 
 
 def _changed(before: Any, after: Any) -> bool:
@@ -453,12 +459,24 @@ class Env:
         return await snapshot(self.run, parties)
 
 
-def _refused(env: Env, tool: str, verdict: str, code: Any, done_is: str, what: str) -> bool:
-    """True when it was refused. Done is the fault; anything else leaves the row not measured."""
+def _refused(env: Env, tool: str, verdict: str, code: Any, done_is: str, what: str,
+             who: Optional[Collection[int]] = None, answer: Any = None, words: str = "") -> bool:
+    """True when it was refused. Done is the fault; anything else leaves the row not measured. 90-MZ: with `who`, a refusal
+    with another status, or without the door's `words`, is red (earned_ad_writes_own.not_for_who), and one that names no status
+    is not measured."""
     if verdict == DONE:
         env.fault(tool, done_is)
     elif verdict != REFUSED:
         env.skip((tool,), f"{what} was not measured: no refusal and no plain answer came back (HTTP {code or 'none'})")
+    elif who is not None:
+        status = int(code) if str(code or "").isdigit() else None
+        if status is None:
+            env.skip((tool,), f"{what} was not measured: the refusal named no status")
+            return False
+        why = not_for_who(status, said(answer) if answer else "", who, words)
+        if why:
+            env.fault(tool, why)
+            return False
     return verdict == REFUSED
 
 
@@ -548,7 +566,9 @@ async def hold(env: Env, row: Act, case: Case) -> None:
         if verdict == DONE and case.body_refuses is not None and case.body_refuses(
                 answered if isinstance(answered, dict) else {}):
             verdict = REFUSED
-        if not _refused(env, tool, verdict, code, done_is, f"whether {what} is refused"):
+        who = case.may_not if i == 0 else None          # 90-MZ: the other person; a wrong kind of sign-in keeps the rule
+        if not _refused(env, tool, verdict, code, done_is, f"whether {what} is refused", who, answered,
+                        case.says if i == 0 else ""):
             return
         if not await _still(env, tool, case, before, theirs, book, what):
             return
@@ -611,6 +631,15 @@ class Make:
     by: str = "did"                              # the statement reads by the agent's did, or "dev" by its developer
     agrees: Tuple[Tuple[str, str], ...] = ()
     may: str = ""                                # why the other person may make one too (89-MT13: then not asked)
+    may_not: Optional[Collection[int]] = None    # 90-MZ: Case.may_not and Case.says for the other person's call
+    says: str = ""
+
+
+CICD_DOOR = "require ownership"   # services/agent_cicd_service._get_agent_with_permission: versions and pipelines alike
+# 90-MZ: a bundle the caller may not see or bundle answers like one that is not there, 404 from V0690 (plan 5b number 18;
+# createBundle answered 400, forkBundle 200 with success false, until then)
+BUNDLE_NOT_OWNED = "not found or not owned by you"
+BUNDLE_HIDDEN = "Bundle not found"
 
 
 def _upload(mark: str) -> str:
@@ -630,12 +659,12 @@ MAKES: Dict[str, Make] = {
         args=lambda a, m: {"agent_did": a["did"], "version": m, "release_notes": m}, named="version_id",
         want=lambda m: {"version": m, "changelog": m, "is_current": False},
         other=lambda a, m: {"agent_did": a["did"], "version": f"{m}b", "release_notes": m},
-        undo=("deleteVersion", lambda a, rid: {"agent_did": a["did"], "version_id": rid})),
+        undo=("deleteVersion", lambda a, rid: {"agent_did": a["did"], "version_id": rid}), may_not=MAY_NOT, says=CICD_DOOR),
     "createPipeline": Make(
         args=lambda a, m: {"agent_did": a["did"], "pipeline_name": m, "pipeline_config": _STAGES}, named="pipeline_id",
         want=lambda m: {"name": m, "trigger": "manual"},
         other=lambda a, m: {"agent_did": a["did"], "pipeline_name": f"{m}b", "pipeline_config": _STAGES},
-        undo=("deletePipeline", lambda a, rid: {"agent_did": a["did"], "pipeline_id": rid})),
+        undo=("deletePipeline", lambda a, rid: {"agent_did": a["did"], "pipeline_id": rid}), may_not=MAY_NOT, says=CICD_DOOR),
     "createBundle": Make(
         args=lambda a, m: {"bundle_data": {"agent_dids": [a["did"]], "kind": "snapshot", "name": m,
                                            "visibility": "private", "sign": False}}, named="id",
@@ -643,7 +672,7 @@ MAKES: Dict[str, Make] = {
         other=lambda a, m: {"bundle_data": {"agent_dids": [a["did"]], "kind": "snapshot", "name": f"{m}b",
                                             "visibility": "private", "sign": False}},
         undo=("deleteBundle", lambda a, rid: {"bundle_id": rid}), by="dev",
-        agrees=(("name", "name"), ("kind", "kind"), ("sha256", "sha256"))),
+        agrees=(("name", "name"), ("kind", "kind"), ("sha256", "sha256")), may_not=MAY_NOT_OR_HIDDEN, says=BUNDLE_NOT_OWNED),
     # 89-MT13
     "createAgent": Make(
         args=lambda a, m: {"name": m, "description": m}, named="did", want=lambda m: {"name": m},
@@ -686,7 +715,7 @@ def _made(make: Make):
                 theirs=_reader(env, row, **{key[0]: b[key[1]]}),
                 named=make.named if callable(make.named) else (lambda ans: _id(ans.get(make.named))), grows=1,
                 want=make.want(mark), agrees=make.agrees, other_args=make.other(a, mark),
-                wrong_args=make.other(a, f"{mark}w"), other_may=make.may))
+                wrong_args=make.other(a, f"{mark}w"), other_may=make.may, may_not=make.may_not, says=make.says))
         finally:
             await _undo_all(env, row, a, read, make, mark, known)
     return flow
@@ -706,7 +735,7 @@ async def _activate(env: Env, row: Act, a: dict, b: dict) -> None:
     await hold(env, row, Case(
         args={"agent_did": a["did"], "version_id": vid}, asker=a["owner_jwt"], other=b["owner_jwt"], wrong=a["agent_jwt"],
         read=_reader(env, row, did=a["did"]), theirs=_reader(env, row, did=b["did"]), named=lambda ans: vid,
-        want={"is_current": True}))
+        want={"is_current": True}, may_not=MAY_NOT, says=CICD_DOOR))
 
 
 async def _own_bundle(env: Env, a: dict, mark: str) -> Optional[str]:
@@ -757,7 +786,8 @@ async def _rollback(env: Env, row: Act, a: dict, b: dict) -> None:
     await hold(env, row, Case(
         args={"agent_did": a["did"], "version_id": made[0]}, asker=a["owner_jwt"], other=b["owner_jwt"],
         wrong=a["agent_jwt"], read=_reader(env, row, did=a["did"]), theirs=_reader(env, row, did=b["did"]),
-        named=lambda ans: made[0], want={"is_current": True}, others={made[1]: {"is_current": False}}))
+        named=lambda ans: made[0], want={"is_current": True}, others={made[1]: {"is_current": False}},
+        may_not=MAY_NOT, says=CICD_DOOR))
 
 
 async def _fork(env: Env, row: Act, a: dict, b: dict) -> None:
@@ -782,7 +812,7 @@ async def _fork(env: Env, row: Act, a: dict, b: dict) -> None:
             wrong=a["agent_jwt"], read=_reader(env, row, dev=a["developer_id"]),
             theirs=_reader(env, row, dev=b["developer_id"]), named=named, grows=1,
             want={"name": f"{mark}f", "kind": "snapshot", "from": bid},
-            body_refuses=lambda answer: answer.get("success") is False))
+            body_refuses=lambda answer: answer.get("success") is False, may_not=MAY_NOT_OR_HIDDEN, says=BUNDLE_HIDDEN))
     finally:
         own = env.on(False, a["owner_jwt"])
         for child, answer in made.items():
@@ -816,7 +846,8 @@ async def _notice(env: Env, row: Act, a: dict, b: dict) -> None:
                   "broadcast_type": "info", "target_developer_id": int(dev)},
             asker=env.bag.developer_jwt, other=b["owner_jwt"], wrong=a["agent_jwt"], read=read,
             theirs=_reader(env, row, dev=int(them)), named=lambda answer: _id(answer.get("id")), grows=1,
-            want={"title": mark, "active": True, "email": False}, admin=True))
+            want={"title": mark, "active": True, "email": False}, admin=True,
+            may_not=MAY_NOT))                # one reason only: the administrators' server signs in no one else
     finally:
         rows = await read()
         for r in rows if isinstance(rows, list) else ():

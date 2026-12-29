@@ -133,6 +133,23 @@ async def _end_accept(db, cid: str, took) -> int:
     return 1
 
 
+async def finish_paid(db, cid: str, seq: int) -> bool:
+    """90-HS: a milestone paid to another network, learned to be so only now (its answer had been lost), is finished the way the sweep
+    below finishes it, without its wait. False: nothing to finish, or the client's funds are held (the sweep drives it once they are not)."""
+    from agentvault_registry.services import contract_cross_root as cx, funds_hold as _fh
+    c = await cs.load_contract(db, cid)
+    m = await cs.load_milestone(db, cid, int(seq))
+    if not c or not m or m["status"] != "releasing" or not cx.crossing(c):
+        return False
+    waiting = await _fh.waiting_purses(db)
+    if waiting is None or await _fh.waits_in(db, waiting, c["client_did"], c.get("payee_did") or c["provider_did"]):
+        return False
+    cs.refuse_mirrored(c)     # a Guild order's mirror never crosses; asked as every act that pays a contract asks it
+    out = await cs.drive_release(db, c, m, actor_did="reaper")
+    logger.info("[CONTRACT-REAPER] %s m%s: paid on the other network's word, finished now: %s", cid, seq, out)
+    return True
+
+
 async def _sweep_stuck_releasing(db) -> int:
     """Re-drive crash-stranded `releasing` milestones. Age from the dated `releasing` audit event.
     V0683 83-FE: a stuck release whose client's funds are held waits (it is driven again once the hold ends). Those
@@ -427,6 +444,7 @@ async def _loop():
     from .leader import try_acquire_leadership
     logger.info("[CONTRACT-REAPER] started (interval=%ss)", _INTERVAL)
     from . import vitals as _vitals
+    from ..services import step_notices
     await _vitals.register("contract_reaper", module=__name__,
                            pattern="hand-rolled", interval_sec=_INTERVAL, enabled=True)
     cards_since = _CARDS_SINCE_FIRST
@@ -437,6 +455,7 @@ async def _loop():
                     n = await _sweep_once()
                     _ctx.note(touched=n)
                 await remind_deadlines()   # V0652 (af)
+                await step_notices.sweep_spend()    # V0689 89-ES: spend requests that ran out (the order reaper asks too)
                 cards_since = await _mend_cards(cards_since)
                 if n:
                     logger.info("[CONTRACT-REAPER] sweep touched %d row(s)", n)

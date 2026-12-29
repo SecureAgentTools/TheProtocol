@@ -29,7 +29,7 @@ import { seedSession } from '../support/accounts'
 import { partyWith, seedVault, waitActing, type Party } from '../support/commerce'
 import { makeOwned, type Owned } from '../support/hygiene'
 import { OUT_DIR, TARGET_RELEASE, uniqueName } from '../support/env'
-import { openRoute, pageNow, readsLanded, recordToasts } from '../support/ui'
+import { openRoute, pageNow, readsLanded, recordToasts, routerPath } from '../support/ui'
 import { EXPECTED_REFUSALS, rawKeys, sideScroll } from '../support/pages'
 import { FIXTURE_TAGS, FIXTURE_MARKER_IN, boardLeavesFixturesOut } from '../support/guildFixture'
 import type { Capture } from '../support/capture'
@@ -78,6 +78,20 @@ async function dialogEscapes(page: Page, trigger: string, what: string, label: s
   await page.keyboard.press('Escape')
   await expect.poll(() => openDialogs(page), { timeout: 10_000, message: `Escape closes ${what}` }).toBe(before)
   return `${what} opened as a dialog and Escape closed it`
+}
+
+/** V0690 90-MT (point 4): Post a task is a page of the desk since 90-GW (/guild?view=post), no longer a dialog: its door opens the page, and
+ *  the page's Cancel goes back to the Guild. */
+async function postIsAPage(page: Page): Promise<string> {
+  const door = page.locator('[data-tour="guild-post"]').first()
+  if (!(await door.count())) return 'Post a task: no door on this page'
+  await door.click()
+  await expect(page.locator('[data-testid="gp-root"]'), 'Post a task opens as a page').toBeVisible({ timeout: 15_000 })
+  expect(page.url(), 'with its own address').toContain('view=post')
+  await shot(page, 'guild-post')
+  await page.locator('[data-testid="gp-cancel"]').click()
+  await expect(page.locator('[data-testid="gp-root"]'), 'Cancel leaves it').toHaveCount(0, { timeout: 10_000 })
+  return `Post a task opened as its own page and Cancel went back to ${await routerPath(page)}`
 }
 
 interface Visit { route: string; label: string; phone?: boolean; also?: (page: Page) => Promise<string | void> }
@@ -250,7 +264,7 @@ test('views_a_member_works_in', async ({ page, context, steps, api, a11y, captur
       }
       const own = await api.json('GET', `/api/v1/guild/orders/${encodeURIComponent(order.id)}`, { token: party.dev.token })
       expect(own.body?.order?.status, 'our order opens by its id, open').toBe('open')
-      const post = await dialogEscapes(p, '[data-tour="guild-post"]', 'Post a task', 'guild-post')
+      const post = await postIsAPage(p)
       if (marked) board += `; the phone board: ${await phoneBoardLeavesOut(p, order.id)}`
       await openRoute(p, '/guild/my-orders')
       await expect(p.locator(`[data-testid="wd-row-order:${order.id}"]`), 'our order is on My orders').toBeVisible({ timeout: 30_000 })

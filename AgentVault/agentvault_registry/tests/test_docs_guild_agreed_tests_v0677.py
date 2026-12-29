@@ -127,11 +127,18 @@ def test_the_kinds_open_today_are_the_codes_and_the_quoted_refusal_is_the_regist
         "a kind opened or closed: say so in chapter 26's agreed tests (the kinds open today)"
     for kind in acc.KINDS:
         assert f"`{kind}`" in t, kind
-    quoted = re.search(r"naming one answers `422 (invalid: kind: ci is not open yet)`", t)
-    assert quoted
-    monkeypatch.setattr(acc, "KINDS_OPEN", tuple(k for k in acc.KINDS_OPEN if k != "ci"))    # a registry that has not opened ci
-    said = "invalid: " + "; ".join(acc.check_agreement({"kind": "ci", "params": {}}))          # the route's detail is "<code>: <sentence>"
-    assert said.startswith(quoted.group(1)), said
+    # 90-DT: the chapter quotes the two refusals a registry gives today (a word that is no kind; a switched kind whose
+    # switch is off), each as the start of the registry's own sentence; the route's detail is "<code>: <sentence>"
+    no_kind = re.search(r"a word that is no kind answers `(invalid: kind: one of) \.\.\.`", t)
+    assert no_kind
+    said = "invalid: " + "; ".join(acc.check_agreement({"kind": "no-such-kind", "params": {}}))
+    assert said.startswith(no_kind.group(1)), said
+    switched = re.search(r"where its switch is off answers `(invalid: kind: tolerance is not open on this registry \()\.\.\.\)`", t)
+    assert switched
+    monkeypatch.setattr(acc, "kinds_open", lambda: tuple(acc.KINDS_OPEN))                    # a registry that serves no compute workloads
+    said = "invalid: " + "; ".join(acc.check_agreement({"kind": "tolerance", "params": {}}))
+    assert said.startswith(switched.group(1)), said
+    assert "is not open yet" not in t
 
 
 def test_every_refusal_in_its_tables_is_raised_by_the_rail_at_that_status():

@@ -1,9 +1,10 @@
 """THE GUILD — order reaper (2026-07-07).
 
-Leader-elected worker that auto-refunds OPEN orders past their deadline that never got awarded
-(bounty returns to the poster via the escrow path). AWARDED orders past their ETA are flagged
-'disputed' for admin resolution (never auto-paid — a stalled worker must not be paid, and the
-poster must not silently lose the bounty). Δ-neutral (refund = zero-sum escrow leg). Gated GUILD_ENABLED.
+Leader-elected worker that returns the bounty of an OPEN order past its deadline that never got awarded to the poster (the escrow path).
+An AWARDED order with no hand-in and no dispute lapses GUILD_LAPSE_DAYS (7) after its work deadline and its bounty goes back the same way:
+a stalled worker is never paid by the clock. A hand-in the poster never answers becomes a dispute, which moves nothing. The other sweeps
+finish what stopped half way and send what is still owed (refunds, splits, and what an award under the posted amount left over).
+Δ-neutral (refund = zero-sum escrow leg). Gated GUILD_ENABLED.
 """
 import asyncio
 import json
@@ -50,11 +51,51 @@ def _card_follows(oid: str, seq, event_type: str) -> None:
         guild_live_card.refresh_soon(oid, int(seq or 1), event_type)
     except Exception:  # noqa: BLE001 — the card is a display of the order; the event is written
         logger.debug("[GUILD-REAPER] the room card of %s was not asked for", oid, exc_info=True)
+    from agentvault_registry.services import step_notices
+    step_notices.order_event(oid, int(seq or 1), event_type)      # V0689 89-ES, as routers/guild._audit asks
+
+
+async def _write_notices(db, oid: str, seq, event_type: str, payload: dict) -> None:
+    """V0689 89-ES: as routers/guild._audit, for the events written here."""
+    from ..services import step_outbox
+    await step_outbox.write(db, oid, int(seq or 1), event_type, "reaper", payload)
+
+
+async def _finish_unsent_stakes(db) -> int:
+    """V0690: the collateral of a bid on another registry that was never sent (the row is still 'taking' after 10 minutes). The
+    ledger is asked under the row's own names: a deposit that moved goes back, then the row is closed. No answer: next time."""
+    rows = (await db.execute(text(
+        "SELECT id, order_id, bidder_did, amount FROM guild_remote_stakes "
+        "WHERE status = 'taking' AND created_at <= now() - interval '10 minutes' LIMIT 20"))).mappings().all()
+    n = 0
+    for r in rows:
+        claimed = (await db.execute(text(
+            "UPDATE guild_remote_stakes SET created_at = clock_timestamp() "
+            "WHERE id = :i AND status = 'taking' AND created_at <= now() - interval '10 minutes' RETURNING id"), {"i": r["id"]})).first()
+        await db.commit()
+        if not claimed:
+            continue
+        try:
+            amount = Decimal(str(r["amount"]))
+            legs = {f"xfstake:{r['id']}": amount, f"xfstake_back:{r['id']}": amount}
+            sent = {leg.split(":")[0] for leg in await guild_escrow.sent_before(db, r["order_id"], legs)}
+            if "xfstake" in sent and "xfstake_back" not in sent:
+                await guild_escrow.escrow_payout(db, r["bidder_did"], amount, r["order_id"], f"xfstake_back:{r['id']}")
+            await db.execute(text(
+                "UPDATE guild_remote_stakes SET status = 'released', resolved_at = now() WHERE id = :i AND status = 'taking'"),
+                {"i": r["id"]})
+            await db.commit()
+            n += 1
+        except Exception as e:  # noqa: BLE001
+            await db.rollback()
+            logger.warning("[GUILD-REAPER] the collateral of an unsent bid is not settled yet %s: %s", r["order_id"], e)
+    return n
 
 
 async def _sweep_once() -> int:
     n = 0
     async with AsyncSessionLocal() as db:
+        n += await _finish_unsent_stakes(db)
         # v2 (0119) SAFETY NET: home-held remote stakes whose host never sent release/slash
         # (host crash, peer unreachable) go back to the bidder after 14 days. Deterrent intact
         # for the normal path; nobody's collateral is ever stranded. Δ-neutral.
@@ -64,8 +105,9 @@ async def _sweep_once() -> int:
         ))).mappings().all()
         for r in stranded:
             try:
-                await guild_escrow.escrow_payout(db, r["bidder_did"], Decimal(str(r["amount"])),
-                                                 r["order_id"], f"xfstake_timeout:{r['bidder_did'][-12:]}")
+                amount, back = Decimal(str(r["amount"])), f"xfstake_back:{r['id']}"     # V0690: one name for every way back
+                if back not in await guild_escrow.sent_before(db, r["order_id"], {back: amount}):
+                    await guild_escrow.escrow_payout(db, r["bidder_did"], amount, r["order_id"], back)
                 await db.execute(text(
                     "UPDATE guild_remote_stakes SET status='released', resolved_at=now() WHERE id=:i"), {"i": r["id"]})
                 await db.commit()
@@ -101,6 +143,7 @@ async def _sweep_once() -> int:
                     "INSERT INTO guild_order_events (order_id, seq, event_type, actor_did, payload) "
                     "VALUES (:o,:q,'expired','reaper', CAST(:p AS JSONB))"
                 ), {"o": o["id"], "q": int(seq or 1), "p": json.dumps({"auto_refund": True})})
+                await _write_notices(db, o["id"], seq, "expired", {"auto_refund": True})
                 await db.commit()  # claim durable BEFORE any money moves → refund can never re-run
                 _card_follows(o["id"], seq, "expired")
                 # 2) MONEY (exactly once, post-claim): refund the bounty + every held bidder stake.
@@ -145,6 +188,7 @@ async def _sweep_once() -> int:
         n += await _sweep_stuck_money_states(db)
         n += await _sweep_owed_splits(db)
         n += await _sweep_owed_refunds(db)
+        n += await _sweep_owed_price_rests(db)
         n += await _sweep_abandoned_submitted(db)
     return n
 
@@ -185,6 +229,7 @@ async def _flag_disputed(db, oid: str, poster_did: str, worker_did: str, note: d
         "INSERT INTO guild_order_events (order_id, seq, event_type, actor_did, payload) "
         "VALUES (:o,:q,'disputed','reaper', CAST(:p AS JSONB))"
     ), {"o": oid, "q": int(seq or 1), "p": json.dumps(note)})
+    await _write_notices(db, oid, seq, "disputed", note)
     await db.commit()
     _card_follows(oid, seq, "disputed")
     try:
@@ -362,6 +407,7 @@ async def _sweep_stuck_money_states(db) -> int:
                 "VALUES (:o,:q,'settled','reaper', CAST(:p AS JSONB))"
             ), {"o": oid, "q": int(seq or 1),
                 "p": json.dumps({"recovered": "stuck_settling", "payout": str(payout), "fee": str(fee), "payee": payee})})
+            await _write_notices(db, oid, seq, "settled", {"payout": str(payout), "fee": str(fee), "payee": payee})
             await db.commit()
             _card_follows(oid, seq, "settled")
             recovered += 1
@@ -455,6 +501,29 @@ async def _sweep_owed_refunds(db) -> int:
     return n
 
 
+async def _sweep_owed_price_rests(db) -> int:
+    """90-GP: an order awarded below its posted amount owes its poster the difference until its `price_returned` event is written
+    (routers/guild.finish_price_rest asks the ledger what it shows under the leg's reference, and only what is missing is sent). Awards of the
+    last GUILD_OWED_REFUND_DAYS days only, quiet for GUILD_STUCK_MONEY_MINUTES, as for an owed refund."""
+    from agentvault_registry.routers.guild import finish_price_rest
+    from agentvault_registry.services import guild_settlement as _gs
+    rows = (await db.execute(text(
+        "SELECT o.id FROM guild_work_orders o "
+        "WHERE o.posted_bounty IS NOT NULL AND o.awarded_at >= now() - (:d * interval '1 day') AND o.awarded_at <= now() - (:m * interval '1 minute') "
+        "AND NOT EXISTS (SELECT 1 FROM guild_order_events r WHERE r.order_id = o.id AND r.event_type = 'price_returned') "
+        f"ORDER BY o.awarded_at LIMIT {OWED_REFUND_BATCH}"), {"m": _gs.stuck_minutes(), "d": OWED_REFUND_DAYS})).mappings().all()
+    n = 0
+    for r in rows:
+        try:
+            if await finish_price_rest(db, r["id"]):
+                logger.warning("[GUILD-REAPER] %s: the rest of its posted amount is back with its poster", r["id"])
+                n += 1
+        except Exception as e:  # noqa: BLE001 - it stays owed; the next sweep asks the ledger again
+            await db.rollback()
+            logger.error("[GUILD-REAPER] %s: the rest of its posted amount did not go through: %s: %s", r["id"], type(e).__name__, getattr(e, "message", None) or e)
+    return n
+
+
 async def _sweep_abandoned_submitted(db) -> int:
     """GA2 (2026-07-24): a poster who ghosts after the worker submits must not freeze the bounty in
     escrow forever. 'submitted' with no verify for GUILD_SUBMITTED_TIMEOUT_DAYS → 'disputed' + DDR
@@ -485,6 +554,9 @@ async def _sweep_abandoned_submitted(db) -> int:
             "SELECT id, poster_did, worker_did, cross_root, submitted_at FROM guild_work_orders "
             "WHERE status='submitted' AND submitted_at IS NOT NULL "
             "AND submitted_at <= now() - (:d * interval '1 day') "
+            # 90-HA: while a failed test left the worker time to hand in again, the poster was not the one to act: its days count from
+            # the later of the delivery and the end of that time (services/hand_again)
+            "AND (again_until IS NULL OR again_until <= now() - (:d * interval '1 day')) "
             "AND NOT EXISTS (SELECT 1 FROM code_changes c WHERE c.order_id = guild_work_orders.id "
             f"AND c.state IN ({_cc_states})){_waiting} "
             "AND NOT (poster_did = ANY(:w) AND worker_did IS DISTINCT FROM poster_did) "
@@ -539,10 +611,14 @@ async def remind_deadlines() -> int:
     try:
         async with AsyncSessionLocal() as db:
             rows = (await db.execute(text(
-                "SELECT id, title, status, poster_did, worker_did, deadline FROM guild_work_orders "
-                "WHERE status IN ('open', 'awarded') AND deadline IS NOT NULL AND deadline > now() "
-                "AND deadline <= now() + make_interval(secs => :w) AND (worker_home_registry IS NULL OR worker_home_registry = '' "
-                "OR status = 'open') LIMIT 200"), {"w": DEADLINE_NOTICE_SECONDS})).mappings().all()
+                "SELECT id, title, status, poster_did, worker_did, "
+                "CASE WHEN status = 'submitted' THEN again_until ELSE deadline END AS deadline FROM guild_work_orders "
+                "WHERE ((status IN ('open', 'awarded') AND deadline IS NOT NULL AND deadline > now() "
+                "        AND deadline <= now() + make_interval(secs => :w)) "
+                # 90-HA: a failed test leaves the worker until again_until to hand in again (services/hand_again)
+                "   OR (status = 'submitted' AND again_until > now() AND again_until <= now() + make_interval(secs => :w))) "
+                "AND (worker_home_registry IS NULL OR worker_home_registry = '' OR status = 'open') LIMIT 200"),
+                {"w": DEADLINE_NOTICE_SECONDS})).mappings().all()
         for o in rows:
             who = o["poster_did"] if o["status"] == "open" else o["worker_did"]
             if not who or not await push_notify.claim_once(
@@ -550,11 +626,14 @@ async def remind_deadlines() -> int:
                 continue
             title = (o["title"] or o["id"])[:80]
             when = o["deadline"].strftime("%Y-%m-%d %H:%M UTC") if hasattr(o["deadline"], "strftime") else str(o["deadline"])
-            message = (f"\u201c{title}\u201d expires at its deadline, {when}, unless you award it."
-                       if o["status"] == "open" else
-                       f"\u201c{title}\u201d is due {when}: submit the work, or the poster may take the order back after it, and {lapse_words()} after the deadline it lapses and the bounty returns.")
+            if o["status"] == "open":
+                message = f"\u201c{title}\u201d expires at its deadline, {when}, unless you award it."
+            elif o["status"] == "submitted":
+                message = f"\u201c{title}\u201d did not pass its test: it can be handed in again until {when}."
+            else:
+                message = f"\u201c{title}\u201d is due {when}: submit the work, or the poster may take the order back after it, and {lapse_words()} after the deadline it lapses and the bounty returns."
             await push_notify.notify_agent_owners("guild.deadline_soon", [who], title="Guild: a deadline is near",
-                                                  message=message, tags="hourglass", click="/ui/#/guild")
+                                                  message=message, tags="hourglass", click=f"/ui/#/guild/orders/{o['id']}")
             await _tell_the_agent(who, o["id"], o["deadline"], message)
             told += 1
     except Exception as exc:  # noqa: BLE001 — a reminder never stops the reaper
@@ -582,6 +661,18 @@ async def close_code_changes() -> int:
 _CARDS_SINCE_FIRST, _CARDS_SINCE = 24 * 60, 5
 
 
+async def _resend_notices() -> int:
+    """V0689 89-ES: the notices to other registries that have no answer yet (services/step_outbox)."""
+    from ..database import get_db_context
+    from ..services import step_outbox
+    try:
+        async with get_db_context() as db:
+            return await step_outbox.resend_due(db)
+    except Exception as e:  # noqa: BLE001 — the next sweep tries again
+        logger.warning("[GUILD-REAPER] the pending notices were not sent: %s", e)
+        return 0
+
+
 async def _mend_cards(minutes: int) -> int:
     """Ask again for the cards that may have been missed; returns how far back the next round looks."""
     from ..services import guild_live_card
@@ -592,6 +683,7 @@ async def _loop():
     global _stop
     from .leader import try_acquire_leadership
     from . import vitals as _vitals
+    from ..services import step_notices
     await _vitals.register("guild_order_reaper", module=__name__,
                            pattern="hand-rolled", interval_sec=_INTERVAL, enabled=True)
     cards_since = _CARDS_SINCE_FIRST
@@ -602,6 +694,8 @@ async def _loop():
                     swept = await _sweep_once()
                     _ctx.note(swept=swept)
                 await remind_deadlines()   # V0652 (af)
+                await _resend_notices()    # V0689 89-ES
+                await step_notices.sweep_spend()    # V0689 89-ES: spend requests that ran out (the contract reaper asks too)
                 cards_since = await _mend_cards(cards_since)
                 closed = await close_code_changes()   # V0663 governed code slice 2
                 if closed:

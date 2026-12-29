@@ -49,6 +49,7 @@ import ch19 from '@/assets/docs/operator/19_market_simulation.md?raw'
 import ch20 from '@/assets/docs/operator/20_test_verified_development.md?raw'
 import ch21 from '@/assets/docs/operator/21_ai_operations_brief.md?raw'
 import ch22 from '@/assets/docs/operator/22_suspension.md?raw'
+import ch23 from '@/assets/docs/operator/23_chat_guild_organizations.md?raw'
 
 interface Chapter {
   id: string
@@ -87,6 +88,7 @@ const chapters: Chapter[] = [
   { id: '20', number: '20', title: 'Test-Verified Development', subtitle: 'Changing the Code with Proof', content: ch20, readingTime: estimateReadingTime(ch20) },
   { id: '21', number: '21', title: 'AI Operations Brief', subtitle: 'The Briefing for an Operator\'s AI Assistant', content: ch21, readingTime: estimateReadingTime(ch21) },
   { id: '22', number: '22', title: 'Suspension', subtitle: 'Agents and Developers, Every Lever in One Action', content: ch22, readingTime: estimateReadingTime(ch22) },
+  { id: '23', number: '23', title: 'Chat, Guild & Organizations', subtitle: 'Switches, Weekly Checks, What to Do', content: ch23, readingTime: estimateReadingTime(ch23) },
 ]
 
 const currentChapterId = computed(() => {

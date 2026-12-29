@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import NotificationSystem from './NotificationSystem.vue'
-import { floorOfBox, noticeFloor, setNoticeFloor } from '@/composables/useNoticeFloor'
+import { floorOfBox, noticeFloor, setNoticeFloor, setSheetOpen } from '@/composables/useNoticeFloor'
 
 const Page = { template: '<div />' }
 async function mountAt(path: string | null) {
@@ -53,6 +53,33 @@ describe('where the notice stack sits', () => {
     ;(w.vm as any).success('Agent Activated', 'Now acting as Test')
     await flushPromises()
     expect(stackOf(w).find('[data-testid="toast"]').text()).toContain('Agent Activated')
+  })
+})
+
+// 90-GD: the note of a sign-in that happens by itself must not lie over the bid field of an open sheet
+describe('while a sheet is open', () => {
+  afterEach(() => setSheetOpen(false))
+
+  it('in Pocket the stack goes to the top, and comes back down when the sheet closes', async () => {
+    const w = await mountAt('/pocket/home')
+    expect(stackOf(w).classes()).not.toContain('nsys-stack--sheet')
+    setSheetOpen(true); await flushPromises()
+    expect(stackOf(w).classes()).toContain('nsys-stack--sheet')
+    setSheetOpen(false); await flushPromises()
+    expect(stackOf(w).classes()).not.toContain('nsys-stack--sheet')
+  })
+
+  it('on the desk nothing moves (the control)', async () => {
+    const w = await mountAt('/mission-control')
+    setSheetOpen(true); await flushPromises()
+    expect(stackOf(w).classes()).not.toContain('nsys-stack--sheet')
+  })
+
+  it('the rule frees the bottom and keeps clear of the top edge', () => {
+    const src = readFileSync(resolve(__dirname, 'NotificationSystem.vue'), 'utf8')
+    const rule = src.match(/\.nsys-stack--pocket\.nsys-stack--sheet \{([^}]*)\}/)?.[1] ?? ''
+    expect(rule).toMatch(/bottom:\s*auto/)
+    expect(rule).toMatch(/top:\s*max\(0\.5rem, env\(safe-area-inset-top/)
   })
 })
 

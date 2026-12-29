@@ -167,6 +167,7 @@
         :text="`The treasury could not be read just now. What follows is from the read at ${lastRefreshAt || 'an earlier time'}.`" />
       <!-- ── Overview tab content ── -->
       <div v-if="activeTab === 'overview'">
+        <OpenTransfersPanel v-if="isLocalFrameSel && authStore.isAdmin" />
         <!-- Hero stats — 4 cards -->
         <div class="at-stats" data-tour="treasury-stats">
           <!-- Treasury Balance -->
@@ -998,6 +999,7 @@ import { usePolledData } from '@/composables/usePolledData'
 import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import TutorialRewardsPanel from '@/components/admin/TutorialRewardsPanel.vue'   // V0686 86-TR
+import OpenTransfersPanel from '@/components/admin/OpenTransfersPanel.vue'   // 90-HS
 import {
   treasuryAdminService,
   type TreasuryAggregate,

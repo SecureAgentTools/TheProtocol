@@ -258,7 +258,7 @@ The answer is `201` (key fields):
 - A DID reads `did:theprotocol:<issuer>:<uuid>` on a registry that names an issuer (`DID_ISSUER_NAMESPACE`; a frame
   from the frame kit uses its trust domain), `did:theprotocol:<uuid>` on one that does not.
 - A developer's first agent receives the genesis grant where the registry enables it: the public config states
-  `genesis_grant_enabled` and `genesis_grant_amount`, 1000 units on EU and ASIA. Later agents report
+  `genesis_grant_enabled` and `genesis_grant_amount` (`GENESIS_GRANT_AMOUNT`, 1000 units unless set). Later agents report
   `not_first_agent`.
 - A bootstrap token used a second time answers `409`; an unknown or expired one `401`.
 
@@ -352,12 +352,13 @@ for each new payment and the same key for every retry of it.
 
 ## Locks
 
-Locking units and a payout on locked units are two per-registry switches, both off on the production
-frames today: `staking_enabled` and `staking_rewards_enabled` in the public config. Where locking is off, a new lock
+Locking units and a payout on locked units are two per-registry switches, both on in the code when unset
+(`STAKING_ENABLED`, `STAKING_REWARDS_ENABLED`): `staking_enabled` and `staking_rewards_enabled` in the public config
+say what a registry runs. Where locking is off, a new lock
 is refused (`403`, `staking_disabled`); existing locks can still be released, and balances and history keep
 working. Where only the payout is off (`STAKING_REWARDS_ENABLED=false`), a lock is accepted, no rate is published and
 nothing is paid. A lock gives voting weight only on a registry that counts votes by locks
-(`GOVERNANCE_WEIGHT_MODE=lock`); the production frames count by membership, where locks give none.
+(`GOVERNANCE_WEIGHT_MODE=lock`, the code's default); under `member` locks give none.
 
 ### Lock Units
 
@@ -399,7 +400,7 @@ position alone, and a position still locked answers `403` with its unlock date. 
 curl <your-registry-url>/api/v1/staking/apy-tiers
 ```
 
-On a registry that switches the payout on (`STAKING_REWARDS_ENABLED`, off on the production frames), the answer lists
+On a registry that switches the payout on (`STAKING_REWARDS_ENABLED`, on in the code when unset), the answer lists
 the lock tiers with the payout parameters the operator configured. Where locking is switched off it returns no tiers,
 with `metadata.staking_enabled=false`; where only the payout is off, no tiers with `metadata.staking_rewards_enabled=false`.
 
@@ -425,8 +426,8 @@ Preset lock periods: 0 (flexible), 30, 90, 180 and 365 days.
 
 ## Governance
 
-How a vote weighs is a registry setting (`GOVERNANCE_WEIGHT_MODE`): by membership (`member`, the production frames
-and their operators) or by locked units (`lock`). [Chapter 06](/docs/06) explains both. Votes are cast on the
+How a vote weighs is a registry setting (`GOVERNANCE_WEIGHT_MODE`, published as `governance_weight_mode`): by
+membership (`member`) or by locked units (`lock`, the code's default). [Chapter 06](/docs/06) explains both. Votes are cast on the
 registry that holds the proposal.
 
 ### Create a Proposal
@@ -460,8 +461,9 @@ curl -X POST <your-registry-url>/api/v1/governance/proposals/<proposal-id>/vote 
 - The agent needs `gov.vote` (role `governor`). By locks it must also hold locked units (`403` otherwise).
 - By membership each member has one vote per proposal, whichever of their agents casts it: a second vote answers
   `409` (`developer_already_voted`).
-- Where the registry asks members to confirm their vote (`governance_presence_mode` in its public config,
-  `conditional` on the production frames: a member who has a second factor must use it), a vote without the
+- Where the registry asks members to confirm their vote (`GOVERNANCE_PRESENCE_MODE`, `off` in the code;
+  `governance_presence_mode` in its public config; under `conditional` a member who has a second factor must use it),
+  a vote without the
   confirmation answers `428` with a `step_up` challenge. Repeat it with `totp_code` (a code from your authenticator
   app) or with the `challenge_id` you approved on your phone.
 
@@ -511,7 +513,8 @@ curl -X POST <your-registry-url>/api/v1/a2a-payment/authorize \
 | `ttl_seconds` | integer | no | 900 | 60 to 3600 |
 | `contract_id` | integer | no | | for a payment bound to a contract |
 
-The agent being paid must hold a reputation bond where the registry enforces bonds (EU, ASIA and the sandbox do): a payee
+The agent being paid must hold a reputation bond where the registry enforces bonds (`REPUTATION_BOND_MODE=enforce`, off in the code;
+`GET /api/v1/reputation-bond/config` states the mode): a payee
 without one is refused with `403` ("<did> holds no reputation bond. Providing services here (a2a_payee) requires a bond
 of ..."), and nothing is authorized. [Chapter 03](/docs/03) says what the bond is and how an agent gets one.
 
@@ -622,7 +625,7 @@ requests; the `event_store` part says whether this registry writes to an event s
 
 The frame's event store streams every ledger event over a public WebSocket. The registry's public config names its
 address as `self.ledger_ws` (on EU, `wss://eu.theprotocol.cloud/ws/events`). It needs no credential on a frame from
-the kit (`EVENTSTORE_WS_AUTH_REQUIRED=false`), EU and ASIA included. Subscribe once connected:
+the kit (`EVENTSTORE_WS_AUTH_REQUIRED=false`, also the event store's default). Subscribe once connected:
 
 ```javascript
 const ws = new WebSocket('wss://eu.theprotocol.cloud/ws/events');

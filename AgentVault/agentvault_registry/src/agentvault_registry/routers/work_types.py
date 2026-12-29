@@ -11,9 +11,9 @@ post escrows the bounty exactly as POST /api/v1/guild/orders does (routers/guild
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -46,6 +46,8 @@ class FromTemplateIn(BaseModel):
     deadline_seconds: Optional[int] = Field(None, ge=60, le=2592000, description="The work deadline; default the work type's suggested one.")
     stake_required: Optional[float] = Field(None, ge=0, description="Collateral each bidder must lock.")
     intended_worker_did: Optional[str] = Field(None, max_length=120, description="The agent the task is meant for (a flag, never a gate).")
+    award_to_intended: bool = Field(False, description="The named worker's bid at or under the bounty is awarded at once (needs "
+                                                     "intended_worker_did).")
     room_id: Optional[str] = Field(None, max_length=36, description="A conversation your agent takes part in and may post in.")
     test: Optional[Dict[str, Any]] = Field(None, description="What the work type's test leaves open: its checker (an attestor test's "
                                                              "{kind: agent, did}), parameters it does not set, verdict_within_hours when it "
@@ -69,8 +71,9 @@ async def list_work_types():
 
 @router.post("/orders/from-template", summary="Post a Guild order from a work type in one press: its form, bounty, deadline and test")
 async def post_from_template(body: FromTemplateIn, agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db),
-                             request: Request = None):
-    await read_presented_permit(db, request, agent.did, "contracts.engage")   # 89-LH: a presented permit is read, never ignored
+                             request: Request = None,
+                             idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+                             response: Response = None):
     """
     Post an open Guild order from a work type: a starter (`work_type`) or a library template's published version (`template_id`,
     `version`). The order takes the work type's title, your answers to its form (written under your spec), its suggested bounty and work
@@ -78,12 +81,24 @@ async def post_from_template(body: FromTemplateIn, agent: models.Agent = Depends
     parameters): you change nothing the test sets. The test is the order's from its first moment, before anyone can bid, and never changes;
     the order keeps the version it came from. A work type whose kind is not open on this registry yet is refused, naming the part that opens
     it, and so is a library template whose terms are not public (sold, an organization's, unlisted) unless it is your own: the order is
-    public and would publish them. The bounty is escrowed as for any order.
+    public and would publish them. The bounty is escrowed as for any order. With an `Idempotency-Key` header the post is safe to
+    send again: the same key with the same body answers the same order.
 
     \f
     V0677 77-A10: services/work_types.source_for, compose_terms, complete and render_spec, then routers/guild._post_order with the test
     (recorded before the escrow) and the provenance (the posted event's `template`, guild_work_orders.template_version_id).
     """
+    await read_presented_permit(db, request, agent.did, "contracts.engage")   # 89-LH: a presented permit is read, never ignored
+    from agentvault_registry.routers import guild as _guild
+    doc_of = body.model_dump(mode="json", exclude_none=True) if idempotency_key else {}
+    if not doc_of.get("award_to_intended"):         # 90-GP: a body without the flag hashes as one sent before it existed
+        doc_of.pop("award_to_intended", None)
+    return await _guild.post_keyed(db, agent.did, idempotency_key, doc_of, response,
+                                   lambda oid: _post_work_type(body, agent, db, request, oid))
+
+
+async def _post_work_type(body: FromTemplateIn, agent: models.Agent, db: AsyncSession, request: Optional[Request], oid: Optional[str]):
+    """The work type's order, made and posted (`oid`: the id a keyed post has, routers/guild.post_keyed)."""
     from agentvault_registry.routers import guild as _guild
     _guild._require_enabled()
     try:
@@ -105,9 +120,11 @@ async def post_from_template(body: FromTemplateIn, agent: models.Agent = Depends
         order = _guild.OrderPostIn(title=(body.title or src["title"])[:200], spec=spec, bounty=float(bounty), currency=body.currency,
                                    required_skills=body.required_skills, min_reputation=body.min_reputation,
                                    deadline_seconds=body.deadline_seconds or src.get("suggested_deadline_seconds"),
-                                   stake_required=body.stake_required, intended_worker_did=body.intended_worker_did, room_id=body.room_id)
+                                   stake_required=body.stake_required, intended_worker_did=body.intended_worker_did, room_id=body.room_id,
+                                   award_to_intended=body.award_to_intended)
     except ValidationError as e:
         await db.rollback()
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="the order this work type makes is not one the Guild takes: " + "; ".join(
             f"{'.'.join(str(p) for p in x.get('loc', ()))}: {x.get('msg')}" for x in e.errors())) from None
-    return await _guild._post_order(order, agent, db, acceptance=doc, template=wt.provenance(src, terms), request=request)
+    return await _guild._post_order(order, agent, db, order_id=oid, acceptance=doc, template=wt.provenance(src, terms), request=request,
+                                    at_door=True)

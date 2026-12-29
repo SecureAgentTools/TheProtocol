@@ -62,7 +62,7 @@ async def remember(db: AsyncSession, **values: Any) -> None:
             pass
 
 
-_COLUMNS = "order_id, host_key, host_registry, host_name, partner, bidder_did, price, title, created_at, updated_at"
+_COLUMNS = "order_id, host_key, host_registry, host_name, partner, bidder_did, price, title, state, created_at, updated_at"
 
 
 async def rows_for(db: AsyncSession, actor: Dict[str, Any], *, order_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:

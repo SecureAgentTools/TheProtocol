@@ -40,6 +40,7 @@ sys.path.insert(0, "/app")
 os.environ.setdefault("AUDITED_BALANCE_ENABLED", "false")
 os.environ.setdefault("TEG_HOME_FRAME_GUARD_ENABLED", "false")
 
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
@@ -251,11 +252,24 @@ def test_d_one_implementation_by_ast():
                 raise AssertionError(f"{rel}::{name} still consults the per-process dict")
 
 
+# ── 90-NF: whoever is not the sender is refused with 403, as every "only the ..." door says ──
+def test_e_somebody_who_is_not_the_sender_is_refused_403_and_nothing_moves():
+    reset_db()
+    db = SessionLocal(); seed(db, 2); db.close()
+    try:
+        signal_via_handler("sig-0", SENDER.format(i=1))
+        raise AssertionError("the signal of somebody else was taken")
+    except HTTPException as e:
+        assert (e.status_code, e.detail) == (403, "Only the sender can apply reputation signal"), (e.status_code, e.detail)
+    assert score_of(RECEIVER) == 0
+
+
 TESTS = [
     test_a_concurrent_signals_lose_nothing,
     test_b_second_signal_on_one_transaction_is_refused_and_moves_nothing,
     test_c_clamps_are_in_the_statement,
     test_d_one_implementation_by_ast,
+    test_e_somebody_who_is_not_the_sender_is_refused_403_and_nothing_moves,
 ]
 
 if __name__ == "__main__":

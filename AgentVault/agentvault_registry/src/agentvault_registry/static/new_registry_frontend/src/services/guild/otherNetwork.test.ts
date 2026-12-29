@@ -50,13 +50,14 @@ describe('the words in all nine languages', () => {
   const bundle = (l: string) => JSON.parse(fs.readFileSync(path.join(SRC, `i18n/locales/${l}.json`), 'utf8'))
   const at = (b: any, key: string) => key.split('.').reduce((o, k) => o?.[k], b)
   const holders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort()
-  const KEYS = ['guild.network.named', 'guild.network.waits', 'guild.network.paidThere', 'guild.network.kept', 'guild.network.payout', 'guild.ev.bidWithdrawn',
+  const KEYS = ['guild.network.named', 'guild.network.waits', 'guild.network.paidThere', 'guild.network.kept', 'guild.ev.bidWithdrawn',
     'guildOrderPage.vUndecided', 'guildOrderPage.endedBy', 'guildDesk.detail.vUndecided', 'pocket.earn.hostedOnNetwork',
     ...['kindTreaty', 'endOrder', 'treatyHow', 'treatyReturned', 'treatyReturnedWhat', 'treatyPaid', 'treatyPaidWhat', 'treatyDone', 'treatyFailed', 'guildShareNetwork',
       'heldOrderWhy', 'heldBusy'].map((k) => `disputesView.v2.${k}`)]
   const PAGES = ['services/guild/otherNetwork.ts', 'services/guild/orderView.ts', 'components/guild/OtherNetworkWork.vue', 'components/workDesk/WorkDetail.vue',
     'components/disputes/HeldReleaseForm.vue', 'components/disputes/RulerQueue.vue', 'components/disputes/RulingPanel.vue', 'views/GuildBoard.vue', 'views/GuildOrderPage.vue',
-    'views/pocket/PocketEarn.vue'].map((f) => fs.readFileSync(path.join(SRC, f), 'utf8')).join('\n')
+    'views/pocket/PocketEarn.vue',
+    'components/pocket/guild/PocketBidSheet.vue'].map((f) => fs.readFileSync(path.join(SRC, f), 'utf8')).join('\n')
 
   it.each(['de', 'es', 'fr', 'ja', 'ko', 'pt', 'ru', 'zh'])('%s has every one, translated, with the English one\'s placeholders', (l) => {
     const en = bundle('en'), b = bundle(l)

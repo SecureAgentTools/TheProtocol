@@ -50,6 +50,8 @@ interface Challenge {
   facts_digest?: string; posture?: string; read_floor_ms?: number
   /** V0683 83-PC: what the registry says this row can be answered with ('device', 'totp'); absent on an older one */
   methods?: string[]
+  /** V0689 89-LI: asked while nobody was there; its time starts when a person opens it */
+  waits_unopened?: boolean
   /** V0683 83-DW: a new device's approval takes the code that device shows, typed here (the row never carries it) */
   match_code_required?: boolean
 }
@@ -76,6 +78,8 @@ const props = withDefaults(defineProps<{
   /** The phone: the tail a new device's approval carries for this device's own key (services/cockpit/deviceKey). That
    *  approval is another enrolled device's to give, so here it is said as a wait, never offered as a decision. */
   ownDeviceRef?: string | null
+  /** V0689 89-LI: when the person last came in through a push notification (0: they did not) */
+  arrived?: number
   /** The phone: the account's other enrolled devices, named where that approval waits (services/cockpit/deviceKey).
    *  V0684 84-DA: also where a decision this device cannot sign is answered. Not given (the desk): the queue reads
    *  them itself when it shows such a decision. */
@@ -477,18 +481,21 @@ function amountOf(c: Challenge): { amount: string; currency: string } | null {
 }
 
 const acked = new Map<string, number>()   // challenge id → local ms at first paint
+/** What this surface put in front of the person, as the acknowledgement says it. */
+async function shownAck(c: Challenge) {
+  return {
+    surface: surface.value,
+    render_version: RENDER_VERSION,
+    locale: String(locale.value || 'en'),
+    presentation_hash: await presentationHash(linesFor(c), String(locale.value || 'en')),
+    first_presented_at: new Date().toISOString(),
+  }
+}
 async function ackIfNew(c: Challenge) {
   if (acked.has(c.id)) return
   acked.set(c.id, Date.now())
   try {
-    const hash = await presentationHash(linesFor(c), String(locale.value || 'en'))
-    await liabilityApi.ackChallenge(c.id, {
-      surface: surface.value,
-      render_version: RENDER_VERSION,
-      locale: String(locale.value || 'en'),
-      presentation_hash: hash,
-      first_presented_at: new Date().toISOString(),
-    })
+    await liabilityApi.ackChallenge(c.id, await shownAck(c))
   } catch {
     // An ack that fails must never stop the human seeing the decision: it records
     // delivery, it is not a precondition for it.
@@ -498,6 +505,36 @@ async function ackIfNew(c: Challenge) {
 // Only the PRESENTABLE decision is acked. Acking the inert queue behind it would
 // claim a human was shown things they cannot answer and did not read.
 watch(head, (c) => { if (c) void ackIfNew(c) }, { immediate: true })
+
+/* V0689 89-LI: a question asked into an empty room waits unopened, and its time starts when a PERSON is there: the page is visible
+ * and was touched (a pointer, a key, a finger) after the question was drawn, or the person came in through the push. Drawing it
+ * is not that. The opening carries what the drawing's acknowledgement carries, so whichever arrives first keeps what was shown. */
+const TOUCHES = ['pointerdown', 'pointermove', 'keydown', 'touchstart'] as const
+const PUSH_COUNTS_MS = 30_000
+const openingTried = new Map<string, number>()     // challenge id → local ms before which it is not tried again
+let pushAt = 0
+async function sayOpened(c: Challenge) {
+  if (!c.waits_unopened || document.visibilityState !== 'visible' || (openingTried.get(c.id) || 0) > Date.now()) return
+  openingTried.set(c.id, Date.now() + 10_000)
+  try {
+    const r: any = await liabilityApi.ackChallenge(c.id, { ...(await shownAck(c)), opened: true })
+    if (r?.waits_unopened === false) await load()
+  } catch { /* tried again at a later touch */ }
+}
+function touched() { if (head.value) void sayOpened(head.value) }
+/** The question the person came for through the notification, once it is drawn (and only soon after they came). */
+function openArrival() {
+  if (!pushAt || Date.now() - pushAt > PUSH_COUNTS_MS || !head.value?.waits_unopened) return
+  pushAt = 0
+  void sayOpened(head.value)
+}
+watch(() => props.arrived, async (at) => {
+  if (!at) return
+  pushAt = at
+  await load()
+  openArrival()
+}, { immediate: true })
+watch(head, openArrival)
 
 /* ── the read floor ─────────────────────────────────────────────────────────── */
 /* This countdown is a COURTESY, not the gate. The server enforces the floor against
@@ -912,11 +949,13 @@ onMounted(() => {
   poll = setInterval(() => { void load(); void loadIntents() },
                      Math.max(5, props.pollSeconds) * 1000)
   tick = setInterval(() => { now.value = Date.now() }, 250)
+  for (const e of TOUCHES) window.addEventListener(e, touched, { capture: true, passive: true })
 })
 onUnmounted(() => {
   enrolAnswer?.(null)   // V0683 83-DW: a code still asked for ends the enrolment with the pane
   if (poll) clearInterval(poll); poll = null
   if (tick) clearInterval(tick); tick = null
+  for (const e of TOUCHES) window.removeEventListener(e, touched, { capture: true })
 })
 
 defineExpose({ reload: load })
@@ -947,7 +986,7 @@ defineExpose({ reload: load })
       </header>
       <ul class="dq-pf-list">
         <li v-for="i in liveIntents" :key="i.id" class="dq-pf-row" data-testid="dq-preflight-row">
-          <span class="dq-pf-verb">{{ i.action_type }}</span>
+          <span class="dq-pf-verb" translate="no">{{ i.action_type }}</span>
           <span class="dq-pf-ref">{{ i.action_ref }}</span>
           <!-- Visible expiry: an announcement that never becomes an ask must be seen to
                lapse, not just quietly vanish from a list. -->
@@ -1005,12 +1044,13 @@ defineExpose({ reload: load })
       <!-- THE ONE ANSWERABLE DECISION -->
       <article class="dq-head" data-testid="dq-presentable">
         <header class="dq-top">
-          <span class="dq-verb">{{ head.action_type }}</span>
+          <span class="dq-verb" translate="no">{{ head.action_type }}</span>
           <span v-if="head.posture" class="dq-posture" data-testid="dq-posture-badge"
                 :title="t('cockpit.decide.postureHint', 'The consent posture in force for this decision.')">
             {{ head.posture }}
           </span>
-          <span class="dq-clock" :class="{ 'is-urgent': secsLeft <= 20 }" data-testid="dq-expiry">{{ secsLeft }}s</span>
+          <span v-if="head.waits_unopened" class="dq-clock" data-testid="dq-waits">{{ t('cockpit.decide.notOpened', 'Time starts when you open it') }}</span>
+          <span v-else class="dq-clock" :class="{ 'is-urgent': secsLeft <= 20 }" data-testid="dq-expiry">{{ secsLeft }}s</span>
         </header>
 
         <!-- §6b — sameness, rendered. -->
@@ -1171,7 +1211,7 @@ defineExpose({ reload: load })
         <h4>{{ tp('cockpit.decide.queued', '{n} more waiting', { n: answerable.length - 1 }) }}</h4>
         <ul>
           <li v-for="c in queued" :key="c.id" class="dq-q-row" data-testid="dq-queued-row" aria-disabled="true">
-            <span class="dq-q-verb">{{ c.action_type }}</span>
+            <span class="dq-q-verb" translate="no">{{ c.action_type }}</span>
             <!-- The queue is visible SO THAT it can be planned around, and you cannot
                  plan around asks whose size you cannot see. The unit chip rides along
                  for the same reason it exists at all: the earlier a missing unit is

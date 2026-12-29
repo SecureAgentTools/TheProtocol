@@ -94,6 +94,8 @@
     ["GET", "/api/v1/teg/fx/router-keeper", ["treasury"]],
     ["PUT", "/api/v1/teg/fx/router-keeper", ["treasury"]],
     ["GET", "/api/v1/teg/fx/dead-letters", ["treasury"]],
+    ["GET", "/api/v1/teg/open-transfers", ["treasury"]],
+    ["POST", "/api/v1/teg/open-transfers/{transfer_id}/return", ["treasury"]],
     ["POST", "/api/v1/teg/fx/dead-letters/{dl_id}/close-held", ["treasury"]],
     ["GET", "/api/v1/teg/fx/reserve-keeper", ["treasury"]],
     ["PUT", "/api/v1/teg/fx/reserve-keeper", ["treasury"]],
@@ -410,6 +412,8 @@
     ["GET", "/api/v1/admin/support/tickets/stats", ["support"]],
     ["GET", "/api/v1/admin/support/tickets", ["support"]],
     ["GET", "/api/v1/admin/support/tickets/{ticket_id}", ["support"]],
+    ["POST", "/api/v1/admin/support/tickets/{ticket_id}/pictures", ["support"]],
+    ["GET", "/api/v1/admin/support/tickets/{ticket_id}/pictures/{attachment_id}", ["support"]],
     ["POST", "/api/v1/admin/support/tickets/{ticket_id}/reply", ["support"]],
     ["POST", "/api/v1/admin/support/tickets/{ticket_id}/status", ["support"]],
     ["GET", "/api/v1/admin/support/tickets/{ticket_id}/review-grants", ["support"]],
@@ -835,6 +839,8 @@
     ["GET", "/api/v1/federation/chat/rooms/{room_ref}/rule", []],
     ["POST", "/api/v1/federation/chat/state", []],
     ["POST", "/api/v1/federation/chat/rooms/join", []],
+    ["POST", "/api/v1/federation/chat/rooms/link-look", []],
+    ["POST", "/api/v1/federation/chat/rooms/link-join", []],
     ["POST", "/api/v1/federation/chat/relay-send", []]
   ]
 }

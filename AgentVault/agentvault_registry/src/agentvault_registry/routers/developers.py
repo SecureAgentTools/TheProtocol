@@ -235,6 +235,8 @@ async def create_new_api_key(
     # §POCKETPAIR (2026-10-15): this rail mints a '*' key that never expires, and it asked no scope at all, so ANY
     # scoped key (a paired phone's, an MCP OAuth client's) could mint itself full authority here, past the 'keys:manage'
     # gate of /auth/api-keys and past the admin gate. Only a session or a '*' key may use it now.
+    if security.session_from_api_key():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=security.KEY_MADE_SESSION_MINTS_NOTHING)
     if not security.key_may_mint(None):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1423,7 +1425,7 @@ async def get_agent_deployments_batch(
 # become an agent's full authority), for an agent that is not the caller's or is not active. One audit row per mint.
 def owner_mint_refusal(agent: Optional[models.Agent], developer: models.Developer, bearer: str) -> Optional[tuple]:
     """(status, detail) when the mint is refused, else None. Pure: the route and tests/test_owner_session_token.py."""
-    if (bearer or "").startswith("avreg_"):
+    if security.came_by_api_key() or (bearer or "").startswith("avreg_"):
         return (status.HTTP_403_FORBIDDEN,
                 "An owner session token is minted from a signed-in session, not from an API key: sign in, or use the "
                 "agent's own credential.")

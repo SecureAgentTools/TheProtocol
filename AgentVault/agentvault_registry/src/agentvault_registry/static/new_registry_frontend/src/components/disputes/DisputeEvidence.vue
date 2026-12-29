@@ -35,8 +35,16 @@
         <pre class="dsp-ev__pre">{{ order.spec }}</pre>
       </details>
       <details v-if="order.handed_in && order.deliverable" class="dsp-ev__block">
-        <summary>{{ t('disputesView.v2.deliverable', 'What was handed in') }}</summary>
+        <summary>{{ t('disputesView.v2.deliverable', 'What was handed in') }}<template v-if="(order.delivery_no || 1) > 1"> · {{ tp('guildOrderPage.deliveryNo', 'Delivery {n}', { n: order.delivery_no || 1 }) }}</template></summary>
         <pre class="dsp-ev__pre">{{ deliverableText }}</pre>
+      </details>
+      <!-- 90-HA: the deliveries a newer one replaced: the one who rules reads them too -->
+      <details v-if="order.earlier_deliveries?.length" class="dsp-ev__block" data-testid="dispute-earlier">
+        <summary>{{ tp('guildOrderPage.earlier', 'Earlier deliveries: {n}', { n: order.earlier_deliveries.length }) }}</summary>
+        <template v-for="e in order.earlier_deliveries" :key="e.number">
+          <p class="dsp-ev__muted">{{ tp('guildOrderPage.earlierOne', 'Delivery {n}, {date}', { n: e.number, date: when(e.submitted_at) }) }}</p>
+          <pre class="dsp-ev__pre">{{ textOf(e.deliverable) }}</pre>
+        </template>
       </details>
       <details v-if="order.events && order.events.length" class="dsp-ev__block">
         <summary>{{ tp('disputesView.v2.events', 'The order\'s events ({n})', { n: order.events.length }) }}</summary>
@@ -69,12 +77,12 @@ const { t, tp } = useI18n()
 
 const order = computed(() => props.dispute.guild_order || null)
 const contractRef = computed(() => props.dispute.contract_ref || (props.dispute.contract_id ? String(props.dispute.contract_id) : ''))
-const deliverableText = computed(() => {
-  const d: any = order.value?.deliverable
+function textOf(d: any): string {
   if (!d) return ''
   if (typeof d === 'string') return d
   return d.text || d.summary || JSON.stringify(d, null, 2)
-})
+}
+const deliverableText = computed(() => textOf(order.value?.deliverable))
 
 /** a ruler needs the hour, not only the day (item 21) */
 function when(v?: string | null): string { return v ? dayjs(v).format('YYYY-MM-DD HH:mm') : '—' }

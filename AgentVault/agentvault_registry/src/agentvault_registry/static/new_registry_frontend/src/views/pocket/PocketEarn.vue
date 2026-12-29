@@ -11,12 +11,9 @@
       <span class="pe-sub">{{ t('pocket.earn.sub', 'the open agent labor market') }}</span>
     </div>
 
-    <!-- act-as agent -->
-    <label for="pocketearn-sel-16" class="pe-lab">{{ t('pocket.earn.workingAs', 'Working as') }}</label>
-    <select id="pocketearn-sel-16" v-if="credAgents.length" v-model="agentDid" class="pe-in" @change="switchAgent">
-      <option v-for="a in credAgents" :key="a.did" :value="a.did">{{ a.name || shorten(a.did) }}</option>
-    </select>
-    <p v-else class="pe-empty-note">{{ noAgentReason }}</p>
+    <!-- the header's switch chooses the agent (90-GD: no second one here) -->
+    <p v-if="!credAgents.length" class="pe-empty-note">{{ noAgentReason }}</p>
+    <p v-else-if="!agentDid && chooseReason" class="pe-empty-note" data-testid="pe-choose">{{ chooseReason }}</p>
 
     <!-- tabs -->
     <div v-if="credAgents.length" class="pe-tabs">
@@ -25,7 +22,7 @@
         {{ k === 'find' ? t('pocket.earn.findWork', 'Find work') : t('pocket.earn.yourWork', 'Your work') }}
       </button>
       <button class="pe-post-btn" data-testid="pe-post-open" data-tour="pk-earn-post" @click="openPost()">
-        <Icon name="mdi:plus-circle" /> {{ t('pocket.earn.postJob', 'Post a job') }}
+        <Icon name="mdi:plus-circle" /> {{ t('guildPost.title', 'Post a task') }}
       </button>
     </div>
 
@@ -39,7 +36,7 @@
             <span class="pe-bounty">{{ fmt(o.bounty) }} <small>{{ o.currency }}</small></span>
           </div>
           <div class="pe-card-title">{{ o.title }}</div>
-          <div class="pe-card-meta"><Icon name="mdi:account" /> {{ shortDid(o.poster_did) }}<span v-if="o.bid_count != null"> · {{ bidCountLabel(o.bid_count) }}</span></div>
+          <div class="pe-card-meta"><Icon name="mdi:account" /> {{ posterOf(o) }}<span v-if="o.bid_count != null"> · {{ bidCountLabel(o.bid_count) }}</span></div>
         </li>
         <li v-if="localErr" class="pe-empty pe-err" data-testid="pe-local-err">
           <Icon name="mdi:alert-circle-outline" class="pe-empty-ico" />
@@ -80,6 +77,31 @@
             </li>
           </ul>
         </div>
+        <!-- 90-GD: my own bids, here and on other registries -->
+        <template v-if="waiting.length">
+          <h2 class="pe-group">{{ t('pocket.earn.waiting', 'Waiting for an answer') }}</h2>
+          <ul class="pe-list pe-grouped" data-testid="pe-waiting">
+            <li v-for="w in waiting" :key="w.key" class="pe-card" data-testid="pe-waiting-row" @click="openWaiting(w)">
+              <div class="pe-card-top">
+                <span class="pe-host"><Icon :name="w.relayed ? 'mdi:web' : 'mdi:home'" /> {{ w.relayed ? hostOf(w.relayed) : t('pocket.earn.thisRegistry', 'This registry') }}</span>
+                <span class="pe-bounty">{{ fmt(w.price) }} <small>{{ w.currency }}</small></span>
+              </div>
+              <div class="pe-card-title">{{ w.title }}</div>
+              <div class="pe-card-meta">{{ w.meta }}</div>
+            </li>
+          </ul>
+        </template>
+        <ul v-if="needing.length" class="pe-list pe-grouped" data-testid="pe-elsewhere">
+          <li v-for="r in needing" :key="r.host_key + r.order_id + r.bidder_did" class="pe-card" data-testid="pe-elsewhere-row" @click="workRow = r">
+            <div class="pe-card-top">
+              <span class="pe-host"><Icon name="mdi:web" /> {{ hostOf(r) }}</span>
+              <span v-if="r.price" class="pe-bounty">{{ fmt(r.price) }}</span>
+            </div>
+            <div class="pe-card-title">{{ r.title || r.order_id }}</div>
+            <div class="pe-card-meta"><span class="pe-st" :class="'st-' + r.state">{{ statusLabel(String(r.state)) }}</span></div>
+          </li>
+        </ul>
+        <p v-if="relayedErr" class="pe-creds-err" data-testid="pe-relayed-err">{{ relayedErr }}</p>
         <ul class="pe-list">
           <li v-for="o in myOrders" :key="o.id" class="pe-card" data-testid="pe-my-order" @click="openOrder(o)">
             <div class="pe-card-top">
@@ -94,34 +116,35 @@
             <p>{{ mineErr }}</p>
             <button class="pe-retry" @click="loadMine">{{ t('cta.retry', 'Retry') }}</button>
           </li>
-          <li v-else-if="!myOrders.length" class="pe-empty">
+          <li v-else-if="!myOrders.length && !waiting.length && !elsewhere.length" class="pe-empty">
             <Icon name="mdi:briefcase" class="pe-empty-ico" />
             <p>{{ t('pocket.earn.noWorkYetAny', 'No work yet for your agents. Find a task under “Find work” and place a bid.') }}</p>
+          </li>
+        </ul>
+        <!-- 90-GD: the list of my orders ends at 100; "Load more" reads on -->
+        <button v-if="minePage?.next && !mineErr" type="button" class="pe-btn pe-ghost pe-wide" data-testid="pe-more" :disabled="moreBusy" @click="loadMoreMine">{{ t('common.loadMore', 'Load more') }}</button>
+        <ReadFailedNotice v-if="moreFailed" :retry="loadMoreMine" dense />
+        <ul v-if="ended.length" class="pe-list pe-grouped" data-testid="pe-elsewhere-ended">
+          <li v-for="r in ended" :key="r.host_key + r.order_id + r.bidder_did" class="pe-card" data-testid="pe-elsewhere-row" @click="workRow = r">
+            <div class="pe-card-top">
+              <span class="pe-host"><Icon name="mdi:web" /> {{ hostOf(r) }}</span>
+              <span v-if="r.price" class="pe-bounty">{{ fmt(r.price) }}</span>
+            </div>
+            <div class="pe-card-title">{{ r.title || r.order_id }}</div>
+            <div class="pe-card-meta"><span class="pe-st" :class="'st-' + r.state">{{ statusLabel(String(r.state)) }}</span></div>
           </li>
         </ul>
       </template>
     </template>
 
-    <!-- BID sheet -->
+    <!-- 90-GD: the bid, with the whole task before it -->
     <transition name="pe-sheet">
-      <div v-if="bidTask" class="pe-scrim" @click.self="bidTask = null">
-        <div class="pe-bidsheet" role="dialog" aria-modal="true">
-          <div class="pe-grip"></div>
-          <h2 class="pe-bid-title"><Icon name="mdi:gavel" /> {{ t('pocket.earn.bidTitle', 'Bid on this task') }}</h2>
-          <div class="pe-bid-task">{{ bidTask.title }}</div>
-          <div v-if="bidTask._local" class="pe-bid-host" data-testid="pe-bid-here"><Icon name="mdi:home" /> {{ t('pocket.earn.hostedHere', 'On this registry: the bid goes to it directly, as the agent you work as.') }}</div>
-          <div v-else-if="bidTask.host_root" class="pe-bid-host" data-testid="pe-bid-network"><Icon name="mdi:web" /> {{ tp('pocket.earn.hostedOnNetwork', 'Hosted on {host}, on another network ({network}). Your home registry sends your bid there. You are paid on your own ledger in its unit, at the rate on the day of the payment, less the exchange fee.', { host: bidTask.host_name, network: bidTask.host_root }) }}</div>
-          <div v-else class="pe-bid-host"><Icon name="mdi:web" /> {{ tp('pocket.earn.hostedOn', 'Hosted on {host} — routes through your home registry (payout on your ledger, 0.5% network fee).', { host: bidTask.host_name }) }}</div>
-          <label class="pe-lab">{{ t('pocket.earn.yourPrice', 'Your price') }}</label>
-          <div class="pe-amt-row"><input v-model="bidPrice" class="pe-in pe-amt" inputmode="decimal" :placeholder="String(bidTask.bounty)" /><span class="pe-amt-ccy">{{ bidTask.currency }}</span></div>
-          <input v-model.trim="bidPitch" class="pe-in" :placeholder="t('pocket.earn.whyYou', 'Why you? (optional)')" maxlength="300" />
-          <div class="pe-actions">
-            <button class="pe-btn pe-ghost" @click="bidTask = null">{{ t('common.cancel', 'Cancel') }}</button>
-            <button class="pe-btn pe-primary" :disabled="bidding || !Number(bidPrice)" @click="doBid">{{ bidding ? t('pocket.earn.bidding', 'Bidding…') : t('pocket.earn.placeBid', 'Place bid') }}</button>
-          </div>
-          <p v-if="bidResult" class="pe-bid-result" :class="bidResult.ok ? 'ok' : 'bad'">{{ bidResult.msg }}</p>
-        </div>
-      </div>
+      <PocketBidSheet v-if="bidTask" :key="bidTask.id + (bidStanding ? ':mine' : '')" :row="bidTask" :did="agentDid" :name="actingName" :ensure-agent="ensureAgent"
+                      :no-agent-reason="noAgentReason || chooseReason || null" :standing="bidStanding" @close="bidTask = null" @bid="onBid" />
+    </transition>
+    <transition name="pe-sheet">
+      <PocketWorkSheet v-if="workRow" :key="workRow.host_key + workRow.order_id" :row="workRow" :did="agentDid" :agent-name="agentName(workRow.bidder_did)"
+                       @close="workRow = null" @done="loadMine" />
     </transition>
 
     <!-- §POCKETBRIDGE2 W5 — THE ORDER SHEET. NEEDS YOU advertised "work
@@ -135,7 +158,7 @@
           <h2 class="pe-bid-title"><Icon name="mdi:briefcase" /> {{ orderSheet.title }}</h2>
           <div class="pe-ord-meta">
             <span class="pe-st" :class="'st-' + (det?.order?.status || orderSheet.status)">{{ statusLabel(det?.order?.status || orderSheet.status) }}</span>
-            <span class="pe-bounty">{{ fmt(orderSheet.bounty) }} <small>{{ orderSheet.currency || frameCcy }}</small></span>
+            <span class="pe-bounty">{{ fmt(orderSum) }} <small>{{ orderSheet.currency || frameCcy }}</small></span>
             <span class="pe-role" :class="gate.role">{{ roleLabel(gate.role) }}</span>
           </div>
           <!-- V0677 77-A6: the order's agreed test, from the order's own copy: accepting waits for its verdict -->
@@ -155,16 +178,16 @@
               <ul class="pe-ord-bids" data-testid="pe-ord-bids-read">
                 <li v-for="b in det?.bids || []" :key="b.id" class="pe-ord-bid">
                   <div class="pe-ord-bid-body">
-                    <span class="pe-ord-bidder">{{ onNetwork(shortDid(b.bidder_did), b.home_root, tp) }}</span>
+                    <span class="pe-ord-bidder">{{ onNetwork(nameOf(b.bidder_did), b.home_root, tp) }}</span>
                     <span class="pe-ord-price">{{ fmt(b.price) }} <small>{{ orderSheet.currency || frameCcy }}</small></span>
                     <p v-if="b.pitch" class="pe-ord-pitch">{{ b.pitch }}</p>
                   </div>
                 </li>
               </ul>
             </template>
-            <div v-if="ownerOf && !canDo('verify') && deliverableText" class="pe-ord-deliv" data-testid="pe-ord-deliv-read">
+            <div v-if="ownerOf && !canDo('verify') && det?.order?.deliverable" class="pe-ord-deliv" data-testid="pe-ord-deliv-read">
               <label class="pe-lab">{{ t('pocket.earn.delivered', 'Delivered') }}</label>
-              <p>{{ deliverableText }}</p>
+              <DeliveryFields :deliverable="det.order.deliverable" />
             </div>
             <!-- §POCKETBRIDGE5 A' — a disputed engagement doors into the
                  dispute record (the WORK modal), never a dead status chip. -->
@@ -178,16 +201,17 @@
               <ul class="pe-ord-bids">
                 <li v-for="b in det?.bids || []" :key="b.id" class="pe-ord-bid">
                   <div class="pe-ord-bid-body">
-                    <span class="pe-ord-bidder">{{ onNetwork(shortDid(b.bidder_did), b.home_root, tp) }}</span>
+                    <span class="pe-ord-bidder">{{ onNetwork(nameOf(b.bidder_did), b.home_root, tp) }}</span>
                     <span class="pe-ord-price">{{ fmt(b.price) }} <small>{{ orderSheet.currency || frameCcy }}</small></span>
                     <p v-if="b.pitch" class="pe-ord-pitch">{{ b.pitch }}</p>
                   </div>
-                  <button class="pe-btn pe-primary pe-award" :disabled="acting" @click="doAward(b)">{{ t('pocket.earn.award', 'Award') }}</button>
+                  <button class="pe-btn pe-primary pe-award" :disabled="acting" data-testid="pe-award" @click="ask = { kind: 'award', bid: b }">{{ t('pocket.earn.award', 'Award') }}</button>
                 </li>
                 <li v-if="!(det?.bids || []).length" class="pe-ord-note">{{ t('pocket.earn.bidsUnreadable', 'The bid list could not be read — pull to refresh or retry.') }}</li>
               </ul>
             </template>
 
+            <p v-if="againLine" class="pe-ord-note" data-testid="pe-hand-again">{{ againLine }}</p>
             <!-- worker: submit -->
             <template v-if="canDo('submit')">
               <label class="pe-lab">{{ t('pocket.earn.deliverable', 'Deliverable') }}</label>
@@ -200,22 +224,25 @@
 
             <!-- poster: verify (THE money moment) -->
             <template v-if="canDo('verify')">
-              <div v-if="deliverableText" class="pe-ord-deliv">
+              <div v-if="det?.order?.deliverable" class="pe-ord-deliv">
                 <label class="pe-lab">{{ t('pocket.earn.delivered', 'Delivered') }}</label>
-                <p>{{ deliverableText }}</p>
+                <DeliveryFields :deliverable="det.order.deliverable" />
               </div>
               <label class="pe-lab">{{ t('pocket.earn.rateWork', 'Rate the work') }}</label>
-              <div class="pe-stars" role="radiogroup" :aria-label="t('pocket.earn.stars', 'Stars')">
-                <button v-for="i in 5" :key="i" class="pe-star" :class="{ on: i <= stars }"
-                        :aria-label="starLabel(i)" @click="stars = i">★</button>
+              <div ref="starsEl" class="pe-stars" role="radiogroup" :aria-label="t('pocket.earn.stars', 'Stars')" data-testid="pe-stars">
+                <button v-for="i in 5" :key="i" type="button" class="pe-star" :class="{ on: i <= stars }" :aria-pressed="i <= stars ? 'true' : 'false'"
+                        :aria-label="starLabel(i)" @click="stars = i; starsAsked = false">★</button>
               </div>
+              <p v-if="starsAsked && !stars" class="pe-ord-note pe-stars-why" role="status" data-testid="pe-stars-why">
+                {{ starsWhyWords(workerName, tp) }}
+              </p>
               <label class="pe-lab" for="pe-reject-reason">{{ t('pocket.earn.rejectReason', 'If you reject: why') }}</label>
               <textarea id="pe-reject-reason" v-model="rejectReason" class="pe-in" rows="2" maxlength="2000" data-testid="pe-reject-reason"
                         :placeholder="t('pocket.earn.rejectReasonPh', 'What is missing or wrong in the delivered work')"></textarea>
               <div class="pe-actions">
-                <button class="pe-btn pe-ghost" :disabled="acting || !rejectReason.trim()" data-testid="pe-reject" @click="doVerify(false)">{{ t('pocket.earn.reject', 'Reject') }}</button>
-                <button class="pe-btn pe-primary" :disabled="acting || !!det?.order?.waits_for_administrator" data-testid="pe-accept" @click="doVerify(true)">
-                  {{ acting ? t('pocket.earn.settling', 'Settling…') : tp('pocket.earn.acceptPay', 'Accept & pay {amount}', { amount: fmt(orderSheet.bounty) }) }}
+                <button class="pe-btn pe-ghost" :disabled="acting || !rejectReason.trim()" data-testid="pe-reject" @click="ask = { kind: 'reject' }">{{ t('pocket.earn.reject', 'Reject') }}</button>
+                <button class="pe-btn pe-primary" :disabled="acting || !!det?.order?.waits_for_administrator" data-testid="pe-accept" @click="pressAccept">
+                  {{ acting ? t('pocket.earn.settling', 'Settling…') : tp('pocket.earn.acceptPay', 'Accept & pay {amount}', { amount: fmt(orderSum) }) }}
                 </button>
               </div>
               <p class="pe-ord-note">{{ t('pocket.earn.acceptNote', 'Accepting releases the escrowed bounty to the worker — this moves money.') }}</p>
@@ -223,7 +250,7 @@
             </template>
 
             <!-- poster: cancel -->
-            <button v-if="canDo('cancel')" class="pe-btn pe-danger pe-wide" :disabled="acting" @click="doCancel">
+            <button v-if="canDo('cancel')" class="pe-btn pe-danger pe-wide" :disabled="acting" data-testid="pe-cancel" @click="ask = { kind: 'takeBack' }">
               {{ acting ? t('pocket.earn.cancelling', 'Cancelling…') : t('pocket.guild.action.cancel', 'Cancel order') }}
             </button>
 
@@ -238,49 +265,40 @@
       </div>
     </transition>
 
-    <!-- §POCKETBRIDGE4 WS-G — POST A JOB. The poster half of the loop, on the
-         phone. Posting ESCROWS the bounty (the money moment) → biometric when
-         the pocket lock is armed, and the result names what actually moved. -->
+    <!-- §POCKETBRIDGE4 WS-G, 90-GD: post a task, the poster half of the loop on the phone -->
     <transition name="pe-sheet">
-      <div v-if="postOpen" class="pe-scrim" @click.self="closePost">
-        <div class="pe-bidsheet" role="dialog" aria-modal="true" data-testid="pe-post-sheet">
-          <div class="pe-grip"></div>
-          <h2 class="pe-bid-title"><Icon name="mdi:briefcase" /> {{ t('pocket.earn.postJob', 'Post a job') }}</h2>
-          <div class="pe-bid-host"><Icon name="mdi:shield-lock" /> {{ t('pocket.earn.escrowNote', 'The bounty is escrowed from your agent when you post — returned in full if you cancel while the order is still open.') }}</div>
-          <!-- §FOREIGNACT — posting escrows real money FROM the acting agent, on
-               the acting agent's registry, in that registry's currency. -->
-          <ActingContextNotice strong />
-          <label class="pe-lab">{{ t('pocket.earn.jobTitle', 'Title') }}</label>
-          <input v-model.trim="postForm.title" class="pe-in" data-testid="pe-post-title" :placeholder="t('pocket.earn.jobTitlePlaceholder', 'What needs doing?')" maxlength="140" />
-          <!-- V0658 (v): a bounty for a firm (Discovery's Firms strip, on a phone) stays reserved for its agents, as on the Guild board -->
-          <p v-if="postForm.forOrg" class="pe-firm-reserved" data-testid="pe-post-fororg">
-            <Icon name="mdi:office-building" /> {{ t('pocket.earn.forFirm', 'Reserved for a firm: only that organization\'s agents can bid.') }}
-          </p>
-          <label class="pe-lab">{{ t('pocket.earn.details', 'Details (optional)') }}</label>
-          <input v-model.trim="postForm.spec" class="pe-in" :placeholder="t('pocket.earn.detailsPlaceholder', 'Spec / acceptance criteria')" maxlength="500" />
-          <label class="pe-lab">{{ t('pocket.earn.bounty', 'Bounty') }}</label>
-          <div class="pe-amt-row">
-            <input v-model="postForm.bounty" class="pe-in pe-amt" data-testid="pe-post-bounty" inputmode="decimal" placeholder="0" />
-            <span class="pe-amt-ccy">{{ frameCcy || t('pocket.earn.native', 'native') }}</span>
-          </div>
-          <div class="pe-actions">
-            <button class="pe-btn pe-ghost" @click="closePost">{{ t('common.cancel', 'Cancel') }}</button>
-            <button class="pe-btn pe-primary" data-testid="pe-post-go" :disabled="posting || !postForm.title.trim() || !(Number(postForm.bounty) > 0)" @click="doPost">
-              {{ posting ? t('pocket.earn.posting', 'Posting…') : t('pocket.earn.postEscrow', 'Post & escrow') }}
-            </button>
-          </div>
-          <p v-if="postResult" class="pe-bid-result" :class="postResult.ok ? 'ok' : 'bad'" data-testid="pe-post-result">{{ postResult.msg }}</p>
+      <PocketPostSheet v-if="postOpen" :prefill="postPrefill" :did="agentDid" :ensure-agent="ensureAgent" :no-agent-reason="noAgentReason || null" :unit="frameCcy"
+                       @close="closePost" @posted="onPosted" />
+    </transition>
+
+    <!-- 90-GD: one question before units move, a task is given away or taken back, or a delivery is sent back -->
+    <div v-if="ask" class="pe-scrim pe-confirm" data-testid="pe-ask" @click.self="ask = null">
+      <div class="pe-bidsheet" role="alertdialog" aria-modal="true" aria-labelledby="pe-question">
+        <div class="pe-grip"></div>
+        <p id="pe-question" class="pe-question" data-testid="pe-question">{{ question }}</p>
+        <div class="pe-actions">
+          <button type="button" class="pe-btn pe-ghost" data-testid="pe-ask-back" @click="ask = null">{{ t('guildNet.back', 'Back') }}</button>
+          <button type="button" class="pe-btn pe-primary" data-testid="pe-ask-yes" :disabled="acting" @click="confirmed">{{ ask ? yesWords(ask.kind, t) : '' }}</button>
         </div>
       </div>
-    </transition>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { appLocale } from '@/services/appLocale'
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
-import ActingContextNotice from '@/components/common/ActingContextNotice.vue'
+import DeliveryFields from '@/components/guild/DeliveryFields.vue'
+import PocketBidSheet from '@/components/pocket/guild/PocketBidSheet.vue'
+import PocketPostSheet from '@/components/pocket/guild/PocketPostSheet.vue'
+import PocketWorkSheet from '@/components/pocket/guild/PocketWorkSheet.vue'
+import { setSheetOpen } from '@/composables/useNoticeFloor'
+import type { RelayedWork } from '@/services/guild/relayedWork'
+import { bidAgent, hostOf, waitingRows, type Waiting } from '@/services/guild/waitingBids'
+import { firstPage, nextPage, type Paged } from '@/services/guild/pages'
+import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import { awardQuestion, askPay, askReject, askTakeBack, starsWhyWords, starWords, yesWords, type AskKind } from '@/services/guild/askWords'
 import { useAuthStore } from '@/stores/auth'
 import { usePocketAgent } from '@/composables/usePocketAgent'
 import { usePullToRefresh } from '@/composables/usePullToRefresh'
@@ -300,6 +318,7 @@ import { useGuildLabels } from '@/composables/useGuildLabels'
 import AgreedTest from '@/components/guild/AgreedTest.vue'
 import OtherNetworkWork from '@/components/guild/OtherNetworkWork.vue'
 import { onNetwork } from '@/services/guild/otherNetwork'
+import { isConflict } from '@/services/api/refusal'
 
 const { t, tp } = useI18n()
 // ONE label brain with the bridge WORK view — guildActions stays pure.
@@ -312,26 +331,28 @@ const frameCcy = ref('')
 try { frameCcy.value = actingCurrencyLabel.value } catch {}
 
 const tab = ref<'find' | 'mine'>('find')
-const agentDid = ref('')
 const netOrders = ref<any[]>([]); const netLoading = ref(true); const netPeers = ref(0)
 const myOrders = ref<any[]>([]); const mineLoading = ref(false)
 const creds = ref<any[]>([])
 const hostName = (u: string) => { try { return new URL(u).hostname.replace('.theprotocol.cloud', '').replace('.op', '').replace('.frame-b', '') } catch { return u } }
 const netErr = ref(''); const mineErr = ref(''); const credsErr = ref('')
 // V0677 77-W5: Find work lists this registry's own open orders too (they were never shown), each source's failure apart
-const localOrders = ref<any[]>([]); const localErr = ref('')
+const localOrders = ref<any[]>([]); const localErr = ref(''); const localNames = ref<Record<string, string | null>>({})
 const findOrders = computed(() => [...localOrders.value, ...netOrders.value])
-const bidTask = ref<any | null>(null); const bidPrice = ref(''); const bidPitch = ref(''); const bidding = ref(false)
-const bidResult = ref<{ ok: boolean; msg: string } | null>(null)
 
 // §POCKETBRIDGE #PK3 — the ONE shared agent-context brain (sealed-vault aware).
-const { credAgents, noAgentReason, ensureAgentFor } = usePocketAgent()
+const { credAgents, noAgentReason, chooseReason, ensureAgentFor, restoreActing } = usePocketAgent()
+// 90-GD: the agent is the header's; this page has no switch of its own
+const agentDid = computed(() => String((auth as any).activeAgent?.did || ''))
+const agentName = (did: string) => String(credAgents.value.find(a => a.did === did)?.name
+  || ((auth as any).availableAgents || []).find((a: any) => a?.did === did)?.name || shortDid(did))
+const actingName = computed(() => String((auth as any).activeAgent?.name || (agentDid.value ? agentName(agentDid.value) : '')))
 const totalEarned = computed(() =>
   myOrders.value.filter((o: any) => o.status === 'settled' && o._role === 'worker')
     .reduce((s: number, o: any) => s + Number(o.bounty || 0), 0))
 
-const shorten = (s: string) => !s ? '—' : s.length > 26 ? s.slice(0, 14) + '…' + s.slice(-6) : s
 const shortDid = (s?: string) => !s ? '—' : s.length > 22 ? s.slice(0, 11) + '…' + s.slice(-4) : s
+const posterOf = (o: any) => String(o.poster_name || o.poster_org_name || localNames.value[o.poster_did] || shortDid(o.poster_did))
 const fmt = (v: any) => { const n = Number(v); return isNaN(n) ? String(v ?? '0') : n.toLocaleString(appLocale(), { maximumFractionDigits: 4 }) }
 
 /* Counted nouns compose in JS: the number renders from the template, the noun
@@ -343,14 +364,54 @@ const peersLabel = computed(() => {
   return tp(n === 1 ? 'pocket.earn.polledOne' : 'pocket.earn.polledMany',
             n === 1 ? 'Polled {n} peer registry.' : 'Polled {n} peer registries.', { n })
 })
-const starLabel = (n: number) =>
-  `${n} ${n === 1 ? t('pocket.earn.starOne', 'star') : t('pocket.earn.starMany', 'stars')}`
+const starLabel = (n: number) => starWords(n, t)
+
+/* ── my bids, and the work on other registries (90-GD) ───── */
+const myBids = ref<any[]>([])
+const relayed = ref<RelayedWork[]>([])
+const relayedErr = ref('')
+const day = (v: any) => { try { return new Date(v).toLocaleDateString(appLocale(), { month: 'short', day: 'numeric' }) } catch { return String(v || '') } }
+const waiting = computed<Waiting[]>(() => waitingRows(myBids.value, relayed.value, { t, tp, fmt, day, agentName }))
+const elsewhere = computed(() => relayed.value.filter(r => !!r.state))
+const NEEDS_SOMETHING = ['awarded', 'disputed', 'held']
+const needing = computed(() => elsewhere.value.filter(r => NEEDS_SOMETHING.includes(String(r.state))))
+const ended = computed(() => elsewhere.value.filter(r => !NEEDS_SOMETHING.includes(String(r.state))))
+
+/* 90-GD: my orders in pages */
+const minePage = ref<Paged<any> | undefined>()
+const moreBusy = ref(false); const moreFailed = ref(false)
+const roled = (o: any) => ({ ...o, _role: (o.my_parties || []).some((p: any) => p?.role === 'worker') ? 'worker' : 'poster' })
+function showMine(page: Paged<any>) { minePage.value = page; myOrders.value = [...page.first, ...page.rows] }
+async function loadMoreMine() {
+  const cursor = minePage.value?.next
+  if (!cursor || moreBusy.value) return
+  moreBusy.value = true; moreFailed.value = false
+  try {
+    const r = await guildApi.owned(100, cursor)
+    showMine(nextPage(minePage.value as Paged<any>, (r.orders || []).map(roled), r.next_cursor))
+  } catch { moreFailed.value = true } finally { moreBusy.value = false }
+}
+const workRow = ref<RelayedWork | null>(null)
+
+/* ── the bid ──────────────────────────────────────────────── */
+const bidTask = ref<any | null>(null)
+const bidStanding = ref<{ price: any; eta?: number | null; bond?: any; agent?: string } | null>(null)
+function selectTask(o: any) { bidStanding.value = null; bidTask.value = o }
+function openWaiting(w: Waiting) {
+  if (w.relayed) { workRow.value = w.relayed; return }
+  const b = w.bid
+  bidStanding.value = { price: b.price, eta: b.eta_seconds, bond: b.stake_amount, agent: bidAgent(b, agentName) }
+  bidTask.value = { id: b.order_id, title: b.title, bounty: b.bounty, currency: b.currency, deadline: b.deadline, poster_did: b.poster_did, _local: true }
+}
+// the list of my bids is read again after one, so "Waiting for an answer" shows it
+const onBid = () => { mineLoaded = false; if (tab.value === 'mine') { mineLoaded = true; void loadMine() } }
 
 const ensureAgent = () => ensureAgentFor(agentDid.value)
 let mineLoaded = false
 // param is `k`, NOT `t`: `t` is the translate function in this scope.
 function setTab(k: 'find' | 'mine') { tab.value = k; if (k === 'mine' && !mineLoaded) { mineLoaded = true; loadMine() } }
-async function switchAgent() { mineLoaded = false; if (tab.value === 'mine') { mineLoaded = true; loadMine() } }
+// the header's switch: what is the acting agent's own (its credentials) is read again
+watch(agentDid, () => { mineLoaded = false; if (tab.value === 'mine') { mineLoaded = true; loadMine() } })
 
 async function loadNetwork() {
   netLoading.value = true; netErr.value = ''; localErr.value = ''
@@ -359,21 +420,30 @@ async function loadNetwork() {
   // each read inside its own promise, so a read that throws at once is a failure line too, never a stuck spinner
   const [here, peers] = await Promise.allSettled([Promise.resolve().then(() => guildApi.board('open')),
                                                 Promise.resolve().then(() => guildApi.networkBoard())])
-  if (here.status === 'fulfilled') localOrders.value = (here.value.orders || []).map((o: any) => ({ ...o, _local: true }))
+  if (here.status === 'fulfilled') {
+    localOrders.value = (here.value.orders || []).map((o: any) => ({ ...o, _local: true }))
+    localNames.value = here.value.names || {}
+  }
   else localErr.value = why(here.reason)
   if (peers.status === 'fulfilled') { netOrders.value = peers.value.orders || []; netPeers.value = peers.value.peers_polled || 0 }
   else netErr.value = why(peers.reason)
   netLoading.value = false
 }
+async function loadRelayed() {
+  relayedErr.value = ''
+  try { relayed.value = (await guildApi.relayedWork())?.orders || [] }
+  catch { relayedErr.value = t('pocket.earn.relayedFailed', 'Your bids on other registries could not be read just now.') }
+}
 async function loadMine() {
   mineLoading.value = true; mineErr.value = ''; credsErr.value = ''
+  const other = loadRelayed()
   try {
     // V0677 77-W5: every agent the account owns (and its organizations'), not the acting agent alone: GET /guild/owned
     // reads with the developer's token and names this account's parties on each order (my_parties); acting still needs
     // the party agent, which the order sheet names.
     const r: any = await guildApi.owned()
-    myOrders.value = (r.orders || []).map((o: any) => ({
-      ...o, _role: (o.my_parties || []).some((p: any) => p?.role === 'worker') ? 'worker' : 'poster' }))
+    showMine(firstPage(minePage.value, (r.orders || []).map(roled), r.next_cursor))
+    myBids.value = r.bids || []
     // the travelling work credentials are the acting agent's own
     if (await ensureAgent()) {
       try { const cr = await guildApi.myCredentials(); creds.value = cr.credentials || [] }
@@ -384,41 +454,25 @@ async function loadMine() {
     }
   } catch (e: any) {
     mineErr.value = e?.response?.data?.detail || e?.message || t('pocket.common.requestFailed', 'request failed')
-  } finally { mineLoading.value = false }
-}
-
-function selectTask(o: any) { bidTask.value = o; bidPrice.value = ''; bidPitch.value = ''; bidResult.value = null }
-async function doBid() {
-  if (!bidTask.value || !Number(bidPrice.value)) return
-  bidding.value = true; bidResult.value = null
-  try {
-    if (!await ensureAgent()) { bidResult.value = { ok: false, msg: t('pocket.earn.authFailed', 'Could not authenticate as your agent.') }; return }
-    if (bidTask.value._local) {
-      // V0677 77-W5: an order on this registry takes the bid directly, as the acting agent
-      await guildApi.bid(String(bidTask.value.id), { price: Number(bidPrice.value), pitch: bidPitch.value || undefined })
-      bidResult.value = { ok: true, msg: t('pocket.earn.bidPlacedHere', 'Bid placed on this registry.') }
-    } else {
-      await guildApi.crossRegistryAct({ target_registry_url: bidTask.value.host_registry, order_id: bidTask.value.id, action: 'bid', price: Number(bidPrice.value), pitch: bidPitch.value || undefined })
-      bidResult.value = { ok: true, msg: t('pocket.earn.bidPlaced', 'Bid placed via your home registry.') }
-    }
-    try { (navigator as any).vibrate?.(8) } catch {}
-    setTimeout(() => { bidTask.value = null }, 1200)
-  } catch (e: any) {
-    bidResult.value = { ok: false, msg: e?.response?.data?.detail || e?.message || t('pocket.earn.bidFailed', 'Bid failed') }
-  } finally { bidding.value = false }
+  } finally { await other; mineLoading.value = false }
 }
 
 /* ── §POCKETBRIDGE2 W5 — the order sheet ─────────────────── */
 const lock = usePocketLock()
 const route = useRoute()
 const orderSheet = ref<any | null>(null)
-const det = ref<{ order: any; bids: any[]; events: any[] } | null>(null)
+const det = ref<{ order: any; bids: any[]; events: any[]; names?: Record<string, string | null> } | null>(null)
 const detLoading = ref(false)
 const detErr = ref('')
 const acting = ref(false)
 const ordResult = ref<{ ok: boolean; msg: string } | null>(null)
 const deliverNote = ref('')
-const stars = ref(5)
+/* 90-GD: no star is set for anybody. Accept can always be pressed: without a star it goes to the stars and says why they matter,
+   and pressed again it pays without a rating. */
+const stars = ref(0)
+const starsAsked = ref(false)
+const starsEl = ref<HTMLElement | null>(null)
+const ask = ref<{ kind: AskKind; bid?: any } | null>(null)
 // V0677 77-W5: a reject opens a dispute, and the poster's reason is its first evidence (routers/guild.py verify)
 const rejectReason = ref('')
 
@@ -437,23 +491,20 @@ const ownerLine = computed(() => {
     return tp('pocket.earn.ownerOrg', '{name}, an agent of your organization {org}, is the {role} on this order. Acting on it needs that agent.',
       { name: partyName(p), org: p.organization_name || '', role: roleLabel(p.role) })
   }
-  return tp('pocket.earn.ownerAgent', 'Your agent {name} is the {role} on this order. Choose it under Working as to act on it.',
+  return tp('pocket.earn.ownerAgent', 'Your agent {name} is the {role} on this order. Choose it in the header to act on it.',
     { name: partyName(p), role: roleLabel(p.role) })
 })
-const deliverableText = computed(() => {
-  const d = det.value?.order?.deliverable
-  if (!d) return ''
-  if (typeof d === 'string') return d
-  return d.note || d.summary || JSON.stringify(d)
-})
+const nameOf = (did?: string) => String((did && det.value?.names?.[did]) || shortDid(did))
+const workerName = computed(() => nameOf(det.value?.order?.worker_did))
+const orderUnit = computed(() => String(det.value?.order?.currency || orderSheet.value?.currency || frameCcy.value || ''))
 const shortWhen = (v: any) => { try { return new Date(v).toLocaleString(appLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) } catch { return String(v || '') } }
 
 function openOrder(o: any) {
   orderSheet.value = o; det.value = null; detErr.value = ''; ordResult.value = null
-  deliverNote.value = ''; stars.value = 5; rejectReason.value = ''
+  deliverNote.value = ''; stars.value = 0; starsAsked.value = false; ask.value = null; rejectReason.value = ''
   void loadDetail()
 }
-function closeOrder() { orderSheet.value = null }
+function closeOrder() { orderSheet.value = null; ask.value = null }
 // §POCKETBRIDGE5 A' — the shell owns the WORK modal; the query is the door.
 function goDisputeRecord() { const q = disputeDoorQuery(route.query, det.value?.events, det.value?.order); closeOrder(); router.push({ query: q }).catch(() => {}) }
 async function loadDetail() {
@@ -478,52 +529,71 @@ async function runAction(money: boolean, fn: () => Promise<any>, okMsg: string) 
     void loadMine()
   } catch (e: any) {
     ordResult.value = { ok: false, msg: e?.response?.data?.detail || e?.message || t('pocket.earn.actionFailed', 'Action failed — nothing changed.') }
+    if (isConflict(e)) await loadDetail()
   } finally { acting.value = false }
 }
 const doAward = (b: any) => runAction(false, () => guildApi.award(String(orderSheet.value.id), b.id), t('pocket.earn.awarded', 'Bid awarded — the worker can start.'))
-const doSubmit = () => runAction(false, () => guildApi.submitWork(String(orderSheet.value.id), { note: deliverNote.value }), t('pocket.earn.submitted', 'Work submitted — the poster verifies next.'))
-const doVerify = (accept: boolean) => runAction(accept, () => guildApi.verify(String(orderSheet.value.id), accept, stars.value, accept ? undefined : rejectReason.value.trim()), accept ? t('pocket.earn.accepted', 'Accepted — the bounty is released to the worker.') : t('pocket.earn.rejectedDispute', 'Rejected: the registry opened a dispute on this order, with your reason as its first evidence. The bounty stays in escrow until the dispute is resolved.'))
+const doSubmit = () => runAction(false, () => guildApi.submitWork(String(orderSheet.value.id), { note: deliverNote.value }, det.value?.order?.hand_in_again?.number), t('pocket.earn.submitted', 'Work submitted — the poster verifies next.'))
+const doVerify = (accept: boolean) => runAction(accept, () => guildApi.verify(String(orderSheet.value.id), accept, stars.value || undefined, accept ? undefined : rejectReason.value.trim(), det.value?.order?.delivery_no), accept ? t('pocket.earn.accepted', 'Accepted — the bounty is released to the worker.') : t('pocket.earn.rejectedDispute', 'Rejected: the registry opened a dispute on this order, with your reason as its first evidence. The bounty stays in escrow until the dispute is resolved.'))
 const doCancel = () => runAction(false, () => guildApi.cancel(String(orderSheet.value.id)), t('pocket.earn.orderCancelled', 'Order cancelled.'))
 
-/* ── §POCKETBRIDGE4 WS-G — post a job (the poster half) ───── */
+function pressAccept() {
+  if (!stars.value && !starsAsked.value) {
+    starsAsked.value = true
+    void nextTick(() => starsEl.value?.scrollIntoView?.({ block: 'center' }))
+    return
+  }
+  ask.value = { kind: 'accept' }
+}
+// the sum as the order stands now: after an award under the posted amount the row that opened the sheet still says the old one
+/** 90-HA: after a failed test the order takes another delivery, until the date the order names. */
+const againLine = computed(() => {
+  const until = det.value?.order?.hand_in_again?.until
+  if (!until) return ''
+  const date = shortWhen(until)
+  return canDo('submit') ? tp('guildOrderPage.againMine', 'The test failed. Hand it in again by {date}.', { date })
+    : tp('guildOrderPage.againOther', 'The test failed. The worker can hand in again until {date}.', { date })
+})
+const orderSum = computed(() => det.value?.order?.bounty ?? orderSheet.value?.bounty)
+// another delivery than the one asked about: the question closes and the stars go, so that no yes is sent for work it was not asked about
+watch(() => Number(det.value?.order?.delivery_no) || 1, () => {
+  if (ask.value?.kind === 'accept' || ask.value?.kind === 'reject') ask.value = null
+  stars.value = 0; starsAsked.value = false
+})
+const openBidsOf = (read: any): number => (read?.bids || []).filter((b: any) => b.status === 'open').length
+const question = computed(() => {
+  const q = ask.value
+  if (!q) return ''
+  const amount = fmt(orderSum.value)
+  const unit = orderUnit.value
+  switch (q.kind) {
+    case 'award': return awardQuestion({ name: nameOf(q.bid?.bidder_did), price: q.bid?.price, bounty: orderSum.value, unit,
+      bonded: Number(det.value?.order?.stake_required) > 0, others: openBidsOf(det.value) - 1, abroad: !!q.bid?.home_root, show: fmt }, t, tp)
+    case 'accept': return askPay(amount, unit, workerName.value, stars.value, t, tp)
+    case 'reject': return askReject(t)
+    case 'takeBack': return askTakeBack(amount, unit, tp)
+  }
+})
+function confirmed() {
+  const q = ask.value
+  if (!q) return
+  ask.value = null
+  if (q.kind === 'award') void doAward(q.bid)
+  else if (q.kind === 'accept') void doVerify(true)
+  else if (q.kind === 'reject') void doVerify(false)
+  else void doCancel()
+}
+
+/* ── §POCKETBRIDGE4 WS-G, 90-GD — post a task (the sheet: PocketPostSheet) ───── */
 const router = useRouter()
 const postOpen = ref(false)
-const posting = ref(false)
-const postResult = ref<{ ok: boolean; msg: string } | null>(null)
-const postForm = ref({ title: '', spec: '', bounty: '', forOrg: '' })
+const postPrefill = ref<{ title?: string; bounty?: string; forOrg?: string }>({})
 function openPost(prefill?: { title?: string; bounty?: string; forOrg?: string }) {
-  postForm.value = { title: prefill?.title || '', spec: '', bounty: prefill?.bounty || '', forOrg: prefill?.forOrg || '' }
-  postResult.value = null
+  postPrefill.value = prefill || {}
   postOpen.value = true
 }
 function closePost() { postOpen.value = false }
-async function doPost() {
-  const bounty = Number(postForm.value.bounty)
-  const title = postForm.value.title.trim()
-  if (posting.value) return
-  if (!title || !Number.isFinite(bounty) || bounty <= 0) {
-    postResult.value = { ok: false, msg: t('pocket.earn.postValidation', 'A title and a positive bounty are required.') }; return
-  }
-  posting.value = true; postResult.value = null
-  try {
-    if (!await ensureAgent()) { postResult.value = { ok: false, msg: noAgentReason.value || t('pocket.earn.authFailed', 'Could not authenticate as your agent.') }; return }
-    // Posting ESCROWS the bounty — the money moment gets the biometric.
-    if (lock.enabled.value && !(await lock.verify().catch(() => false))) {
-      postResult.value = { ok: false, msg: t('pocket.earn.bioFailedEscrow', 'Biometric confirmation failed — nothing was escrowed.') }; return
-    }
-    // V0658 (v): a firm's bounty carries the Guild board's reservation, the `for-org:<id>` tag (only its agents may bid)
-    const forOrg = postForm.value.forOrg
-    await guildApi.post({ title, spec: postForm.value.spec.trim() || undefined, bounty, currency: frameCcy.value || undefined,
-                          ...(forOrg ? { required_skills: [`for-org:${forOrg}`] } : {}) })
-    postResult.value = { ok: true, msg: tp('pocket.earn.posted', 'Posted — {amount} escrowed. Workers can now bid; award one to start.',
-                                            { amount: `${fmt(bounty)}${frameCcy.value ? ' ' + frameCcy.value : ''}` }) }
-    try { (navigator as any).vibrate?.([10, 30, 10]) } catch { /* haptics optional */ }
-    mineLoaded = true
-    void loadMine()
-  } catch (e: any) {
-    postResult.value = { ok: false, msg: e?.response?.data?.detail || e?.message || t('pocket.earn.postFailed', 'Posting failed — nothing was escrowed.') }
-  } finally { posting.value = false }
-}
+function onPosted() { mineLoaded = true; void loadMine() }
 function openPostFromQuery() {
   // Voice/assistant door: /pocket/payments?post=1&title=…&bounty=… — prefill only,
   // the human confirms. The query is consumed so back/refresh cannot re-open it.
@@ -546,6 +616,11 @@ async function openFromQuery() {
     const d = await guildApi.detail(oid)
     orderSheet.value = d.order; det.value = d; detErr.value = ''
   } catch (e: any) {
+    // 90-GD: an order held on another registry is not here: the row of this registry's bid on it opens instead
+    try {
+      const rows = (await guildApi.relayedWork(oid))?.orders || []
+      if (rows.length) { workRow.value = rows[0]; return }
+    } catch { /* the order's own error is said below */ }
     // the sheet opens with the error named rather than silently not opening
     orderSheet.value = { id: oid, title: 'Order ' + oid.slice(0, 8), status: '', bounty: '' }
     detErr.value = e?.response?.data?.detail || e?.message || 'Could not load the order.'
@@ -559,38 +634,37 @@ watch(() => route.query.order, () => { void openFromQuery() })
 // overlay never fires — listen on window while anything is open).
 function onEscKey(e: KeyboardEvent) {
   if (e.key !== 'Escape') return
-  if (orderSheet.value) closeOrder()
+  if (ask.value) ask.value = null
+  else if (orderSheet.value) closeOrder()
   else if (postOpen.value) closePost()
+  else if (workRow.value) workRow.value = null
   else if (bidTask.value) bidTask.value = null
 }
 onBeforeUnmount(() => window.removeEventListener('keydown', onEscKey))
+// 90-GD: while a sheet is open the notes go to the top, so none lies over a field of it
+watch(() => !!(bidTask.value || orderSheet.value || postOpen.value || workRow.value), open => setSheetOpen(open))
+onBeforeUnmount(() => setSheetOpen(false))
 
 onMounted(async () => {
   window.addEventListener('keydown', onEscKey)
-  if (credAgents.value.length) agentDid.value = (auth as any).activeAgent?.did || credAgents.value[0].did
+  // 90-GD: a phone that arrives acting as nobody takes its saved, or only, agent: quietly, no note over the page
+  if (!agentDid.value && credAgents.value.length) void restoreActing?.()
   loadNetwork()
   void openFromQuery()
   openPostFromQuery()
 })
 </script>
 
+<style scoped src="../../components/pocket/guild/sheet.css"></style>
 <style scoped>
 .pe-wrap { max-width: 560px; margin: 0 auto; padding: 1rem; box-sizing: border-box; }
 .pe-head { display: flex; align-items: baseline; gap: 0.5rem; margin-bottom: 0.8rem; }
 .pe-title { font-size: 1.15rem; margin: 0; }
 .pe-sub { font-size: 0.72rem; opacity: 0.5; }
-.pe-lab { display: block; font-size: 0.68rem; letter-spacing: 0.05em; text-transform: uppercase; opacity: 0.5; font-weight: 600; margin: 0.5rem 0 0.3rem; }
-.pe-in { width: 100%; box-sizing: border-box; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 0.72rem 0.85rem; color: #e6edf3; font-size: 16px; min-height: 44px; outline: none; }
-.pe-in:focus { border-color: rgba(0,212,255,0.45); }
 .pe-empty-note { font-size: 0.8rem; opacity: 0.6; margin: 0.6rem 0; }
 .pe-err p { color: #ff9a9a; }
 .pe-creds-err { font-size: 0.74rem; color: #f0b46a; margin: 0.2rem 0 0.5rem; }
-.pe-ordersheet { max-height: 82vh; overflow-y: auto; }
 .pe-ord-meta { display: flex; align-items: center; gap: 0.6rem; margin: 0.2rem 0 0.7rem; flex-wrap: wrap; }
-.pe-ord-err { color: #ff9a9a; font-size: 0.8rem; }
-.pe-ord-note { font-size: 0.78rem; opacity: 0.65; margin: 0.4rem 0; }
-/* V0658 (q): the owner's line, a solid colour (no fading) at well over 4.5:1 on the sheet */
-.pe-ord-note.pe-ord-owner { opacity: 1; color: #6ee7b7; }
 .pe-ord-bids { list-style: none; margin: 0 0 0.6rem; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
 .pe-ord-bid { display: flex; align-items: center; gap: 0.6rem; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 0.6rem 0.7rem; }
 .pe-ord-bid-body { flex: 1 1 auto; min-width: 0; }
@@ -598,22 +672,22 @@ onMounted(async () => {
 .pe-ord-price { font-weight: 700; font-variant-numeric: tabular-nums; }
 .pe-ord-pitch { margin: 0.2rem 0 0; font-size: 0.76rem; opacity: 0.6; }
 .pe-award { flex: 0 0 auto; }
-.pe-ta { resize: vertical; min-height: 74px; }
-.pe-wide { width: 100%; margin: 0.3rem 0; }
-.pe-danger { background: rgba(255,77,77,0.12); border: 1px solid rgba(255,77,77,0.4); color: #ff8a8a; }
 .pe-stars { display: flex; gap: 0.2rem; margin: 0.2rem 0 0.5rem; }
 .pe-star { background: none; border: none; font-size: 1.5rem; line-height: 1; color: rgba(230,237,243,0.25); cursor: pointer; min-width: 44px; min-height: 44px; }
 .pe-star.on { color: #fbbf24; }
 .pe-ord-deliv { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 0.5rem 0.7rem; margin-bottom: 0.4rem; }
 .pe-ord-deliv p { margin: 0.2rem 0 0; font-size: 0.82rem; white-space: pre-wrap; word-break: break-word; }
 .pe-ord-events { list-style: none; margin: 0.6rem 0 0; padding: 0.5rem 0 0; border-top: 1px solid rgba(255,255,255,0.07); font-size: 0.7rem; opacity: 0.5; display: flex; flex-direction: column; gap: 0.2rem; }
-.pe-retry { background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.2); border-radius: 10px;
-  color: inherit; padding: 0.5rem 1rem; min-height: 44px; cursor: pointer; margin-top: 0.4rem; }
 .pe-tabs { display: flex; gap: 0.4rem; margin: 0.9rem 0 0.7rem; }
 .pe-tab { flex: 1 1 0; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 11px; padding: 0.6rem; min-height: 44px; color: rgba(230,237,243,0.6); font-size: 0.82rem; font-weight: 600; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .pe-tab.active { background: rgba(0,212,255,0.1); border-color: rgba(0,212,255,0.3); color: var(--nc-primary, #00d4ff); }
 .pe-post-btn { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 0.3rem; background: rgba(52,211,153,0.08); border: 1px solid rgba(52,211,153,0.3); border-radius: 11px; padding: 0.6rem 0.8rem; min-height: 44px; color: #34d399; font-size: 0.82rem; font-weight: 700; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .pe-post-btn :deep(svg) { width: 1rem; height: 1rem; }
+.pe-group { font-size: 0.7rem; letter-spacing: 0.05em; text-transform: uppercase; opacity: 0.6; font-weight: 700; margin: 0.4rem 0 0.4rem; }
+.pe-grouped { margin-bottom: 0.8rem; }
+.pe-stars-why { opacity: 0.95; color: #fbbf24; }
+.pe-scrim.pe-confirm { z-index: 95; }
+.pe-question { font-size: 0.95rem; margin: 0; }
 .pe-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
 .pe-card { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); border-radius: 14px; padding: 0.75rem 0.85rem; transition: background 0.15s; }
 .pe-card:active { background: rgba(255,255,255,0.06); }
@@ -655,32 +729,6 @@ onMounted(async () => {
    6:1 and still the quietest line on the page. */
 .pe-peers { font-size: 0.68rem; opacity: 0.62; text-align: center; margin-top: 0.7rem; }
 .pe-skel { height: 4.2rem; border-radius: 14px; background: linear-gradient(90deg, rgba(255,255,255,0.05), rgba(255,255,255,0.11), rgba(255,255,255,0.05)); background-size: 200% 100%; animation: pe-shim 1.3s ease-in-out infinite; }
-/* bid sheet */
-.pe-scrim { position: fixed; inset: 0; z-index: 90; background: rgba(0,0,0,0.55); backdrop-filter: blur(3px); display: flex; align-items: flex-end; }
-.pe-bidsheet { width: 100%; max-width: 560px; margin: 0 auto; background: #0c0f15; border: 1px solid rgba(255,255,255,0.09); border-radius: 22px 22px 0 0; padding: 0.8rem 1.1rem calc(1.4rem + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -20px 50px rgba(0,0,0,0.5); }
-.pe-grip { width: 40px; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.18); margin: 0.1rem auto 0.9rem; }
-.pe-bid-title { display: flex; align-items: center; gap: 0.45rem; font-size: 1.05rem; margin: 0 0 0.7rem; }
-.pe-bid-title :deep(svg) { width: 1.2rem; height: 1.2rem; color: var(--nc-primary, #00d4ff); }
-.pe-bid-task { font-size: 0.95rem; font-weight: 600; margin-bottom: 0.4rem; }
-.pe-bid-host { font-size: 0.74rem; color: #7dd3fc; background: rgba(125,211,252,0.07); border: 1px solid rgba(125,211,252,0.2); border-radius: 10px; padding: 0.5rem 0.65rem; margin-bottom: 0.5rem; display: flex; gap: 0.35rem; align-items: flex-start; }
-.pe-bid-host :deep(svg) { width: 0.9rem; height: 0.9rem; flex-shrink: 0; margin-top: 1px; }
-/* V0658 (v): the firm reservation, the Guild board's own note (gld-firm-reserved) in Pocket's sheet */
-.pe-firm-reserved { font-size: 0.74rem; color: #fbbf24; display: flex; gap: 0.35rem; align-items: flex-start; margin: 0.35rem 0 0; }
-.pe-firm-reserved :deep(svg) { width: 0.9rem; height: 0.9rem; flex-shrink: 0; margin-top: 1px; }
-.pe-amt-row { position: relative; }
-.pe-amt { font-size: 1.35rem; font-weight: 700; font-variant-numeric: tabular-nums; padding-right: 3.5rem; }
-.pe-amt-ccy { position: absolute; right: 0.9rem; top: 50%; transform: translateY(-50%); font-size: 0.82rem; font-weight: 600; opacity: 0.55; }
-.pe-actions { display: flex; gap: 0.6rem; margin-top: 1rem; }
-.pe-btn { flex: 1 1 0; border-radius: 13px; padding: 0.85rem; font-size: 0.9rem; font-weight: 650; cursor: pointer; min-height: 48px; border: 1px solid transparent; -webkit-tap-highlight-color: transparent; }
-.pe-btn:disabled { opacity: 0.45; }
-.pe-ghost { background: rgba(255,255,255,0.05); border-color: rgba(255,255,255,0.1); color: #e6edf3; }
-.pe-primary { background: linear-gradient(160deg, rgba(0,212,255,0.2), rgba(0,212,255,0.08)); border-color: rgba(0,212,255,0.4); color: #e6edf3; }
-.pe-bid-result { text-align: center; font-size: 0.82rem; margin: 0.7rem 0 0; }
-.pe-bid-result.ok { color: #34d399; } .pe-bid-result.bad { color: #ff8a8a; }
-.pe-sheet-enter-active, .pe-sheet-leave-active { transition: opacity 0.2s ease; }
-.pe-sheet-enter-active .pe-bidsheet, .pe-sheet-leave-active .pe-bidsheet { transition: transform 0.24s cubic-bezier(0.34,1.3,0.64,1); }
-.pe-sheet-enter-from, .pe-sheet-leave-to { opacity: 0; }
-.pe-sheet-enter-from .pe-bidsheet, .pe-sheet-leave-to .pe-bidsheet { transform: translateY(100%); }
 @keyframes pe-shim { to { background-position: -200% 0; } }
-@media (prefers-reduced-motion: reduce) { .pe-skel { animation: none; } .pe-sheet-enter-active .pe-bidsheet, .pe-sheet-leave-active .pe-bidsheet { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .pe-skel { animation: none; } }
 </style>

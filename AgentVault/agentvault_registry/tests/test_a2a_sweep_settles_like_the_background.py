@@ -72,6 +72,11 @@ class _Redis:
         return self.records.get(key)
 
 
+@pytest.fixture(autouse=True)
+def _no_list_of_sends(monkeypatch):
+    from tests._doubles import no_open_transfers
+    no_open_transfers(monkeypatch)        # this rig's database has no list of the sends that are out (90-HS)
+
 @pytest.fixture
 def env(monkeypatch):
     eng = sa.create_engine("sqlite://", poolclass=StaticPool)

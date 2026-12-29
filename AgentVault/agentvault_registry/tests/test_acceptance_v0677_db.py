@@ -304,4 +304,12 @@ async def test_the_reaper_waits_for_the_current_deliverys_verdict_only(w, monkey
     await _verdict(w, "gwo_a1", "failed")
     async with w.mk() as s:
         await reaper._sweep_abandoned_submitted(s)
+    assert flagged == [], "90-HA: the failed test leaves the work open, so the poster is not the one to act yet"
+    async with w.mk() as s:      # ... the time to hand in again ended more than the sweep's days ago
+        done = await s.execute(text("UPDATE guild_work_orders SET again_until = now() - interval '8 days' "
+                                    "WHERE id='gwo_a1' AND again_until IS NOT NULL"))
+        assert done.rowcount == 1, "the verdict opened that time"
+        await s.commit()
+    async with w.mk() as s:
+        await reaper._sweep_abandoned_submitted(s)
     assert flagged == ["gwo_a1"], "the current delivery's verdict ends the wait"

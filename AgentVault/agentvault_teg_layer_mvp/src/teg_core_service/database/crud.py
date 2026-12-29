@@ -487,11 +487,13 @@ class TransactionCRUD:
         amount: Decimal,
         fee_amount: Decimal = Decimal("0"),
         attached_message: Optional[str] = None,
-        transaction_type: Optional[str] = None
+        transaction_type: Optional[str] = None,
+        transaction_id: Optional[str] = None
     ) -> TEGTransaction:
-        """Create a new transfer transaction (`transaction_type`: its type when it is no plain "transfer")"""
+        """Create a new transfer transaction (`transaction_type`: its type when it is no plain "transfer";
+        `transaction_id`, V0690 90-HL: the caller's own id, core/move_ids)"""
         transaction = TEGTransaction(
-            transaction_id=str(uuid4()),
+            transaction_id=transaction_id or str(uuid4()),
             sender_agent_id=sender_id,
             receiver_agent_id=receiver_id,
             amount=amount,
@@ -724,6 +726,7 @@ class TransferService:
         funds_hold_mark: Optional[str] = None,
         transaction_type: Optional[str] = None,
         min_balance: Optional[Decimal] = None,
+        transaction_id: Optional[str] = None,
     ) -> TEGTransaction:
         """
         Execute atomic token transfer with validation.
@@ -773,10 +776,21 @@ class TransferService:
             fee_amount = SystemConfigCRUD.get_transfer_fee(db)
         
         # Create transaction record first
-        transaction = TransactionCRUD.create_transfer(
-            db, sender_id, receiver_id, amount, fee_amount, attached_message, transaction_type
-        )
+        # V0690 90-HL: not with a caller's own id (core/move_ids): that row is written in the transaction that moves the
+        # units, below, so that a refusal or a process that ends leaves nothing under the id.
+        from ..core import move_ids
+        from ..core.move_replay import same_move
+        if transaction_id is None:
+            transaction = TransactionCRUD.create_transfer(
+                db, sender_id, receiver_id, amount, fee_amount, attached_message, transaction_type
+            )
+        else:
+            transaction = TEGTransaction(
+                transaction_id=transaction_id, sender_agent_id=sender_id, receiver_agent_id=receiver_id, amount=amount,
+                fee_amount=fee_amount, transaction_type=transaction_type or "transfer", status=TransactionStatus.PENDING,
+                attached_message=attached_message)
         _committed = False   # §2026-07-21 (F1): set True after the atomic commit below; the except uses it
+        _stamp = None        # V0690 90-HL: with a caller's id, the row's stamp: the start of the transaction that wrote it
         
         try:
             # Ensure both agents exist (flush only, no commit)
@@ -800,6 +814,19 @@ class TransferService:
             # aborted by postgres after deadlock_timeout (lifetime counter on Frame A: 7510
             # deadlocks at the time of the original sender/receiver fix). Sorting the IDs
             # guarantees all transactions take locks in the same order ⇒ no cycle.
+            # V0690 90-HL: the row under the caller's id, before any lock. Somebody else's row under it is waited for and
+            # then refuses this flush; that is not a failure of this transfer and must not reach the branch below.
+            if transaction_id is not None:
+                db.add(transaction)
+                try:
+                    db.flush()
+                except IntegrityError as taken:
+                    db.rollback()
+                    if move_ids.id_taken(taken):
+                        raise move_ids.Taken() from taken
+                    raise
+                _stamp = transaction.timestamp
+
             _lock_ids = {sender_id, receiver_id}
             if fee_collector_address is not None:
                 _lock_ids.add(fee_collector_address)
@@ -911,6 +938,8 @@ class TransferService:
             ).update({TEGTransaction.status: TransactionStatus.COMPLETED}) != 1:
                 raise ValueError("it was written down as failed while it waited; nothing was moved")
 
+            if transaction_id is not None:
+                move_ids.watch_commit(db)   # V0690 90-HL: from the COMMIT on, a failure says nothing about the move
             db.commit()
             _committed = True   # §2026-07-21 (F1): money moved + COMPLETED committed atomically
             db.refresh(transaction)
@@ -925,6 +954,8 @@ class TransferService:
             
             return transaction
             
+        except move_ids.Taken:
+            raise
         except Exception as e:
             # §2026-07-21 (F1): a POST-commit error (e.g. db.refresh under the pool/lock convoy) must
             # NOT downgrade a money-moved, COMPLETED row to FAILED — a FAILED row drops out of
@@ -936,6 +967,35 @@ class TransferService:
                     f"keeping status COMPLETED (not downgrading to FAILED): {e}"
                 )
                 return transaction
+            if transaction_id is not None:
+                # V0690 90-HL: nothing is written. A completed row of this very move answers. With our stamp it is ours: the
+                # commit was done although its answer was lost. With another stamp a twin ran through after our rollback and
+                # announced its own move, so the route answers from the row and nothing is announced a second time.
+                kept = None
+                try:
+                    db.rollback()
+                    kept = TransactionCRUD.get_by_id(db, transaction_id)
+                except Exception as unread:
+                    logging.getLogger(__name__).warning("the row of transfer %s cannot be read: %s", transaction_id,
+                                                        type(unread).__name__)
+                if (kept is not None and kept.status == TransactionStatus.COMPLETED
+                        and same_move(kept, sender_id, receiver_id, amount)):
+                    if kept.timestamp != _stamp:
+                        raise move_ids.Taken() from e
+                    logging.getLogger(__name__).warning(
+                        f"the commit of transfer {transaction_id} was done although its answer was lost: {type(e).__name__}")
+                    return kept
+                if move_ids.commit_sent(db):
+                    logging.getLogger(__name__).error(
+                        "the COMMIT of transfer %s was sent and failed (%s); whether it was done is not known", transaction_id,
+                        type(e).__name__)
+                    raise   # the route answers "not known"
+                logging.getLogger(__name__).warning("transfer refused under id %s: %s -> %s, %s: %s",
+                                                    transaction_id, sender_id, receiver_id, amount, str(e)[:200])
+                from ..core import funds_hold as _funds_hold
+                if _funds_hold.is_backstop_refusal(e):
+                    raise _funds_hold.backstop_refusal(sender_id, e) from e
+                raise
             # Store transaction ID before rollback. V0682 82-FH: read from the identity map, which needs no load: a flush
             # that failed inside the commit (the funds hold's database check, any constraint) leaves the row expired
             # and the session refusing every load until the rollback, so reading the attribute raised instead.

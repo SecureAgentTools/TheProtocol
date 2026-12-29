@@ -568,9 +568,10 @@ def validate_card_data(ctype: str, data: dict) -> Optional[str]:
 def via_record(*, api_key_id: Optional[int], api_key_scopes: Optional[List[str]], mcp_relay: bool,
                surface: Optional[str]) -> dict:
     """How a decision was made. The first two fields are attested by this registry; `surface` is what the client said
-    about itself and is labelled so."""
+    about itself and is labelled so. `credential` says api_key for a session made from a key too."""
+    from agentvault_registry.security import came_by_api_key
     return {
-        "credential": "api_key" if api_key_id is not None or api_key_scopes is not None else "session",
+        "credential": "api_key" if api_key_id is not None or api_key_scopes is not None or came_by_api_key() else "session",
         "api_key_id": api_key_id,
         "api_key_scopes": list(api_key_scopes) if api_key_scopes is not None else None,
         "mcp_relay": bool(mcp_relay),

@@ -1360,3 +1360,30 @@ async def test_the_act_asks_for_the_right_and_leaves_its_line_in_the_audit_log(g
     (line,) = lines
     assert (line["action"], line["actor_id"], line["target_type"], line["target_id"]) == ("treaty.held.end", "1", "treaty_guild", oid)
     assert (line["details"]["ending"], line["details"]["reason"]) == ("returned", "the treaty is over")
+
+
+async def test_an_award_under_the_posted_amount_keeps_room_for_the_price_and_pays_the_price(guild_world):
+    """V0690 90-GP: a bid of 8 on 10: two come back to the poster at the award, and the other network is paid for 8."""
+    w = guild_world
+    oid = await g.post(w)
+    out = await g.award(w, oid, await g.bid(w, oid, price=8))
+    assert (out["bounty"], out["posted_bounty"], out["price_rest"]) == (8.0, 10.0, "returned"), out
+    order = await g.order(w, oid)
+    assert (order["bounty"], order["posted_bounty"]) == (D(8), D(10)) and g.units(w)[:2] == (D("1008"), D("992"))
+    await g.submit(w, oid)
+    assert (await g.verify(w, oid))["status"] == "settled"
+    assert g.units(w) == (D("1000.2"), D("992"), D("5007.8"), D("3.8805"), D("4996.1"), D("0.0195"))
+
+
+async def test_the_treaty_ends_on_delivered_work_and_the_price_is_what_goes_back(guild_world):
+    """V0690 90-GP: awarded at 8 of 10, the treaty severed while the order stands: 2 came back at the award and 8 go back now. The other
+    registry reads one amount, and it is the price."""
+    w = guild_world
+    oid = await g.post(w)
+    await g.award(w, oid, await g.bid(w, oid, price=8))
+    seen = await g.there(w, "GET", f"/api/v1/federation/guild/orders/{oid}", None)
+    assert (seen["bounty"], "posted_bounty" in seen) == (8, False)
+    await g.submit(w, oid)
+    await _we_sever(w)
+    await g.sweep(w)
+    assert (await g.end_held(w, oid, "returned"))["status"] == "cancelled" and g.units(w) == GIVEN_BACK

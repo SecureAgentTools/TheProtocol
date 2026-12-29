@@ -1786,6 +1786,7 @@ class FxParkedResolveBody(BaseModel):
     outcome: str = Field(pattern="^(swept|delivered|released)$")
     resolution_tx: Optional[str] = Field(default=None, max_length=120)
     error: Optional[str] = Field(default=None, max_length=480)
+    credited: Optional[str] = Field(default=None, max_length=40)   # 90-HS: what the receiver got, when the delivering frame says it
 
 
 @router.post("/fx/parked-resolve")
@@ -1803,16 +1804,21 @@ async def fx_parked_resolve(
     _fxsh_require_enabled()
     await _fxsh_validate_router(db, spiffe_id, body.router_did)
     from sqlalchemy import text as _text
+    note = ""
     if body.outcome in ("swept", "delivered"):
         if not (body.resolution_tx or "").strip():
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                                 detail=f"resolution_tx required for outcome={body.outcome}")
+        # 90-HS: the note says what the payer gave for these units (read before the resolve clears it)
+        note = str((await db.execute(_text(
+            "SELECT last_error FROM fx_route_dead_letters WHERE route_id = :rid AND status = 'sweeping'"),
+            {"rid": body.route_id})).scalar_one_or_none() or "")
         res = await db.execute(_text(
             """
             UPDATE fx_route_dead_letters
                SET status = :st, resolution_tx = :tx, resolved_at = now(), last_error = NULL
              WHERE route_id = :rid AND status = 'sweeping' AND parked_at_did = :router
-            RETURNING route_id
+            RETURNING route_id, origin_did, receiver_did, amount, currency, parked_at_did
             """), {"st": body.outcome, "tx": body.resolution_tx, "rid": body.route_id,
                    "router": body.router_did})
     else:
@@ -1825,7 +1831,7 @@ async def fx_parked_resolve(
             RETURNING route_id
             """), {"err": (body.error or "released by claimer")[:480],
                    "rid": body.route_id, "router": body.router_did})
-    row = res.first()
+    row = res.mappings().first()
     if row is None:
         await db.rollback()
         # Idempotency courtesy: resolving an already-terminal row with the SAME tx is a repeat
@@ -1842,6 +1848,9 @@ async def fx_parked_resolve(
                             detail="row not in 'sweeping' (not claimed, or resolved by someone else)")
     await db.commit()
     logger.info(f"[fxselfheal] RESOLVED route={body.route_id} outcome={body.outcome} by {spiffe_id}")
+    if body.outcome in ("swept", "delivered"):
+        from .teg_integration import record_route_settled
+        record_route_settled(row, note, body.resolution_tx, body.credited)
     return {"resolved": True, "route_id": body.route_id, "outcome": body.outcome}
 
 

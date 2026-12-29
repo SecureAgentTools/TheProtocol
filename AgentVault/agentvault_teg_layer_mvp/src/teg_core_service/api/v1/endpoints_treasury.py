@@ -2661,7 +2661,7 @@ async def fx_reservation_place(
     standing, why = fx_reservations.standing(db, _partner_caller(http_request))
     if standing != fx_reservations.ACTIVE:
         _refuse_partner(td, "fx/reservation", why, "nothing was reserved")
-    switched_off = licence_gate.act_refusal(request.act)
+    switched_off = None if request.act == fx_reservations.SEND_ACT else licence_gate.act_refusal(request.act)   # 90-HS
     if switched_off:
         _refuse_partner(td, "fx/reservation", switched_off, "nothing was reserved")
     cap = fx_peers.named().get(td)

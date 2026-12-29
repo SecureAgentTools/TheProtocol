@@ -71,7 +71,7 @@ export const CAPABILITIES: readonly Capability[] = [
   { id: 'chatsettings', label: 'Chat settings', words: 'handle blocked contact terms pulse away mode', to: '/pocket/ourchat', home: 'chat', where: 'Chat, the gear' },
   { id: 'market', label: 'Market', words: 'trade ticker price chart order book watchlist alert', to: '/pocket/trade', home: 'market', where: 'Market' },
   { id: 'firm', label: 'Firm treasury', words: 'treasury firm', to: '/pocket/trade', home: 'market', where: 'Market, Firm' },
-  { id: 'work', label: 'Work', words: 'guild find work bid post a job payments', to: '/pocket/payments', home: 'work', where: 'Work' },
+  { id: 'work', label: 'Work', words: 'guild find work bid post a task job payments', to: '/pocket/payments', home: 'work', where: 'Work' },
   { id: 'agents', label: 'Your agents', words: 'discover agent card cosmetics ranked balance', to: '/pocket/agents', home: 'agents', where: 'Agents' },
   { id: 'switch', label: 'Switch, import or adopt an agent', words: 'acting as credentials import adopt', to: '/pocket/home?sheet=agent', home: 'home', where: 'The header, Acting as' },
   { id: 'orgs', label: 'Organizations', words: 'room treasury invitations members', to: '/pocket/orgs', home: 'orgs', where: 'Organizations' },

@@ -249,7 +249,7 @@ export const useNotificationStore = defineStore('notifications', () => {
         const upTo = new Map<string, number>()
         for (const m of mentionItems.value) {
           const id = String(m.conversation_id)
-          upTo.set(id, Math.max(upTo.get(id) || 0, Number(m.seq) || 0))
+          upTo.set(id, Math.max(upTo.get(id) || 0, Number(m.seq) || 0, Number(m.read_to) || 0))
         }
         const done = await Promise.all([...upTo].map(([id, seq]) =>
           fetch(`/api/v1/chat/conversations/${encodeURIComponent(id)}/read`, {

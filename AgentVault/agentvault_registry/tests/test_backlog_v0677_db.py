@@ -547,9 +547,12 @@ TREASURY = {"org-sessions": "did:theprotocol:eu:treasury-sessions", "org-k": "di
 async def sched(reg, monkeypatch):
     """B1's registry with the two organizations' treasuries, and the Guild's outside effects stubbed: the escrow records its deposits."""
     from agentvault_registry.routers import guild
-    from agentvault_registry.services import admin_audit, guild_live_card, jurisdiction
+    from agentvault_registry.services import admin_audit, escrow, guild_live_card, jurisdiction
     from agentvault_registry.services.exchange_service import mover
     deposits = []
+
+    async def _moved(db, refs):                          # 90-GW: the ledger's rows are what the deposits recorded
+        return {f"guildref:{o}:hold": a for _, a, o in deposits if f"guildref:{o}:hold" in refs}
 
     async def _deposit(did, amount, oid, *a, **k):
         deposits.append((did, Decimal(str(amount)), oid))
@@ -560,6 +563,7 @@ async def sched(reg, monkeypatch):
     async def _balance(did):
         return Decimal(1000)
     monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _deposit)
+    monkeypatch.setattr(escrow, "moved_under", _moved)
     monkeypatch.setattr(guild, "_emit", lambda *a, **k: None)
     monkeypatch.setattr(guild_live_card, "refresh_soon", lambda *a, **k: None)
     monkeypatch.setattr(jurisdiction, "check_jurisdiction", _nothing)
@@ -600,6 +604,60 @@ async def test_b2_scheduling_twice_escrows_once_and_the_order_is_the_items(sched
     st, again = await schedule(sched, MAINT, iid)
     assert st == 200 and again["links"]["order_id"] == oid and len(sched.deposits) == 1     # the second schedule escrows nothing
     assert await _scalar(sched, "SELECT count(*) FROM guild_work_orders") == 1
+
+
+async def test_a_schedule_whose_answer_was_lost_takes_the_bounty_once_on_the_next_press(sched, monkeypatch):
+    """90-GW: the bounty moves and its answer is lost. The next press, with the treasury short of the bounty by then, writes the item's
+    order under the same id and takes nothing a second time."""
+    import httpx
+    from agentvault_registry.routers import guild
+    from agentvault_registry.services.exchange_service import mover
+    iid = await _accepted(sched)
+    oid = bl.item_order_id(iid)
+
+    async def _lost(did, amount, o, *a, **k):
+        sched.deposits.append((did, Decimal(str(amount)), o))
+        raise httpx.ReadTimeout("the answer was lost")
+    monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _lost)
+    with pytest.raises(httpx.ReadTimeout):
+        await schedule(sched, MAINT, iid)
+    assert await _scalar(sched, "SELECT count(*) FROM guild_work_orders") == 0
+
+    async def _short(did):
+        return Decimal(1)
+
+    async def _never(*a, **k):
+        raise AssertionError("a second deposit")
+    monkeypatch.setattr(mover, "agent_balance", _short)
+    monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _never)
+    st, out = await schedule(sched, MAINT, iid)
+    assert st == 200 and out["links"]["order_id"] == oid, out
+    assert sched.deposits == [(TREASURY["org-sessions"], Decimal(5), oid)]
+    assert await _scalar(sched, "SELECT count(*) FROM guild_work_orders WHERE id = :o", o=oid) == 1
+
+
+async def test_a_schedule_whose_bounty_landed_is_written_though_the_limit_refuses_by_then(sched, monkeypatch):
+    """90-GW: the first press took the bounty and its answer was lost; by the next one the organization's limit is used up."""
+    import httpx
+    from agentvault_registry.routers import guild
+    from agentvault_registry.services import org_treasury
+    iid = await _accepted(sched)
+    oid = bl.item_order_id(iid)
+
+    async def _lost(did, amount, o, *a, **k):
+        sched.deposits.append((did, Decimal(str(amount)), o))
+        raise httpx.ReadTimeout("the answer was lost")
+    monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _lost)
+    with pytest.raises(httpx.ReadTimeout):
+        await schedule(sched, MAINT, iid)
+
+    async def _used_up(*a, **k):
+        raise org_treasury.ProcurementCapExceeded("the organization's budget is used up")
+    monkeypatch.setattr(org_treasury, "_procurement_cap_or_raise", _used_up)
+    st, out = await schedule(sched, MAINT, iid)
+    assert st == 200 and out["links"]["order_id"] == oid and len(sched.deposits) == 1, out
+    st, other = await schedule(sched, MAINT, await _accepted(sched, title="Another"))      # nothing of it landed: refused as before
+    assert st == 403 and other["code"] == "procurement_limit" and len(sched.deposits) == 1, other
 
 
 async def test_b2_a_schedule_above_the_limit_is_refused_with_the_limit_named_and_the_item_stays_accepted(sched):

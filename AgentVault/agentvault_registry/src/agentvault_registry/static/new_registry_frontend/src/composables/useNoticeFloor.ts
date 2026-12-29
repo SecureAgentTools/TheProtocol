@@ -12,6 +12,16 @@ export function setNoticeFloor(px: number): void {
 }
 
 /**
+ * 90-GD: a sheet covers the lower part of the screen, and a note at the bottom would lie over its fields (the bid's, among
+ * them). While one is open, Pocket's notes go to the top, over the dimmed page.
+ */
+export const sheetOpen = ref(false)
+
+export function setSheetOpen(open: boolean): void {
+  sheetOpen.value = !!open
+}
+
+/**
  * The distance from the bottom of the screen to the top of an element that sits at the bottom of it: the composer, with
  * whatever lies under it (the tab bar, the keyboard's lift). An element with no box (hidden, not laid out) keeps nothing clear.
  */

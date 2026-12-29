@@ -56,7 +56,7 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Reque
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 import httpx
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
@@ -77,6 +77,32 @@ COMMISSION_PERMISSION = "guild.post_for_org"
 
 def commission_enabled() -> bool:
     return os.getenv("ORG_AGENT_COMMISSION_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+async def agents_for_remote_bids(db: AsyncSession, org_id: str, developer_id: int) -> dict:
+    """V0690 90-GD: who can award a bid from another registry for this organization and pay it, as the door below asks it: an
+    active agent of the organization that holds its grant. `yours`: the asking developer created it, so they may take its token.
+    `may_send_across`: its own cross-registry transfer may carry a payout (a worker on a partner network is paid without it).
+    `door_open` false: this registry does not open the agents' door, and nobody can."""
+    if not commission_enabled():
+        return {"door_open": False, "agents": []}
+    from agentvault_registry import identifiers
+    from agentvault_registry.agent_authz import agent_rbac_mode, resolve_agent_permissions
+    from agentvault_registry.routers import guild as _guild
+    holders = await _guild._org_grantees(db, org_id, COMMISSION_PERMISSION)
+    rows = (await db.execute(select(models.Agent).where(
+        models.Agent.did.in_(holders), models.Agent.organization_id == org_id, models.Agent.status == "active"))).scalars().all()
+    able = [a for a in rows
+            if (a.enforcement_status or "active") not in ("suspended", "revoked") and not identifiers.no_sign_in(a)]
+    names = dict((await db.execute(text(
+        "SELECT DISTINCT ON (agent_did) agent_did, name FROM agent_cards WHERE agent_did = ANY(:d) ORDER BY agent_did, updated_at DESC"),
+        {"d": [a.did for a in able]})).all())
+    enforced = agent_rbac_mode() == "enforce"
+    agents = [{"agent_did": a.did, "name": names.get(a.did), "yours": a.creator_developer_id == developer_id,
+               "may_send_across": not enforced or "teg.transfer_xreg" in await resolve_agent_permissions(db, a.did, None)}
+              for a in able]
+    agents.sort(key=lambda g: (not g["yours"], not g["may_send_across"], (g["name"] or "").lower(), g["agent_did"]))
+    return {"door_open": True, "agents": agents}
 
 
 def permits_served() -> bool:
@@ -256,8 +282,8 @@ def _under_permit(door: DoorCaller) -> dict:
 
 async def _record_permit_post(db: AsyncSession, door: DoorCaller, amount: Decimal, *, order_id: Optional[str] = None) -> Optional[str]:
     """Under a permit, the order's id is named before the post so its use names it, in the post's own transaction (counted with the
-    post's commit; a refused post leaves none). Without a permit: `order_id` as given (a workflow's step names the id before the post,
-    78-CF), else None and the Guild names the order as before."""
+    post's commit; a refused post leaves none). Without a permit: `order_id` as given (the route's post names it from its key, a
+    workflow's step before the post, 78-CF), else None and the Guild names the order as before."""
     if door.permit is None:
         return order_id
     from agentvault_registry.routers import guild as _guild
@@ -326,7 +352,10 @@ async def commission_post(db: AsyncSession, org_id: str, agent: models.Agent, pa
     balance is not read in front of the escrow (the review of 77-WF1: a balance the moved deposit lowered refused the retry and stranded
     the deposit, D6-497's class). The escrow's own key answers a deposit that went through, and the TEG refuses one the treasury cannot
     cover. `permit`: the token a request presents (77-H1). `permit_id` and `run_id` (78-CF): the permit a run was started under, read
-    again by id at this post, for this run."""
+    again by id at this post, for this run.
+
+    90-GW: the route's post (no `order_id`) takes its order's id from the treasury, the agent, the key and the body, so the same post
+    sent again is the same order and takes its bounty once (routers/guild.post_keyed)."""
     door = await _door_caller_or_raise(db, org_id, agent, right="post", permit=permit, permit_id=permit_id, run_id=run_id)
     treasury = door.treasury
     from agentvault_registry.routers.organizations import _require_idem
@@ -339,6 +368,9 @@ async def commission_post(db: AsyncSession, org_id: str, agent: models.Agent, pa
         raise HTTPException(status_code=422, detail="bounty must be > 0")
     # under a permit, the order is never meant for an agent of the issuer's developer or another hand (the award's own rule, at the post:
     # session-tester's and session-lead's review of 77-H1)
+    if door.permit is not None and payload.award_to_intended:
+        raise HTTPException(status_code=403, detail=(
+            "a permit's holder does not name the award in advance: post without award_to_intended, and award when the bid is there"))
     if door.permit is not None and payload.intended_worker_did:
         why = await odp.door_worker_refusal(db, door.permit, payload.intended_worker_did)
         if why:
@@ -346,47 +378,64 @@ async def commission_post(db: AsyncSession, org_id: str, agent: models.Agent, pa
 
     from agentvault_registry.services.idempotency.cache import agent_caller, idempotency_lookup, idempotency_store
     body_dict = payload.model_dump(exclude_none=True)
+    if not body_dict.get("award_to_intended"):         # 90-GP: a body without the flag hashes as it did on V0689
+        body_dict.pop("award_to_intended", None)
     me = agent_caller(agent.did)
-    cached, idem_err = await idempotency_lookup(f"org_agent_order:{org_id}", idem, body_dict, principal=me)
+    from agentvault_registry.routers import guild as _guild
+    from agentvault_registry.services import work_types as _work_types
+    from agentvault_registry.services.exchange_service import mover
+    from agentvault_registry.services.org_treasury import ProcurementCapExceeded, _procurement_cap_or_raise
+    by_hand = order_id is None      # the route's post. A server's caller (a workflow's step) names the order itself and reads the raw error
+
+    def _as_this_door(res: dict) -> dict:
+        res = {**res, "org_id": org_id, "poster_did": treasury.did, "commissioned_by": door.commissioner_did}
+        _name_the_permit(res, door, agent)
+        return res
+
+    async def _post_as_the_agent(oid: str) -> dict:
+        if payload.test is not None:
+            # V0677 77-A10: the commissioning agent names the test for the organization (the payer is the treasury, which the test
+            # binds): refused while agreed tests are off, and its attestor no relation of this agent (nor, at the post, of the treasury)
+            await _work_types.member_may_name(db, payload.test, agent_did=agent.did)
+        # the limits after the replay check; the day check's lock is released by _post_order's commit, in this transaction
+        try:
+            await _procurement_cap_or_raise(db, org_id, None, amt, agent_did=door.commissioner_did, commissioning_poster=treasury.did,
+                                            **_under_permit(door))
+        except ProcurementCapExceeded as exc:
+            # 90-GW: an earlier try of this order may have taken its bounty before the budget was used up: then only its order is written
+            if not await _guild._bounty_landed(db, oid, Decimal(str(float(amt))), keyed=by_hand):
+                raise HTTPException(status_code=403, detail=str(exc))
+        bal = await mover.agent_balance(treasury.did)
+        # a short balance after an earlier try: the ledger is asked whether that try took this order's bounty already (90-GW)
+        if bal < amt and not kept_order and not await _guild._bounty_landed(db, oid, Decimal(str(float(amt))), keyed=by_hand):
+            raise HTTPException(status_code=409, detail=f"insufficient treasury balance: has {bal}, needs {amt}")
+
+        order_body = _guild.OrderPostIn(
+            title=payload.title, spec=payload.spec, bounty=float(amt), currency=payload.currency,
+            required_skills=payload.required_skills, min_reputation=payload.min_reputation,
+            deadline_seconds=payload.deadline_seconds, stake_required=payload.stake_required,
+            intended_worker_did=payload.intended_worker_did, room_id=payload.room_id, award_to_intended=payload.award_to_intended,
+        )
+        await _record_permit_post(db, door, amt, order_id=oid)
+        res = _as_this_door(await _guild._post_order(order_body, treasury, db, order_id=oid, at_door=by_hand, room_principal=agent,
+                                                     actor_did=agent.did, **_work_types.post_kwargs(payload.test)))   # 77-H1 + 77-A10
+        await _audit_row(db, "org.work_order_posted", agent, org_id,
+                         {"order_id": res.get("order_id"), "bounty": str(amt), "title": payload.title[:120],
+                          **_permit_extra({}, res), **(audit_extra or {})})
+        return res
+
+    scope = f"org_agent_order:{org_id}"
+    if by_hand:
+        # 90-GW: the order's id comes from the treasury, this agent, the key and the body; the key is given back after a refusal
+        return await _guild.post_keyed(db, treasury.did, idem, body_dict, None, _post_as_the_agent, scope=scope, principal=me, stands=_as_this_door)
+    # a step's order has the id its run keeps (services/workflows), and its key record is the run's, as before
+    cached, idem_err = await idempotency_lookup(scope, idem, body_dict, principal=me)
     if idem_err:
         raise HTTPException(status_code=422, detail=idem_err)
     if cached is not None:
         return cached
-    from agentvault_registry.services import work_types as _work_types
-    if payload.test is not None:
-        # V0677 77-A10: the commissioning agent names the test for the organization (the payer is the treasury, which the test binds):
-        # refused while agreed tests are off, and its attestor no relation of this agent (nor, at the post, of the treasury)
-        await _work_types.member_may_name(db, payload.test, agent_did=agent.did)
-    # the limits after the replay check; the day check's lock is released by _post_order's commit, in this transaction
-    from agentvault_registry.services.org_treasury import ProcurementCapExceeded, _procurement_cap_or_raise
-    try:
-        await _procurement_cap_or_raise(db, org_id, None, amt, agent_did=door.commissioner_did, commissioning_poster=treasury.did,
-                                        **_under_permit(door))
-    except ProcurementCapExceeded as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    from agentvault_registry.services.exchange_service import mover
-    bal = await mover.agent_balance(treasury.did)
-    if bal < amt and not kept_order:
-        raise HTTPException(status_code=409, detail=f"insufficient treasury balance: has {bal}, needs {amt}")
-
-    from agentvault_registry.routers import guild as _guild
-    order_body = _guild.OrderPostIn(
-        title=payload.title, spec=payload.spec, bounty=float(amt), currency=payload.currency,
-        required_skills=payload.required_skills, min_reputation=payload.min_reputation,
-        deadline_seconds=payload.deadline_seconds, stake_required=payload.stake_required,
-        intended_worker_did=payload.intended_worker_did, room_id=payload.room_id,
-    )
-    oid = await _record_permit_post(db, door, amt, order_id=order_id)
-    res = await _guild._post_order(order_body, treasury, db, room_principal=agent, actor_did=agent.did,
-                                   **({"order_id": oid} if oid else {}), **_work_types.post_kwargs(payload.test))   # 77-H1 + 77-A10
-    res["org_id"] = org_id
-    res["poster_did"] = treasury.did
-    res["commissioned_by"] = door.commissioner_did
-    _name_the_permit(res, door, agent)
-    await idempotency_store(f"org_agent_order:{org_id}", idem, body_dict, res, principal=me)
-    await _audit_row(db, "org.work_order_posted", agent, org_id,
-                     {"order_id": res.get("order_id"), "bounty": str(amt), "title": payload.title[:120],
-                      **_permit_extra({}, res), **(audit_extra or {})})
+    res = await _post_as_the_agent(order_id)
+    await idempotency_store(scope, idem, body_dict, res, principal=me)
     return res
 
 
@@ -524,7 +573,7 @@ async def verify_org_order(
             raise HTTPException(status_code=403, detail=odp.NO_ACCEPT_SENTENCE)
     from agentvault_registry.routers import guild as _guild
     res = await _guild._verify(
-        oid, _guild.VerifyIn(accept=body.accept, stars=body.stars, feedback=body.feedback), request, treasury, db,
+        oid, _guild.VerifyIn(accept=body.accept, stars=body.stars, feedback=body.feedback, delivery=body.delivery), request, treasury, db,
         stage_agent=agent, actor_did=agent.did,
     )
     if body.accept and res.get("status") == "settled":

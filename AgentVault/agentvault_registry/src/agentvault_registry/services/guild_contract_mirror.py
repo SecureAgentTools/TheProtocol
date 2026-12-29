@@ -95,6 +95,15 @@ async def sync_from_order(db: AsyncSession, oid: str) -> None:
             WHERE contract_id=:c AND seq=1 AND status != :m
         """), {"m": mst, "c": cid,
                "d": json.dumps(o["deliverable"]) if o.get("deliverable") else None})
+        if o.get("submitted_at") is not None:
+            # 90-HA: a second delivery, and a failed test that leaves the order open, change no status: the part follows them by themselves
+            await db.execute(text("""
+                UPDATE contract_milestones SET delivery_no=:n, again_until=:u, submitted_at=:s,
+                       first_submitted_at=COALESCE(:f, first_submitted_at), deliverable=COALESCE(CAST(:d AS JSONB), deliverable)
+                WHERE contract_id=:c AND seq=1
+            """), {"n": int(o.get("delivery_no") or 1), "u": o.get("again_until"), "s": o["submitted_at"],
+                   "f": o.get("first_submitted_at"), "c": cid,
+                   "d": json.dumps(o["deliverable"]) if o.get("deliverable") else None})
         if ruled:
             await db.execute(text("""
                 INSERT INTO contract_events (contract_id, seq, event_type, actor_did, payload)
@@ -123,6 +132,8 @@ async def _ensure_contract(db: AsyncSession, o: dict) -> Optional[str]:
     cid = "ctr_" + secrets.token_hex(12)
     terms = {"spec": (o.get("spec") or "")[:5000], "guild_order_id": o["id"],
              "required_skills": o.get("required_skills")}
+    if o.get("posted_bounty") is not None:      # 90-GP: the total is the awarded price; what the order was posted at beside it
+        terms["posted_amount"] = str(o["posted_bounty"])
     await db.execute(text("""
         INSERT INTO contracts (id, contract_type, origin_surface, origin_ref, client_did,
             provider_did, payee_did, payee_org_id, title, terms, currency, total_amount,

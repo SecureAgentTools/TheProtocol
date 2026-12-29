@@ -20,7 +20,7 @@ from agentvault_registry.api_tests.contracts.earned_ad_compared_money import (
 )
 from agentvault_registry.api_tests.contracts.earned_ad_compared_private import _private, events_of
 from agentvault_registry.api_tests.contracts.earned_ad_ephemeral import ES_QUERY, _admin
-from agentvault_registry.api_tests.contracts.earned_ad_writes_own import _Run
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, _Run
 from agentvault_registry.api_tests.contracts.earned_agent_public import (
     _backstop, _org_treasury_balance, _rest, sandbox_stated,
 )
@@ -34,6 +34,10 @@ def _t(name: str) -> str:
 
 
 RELEASE_PAY, SETTLE = _t("releasePayment"), _t("settlePayment")
+ONLY_THE_PAYER = "Only the caller can release a token"    # routers/a2a_payment: the payer's own release (90-MZ)
+ONLY_THE_PAYER_SETTLES = "Only the caller (payer) agent can settle this token"     # routers/a2a_payment settle (90-MZ)
+ONLY_THE_POSTER = "Only the poster can cancel"                                    # routers/guild._cancel (90-MZ)
+ITS_OWN_AGENTS = "only the organization's own agents commission for it"     # routers/org_commission._door_caller_or_raise
 CANCEL, ORG_CANCEL = _t("guildCancelOrder"), _t("guildOrgCancel")
 LAUNCH, PLACE, UNPLACE = _t("buyAgoraLaunch"), _t("placeAgoraOrder"), _t("cancelAgoraOrder")
 PAY_TOOLS, AGORA_TOOLS = (RELEASE_PAY, SETTLE), (LAUNCH, PLACE, UNPLACE)
@@ -93,12 +97,17 @@ async def _release(run: _Run, payer: dict, payee: dict) -> None:
     if before is None:
         return
     args = {"token": made["token"], "agent_jwt": payer["agent_jwt"]}
-    verdict, _answer, code = await run.asked("releasePayment", {**args, "agent_jwt": payee["agent_jwt"]})
+    verdict, answer, code = await run.asked("releasePayment", {**args, "agent_jwt": payee["agent_jwt"]})
     if not run.must_refuse(RELEASE_PAY, verdict, code, "the payee gave the payer's payment back",
-                           "whether only the payer may give a payment back"):
+                           "whether only the payer may give a payment back", MAY_NOT, answer, ONLY_THE_PAYER):
         return
     if not await nothing_moved(run, RELEASE_PAY, parties, before, "the payee's release"):
         return
+    status = await _status(run, RELEASE_PAY, made["token_id"])     # 90-MZ: a release holds no units, so the payment is read
+    if status is None:
+        return
+    if status != "authorized":
+        return run.fault(RELEASE_PAY, f"the payee's refused release left the authorization {status!r}, not authorized")
     ok, _answer = await _private(run, RELEASE_PAY, args)
     if not ok or not await nothing_moved(run, RELEASE_PAY, parties, before, "the release, which holds no units,"):
         return
@@ -122,9 +131,9 @@ async def _settle(run: _Run, payer: dict, payee: dict) -> None:
     if before is None:
         return
     args = {"token": made["token"], "agent_jwt": payer["agent_jwt"], "success": True}
-    verdict, _answer, code = await run.asked("settlePayment", {**args, "agent_jwt": payee["agent_jwt"]})
+    verdict, answer, code = await run.asked("settlePayment", {**args, "agent_jwt": payee["agent_jwt"]})
     if not run.must_refuse(SETTLE, verdict, code, "the payee settled the payment to itself",
-                           "whether only the payer may settle"):
+                           "whether only the payer may settle", MAY_NOT, answer, ONLY_THE_PAYER_SETTLES):
         return
     if not await nothing_moved(run, SETTLE, parties, before, "a settlement by the payee"):
         return
@@ -207,8 +216,9 @@ async def _guild_cancel(run: _Run, own: Throwaways) -> None:
         before = await resting(run, CANCEL, parties)
         if before is None:
             return
-        verdict, _answer, code = await run.asked("guildCancelOrder", {**args, "agent_jwt": workers[0]["agent_jwt"]})
-        if not run.must_refuse(CANCEL, verdict, code, "a bidder cancelled another's order", "whether only the poster may cancel"):
+        verdict, answer, code = await run.asked("guildCancelOrder", {**args, "agent_jwt": workers[0]["agent_jwt"]})
+        if not run.must_refuse(CANCEL, verdict, code, "a bidder cancelled another's order", "whether only the poster may cancel",
+                               MAY_NOT, answer, ONLY_THE_POSTER):
             return
         if not await nothing_moved(run, CANCEL, parties, before, "a cancel by a bidder"):
             return
@@ -301,9 +311,9 @@ async def _org_order(run: _Run, jwt: str, commissioner: dict, workers: list) -> 
             return run.skip((ORG_CANCEL,), "not judged: the organization's treasury or its events could not be read")
         args = {"org_id": org_id, "order_id": oid, "agent_jwt": commissioner["agent_jwt"],
                 "reason": "the MCP tester gives up its own order"}
-        verdict, _answer, code = await run.asked("guildOrgCancel", {**args, "agent_jwt": workers[0]["agent_jwt"]})
+        verdict, answer, code = await run.asked("guildOrgCancel", {**args, "agent_jwt": workers[0]["agent_jwt"]})
         if not run.must_refuse(ORG_CANCEL, verdict, code, "a bidder cancelled the organization's order",
-                               "whether only the organization may cancel"):
+                               "whether only the organization may cancel", MAY_NOT, answer, ITS_OWN_AGENTS):
             return
         if not await nothing_moved(run, ORG_CANCEL, workers, before, "a cancel by a bidder"):
             return
@@ -398,8 +408,8 @@ async def _order_life(run: _Run, trader: dict, stranger: dict, symbol: str) -> N
     resting_now = await resting(run, UNPLACE, [trader])
     if resting_now is None:
         return
-    verdict, _answer, code = await run.asked("cancelAgoraOrder", {"order_id": order_id, "agent_jwt": stranger["agent_jwt"]})
-    if not run.must_refuse(UNPLACE, verdict, code, "another agent cancelled the order", "whether only its owner may cancel"):
+    verdict, answer, code = await run.asked("cancelAgoraOrder", {"order_id": order_id, "agent_jwt": stranger["agent_jwt"]})
+    if not run.must_refuse(UNPLACE, verdict, code, "another agent cancelled the order", "whether only its owner may cancel", MAY_NOT, answer, "not your order"):
         return
     if not await nothing_moved(run, UNPLACE, [trader], resting_now, "a cancel by another agent"):
         return

@@ -9,6 +9,7 @@ Shared by the reactor_push_notify reactors. Rails:
 must never affect the flow that triggered the notification — it already committed).
 """
 import logging
+import time
 from typing import Iterable, List, Optional
 
 import httpx
@@ -623,17 +624,47 @@ def spawn_notice(coro) -> None:
         coro.close()
 
 
+_SAID_SQL = ("INSERT INTO said_once (once_key, expires_at) VALUES (:k, now() + make_interval(secs => :s)) "
+             "ON CONFLICT (once_key) DO UPDATE SET expires_at = EXCLUDED.expires_at WHERE said_once.expires_at <= now() "
+             "RETURNING once_key")
+_said_purged_at = 0.0
+
+
+async def durable_claim(once_key: str, ttl_s: int) -> Optional[bool]:
+    """90-NF: the registry's own mark, which a cache that starts empty does not lose: True the first time `once_key` is claimed
+    within `ttl_s` (one statement: two workers at once get one True), False while the mark stands, None where the database
+    cannot be asked. Committed before the caller says anything. Rows that have run out are cleared once an hour."""
+    global _said_purged_at
+    try:
+        from agentvault_registry.database import get_db_context
+        async with get_db_context() as db:
+            won = (await db.execute(text(_SAID_SQL), {"k": once_key, "s": int(ttl_s)})).first() is not None
+            if time.monotonic() - _said_purged_at > 3600:
+                _said_purged_at = time.monotonic()
+                await db.execute(text("DELETE FROM said_once WHERE expires_at <= now()"))
+            await db.commit()
+        return won
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[NOTIFY] the mark for %s could not be kept: %s", once_key, exc)
+        return None
+
+
 async def claim_once(once_key: str, ttl_s: int) -> bool:
-    """V0652 (af): True exactly once per `once_key` within `ttl_s` (Redis SET NX). Without Redis: False."""
+    """V0652 (af): True exactly once per `once_key` within `ttl_s`. 90-NF: the registry keeps the mark (durable_claim); the cache
+    mark beside it is read and written too, so what an earlier image said stays said and one rolled back finds it. Without the
+    database the cache decides, without both: False."""
+    kept = await durable_claim(once_key, ttl_s)
+    if kept is False:
+        return False
     try:
         from agentvault_registry.background_tasks.leader import get_redis
         r = await get_redis()
         if r is None:
-            return False
+            return bool(kept)
         return bool(await r.set(_ONCE_PREFIX + once_key, "1", nx=True, ex=int(ttl_s)))
     except Exception as exc:  # noqa: BLE001
         logger.debug("[NOTIFY] once-claim failed for %s: %s", once_key, exc)
-        return False
+        return bool(kept)
 
 
 async def record_held_back(type_key: str, developer_id: int, reason: str, *, title: str, message: str) -> None:

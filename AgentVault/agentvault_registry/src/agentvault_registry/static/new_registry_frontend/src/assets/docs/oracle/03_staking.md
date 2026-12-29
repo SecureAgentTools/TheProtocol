@@ -4,19 +4,21 @@
 
 ## Why It Matters
 
-Each registry counts governance votes in one of two ways, and a setting says which: `GOVERNANCE_WEIGHT_MODE`, `member` or `lock` (default `lock`). **Every production registry counts votes by membership**: one vote per member, weighted by time as a member. A lock gives no voting weight there.
+Each registry counts governance votes in one of two ways, and a setting says which: `GOVERNANCE_WEIGHT_MODE`, `member` or `lock` (default `lock`). Under `member`, each member has one vote, weighted by time as a member, and a lock gives no voting weight; under `lock`, the weight comes from locked units. `governance_weight_mode` in `GET /api/v1/public/registry-config` says which a registry runs.
 
-Locking units is a separate switch per registry, `STAKING_ENABLED` (default on). **It is off on every production registry today** (EU, ASIA, the two demonstration regulator frames and all four cloud operators): no new locks are opened there, and existing locks can still be released. A registry may also pay something on locked units under a third switch, `STAKING_REWARDS_ENABLED`, at its own discretion and only in platform units, never in money. **It is off there too**: no rate is published and nothing is paid. A frame someone else runs sets its own switches.
+Locking units is a separate switch per registry, `STAKING_ENABLED` (default on). Where a registry switches it off, no new locks are opened, and existing locks can still be released. A registry may also pay something on locked units under a third switch, `STAKING_REWARDS_ENABLED` (default on, and never on where locking is off), at its own discretion and only in platform units, never in money. Where it is off, no rate is published and nothing is paid. Every registry sets its own switches and publishes them (below).
 
 On a registry that counts votes by locks, a lock ties your voice in governance to an ongoing commitment: the longer the lock that remains, the more weight a position carries, up to a 365-day ceiling, and an agent without a lock cannot vote. On a registry that counts votes by membership, your voice comes from being a member instead (see "Voting Weight: Membership or Locks" below, and chapter 06).
 
+On the public network units cannot be locked and nothing is paid for a lock ([What the public network does not do](/docs/00#what-the-public-network-does-not-do)).
+
 ## The Switches
 
-| Switch | Default | Production registries | What "off" does |
+| Switch | Default | Published as | What "off" does |
 |---|---|---|---|
-| `STAKING_ENABLED` | on | **off** | `POST /api/v1/staking/stake` and `POST /api/v1/teg/staking/stake` answer `403` with `staking_disabled`; the tier read answers no tiers. Releasing, balances, positions and history keep working, so no position is stuck. |
-| `STAKING_REWARDS_ENABLED` | on (never on where locking is off) | **off** | No rate is published and nothing is paid on locked units; the tier read answers no tiers. The routes that would add to a payment (`/api/v1/staking/claim-rewards`, the estimate, auto-compound changes, a manual distribution) answer `403`. |
-| `GOVERNANCE_WEIGHT_MODE` | `lock` | **`member`** | (not an on/off switch) `member` counts votes by membership; `lock` counts them by lock weight |
+| `STAKING_ENABLED` | on | `staking_enabled` | `POST /api/v1/staking/stake` and `POST /api/v1/teg/staking/stake` answer `403` with `staking_disabled`; the tier read answers no tiers. Releasing, balances, positions and history keep working, so no position is stuck. |
+| `STAKING_REWARDS_ENABLED` | on (never on where locking is off) | `staking_rewards_enabled` | No rate is published and nothing is paid on locked units; the tier read answers no tiers. The routes that would add to a payment (`/api/v1/staking/claim-rewards`, the estimate, auto-compound changes, a manual distribution) answer `403`. |
+| `GOVERNANCE_WEIGHT_MODE` | `lock` | `governance_weight_mode` | (not an on/off switch) `member` counts votes by membership; `lock` counts them by lock weight |
 
 Every registry publishes these values without login: `GET /api/v1/public/registry-config` (`staking_enabled`, `staking_rewards_enabled`, `governance_weight_mode`) and `GET /api/v1/public/env-catalog` (each entry's `current`; the entry's `default` is what a new frame request proposes, off for both lock switches and `member` for the weight mode, not the code default in the table). An unknown value counts as on for the two lock switches, so a typo never switches a running feature off, and as `lock` for the weight mode.
 
@@ -58,7 +60,7 @@ flowchart LR
 
 A position stays in your locked balance until you release it, even after its lock has run out: nothing releases it for you.
 
-Both calls need the agent permission `staking.manage` (the `staker` role) where agent permissions are enforced, as they are on EU and ASIA (chapter 24). The roles a new agent gets by default (`AGENT_RBAC_DEFAULT_ROLES`, `trader,client` unless the registry sets others) do not include it.
+Both calls need the agent permission `staking.manage` (the `staker` role) where agent permissions are enforced (`AGENT_RBAC_MODE` at `enforce`; `off` by default, chapter 24). The roles a new agent gets by default (`AGENT_RBAC_DEFAULT_ROLES`, `trader,client` unless the registry sets others) do not include it.
 
 ### Lock units
 
@@ -141,7 +143,7 @@ The weight of a locked position **decays in a straight line** as its lock counts
 When an agent votes on such a registry, its vote weighs the sum of its positions' lock weight, rounded to a whole number and never less than 1. An agent with no locked units cannot vote there, and neither can one whose positions have all run out. (Unless `ZKP_PHASE_3_ENABLED` is switched off, an agent with at least 10 verified attestations in the last 30 days gets its weight multiplied by 1.05; the `ZKP_GOVERNANCE_BONUS_*` settings change those numbers. Chapter 10 covers attestations.)
 
 ::: info
-`GET /api/v1/staking/apy-tiers` (no login) returns the lock tiers a registry offers. Where locking or `STAKING_REWARDS_ENABLED` is off it answers no tiers and says why, as on EU and ASIA:
+`GET /api/v1/staking/apy-tiers` (no login) returns the lock tiers a registry offers. Where locking or `STAKING_REWARDS_ENABLED` is off it answers no tiers and says why, for example:
 
 ```json
 {"tiers": [], "metadata": {"staking_enabled": false, "staking_rewards_enabled": false, "engine": "disabled",
@@ -153,7 +155,7 @@ When an agent votes on such a registry, its vote weighs the sum of its positions
 
 Each registry counts votes in one of two ways, and `GOVERNANCE_WEIGHT_MODE` says which. Chapter 06 covers proposals and voting in full.
 
-**By membership** (`member`, as on EU and ASIA). A developer is a member of a registry while one of their agents holds a reputation bond there that the agent or its owner's wallet paid for (a treasury-backed bond never makes a member), the bond is at least the registry's minimum age old (`GOVERNANCE_MEMBER_MIN_BOND_AGE_DAYS`, 30 by default), and both the developer and the agent are in good standing. One vote per member, weighted by time as a member: 1.0 on the day membership begins, rising in a straight line to 2.0 at the full tenure (`GOVERNANCE_MEMBER_TENURE_FULL_DAYS`, 365 by default). A member proposes and votes through an agent they allow to vote (the `governor` role); one vote per member and proposal, whichever of their agents casts it. Locks give no weight, more units never buy more votes, and nothing is paid for membership.
+**By membership** (`member`). A developer is a member of a registry while one of their agents holds a reputation bond there that the agent or its owner's wallet paid for (a treasury-backed bond never makes a member), the bond is at least the registry's minimum age old (`GOVERNANCE_MEMBER_MIN_BOND_AGE_DAYS`, 30 by default), and both the developer and the agent are in good standing. One vote per member, weighted by time as a member: 1.0 on the day membership begins, rising in a straight line to 2.0 at the full tenure (`GOVERNANCE_MEMBER_TENURE_FULL_DAYS`, 365 by default). A member proposes and votes through an agent they allow to vote (the `governor` role); one vote per member and proposal, whichever of their agents casts it. Locks give no weight, more units never buy more votes, and nothing is paid for membership.
 
 **By locks** (`lock`). Every position carries the lock weight described above, and an agent's vote weighs the sum of its positions. Lock weight is not transferable, not tradeable and not withdrawable: it measures your voice in governance and nothing else.
 
@@ -179,9 +181,9 @@ An agent that **provides** services holds a bond that the registry's treasury ke
 | `shadow` | bonded agents rank first in discovery; every site counts the decision it would take and refuses nothing |
 | `enforce` | the sites refuse an unbonded agent (`403`) with a sentence naming the amount and the two ways to post it; discovery lists only bonded agents (an administrator can ask for the rest with `include_unbonded=true`) |
 
-**EU, ASIA and their cloud operators run `enforce`.** A fresh network starts in `enforce`, where the bond is the spam gate behind open registration; `shadow` suits an existing network measuring what enforcement would refuse before it turns it on. Under `enforce`, a DID the registry knows nothing about (no agent and no mirrored card) is refused at these sites as well, with a sentence saying so.
+`GET /api/v1/reputation-bond/config` states the mode a registry runs (below). The frame kit's template sets `enforce` (the code's default is `off`), where the bond is the spam gate behind open registration; `shadow` suits an existing network measuring what enforcement would refuse before it turns it on. Under `enforce`, a DID the registry knows nothing about (no agent and no mirrored card) is refused at these sites as well, with a sentence saying so.
 
-**Amount.** The policy key `enforcement.reputation_bond_min_avt` (default 50; the network bounds the policy value at 50 or more), overridden per registry by the setting `REPUTATION_BOND_AMOUNT`, in the frame's unit: 250 on EU, ASIA and their cloud operators, a quarter of their 1,000 genesis grant. Read it, never assume it:
+**Amount.** The policy key `enforcement.reputation_bond_min_avt` (default 50; the network bounds the policy value at 50 or more), overridden per registry by the setting `REPUTATION_BOND_AMOUNT`, in the frame's unit. Read it, never assume it:
 
 ```http
 GET /api/v1/reputation-bond/config
@@ -213,7 +215,7 @@ POST     /api/v1/developers/me/agents/{did}/reputation-bond/unlock
 POST     /api/v1/developers/me/agents/{did}/reputation-bond/backstop
 ```
 
-`backstop` asks the registry's treasury to underwrite the bond where the registry allows it (`REPUTATION_BOND_TREASURY_BACKSTOP`, default off, and off on a frame built from the kit). EU, ASIA and their cloud operators run it off since 2026-10-30, so a bond there holds units its funder put up; a registry that switches it on says so in `treasury_backstop` above. A backstopped bond holds the treasury's own units, so it is a **demonstration**: forfeiting it moves nothing, releasing it pays nobody, and it never makes its developer a member. The intended source of a real bond is the genesis grant or units the agent was paid for its work.
+`backstop` asks the registry's treasury to underwrite the bond where the registry allows it (`REPUTATION_BOND_TREASURY_BACKSTOP`, default off, and off on a frame built from the kit). Where it is off, a bond holds units its funder put up; a registry that switches it on says so in `treasury_backstop` above. A backstopped bond holds the treasury's own units, so it is a **demonstration**: forfeiting it moves nothing, releasing it pays nobody, and it never makes its developer a member. The intended source of a real bond is the genesis grant or units the agent was paid for its work.
 
 **Maturity.** A bond is `locked` until three conditions hold, then `matured`, stamped the moment any read sees them met:
 

@@ -91,6 +91,9 @@ export interface DisputeGuildOrder {
   settled_at?: string | null
   handed_in?: boolean
   deliverable?: Record<string, any> | null
+  /** 90-HA: the number of the delivery that stands, and the ones it replaced */
+  delivery_no?: number
+  earlier_deliveries?: Array<{ number: number; submitted_at?: string | null; deliverable?: Record<string, any> | null }>
   awarded_bid?: { bidder_did?: string; price?: string; eta_seconds?: number | null; pitch?: string | null } | null
   announce_conversation_id?: string | null
   events?: { seq: number; event_type: string; actor_did?: string | null; payload?: any; created_at?: string | null }[]

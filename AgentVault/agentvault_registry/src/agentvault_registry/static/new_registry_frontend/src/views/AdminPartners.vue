@@ -263,6 +263,7 @@ function actLabel(a: TreatyAct): string {
   if (a.act === 'contracts') return t('adminPartners.actContracts', 'Contracts')
   if (a.act === 'a2a') return t('adminPartners.actA2a', 'A2A payments')
   if (a.act === 'audit_grants') return t('adminPartners.actAuditGrants', 'Audit grants')
+  if (a.act === 'send') return t('adminPartners.actSend', 'Plain sends')   // 90-HS: shown in the numbers, no switch of its own
   return a.label || a.act
 }
 

@@ -8,6 +8,7 @@ through the memory proxy.
 """
 import ast
 import asyncio
+import contextlib
 import inspect
 import textwrap
 import types
@@ -45,6 +46,12 @@ def _run(coro):
 
 
 @pytest.fixture(autouse=True)
+def _no_list_of_sends(monkeypatch):
+    from tests._doubles import no_open_transfers
+    no_open_transfers(monkeypatch)        # no database: the list of the sends that are out (90-HS)
+
+
+@pytest.fixture(autouse=True)
 def _nobody_in_quarantine(monkeypatch):
     """D6-801: the money paths read the compliance state before they move anything. The fakes here model no
     federated_registry_compliance table (the booth and the leg even run with db=None), so that read answers that this
@@ -71,6 +78,9 @@ class _DB:
 
     async def commit(self):      # 89-LH: a transfer commits what the spend gate took before anything leaves
         pass
+
+    def begin_nested(self):      # the fee's lookup has its own savepoint
+        return contextlib.nullcontext()
 
 
 def _common(monkeypatch):
@@ -376,6 +386,13 @@ def _local(monkeypatch, bulk, stream=None):
     monkeypatch.setattr(ti, "get_teg_bulk_proxy", lambda: bulk)
     monkeypatch.setattr(ti, "_sync_balances_after_transfer", _none)
     monkeypatch.setattr(ti, "_record_transfer_ancillary", _none)
+    # V0690 90-HL: the list of the sends that are out needs a database; its own tests are test_local_transfers_90hl_db
+    monkeypatch.setattr(ti.open_transfers, "add", lambda *a, **k: None)
+    monkeypatch.setattr(ti.open_transfers, "close_nothing_moved", _none)
+    monkeypatch.setattr(ti, "end_local_payment", _none)
+    async def _takes_no_ids():
+        return False                       # None would say that the ledger does not answer, and nothing is sent then
+    monkeypatch.setattr(ti, "ledger_takes_ids", _takes_no_ids)
     if stream is None:
         monkeypatch.delenv("TEG_BULK_PROXY_BACKEND", raising=False)
     else:

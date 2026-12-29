@@ -323,11 +323,19 @@ def test_the_transfer_route_holds_no_connection_while_the_far_ledger_is_asked():
     assert held == [0], f"{held} connections held while the far ledger was asked"
 
 
-def _said(tid):
+def _record_of(tid):
     answer = call(app(admin=True), "GET", f"/api/v1/cross-teg/record/{tid}")
     assert answer.status_code == 200, (answer.status_code, answer.text[:300])
     body = answer.json()
-    assert body["transfer_id"] == tid and set(body) == {"transfer_id", "outcome"}, body
+    assert body["transfer_id"] == tid, body
+    return body
+
+
+def _said(tid):
+    body = _record_of(tid)
+    # where there is a record, it names the move too (90-HS)
+    said = {"transfer_id", "outcome"} | (set() if body["outcome"] == "no_record" else {"receiver_did", "amount", "memo"})
+    assert set(body) == said, body
     return body["outcome"]
 
 
@@ -346,6 +354,10 @@ def test_the_record_says_what_became_of_the_move():
         h._record(tid, status, now, phase=phase)
     assert [_said(t) for t in ("hd-open", "hd-lock", "hd-swept", "hd-nope", "hd-back")] == [
         "open", "open", "open", "nothing", "nothing"]
+    with h.A.engine.begin() as c:
+        c.execute(text("UPDATE cross_teg_transfers SET memo = 'for the parts' WHERE transfer_id = 'hd-ok'"))
+    ok = _record_of("hd-ok")        # what a registry writes its own record of the move from
+    assert (ok["receiver_did"], ok["amount"], ok["memo"]) == (PAYEE, "10", "for the parts"), ok
 
 
 def test_a_completed_record_of_an_older_release_says_that_it_arrived():

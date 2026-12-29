@@ -57,6 +57,32 @@ function fmtAt(iso: string | null): string {
   catch { return iso }
 }
 
+// V0690: a row's kind in words: a receipt's own kind, or the audit row's ("org.…"). An unknown one stays as it is.
+const KIND_WORDS: Record<string, [string, string]> = {
+  'treasury.fund': ['ourstate.card.owrFund', 'Treasury funded an agent'],
+  'org.treasury_fund': ['ourstate.card.owrFund', 'Treasury funded an agent'],
+  'treasury.remit': ['ourstate.card.owrRemit', 'Agent remitted to treasury'],
+  'dividend.declared': ['ourstate.card.owrDividend', 'Distribution declared'],
+  'guild.settled': ['ourstate.card.owrGuild', 'Firm engagement settled'],
+  'work.commissioned': ['orgBooks.kinds.orderPaid', 'Work order paid'],
+  'org.work_order_settled': ['orgBooks.kinds.orderPaid', 'Work order paid'],
+  'org.treasury_sweep': ['orgBooks.kinds.swept', 'Treasury swept to an agent'],
+  'org.treasury_created': ['orgBooks.kinds.created', 'Treasury created'],
+}
+// a posted order is a hold, not a payment: its row says what became of the order
+const POSTED_WORDS: Record<string, [string, string]> = {
+  held: ['orgBooks.kinds.postedHeld', 'Work order posted (held)'],
+  returned: ['orgBooks.kinds.postedReturned', 'Work order posted (held, returned since)'],
+  paid: ['orgBooks.kinds.postedPaid', 'Work order posted (held, paid since)'],
+}
+
+function kindWords(row: { kind?: string | null; state?: string | null }): string {
+  const hit = row.kind === 'org.work_order_posted'
+    ? POSTED_WORDS[row.state || 'held']
+    : KIND_WORDS[row.kind || '']
+  return hit ? t(hit[0], hit[1]) : row.kind || ''
+}
+
 watch(() => props.orgId, load)
 onMounted(load)
 </script>
@@ -88,7 +114,7 @@ onMounted(load)
         <tbody>
           <tr v-for="(r, i) in rows" :key="i">
             <td>{{ fmtAt(r.at) }}</td>
-            <td class="ob-kind">{{ r.kind }}</td>
+            <td class="ob-kind">{{ kindWords(r) }}</td>
             <td class="ob-amt">{{ r.amount ?? '—' }} {{ r.currency || '' }}</td>
             <td class="ob-cp" :title="r.counterparty || ''">{{ r.counterparty ? (r.counterparty.length > 26 ? r.counterparty.slice(0, 22) + '…' : r.counterparty) : '—' }}</td>
             <td class="ob-memo">{{ r.memo || '—' }}</td>
@@ -124,7 +150,7 @@ onMounted(load)
 .ob-tbl { width: 100%; border-collapse: collapse; font-size: 0.76rem; }
 .ob-tbl th { text-align: left; font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.4; padding: 5px 10px 5px 0; }
 .ob-tbl td { padding: 5px 10px 5px 0; border-top: 1px solid rgba(255, 255, 255, 0.04); color: rgba(226, 232, 240, 0.75); }
-.ob-kind { font-family: 'IBM Plex Mono', monospace; font-size: 0.7rem; }
+.ob-kind { font-size: 0.76rem; }
 .ob-amt { font-family: 'IBM Plex Mono', monospace; white-space: nowrap; }
 .ob-cp { font-family: 'IBM Plex Mono', monospace; font-size: 0.68rem; opacity: 0.6; }
 .ob-memo { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

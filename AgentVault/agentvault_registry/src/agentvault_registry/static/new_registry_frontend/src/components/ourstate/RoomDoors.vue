@@ -29,6 +29,8 @@
         {{ t('ourstate.rooms.joinGo', 'Join') }}</button>
       <p v-if="address && !valid" class="rd-note">{{ t('ourstate.rooms.notAnAddress', 'That is not a room\'s address: it reads room:<id>@https://its.registry') }}</p>
     </form>
+    <!-- V0690 90-RM: a pasted link shows what it opens; joining is a press on that card -->
+    <RoomLinkCard v-if="pasted && mode === 'join'" :token="token" :link="pasted" @opened="linkJoined" @close="pasted = null" />
     <p v-if="note" class="rd-note" data-testid="room-note">{{ note }}</p>
     <p v-if="error" class="rd-error" data-testid="room-door-error">{{ error }}</p>
   </div>
@@ -38,7 +40,8 @@
 import { computed, ref, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import { chatApi, type RoomJoinRule } from '@/services/api/chat'
-import { joinWaitNote, parseRoomAddress, roomAddressOf } from '@/services/chat/rooms'
+import { joinWaitNote, parseRoomAddress, roomAddressOf, roomLinkFromText, type RoomLink } from '@/services/chat/rooms'
+import RoomLinkCard from '@/components/ourstate/RoomLinkCard.vue'
 import { useI18n } from '@/composables/useI18n'
 
 const props = defineProps<{ token: string; joinAddress?: string | null }>()
@@ -52,7 +55,13 @@ const address = ref('')
 const busy = ref(false)
 const error = ref('')
 const note = ref('')
-const valid = computed(() => parseRoomAddress(address.value) !== null)
+const linkIn = computed(() => roomLinkFromText(address.value))
+const pasted = ref<RoomLink | null>(null)
+const valid = computed(() => parseRoomAddress(address.value) !== null || linkIn.value !== null)
+function linkJoined(conversationId: string) {
+  pasted.value = null; address.value = ''; mode.value = ''
+  emit('opened', conversationId)
+}
 
 function toggle(m: 'open' | 'join') {
   mode.value = mode.value === m ? '' : m
@@ -76,6 +85,7 @@ async function openRoom() {
 }
 
 async function joinRoom() {
+  if (linkIn.value) { error.value = ''; note.value = ''; pasted.value = linkIn.value; return }
   busy.value = true; error.value = ''; note.value = ''
   try {
     const parsed = parseRoomAddress(address.value)

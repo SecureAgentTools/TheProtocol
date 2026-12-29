@@ -99,15 +99,20 @@ function notConfirmed(e: any): boolean {
   return e?.name === 'NotAllowedError' || e?.name === 'AbortError'
 }
 
+/** The fingerprint over this sign-in's challenge: the one proof for yes and for no. */
+async function proveWithThisDevice() {
+  // V0687 87-FP: the same function every screen uses: a device whose note names no key the registry honours looks for
+  // its own among the account's keys in this same fingerprint; with no session yet only the app's note can be used
+  const listed = detail.value.credential_ids
+  const rows = Array.isArray(listed) ? listed.map((cid: string, i: number) => ({ id: i, webauthn_credential_id: cid, webauthn_enrolled: true })) : null
+  return (await signWithThisDevice(detail.value.challenge_hash, rows ?? (authService.isAuthenticated() ? undefined : null), { noteWhenUnread: true })).assertion
+}
+
 async function approve() {
   const asked = id.value
   busy.value = true; msg.value = ''
   try {
-    // V0687 87-FP: the same function every screen uses: a device whose note names no key the registry honours looks for
-    // its own among the account's keys in this same fingerprint; with no session yet only the app's note can be used
-    const listed = detail.value.credential_ids
-    const rows = Array.isArray(listed) ? listed.map((cid: string, i: number) => ({ id: i, webauthn_credential_id: cid, webauthn_enrolled: true })) : null
-    const a = (await signWithThisDevice(detail.value.challenge_hash, rows ?? (authService.isAuthenticated() ? undefined : null), { noteWhenUnread: true })).assertion
+    const a = await proveWithThisDevice()
     // approve-direct: the assertion IS the authentication, so this works even on a device that
     // is not signed in yet. Errors are surfaced verbatim — silently swallowing a failed approval
     // is what made an approval look successful while the other device waited forever.
@@ -128,14 +133,22 @@ async function approve() {
 
 async function deny() {
   const asked = id.value
-  busy.value = true
+  busy.value = true; msg.value = ''
   try {
-    await pushLoginApi.deny(asked)
+    // V0689 89-LI: a signed-out phone refuses with the same proof it approves with, and so does one signed in as
+    // another account (the registry answers that one 404)
+    let refused = false
+    if (authService.isAuthenticated()) {
+      try { await pushLoginApi.deny(asked); refused = true }
+      catch (e: any) { if (e?.response?.status !== 404) throw e }
+    }
+    if (!refused) await pushLoginApi.denyDirect(asked, await proveWithThisDevice())
     if (asked !== id.value) return
     done.value = true; msg.value = t('pocket.approveLogin.denied', 'Sign-in denied.')
   }
   catch (e: any) {
     if (asked !== id.value) return
+    if (notConfirmed(e)) { msg.value = t('pocket.approveLogin.notConfirmed', 'Your fingerprint was not confirmed, so nothing was sent. Approve again, or deny.'); return }
     // §POCKETBRIDGE2 W1 — a failed DENY that shows nothing is the worst silence
     // on a security surface: the requester may still be let in elsewhere.
     msg.value = tp('pocket.approveLogin.denyFailed', 'Deny FAILED: {err} — the request may still be pending. Retry.',

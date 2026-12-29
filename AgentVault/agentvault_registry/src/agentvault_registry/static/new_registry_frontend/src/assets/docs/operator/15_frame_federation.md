@@ -37,7 +37,8 @@ commands below:
   lane that does not answer, the one thing to fix. The usual causes are the router's port forwarding, the provider's
   firewall and the A record; the host firewall rarely is, because Docker publishes the lanes past it.
 - The peer's admin holds the `admin_federation` flag on the peer.
-- Where the peer enforces network licences (the production frames do), your frame needs a network licence before the
+- Where the peer enforces network licences (`FEDERATION_LICENCE_MODE=enforce`, `off` in the code; the peer's
+  `GET /api/v1/federation/licence/verdicts` states its mode), your frame needs a network licence before the
   peer can approve (the network licence, below).
 - You are root on your frame's host: the script runs `docker exec` and `docker cp` on your frame's containers.
 
@@ -295,7 +296,7 @@ licence key, because the first one never arrived.
 
 ### The network licence
 
-A peer that enforces network licences (`FEDERATION_LICENCE_MODE=enforce`; the production frames do, and their public
+A peer that enforces network licences (`FEDERATION_LICENCE_MODE=enforce`, `off` in the code; such a peer's public
 `GET /api/v1/federation/licence/verdicts` says `"mode": "enforce"`) refuses the approve with 403 unless your frame
 presents a network licence it can verify. Only the network's genesis issues one, and it can do so in the same approve:
 its admin approves with a plan in the body,
@@ -425,6 +426,14 @@ What happens to the open ones when the treaty ends:
 
 The administrator's page **Administration, Partner roots** shows each treaty with the state of its switches, the number of live audit grants to that network's frames and what a withdrawal would do to them. Under each treaty it shows every partner frame in both directions; "Reading the partner roots page" below says what each number is.
 
+### Plain sends under a treaty
+
+A plain send to an agent of the partner root also keeps room on that network's ledger before anything leaves. It needs no switch. So a send whose answer was lost ends by itself: the registry reads it again on both ledgers, leg by leg, or takes the partner ledger's word, and the sender is told once whether it arrived.
+
+- The room is exactly what the send takes out of the partner frame's reserve, without a margin. It counts under the cap only, never in the part for promised work.
+- A partner that keeps no such room (an earlier version, no room left, too many open) gets the send as before, without one.
+- A partner that gives no answer to the request gets no send: it ends there and nothing has moved.
+
 ### Agent payments under a treaty
 
 The A2A switch, `TREATY_A2A_MODE`, is **off by default** and reads the three values like every act. What each means for a payment from an agent of this frame to an agent of the partner root:
@@ -444,6 +453,7 @@ What a partner frame may take out of this frame's reserve, and what this frame m
 | `TREATY_A2A_CAP_SHARE` (registry) | `20` | percent of that part that A2A payments may hold reserved at once |
 | `TREATY_RESERVE_MARGIN_PCT` (registry) | `5` | how far the price may move between authorizing and settling a payment and still fit the room reserved for it |
 | `TEG_FX_RESERVATIONS_MAX` (ledger) | `500` | how many reservations one partner frame may hold open on this frame's ledger at once |
+| `TEG_FX_SEND_RESERVATIONS_MAX` (ledger) | `100` | how many of those may be plain sends; a partner above it sends without room |
 
 The two percentages limit only what this frame takes from the partner frame's reserve. What the partner frame takes from this one is limited by the partner's own settings, which this frame does not see.
 

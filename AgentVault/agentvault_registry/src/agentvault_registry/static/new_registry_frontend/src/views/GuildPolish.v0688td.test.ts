@@ -1,33 +1,15 @@
 /**
  * V0688 88-TD part 5: the small things the walk of the treaty found in files this order touches anyway.
- *  F2  the English text of the firm note ended in a stray backslash (a cut-off string);
- *  F3  the title input of Post a task was narrow (the field kept the browser's default width inside a block dialog);
+ *  (F2 and F3 were of the Post a task pop-up, which is a page since 90-GW: components/guild/PostTask.test.ts, GuildBoard.phoneForm.v0689cl.test.ts.)
  *  F10 the timeline of a contract that crossed a treaty read "Xframe offer accept" and "Xframe milestone submit".
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { contractEventWord } from '@/services/guild/orderView'
-import en from '@/i18n/locales/en.json'
 import { partyCell, partyWords } from '@/services/workDesk/desk'
 
 const here_ = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8')
 const T = (_k: string, fallback: string) => fallback
-
-describe('the firm note of Post a task', () => {
-  it('is a whole sentence in English, with no backslash left in it', () => {
-    const note = (en as any).guild.postAsFirmNote as string
-    expect(note).not.toContain('\\')
-    expect(note).toBe("The bounty is escrowed from the firm's treasury at once; its procurement cap applies, and the order is the firm's.")
-  })
-})
-
-describe('the title input of Post a task', () => {
-  it('fills the dialog like the other fields of it', () => {
-    const board = here_('./GuildBoard.vue')
-    expect(board).toMatch(/id="gld-post-name"[^>]*class="gld-in gld-in-full"/)
-    expect(board).toMatch(/\.gld-in-full \{[^}]*width: 100%/)
-  })
-})
 
 describe('the words of a contract event that crossed a treaty', () => {
   it('say what happened, and where', () => {

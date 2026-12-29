@@ -3,6 +3,8 @@
 import { describe, expect, it } from 'vitest'
 import { REJECT_REASON_MAX, rejectReasonReady, verifyFeedback } from './rejectReason'
 import board from '../../views/GuildBoard.vue?raw'
+import orderActs from '../../components/workDesk/OrderActs.vue?raw'
+import acceptActs from '../../components/guild/AcceptActs.vue?raw'
 
 describe('rejectReason', () => {
   it('a rejection needs words, within what the registry takes', () => {
@@ -20,13 +22,17 @@ describe('rejectReason', () => {
   })
 })
 
-describe('GuildBoard', () => {
+describe('the block that accepts or rejects', () => {
   it('sends the reason with the verify call', () => {
-    expect(board).toMatch(/guildApi\.verify\([^)]*verifyFeedback\(/)
+    expect(orderActs).toMatch(/guildApi\.verify\([^)]*verifyFeedback\(/)
   })
 
   it('asks before it sends: the reject press opens the reason, and the send waits for words', () => {
-    expect(board).toContain('data-testid="gld-reject-reason"')
-    expect(board).toMatch(/:disabled="[^"]*!rejectReasonReady\(rejectReason\)/)
+    expect(acceptActs).toContain('-reject-reason`')
+    expect(acceptActs).toMatch(/:disabled="[^"]*!rejectReasonReady\(reason\)/)
+  })
+
+  it('is what the guild board shows', () => {
+    expect(board).toContain('<OrderActs ')
   })
 })

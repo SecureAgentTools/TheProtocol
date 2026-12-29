@@ -36,6 +36,9 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     'theprotocol_adminCommonsWriteOffAward': {
         'reason': {"maxLength": 240, "minLength": 5},
     },
+    'theprotocol_approveContractCompletion': {
+        'delivery': {"maximum": 1000},
+    },
     'theprotocol_authRecoverAccount': {
         'email': {"format": "email"},
     },
@@ -180,6 +183,9 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     'theprotocol_getCanaryResults': {
         'limit': {"maximum": 500, "minimum": 1},
     },
+    'theprotocol_getChatInbox': {
+        'room': {"maxLength": 36},
+    },
     'theprotocol_getGovernanceProposals': {
         'limit': {"maximum": 200, "minimum": 1},
     },
@@ -216,7 +222,6 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     },
     'theprotocol_guildVerify': {
         'feedback': {"maxLength": 2000},
-        'stars': {"maximum": 5, "minimum": 1},
     },
     'theprotocol_instantiateContractTemplate': {
         'provider_did': {"maxLength": 120},
@@ -286,10 +291,14 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'reason': {"maxLength": 500, "minLength": 1},
     },
     'theprotocol_rejectContractMilestone': {
+        'delivery': {"maximum": 1000},
         'reason': {"maxLength": 500},
     },
     'theprotocol_rejectFunding': {
         'reason': {"maxLength": 1000, "minLength": 1},
+    },
+    'theprotocol_releaseContractMilestone': {
+        'delivery': {"maximum": 1000},
     },
     'theprotocol_releaseFundsHold': {
         'act_id': {"pattern": "^[A-Za-z0-9_.:-]+$"},
@@ -341,6 +350,15 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'kind': {"maxLength": 24},
         'title': {"maxLength": 200, "minLength": 3},
     },
+    'theprotocol_submitContractMilestone': {
+        'delivery': {"maximum": 1000},
+    },
+    'theprotocol_submitContractWork': {
+        'delivery': {"maximum": 1000},
+    },
+    'theprotocol_submitContractWorkFederated': {
+        'delivery': {"maximum": 1000},
+    },
     'theprotocol_submitDispute': {
         'defendant_did': {"maxLength": 120},
     },
@@ -349,9 +367,6 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'subject': {"maxLength": 200, "minLength": 1},
     },
     'theprotocol_supportCloseTicket': {
-        'message': {"minLength": 1},
-    },
-    'theprotocol_supportReplyTicket': {
         'message': {"minLength": 1},
     },
     'theprotocol_suspendAgent': {

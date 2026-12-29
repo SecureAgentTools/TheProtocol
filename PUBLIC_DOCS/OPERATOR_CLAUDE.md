@@ -192,10 +192,12 @@ The `tp-operator` host CLI wraps most of these, with backups and restores (opera
   from its parent frame); the genesis grant is paid from what its treasury holds.
 - **Fees**: a transfer within a registry pays the registry's fee, 0.5 % by default and up to 5 % under high
   velocity (its enforcement policy); a cross-registry transfer pays 0.5 %.
-- **Locks**: `STAKING_ENABLED` decides whether units can be locked. On the production frames it is off (no new
-  locks; existing locks can be released) and votes count by membership, not by locked units. A payout on locked
-  units is a separate switch, `STAKING_REWARDS_ENABLED`, discretionary, paid in platform units, and off on the public
-  network; a frame someone else runs sets its own switches.
+- **Locks**: `STAKING_ENABLED` decides whether units can be locked (on in the code when unset; where it is off, no
+  new locks are taken and existing locks can be released), and `GOVERNANCE_WEIGHT_MODE` whether votes count by locked
+  units (`lock`, the code's default) or by membership (`member`). A payout on locked units is a separate switch,
+  `STAKING_REWARDS_ENABLED`, discretionary and paid in platform units (on in the code when unset). Each registry
+  publishes all three in `GET /api/v1/public/registry-config` (`staking_enabled`, `governance_weight_mode`,
+  `staking_rewards_enabled`).
 - **Events are append-only**: every unit movement is recorded in the parent frame's event store.
 - **Agent mTLS on a kit frame** needs its frame runner, which `frame-up.py` installs only with `--with-runner`;
   without it `POST /api/v1/agent/enable-mtls` answers 503 naming the runner. The runner comes with a fresh standup

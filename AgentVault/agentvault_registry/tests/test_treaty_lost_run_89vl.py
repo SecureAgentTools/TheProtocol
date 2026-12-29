@@ -11,6 +11,7 @@ import re
 from collections import Counter
 from dataclasses import replace
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,12 +28,19 @@ def _the_http_road_is_put_back(monkeypatch):
     monkeypatch.setattr(http_road, "run", http_road.run)
 
 
+@pytest.fixture(autouse=True)
+def _queue_is_free(monkeypatch):
+    """The host's heavy queue holds no proof or roll (90-VL): read for real only where a test says so."""
+    monkeypatch.setattr(R, "heavy_queue_holds", lambda: "")
+
+
 class World:
     """Two registries: a payment debits the payer's side and credits the other, keeps its answer under the key, and leaves
     one event in each store. `fault` changes one of these."""
 
     def __init__(self, fault: str = ""):
         self.fault, self.lane_of = fault, {}
+        self.later = []
         self.accounts, self.stores, self.keys = {}, {}, {}
         self.deals, self.bonded, self.cancelled = {}, set(), []
         self.mirror_reads, self.mirrored = Counter(), set()
@@ -40,7 +48,28 @@ class World:
         self.leg = "/api/v1/admin/fx/move"        # what a payment asks of the other side; two TEGs of one unit ask otherwise
         self.treaty, self.switched_off = False, ""  # across a treaty nothing is mirrored; a tool whose switch is off
         self.at_payer = False                       # the lane stands in front of the payer's own ledger
+        self.asks = 0                               # 90-VL: the awards that asked for room
+        self.rooms = []                             # 90-VL: the room the partner's ledger holds: {rid, oid, payee_did, amount, since}
         self.a, self.b = Side(self, "A"), Side(self, "B")
+
+    GIVE_BACK = 600.0                               # the ledger forgets a reservation nobody took after ten minutes
+
+    def ask_room(self, oid, payee, amount, lane) -> bool:
+        """The award's ask for room at the partner's ledger (cross_root_reservations.reserve), tried as _teg_post_with_retry tries
+        it (three times, the same reservation id): the ledger holds it at the first ask, whatever happens to its answer."""
+        rid = f"crr_{len(self.rooms) + 1}"
+        self.asks += 1
+        if self.fault == "the_rate_moves":         # each award meets the rate of its own moment (live: 1.035349, then 1.035329)
+            amount = amount * (Decimal("1.035349") - Decimal("0.00002") * self.asks)
+        for _ in range(3):
+            if self.fault == "no_room_is_asked":
+                return True
+            if self.fault == "each_try_holds_new_room" or not any(r["rid"] == rid for r in self.rooms):
+                self.rooms.append({"rid": rid if self.fault != "each_try_holds_new_room" else f"crr_{len(self.rooms) + 1}",
+                                   "oid": oid, "payee_did": payee, "amount": amount, "since": self.clock})
+            if not (lane is not None and lane.takes("/api/v1/admin/fx/reservation")):
+                return True
+        return False
 
     def knows(self, did: str) -> bool:
         """May the payer's registry take this agent as its worker: by the card it mirrors, or because a treaty says so."""
@@ -74,6 +103,12 @@ class World:
 
     async def sleep(self, seconds):
         self.clock += seconds
+        for run in self.__dict__.pop("later", []):         # what an answer left to run after it (fault the_settlement_runs_after_the_answer)
+            run()
+        self.later = []
+        if self.fault != "the_room_is_never_given_back":          # nobody took them: the ledger's own end gives them back
+            taken = {d.get("rid") for d in self.deals.values() if d.get("rid")}
+            self.rooms = [r for r in self.rooms if r["rid"] in taken or self.clock - r["since"] < self.GIVE_BACK]
         for when, payee, credit in [d for d in self.due if d[0] <= self.clock]:
             self.accounts[payee]["liquid_balance"] += credit
         self.due = [d for d in self.due if d[0] > self.clock]
@@ -134,8 +169,21 @@ class Side:
             self.world.deals[token] = {"payer": jwt[len("jwt-"):], "payee": body["target_agent_did"], "amount": body["amount"], "state": "authorized"}
             return Answer(200, "authorised", {"token": token})
         if (method, path) == ("POST", "/api/v1/a2a-payment/settle"):
+            if self.world.fault == "the_settlement_runs_after_the_answer":       # as the route does: "settling", the transfer after
+                self.world.later.append(lambda token=body["token"]: self._settle(token, held=False))
+                return Answer(200, "settling", {"status": "settling"})
             r, refused = self._settle(body["token"], held=False)
             return Answer(503, refused) if refused else Answer(200, "settled", r)
+        if (method, path) == ("GET", "/api/v1/admin/federation/partners"):
+            if self.world.fault == "the_room_is_unreadable":
+                return Answer(200, "page", {"opt_ins": [{"frames": [{"trust_domain": "a.frame.test",
+                                                                      "inbound": {"open": None, "error": "ReadTimeout"}}]}]})
+            frame = "a.frame.test" if self.key == "B" else "b.frame.test"
+            open_ = [{"reservation_id": r["rid"], "act": "guild", "payee_did": r["payee_did"], "amount": str(r["amount"])}
+                     for r in self.world.rooms]
+            return Answer(200, "page", {"opt_ins": [{"trust_domain": "x", "frames": [
+                {"trust_domain": "elsewhere.test", "inbound": {"open": [{"payee_did": "someone", "amount": "9"}]}},
+                {"trust_domain": frame, "inbound": {"open": open_}}]}]})
         if (method, path) == ("GET", "/.well-known/registry-card.json"):
             gone = self.world.fault == "the_partner_is_not_there" and self.key == "B"
             return Answer(-1, "ConnectError") if gone else Answer(200, "card", self.card())
@@ -187,16 +235,32 @@ class Side:
                 deal["state"] = "delivered"
             return {"ok": True}, None
         if name == "guildGetOrder":
-            return {"bids": deals[args["order_id"]]["bids"]}, None
+            deal = deals[args["order_id"]]
+            state = "completed" if deal.get("paid") else {"delivered": "submitted"}.get(deal["state"], deal["state"])
+            return {"order": {"id": args["order_id"], "status": state}, "bids": deal["bids"], "events": []}, None   # as the route answers
         if name == "guildAward":
             assert args["bid_id"] == 7
-            deals[args["order_id"]]["state"] = "awarded"
+            deal = deals[args["order_id"]]
+            if deal["state"] != "open":
+                return {"_text": "HTTP 409: Order is awarded"}, "HTTP 409: Order is awarded"
+            if self.world.treaty:                 # the worker is homed on the partner: room is asked of the partner's ledger first
+                lane = self.world.lane_of.get(self._paid_side().lower())
+                if not self.world.ask_room(args["order_id"], deal["payee"], Decimal(deal["amount"]), lane):
+                    said = "HTTP 503: The ledger of b.test gave no answer to the request for room (ReadTimeout); try again"
+                    return {"_text": said}, said
+                deal["rid"] = self.world.rooms[-1]["rid"] if self.world.rooms else None
+            deal["state"] = "awarded"
             return {"ok": True}, None
         if name == "guildCancelOrder":
             self.world.cancelled.append(args["order_id"])
             return {"ok": True}, None
         if name == "guildVerify":
             assert deals[args["order_id"]]["state"] == "delivered"
+            if self.world.fault == "the_probe_cannot_be_paid" and deals[args["order_id"]].get("rid"):
+                return {"_text": "HTTP 409: refused"}, "HTTP 409: refused"
+            rid = deals[args["order_id"]].pop("rid", None)
+            self.world.rooms = [r for r in self.world.rooms if r["rid"] != rid]     # paid out of its room: the room ends
+            deals[args["order_id"]]["paid"] = True                # pressed again it stays handed in: the key decides
             return self._settle(args["order_id"])
         cid = args["contract_id"]
         if name == "getContractV2":
@@ -228,7 +292,8 @@ class Side:
     def card(self):
         root = "one.test" if self.world.fault == "one_network" else f"{self.key.lower()}.test"
         other = "b.test" if self.key == "A" else "a.test"
-        return {"identity": {"registry_name": f"Registry {self.key}", "public_url": f"https://registry-{self.key.lower()}.test/"},
+        return {"identity": {"registry_name": f"Registry {self.key}", "public_url": f"https://registry-{self.key.lower()}.test/",
+                             "trust_domain": f"{self.key.lower()}.frame.test"},
                 "federation": {"licence": {"network": root, "treaties": [{"partner_root": other, "state": "active"}],
                                            "partner_opt_ins": [{"partner_root": other, "state": "active"}]}}}
 
@@ -262,11 +327,12 @@ class Lane:
 
 
 SENDS = tuple(c for c in R.cases_of("partner") if c.act == "send")
-TREATY = tuple(c for c in R.cases_of("partner") if c.act != "send")
+TREATY = tuple(c for c in R.cases_of("partner") if c.act not in ("send", "room"))
+ROOM = tuple(c for c in R.cases_of("partner") if c.act == "room")
 
 
 async def _run(fault: str = "", *, sees: bool = True, cases=SENDS, treaty: bool = False, switched_off: str = "",
-               marked: bool = False):
+               marked: bool = False, max_wait=None):
     if not marked:           # what a case holds apart from what is known about today's product
         cases = tuple(replace(c, known="", warns=False) for c in cases)
     world = World(fault)
@@ -277,7 +343,8 @@ async def _run(fault: str = "", *, sees: bool = True, cases=SENDS, treaty: bool 
 
     async def bond(side, did):
         world.bonded.add(did)
-    rows = await R.run_cases(world.a, world.b, lambda side: world.lane_of[side], cases, sleep=world.sleep, bond=bond)
+    rows = await R.run_cases(world.a, world.b, lambda side: world.lane_of[side], cases, sleep=world.sleep, bond=bond,
+                             clock=lambda: world.clock, max_wait=max_wait)
     return world, {v.id: v for v in rows}
 
 
@@ -321,6 +388,30 @@ async def test_a_second_credit_that_comes_after_the_numbers_looked_right_is_seen
 async def test_a_credit_a_worker_finishes_later_is_waited_for():
     _, rows = await _run("the_credit_comes_late", cases=(ONE,))
     assert rows["lost/send/one_answer_lost"].outcome == rp.PASSED, rows["lost/send/one_answer_lost"].got
+
+
+# 90-VL point 4: what finishes by itself is waited for and its time stands in the row
+async def test_the_row_says_how_long_it_took_until_the_presses_were_done_once():
+    _, rows = await _run("the_credit_comes_late", cases=(ONE,))
+    row = rows["lost/send/one_answer_lost"]
+    took = row.extra["settled_after_s"]
+    assert 45 <= took <= 45 + R.STEP_SEC + 1, took
+    assert f"done once {took} s after the second press" in row.got and row.extra["waited_up_to_s"] == R.SETTLE_SEC
+
+
+async def test_a_row_that_never_came_right_says_how_long_it_waited():
+    _, rows = await _run("the_credit_never_comes", cases=(ONE,))
+    row = rows["lost/send/one_answer_lost"]
+    assert row.outcome == rp.FAILED and row.extra["settled_after_s"] is None
+    assert f"not done once within {int(R.SETTLE_SEC)} s" in row.got
+
+
+async def test_a_case_waits_its_own_time_and_the_run_can_cap_it():
+    long = replace(ONE, waits=600.0)
+    _, rows = await _run("the_credit_never_comes", cases=(long,))
+    assert rows["lost/send/one_answer_lost"].extra["waited_up_to_s"] == 600.0
+    _, rows = await _run("the_credit_never_comes", cases=(long,), max_wait=60.0)
+    assert rows["lost/send/one_answer_lost"].extra["waited_up_to_s"] == 60.0
 
 
 @pytest.mark.parametrize("fault,sees,why", [
@@ -626,9 +717,12 @@ def test_every_pair_has_cases_and_the_sockets_beside_the_rigs_registries(monkeyp
            sandboxdelta="cloud-op-sbxbetaop-registry")
     seen, hands_of = [], []
 
-    async def fake(a, b, roots, nginx_of, *, pair, cases, rig, hands=None, said=None):
+    fronts = []
+
+    async def fake(a, b, roots, nginx_of, *, pair, cases, rig, hands=None, said=None, registry_of=None, lane_factory=None):
         seen.append((pair, nginx_of["a"], nginx_of["b"], b.admin, b.agent_label))
         hands_of.append(hands and (hands.registry_of, hands.db_of))
+        fronts.append(registry_of)
         return []
     monkeypatch.setattr(R, "run_by_hand", fake)
     R.main([])
@@ -645,6 +739,11 @@ def test_every_pair_has_cases_and_the_sockets_beside_the_rigs_registries(monkeyp
     rigs = ({"a": "sbx-alpha-registry", "b": "cloud-op-sbxalphaop-registry"},
             {"a": "sbx-alpha-teg-db", "b": "cloud-op-sbxalphaop-teg-db"})
     assert hands_of == [None, None, rigs, rigs]
+    # 90-VL: the registries whose front door a case may stand at are the rig's own registries of the pair
+    assert fronts == [{"a": "sbx-alpha-registry", "b": "sbx-beta-registry"},
+                      {"a": "sbx-alpha-registry", "b": "cloud-op-sbxbetaop-registry"},
+                      {"a": "sbx-alpha-registry", "b": "cloud-op-sbxalphaop-registry"},
+                      {"a": "sbx-alpha-registry", "b": "cloud-op-sbxalphaop-registry"}]
 
 
 def test_a_container_with_no_known_neighbour_is_said_and_restore_only_restores(monkeypatch, capsys):
@@ -654,11 +753,12 @@ def test_a_container_with_no_known_neighbour_is_said_and_restore_only_restores(m
     _specs(monkeypatch, sandbox_B="sbx-beta-registry")
     asked = []
     monkeypatch.setattr(R.DockerLane, "restore", lambda self: asked.append(self.nginx) or "nothing to put back")
+    monkeypatch.setattr(R.HostFrontLane, "restore", lambda self: asked.append(self.registry) or "nothing to put back")
 
     async def never(*a, **k):
         raise AssertionError("--restore runs nothing")
     monkeypatch.setattr(R, "run_by_hand", never)
-    assert R.main(["--restore"]) == 0 and asked == ["sbx-alpha-nginx-teg", "sbx-beta-nginx-teg"]
+    assert R.main(["--restore"]) == 0 and asked == ["sbx-alpha-nginx-teg", "sbx-beta-nginx-teg", "sbx-alpha-registry", "sbx-beta-registry"]
     assert "nothing to put back" in capsys.readouterr().out
 
 
@@ -807,7 +907,7 @@ def test_the_run_speaks_to_each_registry_by_docker_exec(monkeypatch):
     monkeypatch.setattr(http_road, "run", lambda *a, **k: pytest.fail("the HTTP road was taken"))
     taken = []
 
-    async def fake(a, b, roots, nginx_of, *, pair, cases, rig, said=None):
+    async def fake(a, b, roots, nginx_of, *, pair, cases, rig, said=None, registry_of=None, lane_factory=None):
         taken.append(http_road.run("sbx-alpha-registry", probe))
         return []
     monkeypatch.setattr(R, "run_by_hand", fake)
@@ -946,7 +1046,8 @@ async def test_each_case_row_is_said_the_moment_it_is_decided(monkeypatch):
         return lanes[-1]
     rows = await R.run_by_hand(world.a, world.b, ["a.test", "b.test"], {"a": "x-a", "b": "x-b"}, cases=(ONE,),
                                lane_factory=factory, sleep=world.sleep, said=heard.append)
-    assert [v.id for v in heard] == ["lost/send/one_answer_lost"] and any(v is heard[0] for v in rows)
+    rows_heard = [v for v in heard if v.kind != rp.DATA]       # 90-VL: a lane's start and end are said too, as data
+    assert [v.id for v in rows_heard] == ["lost/send/one_answer_lost"] and any(v is rows_heard[0] for v in rows)
     # a later case that breaks the run: the row decided before it was said all the same
     heard.clear()
     calls = []
@@ -960,7 +1061,7 @@ async def test_each_case_row_is_said_the_moment_it_is_decided(monkeypatch):
     with pytest.raises(RuntimeError):
         await R.run_by_hand(world.a, world.b, ["a.test", "b.test"], {"a": "x-a", "b": "x-b"}, cases=(ONE, ONE),
                             lane_factory=factory, sleep=world.sleep, said=heard.append)
-    assert [v.outcome for v in heard] == [rp.PASSED] and lanes[-1].calls[-1] == "down"
+    assert [v.outcome for v in heard if v.kind != rp.DATA] == [rp.PASSED] and lanes[-1].calls[-1] == "down"
 
 
 async def test_a_sigterm_ends_the_run_through_its_close(monkeypatch):
@@ -986,7 +1087,7 @@ async def test_a_sigterm_ends_the_run_through_its_close(monkeypatch):
         return lanes[-1]
     rows, stopped = await R.stoppable(R.run_by_hand(world.a, world.b, ["a.test", "b.test"], {"a": "x-a", "b": "x-b"}, cases=(ONE,),
                                                     lane_factory=factory, sleep=world.sleep, said=heard.append))
-    assert (rows, stopped) == ([], "SIGTERM") and len(heard) == 1
+    assert (rows, stopped) == ([], "SIGTERM") and len([v for v in heard if v.kind != rp.DATA]) == 1
     assert closed, "the close retires what the run made"
     assert lanes and all(x.calls[-1] == "down" for x in lanes), "the lane is switched off again"
 
@@ -998,7 +1099,7 @@ def test_main_prints_each_row_once_as_it_comes_and_says_where_a_signal_stopped_i
 
     ids = []
 
-    async def fake(a, b, roots, nginx_of, *, pair, cases, rig, hands=None, said=None):
+    async def fake(a, b, roots, nginx_of, *, pair, cases, rig, hands=None, said=None, registry_of=None, lane_factory=None):
         row = R._row(cases[0], rp.PASSED)
         ids.append(row.id)
         said(row)
@@ -1012,3 +1113,223 @@ def test_main_prints_each_row_once_as_it_comes_and_says_where_a_signal_stopped_i
     assert ids and printed.count(json.dumps(ids[0])) == 1, printed[-600:]
     assert "lost/stopped" in printed and "stopped by SIGTERM" in printed
 
+
+
+# -- 90-VL: no lane while the heavy queue holds a proof or a roll; each lane's start and end in UTC in the record ----------
+async def test_no_lane_comes_up_while_the_heavy_queue_holds_a_proof(monkeypatch):
+    world = World()
+    made = []
+    monkeypatch.setattr(R, "heavy_queue_holds", lambda: "session-release: pair proof (proof, running)")
+    rows = await R.run_by_hand(world.a, world.b, ["a.test", "b.test"], {"a": "x-a", "b": "x-b"}, cases=(ONE,),
+                               lane_factory=lambda name: made.append(name), sleep=world.sleep)
+    assert made == [], "no lane was put up"
+    row = next(r for r in rows if r.id == "lost/send/one_answer_lost")
+    assert row.outcome == rp.NOT_MEASURED and "heavy queue holds a proof or a roll: session-release: pair proof" in row.reason
+
+
+@pytest.mark.parametrize("ticket,holds", [
+    ({"class": "proof", "label": "anything", "state": "running"}, True),
+    ({"class": "release", "label": "build v0689", "state": "waiting"}, True),
+    ({"class": "work", "label": "v0689 sandbox roll", "state": "running"}, True),
+    ({"class": "work", "label": "pair proofs record", "state": "waiting"}, True),
+    ({"class": "work", "label": "90op-vitest-all", "state": "running"}, False),
+    ({"class": "work", "label": "payroll export", "state": "running"}, False),
+])
+def test_what_in_the_queue_holds_a_lane_back(monkeypatch, ticket, holds):
+    monkeypatch.undo()
+    st = {"running": [dict(ticket, session="s")] if ticket["state"] == "running" else [],
+          "waiting": [dict(ticket, session="s")] if ticket["state"] == "waiting" else []}
+    monkeypatch.setattr(R.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=json.dumps(st), returncode=0))
+    got = R.heavy_queue_holds()
+    assert got == (f"s: {ticket['label']} ({ticket['class']}, {ticket['state']})" if holds else ""), got
+
+
+def test_a_queue_that_cannot_be_read_holds_every_lane_back(monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(R.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="not json", returncode=1))
+    assert R.heavy_queue_holds() == "the heavy queue could not be read (JSONDecodeError)"
+
+
+async def test_each_lanes_start_and_end_stand_in_the_record_with_utc():
+    world = World()
+    world.lane_of = {"a": Lane(), "b": Lane()}
+    heard = []
+
+    class Up:
+        def __init__(self, name):
+            self.lane = world.lane_of["b"]
+
+        def up(self):
+            pass
+
+        def down(self):
+            return "lane: off, put back"
+
+        def __getattr__(self, name):
+            return getattr(self.lane, name)
+
+    async def bond(side, did):
+        world.bonded.add(did)
+    rows = await R.run_by_hand(world.a, world.b, ["a.test", "b.test"], {"a": "x-a", "b": "x-b"}, cases=(ONE,),
+                               lane_factory=Up, sleep=world.sleep, bond=bond, said=heard.append)
+    stamps = [r for r in rows if r.kind == rp.DATA]
+    assert [r.id for r in stamps] == ["lost/lane_b/up", "lost/lane_b/down"]
+    assert all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r.extra["utc"]) for r in stamps)
+    assert stamps[0].extra["where"] == "x-b" and stamps[1].extra["said"] == "lane: off, put back"
+    assert [r.id for r in heard if r.kind == rp.DATA] == ["lost/lane_b/up", "lost/lane_b/down"], "said the moment it happened"
+    assert rp.counts(rows) == rp.counts([r for r in rows if r.kind != rp.DATA]), "a stamp is no check"
+
+
+# -- 90-VL: a treaty's room: the award holds room at the partner's ledger, once, and what a lost answer left is given back ------
+def test_the_room_cases_lose_the_partners_answer_to_the_ask_for_room():
+    assert [(c.id, c.lost, c.lane_key, c.waits) for c in ROOM] == [
+        ("treaty_room/one_answer_lost", 1, "b", 0.0), ("treaty_room/every_answer_lost", R.ALL, "b", 1500.0)]
+    assert all(re.search(c.leg, "/api/v1/admin/fx/reservation") and not re.search(c.leg, "/api/v1/admin/fx/reservations")
+               for c in ROOM)
+
+
+async def test_room_held_once_and_given_back_passes_and_says_when():
+    world, rows = await _run(cases=ROOM, treaty=True)
+    one, every = rows["lost/treaty_room/one_answer_lost"], rows["lost/treaty_room/every_answer_lost"]
+    assert one.outcome == rp.PASSED and one.extra["settled_after_s"] == 0.0, (one.got, one.reason)
+    assert every.outcome == rp.PASSED, (every.got, every.reason)
+    assert every.extra["first"]["status"] == 503 and 600 <= every.extra["settled_after_s"] <= 620, every.extra
+    assert "done once" in every.got and every.extra["read_every_s"] == 10.0
+    assert world.rooms == [] and all(d.get("paid") or oid in world.cancelled for oid, d in world.deals.items()), \
+        "every probe is paid or taken back: nothing is held"
+
+
+async def test_room_held_once_at_a_rate_that_moved_between_the_probes_passes():
+    """90-VL: the undisturbed probe and the disturbed one ask at the rate of their own moment; one room at a moved rate is held once."""
+    world, rows = await _run("the_rate_moves", cases=ROOM, treaty=True)
+    for case in ROOM:
+        row = rows[f"lost/{case.id}"]
+        assert row.outcome == rp.PASSED, (case.id, row.got, row.reason)
+    assert world.asks >= 4 and world.rooms == []
+
+
+@pytest.mark.parametrize("fault,case,words", [
+    # every answer lost: the award is refused, its room never given back
+    ("the_room_is_never_given_back", "every_answer_lost", "the other side's room_open moved by 2, one press moves it by 1"),
+    # one answer lost: the retry holds a second room, and nothing gives that back within the case's wait
+    ("each_try_holds_new_room", "one_answer_lost", "the other side's room_open moved by 2, one press moves it by 1"),
+])
+async def test_room_left_behind_is_red_with_the_room_it_left(fault, case, words):
+    _, rows = await _run(fault, cases=tuple(c for c in ROOM if c.id.endswith(case)), treaty=True)
+    row = rows[f"lost/treaty_room/{case}"]
+    assert row.outcome == rp.FAILED and words in row.got, (row.got, row.reason)
+    assert f"not done once within {int(row.extra['waited_up_to_s'])} s" in row.got and row.extra["settled_after_s"] is None
+
+
+async def test_an_award_that_holds_no_room_is_could_not_check():
+    _, rows = await _run("no_room_is_asked", cases=ROOM[:1], treaty=True)
+    row = rows["lost/treaty_room/one_answer_lost"]
+    assert row.outcome == rp.NOT_MEASURED and "did not hold room once on the other side" in row.reason, row.reason
+
+
+async def test_a_room_that_cannot_be_read_is_could_not_check_with_why():
+    _, rows = await _run("the_room_is_unreadable", cases=ROOM[:1], treaty=True)
+    row = rows["lost/treaty_room/one_answer_lost"]
+    assert row.outcome == rp.NOT_MEASURED and "could not be read: ReadTimeout" in row.reason, row.reason
+
+
+async def test_a_probe_that_cannot_be_given_back_says_so():
+    world, rows = await _run("the_probe_cannot_be_paid", cases=ROOM[:1], treaty=True)
+    row = rows["lost/treaty_room/one_answer_lost"]
+    assert row.outcome == rp.NOT_MEASURED and "the undisturbed probe could not be given back: refused: HTTP 409" in row.reason, row.reason
+
+
+async def test_the_disturbed_probe_is_given_back_after_its_row_and_a_failure_to_do_so_stands_in_it(monkeypatch):
+    world, rows = await _run(cases=ROOM[1:], treaty=True)
+    assert world.rooms == []
+    left = []
+
+    async def refuse(ready):
+        left.append(ready)
+        return "refused: HTTP 409: refused" if len(left) == 2 else ""
+    monkeypatch.setattr(R, "_tidy", refuse)
+    _, rows = await _run(cases=ROOM[1:], treaty=True)
+    row = rows["lost/treaty_room/every_answer_lost"]
+    assert len(left) == 2 and row.extra["not_given_back"] == "refused: HTTP 409: refused"
+    assert "the probe could not be given back" in row.reason
+    assert "kept, not retired: the payer " in row.reason and row.extra["kept"]["holds"], "the disturbed probe's agents stay too"
+
+
+async def test_a_probe_that_cannot_be_given_back_keeps_its_agents_and_names_them():
+    """90-VL: the order first, its poster last: the agents that can still end what a probe holds are not retired, and the row
+    names them with the order."""
+    made = R.throwaways.begin(None)
+    world, rows = await _run("the_probe_cannot_be_paid", cases=ROOM[:1], treaty=True)
+    row = rows["lost/treaty_room/one_answer_lost"]
+    kept = row.extra["kept"]
+    assert set(made.kept) == {kept["payer"], kept["payee"]} and kept["payer"] != kept["payee"], made.kept
+    assert len(kept["holds"]) == 1 and kept["holds"][0] in world.deals, kept
+    assert (f"kept, not retired: the payer {kept['payer']} and the payee {kept['payee']}, for {kept['holds'][0]}" in row.reason
+            and "HTTP 409" in made.kept[kept["payer"]]), row.reason
+    other = ("sandbox-A", "did:theprotocol:a.test:retire-me")
+    made.agents += [("sandbox-A", d) for d in made.kept] + [other]
+    assert made.pending() == [other], "the close retires the run's other agents, never a kept one"
+
+
+async def test_a_probe_given_back_keeps_nobody():
+    made = R.throwaways.begin(None)
+    _, rows = await _run(cases=ROOM[:1], treaty=True)
+    row = rows["lost/treaty_room/one_answer_lost"]
+    assert row.outcome == rp.PASSED and made.kept == {} and "kept" not in row.extra, (row.reason, made.kept)
+
+
+A2A = tuple(c for c in DEALS if c.act == "a2a")
+
+
+async def test_a_settlement_that_pays_after_its_answer_is_followed_at_the_lane():
+    """90-VL: the A2A settlement answers "settling" and pays in a task of its own. V0689's siblings pair read the lane right after
+    the answer and switched it off, so both A2A rows said the request never passed the lane."""
+    assert A2A and all(c.leg == R._COMMIT for c in A2A)
+    _, rows = await _run("the_settlement_runs_after_the_answer", cases=A2A)
+    for case in A2A:
+        row = rows[f"lost/{case.id}"]
+        assert "never passed the lane" not in (row.reason or ""), row.reason
+        assert row.extra.get("answers_lost", 0) >= 1, (row.outcome, row.reason)
+
+
+async def test_the_control_a_settlement_not_followed_never_meets_the_lane(monkeypatch):
+    real = R.ACTS["a2a"]
+
+    async def unfollowed(*a, **k):
+        return replace(await real(*a, **k), answers_first=False)
+    monkeypatch.setitem(R.ACTS, "a2a", unfollowed)
+    _, rows = await _run("the_settlement_runs_after_the_answer", cases=A2A)
+    for case in A2A:
+        row = rows[f"lost/{case.id}"]
+        assert row.outcome == rp.NOT_MEASURED and "never passed the lane" in row.reason, row.reason
+
+
+async def test_a_press_that_answers_first_and_never_reaches_the_lane_says_how_long_it_was_followed():
+    _, rows = await _run("", sees=False, cases=A2A)
+    row = rows[f"lost/{A2A[0].id}"]
+    assert row.outcome == rp.NOT_MEASURED and f"followed {int(R.LATE_SEC)} s after the answer" in row.reason, row.reason
+
+
+# -- 89-VL2: a lane lives as long as the run that made it ----------------------------------------------------------------
+def test_main_gives_each_lane_the_life_it_is_told(monkeypatch, capsys):
+    made = {}
+
+    async def fake(a, b, roots, nginx_of, *, pair, cases, rig, hands=None, said=None, registry_of=None, lane_factory=None):
+        made["lane"] = lane_factory("sbx-alpha-nginx-teg")
+        return [R._row(cases[0], rp.PASSED)]
+    _specs(monkeypatch, sandbox_A="sbx-alpha-registry", sandbox_B="nt261219x91a-registry")
+    monkeypatch.setattr(R, "run_by_hand", fake)
+    R.main(["--lane-life", "3000"])
+    assert made["lane"].max_life == 3000
+
+
+def test_a_lane_that_ended_by_itself_is_named_gone_not_a_docker_error():
+    calls = []
+
+    def run(*args, check=True):
+        calls.append(args)
+        return "false" if args[0] == "inspect" else "{}"
+    lane = R.DockerLane("sbx-alpha-nginx-teg", max_life=60, run=run)
+    with pytest.raises(RuntimeError, match="is gone: it puts the socket back by itself after 60 s"):
+        lane._ask("GET", "/status")
+    assert not any(c[0] == "exec" for c in calls)

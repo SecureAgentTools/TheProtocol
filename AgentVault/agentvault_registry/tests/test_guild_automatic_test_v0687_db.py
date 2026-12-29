@@ -66,7 +66,7 @@ async def after_a_hold(w) -> int:
 async def taken(w, spec: str = TEST) -> str:
     """An order of ours that a neighbour was awarded."""
     oid = await g.post(w, spec=spec)
-    bid = await g.here(w, "POST", f"/api/v1/guild/orders/{oid}/bids", {"price": 9}, agent=NEIGHBOUR)
+    bid = await g.here(w, "POST", f"/api/v1/guild/orders/{oid}/bids", {"price": 10}, agent=NEIGHBOUR)
     await g.award(w, oid, bid["bid_id"])
     return oid
 

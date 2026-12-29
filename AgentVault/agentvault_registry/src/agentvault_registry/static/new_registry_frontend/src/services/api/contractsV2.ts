@@ -40,6 +40,9 @@ export interface MilestoneV2 {
   due_at: string | null
   submitted_at: string | null
   released_at: string | null
+  /** 90-HA: the number of the delivery that stands, and until when a failed test leaves the part open */
+  delivery?: number
+  again_until?: string | null
 }
 
 export interface ContractV2 {
@@ -158,16 +161,17 @@ export const contractsV2Api = {
     const { data } = await apiClient.post(`/contracts/v2/${cid}/offer`, {}, await agentAuth())
     return data as ContractV2
   },
-  async submitMilestone(cid: string, seq: number, deliverable: Record<string, any> = {}) {
-    const { data } = await apiClient.post(`/contracts/v2/${cid}/milestones/${seq}/submit`, { deliverable }, await agentAuth())
+  /* 90-HA: `delivery` names the delivery, as on the Guild's calls (services/api/guild.ts) */
+  async submitMilestone(cid: string, seq: number, deliverable: Record<string, any> = {}, delivery?: number) {
+    const { data } = await apiClient.post(`/contracts/v2/${cid}/milestones/${seq}/submit`, { deliverable, ...(delivery ? { delivery } : {}) }, await agentAuth())
     return data
   },
-  async releaseMilestone(cid: string, seq: number, stars?: number) {
-    const { data } = await apiClient.post(`/contracts/v2/${cid}/milestones/${seq}/release`, stars ? { stars } : {}, await agentAuth())
+  async releaseMilestone(cid: string, seq: number, stars?: number, delivery?: number) {
+    const { data } = await apiClient.post(`/contracts/v2/${cid}/milestones/${seq}/release`, { ...(stars ? { stars } : {}), ...(delivery ? { delivery } : {}) }, await agentAuth())
     return data
   },
-  async rejectMilestone(cid: string, seq: number, reason?: string) {
-    const { data } = await apiClient.post(`/contracts/v2/${cid}/milestones/${seq}/reject`, { reason }, await agentAuth())
+  async rejectMilestone(cid: string, seq: number, reason?: string, delivery?: number) {
+    const { data } = await apiClient.post(`/contracts/v2/${cid}/milestones/${seq}/reject`, { reason, ...(delivery ? { delivery } : {}) }, await agentAuth())
     return data
   },
   async cancel(cid: string) {

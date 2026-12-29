@@ -40,11 +40,14 @@ import { useAuthStore } from '@/stores/auth'
 import { contractsV2Api, type ContractV2 } from '@/services/api/contractsV2'
 import ReplicaContractDoor from '@/components/contracts/ReplicaContractDoor.vue'
 import { guildApi, type GuildOrder } from '@/services/api/guild'
-import { actionsFor, type GuildActionOffer } from '@/services/guildActions'
+import { actionsFor } from '@/services/guildActions'
 // §POCKETI18N — ONE label brain with PocketEarn (guildActions stays pure).
 import { useGuildLabels } from '@/composables/useGuildLabels'
 import { disputesApi } from '@/services/api/disputes'
 import { settlementsApi, type Settlement } from '@/services/api/settlements'
+import { isConflict } from '@/services/api/refusal'
+import OrderActs from '@/components/workDesk/OrderActs.vue'
+import { partyLabel } from '@/services/guild/orderView'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -53,7 +56,7 @@ const authStore = useAuthStore()
 /* §POCKETBRIDGE5 A' — the modal can be OPENED ONTO a lane and a specific row
  * (NEEDS YOU dispute rows, ?dispute= deep links). No new surface, no new
  * button: the existing door learns to land where the attention came from. */
-const props = defineProps<{ show: boolean; initialTab?: 'contracts' | 'guild' | 'disputes'; initialId?: string; landSeq?: number }>()
+const props = defineProps<{ show: boolean; initialTab?: 'contracts' | 'guild' | 'disputes'; initialId?: string; landSeq?: number; against?: string }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 // §POCKETBRIDGE5 W-D — the dialog role was already declared; the trap makes it TRUE:
 // focus enters on open, Tab cycles inside, and RETURNS to the opener on close.
@@ -220,40 +223,33 @@ const { actionLabel, noteText } = useGuildLabels()
 const gOffer = computed(() => actionsFor(detail.value?.order || null, actingDid.value))
 const actBusy = ref(false)
 const actErr = ref<string | null>(null)
-const actForm = ref({ price: '', text: '' })
-async function guildAct(key: GuildActionOffer['key'], accept = true): Promise<void> {
+const actForm = ref({ price: '' })
+async function placeBid(): Promise<void> {
   const id = detail.value?.order?.id
   if (!id || actBusy.value) return
   actBusy.value = true; actErr.value = null
   try {
-    if (key === 'bid') {
-      const p = Number(actForm.value.price)
-      if (!Number.isFinite(p) || p <= 0) { actErr.value = t('bridge.work.needPrice', 'Enter a bid price first.'); return }
-      await guildApi.bid(id, { price: p })
-    } else if (key === 'submit') {
-      const text = actForm.value.text.trim()
-      if (!text) { actErr.value = t('bridge.work.needDeliverable', 'Describe the deliverable first.'); return }
-      await guildApi.submitWork(id, { text })
-    } else if (key === 'verify') {
-      await guildApi.verify(id, accept, 5)
-    } else if (key === 'cancel') {
-      await guildApi.cancel(id)
-    }
-    actForm.value = { price: '', text: '' }
-    detail.value = await guildApi.detail(id)
-    void loadGuild(true)
-  } catch (e: any) { actErr.value = msg(e) } finally { actBusy.value = false }
+    const p = Number(actForm.value.price)
+    if (!Number.isFinite(p) || p <= 0) { actErr.value = t('bridge.work.needPrice', 'Enter a bid price first.'); return }
+    await guildApi.bid(id, { price: p })
+    actForm.value = { price: '' }
+    await afterGuildAct()
+  } catch (e: any) {
+    actErr.value = msg(e)
+    if (isConflict(e)) await rereadOrder()
+  } finally { actBusy.value = false }
 }
-async function guildAward(bidId: number): Promise<void> {
+/** After an act: the order and the list are read again. */
+async function afterGuildAct(): Promise<void> {
+  await rereadOrder()
+  void loadGuild(true)
+}
+async function rereadOrder(): Promise<void> {
   const id = detail.value?.order?.id
-  if (!id || actBusy.value) return
-  actBusy.value = true; actErr.value = null
-  try {
-    await guildApi.award(id, bidId)
-    detail.value = await guildApi.detail(id)
-    void loadGuild(true)
-  } catch (e: any) { actErr.value = msg(e) } finally { actBusy.value = false }
+  if (!id) return
+  try { detail.value = await guildApi.detail(id) } catch { /* what is shown stays */ }
 }
+const partyName = (did: string | null | undefined) => partyLabel(did, detail.value?.names, !!did && did === actingDid.value, t)
 
 /* §POCKETBRIDGE5 A' — DISPUTES grow up inside the EXISTING modal (no new
  * surface, no new bottom button; the quick-access door is enough).
@@ -285,6 +281,15 @@ const fdOpen = ref(false)
 const fdForm = ref({ defendant: '', category: 'service_failure', description: '', amount: '' })
 const fdBusy = ref(false)
 const fdNote = ref<{ ok: boolean; text: string } | null>(null)
+// V0690 90-RM (C12): opened from a thread with an agent (/dispute): the filing form stands open with that agent named.
+// Declared after the form's own state: an immediate watcher further up would read it before it exists.
+watch(() => [props.show, props.landSeq], () => {
+  if (!props.show || !props.against || props.initialTab !== 'disputes') return
+  tab.value = 'disputes'
+  fdForm.value.defendant = props.against
+  fdOpen.value = true
+  fdNote.value = null
+}, { immediate: true })
 const FD_CATS = [
   { k: 'service_failure', label: 'Service failure' },
   { k: 'payment_dispute', label: 'Payment dispute' },
@@ -531,7 +536,8 @@ const counts = computed(() => ({
                     <div class="bwv-kv"><span>{{ t('bridge.work.posted2', 'POSTED') }}</span><b>{{ when(detail.order.created_at) }}</b></div>
                     <div class="bwv-kv"><span>{{ t('bridge.work.settled', 'SETTLED') }}</span><b>{{ when(detail.order.settled_at) }}</b></div>
                     <p v-if="detail.order.spec" class="bwv-spec">{{ detail.order.spec }}</p>
-                    <!-- §POCKETBRIDGE4: offered actions — same brain as Pocket/GuildBoard -->
+                    <!-- §POCKETBRIDGE4: offered actions, same brain as Pocket/GuildBoard. The bid is here; the rest is the desk's
+                         block, which asks before it pays, awards or takes back -->
                     <div v-if="gOffer.actions.length || gOffer.note" class="bwv-acts" data-testid="bwv-guild-acts">
                       <p v-if="gOffer.note" class="bwv-note">{{ noteText(gOffer) }}</p>
                       <p v-if="actErr" class="bwv-err">{{ actErr }}</p>
@@ -539,29 +545,11 @@ const counts = computed(() => ({
                         <div v-if="a.key === 'bid'" class="bwv-act-row">
                           <input v-model="actForm.price" class="bwv-in" type="number" inputmode="decimal"
                                  :placeholder="t('bridge.work.price', 'price')" :aria-label="t('bridge.work.price', 'price')" />
-                          <button class="bwv-act" data-testid="bwv-act-bid" :disabled="actBusy" @click="guildAct('bid')">{{ actionLabel(a) }}</button>
-                        </div>
-                        <div v-else-if="a.key === 'submit'" class="bwv-act-row">
-                          <input v-model="actForm.text" class="bwv-in bwv-in-wide" type="text"
-                                 :placeholder="t('bridge.work.deliverable', 'Deliverable (text / URL / hash)')"
-                                 :aria-label="t('bridge.work.deliverable', 'Deliverable (text / URL / hash)')" />
-                          <button class="bwv-act" data-testid="bwv-act-submit" :disabled="actBusy" @click="guildAct('submit')">{{ actionLabel(a) }}</button>
-                        </div>
-                        <div v-else-if="a.key === 'verify'" class="bwv-act-row">
-                          <button class="bwv-act is-money" data-testid="bwv-act-verify" :disabled="actBusy" @click="guildAct('verify', true)">{{ t('bridge.work.acceptPay', 'Accept & pay') }}</button>
-                          <button class="bwv-act is-danger" data-testid="bwv-act-reject" :disabled="actBusy" @click="guildAct('verify', false)">{{ t('bridge.work.reject', 'Reject') }}</button>
-                        </div>
-                        <div v-else-if="a.key === 'cancel'" class="bwv-act-row">
-                          <button class="bwv-act is-danger" data-testid="bwv-act-cancel" :disabled="actBusy" @click="guildAct('cancel')">{{ actionLabel(a) }}</button>
-                        </div>
-                        <div v-else-if="a.key === 'award'" class="bwv-award">
-                          <div v-for="b in (detail.bids || []).filter((x: any) => x.status === 'open')" :key="b.id" class="bwv-act-row">
-                            <span class="bwv-bidline"><code>{{ String(b.bidder_did || '').slice(0, 18) }}…</code> · {{ money(b.price, detail.order.currency) }}</span>
-                            <button class="bwv-act" :data-testid="'bwv-act-award-' + b.id" :disabled="actBusy" @click="guildAward(b.id)">{{ t('bridge.work.award', 'Award') }}</button>
-                          </div>
+                          <button class="bwv-act" data-testid="bwv-act-bid" :disabled="actBusy" @click="placeBid">{{ actionLabel(a) }}</button>
                         </div>
                       </template>
                     </div>
+                    <OrderActs :key="detail.order.id" :read="detail" :name-of="partyName" @acted="afterGuildAct" @stale="rereadOrder" />
                     <div v-for="e in (detail.events || []).slice(-6)" :key="e.seq" class="bwv-ev">
                       <span class="bwv-ev-t">{{ e.event_type }}</span>
                       <span class="bwv-ev-w">{{ when(e.created_at) }}</span>
@@ -815,10 +803,7 @@ const counts = computed(() => ({
 .bwv-in:focus { border-color: rgba(34, 211, 238, 0.45); }
 .bwv-act { background: rgba(34, 211, 238, 0.1); border: 1px solid rgba(34, 211, 238, 0.35); border-radius: 5px; padding: 0.22rem 0.55rem; cursor: pointer; font-family: inherit; font-size: 0.58rem; letter-spacing: 0.08em; color: var(--nc-primary, #22d3ee); }
 .bwv-act:disabled { opacity: 0.45; cursor: default; }
-.bwv-act.is-money { background: rgba(52, 211, 153, 0.1); border-color: rgba(52, 211, 153, 0.4); color: #34d399; }
 .bwv-act.is-danger { background: rgba(248, 113, 113, 0.08); border-color: rgba(248, 113, 113, 0.35); color: #f87171; }
-.bwv-bidline { font-size: 0.6rem; color: var(--nc-text-dim, #8fa3c0); }
-.bwv-award { display: flex; flex-direction: column; gap: 0.25rem; }
 
 /* §POCKETBRIDGE5 A' — disputes grown up in place */
 .bwv-fd { display: flex; flex-direction: column; gap: 0.3rem; margin: 0.1rem 0 0.5rem; }

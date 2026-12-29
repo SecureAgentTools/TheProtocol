@@ -71,7 +71,8 @@ def _deliver(monkeypatch, message, *, present=(), deciders=(), recipients=None, 
     async def go():
         await cs.fan_out_message("room1", conv_kind, message, recipients or _room(), "session-lead",
                                  is_ping=is_ping, sender_owner_dev_id=OWNER)
-        await asyncio.gather(*[t for t in list(cs._BACKGROUND) if not t.done()], return_exceptions=True)
+        loop = asyncio.get_running_loop()     # the set is the module's: another test's unfinished task of a closed loop may sit in it
+        await asyncio.gather(*[t for t in list(cs._BACKGROUND) if not t.done() and t.get_loop() is loop], return_exceptions=True)
     asyncio.run(go())
     return sorted(sent), held
 

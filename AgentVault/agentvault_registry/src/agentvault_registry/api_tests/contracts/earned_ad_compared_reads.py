@@ -18,7 +18,7 @@ from agentvault_registry.api_tests.contracts.earned_ad_compared_private import (
     FUNDS, SENDS, _private, events_of, judge_ledger, names_any,
 )
 from agentvault_registry.api_tests.contracts.earned_ad_ephemeral import _held
-from agentvault_registry.api_tests.contracts.earned_ad_writes_own import _Run
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, _Run
 from agentvault_registry.api_tests.contracts.earned_agent_public import _backstop, _rest, sandbox_stated
 from agentvault_registry.api_tests.contracts.earned_fixtures import DONE, REFUSED, UNKNOWN, Throwaways, said
 
@@ -158,7 +158,7 @@ async def _history(run: _Run, other: _Run, a: dict, s: dict, legs: List[um.Leg],
         run.fault(HISTORY, "another agent was answered this agent's history")
     else:
         run.must_refuse(HISTORY, verdict, code, "another agent's question for this history was answered as done",
-                        "whether another agent is refused this history")
+                        "whether another agent is refused this history", MAY_NOT, theirs)
 
 
 # ── the payment authorizations, the contracts, the conversations ──────────────────────

@@ -160,6 +160,24 @@ def message_of(answer: Dict[str, Any]) -> Dict[str, Any]:
     return m if isinstance(m, dict) else {}
 
 
+MOVED_ON = [{"path": "step step 1", "from": "running", "to": "done"}, {"path": "step step 2", "from": "pending", "to": "running"}]
+
+
+def _moved_on(hist: Dict[str, Any], did: str) -> Optional[str]:
+    """What the card's history gets wrong about the one update that moved its steps on, or None."""
+    ups = hist.get("updates") if isinstance(hist.get("updates"), list) else []
+    if len(ups) != 1:
+        return f"the card's history holds {len(ups)} updates, not the one made"
+    u = ups[0] if isinstance(ups[0], dict) else {}
+    by = u.get("by") if isinstance(u.get("by"), dict) else {}
+    if by.get("ptype") != "agent" or by.get("id") != did:
+        return f"the update reads as made by {by.get('ptype')!r} {by.get('id')!r}, not the run's agent"
+    got = sorted((c for c in u.get("changes") or [] if isinstance(c, dict)), key=lambda c: str(c.get("path")))
+    if got != MOVED_ON:
+        return f"the update's changes read {got!r}, not {MOVED_ON!r}"
+    return None
+
+
 def steps_of(*states: str) -> List[Dict[str, str]]:
     return [{"label": f"step {i + 1}", "state": s} for i, s in enumerate(states)]
 
@@ -391,6 +409,11 @@ async def _progress(rpc: Any, parse: Any, bag: Any, r: Dict[str, Any], tag: str,
     if okh and oku and (len(updates) < 1 or int(hist.get("card_rev") or 0) < 1):
         _bug(outcomes, HIST, f"after one update the card's history holds {len(updates)} update(s) at revision "
                              f"{hist.get('card_rev')!r}")
+    if oku:
+        # 90-MX: the update is what the card's history keeps: one update, by the run's agent, moving step 1 to done and step 2
+        # to running (services/chat_live_cards.card_changes names a progress step by its label)
+        await step(rpc, parse, HIST, "2", {"conversation_id": conv, "message_id": mid}, djwt, outcomes,
+                   verify_against=UPDP, verify_against_check=lambda h: _moved_on(h, r["did"]))
     await refusal_step(rpc, parse, UPDP, "2", {**base, "agent_jwt": "", "state": "running",
                                                 "steps": steps_of("done", "done")}, djwt,
                        outcomes, "a card someone else posted", codes=(403,),

@@ -4103,6 +4103,8 @@ const ES_ARC_TYPE: Record<string, ArcData['type']> = {
   DisputeCompensationRequest: 'dispute', EnforcementActionCreated: 'dispute',
   ContractCreated: 'contract', ContractAccepted: 'contract',
   ContractWorkSubmitted: 'contract', ContractCompleted: 'contract',
+  ContractAgreed: 'contract', ContractMilestoneSubmitted: 'contract',
+  ContractMilestoneReleased: 'contract', ContractCancelled: 'contract',
   VoteCast: 'governance', ProposalCreated: 'governance', ProposalTallied: 'governance',
   TokensStaked: 'staking', TokensUnstaked: 'staking', StakeForceUnstaked: 'staking',
   RewardsDistributed: 'staking', DailyDistributionCompleted: 'staking',
@@ -4122,6 +4124,8 @@ const ES_FEED_TITLE: Record<string, string> = {
   DisputeCompensationRequest: 'Compensation Claimed', EnforcementActionCreated: 'Enforcement Action',
   ContractCreated: 'Contract Created', ContractAccepted: 'Contract Accepted',
   ContractWorkSubmitted: 'Work Submitted', ContractCompleted: 'Contract Completed',
+  ContractAgreed: 'Contract Agreed', ContractMilestoneSubmitted: 'Milestone Submitted',
+  ContractMilestoneReleased: 'Milestone Released', ContractCancelled: 'Contract Cancelled',
   VoteCast: 'Vote Cast', ProposalCreated: 'Proposal Created', ProposalTallied: 'Proposal Tallied',
   AttestationSubmitted: 'ZKP Attested', ReputationChanged: 'Reputation Updated',
 }
@@ -4138,6 +4142,8 @@ const ES_FEED_TYPE: Record<string, FeedEvent['type']> = {
   DisputeCompensationRequest: 'dispute', EnforcementActionCreated: 'dispute',
   ContractCreated: 'system', ContractAccepted: 'system',
   ContractWorkSubmitted: 'system', ContractCompleted: 'system',
+  ContractAgreed: 'system', ContractMilestoneSubmitted: 'system',
+  ContractMilestoneReleased: 'system', ContractCancelled: 'system',
   VoteCast: 'governance', ProposalCreated: 'governance', ProposalTallied: 'governance',
   AttestationSubmitted: 'attestation', ReputationChanged: 'system',
 }
@@ -4300,14 +4306,18 @@ function handleEventStoreMessage(raw: any, frame: 'A' | 'B' | 'C' = 'A') {
     return
   }
 
-  if (['ContractCreated', 'ContractCompleted', 'ContractAccepted', 'ContractWorkSubmitted'].includes(event_type) && agents.length >= 2) {
-    const contractorDid = deepFind(evtData, 'contractor_did') || deepFind(evtData, 'client_did') || ''
-    const providerDid = deepFind(evtData, 'provider_did') || deepFind(evtData, 'agent_did') || ''
+  if (['ContractCreated', 'ContractCompleted', 'ContractAccepted', 'ContractWorkSubmitted', 'ContractAgreed',
+    'ContractMilestoneSubmitted', 'ContractMilestoneReleased', 'ContractCancelled'].includes(event_type) && agents.length >= 2) {
+    // the v2 routes name the parties client and provider (ContractOffered, ContractAgreed)
+    const contractorDid = deepFind(evtData, 'contractor_did') || deepFind(evtData, 'client_did') || deepFind(evtData, 'client') || ''
+    const providerDid = deepFind(evtData, 'provider_did') || deepFind(evtData, 'agent_did') || deepFind(evtData, 'provider') || ''
     const agentA = findAgent(contractorDid) || randAgent()
     const agentB = findAgent(providerDid) || agents.find(x => x.did !== agentA?.did)
     if (agentA && agentB) {
       const labels: Record<string, string> = { ContractCreated: 'Contract Created', ContractAccepted: 'Contract Accepted',
-        ContractWorkSubmitted: 'Work Submitted', ContractCompleted: 'Contract Completed' }
+        ContractWorkSubmitted: 'Work Submitted', ContractCompleted: 'Contract Completed', ContractAgreed: 'Contract Agreed',
+        ContractMilestoneSubmitted: 'Milestone Submitted', ContractMilestoneReleased: 'Milestone Released',
+        ContractCancelled: 'Contract Cancelled' }
       spawnArc({ fromLat: agentA.lat, fromLng: agentA.lng, toLat: agentB.lat, toLng: agentB.lng,
         color: PALETTE.contract.arc, type: 'contract', label: labels[event_type] || 'Contract',
         duration: ARC_DURATION_MS * 1.2, fromName: agentA.name, toName: agentB.name })

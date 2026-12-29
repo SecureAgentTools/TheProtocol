@@ -224,8 +224,9 @@ def _only(*names: str) -> Tuple[Tuple[str, str], ...]:
 async def lifecycle_earned_contracts(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
     """The sentinel (the client, funded by the run) offers three contracts to a provider of the runner's:
 
-    C_A 0.01: acceptContract (the legacy door) -> getContractById -> submitContractWork -> approveContractCompletion:
-              the 0.01 moves from the client's escrow to the provider.
+    C_A 0.01: acceptContract -> getContractById -> submitContractWork -> approveContractCompletion: the 0.01 moves from
+              the client's escrow to the provider. Since 89-CS these tools drive the v2 routes and answer in the legacy
+              shape; the events are the v2 routes' own (ContractAgreed, ContractMilestoneSubmitted, ContractCancelled).
     C_B 0.01: acceptContractFederated -> submitContractWorkFederated -> markContractFailed by the provider: the
               escrow comes back to the client.
     C_C 1 (a legacy contract, the route's minimum, the only kind with the integer id the malpractice route takes):
@@ -260,7 +261,7 @@ async def lifecycle_earned_contracts(rpc: RpcCall, parse: ParseResult, bag: Any,
             else:
                 ok, r = await ef.step(rpc, parse, "theprotocol_acceptContract", "2",
                                       {"agent_jwt": P_jwt, "contract_id": cid, "upgrader_agent_did": P_did},
-                                      bag.developer_jwt, outcomes, expect_events=["ContractAccepted"],
+                                      bag.developer_jwt, outcomes, expect_events=["ContractAgreed"],
                                       event_verifier=_ev(bag))
                 if not ok:
                     _unmeasured_all(outcomes, _only(*_LEGACY_TOOLS[1:4]), "the provider could not accept the offer")
@@ -277,7 +278,7 @@ async def lifecycle_earned_contracts(rpc: RpcCall, parse: ParseResult, bag: Any,
                                "the contract read back is not the one the client made")
                     ok3, r3 = await ef.step(rpc, parse, "theprotocol_submitContractWork", "2",
                                             {"agent_jwt": P_jwt, "contract_id": cid, "pr_url": _GH_PR.format(n=1)},
-                                            bag.developer_jwt, outcomes, expect_events=["ContractWorkSubmitted"],
+                                            bag.developer_jwt, outcomes, expect_events=["ContractMilestoneSubmitted"],
                                             event_verifier=_ev(bag))
                     if not ok3:
                         ef.unmeasured(outcomes, "theprotocol_approveContractCompletion", "2",
@@ -329,7 +330,7 @@ async def lifecycle_earned_contracts(rpc: RpcCall, parse: ParseResult, bag: Any,
                     ok3, r3 = await ef.step(rpc, parse, "theprotocol_markContractFailed", "2",
                                             {"agent_jwt": P_jwt, "contract_id": cid,
                                              "reason": "MCP tester: the provider withdraws, the client is refunded"},
-                                            bag.developer_jwt, outcomes, expect_events=["ContractFailed"],
+                                            bag.developer_jwt, outcomes, expect_events=["ContractCancelled"],
                                             event_verifier=_ev(bag))
                     if ok3:
                         _check(outcomes, "theprotocol_markContractFailed", _status_is("FAILED")(r3))
@@ -405,6 +406,73 @@ def _dispute_read_back(made: dict, read: Optional[dict], defendant: str) -> Opti
     if str(read.get("id")) != str(made.get("dispute_id")) or read.get("defendant_did") != defendant:
         return "read by its id, the dispute is another one or is not against the provider"
     return None
+
+
+INSTANTIATE = "theprotocol_instantiateContractTemplate"
+NOT_VISIBLE = "Not visible to you"          # routers/contract_templates.instantiate_template: a private template is its author's
+HIDDEN = "a private template of another agent"
+
+
+async def _hidden_template_refused(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], tag: str, S_jwt: str,
+                                   P_did: str, author_jwt: str, tpl: str) -> bool:
+    """90-MZ: the author makes its template private and the sentinel instantiates it: refused for who asks (401 or 403 with the
+    door's words; the agent permission check ahead of it is not measured), and the sentinel's own offers then hold none of the
+    run's template. The template is unlisted again after. False where the step after it cannot be judged."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT
+    row = ef.refusal_row(INSTANTIATE, HIDDEN)
+    st, resp = await _rest(bag, parse, "PATCH", f"/api/v1/contracts/templates/{tpl}", {"visibility": "private"}, as_jwt=author_jwt)
+    if st != 200:
+        ef.unmeasured(outcomes, row, "2", f"the author could not make its template private (HTTP {st}: {ef.said(resp)})")
+        return True
+    try:
+        await ef.refusal_step(rpc, parse, INSTANTIATE, "2", {"agent_jwt": S_jwt, "template_id": tpl, "total_amount": 0,
+                                                             "provider_did": P_did}, bag.developer_jwt, outcomes, HIDDEN,
+                              codes=tuple(sorted(MAY_NOT)), text=NOT_VISIBLE, permission_first_unmeasured=True)
+        ok, body, code = await rpc("theprotocol_listContracts", {"scope": "mine", "role": "client", "q": tag, "limit": 100,
+                                                                 "agent_jwt": S_jwt}, jwt=bag.developer_jwt, timeout=20)
+        items = _d(parse(body) if isinstance(body, dict) else {}).get("items") if ok else None
+        if not isinstance(items, list):
+            if outcomes.get(row, {}).get("healthy"):
+                ef.unmeasured(outcomes, row, "2", f"the sentinel's offers could not be read after the refusal (HTTP {code})")
+            return True
+        stray = [str(_d(i).get("id")) for i in items if _d(_d(_d(i).get("terms")).get("template_provenance")).get("template_id") == tpl
+                 or tag in str(_d(i).get("title") or "")]
+        for cid in stray:
+            await _cancel_v2(bag, parse, cid, S_jwt)
+        if stray:
+            r = outcomes.setdefault(row, {"tool_name": row})
+            r["healthy"] = False
+            r["fail_reason"] = (f"{r.get('fail_reason')}; " if r.get("fail_reason") else "") + (
+                "BUG-FIND: instantiateContractTemplate: the sentinel holds an offer made from the private template it was refused")
+        return True
+    finally:
+        st, resp = await _rest(bag, parse, "PATCH", f"/api/v1/contracts/templates/{tpl}", {"visibility": "unlisted"},
+                               as_jwt=author_jwt)
+        if st != 200:
+            ef.unmeasured(outcomes, INSTANTIATE, "2", f"the author could not make its template unlisted again (HTTP {st}: "
+                                                      f"{ef.said(resp)})")
+
+
+async def _template_offer(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], tag: str, S_jwt: str,
+                          P_did: str, author_jwt: str, tpl: str) -> Optional[str]:
+    """instantiateContractTemplate on the run's unlisted template, after the private one was refused (90-MZ). The offer's id."""
+    await _hidden_template_refused(rpc, parse, bag, outcomes, tag, S_jwt, P_did, author_jwt, tpl)
+    if outcomes.get(INSTANTIATE, {}).get("skip_reason"):
+        return None
+    ok, r = await ef.step(rpc, parse, INSTANTIATE, "2", {"agent_jwt": S_jwt, "template_id": tpl, "total_amount": 0,
+                                                         "provider_did": P_did}, bag.developer_jwt, outcomes,
+                          expect_events=["ContractOffered"], event_verifier=_ev(bag))
+    if not ok:
+        return None
+    template_offer = _d(r).get("id")
+    prov = _d(_d(r).get("terms")).get("template_provenance")
+    _check(outcomes, INSTANTIATE, None if (_d(r).get("origin_surface") == "template" and _d(prov).get("template_id") == tpl)
+           else "the offer does not carry the template it was made from")
+    if template_offer:
+        okr, rr = await ef.step(rpc, parse, "theprotocol_getContractV2", "2", {"agent_jwt": S_jwt, "contract_id": template_offer},
+                                bag.developer_jwt, {}, record_as_separate=False)
+        _check(outcomes, INSTANTIATE, _contract_read_back(template_offer, _d(rr) if okr else None, bag.sentinel_did))
+    return template_offer
 
 
 def _contract_read_back(made_id: Any, read: Optional[dict], client: str) -> Optional[str]:
@@ -532,22 +600,7 @@ async def lifecycle_earned_engagement(rpc: RpcCall, parse: ParseResult, bag: Any
         if why:
             ef.unmeasured(outcomes, "theprotocol_instantiateContractTemplate", "2", why)
         else:
-            ok, r = await ef.step(rpc, parse, "theprotocol_instantiateContractTemplate", "2",
-                                  {"agent_jwt": S_jwt, "template_id": tpl, "total_amount": 0,
-                                   "provider_did": P_did}, bag.developer_jwt, outcomes,
-                                  expect_events=["ContractOffered"], event_verifier=_ev(bag))
-            if ok:
-                template_offer = _d(r).get("id")
-                prov = _d(_d(r).get("terms")).get("template_provenance")
-                _check(outcomes, "theprotocol_instantiateContractTemplate",
-                       None if (_d(r).get("origin_surface") == "template" and _d(prov).get("template_id") == tpl)
-                       else "the offer does not carry the template it was made from")
-                if template_offer:
-                    okr, rr = await ef.step(rpc, parse, "theprotocol_getContractV2", "2",
-                                            {"agent_jwt": S_jwt, "contract_id": template_offer}, bag.developer_jwt, {},
-                                            record_as_separate=False)
-                    _check(outcomes, "theprotocol_instantiateContractTemplate",
-                           _contract_read_back(template_offer, _d(rr) if okr else None, bag.sentinel_did))
+            template_offer = await _template_offer(rpc, parse, bag, outcomes, tag, S_jwt, P_did, A["agent_jwt"], tpl)
     finally:
         await _cancel_v2(bag, parse, template_offer, S_jwt)
         if tpl and A.get("agent_jwt"):
@@ -836,6 +889,10 @@ async def lifecycle_earned_staking(rpc: RpcCall, parse: ParseResult, bag: Any, o
     if not tsid:
         ef.unmeasured(outcomes, "theprotocol_tegUnlockDirect", "2",
                       f"no TEG position to unlock: the lock-0 TEG position was not made ({ef.said(r)})")
+        ef.ensure_asked(outcomes, ("theprotocol_tegUnlockDirect",), BY_ANOTHER_AGENT, tier="2",
+                        why=f"no TEG position of the sentinel's to name: the lock-0 TEG position was not made ({ef.said(r)})")
+    elif not await _teg_unlock_by_another(rpc, parse, bag, outcomes, str(tsid)):
+        ef.not_reached(outcomes, "theprotocol_tegUnlockDirect", what=BY_ANOTHER_AGENT)
     else:
         ok2, r2 = await ef.step(rpc, parse, "theprotocol_tegUnlockDirect", "2",
                                 {"agent_jwt": S_jwt, "stake_id": str(tsid)}, bag.developer_jwt, outcomes)
@@ -843,6 +900,147 @@ async def lifecycle_earned_staking(rpc: RpcCall, parse: ParseResult, bag: Any, o
             _check(outcomes, "theprotocol_tegUnlockDirect",
                    None if str(_d(r2).get("stake_id") or tsid) == str(tsid) else
                    "the TEG unlocked another position than the one asked for")
+    await _payouts_on_another(rpc, parse, bag, outcomes)
+
+
+async def _quiet(rpc: RpcCall, parse: ParseResult, tool: str, args: Dict[str, Any], jwt: str) -> Tuple[bool, Any, str]:
+    """A setup or read-back call, recorded nowhere: (answered 2xx, the answer, the status)."""
+    ok, body, code = await rpc(tool, args, jwt=jwt, timeout=60)
+    inner = parse(body) if isinstance(body, dict) else {}
+    return bool(ok) and str(code).startswith("2"), inner, str(code)
+
+
+BY_ANOTHER_AGENT = "on another agent's position"
+_NO_SUCH_LOCK = "Active lock not found"   # 90-MZ: the TEG's /tokenomics/unstake, 404, the same for unknown and not yours
+
+
+async def _teg_unlock_by_another(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], tsid: str) -> bool:
+    """90-MZ: an agent of a second developer of the run's own, given the staker role so that the registry's permission
+    (staking.manage) lets it reach the TEG, names the sentinel's TEG position: the TEG answers 404 "Active lock not
+    found" and the sentinel's lock history still reads it active. Without the permission the row is not measured: the
+    position's owner check would never be reached. Returns whether the sentinel's own unlock is still judged."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT_OR_HIDDEN  # noqa: PLC0415 (90-MZ: cycle)
+    t = ef.Throwaways(rpc, parse, bag, "unlock")
+    try:
+        stranger = await t.developer("unlock-other")
+        theirs = await t.agent(stranger, "u") if not stranger.get("why") else stranger
+        why = theirs.get("why")
+        if not why:
+            st, got = await _rest(bag, parse, "POST", f"/api/v1/agents/{theirs['did']}/authz/roles", {"role": "staker"},
+                                  as_jwt=stranger["access_token"])
+            why = None if st in (200, 201) else f"the staker role could not be given to it (HTTP {st}: {ef.said(got)})"
+        if not why:
+            okm, may, codem = await _quiet(rpc, parse, "theprotocol_whatMayIDo", {"agent_jwt": theirs["agent_jwt"]},
+                                             stranger["access_token"])
+            perms = _d(may).get("effective_permissions") if okm else None
+            if not isinstance(perms, list):
+                why = f"its permissions could not be read (HTTP {codem})"
+            elif "staking.manage" not in perms:
+                why = "it does not hold staking.manage, so the position's owner check would not be reached"
+        if why:
+            ef.ensure_asked(outcomes, ("theprotocol_tegUnlockDirect",), BY_ANOTHER_AGENT, tier="2",
+                            why=f"no agent of a second developer that may unlock at all: {why}")
+            return True
+
+        async def still_active() -> Optional[bool]:
+            okh, hist, _c = await _quiet(rpc, parse, "theprotocol_getAgentLockHistory", {"agent_did": bag.sentinel_did},
+                                           bag.developer_jwt)
+            rows = [x for x in (_d(hist).get("transactions") or []) if isinstance(x, dict)] if okh else None
+            row = next((x for x in rows or [] if str(x.get("stake_id")) == tsid), None)
+            return None if row is None else str(row.get("status")) == "active"
+        return await ef.by_another(rpc, parse, outcomes, "theprotocol_tegUnlockDirect",
+                                   {"agent_jwt": theirs["agent_jwt"], "stake_id": tsid}, stranger, MAY_NOT_OR_HIDDEN,
+                                   _NO_SUCH_LOCK, still_active, tier="2", what=BY_ANOTHER_AGENT)
+    finally:
+        await t.close()
+
+
+PAYOUTS_ON_AGENT = ("theprotocol_updatePayoutRelock", "theprotocol_claimTegPayouts")
+PAYOUT_RUN, BY_NO_ADMIN = "theprotocol_triggerLockPayoutRun", "by a person without the administrator flag"
+_RELOCK_NOT_YOURS = "Agent not found or you don't have permission"   # routers/staking_rewards auto-compound, 404
+_CLAIM_NOT_YOURS = "Agent not found or not authorized"               # routers/teg_integration.claim_rewards_proxy, 404
+_ONLY_ADMINS = "Only admins can trigger manual distribution"          # routers/staking_rewards.trigger_distribution, 403
+_PAYOUTS_OFF = ("staking_disabled:", "staking_rewards_disabled:")    # core/staking_gate: the switch answers first
+
+
+async def _payouts_on_another(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
+    """90-MZ: a second developer of the run's own changes the payout setting of an agent of a first one, claims its
+    payouts, and starts a payout run without the administrator flag. Each is refused for who asks, and the agent's
+    setting and balance, and the newest payout runs, read as before. The agent belongs to a throwaway developer, so no
+    other flow moves its balance. Where payouts on locked units are switched off the switch answers before who asks:
+    the three rows are not measured, with its sentence."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import (  # noqa: PLC0415 (90-MZ: cycle)
+        MAY_NOT, MAY_NOT_OR_HIDDEN)
+    t = ef.Throwaways(rpc, parse, bag, "payouts")
+    try:
+        owner = await t.developer("payouts-owner")
+        mine = await t.agent(owner, "p") if not owner.get("why") else owner
+        stranger = await t.developer("payouts-other")
+        why = mine.get("why") or stranger.get("why")
+        if not why:
+            oke, est, code_e = await _quiet(rpc, parse, "theprotocol_estimateMyLockPayouts", {"agent_did": mine["did"]},
+                                            owner["access_token"])
+            said = ef.said(est)
+            if any(w in said for w in _PAYOUTS_OFF):
+                why = f"payouts on locked units are switched off on this registry, and the switch answers first ({said[:90]})"
+            elif not (oke or code_e in ("400", "404")):
+                why = f"whether payouts on locked units are on could not be read (HTTP {code_e}: {said[:90]})"
+        if why:
+            ef.ensure_asked(outcomes, PAYOUTS_ON_AGENT, why=why)
+            ef.ensure_asked(outcomes, (PAYOUT_RUN,), BY_NO_ADMIN, why=why)
+            return
+        did, ojwt = mine["did"], owner["access_token"]
+
+        async def relock() -> Optional[bool]:
+            okr, got, _c = await _quiet(rpc, parse, "theprotocol_getPayoutRelockForAgent", {"agent_did": did}, ojwt)
+            v = _d(got).get("enabled") if okr else None
+            return v if isinstance(v, bool) else None
+        was = await relock()
+        if was is None:
+            ef.ensure_asked(outcomes, ("theprotocol_updatePayoutRelock",), why="the agent's payout setting could not be read")
+        else:
+            async def relock_stands() -> Optional[bool]:
+                now = await relock()
+                return None if now is None else now == was
+            await ef.by_another(rpc, parse, outcomes, "theprotocol_updatePayoutRelock", {"agent_did": did, "enabled": not was},
+                                stranger, MAY_NOT_OR_HIDDEN, _RELOCK_NOT_YOURS, relock_stands)
+
+        async def balance() -> Optional[str]:
+            okb, got, _c = await _quiet(rpc, parse, "theprotocol_getMyAgentBalance", {"agent_did": did}, ojwt)
+            return json.dumps(_d(got), sort_keys=True, default=str) if okb and _d(got) else None
+        held = await balance()
+        if held is None:
+            ef.ensure_asked(outcomes, ("theprotocol_claimTegPayouts",), why="the agent's balance could not be read")
+        else:
+            async def balance_stands() -> Optional[bool]:
+                now = await balance()
+                return None if now is None else now == held
+            await ef.by_another(rpc, parse, outcomes, "theprotocol_claimTegPayouts", {"agent_did": did}, stranger,
+                                MAY_NOT_OR_HIDDEN, _CLAIM_NOT_YOURS, balance_stands)
+
+        async def runs() -> Optional[List[Dict[str, Any]]]:
+            okn, got, _c = await _quiet(rpc, parse, "theprotocol_getLockPayoutRuns", {"limit": 5}, ojwt)
+            rows = got if isinstance(got, list) else _d(got).get("distributions") if isinstance(got, dict) else None
+            return [x for x in rows if isinstance(x, dict)] if okn and isinstance(rows, list) else None
+        before = await runs()
+        if before is None:
+            ef.ensure_asked(outcomes, (PAYOUT_RUN,), BY_NO_ADMIN, why="the newest payout runs could not be read")
+            return
+        seen = {str(x.get("id")) for x in before}
+
+        async def no_run_of_theirs() -> Optional[bool]:
+            now = await runs()
+            if now is None:
+                return None
+            new = [x for x in now if str(x.get("id")) not in seen]
+            if not new:
+                return True
+            # a run of the scheduler may come between; one the stranger started names them
+            return False if any(str(stranger.get("email") or "?") in json.dumps(x, default=str) for x in new) else None
+        await ef.by_another(rpc, parse, outcomes, PAYOUT_RUN, {}, stranger, MAY_NOT, _ONLY_ADMINS, no_run_of_theirs,
+                            what=BY_NO_ADMIN)
+    finally:
+        await t.close()
 
 
 # ── the reputation bond: the frame's own amount (the sentinel's bond, idempotent) ────────────────────────────────
@@ -974,6 +1172,40 @@ AUTH_TOOLS = (("theprotocol_authVerifyEmail", "1"), ("theprotocol_authRecoverAcc
               ("theprotocol_authSetNewPassword", "1"), ("theprotocol_authResetPassword", "1"))
 
 
+async def _reset_by_mail(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], email: str, dev_id: int,
+                         final: str, login: Any) -> str:
+    """authResetPassword with the token forgot-password stored: the new password signs in, the one before it no longer
+    does, the stored token is spent (90-MW) and refused a second time. Returns the password in force afterwards. The token
+    stays inside this function: in no row, no log and no answer."""
+    m = ef.lc()
+    await rpc("theprotocol_authForgotPassword", {"email": email}, jwt=bag.developer_jwt, timeout=30)
+    rt, why = await _db_one(bag, "SELECT password_reset_token FROM developers WHERE id = :i", {"i": dev_id})
+    if not rt:
+        ef.unmeasured(outcomes, "theprotocol_authResetPassword", "1",
+                      f"forgot-password stored no reset token for the throwaway ({why or 'none'})")
+        return final
+    p3 = m._fresh_password(avoid=final)
+    okp, _ = await ef.step(rpc, parse, "theprotocol_authResetPassword", "1",
+                           {"token": str(rt), "new_password": p3}, bag.developer_jwt, outcomes)
+    if not okp:
+        return final
+    prior, final = final, p3
+    cleared, why_c = await _db_one(bag, "SELECT password_reset_token IS NULL FROM developers WHERE id = :i", {"i": dev_id})
+    if login is not None:
+        c_new, _t1 = await login(email, p3)
+        c_old, _t2 = await login(email, prior)
+        _check(outcomes, "theprotocol_authResetPassword",
+               None if str(c_new).startswith("2") and not str(c_old).startswith("2") else
+               f"after the reset the new password logs in {c_new}, the one before it {c_old}")
+    _check(outcomes, "theprotocol_authResetPassword",
+           None if why_c or cleared in (True, 1, "t", "true") else
+           "after the reset the developer still holds the reset token it used")
+    await ef.refusal_step(rpc, parse, "theprotocol_authResetPassword", "1",
+                          {"token": str(rt), "new_password": m._fresh_password(avoid=p3)},
+                          bag.developer_jwt, outcomes, "a reset token already used", codes=(400,))
+    return final
+
+
 async def lifecycle_earned_auth_chain(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
     """One throwaway developer T, registered here (authRegister's answer carries its recovery keys, which the runner's
     mint does not keep), walks the four public account tools in order, each on T alone:
@@ -1065,25 +1297,7 @@ async def lifecycle_earned_auth_chain(rpc: RpcCall, parse: ParseResult, bag: Any
                                None if (str(c_new).startswith("2") and not str(c_old).startswith("2")) else
                                f"after the change the new password logs in {c_new}, the old one {c_old}")
         # 4. reset with the token forgot-password stored for T
-        await rpc("theprotocol_authForgotPassword", {"email": email}, jwt=bag.developer_jwt, timeout=30)
-        rt, why = await _db_one(bag, "SELECT password_reset_token FROM developers WHERE id = :i", {"i": int(dev_id)})
-        if not rt:
-            ef.unmeasured(outcomes, "theprotocol_authResetPassword", "1",
-                          f"forgot-password stored no reset token for the throwaway ({why or 'none'})")
-        else:
-            p3 = m._fresh_password(avoid=final)
-            okp, _ = await ef.step(rpc, parse, "theprotocol_authResetPassword", "1",
-                                   {"token": str(rt), "new_password": p3}, bag.developer_jwt, outcomes)
-            if okp:
-                final = p3
-                if login is not None:
-                    c_new, _t1 = await login(email, p3)
-                    _check(outcomes, "theprotocol_authResetPassword",
-                           None if str(c_new).startswith("2") else
-                           f"after the reset the new password logs in {c_new}")
-                await ef.refusal_step(rpc, parse, "theprotocol_authResetPassword", "1",
-                                      {"token": str(rt), "new_password": m._fresh_password(avoid=p3)},
-                                      bag.developer_jwt, outcomes, "a reset token already used", codes=(400,))
+        final = await _reset_by_mail(rpc, parse, bag, outcomes, email, int(dev_id), final, login)
     finally:
         await m._schedule_own_deletion(rpc, bag, email, final, "the earned auth chain's throwaway")
 
@@ -1091,6 +1305,14 @@ async def lifecycle_earned_auth_chain(rpc: RpcCall, parse: ParseResult, bag: Any
 # ── the forge: an eval suite of the run's own, run by the sentinel on itself ─────────────────────────────────────
 
 async def lifecycle_earned_forge_eval(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
+    """runForgeEval (_forge_eval); 90-MZ: its who-may row stands in every run, NOT MEASURED where the flow never asked."""
+    try:
+        await _forge_eval(rpc, parse, bag, outcomes)
+    finally:
+        ef.ensure_asked(outcomes, ("theprotocol_runForgeEval",), tier="2")
+
+
+async def _forge_eval(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
     """runForgeEval where the target lets an agent trigger a run (getForgeStatus reports flags.evals_agent_trigger):
     the admin makes a disabled throwaway suite with one health task (no pay, no reputation signal), the sentinel runs
     it on itself, the admin deletes the suite. Where the trigger is switched off, the switch's refusal is a refusal row
@@ -1107,6 +1329,7 @@ async def lifecycle_earned_forge_eval(rpc: RpcCall, parse: ParseResult, bag: Any
                               codes=(403,), text="EVALS_AGENT_TRIGGER_ENABLED")
         return ef.unmeasured(outcomes, tool, "2", "agent-triggered eval runs are switched off on this target "
                                                   "(EVALS_AGENT_TRIGGER_ENABLED); the switch's refusal is a refusal row")
+    await _forge_on_another(rpc, parse, bag, outcomes)
     sid = None
     try:
         st, resp = await _rest(bag, parse, "POST", "/api/v1/admin/evals/suites", {
@@ -1124,9 +1347,89 @@ async def lifecycle_earned_forge_eval(rpc: RpcCall, parse: ParseResult, bag: Any
         if ok:
             _check(outcomes, tool, None if (_d(r).get("suite_id") == sid and _d(r).get("run_id")) else
                    "the answer names no run of the suite asked for")
+        if ok and _d(r).get("run_id"):
+            # 90-MX: the run is in the agent's eval results (the route answers once the suite ran), under the suite's key; read
+            # before the suite is deleted, as the results name a suite's key only while it exists. No MCP tool reads these
+            # results: the read is the REST route, and effect_rows.COUNTED says so
+            key, run = f"mcp-tester-forge-{tag}"[:80], str(_d(r).get("run_id"))
+            st, res = await _rest(bag, parse, "GET", f"/api/v1/evals/agents/{bag.sentinel_did}/results", params={"limit": 100})
+            mine = [x for x in _d(res).get("results") or [] if isinstance(x, dict) and str(x.get("run_id")) == run]
+            _check(outcomes, tool, _forge_result_problem(st, mine, key, run))
     finally:
         if isinstance(sid, int):
             await _rest(bag, parse, "DELETE", f"/api/v1/admin/evals/suites/{sid}")
+
+
+_NOT_ITS_TARGET = "Evaluating another agent requires owning it"   # 90-MZ: routers/forge._eval_target_refusal, 403
+_NO_SUITE = 999999999                       # a suite that does not exist: a run let through would find nothing to run
+
+
+async def _forge_on_another(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
+    """90-MZ: the sentinel runs an eval naming as target_did an agent of a second developer of the run's own: refused 403
+    before the suite is looked up, and no eval result stands for that agent (refusal row "runForgeEval on another
+    developer's agent"). The suite named does not exist, so a call let through runs nothing either."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+    t = ef.Throwaways(rpc, parse, bag, "forge")
+    try:
+        stranger = await t.developer("forge-other")
+        theirs = await t.agent(stranger, "f") if not stranger.get("why") else stranger
+        asker = {"why": theirs["why"]} if theirs.get("why") else {"access_token": bag.developer_jwt}
+
+        async def no_result_for_theirs() -> Optional[bool]:
+            st, res = await _rest(bag, parse, "GET", f"/api/v1/evals/agents/{theirs.get('did')}/results",
+                                  params={"limit": 100})
+            return None if st != 200 else not (_d(res).get("results") or [])
+        await ef.by_another(rpc, parse, outcomes, "theprotocol_runForgeEval",
+                            {"agent_jwt": bag.sentinel_jwt, "suite_id": _NO_SUITE, "target_did": theirs.get("did")},
+                            asker, MAY_NOT, _NOT_ITS_TARGET, no_result_for_theirs, tier="2")
+    finally:
+        await t.close()
+
+
+def _line_change_problem(got: Dict[str, Any], digest: str, slug: str) -> Optional[str]:
+    """What getCodeChange gets wrong about a change just proposed into the run's line, or None."""
+    c = _d(got)
+    if c.get("state") != "proposed" or c.get("commit") != digest:
+        return f"read back, the change is {c.get('state')!r} at {str(c.get('commit'))[:12]!r}, not proposed at the commit sent"
+    if _d(c.get("code_distribution")).get("slug") != slug:
+        return f"read back, the change is not in the line {slug!r} ({str(c.get('code_distribution'))[:80]})"
+    return None
+
+
+def _bid_problem(got: Dict[str, Any], bidder: str) -> Optional[str]:
+    """What guildGetOrder gets wrong about the bid just made, or None: one live bid by the bidder at DUST."""
+    bids = [b for b in _d(got).get("bids") or [] if isinstance(b, dict) and b.get("bidder_did") == bidder]
+    if len(bids) != 1:
+        return f"the order lists {len(bids)} bids by the worker, not the one it made"
+    try:
+        price = Decimal(str(bids[0].get("price")))
+    except (InvalidOperation, ValueError):
+        price = None
+    if price != Decimal(DUST):
+        return f"the worker's bid reads price={bids[0].get('price')!r}, not {DUST}"
+    return None
+
+
+def _submitted_problem(got: Dict[str, Any], worker: str) -> Optional[str]:
+    """What guildGetOrder gets wrong about the work just submitted, or None."""
+    o = _d(_d(got).get("order"))
+    if o.get("status") != "submitted" or o.get("worker_did") != worker:
+        return f"the order reads status={o.get('status')!r} worker={o.get('worker_did')!r}, not submitted by the worker"
+    n = [e for e in _d(got).get("events") or [] if isinstance(e, dict) and e.get("event_type") == "submitted"]
+    if len(n) != 1:
+        return f"the order lists {len(n)} 'submitted' events, not one"
+    return None
+
+
+def _forge_result_problem(st: int, mine: List[Dict[str, Any]], key: str, run: str) -> Optional[str]:
+    """What the agent's eval results get wrong about the run just made (one task, so one result), or None."""
+    if st != 200:
+        return f"the agent's eval results could not be read (HTTP {st})"
+    if len(mine) != 1:
+        return f"the agent's eval results list {len(mine)} results of run {run}, not the one its one task made"
+    if mine[0].get("suite") != key:
+        return f"run {run}'s result names suite {mine[0].get('suite')!r}, not {key!r}"
+    return None
 
 
 # ── a bid on the peer frame: an order the run posts there, a bidder bonded here ───────────────────────────────────
@@ -1415,6 +1718,9 @@ async def lifecycle_earned_guild_local(rpc: RpcCall, parse: ParseResult, bag: An
         if ok:
             _check(outcomes, "theprotocol_guildBid", None if _d(r).get("bidder") == W["did"] else
                    f"the bid names {_d(r).get('bidder')!r}, not the worker")
+            # 90-MX: the order as anyone reads it lists the worker's one bid, at the price bid
+            await ef.step(rpc, parse, "theprotocol_guildGetOrder", "1", {"order_id": oids["read"]}, bag.developer_jwt, outcomes,
+                          verify_against="theprotocol_guildBid", verify_against_check=lambda o: _bid_problem(o, W["did"]))
         # award: the poster awards the worker's bid
         bid_award = await bid(oids["award"])
         if bid_award:
@@ -1433,6 +1739,10 @@ async def lifecycle_earned_guild_local(rpc: RpcCall, parse: ParseResult, bag: An
                 "agent_jwt": W["agent_jwt"]}, bag.developer_jwt, outcomes)
             if ok:
                 _check(outcomes, "theprotocol_guildSubmitWork", _status_is("submitted")(r))
+                # 90-MX: the order reads submitted by the worker awarded, with one 'submitted' event
+                await ef.step(rpc, parse, "theprotocol_guildGetOrder", "1", {"order_id": oids["submit"]}, bag.developer_jwt,
+                              outcomes, verify_against="theprotocol_guildSubmitWork",
+                              verify_against_check=lambda o: _submitted_problem(o, W["did"]))
         else:
             ef.unmeasured(outcomes, "theprotocol_guildSubmitWork", "2", "the submit order could not be awarded first")
         # verify: a delivered order, accepted and paid by the poster
@@ -1637,6 +1947,9 @@ async def lifecycle_earned_guild_org_door(rpc: RpcCall, parse: ParseResult, bag:
                                                                           "agent_jwt": C["agent_jwt"]}, bag.developer_jwt, outcomes)
                 if ok:
                     _check(outcomes, GUILD_ORG_VERIFY, _status_is("settled")(r))
+                    seen = await _guild_status(rpc, parse, oids["verify"], bag.developer_jwt)      # 90-MW: the order read
+                    _check(outcomes, GUILD_ORG_VERIFY, None if seen == "settled" else
+                           f"it answered settled and the order reads {seen or 'nothing'!r} afterwards")
             else:
                 ef.unmeasured(outcomes, GUILD_ORG_VERIFY, "2", "the order could not be awarded and delivered first")
         ok, r = await ef.step(rpc, parse, GUILD_ORG_CANCEL, "2", {"org_id": org_id, "order_id": oids["cancel"], "agent_jwt": C["agent_jwt"]},
@@ -1814,6 +2127,10 @@ async def lifecycle_earned_code_changes(rpc: RpcCall, parse: ParseResult, bag: A
             _check(outcomes, CODE_CHANGE_WITHDRAW, None if _d(r).get("state") == "withdrawn" else
                    f"the change reads {_d(r).get('state')!r}, not withdrawn")
             withdrawn = _d(r).get("state") == "withdrawn"
+            # 90-MX: the change as anyone reads it (getCodeChange) is withdrawn
+            await ef.step(rpc, parse, "theprotocol_getCodeChange", "1", {"code_change_id": cid}, bag.developer_jwt, outcomes,
+                          verify_against=CODE_CHANGE_WITHDRAW, verify_against_check=lambda c: None if _d(c).get("state") == "withdrawn"
+                          else f"read back, the change reads {_d(c).get('state')!r}, not withdrawn")
             await ef.refusal_step(rpc, parse, CODE_CHANGE_WITHDRAW, "2", {"code_change_id": cid,
                                   "agent_jwt": proposer["agent_jwt"]}, bag.developer_jwt, outcomes,
                                   "a change already withdrawn", codes=(409,), text="withdrawn before its ballot")
@@ -1931,6 +2248,10 @@ async def lifecycle_earned_code_distributions(rpc: RpcCall, parse: ParseResult, 
                    f"the change reads {got.get('state')!r}, not proposed" if got.get("state") != "proposed" else
                    f"the change is not in the line {slug!r} ({str(got.get('code_distribution'))[:80]})"
                    if (_d(got.get("code_distribution")).get("slug") or got.get("code_distribution")) not in (None, slug) else None)
+            if cid:
+                # 90-MX: the change as getCodeChange reads it: proposed, at the commit sent, in the run's line
+                await ef.step(rpc, parse, "theprotocol_getCodeChange", "1", {"code_change_id": cid}, bag.developer_jwt, outcomes,
+                              verify_against=CODE_DIST_PROPOSE, verify_against_check=lambda c: _line_change_problem(c, digest, slug))
         elif CODE_DIST_PROPOSE in outcomes and not outcomes[CODE_DIST_PROPOSE].get("healthy"):
             # the target refused a step of its own (a proposer or a repository account it does not take): not a fault of the tool, not a pass
             said_ = str(outcomes[CODE_DIST_PROPOSE].get("fail_reason") or "")
@@ -2392,7 +2713,7 @@ LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "earned_tally",              "runner": lifecycle_earned_tally},
     {"name": "earned_public_reads",       "runner": lifecycle_earned_public_reads, "needs": ("target_db",)},
     {"name": "earned_auth_chain", "makes": True,         "runner": lifecycle_earned_auth_chain, "needs": ("target_db",)},
-    {"name": "earned_forge_eval",         "runner": lifecycle_earned_forge_eval},
+    {"name": "earned_forge_eval", "makes": True,         "runner": lifecycle_earned_forge_eval},   # 90-MZ: a second developer
     {"name": "earned_by_design",          "runner": lifecycle_earned_by_design},
     {"name": "earned_guild_cross_registry", "makes": True, "runner": lifecycle_earned_guild_cross_registry,
      "needs": ("target_db", "peer")},

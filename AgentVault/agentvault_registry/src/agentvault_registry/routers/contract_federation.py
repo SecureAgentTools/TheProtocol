@@ -24,6 +24,7 @@ from agentvault_registry.core.federation_auth import require_peer_registry_ident
 from agentvault_registry.database import get_db
 from agentvault_registry.services import contract_cross_root as _cx
 from agentvault_registry.services import contract_xframe as xf
+from agentvault_registry.services import hand_again
 from agentvault_registry.services.contract_views import AGREED, DELETED_DRAFT
 from agentvault_registry.services import agent_home as _home
 from agentvault_registry.services.agent_home_routes import asks_agent_home
@@ -197,6 +198,28 @@ class ContractCommand(BaseModel):
     idempotency_key: Optional[str] = Field(default=None, max_length=120)
 
 
+async def _open_part(db: AsyncSession, cid: str, seq: Any) -> Dict[str, Any]:
+    """{"hand_in_again": ...} while a failed test leaves this part open, else {}."""
+    if type(seq) is not int:
+        return {}
+    row = (await db.execute(text("SELECT status, again_until, delivery_no FROM contract_milestones WHERE contract_id = :c AND seq = :s"),
+                            {"c": cid, "s": seq})).mappings().first()
+    still = hand_again.offer(row["again_until"], row["delivery_no"]) if row and row["status"] == "submitted" else None
+    return {"hand_in_again": still} if still else {}
+
+
+async def _same_delivery_as_first(db: AsyncSession, cid: str, key: str, payload: Optional[Dict[str, Any]]) -> None:
+    first = (await db.execute(text(
+        "SELECT payload FROM contract_events WHERE contract_id = :c AND payload->>'relay_key' = :k "
+        "AND COALESCE(payload->>'applied', 'true') <> 'false' ORDER BY seq LIMIT 1"), {"c": cid, "k": key})).scalar()
+    if isinstance(first, str):
+        first = json.loads(first)
+    brought = ((first or {}).get("payload") or {}).get("deliverable")
+    if not hand_again.same_content(brought, (payload or {}).get("deliverable")):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            detail="This delivery was already made with other content, so nothing was taken. Look at what the contract holds.")
+
+
 @router.post("/contract-command", summary="Relay a contract action from a peer (peer registries only)")
 @asks_agent_home("actor_did")
 async def contract_command(
@@ -281,8 +304,14 @@ async def contract_command(
         "AND COALESCE(payload->>'applied', 'true') <> 'false' LIMIT 1"
     ), {"c": body.cid, "k": key})).first()
     if already:
+        still: dict = {}
+        if body.action == "milestone.submit":
+            # 90-HA: a known key with other content than it brought the first time is not "already applied": a provider's registry of an
+            # earlier release sends one key for every delivery of a part
+            await _same_delivery_as_first(db, body.cid, key, body.payload)
+            still = await _open_part(db, body.cid, (body.payload or {}).get("seq"))
         return {"ok": True, "cid": body.cid, "action": body.action,
-                "applied": False, "reason": "already_applied", "idempotency_key": key}
+                "applied": False, "reason": "already_applied", "idempotency_key": key, **still}
 
     seq = await cs.next_seq(db, body.cid)
     audit_payload = {
@@ -318,7 +347,9 @@ async def contract_command(
             c = await ctr.accept_as(db, body.cid, body.actor_did)
             result = {"status": c["status"], "escrowed": bool(c.get("escrow_ref"))}
         elif body.action == "milestone.submit":
-            result = await ctr.submit_as(db, body.cid, int(p.get("seq") or 0), body.actor_did, p.get("deliverable") or {})
+            number = p.get("delivery")
+            result = await ctr.submit_as(db, body.cid, int(p.get("seq") or 0), body.actor_did, p.get("deliverable") or {},
+                                         number if type(number) is int and 0 < number <= 1000 else None)
         elif body.action == "offer.refuse":     # V0689 89-CS
             reason = str(p.get("reason") or "").strip()[:500]
             if not reason:
@@ -357,6 +388,12 @@ async def contract_command(
                 return {"ok": True, "cid": body.cid, "action": body.action, "applied": False,
                         "reason": "already_applied", "status": "disputed", "idempotency_key": key}
         raise
+    if body.action == "milestone.submit" and isinstance(result, dict) and result.get("repeat"):
+        # 90-HA: nothing was taken, so the key is not spent: a copy without the delivery's content sends its first delivery again
+        # under the next number's key, and that key still has to bring the next delivery
+        await db.rollback()
+        return {"ok": True, "cid": body.cid, "action": body.action, "applied": False, "reason": "already_applied",
+                "idempotency_key": key, **{k: v for k, v in result.items() if k in ("seq", "status", "delivery", "hand_in_again")}}
     seq = await cs.next_seq(db, body.cid)
     audit_payload["applied"] = True
     audit_payload["result"] = {k: (str(v) if v is not None else None) for k, v in result.items()} if isinstance(result, dict) else None

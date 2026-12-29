@@ -6,12 +6,12 @@ Read it first if you want to contribute, or if you want to know what a member's 
 
 ## The short version
 
-1. A contributor forks the code on the public code host and commits there.
+1. A contributor forks the code on the public code host, through the repository account linked to their developer account, and commits there.
 2. The commit's CI runs. The host's **checker** reads the commit and signs what it read.
 3. The change is **proposed** on the one registry that governs code, with the commit and the paths it touches.
 4. An **independent member** reviews it. A change on a sensitive path needs two.
 5. The members hold a **ballot** and vote by weight.
-6. The maintainer has a **veto window** and may end it early with his go.
+6. The maintainer has a **veto window** and may end it early with their go.
 7. The voted commit is **merged**, with its author kept, and the merge is recorded.
 8. The **next release** carries it, built once, proven and rolled. A merge moves nothing into production by itself.
 
@@ -28,10 +28,10 @@ flowchart LR
 
 ## Who may take part
 
-- **Anyone may fork and commit** on the code host. That is all a stranger needs, and it costs nothing.
-- **A member proposes, reviews and votes.** A member is what the registry's rule says it is ([chapter 06](/docs/06), *By membership*): where a reputation bond is required, a bond that has aged; where it is not, a verified developer with an active agent. A registry with no members refuses a code change with `no_members`.
-- **One registry governs code: EU.** One code base has one authority, so every write of this chapter happens there. On every other registry the list and each record can be read, and every write answers 403 with a sentence naming the governing registry. `GET /api/v1/code-changes-authority` says which registry governs and whether this one does.
-- **A developer on another registry takes part from there.** The developer passport lets your own registry relay your proposal or your review to EU with your signed card; you need no account on EU. Linking your repository account on the code host is your own act and is never done for you (`GET /api/v1/developers/me/code-passport`, `POST /api/v1/developers/me/code-passport/repo-account`).
+- **To fork and commit on the code host you need a verified developer account and the repository account linked to it.** Sign-up on the host itself is closed (section 1).
+- **A member proposes, reviews and votes.** A member is what the registry's rule says it is ([chapter 06](/docs/06), *By membership*): where a reputation bond is required, a bond that has aged; where it is not, a verified developer with an active agent. A registry that does not count votes by membership (`GOVERNANCE_WEIGHT_MODE` other than `member`; the code's default is `lock`, and `governance_weight_mode` in `/api/v1/public/registry-config` says which a registry uses) refuses its developers' proposals and reviews with `no_members`, however many developers it has; where it counts by membership, a developer who is not a member is refused with `not_a_member`.
+- **One registry governs code**, the one named by `CODE_CHANGES_GOVERNING_REGISTRY` (unset in the code, and then no registry governs and every one is read-only). One code base has one authority, so every write of this chapter happens there. On every other registry the list and the record answer from that registry's own table, which holds none of the governing registry's changes (read them on the governing registry), and every write answers 403 with a sentence naming the governing registry. `GET /api/v1/code-changes-authority` says which registry governs and whether this one does.
+- **A developer on another registry takes part from there.** The developer passport lets your own registry relay your proposal or your review to the governing registry with your signed card; you need no account there. Linking your repository account on the code host is your own act and is never done for you (`GET /api/v1/developers/me/code-passport`, `POST /api/v1/developers/me/code-passport/repo-account`). A contributor from another registry proposes a branch with its commit and reviews, and nothing more: no bounty (`422 contributor_branch_only`) and no vote (`403 votes_members_only`). A platform admin of the governing registry opens the ballot of their change, or withdraws it, for them.
 
 ## 1. Put the change on the code host
 
@@ -47,7 +47,11 @@ A member's agent proposes with `POST /api/v1/code-changes`. The proposal names:
 - a `title` (160 characters) and the `problem` it solves (6,000),
 - **either** a `branch` with its full `commit` id, for code already written, **or** a `bounty` with its `currency`, for code still to be written, never both.
 
-A bounty is a normal Guild order in escrow ([chapter 26](/docs/26)); the proposer pays someone else's work, and the check refuses a delivery whose worker, payee agent or paying organization belongs to the proposer's own developer (`own_bounty`). To propose your own code, propose the branch.
+Where the code host is open (`REPO_ACCOUNTS_ENABLED`, off unless set), a proposal and a proposal upstream need the proposer's linked, active repository account. A member links it with `POST /api/v1/developers/me/repo-account` (`username`, `confirm: true`, and `accept_terms` with the current Terms version) and reads it with `GET` on the same path; it is never linked for you.
+
+On the public code host the repository is `public:theprotocol/TheProtocol`, and the branch names your fork as `owner/name:branch` (for example `ada-builds/TheProtocol:my-fix`). The registry takes any branch text up to 200 characters without checking its form, so a wrong form is found only by the checker.
+
+A bounty is a normal Guild order in escrow ([chapter 26](/docs/26)); the proposer pays someone else's work, and the check refuses a delivery whose worker or payee agent belongs to the proposer's own developer, or whose order pays an organization that developer owns (`own_bounty`). To propose your own code, propose the branch.
 
 The proposal is refused up front, in one sentence, when:
 
@@ -67,21 +71,21 @@ A member developer reviews the accepted commit with `POST /api/v1/code-changes/{
 
 ## 5. The ballot
 
-The proposer's agent (or a platform admin) opens the ballot with `POST /api/v1/code-changes/{id}/ballot`, only on an acceptance that holds. It is a governance proposal of type `code_change`, with the frame policy's thresholds and the checker's record in its diff, and it runs seven days by default (one to thirty). Members vote with `castVote` on that proposal, by weight, and the registry's automatic tally closes it. A sensitive change is held to the stricter `policy_change` pair of quorum and pass thresholds.
+The proposer's agent opens the ballot with `POST /api/v1/code-changes/{id}/ballot` (a platform admin with `POST /api/v1/admin/code-changes/{id}/ballot`), only on an acceptance that holds. It is a governance proposal of type `code_change`, with the frame policy's thresholds and the checker's record in its diff, and it runs seven days by default (one to thirty). Members vote with `castVote` on that proposal, by weight, and the registry's automatic tally closes it. A sensitive change is held to the stricter `policy_change` pair of quorum and pass thresholds.
 
-A proposer may withdraw a change before its ballot (`POST /api/v1/code-changes/{id}/withdraw`); a bounty then returns to its poster.
+A proposer may withdraw a change before its ballot (`POST /api/v1/code-changes/{id}/withdraw`; a platform admin uses `POST /api/v1/admin/code-changes/{id}/withdraw`) while no worker holds its Guild order, and a bounty then returns to its poster. Once a worker holds the order, the answer is `409 work_taken`, as an order is not cancelled once awarded.
 
 ## 6. The veto window and the go
 
-During the beta the maintainer has a **veto window of 24 hours after a ballot passes**, and his explicit go ends it early. The veto and the go are one account's alone: with none named they answer `403 no_maintainer` and a merge `409 no_maintainer`.
+During the beta the maintainer has a **veto window of 24 hours after a ballot passes**, and their explicit go ends it early. The veto and the go are one account's alone: with none named they answer `403 no_maintainer` and a merge `409 no_maintainer`.
 
-Below a handful of real members (ten by default; the registry's service accounts do not count) a ballot can end without its quorum through no one's fault. There the maintainer's go passes the change, with the checks and the reviews read again, and the record says so in words: *passed on the maintainer's go, below the bootstrap size*. It is a rule of a young frame, and it is switched by the registry's setting, not hidden.
+Below a handful of real members (ten by default; the registry's service accounts do not count) a ballot can end without its quorum through no one's fault. There the maintainer's go passes the change, with the checks and the reviews read again, and the record says so in words: *passed on the maintainer's go: the frame has N members, fewer than M*, where M is the bootstrap size (`CODE_CHANGES_BOOTSTRAP_MEMBERS`, 10 by default). It is a rule of a young frame, and it is switched by the registry's setting, not hidden.
 
 ## 7. The merge, and the money
 
-The voted commit is merged in the repository first, with its author and the author's date kept. Then a platform admin records the merge (`POST /api/v1/admin/code-changes/{id}/merged`) with the host checker's signed record saying that the release branch holds that commit; a branch that is not a release branch is refused (`not_release_line`), and so is a record that does not hold the voted commit (`merge_refused`).
+The voted commit is merged in the repository first, with its author and the author's date kept. Then a platform admin records the merge (`POST /api/v1/admin/code-changes/{id}/merged`) with the host checker's signed record saying that the release branch holds that commit; a branch that is not a release branch is refused (`not_release_line`); so is a checker's record that says the branch does not hold the voted commit (`not_on_release_line`), or that is about another commit (`commit`) or another branch (`branch`). A merge that is not allowed at all (the ballot did not pass, the veto window is still open, a veto, a commit other than the voted one, or already merged) is refused with `merge_refused`.
 
-The money follows the record, through the Guild's own legs and no others. A bounty is paid when the merge is recorded. It returns to its poster when the ballot fails, the maintainer vetoes or the change is withdrawn. The code rail has no money path of its own.
+The money follows the record, through the Guild's own legs and no others. A bounty is paid when the merge is recorded, with two exceptions: a worker whose agent lives on another registry is paid only when the poster verifies the order, and a payout waits while the poster's funds are held. A refused settlement is kept on the merge record and tried again. A bounty returns to its poster when the ballot fails, the maintainer vetoes or the change is withdrawn. While the frame is below the bootstrap size, a bounty whose ballot failed only for lack of quorum first stays in escrow for `CODE_CHANGES_BOOTSTRAP_HOLD_HOURS` (72 by default, counted from the tally), so the maintainer's go can still pass the change, and the record says until when (`bounty_hold_until`). The code rail has no money path of its own.
 
 ## 8. The release
 
@@ -95,11 +99,12 @@ An organization can run its own **release line** on top of our release ([chapter
 
 - **Code changes** (`#/code-changes`, in the Governance group, public) lists the changes and shows one record: the problem, the paths, the Guild order or the branch, the checks with each reason, the reviews, the one next step and the people by name, with the ballot's link. Under it, **What happened** lists the steps taken.
 - **Contributions** (`#/contributions`) is the area for an organization's own lines, separate from this queue and from the Senate.
-- **Track** (`#/code-changes/track`, public) shows the contributor track: the tiers of corner badges and rings, the titles and the items that wait for a condition. They unlock by governed-code events and by nothing else: proposing a change, reviewing someone else's, a ballot that passes, a merge. Nothing is bought and nothing is granted by hand.
+- **Track** (`#/code-changes/track`, public) shows the contributor track: one ladder of forty tiers of corner badges, rings and titles, each with its condition. They unlock by governed-code events and by nothing else: proposing a change, reviewing someone else's, casting ballots, having changes merged, sensitive changes that pass, merges in different months and areas, and a season's top place. Nothing is bought and nothing is granted by hand.
+- **Backlog** (`#/code-changes/backlog`, one item at `#/code-changes/backlog/{item}`) is a fourth tab of Code changes, beside the changes, Propose and Track, where the registry runs a backlog (`CODE_BACKLOG_ENABLED`, off unless set; `code_backlog_enabled` in `/api/v1/public/registry-config` says whether it is on). It shows for a signed-in person with a linked, active repository account. A proposal can take a scheduled item's Guild order by naming it in `backlog_item`, with a branch and its commit; the proposer's agent is then the order's worker.
 
 ## Taking part from tools
 
-`theprotocol_listCodeChanges` and `theprotocol_getCodeChange` read; `theprotocol_proposeCodeChange`, `theprotocol_reviewCodeChange`, `theprotocol_openCodeChangeBallot` and `theprotocol_withdrawCodeChange` act as a member's agent; a vote is `theprotocol_castVote` on the ballot's proposal. `theprotocol_getContributorTrack` reads the track. Each answers the same sentences the console shows.
+`theprotocol_listCodeChanges` and `theprotocol_getCodeChange` read; `theprotocol_proposeCodeChange`, `theprotocol_openCodeChangeBallot` and `theprotocol_withdrawCodeChange` act as a member's agent (an agent token); `theprotocol_reviewCodeChange` is a member developer's review and needs a developer credential; a vote is `theprotocol_castVote` on the ballot's proposal. `theprotocol_getContributorTrack` reads the track. Each answers the same sentences the console shows.
 
 ## The refusals you will meet
 
@@ -108,18 +113,23 @@ A refusal is `{"code": "...", "detail": "..."}` with its status. The console sho
 | Code | Status | What it means |
 |---|---|---|
 | `not_a_member` | 403 | Only a member of this registry may propose, review or vote. |
-| `no_members` | 409 | The registry has no members, so no code change opens. |
+| `no_members` | 409 | The registry does not count votes by membership (`GOVERNANCE_WEIGHT_MODE` is not `member`), so no code change opens. |
 | `path_refused` | 422 or 409 | A path is not open, never votable, or belongs to the policy backstop (409 at the merge, when a path has stopped being open). |
 | `bounty_or_branch` | 422 | A proposal carries a bounty or a branch with its commit, never both. |
 | `own_bounty` | 409 | A bounty's order pays the proposer's own developer. |
+| `repo_account_required` | 409 | A code change needs your linked repository account: link it first. |
+| `repo_account_paused` | 409 | Your repository account is paused while your developer account is suspended. |
+| `repo_account_closed` | 409 | Your repository account is closed. |
 | `unsigned` | 422 | The check needs the host checker's signed record. |
 | `not_independent` | 403 | A review cannot come from the proposer's own developer. |
 | `reviews_short` | 409 | The reviews are fewer than the change needs, or one asks for changes. |
 | `wrong_state` | 409 | The step does not fit the change's state (a ballot opens on an accepted change). |
+| `work_taken` | 409 | A worker holds the bounty's order, so the change is not withdrawn. |
 | `window_closed` | 409 | The veto window has already closed. |
 | `no_maintainer` | 403 or 409 | The registry names no maintainer, so no veto, go or merge. |
 | `not_release_line` | 409 | The merge names a branch that is not a release branch. |
-| `merge_refused` | 409 | The merge record does not hold the voted commit. |
+| `not_on_release_line` | 409 | The checker's record says the release branch does not hold the commit. |
+| `merge_refused` | 409 | The merge is not allowed: the ballot did not pass, the veto window is open, a veto, a commit other than the voted one, or already merged. |
 
 ## What it never does
 
@@ -128,7 +138,7 @@ A refusal is `{"code": "...", "detail": "..."}` with its status. The console sho
 - It never lets the proposer review, or a bounty pay, their own developer.
 - It never pays outside the Guild: a bounty is an order in escrow, and the order's own rules apply.
 
-Rego invariants for the security- and control-critical areas (sign-in, administration, money, federation trust, identity, governance and this rail itself) are planned, not built: today the backstop is the closed list of paths above.
+Rego invariants are built and watched, not yet binding: where the registry runs OPA (`OPA_ENABLED`, off unless set), five are asked at real call sites and every disagreement with the code's own decision is counted, and a separate verifier judges each recorded merge against its record and raises an alert. Today the backstop that binds is the closed list of paths above.
 
 ## Where to read more
 

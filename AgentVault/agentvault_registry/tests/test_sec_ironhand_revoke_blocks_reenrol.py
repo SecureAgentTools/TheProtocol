@@ -87,6 +87,10 @@ def spire(monkeypatch):
     from agentvault_registry.services import agent_spire
     from agentvault_registry.background_tasks import push_notify, reactor_helpers
     monkeypatch.setattr(am, "register_agent_spire_entry", register)
+    # 89-MT14: agent_mtls and revocation_drill bind the agent_spire names by import; imported before the stand-ins go in,
+    # neither keeps one after this test (test_spire_stand_ins_leave_nothing_89mt14)
+    from agentvault_registry.background_tasks import revocation_drill as _binds_spire_a  # noqa: F401
+    from agentvault_registry.routers import agent_mtls as _binds_spire_b  # noqa: F401
     monkeypatch.setattr(agent_spire, "register_agent_spire_entry", register)   # admin_agents imports it lazily
     monkeypatch.setattr(am, "delete_agent_spire_entry", delete)
     monkeypatch.setattr(am, "check_agent_spire_entry", lambda did: "entry-1")

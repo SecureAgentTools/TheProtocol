@@ -17,7 +17,7 @@ from agentvault_registry.api_tests.contracts.earned_ad_compared_held import _on_
 from agentvault_registry.api_tests.contracts.earned_ad_compared_market import _rows
 from agentvault_registry.api_tests.contracts.earned_ad_compared_money import _party
 from agentvault_registry.api_tests.contracts.earned_ad_compared_private import _private
-from agentvault_registry.api_tests.contracts.earned_ad_writes_own import _Run
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, _Run
 from agentvault_registry.api_tests.contracts.earned_agent_public import _rest, sandbox_stated
 from agentvault_registry.api_tests.contracts.earned_fixtures import DONE, Throwaways, said
 from agentvault_registry.api_tests.contracts.zk_v2_attestations import FAIR_MARKUP, submission
@@ -48,6 +48,9 @@ _HOOKS_OF = "SELECT count(*) FROM developer_webhooks WHERE developer_id = :dev"
 _TEAM = ("SELECT json_build_object('org', organization_id, 'name', name, 'active', is_active, "
          "'permissions', permissions)::text FROM teams WHERE id = :id")
 _TEAMS_NAMED = "SELECT count(*) FROM teams WHERE organization_id = :org AND name = :name"
+# 90-MZ: a person without the organization's admin role (routers/organizations.get_organization_with_permission;
+# services/org_actor.org_authority for the invitation)
+NOT_ITS_ADMIN = "Insufficient permissions"
 _TEAM_STANDS = "SELECT count(*) FROM teams WHERE id = :id AND is_active"          # a removal switches the team off
 _INVITES = ("SELECT json_agg(json_build_object('email', email, 'role', role, 'status', status, 'by', invited_by, "
             "'open', expires_at > now()))::text FROM organization_invitations WHERE organization_id = :org")
@@ -118,9 +121,9 @@ async def _flip_hook(run: _Run, hook: str) -> None:
     for tool, wanted, later in ((HOOK_OFF, False, (HOOK_ON,)), (HOOK_ON, True, ())):
         name = tool[len("theprotocol_"):]
         # the webhook's own owner is no administrator: this is not the owner's switch
-        verdict, _answer, code = await owner.asked(name, {"webhook_id": hook})
+        verdict, answer, code = await owner.asked(name, {"webhook_id": hook})
         if not run.must_refuse(tool, verdict, code, "somebody who is no administrator used the administrator's switch",
-                               "whether somebody who is no administrator is refused"):
+                               "whether somebody who is no administrator is refused", MAY_NOT, answer):
             return run.skip(later, "not reached: the switch before it did not hold")
         if await active() is not (not wanted):
             run.fault(tool, "a refused call changed the webhook's state")
@@ -155,9 +158,9 @@ async def _organization(run: _Run, own: Throwaways, dev: dict, other: dict) -> N
 async def _team(run: _Run, org_id: str, other: dict) -> None:
     name = f"mcp-doors-{run.tag}"
     args = {"org_id": org_id, "name": name, "description": "The MCP tester's own team."}
-    verdict, _answer, code = await _under(run, other["access_token"], "createOrganizationTeam", args)
+    verdict, answer, code = await _under(run, other["access_token"], "createOrganizationTeam", args)
     if not run.must_refuse(TEAM, verdict, code, "somebody outside the organization made a team in it",
-                           "whether somebody outside the organization is refused"):
+                           "whether somebody outside the organization is refused", MAY_NOT, answer, NOT_ITS_ADMIN):
         return run.skip((DROP_TEAM,), "no team was made: the refusal before it did not hold")
     stands = await _count(run, TEAM, _TEAMS_NAMED, org=org_id, name=name)
     if stands is None:
@@ -177,9 +180,9 @@ async def _team(run: _Run, org_id: str, other: dict) -> None:
         if read and (not row or str(row.get("org")) != org_id or row.get("name") != name or row.get("active") is not True):
             run.fault(TEAM, "the team's row is not what was asked: its organization, name or state differ")
         drop = {"org_id": org_id, "team_id": team}
-        verdict, _answer, code = await _under(run, other["access_token"], "deleteOrganizationTeam", drop)
+        verdict, answer, code = await _under(run, other["access_token"], "deleteOrganizationTeam", drop)
         if not run.must_refuse(DROP_TEAM, verdict, code, "somebody outside the organization removed a team of it",
-                               "whether somebody outside the organization is refused"):
+                               "whether somebody outside the organization is refused", MAY_NOT, answer, NOT_ITS_ADMIN):
             return
         stands = await _count(run, DROP_TEAM, _TEAM_STANDS, id=team)
         if stands is None:
@@ -207,9 +210,9 @@ async def _invite(run: _Run, org_id: str, dev: dict, other: dict) -> None:
         read, rows = await _rows(run, INVITE, _INVITES, org=org_id)
         return [r for r in rows or [] if r.get("email") == email] if read else None
 
-    verdict, _answer, code = await _under(run, other["access_token"], "inviteOrganizationMember", args)
+    verdict, answer, code = await _under(run, other["access_token"], "inviteOrganizationMember", args)
     if not run.must_refuse(INVITE, verdict, code, "somebody outside the organization invited a member into it",
-                           "whether somebody outside the organization is refused"):
+                           "whether somebody outside the organization is refused", MAY_NOT, answer, NOT_ITS_ADMIN):
         return
     rows = await invited()
     if rows is None:
@@ -252,7 +255,7 @@ async def _policy(run: _Run, own: Throwaways, dev: dict, other: dict) -> None:
     if verdict == DONE and made.get("policy_id"):
         await _under(run, admin, "deleteTegPolicy", {"policy_id": str(made["policy_id"])})
     if not run.must_refuse(POLICY, verdict, status, "an account without the right made a policy",
-                           "whether an account without the right is refused"):
+                           "whether an account without the right is refused", MAY_NOT, made, "Admin flag required"):
         return
     held = await listed()
     if held is None:
@@ -324,9 +327,9 @@ async def _revoke(run: _Run, att: str) -> None:
 
     if getattr(run.bag, "rpc_admin", None) is None:
         return run.skip((REVOKE,), "the runner injected no administrators' bridge to revoke with")
-    verdict, _answer, code = await _on_admin_bridge(run, run.jwt).asked("adminRevokeAttestation", args)   # no administrator
+    verdict, answer, code = await _on_admin_bridge(run, run.jwt).asked("adminRevokeAttestation", args)   # no administrator
     if not run.must_refuse(REVOKE, verdict, code, "somebody who is no administrator revoked an attestation",
-                           "whether somebody who is no administrator is refused"):
+                           "whether somebody who is no administrator is refused", MAY_NOT, answer):
         return
     now = await revoked()
     if now is None:

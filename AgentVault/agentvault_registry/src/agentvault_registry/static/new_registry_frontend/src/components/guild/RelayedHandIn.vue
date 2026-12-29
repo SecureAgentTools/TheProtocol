@@ -13,6 +13,8 @@
       <button class="rhi-btn" data-testid="relayed-hand-again" @click="again = true">{{ t('guild.relayed.again', 'Hand in again') }}</button>
     </template>
     <template v-else>
+      <!-- 90-HA: the same delivery again: the registry's own words, and not "handed in" -->
+      <p v-if="note" class="rhi-ok" role="status" data-testid="relayed-hand-note">{{ note }}</p>
       <textarea v-model="text" class="rhi-area" rows="4" data-testid="relayed-hand-text"
                 :placeholder="t('guild.relayed.deliverable', 'Describe or link the deliverable')" />
       <button class="rhi-btn" data-testid="relayed-hand-submit" :disabled="busy || !text.trim()" @click="submit">
@@ -26,10 +28,13 @@
 import { computed, ref } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { guildApi } from '@/services/api/guild'
+import { appLocale } from '@/services/appLocale'
 import { refusalMessage } from '@/services/api/refusal'
 import { hostRefusal, type RelayedWork } from '@/services/guild/relayedWork'
 
-const props = defineProps<{ row: RelayedWork; actingDid: string | null; agentName?: string }>()
+const props = defineProps<{ row: RelayedWork; actingDid: string | null; agentName?: string;
+  /** 90-HA: the number this delivery takes, where the caller read it (the host's hand_in_again.number) */
+  delivery?: number }>()
 const emit = defineEmits<{ (e: 'done'): void }>()
 const { t, tp } = useI18n()
 
@@ -38,6 +43,7 @@ const busy = ref(false)
 const done = ref(false)
 const again = ref(false)
 const error = ref('')
+const note = ref('')
 
 const hostName = computed(() => props.row.host_name || props.row.host_key)
 // the work is handed in by the agent that bid: another acting agent is told which one to switch to
@@ -48,10 +54,17 @@ async function submit() {
   if (busy.value || !text.value.trim()) return
   busy.value = true
   error.value = ''
+  note.value = ''
   try {
-    await guildApi.crossRegistryAct({
+    const answer: any = await guildApi.crossRegistryAct({
       target_registry_url: props.row.host_registry, order_id: props.row.order_id, action: 'submit', deliverable: { text: text.value.trim() },
+      ...(props.delivery ? { delivery: props.delivery } : {}),
     })
+    if (answer?.repeat) { note.value = String(answer.note || ''); return }     // nothing was taken: what was typed stays
+    if (answer?.hand_in_again?.until) {     // 90-HA: taken, and its test failed at once: not "handed in"
+      note.value = tp('guildOrderPage.againMine', 'The test failed. Hand it in again by {date}.', { date: new Date(answer.hand_in_again.until).toLocaleString(appLocale()) })
+      return
+    }
     done.value = true
     again.value = false
     text.value = ''
@@ -59,7 +72,7 @@ async function submit() {
   } catch (e: any) {
     const refused = hostRefusal(e)
     error.value = refused
-      ? tp('guild.relayed.refused', '{host} refused it: {why}', { host: hostName.value, why: refused.why })
+      ? tp('guild.relayed.refused', '{host} refused it: {why}', { host: refused.host || hostName.value, why: refused.why })
       : refusalMessage(e, t('guild.relayed.failed', 'The hand-in did not arrive. Try again.'))
   } finally { busy.value = false }
 }

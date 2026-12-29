@@ -133,6 +133,8 @@ class TheirLedger(Ledger):
         self.acts_on = {"a2a"}
         self.has_route = True
         self.lets_room_go_on = True            # False: a ledger of the version before, which reads nothing of `renew`
+        self.takes_sends = True                # 90-HS; False: the version before, which knows no act "send"
+        self.send_limit = 100
 
     # -- the treaty on that side
     def wind_down(self, until: Optional[dt.datetime]):
@@ -153,8 +155,9 @@ class TheirLedger(Ledger):
         return sum((Decimal(m["amount"]) for m in self.moves.values() if m["from_did"] == RESERVE), Decimal("0"))
 
     @property
-    def work_out(self) -> Decimal:
-        return sum((Decimal(m["amount"]) for m in self.moves.values() if m["reservation_id"]), Decimal("0"))
+    def work_out(self) -> Decimal:   # what a plain send moved is no work
+        return sum((Decimal(m["amount"]) for m in self.moves.values()
+                    if m["reservation_id"] and getattr(self.rows.get(m["reservation_id"]), "act", None) != "send"), Decimal("0"))
 
     def reserved(self, act: Optional[str] = None) -> Decimal:
         return sum((r.amount for r in self.rows.values() if r.state in ("open", "taken") and act in (None, r.act)), Decimal("0"))
@@ -180,7 +183,8 @@ class TheirLedger(Ledger):
             return self.say(status, {"message": f"fx/reservation: {why}; nothing was reserved"})
         if self.treaty != "active":
             return no(403, self.why)
-        if b["act"] not in self.acts_on:
+        send = b["act"] == "send" and self.takes_sends
+        if not send and b["act"] not in self.acts_on:
             return no(403, f"this frame does not take {b['act']} work from another network now")
         if b["payee_did"] not in self.accounts:
             return no(404, "the payee holds no account on this TEG")
@@ -189,7 +193,9 @@ class TheirLedger(Ledger):
         head = f"This needs {plain(amount)} of room. The cap here is {plain(self.cap)} in 24 hours"
         if self.out + self.reserved() + amount > self.cap:
             return no(429, f"{head}. The cap leaves {self.room()['room']}")
-        if self.work_out + self.reserved() + amount > work:
+        if send and sum(1 for r in self.rows.values() if r.act == "send" and r.state in ("open", "taken")) >= self.send_limit:
+            return no(429, "too many reservations of plain sends open here")
+        if not send and self.work_out + self.reserved() - self.reserved("send") + amount > work:
             return no(429, f"{head}. The part for such work leaves {plain(max(Decimal('0'), work - self.work_out - self.reserved()))}")
         if b.get("act_share_pct") and self.reserved(b["act"]) + amount > work * Decimal(b["act_share_pct"]) / 100:
             return no(429, f"{head}, {plain(self.reserved(b['act']))} of it for {b['act']}")

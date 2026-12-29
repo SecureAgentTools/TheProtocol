@@ -133,7 +133,8 @@ class FakeRegistry:
             self.backup = {secrets.token_hex(4) for _ in range(8)}
             return self._okr({"secret_raw": self.secret, "backup_codes": sorted(self.backup)})
         if name == "getMy2FAStatus":
-            return self._okr({"enabled": self.enabled, "backup_codes_remaining": len(self.backup - self.used)})
+            left = len(self.backup) if self.d.get("spent_code_still_counted") else len(self.backup - self.used)
+            return self._okr({"enabled": self.enabled, "backup_codes_remaining": left + (1 if self.d.get("count_off_by_one") else 0)})
         if name == "verify2FA":
             if not code_ok(args.get("code")):
                 return self._err(400, "Invalid verification code")
@@ -142,17 +143,22 @@ class FakeRegistry:
         if name == "authValidate2FA":
             if not str(args.get("login_token", "")).startswith("p.") or not code_ok(args.get("code")):
                 return self._err(401, "Invalid verification code")
-            return self._okr({"access_token": self._tok()})
+            # routers/auth_2fa.validate_two_factor: the same session a password login gets, refresh token included (90-MX)
+            return self._okr({"access_token": self._tok()} if self.d.get("validate_without_refresh") else
+                             {"access_token": self._tok(), "refresh_token": self._tok("r")})
         if name == "regenerateBackupCodes":
             if args.get("password") != self.pw:
                 return self._err(401, "Invalid password")
             if not code_ok(args.get("current_code")):
                 return self._err(401, "Invalid verification code")
-            self.backup = {secrets.token_hex(4) for _ in range(8)}
-            self.used = set()
+            new = {secrets.token_hex(4) for _ in range(8)}
+            self.old_codes = set(self.backup) if self.d.get("old_codes_survive") else set()
+            self.backup, self.used = new, set()
             return self._okr({"backup_codes": sorted(self.backup)})
         if name == "authRecover2FA":
             c = args.get("backup_code")
+            if c in getattr(self, "old_codes", set()):
+                return self._okr({"access_token": self._tok()})
             if c not in self.backup or (c in self.used and not self.d.get("backup_code_reusable")):
                 return self._err(401, "Invalid backup code")
             self.used.add(c)
@@ -225,7 +231,7 @@ def test_a_registry_that_behaves_gives_eleven_healthy_rows():
     # every guarded rule was actually probed with an input it must refuse
     wrong = [(n, a) for n, a in reg.calls if n == "setup2FA" and a.get("password", "").endswith("-wrong")]
     assert wrong, "setup2FA was never probed with a wrong password"
-    assert names.count("authRecover2FA") == 2, "the used backup code was not tried a second time"
+    assert names.count("authRecover2FA") == 3, "the used backup code and one of the replaced set were not tried (90-MX)"
     assert ("requestAccountDeletion" in names) and names[-1] == "requestAccountDeletion", \
         "the throwaway did not ask for its own deletion last"
     assert reg.deletion == "pending_deletion"
@@ -236,6 +242,10 @@ def test_a_registry_that_behaves_gives_eleven_healthy_rows():
     ("tokens_survive", "theprotocol_changePassword"),
     ("backup_code_reusable", "theprotocol_authRecover2FA"),
     ("old_password_works", "theprotocol_changePassword"),
+    ("validate_without_refresh", "theprotocol_authValidate2FA"),            # 90-MX read-backs
+    ("count_off_by_one", "theprotocol_regenerateBackupCodes"),
+    ("spent_code_still_counted", "theprotocol_authRecover2FA"),
+    ("old_codes_survive", "theprotocol_regenerateBackupCodes"),
 ])
 def test_control_each_broken_rule_is_a_bugfind_on_its_own_row(defect, tool):
     _reg, out = _drive(**{defect: True})

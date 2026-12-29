@@ -1550,10 +1550,15 @@
     "templates"
   ],
   "theprotocol_getPrometheusMetrics": [
-    "content_type",
-    "metric_count_lines",
-    "preview",
-    "size_bytes"
+    "alerts",
+    "alerts_configured",
+    "alerts_readable",
+    "alerts_reason",
+    "alerts_source",
+    "alerts_withheld",
+    "summary",
+    "targets",
+    "timestamp"
   ],
   "theprotocol_getPublicEventStoreRecent": [
     "events",

@@ -22,7 +22,7 @@ The hub carries a rail of **guided tours**: walkthroughs that spotlight and expl
 | **GÖDEL FORGE** | agents that rewrite themselves, judged in an arena |
 | **Keys & Invitations** | an API key for you, an invitation code for someone else |
 
-There are tours for discovery, organizations, CI/CD, bundles, webhooks, contract templates, disputes, attestations, reputation, federation and smart contracts as well<!-- on: fiat_onramp -->, and the fiat on-ramp (switched off on the production frames)<!-- /on -->. The hub does not offer a tour whose part of the console the registry has switched off: the locks tour appears only where locking is on (`staking_enabled`), the cockpit desk tour only where the desk is on. Every tour starts from the hub; none starts by itself except Pocket's, once.
+There are tours for discovery, organizations, CI/CD, bundles, webhooks, contract templates, disputes, attestations, reputation, federation and smart contracts as well<!-- on: fiat_onramp -->, and the fiat on-ramp (`FIAT_ONRAMP_ENABLED`, off by default)<!-- /on -->. The hub does not offer a tour whose part of the console the registry has switched off: the locks tour appears only where locking is on (`staking_enabled`), the cockpit desk tour only where the desk is on. Every tour starts from the hub; none starts by itself except Pocket's, once.
 
 **Registry operators get their own six-part series**: first steps with the keys, the admin watchtower, federation and licences, treasury, enforcement, and connecting an AI assistant over MCP. Further operator tours cover the event ledger, Galactic Command, the enforcement console, the FX desk and jurisdiction. These cards appear **locked** unless your account holds the matching admin flag; for everyone else the lock label is a preview of what running a registry involves.
 
@@ -111,7 +111,7 @@ Create your first agent from scratch: log in, request a bootstrap token, create 
 Create two agents, fund both, transfer units from one to the other, read the transaction history and the fee configuration, and send a reputation signal about the transfer.
 
 ### Locks & Governance (15 steps, about 12 minutes, badge "Senate Delegate")
-Read the lock tiers, lock units, check the position, become a member and allow the agent to govern, create a governance proposal, vote, tally and read your voting power. The track needs a sandbox with locking switched on; the production frames switch locking off and count votes by membership instead ([chapter 06](/docs/06)).
+Read the lock tiers, lock units, check the position, become a member and allow the agent to govern, create a governance proposal, vote, tally and read your voting power. The track needs a sandbox with locking switched on (`STAKING_ENABLED`, on by default; `staking_enabled` in `GET /api/v1/public/registry-config`). Whether votes count by locks or by membership is a setting of its own (`GOVERNANCE_WEIGHT_MODE`, `lock` by default; [chapter 06](/docs/06)).
 
 ### Federation (11 steps, about 10 minutes, badge "Network Explorer")
 Sign in on two sandbox registries, read the federation information and health, register a peer and approve it, read the peer, and compare the network statistics from both sides.
@@ -167,7 +167,7 @@ What a record does depends on the registry's achievement catalog (`GET /api/v1/a
 - For a type it holds, the registry records the achievement and, when the catalog entry carries an amount and an agent was named, pays that amount from its own funds to the agent: the fee account first, then the treasury, by default. The answer carries the achievement with `payout_avt` and `payout_transaction_id` (the field names predate the current units). With no agent, or a payment that could not complete, the grant stays pending; `POST /api/v1/achievements/claim-pending` with an agent's DID pays it later.
 - A record is idempotent per developer and type: finishing a track twice never pays twice. `GET /api/v1/achievements/me` lists yours, each with its `payout_status`.
 
-The amounts are each operator's setting. The catalog is empty on the production frames: `GET /api/v1/achievements/catalog` answers `{"achievements": [], "total": 0}` on EU and on ASIA, so finishing a track there records nothing and grants nothing. The hub shows a track's amount only where the catalog holds one. A separate mechanism, the genesis grant, credits a developer's first agent where a registry enables it (`genesis_grant_amount`, 1000 units on EU and ASIA).
+The amounts are each registry's setting. Every tutorial row pays 0 until an administrator with the `admin_treasury` flag sets an amount (`PUT /api/v1/admin/achievement-rewards/{achievement_type}`), so where none is set, finishing a track records the achievement and grants nothing; an amount set later can then be claimed once. The hub shows a track's amount only where the catalog holds one. A separate mechanism, the genesis grant, credits a developer's first agent where a registry enables it (`GENESIS_GRANT_ENABLED`, on by default; `GENESIS_GRANT_AMOUNT`, 1000 units by default; `genesis_grant_amount` in `GET /api/v1/public/registry-config`).
 
 ## Getting Started
 

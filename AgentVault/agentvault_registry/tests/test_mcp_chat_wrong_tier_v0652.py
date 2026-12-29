@@ -24,7 +24,9 @@ from agentvault_registry.mcp import server
 
 DUAL = {"theprotocol_getChatInbox",   # V0677 77-L4: GET /chat/inbox serves a developer and an agent
         "theprotocol_listConversations", "theprotocol_syncChat", "theprotocol_getChatUnreadCount",
-        "theprotocol_listMyWorkflowTemplates"}   # V0664: GET /workflow-templates/mine serves an agent or a developer
+        "theprotocol_listMyWorkflowTemplates",   # V0664: GET /workflow-templates/mine serves an agent or a developer
+        "theprotocol_findChatRooms", "theprotocol_joinChatRoom",   # V0690 90-RT: a room's doors serve both
+        "theprotocol_listMyOrgRooms"}                              # V0690 90-MY: GET /chat/org-rooms serves both
 DEVELOPER_ONLY = {"theprotocol_listWaitingChatApprovals"}   # agents never decide approvals: the route answers 403
 
 

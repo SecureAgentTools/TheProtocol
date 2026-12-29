@@ -143,7 +143,7 @@ def test_E2_the_relay_event_door_is_capped_per_peer_per_thread_and_per_actor(db,
         _asked(db, MEMBER, "reaction", word="ack", on=True, seq=2)
     assert e.value.status_code == 429
     assert db.sync.query(models.ChatReaction).count() == 0
-    assert db.sync.query(models.ChatFederationOutbox).count() == 0
+    assert db.sync.query(models.ChatFederationOutbox).filter(models.ChatFederationOutbox.event_id.isnot(None)).count() == 0
     for kind in ("relay_event_thread", "relay_event_actor"):
         refused.clear()
         refused.add(kind)

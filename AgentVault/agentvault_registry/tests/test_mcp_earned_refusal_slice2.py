@@ -134,6 +134,9 @@ class _World:
         self._move(poster, "escrow", bounty)
         self.orders[oid] = {"id": oid, "poster": poster, "worker": None, "bounty": bounty, "status": "open", "title": title,
                             "skills": skills, "bids": [], "deliverable": None}
+        # 90-MX: the poster's ledger holds the bounty under the escrow rail's reference (services/guild_escrow, leg "hold")
+        self.ledger = getattr(self, "ledger", []) + [{"agent": poster, "amount": format(-bounty, "f"),
+                                                      "attached_message": f"guildref:{oid}:hold"}]
         return oid
 
     def _cancel(self, oid: str, who: str):
@@ -280,8 +283,13 @@ class _World:
     def _guild(self, tool: str, args: Dict[str, Any]):
         if tool == "theprotocol_guildGetOrder":
             o = self.orders.get(args["order_id"])
-            return _yes({"order": {"id": o["id"], "status": o["status"]} if o else {}})
+            return _yes({"order": {"id": o["id"], "status": o["status"], "poster_did": o["poster"],
+                                   "bounty": format(o["bounty"], "f")} if o else {},
+                         "events": [{"event_type": "posted"}] if o else []})
         who = _did(args["agent_jwt"])
+        if tool == "theprotocol_getMyTegTransactions":
+            mine = [dict(e) for e in getattr(self, "ledger", []) if e["agent"] == who]
+            return _yes({"transactions": mine, "total": len(mine)})
         if tool == S.POST:
             assert args.get("required_skills") == ["fixture:mcp-lifecycle"], "the run's own order carries the fixture tag"
             oid = self._post(who, args["title"], Decimal(str(args["bounty"])), args["required_skills"])
@@ -324,7 +332,11 @@ class _World:
             return _no("404", "Order not found")
         who = _did(args["agent_jwt"])
         if tool == S.AGREE:
-            if who != o["poster"]:
+            if who != o["poster"] and not self.d.get("agree_by_worker"):
+                if self.d.get("agree_refused_but_kept"):
+                    self.agreed[oid] = {"agreement": args["agreement"], "agreement_digest": _sha("the worker's agreement")}
+                if self.d.get("agree_refused_for_state"):
+                    return _no("409", "too_late: a test is named while the order is open, before the first bid")
                 return _no("403", "not_the_payer: only the poster of the order names its test")
             if o["status"] != "open" or o["bids"]:
                 return _no("409", "too_late: a test is named while the order is open, before the first bid")
@@ -360,10 +372,15 @@ class _World:
             return _no("422", "invalid: evidence_digest")
         if any(x["verdict"]["delivery_digest"] == v["delivery_digest"] for x in self.verdicts.get(oid, [])):
             return _no("409", "already_decided: this delivery already has its verdict (one per delivery)")
-        if v.get("checker") != a["agreement"]["checker"]:
+        worker = _did(args["agent_jwt"]) == o.get("worker")
+        if worker and self.d.get("worker_verdict_refused_for_shape"):
+            return _no("422", "invalid: evidence_digest")
+        if v.get("checker") != a["agreement"]["checker"] and not self.d.get("self_checker_taken"):
             return _no("409", "not_the_checker: the verdict names another checker than the agreed one")
         why = None if self.d.get("any_key") else acc.signature_problem(v, self.keys.get(v["checker"]["did"], []))
         if why:
+            if worker and self.d.get("worker_verdict_kept"):
+                self.verdicts.setdefault(oid, []).append({"verdict": v, "verdict_digest": acc.qr.digest_of(v)})
             return _no("409", f"bad_signature: {why}")
         if self.d.get("passed_refused") and v["outcome"] == "passed":
             return _no("409", "checker_related: the attestor is related to a party of this work")
@@ -567,8 +584,9 @@ def test_the_agreed_test_is_named_judged_and_settled_on_and_the_bounty_paid_once
     assert w.bal["did:worker"] == Decimal("0.01") - fee and w.fees == fee and w.escrow == 0 and w.total() == total0
     assert w.roles["did:attestor"] == {"attestor"}
     for tool, what in ((S.AGREE, "an order that exists nowhere"), (S.VERDICT, "an order that exists nowhere"),
+                       (S.AGREE, S.BY_THE_WORKER),
                        (S.AGREE, "a second test for an order that has one"),
-                       (S.VERDICT, "a verdict signed with a key the checker does not hold"),
+                       (S.VERDICT, S._WORKER_SIGNS[0][0]), (S.VERDICT, S._WORKER_SIGNS[1][0]),
                        (S.VERIFY, "a delivery whose agreed test has no verdict yet")):
         assert _healthy({"r": _refusal(out, tool, what)}, "r"), (tool, what, _refusal(out, tool, what))
     (v,) = w.verdicts[o["id"]]
@@ -600,9 +618,36 @@ def test_a_refusal_the_route_should_give_fails_its_refusal_row():
     out = _run(S.lifecycle_earn_acceptance_tests, _World(second_agree=True))
     assert _refusal(out, S.AGREE, "a second test for an order that has one").get("healthy") is False
     out = _run(S.lifecycle_earn_acceptance_tests, _World(any_key=True))
-    assert _refusal(out, S.VERDICT, "a verdict signed with a key the checker does not hold").get("healthy") is False
+    assert _refusal(out, S.VERDICT, S._WORKER_SIGNS[0][0]).get("healthy") is False
     out = _run(S.lifecycle_earn_acceptance_tests, _World(gate_open=True))
     assert _refusal(out, S.VERIFY, "a delivery whose agreed test has no verdict yet").get("healthy") is False
+
+
+@pytest.mark.parametrize("defect, words", [("agree_by_worker", "expected 4xx, got 201"),
+                                           ("agree_refused_but_kept", "holds an agreed test after the worker's attempt"),
+                                           ("agree_refused_for_state", "with HTTP 409, not one of [401, 403]")])
+def test_the_workers_test_for_the_posters_order_is_refused_for_who_asks_and_names_nothing(defect, words):
+    """90-MZ: let through, kept though refused, or refused for another reason than who asks: the refusal row is red, and where a test
+    stands the poster's own is not named, so both tools say why they were not measured."""
+    out = _run(S.lifecycle_earn_acceptance_tests, _World(**{defect: True}))
+    row = _refusal(out, S.AGREE, S.BY_THE_WORKER)
+    assert row.get("healthy") is False and words in str(row.get("fail_reason")), row
+    if defect != "agree_refused_for_state":
+        assert all("worker named" in str(out[t].get("skip_reason") or out[t].get("fail_reason")) for t in (S.AGREE, S.VERDICT)), out
+
+
+@pytest.mark.parametrize("defect, which, words", [
+    ("any_key", 0, "expected 4xx, got 201"),
+    ("worker_verdict_kept", 0, "holds a verdict on the delivery after the worker's attempt"),
+    ("worker_verdict_refused_for_shape", 0, "with HTTP 422, not one of [409]"),
+    ("self_checker_taken", 1, "the answer does not say 'not_the_checker'"),
+])
+def test_a_verdict_the_worker_carries_is_refused_for_its_signature_and_leaves_nothing(defect, which, words):
+    """90-MZ: taken, kept though refused, refused for its shape, or the self-named checker refused only for the key: the row of that
+    attempt is red."""
+    out = _run(S.lifecycle_earn_acceptance_tests, _World(**{defect: True}))
+    row = _refusal(out, S.VERDICT, S._WORKER_SIGNS[which][0])
+    assert row.get("healthy") is False and words in str(row.get("fail_reason")), row
 
 
 def test_a_double_payout_or_a_ledger_delta_fails_the_acceptance_money_row():

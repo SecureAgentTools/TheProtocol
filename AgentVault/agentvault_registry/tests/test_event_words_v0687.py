@@ -356,6 +356,7 @@ async def test_a_row_of_another_act_or_of_another_subject_gives_a_reactor_nothin
 # ================================================================================================= 3. the rule, read from the source
 MEANT = {
     "the memo of a transfer, by its sender or by the registry (the privacy policy names it)": """
+        background_tasks/fx_router_keeper.py _held_egress_arrived TokensTransferred.memo
         background_tasks/reactor_cross_frame_initiated.py handle_event CrossFrameTransferSettled.memo
         routers/teg_integration.py _cross_registry_transfer_async CrossFrameTransferInitiated.memo
         routers/teg_integration.py _cross_registry_transfer_async TokensTransferred.memo
@@ -456,10 +457,13 @@ MEANT = {
         background_tasks/reactor_cicd_notification.py _fire_one CICDNotificationSent.*
         routers/a2a_payment.py authorize_payment A2APaymentAuthorized.*
         routers/consul_admin.py accept_peer_baseline ComplianceBaselineAccepted.*
+        routers/federation_sync.py fx_parked_resolve FxRouteSettled.amount_out
+        routers/federation_sync.py fx_parked_resolve FxRouteSettled.hops
         routers/guild.py _award_bid GuildOrderAwarded.*
         routers/guild.py _pay_split GuildOrderResolved.*
         routers/guild.py _settle_paid GuildOrderSettled.*
         routers/guild.py receive_work_credential GuildCredentialReceived.*
+        routers/teg_integration.py record_route_settled FxRouteSettled.amount_in
         services/agent_reachability.py emit_change AgentReachabilityChanged.*
         services/compliance_checks.py record_one ComplianceCheckCleared.*
         services/compliance_checks.py record_one ComplianceCheckDrift.*

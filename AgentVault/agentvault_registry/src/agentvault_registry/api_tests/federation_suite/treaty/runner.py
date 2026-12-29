@@ -22,7 +22,7 @@ from agentvault_registry.api_tests.federation_suite.decorator import REGISTRY
 from agentvault_registry.api_tests.federation_suite.rig import SANDBOX_REGISTRIES, FederationTestRig
 
 from . import marks as mk
-from . import fixtures, life, refused, relation, rows
+from . import fixtures, life, open_acts, refused, relation, rows
 from . import report as rp
 from .sides import Side
 
@@ -187,6 +187,8 @@ async def run_treaty_suite(*, checks: bool = True, run_rows: bool = True, names:
             for side in ((a, b) if fixtures_on else ()):
                 await fixtures.open_fixtures(rig, side, owners)       # the run's own account and organization, with values nothing else carries
             row_verdicts = await refused.run_rows(ctx, table)
+            if not ended:    # 90-MT: an act on at both registries is measured against a real counterpart, in each direction
+                row_verdicts = open_acts.supersede(row_verdicts, table, open_acts.opened(ctx)) + await open_acts.run_open(ctx)
         finally:
             await throwaways.close(run)
             fixture_left: List[str] = []

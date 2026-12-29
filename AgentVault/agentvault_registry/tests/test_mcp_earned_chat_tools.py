@@ -177,7 +177,7 @@ class _World:
                 again = "m-card-2" if self.d.get("ref_ignored") else self.card["id"]
                 return True, _body({"message": {"id": again, "seq": next(self.seq)}, "my_state": "active"}), "201"
             self.card = {"id": "m-card", "author": me, "state": "running", "rev": 0, "updates": [],
-                         "ref": args.get("client_ref"), "title": args["title"]}
+                         "ref": args.get("client_ref"), "title": args["title"], "steps": list(args["steps"])}
             return True, _body({"message": {"id": "m-card", "seq": next(self.seq)}, "my_state": "active"}), "201"
         if tool == C.UPDP:
             c = self.card
@@ -187,10 +187,18 @@ class _World:
             if c["state"] in ("passed", "failed", "cancelled") and not self.d.get("closed_updates"):
                 return _no("409", f"updateChatProgress returned HTTP 409: this card is closed ({c['state']}): post a "
                                   f"new card")
-            c["state"] = args["state"]
+            # services/chat_live_cards.card_changes: a progress step by its label (90-MX reads these back)
+            before = {x["label"]: x["state"] for x in c.get("steps") or []}
+            changes = [{"path": f"step {x['label']}", "from": before.get(x["label"]), "to": x["state"]}
+                       for x in args.get("steps") or [] if before.get(x["label"]) != x["state"]]
+            if self.d.get("history_partial"):
+                changes = changes[:1]
+            c["state"], c["steps"] = args["state"], list(args.get("steps") or [])
             c["rev"] += 1
             if not self.d.get("history_lost"):
-                c["updates"].append({"rev": c["rev"], "by": me})
+                by = {"ptype": "agent", "id": DID} if me == AGENT and not self.d.get("history_other_author") else \
+                    {"ptype": "developer", "id": "5"}
+                c["updates"].append({"rev": c["rev"], "by": by, "changes": changes})
             return True, _body({"message": {"id": c["id"]}, "changed": True}), "200"
         if tool == C.HIST:
             c = self.card or {}
@@ -320,6 +328,9 @@ def test_a_pair_earns_all_ten_holds_every_rule_and_leaves_nothing(monkeypatch):
     ("mark_ignored", C.MARK, "did not fall"),
     ("file_mangled", C.ATTACH, "not the text shared"),
     ("history_lost", C.HIST, "holds 0 update(s)"),
+    ("history_lost", C.UPDP, "holds 0 updates, not the one made"),                 # 90-MX: the update's own row reads it back
+    ("history_partial", C.UPDP, "the update's changes read"),
+    ("history_other_author", C.UPDP, "not the run's agent"),
     ("stale_wins", "refusal: updateChatBoard a write against a revision already replaced", "expected 4xx, got 200"),
     ("member_edits", "refusal: updateChatBoard a member the owner did not name", "expected 4xx, got 200"),
     ("member_edits", C.MEMBER_BOARD_ROW, "reads can_edit True"),

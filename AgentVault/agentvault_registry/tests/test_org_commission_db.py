@@ -143,7 +143,7 @@ async def test_control_the_guilds_firm_bid_check_answers_as_before(maker):
 def door(monkeypatch):
     from agentvault_registry.routers import guild
     from agentvault_registry.routers import org_commission as oc
-    from agentvault_registry.services import admin_audit, guild_live_card, jurisdiction
+    from agentvault_registry.services import admin_audit, escrow, guild_live_card, jurisdiction
     from agentvault_registry.services.idempotency import cache
     from agentvault_registry.services.exchange_service import mover
     d = types.SimpleNamespace(oc=oc, deposits=[], payouts=[])
@@ -160,6 +160,14 @@ def door(monkeypatch):
     async def _deposit(did, amount, oid, *a, **k):
         d.deposits.append((did, str(amount), oid))
 
+    real_moved = escrow.moved_under
+
+    async def _moved(db, refs):                  # the ledger's rows: asked for a sent order id, a short balance, a used-up limit
+        refs = list(refs)
+        if not all(r.endswith(":hold") for r in refs):
+            return await real_moved(db, refs)    # a payout's references: the held payout tests stub what is under this
+        return {f"guildref:{o}:hold": Decimal(a) for _, a, o in d.deposits if f"guildref:{o}:hold" in refs}
+    monkeypatch.setattr(escrow, "moved_under", _moved)
     async def _payout(db, did, amount, oid, ref):
         d.payouts.append((did, str(amount), oid, ref))
     monkeypatch.setenv("ORG_AGENT_COMMISSION_ENABLED", "true")

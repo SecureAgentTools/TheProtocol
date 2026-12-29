@@ -532,6 +532,7 @@ def test_a_row_that_does_not_say_whether_it_has_a_mandate_is_not_a_step_up_promp
 # in its query); a new reader is named here only once it is clear it is no such consumer.
 NOT_CONSUMERS = {
     ("background_tasks/liability_expiry.py", "_sweep_challenges"): "expires the waiting prompts of every kind",
+    ("services/liability.py", "_question_waits_unopened"): "asks whether a question of the gate already waits unopened, before the phone rings",
     ("routers/admin_broadcast.py", "get_unread_notifications"): "counts the waiting prompts for the bell",
     ("routers/liability.py", "_streak_escalated_floor"): "reads a mandate's recent prompts for its posture",
     ("routers/liability.py", "raise_ceiling"): "makes the ceiling raise's prompt, under its mandate",

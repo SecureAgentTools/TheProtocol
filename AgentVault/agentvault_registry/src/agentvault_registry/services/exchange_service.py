@@ -145,11 +145,14 @@ class ExchangeError(Exception):
 # ── TEG mover client ──────────────────────────────────────────────────────
 class MoverError(ExchangeError):
     """A move the ledger did not make, or of which nobody knows. `refused` (V0687 87-SP2): the ledger's own words when it refused the move,
-    which it does before anything moves; None otherwise."""
+    which it does before anything moves; None otherwise. `nothing_under_key`: the refusal also holds for every send before this one under
+    the same key (payout_outcome.refused_again)."""
 
-    def __init__(self, status_code: int, detail: str, headers: Optional[Dict[str, str]] = None, *, refused: Optional[str] = None):
+    def __init__(self, status_code: int, detail: str, headers: Optional[Dict[str, str]] = None, *, refused: Optional[str] = None,
+                 nothing_under_key: bool = False):
         super().__init__(status_code, detail, headers)
         self.refused = refused
+        self.nothing_under_key = nothing_under_key
 
 
 class ExchangeMover:
@@ -208,18 +211,21 @@ class ExchangeMover:
         # §LEDGERGATE (V0598): the TEG's ledger gate refused the move (nothing moved): passed on as it came (503, the
         # sentence, Retry-After), never as a 502 "exchange mover 503: ..."
         from .ledger_unavailable import ledger_refusal
-        from .payout_outcome import refused_first
+        from .payout_outcome import refused_again, refused_first
         _refusal = ledger_refusal(resp)
         if _refusal is not None:
-            raise MoverError(503, _refusal.detail, headers=_refusal.headers, refused=_refusal.detail)
+            raise MoverError(503, _refusal.detail, headers=_refusal.headers, refused=_refusal.detail, nothing_under_key=True)
+        said = None
         try:
-            detail = resp.json().get("detail", resp.text[:200])
+            body = resp.json()
+            detail, said = body.get("detail", resp.text[:200]), body.get("message")
         except Exception:
             detail = resp.text[:200]
         raise MoverError(
             400 if resp.status_code == 400 else 502,
             f"exchange mover {resp.status_code}: {detail}",
             refused=str(detail) if refused_first(resp.status_code) else None,
+            nothing_under_key=refused_again(resp.status_code, said),
         )
 
     async def escrow_balance(self) -> Decimal:
@@ -266,7 +272,8 @@ DEPOSIT_IN_FLIGHT = ("The units have not been confirmed as received yet. This is
 def _moved_nothing(e: MoverError) -> bool:
     """89-LH: whether the FIRST send of a move is proven to have moved nothing: the ledger refused it, or it was never reached. Any
     other failure (a timeout, a dropped answer, an error of the ledger's) says nothing: the same move is asked again under its key.
-    A repeat is read more narrowly (the funding sweeps): that it never arrived says nothing of the sends before it."""
+    A repeat is read more narrowly (the funding sweeps, MoverError.nothing_under_key): neither that it never arrived nor a refusal
+    before the ledger's lookup says anything of the sends before it."""
     from .payout_outcome import never_sent
     return e.refused is not None or (e.__cause__ is not None and never_sent(e.__cause__))
 
@@ -3930,7 +3937,7 @@ async def sweep_funding_orders(db: AsyncSession, batch: int = 50) -> int:
         try:
             await mover.move(o.agent_did, EXCHANGE_ESCROW_SENTINEL, o.escrow_amount, "order_deposit", f"ord-{o.id}:dep")
         except MoverError as e:
-            if e.refused is None:   # 89-LH: a repeat that never arrived says nothing of an earlier send, so only the ledger ends the row
+            if not e.nothing_under_key:   # a repeat ends the row only on what the ledger says after its own lookup
                 continue        # asked again on a later round
             o.status = "rejected"
             o.reject_reason = f"deposit failed: {e.detail}"[:255]
@@ -3984,7 +3991,7 @@ async def sweep_funding_ipo(db: AsyncSession, batch: int = 50) -> int:
         try:
             await mover.move(p.agent_did, EXCHANGE_ESCROW_SENTINEL, p.amount, "ipo_deposit", f"ipo-{p.id}:dep")
         except MoverError as e:
-            if e.refused is None:   # 89-LH: as for an order above
+            if not e.nothing_under_key:   # as for an order above
                 continue        # asked again on a later round
             p.status = "rejected"
             await db.commit()

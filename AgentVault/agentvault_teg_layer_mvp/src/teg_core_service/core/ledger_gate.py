@@ -98,6 +98,7 @@ FINISHING: Tuple[Tuple[str, str], ...] = (
     ("POST", "/api/v1/cross-teg/credit-async"),
     ("POST", "/api/v1/cross-teg/credit-async-bulk"),
     ("POST", "/api/v1/cross-teg/refund-async"),
+    ("POST", "/api/v1/cross-teg/record/{transfer_id}/return"),     # 90-HS: a decided transfer's units back to its payer
     ("POST", "/api/v1/cross-teg/reverse-async"),
     ("POST", "/api/v1/cross-teg/treasury-fund"),
     ("POST", "/api/v1/bridge/mint"),
@@ -154,6 +155,7 @@ NO_VALUE: Tuple[Tuple[str, str], ...] = (
     ("POST", "/api/v1/cross-teg/admin/emission-policy/refresh"),
     ("POST", "/api/v1/cross-teg/config/add-partner"),
     ("POST", "/api/v1/cross-teg/config/remove-partner"),
+    ("POST", "/api/v1/cross-teg/never/{transfer_id}"),             # 90-HS: ends a record, moves nothing
     ("POST", "/api/v1/disputes/admin/disputes/{dispute_log_id}/update_status"),
     ("POST", "/api/v1/disputes/"),
     ("POST", "/api/v1/disputes/{dispute_log_id}/withdraw"),   # D6-825: a status change, no penalty, no money
@@ -164,6 +166,7 @@ NO_VALUE: Tuple[Tuple[str, str], ...] = (
     ("POST", "/api/v1/internal/create-agent-profile"),
     ("POST", "/api/v1/onboarding/bootstrap/request-token"),
     ("POST", "/api/v1/reputation/signal"),
+    ("POST", "/api/v1/token/transfer/outcome"),                   # V0690 90-HL: the question; closes an id, moves nothing
     ("POST", "/api/v1/token/{transaction_id}/reputation-signal"),
     ("PUT", "/api/v1/admin/auditor/rules/config"),
     ("PUT", "/api/v1/admin/disputes/{dispute_id}/status"),

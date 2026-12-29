@@ -79,6 +79,7 @@ NO_AGENT_DEBIT: Dict[Route, str] = {
     ("POST", "/api/v1/cross-teg/credit-async"): "a credit",
     ("POST", "/api/v1/cross-teg/credit-async-bulk"): "a credit",
     ("POST", "/api/v1/cross-teg/refund-async"): "returns a locked transfer to its sender",
+    ("POST", "/api/v1/cross-teg/record/{transfer_id}/return"): "returns a decided transfer the paid TEG refuses for good to its sender",
     ("POST", "/api/v1/cross-teg/treasury-fund"): "a credit",
     ("POST", "/api/v1/bridge/mint"): "a credit of wrapped units",
     ("POST", "/api/v1/bridge/unlock"): "inside the agent's own account",

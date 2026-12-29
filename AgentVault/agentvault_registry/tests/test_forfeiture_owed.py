@@ -135,11 +135,47 @@ def test_one_cycle_drains_a_due_row_with_its_own_key(monkeypatch):
         seen.append((source_did, amount, ref, reason))
         return {"status": "ok"}
     monkeypatch.setattr(_escrow, "escrow_deposit", deposit)
+
+    async def nothing_moved(db, refs):
+        return {}
+    monkeypatch.setattr(_escrow, "moved_under", nothing_moved)
     w = fr.ForfeitureRetry()
     asyncio.run(w._cycle_once())
     assert seen == [(row.agent_did, Decimal("7"), row.id, "account_deletion_forfeit")]
     assert row.done_at is not None and db.commits == 1
     assert w._last_stats() == {"drained_this_cycle": 1, "retried_this_cycle": 0, "dead_this_cycle": 0, "open_now": 0}
+
+
+@pytest.mark.parametrize("shown", ["the drain", "another amount", "unreadable"])
+def test_a_drain_the_ledger_shows_is_not_sent_again_days_later(monkeypatch, shown):
+    """90-HS: the drain landed unheard and its key is forgotten. RED before: sent again, refused for the empty balance, and the
+    row ended as dead although the units are in the treasury."""
+    from agentvault_registry.services.forensic_readers import ReadFailed
+    row = SimpleNamespace(id="acctdel-forfeit-del-2-did:theprotocol:gone-0002", agent_did="did:theprotocol:gone-0002",
+                          amount=Decimal("7"), attempts=30, done_at=None, dead_at=None, last_error="x",
+                          next_attempt_at=NOW, created_at=NOW)
+    db = _CycleDb([row])
+
+    @contextlib.asynccontextmanager
+    async def ctx():
+        yield db
+    monkeypatch.setattr(fr, "get_db_context", ctx)
+    seen = []
+
+    async def deposit(*a, **k):
+        seen.append(a)
+        raise _escrow.EscrowError(400, "escrow deposit failed: Insufficient agent balance for treasury receive")
+
+    async def moved_under(_db, refs):
+        if shown == "unreadable":
+            raise ReadFailed("TEG rows: no answer")
+        return {row.id: Decimal("7") if shown == "the drain" else Decimal("3")}
+    monkeypatch.setattr(_escrow, "escrow_deposit", deposit)
+    monkeypatch.setattr(_escrow, "moved_under", moved_under)
+    asyncio.run(fr.ForfeitureRetry()._cycle_once())
+    assert seen == [], "nothing is sent"
+    assert row.dead_at is None
+    assert (row.done_at is not None) is (shown == "the drain")
 
 
 def test_the_deletion_worker_fails_only_an_unowed_drain_and_the_payload_carries_the_owed():

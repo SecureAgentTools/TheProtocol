@@ -93,12 +93,34 @@ async def test_an_author_sale_takes_the_transfer_routes_steps(rig):
     tx = await svc_mod.agent_cicd_service._pay_for_template(BUYER, "tpl-1", AUTHOR, 5, "deploy", db=db)
     assert tx == "tx-author-1"
     assert rig.calls[0]["json"]["fee_amount"] == "0.05", "the registry's fee rides the move, as /teg/transfer's does"
+    assert rig.calls[0]["json"]["transaction_id"] == ti.move_id_of(f"cicd-tpl-tpl-1-{BUYER.did}"), "V0690 90-HL: a fixed id"
     kinds = {e["type"]: e for e in rig.emitter.received}
     assert kinds["TokensTransferred"]["data"]["from"] == BUYER.did and kinds["TokensTransferred"]["data"]["to"] == AUTHOR
     assert kinds["TokensTransferred"]["key"] == "xfer-tx-author-1"
     assert kinds["TransactionFeeCollected"]["key"] == "fee-tx-author-1"
     assert ("sync", BUYER.did, AUTHOR, "tx-author-1") in rig.steps
     assert ("ancillary", BUYER.did, AUTHOR, "5", "tx-author-1", "0.05", True) in rig.steps
+
+
+async def test_the_records_take_the_fee_the_ledger_answered_with(rig, monkeypatch):
+    """V0690 90-HL: a retry is answered with the first move, whose fee can differ from the one quoted now."""
+    class FirstMove:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None, timeout=None):
+            return httpx.Response(200, json={"transaction_id": "tx-first", "status": "completed", "amount": "5", "fee_amount": "0.02",
+                                             "new_sender_balance": "94.98"})
+
+    monkeypatch.setattr(httpx, "AsyncClient", FirstMove)
+    await svc_mod.agent_cicd_service._pay_for_template(BUYER, "tpl-5", AUTHOR, 5, "deploy", db=Db())
+    assert ("ancillary", BUYER.did, AUTHOR, "5", "tx-first", "0.02", True) in rig.steps
 
 
 async def test_a_treasury_sale_emits_its_transfer_and_syncs_the_buyer(rig):

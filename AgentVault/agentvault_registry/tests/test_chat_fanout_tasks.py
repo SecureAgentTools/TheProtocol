@@ -208,6 +208,6 @@ def test_deliver_names_the_message_and_its_recipients_kinds(monkeypatch):
 
     with _Lines(cs) as log:
         task = asyncio.run(main())
-    assert task.done() and not cs._BACKGROUND
+    assert task.done() and task not in cs._BACKGROUND      # the set is the module's: another test's unfinished task may sit in it
     assert any("the delivery of message m-826 (seq 3) in conv-826 to 3 recipient(s) (agent, developer) failed: "
                "ConnectionError: no route to the event store" in ln for ln in log.lines), log.lines

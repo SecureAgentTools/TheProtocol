@@ -63,3 +63,20 @@ export function dayBudget(day: { limit: string | null; committed: string; window
   const left = Math.max(0, Math.round((limit - committed) * 1e9) / 1e9)
   return { hasLimit: true, limit: trim(String(day.limit)), committed: trim(String(day.committed)), left: trim(String(left)), over: committed > limit }
 }
+
+/** V0690 90-GD: an agent of the organization that could answer a worker of another registry (the registry names them to an administrator). */
+export interface DoorAgent { agent_did: string; name: string | null; yours: boolean; may_send_across: boolean }
+export interface RemoteBids { door_open: boolean; agents: DoorAgent[] }
+
+/** How a bid or a delivery from another registry is answered: by an agent of yours (used for that one call), by asking another member's agent in
+ *  the organization's room, or not here ('closed': this registry does not open the agents' door; 'none': no agent may; 'unknown': the registry did
+ *  not say). A partner network's worker is paid without the cross-registry permission. */
+export type Door = { kind: 'mine' | 'other'; agent: DoorAgent } | { kind: 'closed' | 'none' | 'unknown' }
+export function doorFor(remote: RemoteBids | null | undefined, partner: boolean): Door {
+  if (!remote) return { kind: 'unknown' }
+  if (!remote.door_open) return { kind: 'closed' }
+  const able = remote.agents.filter((a) => partner || a.may_send_across)
+  const mine = able.find((a) => a.yours)
+  if (mine) return { kind: 'mine', agent: mine }
+  return able.length ? { kind: 'other', agent: able[0] } : { kind: 'none' }
+}

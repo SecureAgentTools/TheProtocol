@@ -1,6 +1,17 @@
 """Nine tools that move units (or promise them), each judged by what moved: both balances twice, the events, and what is
 held, before and after, to the last digit; and a second press or a wrong caller that must move nothing (order 89-MT6).
 
+90-MZ: on the Guild's way, somebody without the right asks first and the thing is read right after the refusal: a worker
+posts for an organization it is no agent of (guildOrgPost: the treasury did not move) and names its order's room
+(guildOrgSetRoom: the order names none), a worker bids in the name of an organization it is no agent of (guildBid: nothing moved, and the order holds no bid of it;
+the poster's own bid on its order is a second claim, refused for the thing), a bidder awards the order to itself (guildAward, guildOrgAward: nothing moved, the order reads as before), the bidder who lost
+delivers the order awarded to the other (guildSubmitWork: the order still reads awarded), and the worker verifies the
+organization's order to itself (guildOrgVerify: nothing moved, the order still reads submitted). Then the right one's own
+step, read back: the delivery reads submitted, the organization's verification settled. On the contract's way: another
+agent, backed like a provider, accepts the offer made to the provider (acceptContract: nothing moved, the contract still
+reads offered to that provider), and the client delivers the provider's work (submitContractWork, submitContractMilestone:
+the milestone still reads pending); then the provider's own step, read back (agreed; submitted).
+
 Every party is of the run's own: its units come from the treasury and go back to it when the run clears its agents away.
 What changes something for good (a bond, a library template, a capital move to another ledger) runs only on a target
 that is torn down after its run; elsewhere its row says so.
@@ -17,7 +28,7 @@ from agentvault_registry.api_tests.contracts import unit_moves as um
 from agentvault_registry.api_tests.contracts.earned_ad_compared_private import _private, events_of
 from agentvault_registry.api_tests.contracts.earned_ad_compared_rights import refused
 from agentvault_registry.api_tests.contracts.earned_ad_ephemeral import _admin, _held, ephemeral_target
-from agentvault_registry.api_tests.contracts.earned_ad_writes_own import _Run
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, _Run
 from agentvault_registry.api_tests.contracts.earned_agent_public import (
     _backstop, _org_treasury_balance, _rest, sandbox_stated,
 )
@@ -35,8 +46,24 @@ AWARD, VERIFY, ORG_AWARD = _t("guildAward"), _t("guildVerify"), _t("guildOrgAwar
 APPROVE, RELEASE = _t("approveContractCompletion"), _t("releaseContractMilestone")
 AUTHORIZE, BOND = _t("authorizePayment"), _t("depositReputationBond")
 BUY, CROSS = _t("purchaseWorkflowTemplate"), _t("tegCrossTegFund")
-MONEY_TOOLS = (AWARD, VERIFY, ORG_AWARD, APPROVE, RELEASE, AUTHORIZE, BOND, BUY, CROSS)
-GUILD_TOOLS = (AWARD, VERIFY)
+SUBMIT, ORG_VERIFY, BID, ORG_POST = _t("guildSubmitWork"), _t("guildOrgVerify"), _t("guildBid"), _t("guildOrgPost")
+ORG_ROOM = _t("guildOrgSetRoom")
+ACCEPT, DELIVER, DELIVER_STEP = _t("acceptContract"), _t("submitContractWork"), _t("submitContractMilestone")
+CONTRACT_TOOLS = (APPROVE, RELEASE, ACCEPT, DELIVER, DELIVER_STEP)
+MONEY_TOOLS = (AWARD, VERIFY, ORG_AWARD, APPROVE, RELEASE, AUTHORIZE, BOND, BUY, CROSS, SUBMIT, ORG_VERIFY, ACCEPT, DELIVER,
+               DELIVER_STEP, BID, ORG_POST, ORG_ROOM)
+ORG_TOOLS = (ORG_POST, ORG_ROOM, ORG_AWARD, ORG_VERIFY)
+GUILD_TOOLS = (BID, AWARD, SUBMIT, VERIFY)
+_ORG_DOOR = "only the organization's own agents commission for it"     # routers/org_commission._door_caller_or_raise
+ONLY_THE_CLIENT = "Only the client can release"     # routers/contracts_v2.release_milestone (approve releases milestone 1)
+# 90-MZ: each door's own sentence for somebody without the right (routers/guild.py, routers/contracts_v2.py). The accept
+# route asks the bond and enforcement gates first, which answer 403 as well, so the status alone does not say who.
+DOOR_SAYS = {AWARD: "Only the poster can award", VERIFY: "Only the poster can verify",
+             BID: "You are not a member of that organization",                  # routers/guild._validate_firm_bid
+             SUBMIT: "Only the awarded worker can submit", ORG_AWARD: _ORG_DOOR, ORG_VERIFY: _ORG_DOOR, ORG_POST: _ORG_DOOR,
+             ORG_ROOM: _ORG_DOOR,
+             ACCEPT: "This offer names a different provider", DELIVER: "Only the provider can submit",
+             DELIVER_STEP: "Only the provider can submit"}
 
 TREASURY_DID = "did:theprotocol:teg_system_treasury"
 BOUNTY, STAKE, TOTAL, CROSS_AMOUNT = Decimal("2"), Decimal("1"), Decimal("2"), Decimal("0.01")
@@ -162,10 +189,26 @@ async def _workers(run: _Run, own: Throwaways, tools: Iterable[str]) -> Optional
 
 
 async def _award(run: _Run, tool: str, args: Dict[str, Any], parties: List[dict], loser: Mapping[str, Any],
-                 oid: str) -> bool:
-    """One award of a staked order: the loser's stake comes back, nothing else moves; a second award is refused."""
+                 oid: str, own_bid: Any) -> bool:
+    """One award of a staked order: the loser's stake comes back, nothing else moves; a second award is refused. First
+    (90-MZ) the bidder who is to lose awards the order to its own bid: refused, nothing moved, the order reads as before."""
     before = await resting(run, tool, parties)
     if before is None:
+        return False
+    status = await _field(run, "guildGetOrder", {"order_id": oid}, "order", "status")
+    verdict, answer, code = await run.asked(tool[len("theprotocol_"):], {**args, "bid_id": own_bid,
+                                                                         "agent_jwt": loser["agent_jwt"]})
+    if not run.must_refuse(tool, verdict, code, "a bidder awarded the order to its own bid",
+                           "whether a bidder may award the order to itself", MAY_NOT, answer, DOOR_SAYS[tool]):
+        if verdict == DONE:
+            return False
+        took, answer = await run.call(tool, args)     # nothing said: the poster's award all the same, so the way goes on
+        return not refused(took, answer)              # (the row keeps "not measured")
+    if not await nothing_moved(run, tool, parties, before, "an award by a bidder"):
+        return False
+    after = await _field(run, "guildGetOrder", {"order_id": oid}, "order", "status")
+    if status is None or after != status:
+        run.fault(tool, f"the refused award left the order {after!r}, where it read {status!r}")
         return False
     ok, _answer = await _private(run, tool, args)
     if not ok:
@@ -189,7 +232,7 @@ async def _award(run: _Run, tool: str, args: Dict[str, Any], parties: List[dict]
 
 async def _guild(run: _Run, own: Throwaways) -> None:
     poster = await _party(own, "poster-p")
-    why = poster.get("why") or await _fund(run, poster["did"], BOUNTY)
+    why = poster.get("why") or await _fund(run, poster["did"], BOUNTY + STAKE)    # 90-MZ: a stake's worth for its own bid
     if why:
         return run.skip(GUILD_TOOLS, why)
     workers = await _workers(run, own, GUILD_TOOLS)
@@ -203,27 +246,31 @@ async def _guild(run: _Run, own: Throwaways) -> None:
         return run.skip(GUILD_TOOLS, "the order could not be posted")
     oid = str(posted)
     parties = [poster, winner, loser]
-    bids = [await _bid(run, oid, w) for w in workers]
+    bids = await _bids(run, oid, poster, workers, parties)
+    if bids is None:
+        await run.call("guildCancelOrder", {"order_id": oid, "agent_jwt": poster["agent_jwt"]})
+        return run.skip((AWARD, SUBMIT, VERIFY), "somebody without the right holds a bid on the order, so the award is not the "
+                                                 "run's to judge")
     if None in bids:
         await run.call("guildCancelOrder", {"order_id": oid, "agent_jwt": poster["agent_jwt"]})
-        return run.skip(GUILD_TOOLS, "the two bids could not be placed")
+        return run.skip((AWARD, SUBMIT, VERIFY), "the two bids could not be placed")
     awarded = await _award(run, AWARD, {"order_id": oid, "bid_id": bids[0], "agent_jwt": poster["agent_jwt"]},
-                           parties, loser, oid)
+                           parties, loser, oid, bids[1])
     if not awarded:
         await run.call("guildCancelOrder", {"order_id": oid, "agent_jwt": poster["agent_jwt"]})
-        return run.skip((VERIFY,), "the order was not awarded, so there is nothing to verify")
-    took, delivered = await run.call("guildSubmitWork", {
-        "order_id": oid, "deliverable_text": "MCP tester: the run's own delivery", "agent_jwt": winner["agent_jwt"]})
+        return run.skip((SUBMIT, VERIFY), "the order was not awarded, so there is nothing to deliver or verify")
+    if not await _delivered(run, oid, winner, loser):
+        return run.skip((VERIFY,), "the order could not be delivered")
     bps = await _field(run, "guildGetOrder", {"order_id": oid}, "order", "fee_bps")
-    if refused(took, delivered) or bps is None:
-        return run.skip((VERIFY,), "the order could not be delivered, or names no fee rate to judge the payout by")
+    if bps is None:
+        return run.skip((VERIFY,), "the order names no fee rate to judge the payout by")
     args = {"order_id": oid, "accept": True, "stars": 5, "agent_jwt": poster["agent_jwt"]}
     before = await resting(run, VERIFY, parties)
     if before is None:
         return
-    verdict, _answer, code = await run.asked("guildVerify", {**args, "agent_jwt": winner["agent_jwt"]})
+    verdict, answer, code = await run.asked("guildVerify", {**args, "agent_jwt": winner["agent_jwt"]})
     if not run.must_refuse(VERIFY, verdict, code, "the worker verified its own delivery",
-                           "whether the worker may verify its own delivery"):
+                           "whether the worker may verify its own delivery", MAY_NOT, answer, DOOR_SAYS[VERIFY]):
         return
     if not await nothing_moved(run, VERIFY, parties, before, "a verification by the worker itself"):
         return
@@ -241,6 +288,87 @@ async def _guild(run: _Run, own: Throwaways) -> None:
     run.must_refuse(VERIFY, verdict, code, "a second verification of the settled order was answered as done",
                     "whether a second verification is refused")
     await nothing_moved(run, VERIFY, parties, again, "a second verification")
+
+
+async def _bids(run: _Run, oid: str, poster: dict, workers: List[dict], parties: List[dict]) -> Optional[List[Any]]:
+    """90-MZ: the poster bids on its own order: refused for the thing (400 is the door's fair answer, so no `who`), nothing
+    moved (it holds a stake's worth). Then a worker bids in the name of an organization it is no agent of: refused for who
+    asks, before any stake is locked. Then the workers bid, the first of them as the row's own step, which names its bid.
+    None when somebody without the right holds a bid on the order: the way ends there."""
+    before = await resting(run, BID, parties)
+    if before is None:
+        return [await _bid(run, oid, w) for w in workers]
+    args = {"order_id": oid, "price": str(BOUNTY), "agent_jwt": workers[0]["agent_jwt"]}
+    verdict, answer, code = await run.asked("guildBid", {**args, "agent_jwt": poster["agent_jwt"]})
+    held = run.must_refuse(BID, verdict, code, "the poster bid on its own order", "whether the poster may bid on its own order")
+    if verdict == DONE:
+        return None
+    held = held and await nothing_moved(run, BID, parties, before, "a bid by the poster on its own order")
+    if held:
+        held = await _firm_bid_refused(run, oid, args, workers[0], parties, before)
+        if held is None:
+            return None
+    if not held:
+        return [await _bid(run, oid, w) for w in workers]       # bid all the same; the row keeps what it found
+    ok, answer = await _private(run, BID, args)
+    first = answer.get("bid_id") if ok else None
+    if ok and first is None:
+        run.fault(BID, "it answered 2xx and names no bid")
+    return [first, await _bid(run, oid, workers[1])]
+
+
+async def _firm_bid_refused(run: _Run, oid: str, args: Dict[str, Any], worker: dict, parties: List[dict],
+                            before: um.Snapshot) -> Optional[bool]:
+    """90-MZ: the worker bids in the name of a throwaway organization of the run's own account, which it is no agent of (the
+    order's poster is somebody else, so the self-dealing gate does not answer first): refused for who asks, nothing moved,
+    and the order's bids hold none of it. None where its bid went through or stands."""
+    took, org = await run.call("createOrganization", {"name": f"mcp-compared-firm-{uuid.uuid4().hex[:8]}",
+                                                      "description": "The MCP tester's throwaway organization."})
+    org_id = str(org.get("id") or "") if took and isinstance(org, dict) else ""
+    if not org_id:
+        run.skip((BID,), f"no organization of the run's own could be made to bid in the name of ({said(org)})")
+        return False
+    try:
+        verdict, answer, code = await run.asked("guildBid", {**args, "on_behalf_of_org_id": org_id})
+        if not run.must_refuse(BID, verdict, code, "a worker bid in the name of an organization it is no agent of",
+                               "whether only an organization's agents may bid in its name", MAY_NOT, answer, DOOR_SAYS[BID]):
+            return None if verdict == DONE else False
+        if not await nothing_moved(run, BID, parties, before, "a bid in the name of an organization the worker is no agent of"):
+            return False
+        bids = await _field(run, "guildGetOrder", {"order_id": oid}, "bids")
+        if not isinstance(bids, list):
+            run.skip((BID,), "the order's bids could not be read after the refused bid")
+            return False
+        if any(isinstance(b, dict) and b.get("bidder_did") == worker["did"] for b in bids):
+            run.fault(BID, "the refused bid in the organization's name stands among the order's bids")
+            return None                # a bid on the order that is not the run's: the award is not the run's to judge
+        return True
+    finally:
+        await run.call("deleteOrganization", {"org_id": org_id})
+
+
+async def _delivered(run: _Run, oid: str, winner: Mapping[str, Any], loser: Mapping[str, Any]) -> bool:
+    """90-MZ: the bidder who lost delivers the order awarded to the other: refused, the order still reads awarded. Then the
+    awarded worker delivers, and the order reads submitted. True when the order was delivered."""
+    args = {"order_id": oid, "deliverable_text": "MCP tester: the run's own delivery", "agent_jwt": winner["agent_jwt"]}
+    verdict, answer, code = await run.asked("guildSubmitWork", {**args, "agent_jwt": loser["agent_jwt"]})
+    held = run.must_refuse(SUBMIT, verdict, code, "the bidder who lost delivered the order awarded to the other",
+                           "whether only the awarded worker may deliver", MAY_NOT, answer, DOOR_SAYS[SUBMIT])
+    if held:
+        status = await _field(run, "guildGetOrder", {"order_id": oid}, "order", "status")
+        if status != "awarded":
+            held = False
+            run.fault(SUBMIT, f"the refused delivery left the order {status!r}, not awarded")
+    if not held:                       # delivered all the same, so the order is settled below; the row keeps what it found
+        took, delivered = await run.call("guildSubmitWork", args)
+        return not refused(took, delivered)
+    ok, _answer = await _private(run, SUBMIT, args)
+    if not ok:
+        return False
+    status = await _field(run, "guildGetOrder", {"order_id": oid}, "order", "status")
+    if status != "submitted":
+        run.fault(SUBMIT, f"it answered 2xx and the order reads {status!r}, not submitted")
+    return True
 
 
 # ── the Guild: an organization's award ──────────────────────────────────────────────────────────────────────────────
@@ -268,39 +396,53 @@ async def _org_award(run: _Run, jwt: str, commissioner: dict, winner: dict, lose
                                                       "description": "The MCP tester's throwaway organization."})
     org_id = str(org.get("id") or "")
     if not org_id:
-        return run.skip((ORG_AWARD,), f"no throwaway organization could be made ({said(org)})")
+        return run.skip(ORG_TOOLS, f"no throwaway organization could be made ({said(org)})")
     oid = ""
     try:
         took, assigned = await run.call("assignAgentToOrg", {"org_id": org_id, "agent_did": commissioner["did"]})
         st, resp = await _rest(run.bag, run.parse, "POST", f"/api/v1/organizations/{org_id}/treasury", {}, as_jwt=jwt)
         treasury = str((resp or {}).get("treasury_agent_did") or "") if isinstance(resp, dict) else ""
         if refused(took, assigned) or st not in (200, 201) or not treasury:
-            return run.skip((ORG_AWARD,), f"the organization could not be given its agent and treasury (HTTP {st})")
+            return run.skip(ORG_TOOLS, f"the organization could not be given its agent and treasury (HTTP {st})")
         why = await _fund(run, treasury, BOUNTY)
         if why:
-            return run.skip((ORG_AWARD,), why)
+            return run.skip(ORG_TOOLS, why)
         st, resp = await _rest(run.bag, run.parse, "POST", f"/api/v1/agents/{commissioner['did']}/delegations", {
             "principal_type": "org", "principal_ref": org_id, "permissions": ["guild.post_for_org"]}, as_jwt=jwt)
         if st != 200:
-            return run.skip((ORG_AWARD,), f"the organization's posting grant could not be given (HTTP {st}: {said(resp)})")
-        posted = await _field(run, "guildOrgPost", {
-            "org_id": org_id, "idempotency_key": f"mcp-mt6-org-{run.tag}", "title": f"MCP tester compared org {run.tag}",
-            "bounty": str(BOUNTY), "stake_required": str(STAKE), "required_skills": _FIXTURE_TAGS,
-            "agent_jwt": commissioner["agent_jwt"]}, "order_id")
+            return run.skip(ORG_TOOLS, f"the organization's posting grant could not be given (HTTP {st}: {said(resp)})")
+        args = {"org_id": org_id, "idempotency_key": f"mcp-mt6-org-{run.tag}", "title": f"MCP tester compared org {run.tag}",
+                "bounty": str(BOUNTY), "stake_required": str(STAKE), "required_skills": _FIXTURE_TAGS,
+                "agent_jwt": commissioner["agent_jwt"]}
+        go_on, held = await _org_posted_by_another(run, org_id, jwt, args, loser)
+        if not go_on:
+            return run.skip(ORG_TOOLS[1:], "a worker posted for the organization, so its orders are not the run's to judge")
+        if held:
+            took, made = await _private(run, ORG_POST, args)
+        else:                          # the row keeps what it found; the run's own post goes on without a row
+            took, made = await run.call("guildOrgPost", args)
+        posted = made.get("order_id") if took and isinstance(made, dict) else None
+        if held and took and not posted:
+            run.fault(ORG_POST, "it answered 2xx and names no order")
         if not posted:
-            return run.skip((ORG_AWARD,), "the organization's order could not be posted (its agent door may be off)")
+            return run.skip(ORG_TOOLS[1:], "the organization's order could not be posted (its agent door may be off)")
         oid = str(posted)
+        await _org_room(run, org_id, oid, commissioner, winner, loser)
         bids = [await _bid(run, oid, w) for w in (winner, loser)]
         if None in bids:
             return run.skip((ORG_AWARD,), "the two bids could not be placed")
         held_before = await _org_treasury_balance(run.bag, run.parse, org_id, jwt)
-        await _award(run, ORG_AWARD, {"org_id": org_id, "order_id": oid, "bid_id": bids[0],
-                                      "agent_jwt": commissioner["agent_jwt"]}, [winner, loser], loser, oid)
+        awarded = await _award(run, ORG_AWARD, {"org_id": org_id, "order_id": oid, "bid_id": bids[0],
+                                                "agent_jwt": commissioner["agent_jwt"]}, [winner, loser], loser, oid, bids[1])
         held_after = await _org_treasury_balance(run.bag, run.parse, org_id, jwt)
         if held_before is None or held_after is None:
             run.skip((ORG_AWARD,), "the organization's treasury could not be read around the award")
         elif held_after != held_before:
             run.fault(ORG_AWARD, f"the award moved the organization's treasury by {held_after - held_before}")
+        if not awarded:
+            run.skip((ORG_VERIFY,), "the organization's order was not awarded, so there is nothing to verify")
+        elif await _org_verified(run, org_id, oid, commissioner, winner, loser):
+            oid = ""                   # settled by the row itself
     finally:
         if oid:                        # settle the run's own order, so nothing stays open or held
             await run.call("guildSubmitWork", {"order_id": oid, "deliverable_text": "MCP tester: closing the run's own order",
@@ -310,39 +452,200 @@ async def _org_award(run: _Run, jwt: str, commissioner: dict, winner: dict, lose
         await run.call("deleteOrganization", {"org_id": org_id})
 
 
+async def _org_posted_by_another(run: _Run, org_id: str, jwt: str, args: Dict[str, Any], worker: dict) -> tuple:
+    """90-MZ: a worker that is no agent of the organization posts an order for it: refused for who asks, and the treasury did
+    not move. (go on, held): the way ends where the worker's order was made, and the right one's post is the row's own step
+    only where the refusal held."""
+    before = await _org_treasury_balance(run.bag, run.parse, org_id, jwt)
+    verdict, answer, code = await run.asked("guildOrgPost", {**args, "idempotency_key": args["idempotency_key"] + "-w",
+                                                             "agent_jwt": worker["agent_jwt"]})
+    if not run.must_refuse(ORG_POST, verdict, code, "a worker posted an order for an organization it is no agent of",
+                           "whether only the organization's agents may post for it", MAY_NOT, answer, DOOR_SAYS[ORG_POST]):
+        made = answer.get("order_id") if verdict == DONE and isinstance(answer, dict) else None
+        if made:                       # the worker's order is cancelled by the organization's own agent
+            await run.call("guildOrgCancel", {"org_id": org_id, "order_id": made, "agent_jwt": args["agent_jwt"]})
+        return verdict != DONE, False
+    after = await _org_treasury_balance(run.bag, run.parse, org_id, jwt)
+    if before is None or after is None:
+        run.skip((ORG_POST,), "the organization's treasury could not be read around the worker's refused post")
+        return True, False
+    if after != before:
+        run.fault(ORG_POST, f"the refused post moved the organization's treasury by {after - before}")
+        return True, False
+    return True, True
+
+
+async def _order_room(run: _Run, oid: str) -> tuple:
+    """(read, the room the order shows in or None)."""
+    took, got = await run.call("guildGetOrder", {"order_id": oid})
+    order = got.get("order") if took and isinstance(got, dict) else None
+    return (True, order.get("announce_conversation_id") or None) if isinstance(order, dict) else (False, None)
+
+
+async def _org_room(run: _Run, org_id: str, oid: str, commissioner: dict, winner: dict, worker: dict) -> None:
+    """90-MZ: guildOrgSetRoom. The organization's agent opens a room with the winner. First a worker that is no agent of the
+    organization names it for the order: refused for who asks, and the order names no room. Then the organization's agent
+    names it, and the order reads that room."""
+    took, sent = await run.call("sendChatMessage", {
+        "body": f"MCP tester: the room order {oid} shows in", "target_agent_did": winner["did"],
+        "client_ref": f"mcp-org-room-{uuid.uuid4().hex[:12]}", "agent_jwt": commissioner["agent_jwt"]})
+    room = str(sent.get("conversation_id") or "") if took and isinstance(sent, dict) else ""
+    if not room:
+        return run.skip((ORG_ROOM,), f"the organization's agent could not open a room to name ({said(sent)})")
+    args = {"org_id": org_id, "order_id": oid, "room_id": room, "agent_jwt": commissioner["agent_jwt"]}
+    verdict, answer, code = await run.asked("guildOrgSetRoom", {**args, "agent_jwt": worker["agent_jwt"]})
+    held = run.must_refuse(ORG_ROOM, verdict, code, "a worker that is no agent of the organization named its order's room",
+                           "whether only the organization's agents may name its order's room", MAY_NOT, answer,
+                           DOOR_SAYS[ORG_ROOM])
+    if held:
+        read, named = await _order_room(run, oid)
+        if not read:
+            held = False
+            run.skip((ORG_ROOM,), "the order could not be read after the worker's refused naming")
+        elif named:
+            held = False
+            run.fault(ORG_ROOM, "the worker's refused naming left the order in a room")
+    if not held:                       # the row keeps what it found; the order gets its room without a row
+        if verdict != DONE:
+            await run.call("guildOrgSetRoom", args)
+        return
+    took, _answer = await _private(run, ORG_ROOM, args)
+    if took:
+        read, named = await _order_room(run, oid)
+        if read and named != room:
+            run.fault(ORG_ROOM, f"it answered 2xx and the order shows in {'another room' if named else 'no room'}")
+
+
+async def _org_verified(run: _Run, org_id: str, oid: str, commissioner: dict, winner: dict, loser: dict) -> bool:
+    """90-MZ: the awarded worker delivers, then verifies the organization's order to itself: refused, nothing moved for the
+    workers, the order still reads submitted. Then the organization's agent verifies it and the order reads settled. True
+    when the order was settled here."""
+    took, delivered = await run.call("guildSubmitWork", {"order_id": oid, "agent_jwt": winner["agent_jwt"],
+                                                         "deliverable_text": "MCP tester: the run's own delivery"})
+    if refused(took, delivered):
+        run.skip((ORG_VERIFY,), "the organization's order could not be delivered")
+        return False
+    args = {"org_id": org_id, "order_id": oid, "accept": True, "stars": 5, "agent_jwt": commissioner["agent_jwt"]}
+    parties = [winner, loser]
+    before = await resting(run, ORG_VERIFY, parties)
+    if before is None:
+        return False
+    verdict, answer, code = await run.asked("guildOrgVerify", {**args, "agent_jwt": winner["agent_jwt"]})
+    if not run.must_refuse(ORG_VERIFY, verdict, code, "the worker verified the organization's order to itself",
+                           "whether the worker may verify the organization's order", MAY_NOT, answer, DOOR_SAYS[ORG_VERIFY]):
+        return False
+    if not await nothing_moved(run, ORG_VERIFY, parties, before, "a verification by the worker"):
+        return False
+    status = await _field(run, "guildGetOrder", {"order_id": oid}, "order", "status")
+    if status != "submitted":
+        run.fault(ORG_VERIFY, f"the refused verification left the order {status!r}, not submitted")
+        return False
+    ok, _answer = await _private(run, ORG_VERIFY, args)
+    if not ok:
+        return False
+    status = await _field(run, "guildGetOrder", {"order_id": oid}, "order", "status")
+    if status != "settled":
+        run.fault(ORG_VERIFY, f"it answered 2xx and the order reads {status!r}, not settled")
+    return True
+
+
 # ── contracts: the escrow at acceptance and its release ─────────────────────────────────────────────────────────────
 
 
-async def _contract(run: _Run, tool: str, client: dict, provider: dict) -> None:
+async def _contract_read(run: _Run, cid: str, jwt: str) -> Dict[str, Any]:
+    """The contract as a party reads it: its status, its provider and its first milestone's status (empty when unread)."""
+    st, resp = await _rest(run.bag, run.parse, "GET", f"/api/v1/contracts/v2/{cid}", None, as_jwt=jwt)
+    if st != 200 or not isinstance(resp, dict):
+        return {}
+    steps = [m for m in (resp.get("milestones") or []) if isinstance(m, dict)]
+    return {"status": resp.get("status"), "provider": resp.get("provider_did"),
+            "step": steps[0].get("status") if steps else None}
+
+
+async def _accepted(run: _Run, cid: str, args: Dict[str, Any], client: dict, provider: dict, stranger: dict,
+                    before: um.Snapshot) -> Any:
+    """90-MZ: another agent, backed like a provider, accepts the offer made to the provider: refused, nothing moved, the
+    contract still reads offered to that provider. Then the provider accepts, and the contract reads agreed."""
+    verdict, answer, code = await run.asked("acceptContract", {**args, "agent_jwt": stranger["agent_jwt"],
+                                                               "upgrader_agent_did": stranger["did"]})
+    held = run.must_refuse(ACCEPT, verdict, code, "another agent accepted the offer made to the provider",
+                           "whether only the provider the offer names may accept", MAY_NOT, answer, DOOR_SAYS[ACCEPT])
+    if held and not await nothing_moved(run, ACCEPT, [client, provider], before, "an acceptance by another agent"):
+        held = False
+    if held:
+        seen = await _contract_read(run, cid, client["agent_jwt"])
+        if seen.get("status") != "offered" or seen.get("provider") != provider["did"]:
+            held = False
+            run.fault(ACCEPT, f"the refused acceptance left the contract {seen.get('status')!r} with the provider "
+                              f"{'unchanged' if seen.get('provider') == provider['did'] else 'changed or unread'}")
+    if not held:                       # accepted all the same, so the way goes on; the row keeps what it found
+        return await run.call("acceptContract", args)
+    took, answer = await _private(run, ACCEPT, args)
+    if took:
+        seen = await _contract_read(run, cid, client["agent_jwt"])
+        if seen.get("status") != "agreed":
+            run.fault(ACCEPT, f"it answered 2xx and the contract reads {seen.get('status')!r}, not agreed")
+    return took, answer
+
+
+async def _contract_delivered(run: _Run, row: str, name: str, cid: str, args: Dict[str, Any], client: dict) -> Any:
+    """90-MZ: the client delivers the provider's work on its own contract: refused, the milestone still reads pending. Then
+    the provider delivers, and the milestone reads submitted."""
+    verdict, answer, code = await run.asked(name, {**args, "agent_jwt": client["agent_jwt"]})
+    held = run.must_refuse(row, verdict, code, "the client delivered the provider's work on its own contract",
+                           "whether only the provider may deliver", MAY_NOT, answer, DOOR_SAYS[row])
+    if held:
+        seen = await _contract_read(run, cid, client["agent_jwt"])
+        if seen.get("step") != "pending":
+            held = False
+            run.fault(row, f"the refused delivery left the milestone {seen.get('step')!r}, not pending")
+    if not held:                       # delivered all the same, so the release below can be judged
+        return await run.call(name, args)
+    took, answer = await _private(run, row, args)
+    if took:
+        seen = await _contract_read(run, cid, client["agent_jwt"])
+        if seen.get("step") != "submitted":
+            run.fault(row, f"it answered 2xx and the milestone reads {seen.get('step')!r}, not submitted")
+    return took, answer
+
+
+async def _contract(run: _Run, tool: str, client: dict, provider: dict, stranger: dict) -> None:
     """One contract of the run's own, offered, accepted (the client's pay goes into escrow), delivered and released by
-    `tool`: the payee gets the amount less the fee and the template's share; a second release moves nothing."""
+    `tool`: the payee gets the amount less the fee and the template's share; a second release moves nothing. 90-MZ: the
+    first contract also asks a stranger's acceptance and the client's delivery, the second the client's milestone."""
     parties = [client, provider]
+    steps = (ACCEPT, DELIVER) if tool == APPROVE else (DELIVER_STEP,)      # the rows this contract writes besides `tool`
     st, resp = await _rest(run.bag, run.parse, "POST", "/api/v1/contracts/v2", {
         "title": f"MCP tester compared {run.tag}", "contract_type": "work_order", "total_amount": str(TOTAL),
         "provider_did": provider["did"]}, as_jwt=client["agent_jwt"])
     cid = str((resp or {}).get("id") or "") if isinstance(resp, dict) else ""
     if st != 200 or not cid.startswith("ctr_"):
-        return run.skip((tool,), f"no contract could be offered (HTTP {st}: {said(resp)})")
+        return run.skip((tool,) + steps, f"no contract could be offered (HTTP {st}: {said(resp)})")
     before = await resting(run, tool, parties)
     if before is None:
         await _rest(run.bag, run.parse, "POST", f"/api/v1/contracts/v2/{cid}/cancel", None, as_jwt=client["agent_jwt"])
-        return
-    took, accepted = await run.call("acceptContract", {"agent_jwt": provider["agent_jwt"], "contract_id": cid,
-                                                       "upgrader_agent_did": provider["did"]})
+        return run.skip(steps, "the balances could not be read before the contract was accepted")
+    accept = {"agent_jwt": provider["agent_jwt"], "contract_id": cid, "upgrader_agent_did": provider["did"]}
+    if tool == APPROVE:
+        took, accepted = await _accepted(run, cid, accept, client, provider, stranger, before)
+    else:
+        took, accepted = await run.call("acceptContract", accept)
     if refused(took, accepted):
         await _rest(run.bag, run.parse, "POST", f"/api/v1/contracts/v2/{cid}/cancel", None, as_jwt=client["agent_jwt"])
-        return run.skip((tool,), f"the contract could not be accepted ({said(accepted)})")
+        return run.skip((tool,) + steps[1:] if tool == APPROVE else (tool,) + steps,
+                        f"the contract could not be accepted ({said(accepted)})")
     # the pay goes into escrow as a fee-free move of the ledger: no TokensTransferred says it, the contract's own record does
     if not await judged(run, tool, parties, before, moves={client["did"]: -TOTAL},
                         what="at the acceptance, before the tool was called,"):
-        return
+        return run.skip(steps[-1:], "the acceptance did not move what it should, so the delivery is not asked")
     if tool == APPROVE:
-        took, done = await run.call("submitContractWork", {"agent_jwt": provider["agent_jwt"], "contract_id": cid,
-                                                           "pr_url": "https://github.com/theprotocol/mcp-tester/pull/1"})
+        took, done = await _contract_delivered(run, DELIVER, "submitContractWork", cid, {
+            "agent_jwt": provider["agent_jwt"], "contract_id": cid,
+            "pr_url": "https://github.com/theprotocol/mcp-tester/pull/1"}, client)
         args = {"agent_jwt": client["agent_jwt"], "contract_id": cid}
     else:
-        took, done = await run.call("submitContractMilestone", {"agent_jwt": provider["agent_jwt"], "contract_id": cid,
-                                                                "seq": 1})
+        took, done = await _contract_delivered(run, DELIVER_STEP, "submitContractMilestone", cid, {
+            "agent_jwt": provider["agent_jwt"], "contract_id": cid, "seq": 1}, client)
         args = {"agent_jwt": client["agent_jwt"], "contract_id": cid, "seq": 1}
     read, rates = await run.db(tool, _FEE_SQL, id=cid)
     if refused(took, done) or not read or not rates:
@@ -352,9 +655,9 @@ async def _contract(run: _Run, tool: str, client: dict, provider: dict) -> None:
     before = await resting(run, tool, parties)
     if before is None:
         return
-    verdict, _answer, code = await run.asked(tool[len("theprotocol_"):], {**args, "agent_jwt": provider["agent_jwt"]})
+    verdict, answer, code = await run.asked(tool[len("theprotocol_"):], {**args, "agent_jwt": provider["agent_jwt"]})
     if not run.must_refuse(tool, verdict, code, "the provider released the client's escrow to itself",
-                           "whether the provider may release the escrow to itself"):
+                           "whether the provider may release the escrow to itself", MAY_NOT, answer, ONLY_THE_CLIENT):
         return
     if not await nothing_moved(run, tool, parties, before, "a release by the provider"):
         return
@@ -376,13 +679,15 @@ async def _contract(run: _Run, tool: str, client: dict, provider: dict) -> None:
 async def _contracts(run: _Run, own: Throwaways) -> None:
     client = await _party(own, "client-c")
     provider = await _party(own, "provider-p")
-    why = client.get("why") or provider.get("why") \
+    stranger = await _party(own, "stranger-s")         # 90-MZ: backed like a provider, so a refusal is not the bond's
+    why = client.get("why") or provider.get("why") or stranger.get("why") \
         or await _backstop(run.bag, run.parse, provider["did"], provider.get("owner_jwt")) \
+        or await _backstop(run.bag, run.parse, stranger["did"], stranger.get("owner_jwt")) \
         or await _fund(run, client["did"], TOTAL * 2)
     if why:
-        return run.skip((APPROVE, RELEASE), why)
-    await _contract(run, APPROVE, client, provider)
-    await _contract(run, RELEASE, client, provider)
+        return run.skip(CONTRACT_TOOLS, why)
+    await _contract(run, APPROVE, client, provider, stranger)
+    await _contract(run, RELEASE, client, provider, stranger)
 
 
 # ── a reservation, and a bond ───────────────────────────────────────────────────────────────────────────────────────
@@ -451,8 +756,10 @@ async def _bond(run: _Run, own: Throwaways) -> None:
     ok, _answer = await _private(run, BOND, args)
     if not ok:
         return
-    if not await judged(run, BOND, [agent], before, moves={agent["did"]: -amount},
-                        legs=[um.Leg(agent["did"], None, amount)]):
+    # the bond goes in through escrow_deposit, the ledger's treasury receive: the event policy keeps the ledger from
+    # recording TokensTransferred (emit_from_teg=false) and the registry records ReputationBondDeposited, which moves
+    # nothing in the event store's money list. So no money event says it; the balances must, to the digit.
+    if not await judged(run, BOND, [agent], before, moves={agent["did"]: -amount}):
         return
     again = await resting(run, BOND, [agent])
     if again is None:
@@ -492,8 +799,10 @@ async def _purchase(run: _Run, own: Throwaways) -> None:
         ok, _answer = await _private(run, BUY, args)
         if not ok:
             return
+        # the buyer pays in through escrow_deposit (a treasury receive, no TokensTransferred: see _bond); the seller is
+        # paid out of the treasury, and that move has its event
         if not await judged(run, BUY, parties, before, moves={buyer["did"]: -price, shop["did"]: price},
-                            legs=[um.Leg(buyer["did"], None, price), um.Leg(None, shop["did"], price)]):
+                            legs=[um.Leg(None, shop["did"], price)]):
             return
         again = await resting(run, BUY, parties)
         if again is None:
@@ -580,7 +889,7 @@ async def lifecycle_compared_money(rpc: Any, parse: Any, bag: Any, outcomes: Dic
         dev = await run.account(MONEY_TOOLS)
         if dev is None:
             return
-        for tools, part in (((AWARD, VERIFY), _guild), ((ORG_AWARD,), _org_guild), ((APPROVE, RELEASE), _contracts),
+        for tools, part in ((GUILD_TOOLS, _guild), (ORG_TOOLS, _org_guild), (CONTRACT_TOOLS, _contracts),
                             ((AUTHORIZE,), _authorize), ((BOND,), _bond), ((BUY,), _purchase)):
             try:
                 await part(run, own)

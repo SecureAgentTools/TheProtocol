@@ -968,6 +968,65 @@ def _prompt_limit_words(counted: dict) -> str:
             f"an hour{when}{sooner}.")
 
 
+# V0689 89-LI (LIABILITY_ABSENT_RING): a question asked while nobody is at a desk or phone waits this long unopened; its own
+# time (the posture's) starts when the person opens it.
+ABSENT_QUESTION_SECONDS = 86400
+
+
+def lapse_record(open_seconds: Optional[int]) -> tuple[str, str]:
+    """The evidence a confirmation that ran out leaves: (event, reason). One that was never opened was not answered."""
+    return ("challenge_unanswered", "not_opened") if open_seconds is not None else ("challenge_denied", "expired")
+
+
+async def can_ring(db: AsyncSession, dev_id: int) -> bool:
+    """Does a push for a confirmation reach this person: an enabled phone or browser push address that takes it. A read
+    that fails counts as no (the act is then refused as before, and nobody is asked)."""
+    from agentvault_registry.config import settings as _settings
+    if not getattr(_settings, "PUSH_NOTIFY_ENABLED", False):
+        return False
+    from agentvault_registry.background_tasks.push_notify import _device_wants
+    try:
+        async with db.begin_nested():
+            rows = (await db.execute(text(
+                "SELECT prefs FROM device_push_registrations WHERE developer_id = :d AND enabled "
+                "AND rail IN ('ntfy', 'webpush')"), {"d": dev_id})).all()
+    except Exception:  # noqa: BLE001
+        logger.warning("[LIABILITY] could not tell whether developer %s can be rung", dev_id, exc_info=True)
+        return False
+    if str(getattr(_settings, "NOTIFY_V2_MODE", "off") or "off").lower() == "on":
+        return bool(rows)                     # a confirmation is a mandatory notice: device preferences do not mute it
+    return any(_device_wants(r[0], "LiabilityChallenge", None) for r in rows)
+
+
+async def _question_waits_unopened(db: AsyncSession, agent_did: str, dev_id: int) -> bool:
+    """A question of this agent already waits for the person and has not been opened: they were rung for it."""
+    return (await db.execute(text(
+        "SELECT 1 FROM liability_challenges c JOIN liability_mandates m ON m.id = c.mandate_id "
+        "WHERE m.agent_did = :a AND c.developer_id = :d AND c.status = 'pending' AND c.open_seconds IS NOT NULL "
+        "AND c.expires_at > now() LIMIT 1"), {"a": agent_did, "d": dev_id})).first() is not None
+
+
+# 89-LI: the two acts that reach the phone today, in plain words; any other keeps its verb
+_RING_ACTS = {"a2a.pay": "pay an agent", "contracts.engage": "enter a contract"}
+
+
+async def _ring_words(db: AsyncSession, agent_did: str, needed: str, amount: Any, currency: Optional[str]) -> dict:
+    """What the one push says to an absent person: which agent, what, how much."""
+    try:
+        async with db.begin_nested():
+            name = (await db.execute(text("SELECT name FROM agent_cards WHERE agent_did = :a LIMIT 1"), {"a": agent_did})).scalar()
+    except Exception:  # noqa: BLE001
+        name = None
+    who = name or agent_did
+    much = f", {money_str(amount)} {currency or ''}".rstrip() if amount is not None else ""
+    from agentvault_registry.config import settings as _settings
+    base = str(getattr(_settings, "PUSH_APP_BASE_URL", "") or getattr(_settings, "BASE_URL", "") or "").rstrip("/")
+    # `from=push`: coming in through the notification counts as the person being there (the page says the question is opened)
+    return {"title": "A question waits for you",
+            "message": f"{who} asks to {_RING_ACTS.get(needed, needed)}{much}. It waits a day; the time to answer starts when you open it.",
+            "click": f"{base}/ui/#/pocket/approvals?from=push"}
+
+
 async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
                                action_ref: Optional[str] = None,
                                amount: Any = None,
@@ -1139,19 +1198,29 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
     # being unable to see the human is not evidence that the human is gone, and a
     # Redis outage that silently converted every action into `human_away` would look
     # exactly like policy while being an outage.
+    # V0689 89-LI (LIABILITY_ABSENT_RING): where the absent person has a push address, the question IS asked: it waits a
+    # day unopened, their phone rings once, and its time starts when they open it, so no time runs out in an empty room.
     human_away = False
+    ring_absent = False      # nobody there, and the person can be rung
+    nobody_to_ring = False   # nobody there, the registry rings, and this account has no push address
     if mid and ok and needs_presence and not presence_ok and dev is not None:
         try:
             from agentvault_registry.services import consent_posture as _cp0
             if _cp0.resolve(_cp0.registry_posture(), _org_settings)[1].get("presence_gated_raise"):
                 if (await presence_state(dev.id)) == "absent":
-                    human_away = True
-                    reasons = list(reasons) + ["human_away"]
-                    logger.info("[PREFLIGHT] not minting into an empty room: dev=%s ref=%s",
-                                dev.id, action_ref)
+                    rings = bool(getattr(_settings, "LIABILITY_ABSENT_RING", False))
+                    if rings and await can_ring(db, dev.id):
+                        ring_absent = True
+                    else:
+                        human_away, nobody_to_ring = True, rings
+                        reasons = list(reasons) + ["human_away"]
+                        logger.info("[PREFLIGHT] not minting into an empty room: dev=%s ref=%s",
+                                    dev.id, action_ref)
         except Exception:  # noqa: BLE001 — a presence check that fails must not deny
             human_away = False
 
+    quiet = False            # 89-LI: the person was already rung for a question of this agent that waits unopened
+    waits_until = None
     if mid and ok and needs_presence and not presence_ok and dev is not None and not human_away:
         # V0684 83-EA: the mandate's own lock before the prompt's reads (hold_mandate), taken outside the best-effort
         # block below, and that block in its own savepoint: whatever fails in it is rolled back alone, and the block is
@@ -1205,17 +1274,21 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
                     except ValueError:
                         pass
                 ttl = max(1, ttl)
-                await db.execute(text(
+                wait = ABSENT_QUESTION_SECONDS if ring_absent else ttl
+                quiet = ring_absent and await _question_waits_unopened(db, agent_did, dev.id)   # before this one is in
+                waits_until = (await db.execute(text(
                     "INSERT INTO liability_challenges (id, mandate_id, developer_id, action_type, "
-                    "action_ref, facts, nonce, challenge_hash, status, expires_at) VALUES "
+                    "action_ref, facts, nonce, challenge_hash, status, expires_at, open_seconds) VALUES "
                     "(:id, :m, :dev, :at, :ar, CAST(:f AS JSONB), :n, :h, 'pending', "
-                    " now() + make_interval(secs => :ttl))"
+                    " now() + make_interval(secs => :wait), :opens) RETURNING expires_at"
                 ), {"id": stepped_chid, "m": mid, "dev": dev.id, "at": needed, "ar": action_ref,
                     "f": json.dumps(facts), "n": nonce,
-                    "h": challenge_hash_for(facts, nonce), "ttl": ttl})
+                    "h": challenge_hash_for(facts, nonce), "wait": wait,
+                    "opens": ttl if ring_absent else None})).scalar()
                 await append_evidence(db, mid, "challenge_created",
                                       {"challenge_id": stepped_chid, "action_type": needed,
-                                       "auto_stepped_up": True, "ttl_seconds": ttl},
+                                       "auto_stepped_up": True, "ttl_seconds": ttl,
+                                       **({"waits_unopened_seconds": wait, "rung": not quiet} if ring_absent else {})},
                                       action_ref=action_ref)
             await park.commit()
         except Exception:  # noqa: BLE001 — the park is best-effort; the deny stands regardless
@@ -1233,11 +1306,13 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
         try:  # push AFTER the commit so the phone never sees a challenge that vanished
             import asyncio as _aio
             from agentvault_registry.background_tasks.push_notify import notify as _notify
-            _aio.get_running_loop().create_task(_notify(
-                "security.liability_challenge", [dev.id],
-                title="Confirm action — Cockpit Card",
-                message=f"Approve {needed} ({stepped_chid[:12]}…) in your Cockpit",
-                tags="closed_lock_with_key", priority="high"))
+            if not quiet:       # 89-LI: one ring per waiting stack of an absent person
+                said = {"title": "Confirm action — Cockpit Card",
+                        "message": f"Approve {needed} ({stepped_chid[:12]}…) in your Cockpit"}
+                if ring_absent:
+                    said = await _ring_words(db, agent_did, needed, amount, currency)
+                _aio.get_running_loop().create_task(_notify(
+                    "security.liability_challenge", [dev.id], **said, tags="closed_lock_with_key", priority="high"))
             # §SHOWN — the desk's live cue. BOTH mint sites emit it (this one and the
             # manual router), because a decision that arrives by only one of the two
             # paths is a decision the desk learns about late. Type is deliberately NOT
@@ -1254,6 +1329,13 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
               f"(POST /api/v1/liability/challenges/{stepped_chid}/approve) then retry with "
               f'X-Presence-Proof: {{"method":"challenge","challenge_id":"{stepped_chid}"}}'
               ) if stepped_chid else ""
+    if stepped_chid and ring_absent and not asked_before:
+        rung = ("they were already rung for this agent's questions and were not rung again" if quiet
+                else "their phone was rung once")
+        until = waits_until.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if waits_until else "a day from now"
+        _extra = (f"; nobody is at a desk or phone, so the person was asked (presence challenge {stepped_chid}; {rung}). The "
+                  f"question waits until {until} to be opened. Try the same act again once they have answered, with "
+                  f'X-Presence-Proof: {{"method":"challenge","challenge_id":"{stepped_chid}"}}')
     if asked_before:
         _extra += " (asked at an earlier attempt and still waiting: nobody was asked again)"
     if prompt_limit:
@@ -1265,5 +1347,7 @@ async def check_liability_gate(db: AsyncSession, agent_did: str, needed: str, *,
         _extra = ("; no confirmation was minted and no window was spent — nobody is at a "
                   "desk or phone to answer. Retry with backoff; the ask appears the moment "
                   "a human is present.")
+        if nobody_to_ring:
+            _extra += " Nobody could be reached by push: the account has no phone or push address."
     raise HTTPException(403, detail=f"Liability mandate required for '{needed}' "
                                     f"({', '.join(reasons)}){_extra}")

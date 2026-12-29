@@ -50,6 +50,8 @@ class PrivateOfferFake(OS.FakeRegistry):
         return await super().rpc(tool, args, jwt, timeout)
 
     async def rpc_admin(self, tool, args, jwt="", timeout=20):
+        if tool == "theprotocol_listAdminBundlesReports":   # 90-MZ: reportBundle's queue read, not the private offer's
+            return await super().rpc_admin(tool, args, jwt, timeout)
         method, ep = args.get("method"), args.get("endpoint", "")
         self.admin_calls.append((method, ep, args.get("developer_jwt")))
         if ep.startswith("/api/v1/agent-cards/"):

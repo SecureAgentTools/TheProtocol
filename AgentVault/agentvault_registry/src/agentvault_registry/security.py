@@ -613,12 +613,17 @@ def _note_session_origin(payload: Any) -> None:
     _SESSION_FROM_KEY.set(isinstance(payload, dict) and payload.get("via") == SESSION_VIA_KEY)
 
 
+def came_by_api_key() -> bool:
+    """Whether an API key stands behind this request: one presented on it, or one its developer session was made from.
+    Every door that takes no key asks this, and so does the record of how a decision was made."""
+    return presented_api_key_scopes() is not None or presented_api_key_id() is not None or session_from_api_key()
+
+
 def developer_session_claims(developer_id: Any, *, from_key: bool = False) -> dict:
     """The claims of a developer session minted inside a request: marked via=api_key when it is minted from an API key
     (`from_key`), or when this request itself came with a key or with a session minted from one."""
     claims: dict = {"sub": str(developer_id)}
-    if from_key or presented_api_key_scopes() is not None or presented_api_key_id() is not None \
-            or session_from_api_key():
+    if from_key or came_by_api_key():
         claims["via"] = SESSION_VIA_KEY
     return claims
 
@@ -758,15 +763,22 @@ def scopes_grant_admin(scopes: List[str]) -> bool:
     return "*" in scopes or "mcp:admin" in scopes
 
 
+#: what both rails that make a developer API key say to a session that was made from one
+KEY_MADE_SESSION_MINTS_NOTHING = "A session made from an API key cannot create API keys; sign in, or present the key itself."
+
+
 def key_may_mint(requested_scopes: Optional[List[str]] = None) -> bool:
     """§POCKETPAIR: may the credential on THIS request mint an API key with these scopes?
 
-    A JWT (no presented key) may. A key with '*' may. Any other key may mint only when it holds 'keys:manage' AND the
+    A person's own session may. A session made from an API key may not: whoever holds a key that may mint presents it.
+    A key with '*' may. Any other key may mint only when it holds 'keys:manage' AND the
     new key's scopes stay inside its own: no key, scoped or not, mints a key broader than itself. `requested_scopes`
     None or empty means '*' (what the mint rails store for an empty list).
     """
     sc = _PRESENTED_KEY_SCOPES.get()
-    if sc is None or "*" in sc:
+    if sc is None:
+        return not session_from_api_key()
+    if "*" in sc:
         return True
     if "keys:manage" not in sc:
         return False
@@ -1813,14 +1825,7 @@ async def enforce_agent_spend(
     act = _ACT_PRINCIPAL.get()
     if act and isinstance(act, str) and act.startswith("agent:"):
         try:
-            row = (await db.execute(text(
-                "SELECT id, caveats FROM agent_delegation_credentials "
-                "WHERE issuer_did = :iss AND delegate_did = :del AND revoked_at IS NULL "
-                "AND caveats IS NOT NULL AND caveats::text <> '{}' "
-                "ORDER BY received_at DESC LIMIT 1"
-            ), {"iss": act[len("agent:"):], "del": agent_did})).first()
-            cav = row[1] if row and row[1] else None
-            _xcred_id = row[0] if row else None
+            _xcred_id, cav = await act_credential(db, act, agent_did)
         except Exception as exc:  # never 500 a money path over a caveat lookup, and never pass one under enforce
             _authz_read_failed("delegation caveat", mode, agent_did, exc, f"act={act}")  # raises under enforce
             cav = None
@@ -2103,6 +2108,17 @@ async def enforce_agent_spend(
     return taken or None
 
 
+async def act_credential(db: "AsyncSession", act: str, agent_did: str) -> tuple:
+    """(id, caveats) of the live delegation credential by which ``act`` (``agent:<issuer>``) binds this agent, or (None, None)."""
+    row = (await db.execute(text(
+        "SELECT id, caveats FROM agent_delegation_credentials "
+        "WHERE issuer_did = :iss AND delegate_did = :del AND revoked_at IS NULL "
+        "AND caveats IS NOT NULL AND caveats::text <> '{}' "
+        "ORDER BY received_at DESC LIMIT 1"
+    ), {"iss": act[len("agent:"):], "del": agent_did})).first()
+    return (row[0], row[1] or None) if row else (None, None)
+
+
 async def _paying_wallet(db: "AsyncSession", agent_did: str, request: Optional[Request]) -> str:
     """The agent whose wallet pays: the caller itself, or for a hand that presents its anchored birth token the ancestor it
     spends from (services/spawn_anchor's rule). Read without writing that rule's liability row: the door writes it when it sends."""
@@ -2365,7 +2381,8 @@ async def get_current_actor_for_read(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Developer account is inactive",
         )
-    return {"kind": "developer", "developer": developer, "credential": "session"}   # V0653 (w): signed in
+    # V0653 (w): signed in, unless the session was made from a key: then the key is what the record and the doors hear
+    return {"kind": "developer", "developer": developer, "credential": "api_key" if came_by_api_key() else "session"}
 
 
 async def get_current_actor_for_read_or_key(
@@ -2384,7 +2401,8 @@ async def get_current_actor_for_read_or_key(
     V0653 (w): and the chat write routes the MCP chat tools call (send and start, a card's update, the board, mark read,
     accept, decline and leave, block and unblock), because the credential of an MCP connector (its OAuth flow mints a
     key, mcp/oauth.py) and of the personal bridge is a key: through MCP such a key read a room and was refused 401 on
-    every write. No other write route takes this, and an approval is never decided with a key (routers/chat.py
+    every write. V0690 90-RT added the person's own seat in a room: opening one, joining by its address, looking at a
+    link and joining by it. No other write route takes this, and an approval is never decided with a key (routers/chat.py
     decide_approvals refuses one; requesting and consuming take an agent JWT).
     """
     if token.startswith("avreg_"):

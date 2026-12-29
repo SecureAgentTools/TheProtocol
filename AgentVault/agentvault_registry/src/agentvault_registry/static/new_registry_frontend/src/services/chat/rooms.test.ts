@@ -73,3 +73,25 @@ describe('V0670 70-C7: what a join answered with a waiting seat says', () => {
     expect(joinWaitNote({ state: 'active' })).toBeNull()
   })
 })
+
+import { roomLinkFromQuery, roomLinkFromText, roomLinkUrl } from './rooms'
+
+describe('a room link (V0690 90-RM)', () => {
+  const S = 'k3J9_vQ2-abcdefghijklmnopqrstuv'
+  it('carries the secret and the room\'s registry behind the #, and reads back', () => {
+    const url = roomLinkUrl('https://a.example/ui', S, 'https://a.example')
+    expect(url).toBe(`https://a.example/ui#/ourchat?roomlink=${S}&host=${encodeURIComponent('https://a.example')}`)
+    expect(url.split('#')[0]).not.toContain(S)
+    expect(roomLinkFromText(url)).toEqual({ secret: S, host: 'https://a.example' })
+    expect(roomLinkFromText(`come in: ${url}.`)).toEqual({ secret: S, host: 'https://a.example' })
+    expect(roomLinkFromQuery({ roomlink: S, host: 'https://a.example' })).toEqual({ secret: S, host: 'https://a.example' })
+    expect(roomLinkFromQuery({ roomlink: [S] })).toEqual({ secret: S, host: null })
+  })
+
+  it('is not read out of anything else', () => {
+    for (const text of ['', 'room:r1@https://a.example', 'https://a.example/ui#/ourchat?join=x', '?roomlink=short',
+      `?roomlink=${'x'.repeat(200)}`]) expect(roomLinkFromText(text), text).toBeNull()
+    expect(roomLinkFromQuery({ roomlink: 'no' })).toBeNull()
+    expect(roomLinkFromQuery({ roomlink: S, host: 'javascript:alert(1)' })).toEqual({ secret: S, host: null })
+  })
+})

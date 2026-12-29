@@ -255,6 +255,32 @@ def test_plain_moves_use_the_cap_not_the_share():
     assert r.json()["room"]["work_moved"] == "0" and room(r) == ("50", "10", "40"), r.json()
 
 
+def test_a_plain_sends_room_is_under_the_cap_only():
+    fresh(cap=200, acts=("guild",))          # 90-HS: nothing switches "send": the swap itself is open to this partner
+    _ok(ask("res-send-0001", 120, act="send", work=25), "a plain send past the share for work")
+    _ok(ask("res-send-w001", 40, work=25), "work keeps its whole share beside an open send")
+    _refused(ask("res-send-0002", 41, act="send", work=25), 429, "a send past the cap", says="The cap leaves 40")
+    _ok(pay("res-send-0001", 120), "the send's own move")
+    _ok(pay("res-send-w001", 40), "the work's payout")
+    r = ask("res-send-w002", 10, work=25)
+    _ok(r, "what sends moved does not count as work")
+    assert r.json()["room"]["work_moved"] == "40" and room(r) == ("160", "10", "30"), r.json()
+    _refused(ask("res-send-w003", 1, work=25), 429, "the share itself still holds", says="The part for such work leaves 0")
+
+
+def test_plain_sends_have_an_upper_limit_of_their_own():
+    fresh(cap=200)
+    os.environ["TEG_FX_SEND_RESERVATIONS_MAX"] = "2"
+    try:
+        _ok(ask("res-lim-s001", 1, act="send"), "the first send")
+        _ok(ask("res-lim-s002", 1, act="send"), "the second send")
+        _refused(ask("res-lim-s003", 1, act="send"), 429, "a third send", says="2 reservations of plain sends open here")
+        _ok(ask("res-lim-w001", 1, work=50), "work is not shut out by them")
+        _ok(ask("res-lim-s001", 1, act="send"), "the same one asked again is answered again")
+    finally:
+        os.environ.pop("TEG_FX_SEND_RESERVATIONS_MAX", None)
+
+
 def test_the_reserve_must_hold_the_amount_now():
     fresh(cap=5000)
     _refused(ask("res-pool-0001", 1001), 409, "room for more than the reserve holds", says="does not hold 1001 now")

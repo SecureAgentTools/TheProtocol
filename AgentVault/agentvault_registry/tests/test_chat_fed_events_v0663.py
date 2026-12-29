@@ -83,7 +83,7 @@ def db(monkeypatch):
 
 def _host_room(db, *, pins=False):
     """A room this registry hosts: local owner dev 1, a remote member (b) and a remote moderator (c); seq 1 by the member,
-    seq 2 by the owner."""
+    seq 2 by the owner. Both lines reached both registries: a change of a line goes only where the line is (90-ER)."""
     s = db.sync
     s.add(models.Conversation(id=ROOM, kind="room", title="R", created_by_ptype="developer", created_by_id="1", last_seq=2,
                               join_rule="anyone"))
@@ -94,8 +94,17 @@ def _host_room(db, *, pins=False):
                              body="hello from b", client_ref="c-000001", created_at=NOW))
     s.add(models.ChatMessage(id="m2", conversation_id=ROOM, seq=2, sender_ptype="developer", sender_id="1", kind="text",
                              body="hello from a", client_ref="c-000002", created_at=NOW))
+    for seq in (1, 2):
+        for peer in (B, C):
+            s.add(models.ChatFederationOutbox(id=f"line-{seq}-{peer}"[:36], conversation_id=ROOM, seq=seq, peer_base_url=peer,
+                                              payload={}, delivered_at=NOW))
     s.commit()
     return s.get(models.Conversation, ROOM)
+
+
+def _events(db):
+    """The queued changes; a line's own rows carry no event id."""
+    return db.sync.query(models.ChatFederationOutbox).filter(models.ChatFederationOutbox.event_id.isnot(None))
 
 
 def _mirror(db):
@@ -122,7 +131,7 @@ def test_publish_queues_one_event_per_registry_with_the_hosts_last_seq(db):
     conv = _host_room(db)
     n = run(fev.publish(db, conv, {"type": "pin", "message_seq": 1, "on": True, "actor": "dev:1@" + HOST}))
     db.sync.commit()
-    rows = db.sync.query(models.ChatFederationOutbox).order_by(models.ChatFederationOutbox.peer_base_url).all()
+    rows = _events(db).order_by(models.ChatFederationOutbox.peer_base_url).all()
     assert n == 2 and [r.peer_base_url for r in rows] == [B, C]
     assert all(r.event_id and r.seq == 2 and r.conversation_id == ROOM for r in rows)
     env = rows[0].payload
@@ -137,15 +146,13 @@ def test_publish_does_nothing_on_a_mirror_or_for_a_thread_no_other_registry_reac
     s.add(models.Conversation(id="solo", kind="room", title="S", created_by_ptype="developer", created_by_id="1", last_seq=0))
     s.commit()
     assert run(fev.publish(db, s.get(models.Conversation, "solo"), {"type": "pin", "message_seq": 1, "on": True})) == 0
-    assert s.query(models.ChatFederationOutbox).count() == 0
+    assert _events(db).count() == 0
 
 
 def test_a_message_row_and_event_rows_of_one_seq_can_live_together_but_a_message_row_twice_cannot(db):
     from sqlalchemy.exc import IntegrityError
     conv = _host_room(db)
-    s = db.sync
-    s.add(models.ChatFederationOutbox(id="o1", conversation_id=ROOM, seq=2, peer_base_url=B, payload={}))
-    s.commit()
+    s = db.sync                                                         # the line's own row to b is already there
     run(fev.publish(db, conv, {"type": "pin", "message_seq": 2, "on": True}))
     run(fev.publish(db, conv, {"type": "reaction", "message_seq": 2, "word": "ack", "on": True}))
     s.commit()                                                          # two events and a message, all at seq 2, to b
@@ -176,7 +183,7 @@ def test_a_resident_edits_its_own_line_inside_the_window_and_the_host_tells_ever
     m1 = db.sync.get(models.ChatMessage, "m1")
     db.sync.refresh(m1)
     assert m1.body == "hello again" and m1.edited_at is not None
-    ev = db.sync.query(models.ChatFederationOutbox).all()
+    ev = _events(db).all()
     assert len(ev) == 2 and ev[0].payload["event"]["type"] == "edit" and ev[0].payload["event"]["actor"] == MEMBER
     assert out["_fan"]["event"]["rev"] == 1
 
@@ -191,7 +198,7 @@ def test_a_resident_cannot_edit_someone_elses_line_or_a_line_outside_the_window(
     with pytest.raises(cs.ChatError) as e:
         _asked(db, MEMBER, "edit", body="too late")
     assert e.value.status_code == 409 and "minutes" in e.value.detail
-    assert db.sync.query(models.ChatFederationOutbox).count() == 0         # a refusal queues nothing
+    assert _events(db).count() == 0         # a refusal queues nothing
 
 
 def test_a_resident_takes_back_its_own_line_and_the_pin_goes_with_it(db):
@@ -201,7 +208,7 @@ def test_a_resident_takes_back_its_own_line_and_the_pin_goes_with_it(db):
     out = _asked(db, MEMBER, "delete")
     assert out["message"]["deleted"] is True or out["message"].get("deleted_at")
     assert db.sync.query(models.ChatPin).count() == 0
-    assert db.sync.query(models.ChatFederationOutbox).first().payload["event"]["type"] == "delete"
+    assert _events(db).first().payload["event"]["type"] == "delete"
 
 
 def test_a_resident_reacts_once_and_takes_it_back_and_only_with_the_closed_words(db):
@@ -321,7 +328,7 @@ def test_a_mirror_follows_an_archive_and_a_close_of_the_room(db):
     assert out["action"] == "close" and db.sync.get(models.Conversation, "mir-1") is None
 
 
-def test_an_event_is_refused_when_the_host_is_not_the_caller_the_thread_is_unknown_or_the_message_not_here_yet(db):
+def test_an_event_is_refused_when_the_host_is_not_the_caller_or_the_thread_is_unknown(db):
     _mirror(db)
     with pytest.raises(cs.ChatError) as e:
         run(fev.receive_event(db, _envelope({"type": "pin", "message_seq": 1, "on": True, "actor": MOD}), peer=C))
@@ -329,9 +336,10 @@ def test_an_event_is_refused_when_the_host_is_not_the_caller_the_thread_is_unkno
     with pytest.raises(cs.ChatError) as e:
         _recv(db, {"type": "pin", "message_seq": 1, "on": True, "actor": MOD}, ref="nope")
     assert e.value.status_code == 404                                          # an event cannot create a mirror
-    with pytest.raises(cs.ChatError) as e:
-        _recv(db, {"type": "pin", "message_seq": 99, "on": True, "actor": MOD})
-    assert e.value.status_code == 503 and "not been delivered here yet" in e.value.detail   # the host sends it again, bounded
+    for change in ({"type": "pin", "on": True}, {"type": "reaction", "word": "ack", "on": True}, {"type": "edit", "body": "x", "rev": 1},
+                   {"type": "delete"}):     # 90-ER: a change of a line this copy does not hold is nothing to do, never "send it again"
+        assert _recv(db, {**change, "message_seq": 99, "actor": MOD})["duplicate"] is True, change
+    assert db.sync.query(models.ChatMessage).filter_by(remote_seq=99).count() == 0
     with pytest.raises(cs.ChatError) as e:
         _recv(db, {"type": "wave", "message_seq": 1})
     assert e.value.status_code == 422
@@ -439,7 +447,7 @@ def test_the_local_changes_on_a_hosted_thread_queue_an_event_in_the_same_transac
     run(cs.unpin_message(db, ROOM, "m1", actor))
     run(cs.remove_reaction(db, ROOM, "m1", actor, "thanks"))
     run(cs.delete_message(db, ROOM, "m2", actor))
-    types_ = [r.payload["event"]["type"] for r in db.sync.query(models.ChatFederationOutbox).filter_by(peer_base_url=B).order_by(
+    types_ = [r.payload["event"]["type"] for r in _events(db).filter_by(peer_base_url=B).order_by(
         models.ChatFederationOutbox.created_at).all()]
     assert sorted(types_) == sorted(["edit", "reaction", "pin", "pin", "reaction", "delete"])
     assert keys == {} and host is not None

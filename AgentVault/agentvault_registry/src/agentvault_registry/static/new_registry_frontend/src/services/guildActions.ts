@@ -20,6 +20,8 @@ export interface GuildOrderLike {
   poster_did?: string
   worker_did?: string
   bid_count?: number
+  /** 90-HA: while a failed test leaves a delivered order open: until when, and the number the next delivery takes */
+  hand_in_again?: { until: string; number: number } | null
 }
 
 export interface GuildActionOffer {
@@ -84,6 +86,8 @@ export function actionsFor(order: GuildOrderLike | null | undefined, myDid: stri
   } else if (role === 'worker') {
     if (s === 'awarded' || s === 'in_progress') {
       actions.push({ key: 'submit', label: 'Submit work' })
+    } else if (s === 'submitted' && order.hand_in_again) {
+      actions.push({ key: 'submit', label: 'Submit work' })      // 90-HA: the test failed, it is handed in again
     } else if (s === 'submitted' || s === 'delivered') {
       note = 'Delivered — waiting on the poster to verify. Money moves at their acceptance.'; noteKey = 'workerDelivered'
     } else if (s === 'settled') {

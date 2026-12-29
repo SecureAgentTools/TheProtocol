@@ -128,6 +128,8 @@ def rail(monkeypatch):
     async def _teg_url(rid):
         return "https://teg-sbx-b.example:8443"
 
+    from tests._doubles import no_open_transfers
+    no_open_transfers(monkeypatch)                            # no database: the list of the sends that are out (90-HS)
     monkeypatch.setattr(ti, "enforce_agent_spend", _none)
     monkeypatch.setattr(spawn_anchor, "resolve_spend_purse_agent", _purse)
     monkeypatch.setattr(ti, "_resolve_receiver_registry", _resolve)

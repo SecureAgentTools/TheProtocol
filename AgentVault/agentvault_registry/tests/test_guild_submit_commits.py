@@ -66,6 +66,9 @@ class _Db:
     async def commit(self):
         return None
 
+    async def rollback(self):
+        return None
+
     def params_of(self, needle):
         return [p for s, p in self.calls if needle in s]
 
@@ -99,7 +102,11 @@ def _db(state):
     def _store(sql, params):
         state["deliverable"], state["status"] = json.loads(params["d"]), "submitted"
         return _Result([], rowcount=1)
-    return _Db([("SET status='submitted', deliverable", _store),
+    def _row(sql, params):   # 90-HA: the hand-in reads the order's row under its lock before it writes
+        return _Result([{"status": state["status"], "deliverable": state["deliverable"], "delivery_no": None, "again_until": None,
+                         "submitted_at": None}])
+    return _Db([("SELECT status, deliverable, delivery_no", _row),
+                ("SET status='submitted', deliverable", _store),
                 ("SELECT COALESCE(MAX(seq),0)+1", _Result([(3,)])),
                 # the poster's developer owns the poster agent (the parties' view)
                 ("FROM agents WHERE did = ANY", lambda sql, p: _Result([(1,)]) if p.get("dev") == 7 else _Result([]))])

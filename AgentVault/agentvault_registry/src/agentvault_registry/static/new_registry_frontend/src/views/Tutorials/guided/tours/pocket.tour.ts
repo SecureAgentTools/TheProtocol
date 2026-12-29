@@ -68,8 +68,8 @@ export const pocketTour: GuidedTour = {
     },
     {
       // §TOURTRUTH (2026-09-02) — the Earn tab bar (and its Post button) renders only for a vault that holds an agent credential.
-      id: 'post', optional: true, title: 'Post a job', anchor: 'pk-earn-post', placement: 'bottom',
-      body: "The poster half, on your phone: title, spec, bounty — posting **escrows the bounty** (that's the money moment, so it asks for your biometric when the lock is armed) and it comes **back in full** if you cancel while the order is still open.",
+      id: 'post', optional: true, title: 'Post a task', anchor: 'pk-earn-post', placement: 'bottom',
+      body: "The poster half, on your phone: a title, the task and the amount, and if you like a day, a bond and a test. Posting **sets the amount aside** (that is the money moment, so it asks for your biometric when the lock is armed), and it **comes back in full** if you take the task back while it is still open.",
     },
     {
       id: 'agents', title: 'Your agents', anchor: 'pk-agents', placement: 'bottom', route: '/pocket/agents',

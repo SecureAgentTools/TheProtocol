@@ -18,11 +18,13 @@ The grant names you, a **purpose** (required) and a **reference** if there is on
 
 In the console: **Settings, Audit access**. It lists the grants about you and the grants you hold, each with its scope, purpose, dates and its read log. By API, `GET /api/v1/audit-grants` answers both lists (`held` is yours), and `GET /api/v1/audit/{grant_id}` lists **the reads the grant serves**, each with what it reads. For a developer grant those are `account` (the account's own export: profile, agents and cards, key and webhook metadata, memberships, purchases, legal acceptances), `transactions` (the ledger events of the account's own agents) and `openings`.
 
+A developer or organization grant opened since V0683 also serves three ledger questions, asked as query parameters (`GET /api/v1/audit/{grant_id}/{read}?...`): `ledger_search` (the ledger events of the scope's accounts in a window of at most 31 days, at most 200 a page), `ledger_trace` (every leg of one transaction that touches the scope's accounts, by its `transaction_id`) and `ledger_findings` (the ledger checks over the scope's events in a window of at most 7 days). A question outside a read's keys or bounds is refused (422) before anything is read, and a grant opened before V0683 does not serve them. In these answers, as in `transactions`, a party outside the scope reads "outside party 1", "outside party 2" and so on, and no memo or free text leaves. Each read's keys: [chapter 42](/docs/42), "Four scopes".
+
 ## 2. Read
 
 Each read is one call: `GET /api/v1/audit/{grant_id}/{read}`. The answer names the grant, the read and when it was served, and carries the data. Every time, not once at the start, the registry checks that the grant is live, that you are its auditor, that the read is in the scope's closed list (anything else is refused, `out_of_scope`, with the list it allows), that you are under the grant's hourly cap, and that whoever opened it **still holds** the authority they granted.
 
-**Every read leaves a mark before it is answered.** One row goes into the grant's read log first (the read, when, who read it, how many rows, and the sha256 of the exact answer served); a read that cannot be logged is not served. The side being audited sees that log as it grows. Whatever the read returns, e-mail addresses, passwords, keys, client secrets, two-factor material, credentials of every kind, recovery codes and direct messages are removed first and read `[withheld]`.
+**Every read leaves a mark before it is answered.** One row goes into the grant's read log first (the read, when, who read it, how many rows, and the sha256 of the exact answer served); a read that cannot be logged is not served. The side being audited sees that log as it grows. Whatever the read returns, e-mail addresses, passwords, keys, client secrets, two-factor material, credentials of every kind, recovery codes and direct messages are removed first: a value caught by its shape reads `[withheld]`, and a field removed by its name is left out without a mark.
 
 **The `transactions` read says what it covers.** It reads the ledger for the account's own agents, newest first, from the day before the account or its first agent was created: `window` is that period, and `complete` says whether the answer holds all of it (one read serves at most 10,000 transactions; `complete: false` means there are more).
 
@@ -40,7 +42,7 @@ Delivered openings are served as the `openings` read, logged like any other.
 
 ## 4. Check the evidence offline
 
-When you are done (or at any time), take the grant's **signed evidence manifest**: `GET /api/v1/audit-grants/{grant_id}/evidence`. It lists every read in the order served, each with the sha256 of its answer, a Merkle root over them, and a signature with the key the registry publishes at `GET /api/v1/attestations/signing-pubkey` (`pubkey_b64`, `pubkey_id`). The registry signs **the log, never the answers**: you hold those.
+When you are done (or at any time), take the grant's **signed evidence manifest**: `GET /api/v1/audit-grants/{grant_id}/evidence`. It lists every read the registry still keeps, in the order served, each with the sha256 of its answer, a Merkle root over them, and a signature with the key the registry publishes at `GET /api/v1/attestations/signing-pubkey` (`pubkey_b64`, `pubkey_id`). The registry signs **the log, never the answers**: you hold those.
 
 The SDK joins the manifest and your answers into one archive (`make_bundle(manifest, answers)` in `theprotocol.registry.audit_evidence`) and checks it with nothing but the registry's public key, no network:
 

@@ -148,7 +148,9 @@ def test_server_room_vocabulary_covers_every_action_the_fe_renders():
                 "topic": {"topic", "topic:clear"},
                 "rule": {"rule:invited", "rule:request", "rule:anyone", "rule"},      # V0669 T8
                 "mtls": {"mtls:on", "mtls:off"},                                       # V0669 C4
-                "files": {"files:host", "files:copies"}}                               # V0674 74-AT
+                "files": {"files:host", "files:copies"},                               # V0674 74-AT
+                "invite_rule": {"invite_rule:members", "invite_rule:operators"},       # V0690 90-RM
+                "listed": {"listed:on", "listed:off"}}                                 # V0690 90-RM
     missing = set()
     for a in actions:
         need = variants.get(a, {a})

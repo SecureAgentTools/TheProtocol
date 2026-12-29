@@ -19,6 +19,7 @@ This module holds the frame and the money and account reads; earned_ad_reads_net
 from __future__ import annotations
 
 import json
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -110,6 +111,11 @@ class Read:
     personal: bool = False                      # the run record keeps the answer's shape only
     contract: bool = True                       # False: the sweep's contract is written by hand (a required argument)
     own_filter: bool = False                    # its subject is in the list right now: the list's filter row too (89-MT5)
+    # (answer, before, after) -> the figures moved under this read. Given, a disagreement is read again up to `settle`
+    # times, SETTLE_PAUSE_S apart, and is red only if it was seen while they stood still: one source follows the other
+    # a few seconds late, and other flows move them at the same moment (V0689's pair proof)
+    moved: Optional[Callable[[dict, Any, Any], bool]] = None
+    settle: int = 0
 
 
 class Ctx:
@@ -229,6 +235,8 @@ async def run_read(read: Read, ctx: Ctx, outcomes: Dict[str, dict]) -> None:
             else:
                 after = await read.second(ctx) if read.second else None
             found = read.compare(answer, before, after)
+            if found and not isinstance(found, Idle) and read.moved is not None:
+                found = await _settled(read, ctx, outcomes, tool, found, read.moved(answer, before, after))
         if isinstance(found, Idle):
             effect_unmeasured(outcomes, tool, str(found))
         elif found:
@@ -237,6 +245,33 @@ async def run_read(read: Read, ctx: Ctx, outcomes: Dict[str, dict]) -> None:
         effect_unmeasured(outcomes, tool, str(e))
     except Exception as e:  # noqa: BLE001 — one read that cannot be judged must not lose the others
         lc()._bugfind(outcomes, name, "admin", f"{read.tool}: the answer could not be judged ({type(e).__name__})")
+
+
+SETTLE_PAUSE_S = 3.0
+MOVING = ("the figures moved during every read (other flows paid or funded at the same moment), and the event store "
+          "follows the ledger a few seconds late: no still moment to compare them in")
+
+
+async def _settled(read: Read, ctx: Ctx, outcomes: Dict[str, dict], tool: str, found: str, moving: bool) -> Optional[str]:
+    """Reads a disagreement again while the figures may still be on their way: None as soon as they agree, else the
+    last disagreement seen while they stood still, else Idle(MOVING)."""
+    still = None if moving else found
+    for _ in range(read.settle):
+        await asyncio.sleep(SETTLE_PAUSE_S)
+        before = await read.second(ctx)
+        ok, answer = await effect(ctx.bag, ctx.parse, tool, read.args(before), outcomes)
+        if not ok:
+            return still or Idle(MOVING)
+        again = fields_problem(answer, read.fields)
+        if again:
+            return again
+        after = await read.second(ctx)
+        found = read.compare(answer, before, after)
+        if not found or isinstance(found, Idle):
+            return found
+        if not read.moved(answer, before, after):
+            still = found
+    return still or Idle(MOVING)
 
 
 async def run_reads(reads: Sequence[Read], rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
@@ -311,6 +346,14 @@ def c_balances(a: dict, before: dict, after: dict) -> Optional[str]:
         return (f"the event store reads {listed} for the treasury, the ledger {before['balance']} before and "
                 f"{after['balance']} after")
     return None
+
+
+SETTLE = 4     # the treasury rows read again up to four times while the treasury moves (run_read's settle)
+
+
+def _treasury_rows_moved(did: str, before: Dict[str, Any], after: Dict[str, Any]) -> bool:
+    keys = {k for k in set(before) | set(after) if k == did or str(k).rpartition("@")[0] == did}
+    return any(num(before.get(k)) != num(after.get(k)) for k in keys)
 
 
 async def _event_balances(ctx: Ctx) -> Dict[str, Any]:
@@ -440,10 +483,12 @@ MONEY: Tuple[Read, ...] = (
          {"A.delta": NUM, "A.status": str, "A.total_issued": NUM, "A.total_circulating": NUM},
          "the supply audit inside the treasury view", c_supply, second=_supply_audit),
     Read("getEventStoreBalances", {"agents": list, "total_agents": int, "total_liquid": NUM},
-         "the ledger's treasury balance", c_balances, second=_treasury, personal=True),
+         "the ledger's treasury balance", c_balances, second=_treasury, personal=True,
+         moved=lambda a, before, after: num(before["balance"]) != num(after["balance"]), settle=SETTLE),
     Read("getTreasuryAggregate",
          {"supply_audit.delta": NUM, "treasury.balance": NUM, "treasury.treasury_did": str},
-         "the event store's balance of the treasury", c_treasury, second=_event_balances),
+         "the event store's balance of the treasury", c_treasury, second=_event_balances,
+         moved=lambda a, before, after: _treasury_rows_moved(a["treasury"]["treasury_did"], before, after), settle=SETTLE),
     Read("getBridgeAggregate", {"async.total": int, "async.status_counts": dict, "period": str},
          "the transfer rows in the database", c_bridge, second=_bridge_rows),
     Read("getPayoutFundingPolicy", {"policy": dict, "default_waterfall": list, "valid_sources": list},

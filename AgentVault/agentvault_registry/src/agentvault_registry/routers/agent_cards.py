@@ -9,6 +9,7 @@ from agentvault_registry.services import enforcement_propagation as _ep  # §ENF
 from agentvault_registry.services import quantum_agent_card as _qac  # V0660 (a): the quantum workload extension
 from agentvault_registry.services import physical_agent_card as _pac  # V0683 83-PB: the physical profile extension
 from agentvault_registry.services import compute_agent_card as _cac  # V0683 83-PB: the compute workload extension
+from agentvault_registry.services.peer_identity import GONE_SOURCE_SQL as _GONE_SOURCE_SQL, gone_source_binds as _gone_source_binds  # V0690 90-RM
 import re
 import time
 from typing import Optional, List, Dict, Any, Tuple, Annotated
@@ -1189,6 +1190,8 @@ WITH slim AS (
     ) c
     -- who discovery lists: _CARD_POPULATION_TEMPLATE above, the rule GET /discover's mirrors pass too (V0640)
     WHERE @@CARD_POPULATION@@
+      -- V0690 90-RM: a mirror whose network is gone leaves discovery at once (services/peer_identity.gone_source_patterns)
+      AND @@NOT_GONE@@
       -- §REPBOND: the viewer's own "bonded only" filter (any mode).
       AND (NOT CAST(:bonded_only AS boolean) OR @@CARD_IS_BONDED@@)
     ORDER BY c.agent_did,
@@ -1333,6 +1336,8 @@ def _render_discover_cte(template: str) -> str:
         out = out.replace(token, sql)
     # V0688 87-SE: the effective price is read for the page's rows alone (the page statement carries it), so only the
     # one-card statement below holds this token now; an unsubstituted one still stops at the last check of this function.
+    if "@@NOT_GONE@@" in out:      # V0690 90-RM: the listing statement's (the one-card price statement lists nothing)
+        out = out.replace("@@NOT_GONE@@", _GONE_SOURCE_SQL.format(source="(c.card_data#>>'{federation_metadata,source_registry}')"))
     if "@@PRICING_EFFECTIVE@@" in out:
         out = out.replace("@@PRICING_EFFECTIVE@@", _SQL_PRICING_EFFECTIVE)
     # V0688 87-SE: the slim CTE's own tokens (the one-card statement carries none of them)
@@ -1767,6 +1772,7 @@ async def discover_agent_cards(
         # who discovery lists (include_unlisted, include_unbonded, include_enforced): the one rule (V0640)
         **card_population_params(viewer_is_admin, include_unbonded),
         "bonded_only": bool(bonded_only),
+        **(await _gone_source_binds(db)),            # V0690 90-RM
     }
     # §TWOAGENT #8 (2026-09-23): the echo carried the RAW request value, so a non-admin under
     # REPUTATION_BOND_MODE=enforce who sent include_unbonded=true read `applied_filters.include_unbonded: true`

@@ -203,8 +203,12 @@ class World:
 
     def releasePayment(self, args, jwt):
         a = self._auth(args)
+        if self.who(args) != a["caller"] and self.lie == "release_refused_but_released":
+            a["status"] = "released"
         if self.who(args) != a["caller"] and self.lie != "release_by_payee":
-            return err("only the caller")
+            if self.lie == "release_refused_for_state":
+                return err("release failed (HTTP 400): Cannot release token in status: authorized", "400")
+            return err("Only the caller can release a token")
         if a["status"] != "authorized":
             return err("cannot release", "409")
         if self.lie != "release_stays":
@@ -220,7 +224,9 @@ class World:
     def settlePayment(self, args, jwt):
         a = self._auth(args)
         if self.who(args) != a["caller"] and self.lie != "settle_by_payee":
-            return err("only the payer")
+            if self.lie == "settle_refused_other_words":      # 90-MZ: 403, but another gate's words
+                return err("HTTP 403: the payer's wallet could not settle this payment")
+            return err("HTTP 403: Only the caller (payer) agent can settle this token")
         if a["status"] == "released" and self.lie == "settle_released_says_done":
             return {"status": "settling"}
         if a["status"] == "settled":
@@ -273,7 +279,10 @@ class World:
             self.move(TREASURY, o["poster"], o["bounty"])
             return err("not open", "409")
         if not poster_ok and self.lie != prefix + "_by_bidder":
-            return err("only the poster")
+            if self.lie == prefix + "_refused_other_words":      # 90-MZ: 403, but another gate's words
+                return err("HTTP 403: Guild is disabled for this agent")
+            return err("HTTP 403: " + ("Only the poster can cancel" if prefix == "cancel"
+                                       else "only the organization's own agents commission for it"))
         if o["status"] != "open" and self.lie != prefix + "_twice":
             return err("not open", "409")
         o["status"] = "open" if self.lie == prefix + "_stays_open" else "cancelled"
@@ -425,7 +434,7 @@ class World:
         if a["agent"] != self.who(args) and self.lie == "revoke_refused_but_revokes":
             a["revoked"] = "2026-12-26T00:00:00Z"
         if a["agent"] != self.who(args) and self.lie != "revoke_by_other":
-            return err("only your own")
+            return err("Agents may only self-revoke their own attestations")
         if self.lie != "revoke_nothing":
             a["revoked"] = "2026-12-26T00:00:00Z"
         return {"ok": True}
@@ -446,7 +455,7 @@ class World:
         if jwt != "admin" and self.lie == "delete_refused_but_deletes":
             self.policies[args["policy_id"]] = False
         if jwt != "admin" and self.lie != "delete_by_anyone":
-            return err("admin_treasury required")
+            return err("Admin flag required: admin_treasury")
         if self.lie != "delete_nothing":
             self.policies[args["policy_id"]] = False
         return {"message": "deactivated"}
@@ -495,6 +504,23 @@ class World:
             if visible:
                 rows.append({"ref": cid})
         return {"contracts": rows}
+
+
+def inline_jwt_refused(tool, args):
+    """What the MCP server does with an inline agent_jwt (mcp/server.py): it takes it off only for a tier 2 tool (TIER2_TOOLS)
+    and calls every other tool with it as a keyword, so a tool that has no such parameter fails (live on sbx-alpha 2026-12-27:
+    guildGetOrder, read with the poster's token, gave no order). None when the call is one the server takes."""
+    if "agent_jwt" not in args:
+        return None
+    import inspect
+    from agentvault_registry.mcp import server as mcp_server
+    full = "theprotocol_" + tool.removeprefix("theprotocol_")
+    fn = mcp_server.TOOL_DISPATCH.get(full)
+    if fn is None or full in mcp_server.TIER2_TOOLS:
+        return None
+    if any(p.name == "agent_jwt" or p.kind is p.VAR_KEYWORD for p in inspect.signature(fn).parameters.values()):
+        return None
+    return f"Invalid params: got an unexpected keyword argument 'agent_jwt' ({full} is not a tier 2 tool)"
 
 
 def stand_in(world):
@@ -595,7 +621,9 @@ LIES = [
     (trade, "settle_status_stuck", trade.SETTLE), (trade, "settle_twice_pays", trade.SETTLE),
     (trade, "cancel_by_bidder", trade.CANCEL), (trade, "cancel_short", trade.CANCEL), (trade, "cancel_keeps_stakes", trade.CANCEL),
     (trade, "cancel_bounty_no_event", trade.CANCEL), (trade, "cancel_stays_open", trade.CANCEL), (trade, "cancel_twice", trade.CANCEL),
-    (trade, "org_cancel_by_bidder", trade.ORG_CANCEL), (trade, "org_cancel_keeps_bounty", trade.ORG_CANCEL),
+    (trade, "org_cancel_by_bidder", trade.ORG_CANCEL), (trade, "org_cancel_refused_other_words", trade.ORG_CANCEL),
+    (trade, "settle_refused_other_words", trade.SETTLE), (trade, "cancel_refused_other_words", trade.CANCEL),
+    (trade, "org_cancel_keeps_bounty", trade.ORG_CANCEL),
     (trade, "org_cancel_bounty_no_event", trade.ORG_CANCEL), (trade, "org_cancel_keeps_stakes", trade.ORG_CANCEL),
     (trade, "org_cancel_twice", trade.ORG_CANCEL),
     (trade, "place_over", trade.PLACE), (trade, "place_takes_nothing", trade.PLACE), (trade, "place_writes_a_transfer", trade.PLACE),
@@ -636,6 +664,20 @@ LIES = [
 def test_each_way_of_being_wrong_turns_its_row_red(module, lie, tool, monkeypatch):
     outcomes = run(module, World(lie), monkeypatch)
     assert effect_name(tool) in red(outcomes), (lie, why(outcomes))
+
+
+def test_a_refused_release_that_releases_all_the_same_is_read_right_after_the_refusal(monkeypatch):
+    """90-MZ: a release holds no units, so only the payment read right after the payee's refusal can see it."""
+    outcomes = run(trade, World("release_refused_but_released"), monkeypatch)
+    assert effect_name(trade.RELEASE_PAY) in red(outcomes), why(outcomes)
+    assert "refused release left the authorization 'released'" in outcomes[effect_name(trade.RELEASE_PAY)]["fail_reason"]
+
+
+def test_a_release_refused_for_the_payments_state_says_nothing_about_who_asked(monkeypatch):
+    """90-MZ: the payee refused with 400 for the payment's state, not for who it is: the row is red."""
+    outcomes = run(trade, World("release_refused_for_state"), monkeypatch)
+    assert red(outcomes) == {effect_name(trade.RELEASE_PAY)}, why(outcomes)
+    assert "refused, but not for who asked (HTTP 400: " in outcomes[effect_name(trade.RELEASE_PAY)]["fail_reason"]
 
 
 @pytest.mark.parametrize("how", ["server_error", "timeout"])

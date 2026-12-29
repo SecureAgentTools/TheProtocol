@@ -44,6 +44,10 @@ async def _db(check: str):
         await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(models.Base.metadata.create_all)
         await conn.execute(text(f"ALTER TABLE conversation_participants ADD CONSTRAINT ck_conv_part_role CHECK ({check})"))
+        # a person's contact rule (migration 0160, no model): an invitation reads it (V0690 90-RM)
+        await conn.execute(text("ALTER TABLE developers ADD COLUMN contact_policy varchar(16) NOT NULL DEFAULT 'open', "
+                                "ADD COLUMN contact_price numeric(24,8), ADD COLUMN contact_currency varchar(12), "
+                                "ADD COLUMN contact_purse_did varchar(255), ADD COLUMN genesis jsonb"))
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as s:
         for i in (1, 3):
@@ -56,7 +60,7 @@ async def _db(check: str):
 def quiet(monkeypatch):
     async def _post(db_, conv, actor, actor_row, action, target_name=None, value=None, **_kw):   # V0670 70-C7: target_key, outcome_for
         await db_.commit()                                   # as the real one does: the act's rows are written here
-        return types.SimpleNamespace(seq=1)
+        return types.SimpleNamespace(seq=1, card=None)
     monkeypatch.setattr(rooms, "_post_system", _post)       # the act's visible row is not this test's subject
     monkeypatch.setattr(cs, "serialize_message", lambda m: {"seq": m.seq})
 

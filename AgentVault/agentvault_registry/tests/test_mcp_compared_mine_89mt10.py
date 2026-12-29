@@ -166,6 +166,8 @@ class World:
             return {"has_voted": True, "vote": items[0]}
         if row.name == "getMyApiKeyDetail":
             return items[0]
+        if row.name == "listMyOrgRooms":                # a new organization has no room yet
+            return {"rooms": [], "enableable": items}
         if row.name == "getMyVotingPower":
             return {"mode": "locked", "positions": [{"stake_id": i["held"], "amount": i["amount"]} for i in items]}
         if not row.items:
@@ -186,6 +188,8 @@ class World:
             if self.lie == "wrong_sign_in" and self.at == row.name:
                 label = "a"
                 return True, self.shape(row, self.items(row, label), args), "200"
+            if self.lie == "wrong_sign_in_for_state" and self.at == row.name:     # 90-MZ: says nothing about who asked
+                return False, {"error": "HTTP 409: the account is being moved"}, "409"
             return False, {"error": "not allowed"}, "403"
         label = self.agent_of[token] if token in self.agent_of else self.dev_of[token]
         mine_ = self.at == row.name
@@ -521,6 +525,7 @@ LIES = [
     ("wrong_sign_in", "getMyWebhooks", "it answered an agent's sign-in on a person's tool"),
     ("wrong_sign_in", "getMyBalance", "it answered a person's sign-in on an agent's tool"),
     ("refused_b", "getMyWebhooks", "B was not answered for their own"),
+    ("wrong_sign_in_for_state", "getMyBalance", "refused, but not for who asked (HTTP 409: "),
 ]
 
 

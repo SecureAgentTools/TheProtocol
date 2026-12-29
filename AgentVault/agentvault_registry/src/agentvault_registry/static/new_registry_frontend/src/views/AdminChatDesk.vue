@@ -27,6 +27,8 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { apiClient } from '@/services/api/client'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import ChatPicture from '@/components/ourstate/ChatPicture.vue'
+import DeskPictures from '@/components/support/DeskPictures.vue'
 import { useSupportStream } from '@/composables/useSupportStream'
 import { useAuthStore } from '@/stores/auth'
 import '@/components/settings/tp-settings.css'
@@ -58,6 +60,8 @@ const selected = ref<any | null>(null)
 const loadingThread = ref(false)
 const threadErr = ref('')
 const replyText = ref('')
+const deskPictures = ref<InstanceType<typeof DeskPictures> | null>(null)
+const pictureCount = ref(0)
 const sending = ref(false)
 const statusBusy = ref(false)
 const triageBusy = ref(false)
@@ -161,15 +165,17 @@ async function loadGrants(ticketId: number) {
 }
 
 async function sendReply() {
-  if (!selected.value || !replyText.value.trim() || sending.value) return
+  if (!selected.value || (!replyText.value.trim() && !pictureCount.value) || sending.value) return
   sending.value = true
   try {
+    const ids = (await deskPictures.value?.upload()) ?? []      // V0690 90-CT (C19): the pictures first, then one reply
     const res = await apiClient.post(
       `/admin/support/tickets/${selected.value.id}/reply`,
-      { message: replyText.value.trim() })
+      { message: replyText.value.trim(), ...(ids.length ? { attachment_ids: ids } : {}) })
     /* The reply response IS the fresh thread — no second (audited) read. */
     if (res.data?.messages) selected.value = { ...selected.value, ...res.data }
     replyText.value = ''
+    deskPictures.value?.clear(); pictureCount.value = 0
     loadStats(); loadTickets()
   } catch (e: any) {
     threadErr.value = e?.response?.data?.detail || 'Reply failed.'
@@ -364,6 +370,9 @@ watch(() => route?.query?.ticket, () => openFromLink())
                 <span class="acd-msg-time" :title="formatDate(m.created_at)">{{ formatTime(m.created_at) }}</span>
               </div>
               <div class="acd-msg-body">{{ m.message }}</div>
+              <!-- V0690 90-CT (C19): the pictures sent with this message, read by the ticket -->
+              <ChatPicture v-for="p in m.pictures || []" :key="p.attachment_id" :attachment-id="p.attachment_id" :name="p.name"
+                           :mime="p.mime" :bytes="p.bytes" :path="`/admin/support/tickets/${selected.id}/pictures/${p.attachment_id}`" />
             </div>
           </div>
 
@@ -404,9 +413,10 @@ watch(() => route?.query?.ticket, () => openFromLink())
                       :placeholder="ticketSettled
                         ? 'Reply without changing the settled status…'
                         : 'Reply as the desk…'"></textarea>
+            <DeskPictures ref="deskPictures" :key="selected.id" :ticket-id="selected.id" :disabled="sending" @count="pictureCount = $event" />
             <div class="acd-reply-row">
               <span class="acd-reply-note">Signed as your display name, or "Support" if you have none set.</span>
-              <button class="st-btn-primary" :disabled="sending || !replyText.trim()"
+              <button class="st-btn-primary" :disabled="sending || (!replyText.trim() && !pictureCount)"
                       data-testid="acd-reply-send" @click="sendReply">
                 {{ sending ? 'Sending…' : 'Send reply' }}
               </button>

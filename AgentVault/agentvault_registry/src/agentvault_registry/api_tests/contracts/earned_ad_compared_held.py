@@ -19,7 +19,7 @@ from agentvault_registry.api_tests.contracts.earned_ad_compared_money import (
 )
 from agentvault_registry.api_tests.contracts.earned_ad_compared_private import _private
 from agentvault_registry.api_tests.contracts.earned_ad_compared_reads import _until
-from agentvault_registry.api_tests.contracts.earned_ad_writes_own import _Run
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, _Run
 from agentvault_registry.api_tests.contracts.earned_agent_public import _rest, sandbox_stated
 from agentvault_registry.api_tests.contracts.earned_fixtures import Throwaways, said
 
@@ -82,9 +82,9 @@ async def _my_locks(run: _Run, a: dict, s: dict) -> None:
     mine = {p[0] for p in _positions(said_so["rows"])}
     if mine & {str(p.get("id")) for p in theirs.get("positions") or [] if isinstance(p, dict)}:
         return run.fault(MY_LOCKS, "another agent was answered this agent's lock")
-    verdict, _answer, code = await run.asked("getMyLocks", {})
+    verdict, answer, code = await run.asked("getMyLocks", {})
     run.must_refuse(MY_LOCKS, verdict, code, "a developer's token was answered an agent's locks",
-                    "whether it takes an agent's own token")
+                    "whether it takes an agent's own token", MAY_NOT, answer)
 
 
 async def _locks(run: _Run, own: Throwaways) -> None:
@@ -176,9 +176,9 @@ async def _mine(run: _Run, a: dict, s: dict) -> None:
     _verdict, theirs, _code = await run.asked("getMyFundingRequests", {"agent_jwt": s["agent_jwt"]})
     if {r[0] for r in want} & {r.get("id") for r in theirs.get("requests") or [] if isinstance(r, dict)}:
         return run.fault(MINE, "another agent was answered this agent's requests")
-    verdict, _answer, code = await run.asked("getMyFundingRequests", {})
+    verdict, answer, code = await run.asked("getMyFundingRequests", {})
     run.must_refuse(MINE, verdict, code, "a developer's token was answered an agent's requests",
-                    "whether it takes an agent's own token")
+                    "whether it takes an agent's own token", MAY_NOT, answer)
 
 
 def _on_admin_bridge(run: _Run, jwt: str) -> _Run:
@@ -196,9 +196,9 @@ async def _reject(run: _Run, a: dict, rid: int) -> None:
     args = {"request_id": rid, "reason": _NO}
     if getattr(run.bag, "rpc_admin", None) is None:
         return run.skip((REJECT,), "the runner injected no administrators' bridge to reject with")
-    verdict, _answer, code = await _on_admin_bridge(run, run.jwt).asked("rejectFunding", args)
+    verdict, answer, code = await _on_admin_bridge(run, run.jwt).asked("rejectFunding", args)
     if not run.must_refuse(REJECT, verdict, code, "an account that administers nothing turned a request down",
-                           "whether only an administrator may"):
+                           "whether only an administrator may", MAY_NOT, answer):
         return
     admin = _on_admin_bridge(run, run.bag.developer_jwt)
     ok, _answer = await _private(admin, REJECT, args)

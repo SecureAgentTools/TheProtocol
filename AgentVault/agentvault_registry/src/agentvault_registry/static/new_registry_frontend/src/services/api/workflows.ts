@@ -18,6 +18,8 @@ export interface WorkflowStepView {
   spec?: string | null
   acceptance?: string | null
   budget: string
+  /** 90-GP: set where the step's order was awarded below its budget: the price it went for */
+  awarded_amount?: string | null
   deadline_seconds?: number | null
   ruleset: WorkflowRuleset
   input_from?: string | null

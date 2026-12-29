@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.config import settings
 from agentvault_registry.core.peer_credentials import is_partner
+from agentvault_registry.services import hand_again
 from agentvault_registry.services.contract_views import (AGREED, CHECKED, DELETED_DRAFT, agreed_of, checked_block, checked_mark, clean,
                                                          well_formed as agreed_well_formed)
 
@@ -930,6 +931,7 @@ async def upsert_replica(db: AsyncSession, env: Dict[str, Any], *, verified: boo
     changed = bool(res.rowcount)
     if changed:
         _notify_released_milestones(p, prev, prev_released)   # before the status notice, as the home announces them
+        _notify_opened_parts(p)                               # 90-HA
     if changed and p.get("status") != prev:
         _notify_replica_transition(p, prev)
     return changed
@@ -962,6 +964,21 @@ async def _stored_released(db: AsyncSession, cid: str) -> Optional[List[int]]:
     return [int(s) for s in lst] if isinstance(lst, list) else None
 
 
+def _notify_opened_parts(p: Dict[str, Any]) -> None:
+    """90-HA: a part its home's failed test leaves open. The provider lives here and is told, once for each delivery that failed (the
+    line's own key). Only the home's signed parts say it: a copy without them says nothing."""
+    view = p.get(AGREED)
+    parts = view.get("parts") if isinstance(view, dict) else None
+    for part in parts or []:
+        if not (isinstance(part, dict) and part.get("status") == "submitted" and hand_again.is_open(part.get("again_until"))):
+            continue
+        try:
+            from agentvault_registry.services import step_notices
+            step_notices.copy_event(p, opened={"seq": part.get("seq"), "delivery": part.get("delivery"), "until": part.get("again_until")})
+        except Exception:  # noqa: BLE001 — a notice is advisory; the replica is already written
+            logger.debug("[XFRAME] replica open-part notice skipped for %s", p.get("cid"), exc_info=True)
+
+
 def _notify_released_milestones(p: Dict[str, Any], prev: Optional[str], prev_released: Optional[List[int]]) -> None:
     """A milestone the home released since this replica last looked is announced here, where the PROVIDER's owner
     lives (the home's own announcement finds nobody for a party that is not its own)."""
@@ -977,10 +994,12 @@ def _notify_released_milestones(p: Dict[str, Any], prev: Optional[str], prev_rel
         c = {"id": p.get("cid"), "status": p.get("status"), "client_did": p.get("client_did"),
              "provider_did": p.get("provider_did"), "title": p.get("title"),
              "total_amount": p.get("total_amount"), "currency": p.get("currency")}
+        from agentvault_registry.services import step_notices
         for s in fresh:
             cs.webhook("contract.milestone_released", c,
                        {"seq": s, "completed": bool(completes and s == fresh[-1]), "replica": True,
                         "home_registry": p.get("home_registry")})
+            step_notices.copy_event(p, part=s)       # V0689 89-ES: the provider lives here: its line
     except Exception:  # noqa: BLE001 — a notice is advisory; the replica is already written
         logger.debug("[XFRAME] replica milestone notice skipped for %s", p.get("cid"), exc_info=True)
 
@@ -993,6 +1012,8 @@ _REPLICA_EVENTS = {"offered": "contract.offered", "agreed": "contract.agreed", "
 
 
 def _notify_replica_transition(p: Dict[str, Any], prev: Optional[str]) -> None:
+    from agentvault_registry.services import step_notices
+    step_notices.copy_event(p, status=p.get("status"))      # V0689 89-ES: the provider's line (not for its own act)
     event = _REPLICA_EVENTS.get(p.get("status"))
     if not event:
         return

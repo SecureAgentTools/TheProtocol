@@ -74,7 +74,9 @@ def test_no_chat_check_is_marked_as_working_between_two_networks(marks):
     chat = {k: v for k, v in marks.items() if k.startswith("chat_federation/")}
     assert "works" not in {v["mark"] for v in chat.values()}
     refused = [k for k, v in chat.items() if v["mark"] == "refused"]
-    assert len(refused) == 12, "the 12 checks that send something to the other network are the refused ones"
+    # 12, and since 90-MV point 1 the three room-door flows (room_doors_invitations, room_doors_links_and_search, room_doors_owners),
+    # and since point 4 the erase flow (room_doors_erase)
+    assert len(refused) == 16, "the 16 checks that send something to the other network are the refused ones"
     # the other two read what the registry says about itself (a lane parameter, the registry's own threads)
     assert {v["mark"] for k, v in chat.items() if k not in refused} == {"own"}
 

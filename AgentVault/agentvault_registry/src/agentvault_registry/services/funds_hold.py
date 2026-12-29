@@ -710,8 +710,7 @@ async def presence(db: AsyncSession, dev: models.Developer, *, act: str, agent_d
     minted from one (the admin MCP bridge's, a test token asked with a key), never takes an act on a hold, whatever the
     switch says."""
     from agentvault_registry import security
-    if (security.presented_api_key_id() is not None or security.presented_api_key_scopes() is not None
-            or security.session_from_api_key()):
+    if security.came_by_api_key():
         raise FundsHoldError(403, "presence_api_key", "an act on a funds hold is taken by a person signed in, with presence: "
                                                       "an API key, or a session minted from one, cannot take it")
     if presence_mode() == "off":

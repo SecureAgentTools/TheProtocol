@@ -151,6 +151,8 @@ async def create_bundle(
             is_official=body.is_official,
             sign=body.sign,
         )
+    except bundles_svc.NotYours as e:
+        raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     _emit_bundle("BundleCreated", result.get("bundle_id") or result.get("id") or "",
@@ -245,6 +247,14 @@ async def download_bundle(
     )
 
 
+async def _restored(**kwargs) -> dict:
+    """The service's restore for a bundle named by its id: one the caller may not see is 404 (90-NF)."""
+    try:
+        return await bundles_svc.restore_bundle(**kwargs)
+    except bundles_svc.NotYours as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
 @router.post("/bundles/{bundle_id}/restore")
 async def restore_bundle(
     bundle_id: Annotated[str, Path()],
@@ -263,7 +273,7 @@ async def restore_bundle(
     if cached:
         return cached
 
-    result = await bundles_svc.restore_bundle(
+    result = await _restored(
         db=db,
         installer_dev_id=current_developer.id,
         bundle_row_id=bundle_id,
@@ -345,7 +355,7 @@ async def fork_bundle(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Convenience: restore a bundle with conflict=rename + optional name override."""
-    result = await bundles_svc.restore_bundle(
+    result = await _restored(
         db=db,
         installer_dev_id=current_developer.id,
         bundle_row_id=bundle_id,
@@ -433,7 +443,7 @@ async def fork_bundle_as_agent(
     it), and the fork lineage is recorded. Under ``AGENT_RBAC_MODE=off`` the permission gate is
     byte-inert (any agent may fork); under enforce it requires the delegated/granted perm."""
     dev_id = agent.creator_developer_id
-    result = await bundles_svc.restore_bundle(
+    result = await _restored(
         db=db, installer_dev_id=dev_id, bundle_row_id=bundle_id,
         conflict_resolution="rename", mode="copy", include_cicd=True,
     )
@@ -522,13 +532,8 @@ async def delete_bundle(
     return Response(status_code=204)
 
 
-@router.post("/bundles/{bundle_id}/rating", status_code=201)
-async def rate_bundle(
-    bundle_id: Annotated[str, Path()],
-    body: RatingRequest,
-    current_developer: Developer = Security(get_current_developer),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
+async def _readable_bundle(db: AsyncSession, bundle_id: str, dev_id: int) -> None:
+    """404 "Bundle not found" unless dev_id may read this bundle: the check of every door that writes something about one."""
     # §MCPTEST30 (2026-10-01): the rating was written without looking the bundle up, so anyone rated (and moved the
     # featured score of) a private or a hidden bundle, and an unknown id died on the foreign key. A bundle the caller
     # may not read is one they may not rate: the read rule, bundle_visible_to; otherwise it answers as not found.
@@ -540,9 +545,19 @@ async def rate_bundle(
         "SELECT source_dev_id, visibility, is_official, is_hidden, source_org_id FROM agent_bundles"
         " WHERE id = CAST(:bid AS UUID)"), {"bid": bundle_id})).first()
     if not row or not bundles_svc.bundle_visible_to(
-            row[0], row[1], row[2], row[3], current_developer.id,
-            await bundles_svc.org_reader_of(db, row[4], row[1], current_developer.id)):
+            row[0], row[1], row[2], row[3], dev_id,
+            await bundles_svc.org_reader_of(db, row[4], row[1], dev_id)):
         raise HTTPException(status_code=404, detail="Bundle not found")
+
+
+@router.post("/bundles/{bundle_id}/rating", status_code=201)
+async def rate_bundle(
+    bundle_id: Annotated[str, Path()],
+    body: RatingRequest,
+    current_developer: Developer = Security(get_current_developer),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    await _readable_bundle(db, bundle_id, current_developer.id)
     # Upsert one-per-dev-per-bundle
     await db.execute(text("""
         INSERT INTO bundle_ratings (bundle_id, rater_dev_id, rating, comment)
@@ -576,18 +591,13 @@ async def report_bundle(
     current_developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Any logged-in dev can report a bundle to the moderation queue."""
+    """Any logged-in dev can report a bundle they may read to the moderation queue."""
     if body.reason_code not in REPORT_REASON_CODES:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid reason_code. Allowed: {sorted(REPORT_REASON_CODES)}",
         )
-    # Verify bundle exists
-    exists = (await db.execute(text("""
-        SELECT 1 FROM agent_bundles WHERE id = CAST(:id AS UUID)
-    """), {"id": bundle_id})).first()
-    if not exists:
-        raise HTTPException(status_code=404, detail="Bundle not found")
+    await _readable_bundle(db, bundle_id, current_developer.id)    # 90-NF: a report asks what a rating asks
     await db.execute(text("""
         INSERT INTO bundle_reports (bundle_id, reporter_dev_id, reason_code, comment)
         VALUES (CAST(:bid AS UUID), :dev_id, :rc, :cm)

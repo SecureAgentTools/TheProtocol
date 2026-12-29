@@ -67,7 +67,7 @@ def _key():
 @pytest.fixture
 async def w(monkeypatch):
     from agentvault_registry.routers import guild
-    from agentvault_registry.services import admin_audit, contract_settlement as cs, guild_live_card, jurisdiction, organization_service
+    from agentvault_registry.services import admin_audit, contract_settlement as cs, escrow, guild_live_card, jurisdiction, organization_service
     from agentvault_registry.services.idempotency import cache
     from agentvault_registry.services.exchange_service import mover
     for name, value in (("GUILD_ACCEPTANCE_MODE", "on"), ("GUILD_ENABLED", "true"), ("CONTRACT_TEMPLATES_ENABLED", "true"),
@@ -78,6 +78,9 @@ async def w(monkeypatch):
     async def _deposit(did, amount, oid, *a, **k):
         state.deposits.append((did, Decimal(str(amount)), oid))
 
+    async def _moved(db, refs):                  # the ledger's rows: asked before a post with an order id sends its bounty
+        return {f"guildref:{o}:hold": a for _, a, o in state.deposits if f"guildref:{o}:hold" in refs}
+
     async def _nothing(*a, **k):
         return None
 
@@ -87,6 +90,7 @@ async def w(monkeypatch):
     async def _balance(did):
         return Decimal(1000)
     monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _deposit)
+    monkeypatch.setattr(escrow, "moved_under", _moved)
     monkeypatch.setattr(guild, "_emit", lambda *a, **k: None)
     monkeypatch.setattr(jurisdiction, "check_jurisdiction", _nothing)
     monkeypatch.setattr(guild_live_card, "refresh_soon", lambda *a, **k: None)

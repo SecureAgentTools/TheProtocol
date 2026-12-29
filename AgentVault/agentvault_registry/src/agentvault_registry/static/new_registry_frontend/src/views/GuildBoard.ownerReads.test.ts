@@ -141,7 +141,8 @@ describe('reading follows ownership on the desktop Guild board', () => {
     const delivered = w.find('[data-testid="gld-deliverable"]')
     expect(delivered.exists(), 'the delivered work, read only').toBe(true)
     expect(delivered.text()).toContain('the work')
-    expect(w.find('.gld-act-verify').exists(), 'acting still needs the poster agent').toBe(false)
+    expect(w.find('[data-testid="wdp-accept"]').exists(), 'acting still needs the poster agent').toBe(false)
+    expect(w.find('[data-testid="wdp-order-act-as"]').exists(), 'the owner line says who acts, so the block does not say it again').toBe(false)
     w.unmount()
   })
 
@@ -152,7 +153,7 @@ describe('reading follows ownership on the desktop Guild board', () => {
     }))
     const w = await openFromTheBoard('gwo_4', 'open')
     expect(w.find('[data-testid="gld-owner-line"]').exists()).toBe(false)
-    expect(w.text()).toContain('Cancel & refund')
+    expect(w.find('[data-testid="wdp-take-back"]').exists()).toBe(true)
     w.unmount()
   })
 

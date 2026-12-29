@@ -424,6 +424,8 @@ class sw_db:
         self.monkeypatch.setattr(sw.durable, "enabled", lambda: False)
         self.monkeypatch.setattr(sw.a2a, "_is_local_agent", _remote)
         self.monkeypatch.setenv("REDIS_URL", "redis://test")
+        from tests._doubles import no_open_transfers
+        no_open_transfers(self.monkeypatch)        # this rig's database has no list of the sends that are out (90-HS)
         return self.c
 
     def __exit__(self, *a):

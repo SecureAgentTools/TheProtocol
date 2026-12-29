@@ -1448,6 +1448,9 @@ async def create_api_key(
         scopes = payload.scopes
         expires_in_days = payload.expires_in_days
 
+    if security.session_from_api_key():          # it carries none of its key's scopes, so it makes no key at all
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=security.KEY_MADE_SESSION_MINTS_NOTHING)
+
     # AL-4: real scope enforcement (privilege-escalation guard) — a *scoped* API
     # key cannot mint new keys unless it carries `keys:manage` (or `*`). Developer
     # JWT sessions and grandfathered ['*'] keys are unaffected (they satisfy `*`),

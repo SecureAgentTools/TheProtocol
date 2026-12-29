@@ -125,6 +125,8 @@ LOCAL = set()   # payees on this registry (the test's agents table); every other
 
 @pytest.fixture
 def conn(monkeypatch):
+    from tests._doubles import no_open_transfers
+    no_open_transfers(monkeypatch)                            # this rig's database has no list of the sends that are out (90-HS)
     eng = sa.create_engine("sqlite://", poolclass=StaticPool)
     T.__table__.create(eng)
     hold_table(eng)

@@ -168,7 +168,8 @@ async def homes(monkeypatch):
                 try:
                     out = await G.place_bid_federated(oid, G.FederatedBidIn(**json), db=eu, peer_spiffe_id=SPIFFE["ASIA"])
                 except HTTPException as e:
-                    return types.SimpleNamespace(status_code=e.status_code, json=lambda: {"detail": e.detail}, text=str(e.detail))
+                    code, said = e.status_code, e.detail          # `e` is gone after this block: the answer is read later
+                    return types.SimpleNamespace(status_code=code, json=lambda: {"detail": said}, text=str(said))
             return types.SimpleNamespace(status_code=200, json=lambda: out, text="")
 
     async def nothing(*a, **k):
@@ -449,9 +450,8 @@ async def test_a_staked_bid_whose_owner_reference_fails_on_a_database_error_give
     monkeypatch.setattr(h.G.guild_escrow, "escrow_deposit", lock)
     monkeypatch.setattr(h.G.guild_escrow, "escrow_payout", give_back)
     monkeypatch.setattr(dc, "sign_devcard_payload", database_error)
-    with pytest.raises(HTTPException) as e:
-        await _bid_from_asia(h, "gwo_r5staked0001")
-    assert e.value.status_code == 409 and "cancelled" in str(e.value.detail), e.value.detail   # EU's refusal, relayed: the bid left
+    said = await _bid_from_asia(h, "gwo_r5staked0001")
+    assert said.status_code == 409 and "cancelled" in json.loads(said.body)["detail"], said.body   # EU's refusal, relayed: the bid left
     assert moved == [("lock", ASIA_WORKER, Decimal(2), "gwo_r5staked0001"), ("back", ASIA_WORKER, Decimal(2), "gwo_r5staked0001")], moved
     async with h.on("ASIA") as s:
         assert (await s.execute(text("SELECT status FROM guild_remote_stakes WHERE order_id = 'gwo_r5staked0001'"))).scalar() == "released"

@@ -514,7 +514,8 @@ async def test_with_the_door_not_reading_permits_a_hand_is_itself_and_refused(do
 async def test_without_a_permit_header_todays_grant_holder_acts_as_before(door):
     res = await _calls(door, _agent(LEAD, org=ORG), _req(token=None))["post"]()
     (body, poster, kw), = door.posted
-    assert kw == {"room_principal": LEAD, "actor_did": LEAD}                      # no order id, no permit: the call of before
+    assert kw.pop("order_id").startswith("gwo_")                                  # 90-GW: the route's post names it from its key
+    assert kw == {"room_principal": LEAD, "actor_did": LEAD, "at_door": True}     # no permit: nothing else is handed on
     assert door.caps == [(ORG, None, Decimal("10"), {"agent_did": LEAD, "commissioning_poster": TREASURY})]
     assert door.grants == [(LEAD, ORG, "guild.post_for_org")] and door.resolved == [] and door.recorded == []
     assert res["commissioned_by"] == LEAD and "permit_id" not in res and "acted_by" not in res

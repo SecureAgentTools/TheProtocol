@@ -77,6 +77,7 @@ _SECRET_SHAPES = (
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),  # a JWT
     re.compile(r"\b(?:avreg|apt|dpt|att|whsec|sk|rk)_[A-Za-z0-9_-]{16,}"),  # prefixed keys and tokens
     re.compile(r"otpauth://\S+"),
+    re.compile(r"roomlink(?:=|%3[Dd])[A-Za-z0-9_-]{16,}"),  # V0690 90-RT: a room's link seats whoever holds it
 )
 # a secret-named JSON key in text that could not be parsed (too large, or cut by a truncation): its value
 _SECRET_KV = re.compile(

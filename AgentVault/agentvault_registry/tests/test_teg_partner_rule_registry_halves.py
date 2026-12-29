@@ -25,6 +25,7 @@ import pytest
 from fastapi import HTTPException  # noqa: F401  (the transfer harness raises it)
 
 from agentvault_registry.routers import teg_integration as ti
+from tests import _doubles
 from tests.test_kept_money_routes import _common, _nobody_in_quarantine, _xfer, redis  # noqa: F401  (fixtures)
 
 LISBON_URL = "https://lisbon.op.example:31443"
@@ -176,6 +177,7 @@ def _refusing_twopc(monkeypatch, transfer_answers):
     """A same-currency receiver on a peer frame whose TEG answers add-partner 200 and each cross-teg/transfer with the
     next of `transfer_answers` ((status, detail)); the BFS names the receiver's registry with its address."""
     _common(monkeypatch)
+    _doubles.no_open_transfers(monkeypatch)      # 90-HS: the send is written down first, and this rig has no database for it
     from agentvault_registry.routers import agent_locations
     from agentvault_registry.services import spiffe_canonical
     posts, answers = [], list(transfer_answers)

@@ -131,6 +131,15 @@ def door(monkeypatch):
     monkeypatch.setattr(mover, "agent_balance", _balance)
     monkeypatch.setattr(jurisdiction, "check_jurisdiction", _nothing)
     monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _deposit)
+    from agentvault_registry.services import escrow as escrow_rail
+    real_moved = escrow_rail.moved_under
+
+    async def _moved(db, refs):                  # the ledger's rows: a post with an order id asks before it sends its bounty (90-GW)
+        refs = list(refs)
+        if not all(r.endswith(":hold") for r in refs):
+            return await real_moved(db, refs)
+        return {f"guildref:{o}:hold": Decimal(a) for _, a, o in d.deposits if f"guildref:{o}:hold" in refs}
+    monkeypatch.setattr(escrow_rail, "moved_under", _moved)
     monkeypatch.setattr(guild, "_emit", lambda *a, **k: None)
     monkeypatch.setattr(guild_live_card, "refresh_soon", lambda *a, **k: None)
     monkeypatch.setattr(admin_audit, "log_admin_action", _nothing)

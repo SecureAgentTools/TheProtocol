@@ -103,7 +103,7 @@
             <li v-for="s in wf.steps" :key="s.key" class="wfl-step" :class="{ attn: s.needs_attention }" :data-testid="'wfl-step-' + s.key">
               <div class="wfl-step-top">
                 <strong>{{ s.position + 1 }}. {{ s.role }}</strong> <small>({{ s.key }})</small>
-                <span class="wfl-step-bounty">{{ s.budget }} {{ wf.currency }}</span>
+                <span class="wfl-step-bounty">{{ s.awarded_amount ?? s.budget }} {{ wf.currency }}</span>
               </div>
               <p v-if="s.spec" class="wfl-spec">{{ s.spec }}</p>
               <ul v-if="describeRules(s.ruleset).length" class="wfl-ruledesc"><li v-for="r in describeRules(s.ruleset)" :key="r">{{ r }}</li></ul>

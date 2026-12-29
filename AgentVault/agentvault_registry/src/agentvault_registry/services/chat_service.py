@@ -40,9 +40,10 @@ import uuid
 from decimal import Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from sqlalchemy import DateTime, and_, bindparam, delete as sa_delete, func, not_, or_, select, text as sa_text
+from sqlalchemy import DateTime, Integer, and_, bindparam, case, cast, delete as sa_delete, exists, func, not_, or_, select, text as sa_text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from sqlalchemy.orm.attributes import set_committed_value
 
 from agentvault_registry.models import (
@@ -378,8 +379,12 @@ async def message_history(db: AsyncSession, conversation_id: str, message_id: st
         out.append({"rev": int(r.rev), "kind": r.kind, "at": r.created_at.isoformat() if r.created_at else None,
                     "by": {"ptype": r.actor_ptype, "id": r.actor_id, "name": names.get(k) if k else None},
                     "body_before": r.body_before})
+    mark = erased_mark(msg)
+    if mark and not conv.host_registry:       # 90-ER: where the erase stands on the other registries of the thread
+        from agentvault_registry.services.chat_erase import copies_of
+        mark["erased"]["copies"] = await copies_of(db, conv, msg)
     return {"conversation_id": conv.id, "message_id": msg.id, "seq": int(msg.seq), "deleted": msg.deleted_at is not None,
-            "posted_at": msg.created_at.isoformat() if msg.created_at else None, "changes": out}
+            "posted_at": msg.created_at.isoformat() if msg.created_at else None, "changes": out, **mark}
 
 
 
@@ -527,6 +532,8 @@ async def search_messages(db: AsyncSession, conversation_id: str, actor: Actor, 
         if idents.get(sender_key_of(m) or ""):
             d["sender_identity"] = idents[sender_key_of(m)]          # V0670 70-C9
         out.append(d)
+    from agentvault_registry.services import chat_speaker
+    await chat_speaker.mark(db, actor, out, {m.id: m.sent_by_developer_id for m in rows})     # V0690 90-MY, as the thread read
     return {"conversation_id": conv.id, "q": q, "results": out, "more": more,
             "next_before_seq": int(rows[-1].seq) if rows and more else None}
 
@@ -637,6 +644,9 @@ async def list_pins(db: AsyncSession, conversation_id: str, actor: Actor) -> dic
             can = True
         except ChatError:
             can = False
+    from agentvault_registry.services import chat_speaker
+    await chat_speaker.mark(db, actor, [e["message"] for e in out],                             # V0690 90-MY, as the thread read
+                            {m.id: m.sent_by_developer_id for _pin, m in rows})
     return {"conversation_id": conv.id, "pins": out, "can_pin": can, "max": cp.MAX_PINS}
 
 
@@ -1803,6 +1813,15 @@ _ROOM_TEMPLATE = {
     "ask:from": "{target} from {value} asks to join the room",
     "decline": "{by} declined {target}'s request to join",
     "withdraw": "{target} withdrew the request to join",
+    # V0690 90-RM: who may invite, the room in the search, and the hand-over of a room
+    "invite_rule:members": "{by} let every member invite",
+    "invite_rule:operators": "{by} let only the owner and moderators invite",
+    "listed:on": "{by} let others find this room in the search",
+    "listed:off": "{by} took this room out of the search",
+    "offer_owner": "{by} offered the room to {target}",
+    "withdraw_offer": "{by} took back the offer of the room",
+    "take_offer": "{by} is now the owner of the room",
+    "refuse_offer": "{by} did not take the room over",
 }
 
 
@@ -1872,6 +1891,10 @@ def _system_sentence(body: Optional[str], card: Optional[dict],
             key = ("mtls:on:held" if c.get("held") else "mtls:on") if value == "on" else "mtls:off"
         elif action == "files":
             key = "files:host" if value == "host" else "files:copies"
+        elif action == "invite_rule":
+            key = "invite_rule:members" if value == "members" else "invite_rule:operators"
+        elif action == "listed":
+            key = "listed:on" if value == "on" else "listed:off"
         elif action == "ask":
             key = "ask:from" if value else "ask"
         else:
@@ -2650,6 +2673,95 @@ async def _get_conversation(db: AsyncSession, conversation_id: str) -> Conversat
 # Conversation create (pair kinds; dedup; Requests folder; silent blocks)
 # ---------------------------------------------------------------------------
 
+#: V0690 90-RM: what an invitation reads where a first direct message would take a payment
+PRICED_INVITATION = ("this person asks a price for a first message, so they cannot be invited by name: send them a message "
+                     "first, or give them a link to the room")
+
+
+async def same_household_of(db: AsyncSession, actor: Actor, target_ptype: str, target_id: Any,
+                            agent_row: Optional[Any] = None) -> bool:
+    """One person and their own agents, or two agents of one person: not strangers to each other. `agent_row` is the
+    target's `_agent_row` where the caller holds it."""
+    if target_ptype == "developer":
+        if actor.ptype != "agent":
+            return False
+        owner = (await agent_owner_map(db, [actor.agent_did or ""])).get(actor.agent_did or "")
+        return owner == int(target_id)
+    if actor.ptype == "developer":
+        row = agent_row if agent_row is not None else await _agent_row(db, str(target_id))
+        return row is not None and row[2] == actor.developer_id
+    owners = await agent_owner_map(db, [actor.agent_did or "", str(target_id)])
+    mine, theirs = owners.get(actor.agent_did or ""), owners.get(str(target_id))
+    return mine is not None and mine == theirs
+
+
+async def _already_talking(db: AsyncSession, actor: Actor, target_key: str) -> bool:
+    """A direct thread between the two that the other side took part in (accepted, not asked about or left)."""
+    conv_id = (await db.execute(select(Conversation.id).where(
+        Conversation.dm_pair_key == pair_key("dm", actor.key, target_key)))).scalars().first()
+    if conv_id is None:
+        return False
+    rows = (await db.execute(select(ConversationParticipant).where(
+        ConversationParticipant.conversation_id == conv_id))).scalars().all()
+    return any(part_key(p) == target_key and p.state == "active" for p in rows)
+
+
+async def first_contact(db: AsyncSession, actor: Actor, target_ptype: str, target_id: Any, target_key: str, *,
+                        same_household: bool, blocks: Dict[str, bool], invitation: bool = False,
+                        intro_payment_ref: Optional[str] = None) -> Tuple[str, Optional[dict]]:
+    """THE rules of a first contact, for both doors: a first direct message and, since V0690 (90-RM), an invitation into a
+    room. Answers the state the addressee's side takes ('active' among one's own, 'pending' from a stranger, 'left' from
+    somebody they block, who is told nothing) and, for a priced first message, the receipt spent. Raises what the rules
+    refuse. The caller has refused "I block them" already."""
+    if blocks["b_blocks_a"]:
+        return "left", None
+    # V0650 (c): two principals of one live organization are colleagues, not strangers: their first direct message
+    # opens active, as a household's does, without the stranger budget or the contact policy.
+    if same_household or (await shared_org_id(db, actor.key, target_key)) is not None:
+        return "active", None
+    if invitation and await _already_talking(db, actor, target_key):
+        return "active", None
+    # Stranger: behind the per-day gate, one count for threads and invitations together.
+    if not await _rate_gate(f"stranger:{actor.key}", RL_STRANGER_LIMIT, RL_STRANGER_WINDOW_S):
+        raise ChatError(429, "daily limit for new conversations with strangers reached")
+
+    # §OURSTATE-5a — the target's own contact policy. Only a HUMAN declares
+    # one (an agent's price is its card's price: a different mechanism on a
+    # different rail), and it governs a stranger's FIRST thread only. Once
+    # this row exists, talking is free forever.
+    receipt: Optional[dict] = None
+    if target_ptype == "developer":
+        from ..services import contact_policy   # local: this module is its ChatError source
+        decl = await contact_policy.declaration(db, int(target_id))
+        eff = decl["effective"]
+        if eff == "contacts":
+            if not await contact_policy.has_existing_thread(db, actor.key, target_key):
+                raise ChatError(403, "this person accepts new threads from existing "
+                                     "contacts only")
+        elif eff == "priced":
+            if invitation:
+                raise ChatError(403, PRICED_INVITATION)
+            receipt = await contact_policy.verify_and_consume_intro(
+                db, tx_ref=intro_payment_ref or "", payer_key=actor.key,
+                payee_developer_id=int(target_id), decl=decl)
+    return "pending", receipt
+
+
+async def invitation_refused_at_home(db: AsyncSession, resident_ptype: str, resident_id: Any, inviter_key: str) -> bool:
+    """V0690 90-RM: an invitation from another registry, judged where the invited person lives (the host cannot read their
+    blocks or their contact rule): refused, and they are told nothing, when they block the inviter, or when they take new
+    threads from contacts only or ask a price and the two have never shared a thread."""
+    mine = principal_key(resident_ptype, resident_id)
+    if (await blocks_between(db, mine, inviter_key))["a_blocks_b"]:
+        return True
+    if resident_ptype != "developer":
+        return False
+    from ..services import contact_policy
+    if (await contact_policy.declaration(db, int(resident_id)))["effective"] not in ("contacts", "priced"):
+        return False
+    return not await contact_policy.has_existing_thread(db, inviter_key, mine)
+
+
 async def create_conversation(db: AsyncSession, actor: Actor, kind: str,
                               target_ptype: str, target_id: str,
                               intro_payment_ref: Optional[str] = None,
@@ -2724,36 +2836,12 @@ async def create_conversation(db: AsyncSession, actor: Actor, kind: str,
 
     target_state = "active"
     intro_receipt: Optional[dict] = None
-    # V0650 (c): two principals of one live organization are colleagues, not strangers: their first direct message
-    # opens active, as a household's does, without the stranger budget or the contact policy. Asked only when it can
-    # matter (a dm, not a household, not blocked), so a blocked pair and an existing thread cost no extra read.
-    same_org = (kind == "dm" and not same_household and not blocks["b_blocks_a"]
-                and (await shared_org_id(db, actor.key, target_key)) is not None)
     if blocks["b_blocks_a"]:
         target_state = "left"          # the silent void — sender sees a normal thread
-    elif kind == "dm" and not (same_household or same_org):
-        # Stranger: land as a request, behind the per-day gate.
-        gate_key = f"stranger:{actor.key}"
-        if not await _rate_gate(gate_key, RL_STRANGER_LIMIT, RL_STRANGER_WINDOW_S):
-            raise ChatError(429, "daily limit for new conversations with strangers reached")
-
-        # §OURSTATE-5a — the target's own contact policy. Only a HUMAN declares
-        # one (an agent's price is its card's price: a different mechanism on a
-        # different rail), and it governs a stranger's FIRST thread only. Once
-        # this row exists, talking is free forever.
-        if target_ptype == "developer":
-            from ..services import contact_policy   # local: this module is its ChatError source
-            decl = await contact_policy.declaration(db, int(target_id))
-            eff = decl["effective"]
-            if eff == "contacts":
-                if not await contact_policy.has_existing_thread(db, actor.key, target_key):
-                    raise ChatError(403, "this person accepts new threads from existing "
-                                         "contacts only")
-            elif eff == "priced":
-                intro_receipt = await contact_policy.verify_and_consume_intro(
-                    db, tx_ref=intro_payment_ref or "", payer_key=actor.key,
-                    payee_developer_id=int(target_id), decl=decl)
-        target_state = "pending"
+    elif kind == "dm":
+        target_state, intro_receipt = await first_contact(
+            db, actor, target_ptype, target_id, target_key, same_household=same_household, blocks=blocks,
+            intro_payment_ref=intro_payment_ref)
 
     conv = Conversation(
         kind=kind, created_by_ptype=actor.ptype, created_by_id=actor.sender_id,
@@ -2988,13 +3076,20 @@ def host_seq_of(m: Any) -> Optional[int]:
     return int(rs) if rs is not None else (int(m.seq) if getattr(m, "seq", None) is not None else None)
 
 
+def erased_mark(m: Any) -> Dict[str, Any]:
+    """90-ER (V0690): the mark of an erased line, beside its tombstone; nothing for any other line. The words are gone; who
+    erased it (in which capacity), when and why (one of chat_erase.REASONS) stand."""
+    at = getattr(m, "erased_at", None)
+    return {"erased": {"by": getattr(m, "erased_as", None), "at": at.isoformat(), "reason": getattr(m, "erase_reason", None)}} if at else {}
+
+
 def serialize_message(m: ChatMessage) -> dict:
     if m.deleted_at is not None:
         return {"id": m.id, "conversation_id": m.conversation_id, "seq": m.seq,
                 "sender_ptype": m.sender_ptype, "sender_id": m.sender_id,
                 "kind": "system", "body": None, "card": None, "deleted": True,
                 "reply_to": None, "client_ref": m.client_ref, "mentions": [], "host_seq": host_seq_of(m),
-                "created_at": m.created_at.isoformat() if m.created_at else None}
+                "created_at": m.created_at.isoformat() if m.created_at else None, **erased_mark(m)}
     return {"id": m.id, "conversation_id": m.conversation_id, "seq": m.seq, "host_seq": host_seq_of(m),
             "sender_ptype": m.sender_ptype, "sender_id": m.sender_id,
             "kind": m.kind, "body": m.body, "card": m.card, "deleted": False,
@@ -3133,7 +3228,50 @@ def _mention_where(actor: Actor, floors: Dict[str, int]) -> list:
            and_(ChatMessage.sender_ptype == "agent", func.lower(ChatMessage.sender_id) == str(actor.agent_did or "").lower()))
     return [or_(*[and_(ChatMessage.conversation_id == c, ChatMessage.seq > int(f)) for c, f in floors.items()]),
             ChatMessage.mentions.isnot(None), ChatMessage.mentions.contains([{"key": actor.key}]),
-            ChatMessage.deleted_at.is_(None), not_(own)]
+            ChatMessage.deleted_at.is_(None), not_(own), not_(_told_already(actor, floors))]
+
+
+def _calls_an_edit(m: Any):
+    """The room's line that calls who an edit named (89-CL, chat_mentions.say_named): its card's action, never its text."""
+    return and_(m.kind == "system", m.card["action"].astext == "named")
+
+
+def _line_of_the_call(call: Any, line: Any):
+    """`line` is the edited line `call` is about: by its id where both were written; on a copy, whose ids are its own, by
+    the host's number for it, which the copy keeps."""
+    number = call.card["message_seq"].astext
+    return and_(line.conversation_id == call.conversation_id, or_(
+        line.id == call.card["message_id"].astext,
+        and_(line.origin_registry == call.origin_registry,
+             line.remote_seq == case((number.op("~")("^[0-9]{1,9}$"), cast(number, Integer))))))
+
+
+def _told_already(actor: Actor, floors: Dict[str, int]):
+    """A call by an edit that is no mention of its own: the edited line is unread and names the caller itself, so it stands
+    in the list once; or that line was taken back, so there is nothing to show."""
+    line = aliased(ChatMessage)
+    unread = or_(*[and_(line.conversation_id == c, line.seq > int(f)) for c, f in floors.items()])
+    return and_(_calls_an_edit(ChatMessage), exists(select(line.id).where(
+        _line_of_the_call(ChatMessage, line),
+        or_(line.deleted_at.isnot(None), and_(unread, line.mentions.contains([{"key": actor.key}]))))))
+
+
+async def _edit_calls(db: AsyncSession, actor: Actor, msgs: List[Any]) -> Tuple[Dict[str, Any], Dict[str, int]]:
+    """Of the calls by an edit that name the caller and concern these mentions: ({call id: the edited line}, {edited line
+    id: the number of the newest call about it}), where this registry holds the line. The second says how far a read mark
+    has to go so that the call does not come back once the line is read."""
+    if not msgs:
+        return {}, {}
+    call, line, ids = aliased(ChatMessage), aliased(ChatMessage), [m.id for m in msgs]
+    rows = (await db.execute(select(call.id, call.seq, line).join(line, _line_of_the_call(call, line)).where(
+        call.conversation_id.in_({m.conversation_id for m in msgs}), _calls_an_edit(call),
+        call.mentions.contains([{"key": actor.key}]), or_(call.id.in_(ids), line.id.in_(ids))))).all()
+    edited: Dict[str, Any] = {}
+    reach: Dict[str, int] = {}
+    for call_id, seq, found in rows:
+        edited[call_id] = found
+        reach[found.id] = max(int(seq), reach.get(found.id, 0))
+    return edited, reach
 
 
 def unread_mention_stmt(actor: Actor, floors: Dict[str, int]):
@@ -3183,7 +3321,11 @@ async def unread_mention_items(db: AsyncSession, actor: Actor, limit: int = 20) 
     DID; never @all), across the rooms it may see. The rooms are the LIST's own (the list asks the question the access path
     asks, §ORGLEAK), so a room the caller left shows nothing. `total` is the count over every room, `mentions` the newest
     `limit` of them, each {id, conversation_id, kind, title, seq, sender, preview, created_at}. A count that could not be
-    taken answers total None and no items: not a zero."""
+    taken answers total None and no items: not a zero.
+
+    A name added by an edit (89-CL) is one item, whether or not the edited line was read before: the item is that line (its
+    text, author, id and number) and its time is the edit's call. `read_to` is the number to mark the room read up to: the
+    mention's own, or the edit's call where that is higher."""
     limit = max(1, min(int(limit or 20), 50))
     listing = await list_conversations(db, actor, state="active", cursor=None, limit=LIST_MAX)
     rooms = {c["id"]: c for c in listing["conversations"]}
@@ -3200,17 +3342,21 @@ async def unread_mention_items(db: AsyncSession, actor: Actor, limit: int = 20) 
     floors = mention_floors_of(by_conv, await household_keys(db, actor))
     try:
         msgs = (await db.execute(unread_mention_rows_stmt(actor, floors, limit))).scalars().all()
+        edited, reach = await _edit_calls(db, actor, msgs)
     except Exception as e:  # noqa: BLE001
         logger.warning("chat mentions: the unread mentions could not be read: %s", e)
         return {"mentions": [], "total": None, "available": False}
-    names = await display_names(db, [k for k in {sender_key_of(m) for m in msgs} if k])
+    shown = [edited.get(m.id, m) for m in msgs]
+    names = await display_names(db, [k for k in {sender_key_of(m) for m in shown} if k])
     items = []
-    for m in msgs:
+    for m, line in zip(msgs, shown):
         room = rooms.get(m.conversation_id) or {}
-        k = sender_key_of(m)
-        body = (m.body or "").strip()
-        items.append({"id": m.id, "conversation_id": m.conversation_id, "kind": room.get("kind"), "title": room.get("title"),
-                      "seq": int(m.seq), "sender": names.get(k, "") if k else "",
+        k = sender_key_of(line)
+        sender, body = names.get(k, "") if k else "", (line.body or "").strip()
+        if line is m and m.kind == "system" and isinstance(m.card, dict) and m.card.get("action") == "named":
+            sender, body = str(m.card.get("by_name") or ""), ""       # a copy without the edited line: who, and no text
+        items.append({"id": line.id, "conversation_id": m.conversation_id, "kind": room.get("kind"), "title": room.get("title"),
+                      "seq": int(line.seq), "read_to": max(int(m.seq), reach.get(line.id, 0)), "sender": sender,
                       "preview": body[:MENTION_PREVIEW] + ("…" if len(body) > MENTION_PREVIEW else ""),
                       "created_at": m.created_at.isoformat() if m.created_at else None})
     return {"mentions": items, "total": sum(counts.values()), "available": True}
@@ -3574,6 +3720,9 @@ async def list_messages(db: AsyncSession, conversation_id: str, actor: Actor,
             d["sender_identity"] = idents[sender_key_of(m)]
         d["sender_is_my_agent"] = sender_is_my_agent(m.sender_ptype, m.sender_id, mine)
         out.append(d)
+    from agentvault_registry.services import chat_speaker
+    await chat_speaker.mark(db, actor, out,                # V0690 90-CT: for an agent, how each speaker is related to it
+                            {m.id: getattr(m, "sent_by_developer_id", None) for m in msgs + beside})
     # V0662: the reaction words on this page (counts, and which are the reader's household's own)
     reacts = await reaction_summaries(db, conv.id, [d["id"] for d in out if not d.get("deleted")], my_keys)
     for d in out:
@@ -3672,6 +3821,7 @@ async def list_messages(db: AsyncSession, conversation_id: str, actor: Actor,
         from agentvault_registry.services import chat_rooms as _rooms
         room["logo"] = await _rooms.room_logo(db, conv)
 
+    from agentvault_registry.services.chat_erase import backup_days
     return {"conversation_id": conv.id, "kind": conv.kind,
             "last_seq": int(conv.last_seq or 0),
             "my_state": my_row.state,
@@ -3688,6 +3838,7 @@ async def list_messages(db: AsyncSession, conversation_id: str, actor: Actor,
             "messages": out,
             "cards": cards,
             "page_bound": limit,
+            "backup_days": backup_days(),      # 90-ER: how long backups keep a line that is erased; 0: not said
             # V0650 (h), the §DIRFEED rule: a registry that does not know the filter drops it and answers the whole
             # page, so the answer says which filter it applied (None when none was asked)
             "applied_filters": {"mentions": "me"} if mentions else None,
@@ -3742,6 +3893,9 @@ async def set_state(db: AsyncSession, conversation_id: str, actor: Actor, action
     if join_request and action == "accept":
         raise ChatError(403, JOIN_REQUEST_WAITS)
     my_row.state = transition_state(before, action)
+    if conv.kind == "room" and my_row.state == "left" and getattr(conv, "offered_owner_key", None) and (
+            my_row.role == "owner" or conv.offered_owner_key == actor.key):
+        conv.offered_owner_key, conv.offered_at = None, None      # V0690 90-RM: an offer ends with whoever leaves it
     if action == "leave" and bool(getattr(my_row, "guest_seat", False)):
         # V0662: a guest may always leave, and leaving ends the seat (the owner or an admin seats again to bring them back)
         my_row.guest_seat = False
@@ -4224,6 +4378,8 @@ async def sync_since(db: AsyncSession, actor: Actor, since: Optional[str], *,
     mine = await own_agent_senders(db, actor, [(m["sender_ptype"], m["sender_id"]) for m in msgs])
     for m in msgs:
         m["sender_is_my_agent"] = sender_is_my_agent(m["sender_ptype"], m["sender_id"], mine)
+    from agentvault_registry.services import chat_speaker
+    await chat_speaker.mark(db, actor, msgs, {r[0]: r[14] for r in rows})   # V0690 90-CT, as the thread read says
     truncated = len(rows) >= SYNC_MAX
     nt, ni, ns = next_sync_cursor(prev_t, prev_i, msg_seen, returned, truncated, now)
     updates: List[dict] = []
@@ -4309,7 +4465,7 @@ async def _message_changes_since(db: AsyncSession, reach: str, actor: Actor, ts:
         params["mtls_gated"] = gated
         binds.append(bindparam("mtls_gated", expanding=True))
     stmt = sa_text(f"""
-        SELECT m.id, m.conversation_id, m.seq, m.body, m.edited_at, m.deleted_at
+        SELECT m.id, m.conversation_id, m.seq, m.body, m.edited_at, m.deleted_at, m.erased_at, m.erased_as, m.erase_reason
         FROM chat_messages m
         JOIN conversation_participants p ON p.conversation_id = m.conversation_id
         WHERE ({reach}) AND p.state = 'active' {gate}
@@ -4318,7 +4474,7 @@ async def _message_changes_since(db: AsyncSession, reach: str, actor: Actor, ts:
         ORDER BY COALESCE(m.deleted_at, m.edited_at) ASC, m.id ASC
         LIMIT :lim
     """).bindparams(*binds).columns(
-        edited_at=DateTime(timezone=True), deleted_at=DateTime(timezone=True))
+        edited_at=DateTime(timezone=True), deleted_at=DateTime(timezone=True), erased_at=DateTime(timezone=True))
     rows = (await db.execute(stmt, params)).all()
     have = {k for k, _ in seen}
     out, returned, ids = [], [], set()
@@ -4328,13 +4484,14 @@ async def _message_changes_since(db: AsyncSession, reach: str, actor: Actor, ts:
         ids.add(r[0])
         deleted = r[5] is not None
         at = _as_utc(r[5] if deleted else r[4])
-        key = f"u:{r[0]}:d" if deleted else f"u:{r[0]}:e{int(at.timestamp() * 1000)}"     # a cursor's seen key is at most 64 chars
+        # a cursor's seen key is at most 64 chars; an erased line has its own, or one taken back first would not come again
+        key = f"u:{r[0]}:{'x' if r.erased_at else 'd'}" if deleted else f"u:{r[0]}:e{int(at.timestamp() * 1000)}"
         if key in have:
             continue
         out.append({"id": r[0], "conversation_id": r[1], "seq": int(r[2]), "change": "delete" if deleted else "edit",
                     "body": None if deleted else r[3],
                     "edited_at": _as_utc(r[4]).isoformat() if r[4] else None,
-                    "deleted_at": _as_utc(r[5]).isoformat() if r[5] else None})
+                    "deleted_at": _as_utc(r[5]).isoformat() if r[5] else None, **erased_mark(r)})
         returned.append((key, at))
     return out, returned
 
@@ -4508,8 +4665,11 @@ async def notify_developer_request(conv_id: str, developer_id: int, message: Opt
     only, and the knock notice was an agent owner's webhook (session-tester found it through the maintainer's handle,
     the sessions' room seq 337-339). Best-effort and bounded, like every chat notice."""
     from agentvault_registry.background_tasks.push_notify import notify
+    from agentvault_registry.services.chat_erase import still_stands, unquote_if_erased
     preview = (message or {}).get("body") or (
         f"[{((message or {}).get('card') or {}).get('type', 'card')}]" if (message or {}).get("card") else "…")
+    if not await still_stands((message or {}).get("id")):
+        return
     try:
         await asyncio.wait_for(notify(
             "chat.request", [int(developer_id)],
@@ -4519,6 +4679,33 @@ async def notify_developer_request(conv_id: str, developer_id: int, message: Opt
     except Exception as e:  # noqa: BLE001 — a notice is advisory; the knock already landed
         logger.warning("[CHAT] the request notice of %s to developer %s failed: %s: %s",
                        conv_id, developer_id, type(e).__name__, e)
+    await unquote_if_erased(message)
+
+
+async def notify_room_invitation(conv_id: str, title: Optional[str], by_name: str, *, developer_id: Optional[int] = None,
+                                 agent_did: Optional[str] = None, line: Optional[dict] = None, offer: bool = False) -> None:
+    """V0690 90-RM: whom an invitation into a room, or an offer of one, is for is told of it, as of a first direct message:
+    a person by chat.request, an agent's owner by the chat.request.received webhook. The line in the room would not do: a
+    seat that waits counts nothing as unread. Best-effort and bounded, after the commit."""
+    what = "offers you the room" if offer else "invites you to the room"
+    try:
+        if developer_id is not None:
+            from agentvault_registry.background_tasks.push_notify import notify
+            await asyncio.wait_for(notify(
+                "chat.request", [int(developer_id)], title=f"{by_name or 'Someone'} {what} {title or ''}".strip()[:200],
+                message="Open it to say yes or no.", click=f"/ui#/pocket/ourchat/{conv_id}"), NOTIFY_BOUND_S)
+        elif agent_did:
+            from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
+            await dispatch_webhook_for_agents(
+                "chat.request.received",
+                {"conversation_id": conv_id, "kind": "room", "recipient_agent_did": agent_did, "message": line,
+                 "sender_name": by_name,
+                 "answer_with": ("POST /api/v1/chat/rooms/{conversation_id}/act with action take_offer or refuse_offer, "
+                                 "as the recipient agent" if offer else
+                                 "POST /api/v1/chat/conversations/{conversation_id}/accept or /decline, as the recipient agent")},
+                [agent_did], source_label="chat.request")
+    except Exception as e:  # noqa: BLE001 - a notice is advisory; the invitation already stands
+        logger.warning("[CHAT] the notice of an invitation into %s failed: %s: %s", conv_id, type(e).__name__, e)
 
 
 def accepted_knock_notice(conv: Conversation, previous_state: str, new_state: str,
@@ -4857,6 +5044,7 @@ async def _notify_absent(conv_id: str, message: dict, notices: List[int], sender
     wrote the line, told only of a request he may decide or a line that names him; a notice held back because its
     developer is in the app leaves one history row saying so."""
     from agentvault_registry.background_tasks.push_notify import notify
+    from agentvault_registry.services.chat_erase import still_stands, unquote_if_erased
     preview = message.get("body") or (
         f"[{(message.get('card') or {}).get('type', 'card')}]" if message.get("card") else "…")
     if message.get("kind") == "system":                        # a room's own line says its sentence, not its machine word
@@ -4895,10 +5083,13 @@ async def _notify_absent(conv_id: str, message: dict, notices: List[int], sender
                 has_live_session = await manager.is_present(str(dev_id))
             except Exception:  # noqa: BLE001
                 has_live_session = False
+        if not await still_stands(message.get("id")):
+            return          # 90-ER: taken back or erased since it was posted: nobody else is told its words
         if has_live_session:
             # they already received it live: no second notice, but one history row (V0655 (az)), so the history can
             # say why nothing came instead of showing nothing
             await _held_back_row(ntype, dev_id, title, "pinged you" if is_ping else str(preview)[:PREVIEW_LEN])
+            await unquote_if_erased(message)
             continue
         try:
             await asyncio.wait_for(notify(
@@ -4912,6 +5103,7 @@ async def _notify_absent(conv_id: str, message: dict, notices: List[int], sender
         except Exception as e:  # noqa: BLE001
             logger.warning("[CHAT] the notice of message %s in %s to developer %s failed: %s: %s",
                            message.get("id"), conv_id, dev_id, type(e).__name__, e)
+        await unquote_if_erased(message)
 
 
 # ---------------------------------------------------------------------------

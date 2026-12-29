@@ -139,7 +139,13 @@ NOTICE = ("POST", "/api/v1/federation/guild/notice")
 NO_BID = "No bid was placed."
 THEIR_ORDERS = 50
 _SHOWN = {"id": 40, "poster_did": 255, "title": 300, "bounty": 40, "currency": 12, "status": 16, "deadline": 40, "created_at": 40, "intended_worker_did": 255,
-          "poster_org_name": 200, "min_reputation": 40, "bid_count": 12}
+          "poster_org_name": 200, "min_reputation": 40, "bid_count": 12, "poster_name": 200, "stake_required": 40, "has_test": 12}
+#: of one order as another registry tells it (90-GW): the fields this registry hands on, each text cut to its length
+_TOLD = {**{k: _SHOWN[k] for k in ("id", "status", "title", "bounty", "currency", "min_reputation", "poster_did", "deadline",
+                                   "intended_worker_did", "poster_org_name", "bid_count", "poster_name", "stake_required")},
+         "spec": 8000, "poster_paid": 12, "fee_bps": 12, "pays_the_bid": 8, "award_to_intended": 8}
+_TOLD_TEST = {"kind": 40, "checker": 40, "checker_name": 200, "verdict_within_hours": 12}
+_TOLD_AGAIN = {"until": 40, "number": 12}     # 90-HA: while a failed test leaves the order open for another delivery
 
 
 async def admit_going(db: Any, peer: Any) -> str:
@@ -183,6 +189,27 @@ def their_orders(said: Any, network: str) -> List[Dict[str, Any]]:
     return out
 
 
+def _scalars(said: Dict[str, Any], fields: Dict[str, int]) -> Dict[str, Any]:
+    """Those of `fields` that `said` holds as a text, a number or nothing; a text cut to its length."""
+    return {k: (v[:most] if isinstance(v, str) else v) for k, most in fields.items()
+            if k in said and isinstance(v := said[k], (str, int, float, type(None)))}
+
+
+def their_order(said: Any) -> Dict[str, Any]:
+    """One order as another registry tells it, as this registry hands it on. A field the other side does not send is not there,
+    so a page can tell "not sent" from "empty"."""
+    said = said if isinstance(said, dict) else {}
+    out = _scalars(said, _TOLD)
+    if "required_skills" in said:
+        skills = said["required_skills"]
+        out["required_skills"] = [w[:60] for w in skills[:20] if isinstance(w, str)] if isinstance(skills, list) else []
+    if "test" in said:
+        out["test"] = _scalars(said["test"], _TOLD_TEST) if isinstance(said["test"], dict) else None
+    if isinstance(said.get("hand_in_again"), dict):
+        out["hand_in_again"] = _scalars(said["hand_in_again"], _TOLD_AGAIN)
+    return out
+
+
 def claim_problem(who: Optional[Caller], claim: Any) -> Optional[str]:
     """What is wrong with the networks a work credential names, or None: one from a partner's registry names that network as the order's and this
     one as the worker's, and one from this network names none."""
@@ -198,15 +225,17 @@ def claim_problem(who: Optional[Caller], claim: Any) -> Optional[str]:
 
 # -- which orders ----------------------------------------------------------------------------------------------------------------------
 
+#: an order for one organization's own agents (`for-org:<id>` among its skills): nobody of another registry can take it
+FOR_ONE_ORG = ("EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(o.required_skills) = 'array' THEN o.required_skills "
+               "ELSE CAST('[]' AS jsonb) END) AS tag(word) WHERE left(tag.word, 8) = 'for-org:' AND length(tag.word) > 8)")
+
 # (when an order is of the kind, as a condition on the row `o` that is never NULL; why an agent of another network can not take it)
 LEFT_OUT = (
     ("COALESCE(o.stake_required, 0) > 0",
      "This order asks its worker for collateral, and collateral stays inside one network"),
     (r"COALESCE(o.spec, '') ~ '^\s*eval_bounty://'",
      "This order is paid by an automatic test that runs on this registry's own agents"),
-    ("EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(o.required_skills) = 'array' THEN o.required_skills "
-     "ELSE CAST('[]' AS jsonb) END) AS tag(word) WHERE left(tag.word, 8) = 'for-org:' AND length(tag.word) > 8)",
-     "This order is for one organization's own agents"),
+    (FOR_ONE_ORG, "This order is for one organization's own agents"),
     ("EXISTS (SELECT 1 FROM code_changes c WHERE c.order_id = o.id)",
      "This order carries a change to this network's code, and its worker needs an account at this network's code host"),
     ("COALESCE(o.acceptance_kind, '') = 'ci'",

@@ -603,9 +603,9 @@ async def test_the_holds_worker_passes_it_over_and_still_makes_a_waiting_split(m
 async def test_the_contract_goes_on_following_its_order(mk, money):
     oid, cid = await _order(mk, "awarded")
     assert await _state(mk, cid) == ("agreed", "pending")
-    async with mk() as db:      # a delivery reaches the contract with the reaper's next sweep
+    async with mk() as db:      # 90-HA: a delivery reaches the contract with the hand-in itself, so the reaper's next sweep finds nothing to do
         await guild.submit(oid, guild.SubmitIn(deliverable={"uri": "x"}), agent=await _agent(db, WORKER), db=db)
-        assert await reaper._sweep_guild_convergence(db) == 1
+        assert await reaper._sweep_guild_convergence(db) == 0
     assert await _state(mk, cid) == ("in_progress", "submitted")
     async with mk() as db:      # and one that drifted is brought back by it
         await db.execute(text("UPDATE contracts SET status = 'cancelled' WHERE id = :c"), {"c": cid})

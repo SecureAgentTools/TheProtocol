@@ -16,7 +16,7 @@ vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAuthenticated: true, 
 import WorkDetail from './WorkDetail.vue'
 
 const contract = (status = 'submitted', over: Record<string, any> = {}) => ({ id: 'ctr_1', status: 'in_progress', currency: 'ECU', total_amount: '60', client_did: CLIENT,
-  provider_did: WORKER, origin_surface: 'direct', replica: false, events: [], milestones: [{ seq: 1, title: 'Final', amount: '60', status, due_at: null }], ...over })
+  provider_did: WORKER, origin_surface: 'direct', replica: false, events: [], milestones: [{ seq: 1, title: 'Final', amount: '60', status, due_at: null, delivery: 2 }], ...over })
 const item = { key: 'ctr_1', kind: 'contract', order_id: null, contract_id: 'ctr_1', replica: false, origin: null, title: 'A direct contract', amount: '60', currency: 'ECU',
   state: { status: 'in_progress', phase: 'agreed' }, deadline: null, created_at: null,
   parties: { payer: { did: CLIENT, name: 'Halden', firm: null, home: { here: true, name: 'EU' } }, provider: { did: WORKER, name: 'Reach', firm: null, home: { here: false, name: 'ASIA' } } },
@@ -35,7 +35,7 @@ describe("releasing and rejecting a milestone from the pane", () => {
     h.release = vi.fn(async () => ({ ok: true }))
     h.get = vi.fn(async () => contract('released', { status: 'completed' }))
     await tid(w, 'wdp-release-send-1').trigger('click'); await flushPromises()
-    expect(h.release).toHaveBeenCalledWith('ctr_1', 1)
+    expect(h.release).toHaveBeenCalledWith('ctr_1', 1, undefined, 2)      // the delivery that was shown
     expect(h.get).toHaveBeenCalledWith('ctr_1')                               // read back
     expect(w.find('[data-testid="wdp-milestone"]').attributes('data-status')).toBe('released')
     expect(tid(w, 'wdp-release-1').exists()).toBe(false)
@@ -50,7 +50,7 @@ describe("releasing and rejecting a milestone from the pane", () => {
     h.reject = vi.fn(async () => ({ ok: true }))
     h.get = vi.fn(async () => contract('rejected', { status: 'disputed' }))
     await tid(w, 'wdp-reject-send-1').trigger('click'); await flushPromises()
-    expect(h.reject).toHaveBeenCalledWith('ctr_1', 1, 'the draft misses the payee')
+    expect(h.reject).toHaveBeenCalledWith('ctr_1', 1, 'the draft misses the payee', 2)
     expect(w.find('[data-testid="wdp-milestone"]').attributes('data-status')).toBe('rejected')
   })
 
@@ -81,5 +81,21 @@ describe("releasing and rejecting a milestone from the pane", () => {
     expect(tid(w, 'wdp-release-1').exists()).toBe(false)
     expect(tid(w, 'wdp-reject-1').exists()).toBe(false)
     expect(tid(w, 'wdp-act-as-1').text()).toContain('Halden')
+  })
+})
+
+describe('a newer delivery than the one shown in the pane (90-HA)', () => {
+  beforeEach(() => { h.acting = { did: CLIENT }; h.release = vi.fn(); h.reject = vi.fn() })
+
+  it('a 409 reads the contract again, asks anew before a release, and keeps the sentence', async () => {
+    const at = (delivery: number) => contract('submitted', { milestones: [{ seq: 1, title: 'Final', amount: '60', status: 'submitted', due_at: null, delivery }] })
+    h.get = vi.fn().mockResolvedValueOnce(at(1)).mockResolvedValue(at(2))
+    h.release = vi.fn(async () => { throw Object.assign(new Error('409'), { response: { status: 409, data: { detail: 'A newer delivery came at 10:00 UTC. Look at it first. It is delivery 2.' } } }) })
+    const w = mountIt(); await flushPromises()
+    await tid(w, 'wdp-release-1').trigger('click')
+    await tid(w, 'wdp-release-send-1').trigger('click'); await flushPromises()
+    expect(h.get).toHaveBeenCalledTimes(2)
+    expect(w.text()).toContain('A newer delivery came at 10:00 UTC.')
+    expect(tid(w, 'wdp-release-send-1').exists(), 'the open confirm would pay the new delivery unseen').toBe(false)
   })
 })

@@ -781,6 +781,7 @@ def test_the_two_phase_egress_refunds_the_origin_only_after_a_provable_refusal(m
     for h in run.held:
         assert h["phase"] == "egress_2pc_unknown" and h["receiver_did"] == "did:theprotocol:trader-on-a-leaf"
         assert "transfer_id=tid-2pc-1" in h["note"]
+        assert _keeper_reads(h["note"]) == ("tid-2pc-1", "teg-sbxalphaop", False)     # 90-HS: the keeper's reading of this sentence
     if held:
         assert po.OUTCOME_UNKNOWN in e.detail and "transfer_id=tid-2pc-1" in e.detail
     onward, origin = _through_the_origin(monkeypatch, e)
@@ -794,6 +795,12 @@ def test_after_a_conversion_an_unknown_two_phase_egress_is_still_held_here(monke
                    post_conversion=True)
     assert run.refunds == 0 and [h["phase"] for h in run.held] == ["egress_2pc_unknown"]
     assert po.OUTCOME_UNKNOWN in run.answer.detail
+    assert _keeper_reads(run.held[0]["note"]) == ("tid-2pc-2", "teg-sbxalphaop", True)
+
+
+def _keeper_reads(note):
+    from agentvault_registry.background_tasks.fx_router_keeper import _held_transfer
+    return _held_transfer("egress_2pc_unknown", note)
 
 
 def test_after_a_conversion_a_refused_two_phase_egress_refunds_nobody(monkeypatch):

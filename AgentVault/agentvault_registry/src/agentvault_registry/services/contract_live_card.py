@@ -18,6 +18,7 @@ from sqlalchemy import DateTime, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import contract_views as views
+from . import hand_again
 from .guild_live_card import COMMIT_POLL_S, COMMIT_WAIT_S, _iso, _payload, named_seat, step_line
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ def standing(c: Mapping[str, Any], parts: Sequence[Mapping[str, Any]], events: S
     status = str(c.get("status") or "")
     client, provider = c.get("client_did"), c.get("provider_did")
     paid = sum((Decimal(str(p.get("amount") or 0)) for p in parts if p.get("status") == "released"), Decimal("0"))
-    acts = deadline = dispute = ended = hold = setting = None
+    acts = deadline = dispute = ended = hold = setting = again = again_delivery = None
 
     who = views.turn(c, parts) if status != "draft" else None
     if status == "offered":
@@ -55,9 +56,16 @@ def standing(c: Mapping[str, Any], parts: Sequence[Mapping[str, Any]], events: S
     elif who == "client":
         part = next((p for p in parts if p.get("status") == "submitted"), None)
         acts = {"did": client, "what": "check", "part": int(part["seq"])} if part else None
+        if part and int(part.get("delivery_no") or 1) > 1:
+            again_delivery = int(part["delivery_no"])           # 90-HA: the client looks at a new delivery
     elif who == "provider":
-        part = next((p for p in parts if p.get("status") == "pending"), None)
-        if part:
+        # 90-HA: a part a failed test leaves open comes first: it is handed in again, until then
+        open_part = next((p for p in parts if p.get("status") == "submitted" and hand_again.is_open(p.get("again_until"))), None)
+        part = open_part or next((p for p in parts if p.get("status") == "pending"), None)
+        if open_part:
+            acts, deadline = {"did": provider, "what": "hand_in", "part": int(open_part["seq"])}, _iso(open_part.get("again_until"))
+            again = {"until": deadline, "part": int(open_part["seq"]), "then": client}      # once over, the client looks
+        elif part:
             acts = {"did": provider, "what": "hand_in", "part": int(part["seq"])}
             deadline = _iso(part.get("due_at")) or _iso(c.get("deadline"))
 
@@ -103,6 +111,7 @@ def standing(c: Mapping[str, Any], parts: Sequence[Mapping[str, Any]], events: S
         if found and _iso(found.get("at")):
             steps[step] = _iso(found.get("at"))
     return {"acts": acts, "deadline": deadline, "dispute": dispute, "ended": ended, "steps": steps, "paid": _amount(paid),
+            "again": again, "again_delivery": again_delivery,
             "hold": hold, "setting_aside": setting,
             "handed_in": sum(1 for p in parts if p.get("status") in ("submitted", "releasing", "released")),
             "released": sum(1 for p in parts if p.get("status") == "released")}
@@ -201,9 +210,9 @@ async def _events(db: AsyncSession, cid: str) -> List[Dict[str, Any]]:
 
 async def _parts(db: AsyncSession, cid: str) -> List[Dict[str, Any]]:
     rows = (await db.execute(text(
-        f"SELECT m.seq, m.title, m.amount, m.status, m.due_at, {views.ON_HOLD} AS on_hold "
+        f"SELECT m.seq, m.title, m.amount, m.status, m.due_at, m.delivery_no, m.again_until, {views.ON_HOLD} AS on_hold "
         "FROM contract_milestones m WHERE m.contract_id = :c ORDER BY m.seq")
-        .columns(due_at=DateTime(timezone=True)), {"c": cid})).mappings().all()
+        .columns(due_at=DateTime(timezone=True), again_until=DateTime(timezone=True)), {"c": cid})).mappings().all()
     return [dict(r) for r in rows]
 
 

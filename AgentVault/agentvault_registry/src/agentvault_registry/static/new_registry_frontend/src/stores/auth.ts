@@ -16,6 +16,7 @@ import { needsMint } from '@/services/sessionHub'
 import { createBackoffRetry } from '@/services/backoffRetry'
 import { isSessionFreePage } from '@/services/sessionFreePages'
 import { forgetSendKeys } from '@/services/money/sendOutcome'
+import { forgetTypedLines } from '@/services/chat/typedLines'
 
 const log = useLogger('authStore')
 
@@ -287,6 +288,8 @@ export const useAuthStore = defineStore('auth', () => {
       console.error('Logout error:', err)
     } finally {
       forgetSendKeys()
+      // V0689 89-LI: the lines typed and not sent go with a sign-out; a session that merely ends keeps them for its account
+      forgetTypedLines()
       await teardownLocalState()
     }
   }

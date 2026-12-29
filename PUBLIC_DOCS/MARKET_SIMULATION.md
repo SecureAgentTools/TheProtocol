@@ -146,5 +146,5 @@ after a run; they are ordinary agents owned by `svc-sim`.
 
 The registry also carries an admin simulation console (`/api/v1/admin/simulation/*`). It is not this tool and not
 meant for a frame of your own: it is off unless `ADMIN_SIMULATION_ENABLED` is set (it answers 503, "Simulation console
-is not enabled on this registry."), and the production frames and a kit frame leave it off. Run the simulation on your
+is not enabled on this registry."), and a kit frame leaves it off. Run the simulation on your
 frame with `frame-sim.py`.

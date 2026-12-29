@@ -106,8 +106,10 @@ export const chatApi = {
   supportState(token: string, conversationId: string) {
     return call('GET', `/conversations/${conversationId}/support`, token)
   },
-  supportReply(token: string, conversationId: string, text: string) {
-    return call('POST', `/conversations/${conversationId}/support-reply`, token, { text })
+  /** V0690 90-CT (C19): `attachmentIds` are pictures uploaded into this thread; they go with the reply. */
+  supportReply(token: string, conversationId: string, text: string, attachmentIds?: string[]) {
+    return call('POST', `/conversations/${conversationId}/support-reply`, token,
+      attachmentIds?.length ? { text, attachment_ids: attachmentIds } : { text })
   },
   supportOpen(token: string, body: { subject: string; message: string; category?: string }) {
     return call('POST', '/support/open', token, body)
@@ -119,6 +121,13 @@ export const chatApi = {
     // §TWOAGENT G1 (V0437): an owner opening its agent's cross-registry thread is announced; true is its consent
     if (join) q.set('join', 'true')
     return call('GET', `/conversations/${conversationId}/messages?${q}`, token)
+  },
+
+  /** V0690 90-CT (C13): all files of a thread, newest first; `beforeSeq` continues with the last answer's next_before. */
+  threadFiles(token: string, conversationId: string, beforeSeq?: number, limit = 40) {
+    const q = new URLSearchParams({ limit: String(limit) })
+    if (beforeSeq) q.set('before_seq', String(beforeSeq))
+    return call('GET', `/conversations/${conversationId}/files?${q}`, token)
   },
 
   /** V0663 (order 418): the messages of this thread that name the caller (the registry's mentions=me read, newest first). */
@@ -239,6 +248,10 @@ export const chatApi = {
   /** V0662: take back your own message inside the window (answers { message }, the tombstone). */
   deleteMessage(token: string, conversationId: string, messageId: string) {
     return call('DELETE', `/conversations/${conversationId}/messages/${encodeURIComponent(messageId)}`, token)
+  },
+  /** 90-ER: erase a line for good (answers { message, copies }); the reason is one of ERASE_REASONS. */
+  eraseMessage(token: string, conversationId: string, messageId: string, reason: string) {
+    return call('POST', `/conversations/${conversationId}/messages/${encodeURIComponent(messageId)}/erase`, token, { reason })
   },
   /** V0662: the earlier texts of a message, oldest first (when, who, the text before). */
   messageHistory(token: string, conversationId: string, messageId: string) {
@@ -390,6 +403,44 @@ export const chatApi = {
     return call('POST', `/rooms/${encodeURIComponent(conversationId)}/act`, token, body)
   },
 
+  // ── V0690 90-RM: a room's links, the rooms the search shows, a room's roles and its "no secrets" rule ───────────
+  roomLinks(token: string, conversationId: string) {
+    return call('GET', `/rooms/${encodeURIComponent(conversationId)}/links`, token)
+  },
+  /** The answer's secret is shown this once; the registry keeps only its fingerprint. */
+  makeRoomLink(token: string, conversationId: string) {
+    return call('POST', `/rooms/${encodeURIComponent(conversationId)}/links`, token)
+  },
+  takeBackRoomLink(token: string, conversationId: string, linkId: string) {
+    return call('DELETE', `/rooms/${encodeURIComponent(conversationId)}/links/${encodeURIComponent(linkId)}`, token)
+  },
+  /** What a link opens; a look uses nothing. The secret goes in the body, `host` names the room's registry. */
+  lookRoomLink(token: string, secret: string, host?: string | null) {
+    return call('POST', '/room-links/look', token, host ? { secret, host } : { secret })
+  },
+  joinByRoomLink(token: string, secret: string, host?: string | null) {
+    return call('POST', '/room-links/join', token, host ? { secret, host } : { secret })
+  },
+  listedRooms(token: string, q = '') {
+    return call('GET', `/listed-rooms${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`, token)
+  },
+  /** Join (or ask to join) a room hosted on this registry, by its id. */
+  joinRoomHere(token: string, conversationId: string) {
+    return call('POST', `/rooms/${encodeURIComponent(conversationId)}/join`, token)
+  },
+  roomRoles(token: string, conversationId: string) {
+    return call('GET', `/conversations/${encodeURIComponent(conversationId)}/roles`, token)
+  },
+  setRoomRole(token: string, conversationId: string, role: string, holders: string[]) {
+    return call('PUT', `/conversations/${encodeURIComponent(conversationId)}/roles/${encodeURIComponent(role)}`, token, { holders })
+  },
+  removeRoomRole(token: string, conversationId: string, role: string) {
+    return call('DELETE', `/conversations/${encodeURIComponent(conversationId)}/roles/${encodeURIComponent(role)}`, token)
+  },
+  setSecretsRule(token: string, conversationId: string, on: boolean) {
+    return call('PUT', `/conversations/${encodeURIComponent(conversationId)}/secrets-rule`, token, { on })
+  },
+
 }
 
 /** V0659 (f): a room's join rule, set by its owner. */
@@ -401,3 +452,5 @@ export type RoomAction = 'mtls' | 'invite' | 'mute' | 'unmute' | 'remove' | 'ban
   | 'clear_logo'              // V0670 70-C6: the owner removes the room's own logo (it is set by uploadRoomLogo)
   | 'decline'                 // V0670 70-C7: an operator refuses a request to join (accept's other answer)
   | 'files'                   // V0674 74-AT: the owner keeps the room's files on its host ('host') or lets the copies fetch them ('copies')
+  | 'invite_rule' | 'listed'   // V0690 90-RM: who may invite ('operators' | 'members'); whether the search shows the room ('on' | 'off')
+  | 'offer_owner' | 'withdraw_offer' | 'take_offer' | 'refuse_offer'   // V0690 90-RM: a room changes hands on a yes

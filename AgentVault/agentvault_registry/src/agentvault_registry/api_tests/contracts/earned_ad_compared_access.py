@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional, Tuple
 from agentvault_registry.api_tests.contracts.earned_ad_compared_money import _party
 from agentvault_registry.api_tests.contracts.earned_ad_compared_private import _private
 from agentvault_registry.api_tests.contracts.earned_ad_compared_rights import KEY_END_SEC
-from agentvault_registry.api_tests.contracts.earned_ad_writes_own import _Run
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, _Run
 from agentvault_registry.api_tests.contracts.earned_agent_public import sandbox_stated
 from agentvault_registry.api_tests.contracts.earned_fixtures import DONE, REFUSED, UNKNOWN, Throwaways, effect_name, lc, said
 from agentvault_registry.api_tests.contracts.zk_v2_attestations import PROOF_TIMEOUT_S, SUBMIT_TIMEOUT_S, submission
@@ -78,7 +78,7 @@ async def _session(run: _Run, own: Throwaways) -> None:
     _record(run, LOGOUT)
     verdict, code = await _still(run, jwt)
     run.must_refuse(LOGOUT, verdict, code, "the signed-out token still opens the account's profile",
-                    "whether the signed-out token is refused")
+                    "whether the signed-out token is refused", MAY_NOT)
 
 
 async def _login(run: _Run, email: str, password: str) -> Optional[str]:
@@ -112,7 +112,7 @@ async def _password(run: _Run, own: Throwaways) -> None:
     _record(run, PASSWORD)
     verdict, code = await _still(run, jwt)
     if not run.must_refuse(PASSWORD, verdict, code, "the session from before the change still works",
-                           "whether the old session is ended"):
+                           "whether the old session is ended", MAY_NOT):
         return
     with_old, with_new = await _login(run, email, old), await _login(run, email, new)
     if with_old is None or with_new is None:
@@ -214,9 +214,9 @@ async def _request(run: _Run, own: Throwaways) -> None:
     if state != "pending":
         return run.skip((RESPOND,), f"a stranger's first message did not wait as a request (the seat reads {state!r})")
     args = {"conversation_id": cid, "action": "accept", "agent_jwt": asked_one["agent_jwt"]}
-    verdict, _answer, code = await run.asked("respondChatRequest", {**args, "agent_jwt": other["agent_jwt"]})
+    verdict, answer, code = await run.asked("respondChatRequest", {**args, "agent_jwt": other["agent_jwt"]})
     if not run.must_refuse(RESPOND, verdict, code, "a third agent accepted another's request",
-                           "whether only the asked agent may answer"):
+                           "whether only the asked agent may answer", MAY_NOT, answer, "not a participant"):
         return
     state = await _seat(run, cid, asked_one)
     if state != "pending":
@@ -283,9 +283,9 @@ async def _revoke(run: _Run, own: Throwaways) -> None:
     if await _verified(run, att) not in ((True, False), (True, None)):
         return run.skip((REVOKE_ATT,), "the attestation does not verify again, so its revocation could not be told apart")
     args = {"attestation_id": att, "reason": "the MCP tester revokes its own", "agent_jwt": a["agent_jwt"]}
-    verdict, _answer, code = await run.asked("agentRevokeAttestation", {**args, "agent_jwt": b["agent_jwt"]})
+    verdict, answer, code = await run.asked("agentRevokeAttestation", {**args, "agent_jwt": b["agent_jwt"]})
     if not run.must_refuse(REVOKE_ATT, verdict, code, "another agent revoked this agent's attestation",
-                           "whether only its own agent may revoke"):
+                           "whether only its own agent may revoke", MAY_NOT, answer, "Agents may only self-revoke"):
         return
     still = await _verified(run, att)
     if still is None:
@@ -329,9 +329,9 @@ async def _policy(run: _Run, own: Throwaways) -> None:
             return run.skip((DELETE_POLICY,), "the new policy does not read active")
         if other.get("why") or not other.get("access_token"):
             return run.skip((DELETE_POLICY,), other.get("why") or "no second account to be refused")
-        verdict, _answer, status = await _under(run, other["access_token"], "deleteTegPolicy", {"policy_id": pid})
+        verdict, answer, status = await _under(run, other["access_token"], "deleteTegPolicy", {"policy_id": pid})
         if not run.must_refuse(DELETE_POLICY, verdict, status, "an account without the right deleted a policy",
-                               "whether an account without the right is refused"):
+                               "whether an account without the right is refused", MAY_NOT, answer, "Admin flag required"):
             return
         if await in_force() is not True:
             return run.fault(DELETE_POLICY, "a refused delete left the policy inactive or unreadable")

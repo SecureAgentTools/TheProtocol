@@ -276,6 +276,40 @@ async def resolve_capability_id(
     return await _capability_answer(db, row, holder_did, presented=False)
 
 
+async def read_capability(db: AsyncSession, token_plain: str, holder_did: str) -> tuple[Optional[dict], Optional[str]]:
+    """What resolve_capability answers, for a question about a permit rather than an act under it: no misuse is noted."""
+    row = (await db.execute(text(f"SELECT {_CAP_COLUMNS} FROM agent_capability_tokens WHERE token_hash = :h"),
+                            {"h": hash_token(token_plain)})).first()
+    return await _capability_answer(db, row, holder_did, presented=False)
+
+
+async def permit_left(db: AsyncSession, token_id: int) -> dict:
+    """What a permit and every permit above it still allow: the smallest budget and uses left and the nearest end."""
+    rows = (await db.execute(text(
+        _CHAIN + "SELECT t.budget_total, t.budget_spent, t.max_uses, t.uses, t.expires_at "
+        "FROM agent_capability_tokens t JOIN chain c ON t.id = c.id"), {"i": int(token_id)})).fetchall()
+    budgets = [_to_decimal(r.budget_total) - (_to_decimal(r.budget_spent) or Decimal(0)) for r in rows if r.budget_total is not None]
+    uses = [r.max_uses - (r.uses or 0) for r in rows if r.max_uses is not None]
+    ends = [r.expires_at for r in rows if r.expires_at is not None]
+    return {"budget_left": max(min(budgets), Decimal(0)) if budgets else None,
+            "uses_left": max(min(uses), 0) if uses else None,
+            "until": min(ends) if ends else None}
+
+
+async def live_permits(db: AsyncSession, holder_did: str, limit: int = 50) -> list[tuple[dict, dict]]:
+    """(permit, what is left of it) for every permit this agent holds that still conveys something. Reads only; never a token."""
+    rows = (await db.execute(text(
+        f"SELECT {_CAP_COLUMNS} FROM agent_capability_tokens WHERE holder_agent_did = :d "
+        "AND status IN ('issued', 'active') AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) "
+        "ORDER BY id LIMIT :n"), {"d": holder_did, "n": limit})).fetchall()
+    out = []
+    for row in rows:
+        cap, _why = await _capability_answer(db, row, holder_did, presented=False)
+        if cap is not None:
+            out.append((cap, await permit_left(db, cap["id"])))
+    return out
+
+
 async def _capability_answer(
     db: AsyncSession, row, holder_did: str, *, presented: bool
 ) -> tuple[Optional[dict], Optional[str]]:

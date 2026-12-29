@@ -68,6 +68,10 @@ def patched_dependencies(monkeypatch):
         spire_calls.append(f"register:{did}")
         return f"spiffe://test/agent/{did}"
 
+    # 89-MT14: agent_mtls and revocation_drill bind the agent_spire names by import; imported before the stand-ins go in,
+    # neither keeps one after this test (test_spire_stand_ins_leave_nothing_89mt14)
+    from agentvault_registry.background_tasks import revocation_drill as _binds_spire_a  # noqa: F401
+    from agentvault_registry.routers import agent_mtls as _binds_spire_b  # noqa: F401
     monkeypatch.setattr(
         "agentvault_registry.services.agent_spire.delete_agent_spire_entry",
         fake_delete_spire,

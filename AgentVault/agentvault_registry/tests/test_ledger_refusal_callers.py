@@ -165,7 +165,7 @@ SITES = {
     "agentvault_registry.routers.contracts_v2": 3,          # the accept's deposit and (V0686 86-DS) the release and a held one's ending
     "agentvault_registry.routers.contracts": 1,             # 89-LH: the older accept's deposit answers through contracts_v2.refusal_of_deposit
     "agentvault_registry.services.reputation_bond": 1,
-    "agentvault_registry.routers.guild": 5,          # V0677 77-A10: _post_order's escrow after a test named at posting asks it too
+    "agentvault_registry.routers.guild": 4,          # 90-GW: _post_order's two escrow calls answer through one place (_bounty_failed)
     "agentvault_registry.routers.organizations": 3,
 }
 

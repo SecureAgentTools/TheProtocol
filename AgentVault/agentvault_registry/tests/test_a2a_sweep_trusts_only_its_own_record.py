@@ -50,6 +50,11 @@ T = sw.T
 
 
 @pytest.fixture(autouse=True)
+def _no_list_of_sends(monkeypatch):
+    from tests._doubles import no_open_transfers
+    no_open_transfers(monkeypatch)        # this rig's database has no list of the sends that are out (90-HS)
+
+@pytest.fixture(autouse=True)
 def _no_funds_holds(monkeypatch):
     # V0683 83-FF: a payout asks the funds holds in every mode; the stand-in session holds no hold table, and no hold
     # binds anyone here (the holds' own tests: test_funds_hold_*_db.py)

@@ -43,6 +43,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from fastapi import HTTPException, status
 from sqlalchemy import text
 
+from . import hand_again
 from . import quantum_receipts as qr
 
 logger = logging.getLogger(__name__)
@@ -569,14 +570,22 @@ async def file_verdict(db, *, rail: str, ref: str, seq: Optional[int], verdict: 
         if why:
             raise AcceptanceRefusal(409, "ci_evidence", why)
     vd = qr.digest_of(verdict)
-    await _record(db, rail, ref, seq, VERDICT_EVENT, actor_did, {"verdict": verdict, "verdict_digest": vd})
     if checker["kind"] == "witnesses":   # V0683 83-PB: the copy follows the tally, once k passes stand or can no longer stand
+        # 90-HA: one witness's word alone tells nobody, so the event carries what this verdict decided (services/step_notices)
+        was = (await aw.tally(db, rail, row, agreement["agreement"], verdicts, current, reread=False))["outcome"]
         t = await aw.tally(db, rail, row, agreement["agreement"], verdicts + [{"verdict": verdict}], current, reread=False)
+        decided = None if was else t["outcome"]
+        await _record(db, rail, ref, seq, VERDICT_EVENT, actor_did, {"verdict": verdict, "verdict_digest": vd, "decided": decided})
         if t["outcome"]:
             await _copy_state(db, rail, ref, state=t["outcome"])
+        if decided == "failed":   # 90-HA: the worker may hand in again (services/hand_again)
+            await hand_again.open_after_failed_test(db, rail, ref, seq, row, agreement["agreement"]["kind"])
         return {"verdict_digest": vd, "outcome": verdict["outcome"], "witnesses": {k: t[k] for k in
                 ("k", "n", "passed", "not_passed", "waiting", "outcome")}}
+    await _record(db, rail, ref, seq, VERDICT_EVENT, actor_did, {"verdict": verdict, "verdict_digest": vd})
     await _copy_state(db, rail, ref, state=copied_state(verdict["outcome"]))
+    if verdict["outcome"] == "failed":   # 90-HA
+        await hand_again.open_after_failed_test(db, rail, ref, seq, row, agreement["agreement"]["kind"])
     return {"verdict_digest": vd, "outcome": verdict["outcome"]}
 
 
@@ -597,6 +606,8 @@ async def record_registry_verdict(db, *, rail: str, ref: str, seq: Optional[int]
     vd = qr.digest_of(verdict)
     await _record(db, rail, ref, seq, VERDICT_EVENT, None, {"verdict": verdict, "verdict_digest": vd})
     await _copy_state(db, rail, ref, state=copied_state(outcome))
+    if outcome == "failed":   # 90-HA
+        await hand_again.open_after_failed_test(db, rail, ref, seq, row, agreement["agreement"]["kind"])
     return {"verdict_digest": vd, "outcome": outcome}
 
 

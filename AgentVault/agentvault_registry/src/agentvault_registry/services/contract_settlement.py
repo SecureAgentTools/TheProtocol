@@ -247,8 +247,9 @@ async def audit(db: AsyncSession, cid: str, seq: int, etype: str,
         VALUES (:c, :q, :e, :a, CAST(:p AS JSONB))
     """), {"c": cid, "q": seq, "e": etype, "a": actor, "p": json.dumps(payload or {})})
     # V0689 89-OC: the contract's card follows every step, once this transaction has committed (lazy: it imports the chat service)
-    from agentvault_registry.services import contract_live_card
+    from agentvault_registry.services import contract_live_card, step_notices
     contract_live_card.refresh_soon(cid, seq, etype)
+    step_notices.contract_event(cid, seq, etype)        # V0689 89-ES: whoever the step concerns hears it
 
 
 async def claim_release(db: AsyncSession, cid: str, seq: int, actor: Optional[str], stars: Optional[int] = None) -> int:
@@ -358,7 +359,7 @@ def webhook(event: str, c: dict, extra: Optional[dict] = None) -> None:
             message=" - ".join(bits)[:180],
             tags="scroll",
             priority="high" if type_key == "contract.disputed" else "default",
-            click="/ui/#/contracts",
+            click=f"/ui/#/guild/contracts/{c.get('id')}" if c.get("id") else "/ui/#/contracts",     # V0689 89-ES: opens it
         ))
     except Exception:  # noqa: BLE001
         logger.debug("[CONTRACT] notify %s skipped", event, exc_info=True)

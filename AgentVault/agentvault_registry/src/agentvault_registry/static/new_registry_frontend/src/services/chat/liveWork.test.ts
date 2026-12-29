@@ -130,6 +130,12 @@ describe('an order', () => {
     expect([v.parties.from, say(tp, v.parties.to as any)]).toEqual(["Mara's Stall", 'your agent'])
     expect(v.sum).toBe('35 SBXA')
   })
+
+  it('an order awarded below what was posted names both sums; one without the field names one', () => {
+    const v = view(changed(order('awarded'), { bounty: '30', posted_bounty: '35' }))
+    expect([v.sum, say(tp, v.sumNote!)]).toEqual(['30 SBXA', 'posted at 35 SBXA'])
+    expect(view(order('awarded')).sumNote).toBeNull()
+  })
 })
 
 describe('a contract', () => {

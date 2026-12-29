@@ -128,7 +128,7 @@ def chain(monkeypatch):
         rec.add("cancel_as", cid, actor_did)
         return {"ok": True}
 
-    async def _submit_as(db, cid, seq, provider_did, deliverable):
+    async def _submit_as(db, cid, seq, provider_did, deliverable, number=None):
         rec.add("submit_as", cid, seq, provider_did)
         return {"ok": True}
 

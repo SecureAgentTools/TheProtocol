@@ -7,11 +7,15 @@ thin: extract → dispatch → call helper.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
+from sqlalchemy import text
+
+from agentvault_registry import database
 from agentvault_registry.core import peer_reader
 from agentvault_registry.core.peer_credentials import SECRET, PeerAddress, is_partner, peer_headers
 from agentvault_registry.es_ssl_helper import get_httpx_verify
@@ -135,22 +139,110 @@ async def _post_teg_admin(
         return None
 
 
+# 90-NF: what was taken off the ledger's list stays noted (table teg_partners_removed, migration 0347). The keeper
+# (teg_partner_keeper) tells the ledger its partners again from this registry's rows, and these rows do not know every
+# removal: a handler also acts on another registry's event, while the own row of that peer still reads fine.
+_PARTNER_ID_PREFIXES = ("teg-layer-", "teg-", "registry-")
+_late_notes: set = set()   # a task nobody holds can be collected before it ran
+
+_NOTE_REMOVAL = (
+    "INSERT INTO teg_partners_removed (partner_key, teg_id, until_heard) VALUES (:k, :t, :u) ON CONFLICT (partner_key) "
+    "DO UPDATE SET teg_id = excluded.teg_id, heard_at = NULL, "
+    "until_heard = teg_partners_removed.until_heard AND excluded.until_heard")
+
+
+class RemovedPartner(NamedTuple):
+    teg_id: str
+    heard: bool          # the ledger has answered the removal
+    since: datetime
+
+
+def partner_note_key(teg_id: str) -> str:
+    """The key the ledger names a peer by (its partner_rule.peer_key): one prefix off, letters and digits. teg-sandbox-b,
+    teg-layer-sandbox-b and teg-sandboxb are one peer for it."""
+    from ..crud.crud_peer_registry import _partner_key
+    value = str(teg_id or "").strip().lower()
+    prefix = next((p for p in _PARTNER_ID_PREFIXES if value.startswith(p)), "")
+    return _partner_key(value[len(prefix):])
+
+
+async def _write_notes(what: str, teg_id: str, *statements: str, **values) -> bool:
+    try:
+        async with database.AsyncSessionLocal() as db:
+            for sql in statements:
+                await db.execute(text(sql), {"k": partner_note_key(teg_id), **values})
+            await db.commit()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[ReactorHelper] could not {what} {teg_id}: {exc}")
+        return False
+
+
+async def _note_removal(teg_id: str, until_heard: bool) -> bool:
+    return await _write_notes("note the removal of", teg_id, _NOTE_REMOVAL, t=teg_id, u=until_heard)
+
+
+async def _note_later(teg_id: str, until_heard: bool) -> None:
+    pause = 2.0
+    while not await _note_removal(teg_id, until_heard):
+        await asyncio.sleep(pause)
+        pause = min(pause * 2, 60.0)
+
+
+async def removed_partners() -> Optional[Dict[str, RemovedPartner]]:
+    """{the ledger's key: RemovedPartner} of everything taken off and not added here since; None when it cannot be read."""
+    try:
+        async with database.AsyncSessionLocal() as db:
+            rows = await db.execute(text(
+                "SELECT partner_key, teg_id, heard_at IS NOT NULL, removed_at FROM teg_partners_removed ORDER BY partner_key"))
+            return {row[0]: RemovedPartner(row[1], bool(row[2]), row[3]) for row in rows.fetchall()}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[ReactorHelper] the removed partners cannot be read: {exc}")
+        return None
+
+
+async def note_removal_heard(teg_id: str) -> None:
+    """The ledger has answered: a note that lasts only until then goes, any other says so."""
+    await _write_notes("note the answer for", teg_id,
+                       "DELETE FROM teg_partners_removed WHERE partner_key = :k AND until_heard",
+                       "UPDATE teg_partners_removed SET heard_at = now() WHERE partner_key = :k")
+
+
 async def remove_partner_on_teg(
     teg_id: str,
     *,
     source_label: str = "reactor",
+    remember: bool = True,
+    until_heard: bool = False,
 ) -> Optional[dict]:
     """POST {TEG}/api/v1/cross-teg/config/remove-partner.
 
     Caller logs and proceeds — drift_monitor remains the safety net.
     `source_label` identifies the reactor in shared log lines.
+
+    90-NF: the removal is noted BEFORE the ledger is asked, so one the ledger does not hear (it is restarting) is made again
+    by the keeper, and what was taken off is not told to the ledger again until an act here adds it. `until_heard` is for a
+    removal that needs no lasting note: it goes once the ledger has answered (a lasting note of the same peer stays lasting).
+    `remember=False` is the keeper's own removal, which follows this registry's rows alone. When the note cannot be written
+    the ledger is asked all the same, the write is tried again until it goes through, and this raises, so that the reactor
+    counts the run as failed.
     """
-    return await _post_teg_admin(
+    noted = not remember or await _note_removal(teg_id, until_heard)
+    result = await _post_teg_admin(
         path="/api/v1/cross-teg/config/remove-partner",
         body={"teg_id": teg_id},
         source_label=source_label,
         op_name=f"remove-partner({teg_id})",
     )
+    if not noted:
+        # The reactor runs a failed event again only while its poller has not passed it, so the write has its own retry.
+        task = asyncio.create_task(_note_later(teg_id, until_heard))
+        _late_notes.add(task)
+        task.add_done_callback(_late_notes.discard)
+        raise RuntimeError(f"the removal of {teg_id} is not noted yet")
+    if remember and result is not None:
+        await note_removal_heard(teg_id)
+    return result
 
 
 async def add_partner_on_teg(
@@ -176,7 +268,7 @@ async def add_partner_on_teg(
     )
 
 
-async def register_peer_partner_on_teg(db, peer_name: str, *, source_label: str) -> Optional[dict]:
+async def register_peer_partner_on_teg(db, peer_name: str, *, source_label: str, act_here: bool = True) -> Optional[dict]:
     """Add the ACTIVE peer row `peer_name` names to this frame's TEG partners, as the first fund sent to it used to:
     `teg-<safe name>`, the safe name as registry id, the row's base_url.
 
@@ -190,6 +282,9 @@ async def register_peer_partner_on_teg(db, peer_name: str, *, source_label: str)
     from agentvault_registry.services.cloud_provisioner import _safe_name
 
     safe = _safe_name(peer_name or "")
+    if act_here and safe:
+        # 90-NF: an act of this registry that adds the partner ends the note of its removal; the keeper passes act_here=False
+        await _write_notes("clear the removal of", f"teg-{safe}", "DELETE FROM teg_partners_removed WHERE partner_key = :k")
     resolved = await _resolve_peer_target_for_cross_teg_fund(peer_name, db) if safe else None
     if not resolved:
         logger.warning(f"[ReactorHelper:{source_label}] no ACTIVE peer row with a base_url for '{peer_name}': "

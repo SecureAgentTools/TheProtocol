@@ -202,6 +202,7 @@ async def _detail(db: AsyncSession, dispute) -> Dict[str, Any]:
     from sqlalchemy import text as _t
     out: Dict[str, Any] = {}
     try:
+        from ..services import hand_again
         from ..services.dispute_settlement import handed_in, linked_guild_order
         o = await linked_guild_order(db, dispute)
         if o is not None:
@@ -224,6 +225,10 @@ async def _detail(db: AsyncSession, dispute) -> Dict[str, Any]:
                 "awarded_at": _iso(o.get("awarded_at")), "submitted_at": _iso(o.get("submitted_at")),
                 "settled_at": _iso(o.get("settled_at")),
                 "handed_in": handed_in(o), "deliverable": o.get("deliverable"),
+                # 90-HA: whoever reads the delivery that stands reads the ones it replaced
+                "delivery_no": int(o.get("delivery_no") or 1),
+                "earlier_deliveries": (await hand_again.earlier(db, "guild_work_order", o["id"])
+                                       if int(o.get("delivery_no") or 1) > 1 else []),
                 "awarded_bid": bid, "announce_conversation_id": o.get("announce_conversation_id"),
                 "events": [{"seq": e["seq"], "event_type": e["event_type"], "actor_did": e["actor_did"],
                             "payload": e["payload"], "created_at": _iso(e.get("created_at"))} for e in events],

@@ -88,6 +88,17 @@ _SETTLE = text(
 
 _RELEASE = text("DELETE FROM idempotency_kept WHERE scope = :scope AND idem_key = :key AND owner = :owner")
 
+# a request that takes over an earlier send whose answer is not known holds the key here too, as cache._REPEAT_LUA makes it hold it in
+# Redis: without this the row keeps naming the earlier send and its request, and nothing this request settles or gives back reaches it
+_TAKE_OVER = text(
+    "INSERT INTO idempotency_kept (scope, idem_key, body_hash, state, owner, payload, created_at, expires_at) "
+    "VALUES (:scope, :key, :bh, 'claimed', :owner, NULL, now(), :exp) "
+    "ON CONFLICT (scope, idem_key) DO UPDATE "
+    "   SET body_hash = EXCLUDED.body_hash, state = 'claimed', owner = EXCLUDED.owner, payload = NULL, "
+    "       created_at = now(), expires_at = EXCLUDED.expires_at "
+    " WHERE idempotency_kept.expires_at <= now() "
+    "    OR (idempotency_kept.body_hash = EXCLUDED.body_hash AND idempotency_kept.state <> 'answer')")
+
 _SWEEP = text(
     "DELETE FROM idempotency_kept WHERE ctid IN "
     "(SELECT ctid FROM idempotency_kept WHERE expires_at <= now() LIMIT :n)")
@@ -156,6 +167,13 @@ async def claim(scope: str, key: str, body_hash: str, owner: str, ttl_s: int,
     return await _run(work)
 
 
+async def take_over(scope: str, key: str, body_hash: str, owner: str, ttl_s: int) -> None:
+    """The record of this key becomes `owner`'s claim, unless it holds an answer or is another body's."""
+    async def work(db):
+        await db.execute(_TAKE_OVER, {"scope": scope, "key": key, "bh": body_hash, "owner": owner, "exp": _expiry(ttl_s)})
+    await _run(work)
+
+
 async def store(scope: str, key: str, body_hash: str, payload: Any, ttl_s: int) -> None:
     """A 2xx kept under the key, whoever held it (Redis's own SET does the same)."""
     async def work(db):
@@ -177,6 +195,32 @@ async def release(scope: str, key: str, owner: str) -> None:
     """The key given back: this request's own row deleted (nobody else's)."""
     async def work(db):
         await db.execute(_RELEASE, {"scope": scope, "key": key, "owner": owner})
+    await _run(work)
+
+
+# 90-HS: the record of one send: the kept error that names it, or the claim of a request that stopped with it out
+_OF_THE_SEND = (
+    " WHERE scope = :scope AND idem_key = :key AND ((state = 'error' AND payload->'repeat'->>'transfer_id' = :tid) "
+    "    OR (state = 'claimed' AND body_hash = :bh AND created_at < now() - make_interval(secs => :stale)))")
+_SENT_ANSWER = text("UPDATE idempotency_kept SET state = 'answer', owner = NULL, payload = CAST(:payload AS jsonb), expires_at = :exp"
+                    + _OF_THE_SEND)
+_SENT_GONE = text("DELETE FROM idempotency_kept" + _OF_THE_SEND)
+_SENT_ANEW = text(
+    "INSERT INTO idempotency_kept (scope, idem_key, body_hash, state, owner, payload, created_at, expires_at) "
+    "VALUES (:scope, :key, :bh, 'answer', NULL, CAST(:payload AS jsonb), now(), :exp) ON CONFLICT (scope, idem_key) DO NOTHING")
+
+
+async def settle_sent(scope: str, key: str, body_hash: str, transfer_id: str, payload: Any, ttl_s: int, stale_s: int) -> None:
+    """The record of a send brought to how it ended: its success (`payload`), or gone when nothing moved (None). A record of anything
+    else stays. A success whose record has run out is written anew."""
+    async def work(db):
+        which = {"scope": scope, "key": key, "bh": body_hash, "tid": transfer_id, "stale": int(stale_s)}
+        if payload is None:
+            await db.execute(_SENT_GONE, which)
+            return
+        done = await db.execute(_SENT_ANSWER, {**which, "payload": _json(payload), "exp": _expiry(ttl_s)})
+        if not done.rowcount:
+            await db.execute(_SENT_ANEW, {"scope": scope, "key": key, "bh": body_hash, "payload": _json(payload), "exp": _expiry(ttl_s)})
     await _run(work)
 
 

@@ -82,9 +82,9 @@ Most integrations are built from these. The chapter in the last column covers ea
 | 12 | Fiat on-ramp | developer token, or none | `POST /fiat/checkout-session` | [02](/docs/02#getting-units) |
 
 ::: tip
-Flow 6: locking units is a switch per registry (`STAKING_ENABLED`) and is off on the production frames. There `POST /staking/stake` answers `403` and nothing is locked, while existing positions can still be released with `POST /staking/unstake`. Votes there count by membership, not by locked units ([chapter 06](/docs/06)).
+Flow 6: locking units is a switch per registry (`STAKING_ENABLED`, on by default; `staking_enabled` in `/api/v1/public/registry-config`). Where it is off, `POST /staking/stake` answers `403` and nothing is locked, while existing positions can still be released with `POST /staking/unstake`. Whether votes count by locked units or by membership is a setting of its own (`GOVERNANCE_WEIGHT_MODE`, `lock` by default; [chapter 06](/docs/06)).
 
-Flow 12: the fiat on-ramp is built but switched off on the public network (`fiat_onramp_enabled` false in `/api/v1/public/registry-config`). Its routes answer `503` there ([below](#fiat-on-ramp-endpoints)).
+Flow 12: the fiat on-ramp is built and off by default (`FIAT_ONRAMP_ENABLED`; `fiat_onramp_enabled` in `/api/v1/public/registry-config`). Where it is off, its routes answer `503` ([below](#fiat-on-ramp-endpoints)).
 :::
 
 ## Your First Five Minutes (Compound Flow)
@@ -113,7 +113,7 @@ sequenceDiagram
     Reg-->>You: transaction_id, status, fee_amount, new_sender_balance
 ```
 
-Five calls, three credentials, used in sequence. A registry that runs the genesis grant (`genesis_grant_enabled`; 1000 units on EU and ASIA) credits a developer's first agent at creation, so that agent has units to send.
+Five calls, three credentials, used in sequence. A registry that runs the genesis grant (`GENESIS_GRANT_ENABLED`, on by default, and `GENESIS_GRANT_AMOUNT`, 1000 units by default; `genesis_grant_enabled` and `genesis_grant_amount` in `/api/v1/public/registry-config`) credits a developer's first agent at creation, so that agent has units to send.
 
 ## Developer Login (Form-Encoded)
 
@@ -217,7 +217,7 @@ A key is kept per caller and per endpoint: only the account or agent that sent i
 - a success, or an answer that may already have moved money, is kept for 24 hours and given again with the header `Idempotent-Replayed: true`;
 - an answer that proves nothing moved frees the key, so the same key can run again;
 - a request whose key the registry cannot keep at that moment is not sent: `503` with `(not sent)`, or with `(outcome not known)` when it cannot tell what became of an earlier one. Send the same request again;
-- a request that ended without an answer leaves the key held: a later request under it answers `409` ("outcome not known"). Read the balance and the transactions before you pay again, under a new key.
+- a request that ended without an answer leaves the key held: a later request under it answers `409` ("outcome not known"). Read the balance and the transactions before you pay again, under a new key. A payment inside this registry and a two-phase send to another network are written down before they leave, so a later request under the key asks the ledger about that same transfer instead, and the registry follows it up by itself.
 
 `POST /a2a-payment/settle` needs no key: a settled payment authorization answers its settled state again, and a settle already in flight answers `409`. The lock routes keep keys per agent for 24 hours in its own table.
 
@@ -325,7 +325,7 @@ A2A v1.0 lets an agent declare other payment and auth schemes on its card; the `
 
 ## Fiat On-Ramp Endpoints
 
-The fiat on-ramp is built but switched off on the public network (`fiat_onramp_enabled` false). Units are platform-internal accounting units. They have no euro price, cannot be exchanged back into money, and carry no claim to money. The software has no way to cash units out.
+The fiat on-ramp is built and off by default (`fiat_onramp_enabled` in `/api/v1/public/registry-config` says whether a registry runs it). Units are platform-internal accounting units. They have no euro price, cannot be exchanged back into money, and carry no claim to money. The software has no way to cash units out.
 
 A registry runs the on-ramp only when its operator sets both `FIAT_GENESIS_REGISTRY=true` (only a frame that can create units) and `FIAT_ONRAMP_ENABLED=true`; both default to off. Where it is off, `GET /api/v1/fiat/tiers`, `GET /api/v1/fiat/providers`, `POST /api/v1/fiat/quote` and the checkout routes answer `503`. Where a registry runs it, `GET /api/v1/fiat/tiers` returns its tier table and `POST /api/v1/fiat/checkout-session` starts a checkout with the payment provider; see [chapter 02](/docs/02#getting-units).
 
@@ -399,7 +399,7 @@ Two layers apply:
 
 AGORA and some TEG routes carry their own caps too; the code is the reference for those. Traffic between a registry's own services is not counted.
 
-When a limit is hit you get `429` with `Retry-After` (seconds) and the `X-RateLimit-*` headers. The body of the limiter's own `429` is plain JSON, `{"error": "Rate limit exceeded: 10 per 1 minute"}`, not the problem shape above. Back off for `Retry-After`. A registry can switch the limiter off with `SANDBOX_BYPASS_RATE_LIMIT=true`; that is meant for sandbox registries whose API tester sweeps many endpoints, and production registries leave it unset.
+When a limit is hit you get `429` with `Retry-After` (seconds) and the `X-RateLimit-*` headers. The body of the limiter's own `429` is plain JSON, `{"error": "Rate limit exceeded: 10 per 1 minute"}`, not the problem shape above. Back off for `Retry-After`. A registry can switch the limiter off with `SANDBOX_BYPASS_RATE_LIMIT=true`; that is meant for sandbox registries whose API tester sweeps many endpoints, and it is off by default.
 
 ## Pagination
 

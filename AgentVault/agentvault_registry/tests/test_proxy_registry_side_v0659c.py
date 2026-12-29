@@ -46,7 +46,12 @@ def test_an_agent_reads_its_own_authz_and_the_route_comes_before_the_owners(monk
     monkeypatch.setattr(api, "resolve_agent_roles", roles)
     monkeypatch.setattr(api, "resolve_agent_permissions", perms)
     monkeypatch.setattr(api, "_spend_policy", spend)
-    out = _run(api.get_my_authz(current_agent=SimpleNamespace(did=DID), db=None))
+
+    async def limits(db, agent, **kw):                 # V0690 90-MY: what may be done now stands beside these, never over them
+        return {"can_send_now": 25.0}
+    monkeypatch.setattr(api.what_may_i, "limits_now", limits)
+    out = _run(api.get_my_authz(request=None, current_agent=SimpleNamespace(did=DID), agent_info={}, db=None))
+    assert out["can_send_now"] == 25.0 and out["mode"] in ("off", "shadow", "enforce")
     assert out["agent_did"] == DID and out["roles"] == ["attestor", "client"]
     assert out["effective_permissions"] == ["a2a.pay", "reputation.signal"]
     assert out["spend_policy"] == {"max_per_tx": "25", "max_per_day": "200"}

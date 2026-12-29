@@ -163,6 +163,8 @@ class Exchange(base.World):
         if jwt != "admin":
             if self.wrong == "declare_refused_but_kept":
                 self.dividends["kept"] = {"status": "paid", "per": D(0), "total": D(0), "legs": {}}
+            if self.wrong == "declare_refused_by_the_switch":   # 90-MZ: the same status from a gate ahead, other words
+                return base.err("HTTP 403: agora_distributions_disabled: distributions are switched off")
             if self.wrong != "declare_by_anybody":
                 return base.err("org admin role required to declare distributions")
         per, ref = D(args["per_share"]), self.next("div")
@@ -261,7 +263,7 @@ LIES = [
     ("holdings_of_the_first", market.HOLDINGS), ("holdings_dev_answered", market.HOLDINGS),
     ("declare_by_anybody", market.DECLARE), ("declare_refused_but_kept", market.DECLARE),
     ("declare_no_row", market.DECLARE), ("declare_total", market.DECLARE), ("declare_leg", market.DECLARE),
-    ("declare_pays_short", market.DECLARE),
+    ("declare_pays_short", market.DECLARE), ("declare_refused_by_the_switch", market.DECLARE),
 ]
 
 

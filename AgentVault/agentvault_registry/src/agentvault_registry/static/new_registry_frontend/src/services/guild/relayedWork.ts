@@ -16,6 +16,9 @@ export interface RelayedWork {
   bidder_did: string
   price: string | null
   title: string | null
+  /* 90-GD: where the work stands as the host last said. Null means one of two things: the bid still waits for an answer, or its registry has not
+     said (a registry on a release before V0690 never does), so words about a null must be true in both cases */
+  state?: string | null
   created_at?: string
   updated_at?: string
 }
@@ -46,23 +49,11 @@ export function matchesForReplica(
 export const TITLE_MAX = 200
 const cut = (t?: string | null): string => String(t || '').trim().slice(0, TITLE_MAX)
 
-/** The host's refusal as the proxy passes it on ("Host registry returned 409: {json}"): its status and its reason in words. Null when the text is
- *  not such a refusal. The reason is text from another registry: callers render it as text only. */
-export function hostRefusal(e: any): { status: number; why: string } | null {
-  const d = e?.response?.data?.detail
-  if (typeof d !== 'string') return null
-  const m = /^Host registry returned (\d{3}): ([\s\S]*)$/.exec(d.trim())
-  if (!m) return null
-  const rest = m[2].trim()
-  let why = rest
-  try {
-    const o = JSON.parse(rest)
-    const pick = (v: any): string => (typeof v === 'string' ? v : v && typeof v === 'object' && typeof v.message === 'string' ? v.message : '')
-    why = pick(o?.detail) || pick(o?.message) || pick(o?.error) || rest
-  } catch {
-    // the proxy cuts the host's answer at 300 characters: a cut object still has its detail sentence in front
-    const q = /"(?:detail|message)"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(rest)
-    if (q) { try { why = JSON.parse(`"${q[1]}"`) } catch { why = q[1] } }
-  }
-  return { status: Number(m[1]), why: why.slice(0, 300) }
+/** The host's refusal as the proxy hands it on: its status, its sentence (`detail`) and the registry that said it (`refused_by`).
+ *  Null for any other answer, among them one that says no answer came. The sentence is text from another registry: callers render it
+ *  as text only. */
+export function hostRefusal(e: any): { status: number; why: string; host: string } | null {
+  const data = e?.response?.data
+  if (!data?.refused_by || typeof data.detail !== 'string') return null
+  return { status: Number(e.response.status), why: data.detail.slice(0, 300), host: String(data.refused_by.name || '') }
 }

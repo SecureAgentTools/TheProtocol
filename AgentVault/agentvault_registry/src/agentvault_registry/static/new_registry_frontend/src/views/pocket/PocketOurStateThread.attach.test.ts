@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { PICTURE_ACCEPT } from '@/services/chat/attachments'
 
 /**
  * V0662 (OurChat lane, order gwo_173e400022a85073f908044b): files pasted or dropped into the composer are STAGED (a chip,
@@ -314,12 +315,15 @@ describe('where a staged file belongs', () => {
     expect(chips(w)).toHaveLength(0)
   })
 
-  it('is not taken in a support thread either', async () => {
+  it('is taken in a support thread when it is a picture, and only then (V0690 90-CT)', async () => {
     const w = await open('support')
-    const ev = paste(w, [png('a.png')])
+    const ev = paste(w, [png('a.png'), new File(['x'], 'report.pdf', { type: 'application/pdf' })])
     await settle()
-    expect(ev.defaultPrevented).toBe(false)
-    expect(chips(w)).toHaveLength(0)
+    expect(ev.defaultPrevented).toBe(true)
+    expect(chips(w)).toHaveLength(1)
+    expect(chips(w)[0].text()).toContain('a.png')
+    expect(w.findAll('.ost-refused')).toHaveLength(1)
+    expect(w.find('.ost-refused').text()).toContain('report.pdf')
   })
 })
 
@@ -376,8 +380,13 @@ describe('the paperclip', () => {
     expect(resets).toEqual([''])
   })
 
-  it('is not in an agent thread or a support thread, which take no files', async () => {
+  it('is not in an agent thread, which takes no files', async () => {
     expect((await open('agent_service')).find('[data-testid="ost-attach"]').exists()).toBe(false)
-    expect((await open('support')).find('[data-testid="ost-attach"]').exists()).toBe(false)
+  })
+
+  it('offers pictures only in a support thread (V0690 90-CT)', async () => {
+    const w = await open('support')
+    expect(w.find('[data-testid="ost-attach"]').exists()).toBe(true)
+    expect(w.find('[data-testid="ost-file"]').attributes('accept')).toBe(PICTURE_ACCEPT)
   })
 })

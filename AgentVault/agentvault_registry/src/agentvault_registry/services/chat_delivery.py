@@ -40,6 +40,13 @@ def max_attempts() -> int:
     return MAX_ATTEMPTS
 
 
+def _daily_erase_sql() -> str:
+    """90-ER: an erase past its tries is not given up: it is sent once a day until the other side takes it. It does not count as
+    given up, and its age says nothing about the queue."""
+    from .chat_federation import ERASE_SQL
+    return f"(attempts >= :m AND {ERASE_SQL})"
+
+
 def delivery_stmt():
     """One grouped read; the waiting figures filter on delivered_at IS NULL (the outbox's due index leads with it) and,
     since V0664, on a row not dropped; the dropped ones are counted apart."""
@@ -47,9 +54,9 @@ def delivery_stmt():
     return text(
         "SELECT peer_base_url, "
         f"count(*) FILTER (WHERE {_WAITS}) AS waiting, "
-        f"min(created_at) FILTER (WHERE {_WAITS}) AS oldest_waiting_at, "
+        f"min(created_at) FILTER (WHERE {_WAITS} AND NOT {_daily_erase_sql()}) AS oldest_waiting_at, "
         f"coalesce(max(attempts) FILTER (WHERE {_WAITS}), 0) AS max_attempts, "
-        f"count(*) FILTER (WHERE {_WAITS} AND attempts >= :m) AS given_up, "
+        f"count(*) FILTER (WHERE {_WAITS} AND attempts >= :m AND NOT {_daily_erase_sql()}) AS given_up, "
         f"min(next_attempt_at) FILTER (WHERE {_WAITS}) AS next_attempt_at, "
         "(array_agg(last_error ORDER BY next_attempt_at DESC) "
         f" FILTER (WHERE {_WAITS} AND last_error IS NOT NULL))[1] AS last_error, "
@@ -154,7 +161,8 @@ def waiting_totals_stmt():
     """How many rows still wait (any kind, given up included: each is something that has not arrived) and when the oldest
     of them was queued."""
     from sqlalchemy import text
-    return text(f"SELECT count(*), min(created_at) FROM chat_federation_outbox WHERE {_WAITS}")
+    return text(f"SELECT count(*), min(created_at) FILTER (WHERE NOT {_daily_erase_sql()}) FROM chat_federation_outbox WHERE {_WAITS}"
+                ).bindparams(m=max_attempts())
 
 
 async def waiting_totals(db: Any) -> Tuple[int, Optional[dt.datetime]]:
@@ -180,9 +188,10 @@ def _outbox():
 
 def _row_columns():
     """Every column an admin sees of a row, and never the payload (the message's text stays out of the panel)."""
+    from .chat_federation import erase_row
     O = _outbox()
     return (O.id, O.conversation_id, O.seq, O.event_id, O.peer_base_url, O.attempts, O.next_attempt_at, O.last_error,
-            O.created_at, O.delivered_at, O.dropped_at, O.dropped_by, O.drop_reason)
+            O.created_at, O.delivered_at, O.dropped_at, O.dropped_by, O.drop_reason, erase_row().label("erase"))
 
 
 def rows_stmt(peer: str, limit: int):
@@ -287,7 +296,7 @@ def row_states(rows: List[Dict[str, Any]], *, now: dt.datetime) -> List[Dict[str
             state = "delivered"
         elif r.get("dropped_at") is not None:
             state = "dropped"
-        elif int(r.get("attempts") or 0) >= max_attempts():
+        elif int(r.get("attempts") or 0) >= max_attempts() and not r.get("erase"):     # 90-ER: an erase is tried again, daily
             state = "given_up"
         elif held_by:
             state = "held"
@@ -333,12 +342,27 @@ def _facts(st: Dict[str, Any]) -> Dict[str, Any]:
             "created_at": _iso(_aware(st.get("created_at")))}
 
 
+async def _line_changed_since(db: Any, row: Dict[str, Any]) -> bool:
+    """90-ER: whether a line's own row is older than the line now reads: taken back or edited since it was queued. A change goes
+    only where the line is, so a registry the line never reached was not told: sending the row would give it the words as they
+    were."""
+    from sqlalchemy import text
+    if row.get("event_id"):
+        return False
+    return (await db.execute(text(
+        "SELECT 1 FROM chat_messages WHERE conversation_id = :c AND seq = :q AND (deleted_at IS NOT NULL OR edited_at > :at)"),
+        {"c": row.get("conversation_id"), "q": row.get("seq"), "at": row.get("created_at")})).first() is not None
+
+
 async def retry_row(db: Any, row_id: str, *, actor_id: Any) -> Dict[str, Any]:
     """Retry one row now (an admin's act, audited); the drain is woken after the commit."""
     st = await _state_of(db, row_id)
     if st["held_by"]:
         raise DeliveryRefusal(409, "held", f"held behind {st['held_by']}, an earlier row of its thread to this peer that "
                                            f"is backing off: retry that one first")
+    if await _line_changed_since(db, st):
+        raise DeliveryRefusal(409, "line_changed", "the line was taken back or edited after this row was queued: it would arrive "
+                                                   "as it was before, so it is not sent again. Drop the row.")
     if not st["can_retry"]:
         raise DeliveryRefusal(409, "due_now", "this row is due now: the delivery worker may be sending it")
     res = await db.execute(retry_stmt(row_id))

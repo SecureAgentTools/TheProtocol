@@ -6,7 +6,8 @@
   POST   /admin/bundles/reports/{id}/dismiss   — close report without action
   PATCH  /admin/developers/{id}/quota   — bump per-dev quota (P43)
 
-All gated by admin_enforcement (moderation) or admin_platform (quota).
+All gated by admin_enforcement (moderation) or admin_platform (quota). Hiding, showing again and closing a report are kept in the
+administrators' record (services.admin_audit) with who, which, and the reason or note.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import security
 from agentvault_registry.database import get_db
 from agentvault_registry.models import Developer
+from agentvault_registry.services.admin_audit import log_admin_action
 
 logger = logging.getLogger(__name__)
 
@@ -79,28 +81,28 @@ async def list_reports(
         LIMIT :limit OFFSET :offset
     """
     rows = await db.execute(text(sql), {"limit": limit, "offset": offset})
-    items = [
+    items = [          # read by name: the reporter's address and the bundle's maker are two different people
         {
-            "id": r[0],
-            "bundle_id": str(r[1]),
-            "reporter_dev_id": r[2],
-            "reporter_email": r[14],
-            "reason_code": r[3],
-            "comment": r[4],
-            "resolved_at": r[5].isoformat() if r[5] else None,
-            "resolution": r[6],
-            "resolved_by_dev_id": r[7],
-            "created_at": r[8].isoformat() if r[8] else None,
+            "id": r["id"],
+            "bundle_id": str(r["bundle_id"]),
+            "reporter_dev_id": r["reporter_dev_id"],
+            "reporter_email": r["reporter_email"],
+            "reason_code": r["reason_code"],
+            "comment": r["comment"],
+            "resolved_at": r["resolved_at"].isoformat() if r["resolved_at"] else None,
+            "resolution": r["resolution"],
+            "resolved_by_dev_id": r["resolved_by_dev_id"],
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
             "bundle": {
-                "name": r[9],
-                "slug": r[10],
-                "visibility": r[11],
-                "is_official": r[12],
-                "is_hidden": r[13],
-                "source_dev_id": r[15],
+                "name": r["bundle_name"],
+                "slug": r["bundle_slug"],
+                "visibility": r["visibility"],
+                "is_official": r["is_official"],
+                "is_hidden": r["is_hidden"],
+                "source_dev_id": r["source_dev_id"],
             },
         }
-        for r in rows.fetchall()
+        for r in rows.mappings().all()
     ]
     # Open-queue summary
     summary = (await db.execute(text("""
@@ -154,6 +156,8 @@ async def hide_bundle(
         "resolution": f"hidden: {body.reason}"[:40],
     })
     await db.commit()
+    await log_admin_action(db, action="bundle.hidden", actor_id=str(current_admin.id), target_type="agent_bundle",
+                           target_id=bundle_id, details={"name": row[0], "reason": body.reason})
     logger.warning(
         f"[bundles.moderation] admin={current_admin.id} HID bundle={bundle_id} "
         f"name={row[0]} reason={body.reason}"
@@ -179,6 +183,8 @@ async def unhide_bundle(
         WHERE id = CAST(:id AS UUID)
     """), {"id": bundle_id})
     await db.commit()
+    await log_admin_action(db, action="bundle.unhidden", actor_id=str(current_admin.id), target_type="agent_bundle",
+                           target_id=bundle_id, details={"name": row[0]})
     logger.info(
         f"[bundles.moderation] admin={current_admin.id} UNHID bundle={bundle_id} "
         f"name={row[0]}"
@@ -194,7 +200,7 @@ async def dismiss_report(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     row = (await db.execute(text("""
-        SELECT resolved_at FROM bundle_reports WHERE id = :id
+        SELECT resolved_at, bundle_id FROM bundle_reports WHERE id = :id
     """), {"id": report_id})).first()
     if not row:
         raise HTTPException(status_code=404, detail="Report not found")
@@ -212,6 +218,9 @@ async def dismiss_report(
         "resolution": body.resolution[:40],
     })
     await db.commit()
+    await log_admin_action(db, action="bundle.report_dismissed", actor_id=str(current_admin.id), target_type="bundle_report",
+                           target_id=str(report_id),
+                           details={"bundle_id": str(row[1]), "resolution": body.resolution, "note": body.note})
     logger.info(
         f"[bundles.moderation] admin={current_admin.id} dismissed report={report_id} "
         f"resolution={body.resolution}"

@@ -23,8 +23,10 @@ from .messages import (
     TransferStatusUpdate
 )
 from ...database.models import CrossTEGTransfer, CrossTEGTransferStatus
+from . import partner_rule as _partner_rule
 from .protocol import CrossTEGTransferProtocol, TransferState
-from .coordination_store import BOTH_COMMITTED, DECIDED, CoordinationStore, DebitHeld, DebitShort
+from .coordination_store import (BOTH_COMMITTED, CREDITED, DECIDED, GIVEN_BACK, NEVER, RETURNED, CoordinationStore, DebitHeld,
+                                 DebitShort)
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +131,7 @@ class DistributedTransactionCoordinator:
         # Local cache for active request lifecycle (fast reads within one request)
         self.active_coordinations: Dict[str, Dict] = {}
         self._lock = asyncio.Lock()
+        self._told_open: set = set()   # 90-HS: the moves whose refusal this process has already logged as an error
         self.phase_timeouts = {
             TransferPhase.PREPARE: timedelta(seconds=30),
             TransferPhase.COMMIT: timedelta(seconds=60),
@@ -168,6 +171,9 @@ class DistributedTransactionCoordinator:
         # before its decision, so that branch briefly polls instead of refusing.
         _existing = self.store.get_coordination(coordination_id)
         if _existing is not None and getattr(_existing, "role", None) == "source":
+            if _existing.phase == RETURNED:     # 90-HS: given back is final
+                return self._create_failure_response(request, GIVEN_BACK, "GIVEN_BACK")
+
             def _settled(row) -> bool:
                 return row.phase in DECIDED or _row_status(row).endswith(("completed", "failed", "compensated"))
 
@@ -208,6 +214,8 @@ class DistributedTransactionCoordinator:
         # 89-HC: two requests of one id can both pass the guard above
         if saved == "decided":
             return await self._replayed(request)
+        if saved == "returned":     # 90-HS: given back after the guard above had looked
+            return self._create_failure_response(request, GIVEN_BACK, "GIVEN_BACK")
         if saved == "in_flight":
             return self._create_failure_response(request, f"transfer {coordination_id} already in progress", "IN_FLIGHT")
 
@@ -495,6 +503,36 @@ class DistributedTransactionCoordinator:
                 silent.add(row.target_teg_id)
         return finished
 
+    async def return_refused(self, transfer_id: str, reason: str) -> str:
+        """An administrator's act on a decided transfer the paid TEG does not confirm (90-HS). The paid TEG is asked whether it
+        will ever credit it; only its own "never" moves units back to the payer, and its "credited" finishes the record.
+        Returns "returned", "arrived", "no_word" (it did not say: nothing changed) or "not_open"."""
+        row = self.store.open_commit(transfer_id)
+        if row is None:
+            return self.store.ended(transfer_id) or "not_open"     # pressed again: the same answer
+        try:
+            client = self.teg_client_factory(row.target_teg_id, url_hint=None)
+            said = await client.refuse_transfer(transfer_id=transfer_id, auth_token=PEER_BEARER_PLACEHOLDER)
+            # the word counts only about this transfer and under the paid ledger's own name
+            asked_about = (said.get("transfer_id") == transfer_id
+                           and _partner_rule.peer_key(said.get("teg_id")) == _partner_rule.peer_key(row.target_teg_id))
+            answer = said.get("answer") if asked_about else None
+        except Exception as e:  # noqa: BLE001  no answer, a refusal of the call, a ledger that has no such leg: no word
+            logger.warning(f"[CROSS-TEG] {row.target_teg_id} did not say what it will do with {transfer_id}: {type(e).__name__}: {e}")
+            return "no_word"
+        if answer == CREDITED:
+            self.store.mark_completed(transfer_id)
+            return "arrived"
+        if answer != NEVER:
+            return "no_word"
+        note = f"returned to the payer: {row.target_teg_id} will never credit it. {reason}"
+        async with await self.protocol._acquire_agent_lock(row.source_agent_id):
+            done = self.store.return_decided(transfer_id, note, self.protocol.book_return)
+        if not done:
+            return self.store.ended(transfer_id) or "not_open"
+        logger.warning(f"[CROSS-TEG] {transfer_id}: {note}")
+        return "returned"
+
     async def _commit_remote(self, request, *, repeat: bool = False) -> bool:
         """Request remote TEG to commit the transfer (credit recipient). `request` names the transfer and the TEG: the
         request itself, or its record when it is asked again."""
@@ -519,13 +557,21 @@ class DistributedTransactionCoordinator:
                 logger.info(f"Remote TEG {request.target_teg_id} committed transfer {request.transfer_id}")
                 return True
 
-            logger.error(f"Remote commit rejected for transfer {request.transfer_id}: {result}")
+            self._not_confirmed(request.transfer_id, repeat, f"Remote commit rejected for transfer {request.transfer_id}: {result}")
             return False
 
         except Exception as e:
-            logger.error(f"Remote commit failed for TEG {request.target_teg_id}: {str(e)}")
+            self._not_confirmed(request.transfer_id, repeat, f"Remote commit failed for TEG {request.target_teg_id}: {str(e)}")
             return False
-    
+
+    def _not_confirmed(self, transfer_id: str, repeat: bool, said: str) -> None:
+        """One error per move and process: the repeats after it are asked every few seconds and say the same (90-HS)."""
+        if repeat and transfer_id in self._told_open:
+            logger.debug(said)
+            return
+        self._told_open.add(transfer_id)
+        logger.error(said)
+
     async def _abort_coordination(self, coordination_id: str, reason: str):
         """Abort the coordination and compensate all prepared participants."""
         coordination = self.active_coordinations.get(coordination_id)
@@ -615,7 +661,7 @@ class DistributedTransactionCoordinator:
 
         # Persist to DB (visible to all workers for the commit phase). 89-HC: "prepared" is said only when this is written; a
         # failure here is the answer, and the paying TEG ends the transfer with nothing moved.
-        self.store.save_target_coordination(transfer_id, data)
+        self.store.save_target_coordination(transfer_id, {**data, "source_identity": message.get("caller")})
 
         # Also cache locally for fast access within this worker
         async with self._lock:

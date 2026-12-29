@@ -30,13 +30,13 @@ class Doors(base.World):
             return await super().rpc(tool, args, jwt=jwt, timeout=timeout)
         return await super().admin(tool, args, jwt=jwt, timeout=timeout)
 
-    def _no(self, by_anyone, refused_but_done, do):
-        """A caller without the right: refused, unless the target lies."""
+    def _no(self, by_anyone, refused_but_done, do, says="Admin flag required: admin_treasury"):
+        """A caller without the right: refused, unless the target lies (90-MZ: in the door's own words)."""
         if self.lie == by_anyone:
             return do()
         if self.lie == refused_but_done:
             do()
-        return err("HTTP 403: not allowed")
+        return err(f"HTTP 403: {says}")
 
     # ── webhooks ────────────────────────────────────────────────
     def createWebhook(self, args, jwt):
@@ -88,7 +88,11 @@ class Doors(base.World):
             return {} if self.lie == "team_nameless" else {"id": tid}
 
         if self.orgs[args["org_id"]]["owner"] != jwt:
-            return self._no("team_by_stranger", "team_refused_but_made", make)
+            if self.lie == "team_refused_for_state":            # 90-MZ: a refusal that says nothing about who asked
+                return err("HTTP 409: the organization is being moved", "409")
+            if self.lie == "team_refused_other_words":          # 90-MZ: 403, but another gate's words
+                return err("HTTP 403: This is done by a person of the organization")
+            return self._no("team_by_stranger", "team_refused_but_made", make, "Insufficient permissions")
         return make()
 
     def deleteOrganizationTeam(self, args, jwt):
@@ -98,7 +102,7 @@ class Doors(base.World):
             return {"message": "Team deleted successfully"}
 
         if self.orgs[args["org_id"]]["owner"] != jwt:
-            return self._no("drop_by_stranger", "drop_refused_but_drops", drop)
+            return self._no("drop_by_stranger", "drop_refused_but_drops", drop, "Insufficient permissions")
         return drop()
 
     def inviteOrganizationMember(self, args, jwt):
@@ -118,7 +122,7 @@ class Doors(base.World):
             return {"invitation_id": self.next("inv"), "token": INVITE_TOKEN, "mail_sent": True}
 
         if self.orgs[args["org_id"]]["owner"] != jwt:
-            return self._no("invite_by_stranger", "invite_refused_but_made", make)
+            return self._no("invite_by_stranger", "invite_refused_but_made", make, "Insufficient permissions")
         return make()
 
     # ── policies ────────────────────────────────────────────────
@@ -141,7 +145,7 @@ class Doors(base.World):
 
     def deleteTegPolicy(self, args, jwt):
         if jwt != "admin":
-            return err("HTTP 403: admin_treasury required")
+            return err("HTTP 403: Admin flag required: admin_treasury")
         self.made_policies.get(args["policy_id"], {})["is_active"] = False
         return {"ok": True}
 
@@ -230,7 +234,8 @@ LIES = [(lie, tool) for tool, lies in (
                   "hook_other_secret", "hook_nameless")),
     (doors.HOOK_OFF, ("off_by_owner", "off_refused_but_done", "off_nothing")),
     (doors.HOOK_ON, ("on_by_owner", "on_refused_but_done", "on_nothing")),
-    (doors.TEAM, ("team_by_stranger", "team_refused_but_made", "team_no_row", "team_wrong_name", "team_nameless")),
+    (doors.TEAM, ("team_by_stranger", "team_refused_but_made", "team_no_row", "team_wrong_name", "team_nameless",
+                  "team_refused_for_state", "team_refused_other_words")),
     (doors.DROP_TEAM, ("drop_by_stranger", "drop_refused_but_drops", "drop_nothing")),
     (doors.INVITE, ("invite_by_stranger", "invite_refused_but_made", "invite_no_row", "invite_twice", "invite_wrong_role",
                     "invite_wrong_inviter", "invite_expired")),

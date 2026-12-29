@@ -12,8 +12,10 @@ on a developer this run registered for it, through the admin bridge, with a read
                  read, off again, read
   API keys       revokeDeveloperApiKeys: the developer's own key works before and is refused after
   2FA            disableDeveloper2FA on an account that enabled 2FA with a real code: getMy2FAStatus reads it off
-  password       forceDeveloperPasswordReset: a reset token issued (the mail goes to the target's catcher)
-  provisioning   giftProvisioning (one month), reconcileFiatProvisioning (an account with no purchase reconciles none)
+  password       forceDeveloperPasswordReset: a reset token stored for a day, which sets a new password once: the new
+                 one signs in and the old one does not (90-MW; the token stays in the process, in no row or log)
+  provisioning   giftProvisioning (one month: the stored months grow by one, the unlock reaches 30 days ahead),
+                 reconcileFiatProvisioning (an account with no purchase reconciles none: the months stay, read back)
   suspension     suspendDeveloper (the developer's token is refused afterwards), reinstateDeveloper (a fresh login
                  works again)
   deletion       softDeleteDeveloper last: deleted_at set, the login refused
@@ -23,7 +25,11 @@ on a developer this run registered for it, through the admin bridge, with a read
 
 The flare lifecycle grants a developer of the run an encirclement-class tier (grantFiatFlare), and that developer
 equips it on its first agent (equipFlare), sets its variant and overlay there (setFlareVariant, setFlareOverlay),
-moves it to its second agent (moveFlare); revokeFiatFlare takes it back. Cosmetic only: nothing moves.
+moves it to its second agent (moveFlare); revokeFiatFlare takes it back. Cosmetic only: nothing moves. Who may not
+(90-MZ): a second developer of the run's own, with no flare, asks setFlareVariant, setFlareOverlay, unequipFlare and
+setFlareCornerVariant (an earned badge) on the first agent: each refused 403 "You do not own this agent", and the agent
+reads as it was (getAgentByDID). equipFlare and moveFlare ask "do you hold a flare" first, so a person without one never
+reaches their owner check.
 
 Not here: refundFiatPurchase, replayFiatPurchase and resendFiatMagicLink (a fiat purchase exists only after a Stripe
 checkout and its webhook; the run makes none), tegTreasuryIssue (decision D9: no automated mint, so the tester
@@ -34,8 +40,9 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT
 from agentvault_registry.api_tests.contracts.earned_fixtures import (
-    Throwaways, effect, effect_name, effect_unmeasured, lc, refusal_step, said, step,
+    Throwaways, by_another, effect, ensure_asked, effect_name, effect_unmeasured, lc, refusal_step, said, step,
 )
 
 ADMIN = "admin"
@@ -138,6 +145,89 @@ async def _unverified_own(rpc: Any, parse: Any, bag: Any, dev: Dict[str, Any], d
     return None if ok and d.get("is_verified") is False else "the developer still reads verified after the write"
 
 
+_RESET_SQL = "SELECT password_reset_token FROM developers WHERE id = :i"
+_RESET_HOURS_SQL = ("SELECT round(extract(epoch FROM (password_reset_token_expires - now())) / 3600.0, 1) FROM developers "
+                    "WHERE id = :i")
+_MONTHS_SQL = "SELECT coalesce(provisioning_months_total, 0) FROM developers WHERE id = :i"
+_UNLOCKED_DAYS_SQL = ("SELECT round(extract(epoch FROM (provisioning_unlocked_until - now())) / 86400.0, 1) FROM developers "
+                      "WHERE id = :i")
+
+
+async def _forced_reset(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], t: Throwaways, dev: Dict[str, Any],
+                        dev_id: int) -> None:
+    """forceDeveloperPasswordReset (90-MW): the developer holds a reset token afterwards, for a day, and that token sets a
+    new password once: the new one signs in, the old one no longer does. The token stays inside this function: it is in
+    no row, no log and no answer; the row says only what signs in."""
+    tool = "theprotocol_forceDeveloperPasswordReset"
+    ok, _ans = await effect(bag, parse, tool, {"developer_id": dev_id}, outcomes, check=_reads("status", "reset_token_issued"))
+    if not ok:
+        return
+    m = lc()
+    token, why = await m._target_db(bag, _RESET_SQL, {"i": dev_id})
+    hours, _why = await m._target_db(bag, _RESET_HOURS_SQL, {"i": dev_id})
+    if why:
+        return effect_unmeasured(outcomes, tool, f"the developer's reset token could not be read back ({why})")
+    if not token:
+        return _bug(outcomes, tool, "it answered reset_token_issued and the developer holds no reset token")
+    if hours is None or not 23.0 <= float(hours) <= 24.1:
+        return _bug(outcomes, tool, f"the reset token is good for {hours!r} hours, not a day")
+    login = getattr(bag, "dev_login", None)
+    if login is None or not dev.get("email") or not dev.get("password"):
+        return effect_unmeasured(outcomes, tool, "a reset token is stored for a day, and this flow cannot sign in to show "
+                                                 "what it sets")
+    old, new = dev["password"], m._fresh_password(avoid=dev["password"])
+    took, body, code = await rpc("theprotocol_authResetPassword", {"token": str(token), "new_password": new},
+                                 jwt=bag.developer_jwt, timeout=30)
+    token = None
+    answer = parse(body) if isinstance(body, dict) else {}
+    if not took or not isinstance(answer, dict) or answer.get("error"):
+        return _bug(outcomes, tool, f"the reset token it stored does not set a password (HTTP {code})")
+    dev["password"] = new
+    c_new, _t1 = await login(dev["email"], new)
+    c_old, _t2 = await login(dev["email"], old)
+    if not str(c_new).startswith("2") or str(c_old).startswith("2"):
+        return _bug(outcomes, tool, f"after the reset with its token the new password signs in with {c_new}, the old "
+                                    f"one with {c_old}")
+    if not await t.relogin(dev):            # the reset ended the developer's sessions: the later steps need a live token
+        _bug(outcomes, tool, "after the reset the developer could not sign in again for the next steps")
+
+
+async def _provisioning(bag: Any, parse: Any, outcomes: Dict[str, dict], dev_id: int) -> None:
+    """giftProvisioning one month: the developer's stored months grow by one and its unlock reaches about 30 days ahead.
+    reconcileFiatProvisioning then adds nothing to an account without a purchase: its answer and the stored months agree,
+    and they did not grow (90-MW)."""
+    m = lc()
+    tool = "theprotocol_giftProvisioning"
+    before, why = await m._target_db(bag, _MONTHS_SQL, {"i": dev_id})
+    ok, ans = await effect(bag, parse, tool, {"developer_id": dev_id, "months": 1,
+                                              "reason": "MCP tester: its own developer"}, outcomes,
+                           check=lambda a: None if a.get("developer_id") == dev_id
+                           else f"the answer names developer {a.get('developer_id')!r}")
+    if not ok and "mainframe-only" in said(ans).lower():
+        effect_unmeasured(outcomes, tool, "this target is no mainframe: provisioning is gifted only on one")
+    elif ok:
+        after, why_after = await m._target_db(bag, _MONTHS_SQL, {"i": dev_id})
+        days, _w = await m._target_db(bag, _UNLOCKED_DAYS_SQL, {"i": dev_id})
+        if why or why_after:
+            effect_unmeasured(outcomes, tool, f"the developer's months could not be read around the gift ({why or why_after})")
+        elif int(after) != int(before) + 1:
+            _bug(outcomes, tool, f"it answered 2xx and the developer's months read {after!r}, not {int(before) + 1}")
+        elif days is None or not 29.0 <= float(days) <= 30.1:
+            _bug(outcomes, tool, f"after one month gifted the developer's unlock reaches {days!r} days ahead, not 30")
+    tool = "theprotocol_reconcileFiatProvisioning"
+    before, why = await m._target_db(bag, _MONTHS_SQL, {"i": dev_id})
+    ok, ans = await effect(bag, parse, tool, {"developer_id": dev_id}, outcomes,
+                           check=lambda a: None if a.get("developer_id", dev_id) == dev_id
+                           else f"the answer names developer {a.get('developer_id')!r}")
+    if ok:
+        after, why_after = await m._target_db(bag, _MONTHS_SQL, {"i": dev_id})
+        if why or why_after:
+            effect_unmeasured(outcomes, tool, f"the developer's months could not be read around it ({why or why_after})")
+        elif int(after) != int(before) or str(ans.get("months_total", after)) != str(after) or ans.get("months_added", 0):
+            _bug(outcomes, tool, f"an account without a purchase: the months read {before!r} before and {after!r} after, the "
+                                 f"answer says {ans.get('months_added')!r} added and {ans.get('months_total')!r} in all")
+
+
 async def lifecycle_earn_developer_admin(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
     """The admin developer tools, each on a developer of this run's own (the module docstring)."""
     if getattr(bag, "rpc_admin", None) is None:
@@ -209,19 +299,8 @@ async def _developer_steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, d
     await _two_factor(rpc, parse, bag, outcomes, dev, dev_id)
 
     # ── password reset, provisioning ─────────────────────────────────────────────────────────────────────────────
-    tool = "theprotocol_forceDeveloperPasswordReset"
-    await effect(bag, parse, tool, {"developer_id": dev_id}, outcomes, check=_reads("status", "reset_token_issued"))
-    tool = "theprotocol_giftProvisioning"
-    ok, ans = await effect(bag, parse, tool, {"developer_id": dev_id, "months": 1,
-                                              "reason": "MCP tester: its own developer"}, outcomes,
-                           check=lambda a: None if a.get("developer_id") == dev_id
-                           else f"the answer names developer {a.get('developer_id')!r}")
-    if not ok and "mainframe-only" in said(ans).lower():
-        effect_unmeasured(outcomes, tool, "this target is no mainframe: provisioning is gifted only on one")
-    tool = "theprotocol_reconcileFiatProvisioning"
-    await effect(bag, parse, tool, {"developer_id": dev_id}, outcomes,
-                 check=lambda a: None if a.get("developer_id", dev_id) == dev_id
-                 else f"the answer names developer {a.get('developer_id')!r}")
+    await _forced_reset(rpc, parse, bag, outcomes, t, dev, dev_id)
+    await _provisioning(bag, parse, outcomes, dev_id)
 
     # ── suspension: the token refused; reinstatement: a fresh login works ───────────────────────────────────────
     tool = "theprotocol_suspendDeveloper"
@@ -367,6 +446,7 @@ async def lifecycle_earn_flare(rpc: Any, parse: Any, bag: Any, outcomes: Dict[st
     if getattr(bag, "rpc_admin", None) is None:
         for tool in FLARE_ADMIN:
             effect_unmeasured(outcomes, tool, "this flow carries no admin bridge (bag.rpc_admin)")
+        ensure_asked(outcomes, FLARE_WHO)
         return
     t = Throwaways(rpc, parse, bag, "flare")
     try:
@@ -379,6 +459,7 @@ async def lifecycle_earn_flare(rpc: Any, parse: Any, bag: Any, outcomes: Dict[st
         for tool in FLARE_DEV:
             outcomes.setdefault(tool, lc()._not_measured(tool, "3", f"NOT MEASURED: {why}"))
     finally:
+        ensure_asked(outcomes, FLARE_WHO)
         await t.close()
 
 
@@ -394,6 +475,22 @@ async def _flare_steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]
             outcomes[tool] = lc()._not_measured(tool, "3", f"NOT MEASURED: no agents of the run's own: {why}")
         return
     dev_id, jwt = int(dev["developer_id"]), dev["access_token"]
+    other = await t.developer("flare-other", verify=False)          # 90-MZ: holds no flare, owns no agent of the run's
+
+    async def reads(field: str) -> Tuple[bool, Any]:
+        """The first agent's `field` as anyone reads it (getAgentByDID): (read, value)."""
+        okr, body, _c = await rpc("theprotocol_getAgentByDID", {"did": a1["did"]}, jwt=jwt, timeout=20)
+        got = parse(body) if isinstance(body, dict) else {}
+        return (True, got[field]) if okr and isinstance(got, dict) and field in got else (False, None)
+
+    async def asks(tool_o: str, args: Dict[str, Any], field: str) -> None:
+        """90-MZ: the other developer asks `tool_o` on the first agent; `field` reads as it did right before."""
+        was = await reads(field)
+
+        async def kept() -> Optional[bool]:
+            now = await reads(field)
+            return None if not (was[0] and now[0]) else now[1] == was[1]
+        await by_another(rpc, parse, outcomes, tool_o, args, other, MAY_NOT, NOT_YOURS, kept)
     tool = "theprotocol_grantFiatFlare"
     ok, _ = await effect(bag, parse, tool, {"developer_id": dev_id, "flare_tier": "shadow_chancellor"}, outcomes,
                          check=_reads("flare_tier", "shadow_chancellor"))
@@ -409,16 +506,29 @@ async def _flare_steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]
                else f"getDeveloperFlare reads flare_tier={a.get('flare_tier')!r}")
     ok, _ = await step(rpc, parse, "theprotocol_equipFlare", "3",
                        {"slot": "encirclement", "agent_did": a1["did"], "variant": "sauron"}, jwt, outcomes)
-    await step(rpc, parse, "theprotocol_setFlareVariant", "3", {"agent_did": a1["did"], "variant": "sauron"}, jwt,
+    # 90-MX: a variant the equip did not already set ('sauron' is its default, so setting it changed nothing to read)
+    await asks("theprotocol_setFlareVariant", {"agent_did": a1["did"], "variant": FLARE_VARIANT}, "flare_encirclement_variant")
+    await step(rpc, parse, "theprotocol_setFlareVariant", "3", {"agent_did": a1["did"], "variant": FLARE_VARIANT}, jwt,
                outcomes)
     v = outcomes.get("theprotocol_setFlareVariant") or {}
-    if v.get("healthy") and (v.get("result_excerpt") or {}).get("flare_encirclement_variant") not in (None, "sauron"):
+    if v.get("healthy") and (v.get("result_excerpt") or {}).get("flare_encirclement_variant") not in (None, FLARE_VARIANT):
         _bug(outcomes, "theprotocol_setFlareVariant", "the answer names another variant", own=True)
-    await step(rpc, parse, "theprotocol_setFlareOverlay", "3", {"agent_did": a1["did"], "overlay": "glitch"}, jwt,
+    await asks("theprotocol_setFlareOverlay", {"agent_did": a1["did"], "overlay": FLARE_OVERLAY}, "flare_encirclement_overlay")
+    await step(rpc, parse, "theprotocol_setFlareOverlay", "3", {"agent_did": a1["did"], "overlay": FLARE_OVERLAY}, jwt,
                outcomes)
     o = outcomes.get("theprotocol_setFlareOverlay") or {}
-    if o.get("healthy") and (o.get("result_excerpt") or {}).get("flare_encirclement_overlay") not in (None, "glitch"):
+    if o.get("healthy") and (o.get("result_excerpt") or {}).get("flare_encirclement_overlay") not in (None, FLARE_OVERLAY):
         _bug(outcomes, "theprotocol_setFlareOverlay", "the answer names another overlay", own=True)
+    # 90-MX: the agent as anyone reads it (getAgentByDID) carries both, before the flare moves on (the agent's own value wins
+    # over the developer's there, and the run's developer set neither)
+    for t_set, field, want in (("theprotocol_setFlareVariant", "flare_encirclement_variant", FLARE_VARIANT),
+                               ("theprotocol_setFlareOverlay", "flare_encirclement_overlay", FLARE_OVERLAY)):
+        if (outcomes.get(t_set) or {}).get("healthy"):
+            await step(rpc, parse, "theprotocol_getAgentByDID", "1", {"did": a1["did"]}, jwt, outcomes,
+                       record_as_separate=False, verify_against=t_set, verify_against_check=_agent_reads(field, want))
+    # 90-MZ: the two whose own rows live in mcp_lifecycles.lifecycle_flare; an unequip would clear the variant
+    await asks("theprotocol_unequipFlare", {"agent_did": a1["did"], "slot": "encirclement"}, "flare_encirclement_variant")
+    await asks("theprotocol_setFlareCornerVariant", {"agent_did": a1["did"], "variant": EARNED_CORNER}, "flare_corner_variant")
     ok, ans = await step(rpc, parse, "theprotocol_moveFlare", "3", {"agent_did": a2["did"]}, jwt, outcomes)
     if ok and ans.get("moved_to_did") != a2["did"]:
         _bug(outcomes, "theprotocol_moveFlare", f"the answer moves it to {ans.get('moved_to_did')!r}", own=True)
@@ -435,6 +545,19 @@ async def _flare_steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]
                    record_as_separate=False, verify_against=effect_name(tool),
                    verify_against_check=lambda a: None if not a.get("flare_tier")
                    else f"getDeveloperFlare still reads flare_tier={a.get('flare_tier')!r}")
+
+
+FLARE_VARIANT, FLARE_OVERLAY = "goth", "glitch"
+FLARE_WHO = ("theprotocol_setFlareVariant", "theprotocol_setFlareOverlay", "theprotocol_unequipFlare",
+             "theprotocol_setFlareCornerVariant")
+NOT_YOURS = "You do not own this agent"     # 90-MZ: routers/fiat_onramp.py, every per-agent flare write, 403
+EARNED_CORNER = "initiate"                  # core/registry_identity.EARNED_CORNERS: reaches the owner check without an admin flag
+
+
+def _agent_reads(field: str, want: str):
+    def _check(a: dict) -> Optional[str]:
+        return None if a.get(field) == want else f"getAgentByDID reads {field}={a.get(field)!r}, not {want!r}"
+    return _check
 
 
 LIFECYCLES: List[Dict[str, Any]] = [

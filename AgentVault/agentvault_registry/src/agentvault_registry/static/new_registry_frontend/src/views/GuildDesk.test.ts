@@ -22,7 +22,7 @@ const row = (key: string, over: Record<string, any> = {}) => ({
   my_role: 'payer', my_parties: [], test: null, relation: null, dispute: null, hold: { state: 'none' }, ...over })
 const page = (items: any[], over: Record<string, any> = {}) => ({ scope: 'mine', items, next_cursor: null, filters: { applied: {}, not_applied: [] }, served: { tests: false }, ...over })
 const refusal = (status: number, detail: string) => Object.assign(new Error(detail), { response: { status, data: { detail } } })
-const mountIt = () => mount(GuildDesk, { global: { stubs: { Icon: true, WorkDetail: { props: ['item'], template: '<div data-testid="stub-detail" />' }, ContractPane: { props: ['id'], template: '<div data-testid="stub-contract-pane">{{ id }}</div>' }, TemplatesTab: { emits: ['minted'], template: '<div data-testid="stub-templates" @click="$emit(\'minted\', { id: \'ctr_9\' })" />' }, ContractsDesk: { template: '<div data-testid="stub-contracts-desk" />' }, ContractForm: { template: '<div data-testid="stub-contract-form" />' }, OpenOffers: { template: '<div data-testid="stub-open-offers" />' }, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } } } })
+const mountIt = () => mount(GuildDesk, { global: { stubs: { Icon: true, WaitingBids: { name: 'WaitingBids', props: ['tick'], template: '<div />' }, WorkDetail: { props: ['item'], emits: ['acted'], template: '<div data-testid="stub-detail" />' }, ContractPane: { props: ['id'], template: '<div data-testid="stub-contract-pane">{{ id }}</div>' }, TemplatesTab: { emits: ['minted'], template: '<div data-testid="stub-templates" @click="$emit(\'minted\', { id: \'ctr_9\' })" />' }, ContractsDesk: { template: '<div data-testid="stub-contracts-desk" />' }, ContractForm: { template: '<div data-testid="stub-contract-form" />' }, OpenOffers: { template: '<div data-testid="stub-open-offers" />' }, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } } } })
 const tid = (w: any, id: string) => w.find(`[data-testid="${id}"]`)
 
 describe('the work desk', () => {
@@ -81,6 +81,33 @@ describe('the work desk', () => {
     expect(tid(w, 'stub-detail').exists()).toBe(false)
   })
 
+  it("hands the waiting bids each of its polls (90-GD)", async () => {
+    h.route = reactive({ name: 'guild-tab', params: { tab: 'my-work' }, query: {}, hash: '' })
+    const w = mountIt(); await flushPromises()
+    const tick = () => (w.findComponent({ name: 'WaitingBids' }) as any).props('tick')
+    const before = tick()
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(tick()).toBe(before + 1)
+  })
+
+  it("reads the list again after an act in the pane (90-GD)", async () => {
+    const w = mountIt(); await flushPromises()
+    await tid(w, 'wd-row-gwo_2').trigger('click'); await flushPromises()
+    const before = h.list.mock.calls.length
+    ;(w.findComponent('[data-testid="stub-detail"]') as any).vm.$emit('acted')
+    await flushPromises()
+    expect(h.list.mock.calls.length).toBe(before + 1)
+  })
+
+  it("puts the waiting bids above \"My work\" and on no other tab (90-GD)", async () => {
+    const w = mountIt(); await flushPromises()
+    expect(w.findComponent({ name: 'WaitingBids' }).exists()).toBe(false)
+    h.route = reactive({ name: 'guild-tab', params: { tab: 'my-work' }, query: {}, hash: '' })
+    const mine = mountIt(); await flushPromises()
+    expect(mine.findComponent({ name: 'WaitingBids' }).exists()).toBe(true)
+  })
+
   it('pages by the cursor the read gave', async () => {
     h.list = vi.fn().mockResolvedValueOnce(page([row('gwo_1')], { next_cursor: 'c1' })).mockResolvedValueOnce(page([row('gwo_3')]))
     const w = mountIt(); await flushPromises()
@@ -114,6 +141,16 @@ describe('the work desk', () => {
     expect(h.replace).toHaveBeenCalledWith(expect.objectContaining({ params: { tab: 'contracts' }, query: { item: 'ctr_9' } }))
   })
 
+  it("asks for no work item on the Contracts tab, whose address names a contract that the tab's own pane reads", async () => {
+    h.route = reactive({ name: 'guild-tab', params: { tab: 'contracts' }, query: { item: 'contract:ctr_9' } as Record<string, any>, hash: '' })
+    h.one = vi.fn(async () => ({ item: row('ctr_9', { kind: 'contract', order_id: null, contract_id: 'ctr_9' }) }))
+    mountIt(); await flushPromises()
+    expect(h.one).not.toHaveBeenCalled()
+    h.route.params = { tab: 'my-orders' }                                        // only the tab changes: "My work" asks for it
+    await flushPromises()
+    expect(h.one).toHaveBeenCalledWith('contract:ctr_9')
+  })
+
   it("prints a row's amount as the console prints money, never the server's decimal string (V0677 77-W4)", async () => {
     h.route = reactive({ name: 'guild-tab', params: { tab: 'my-orders' }, query: {} as Record<string, any>, hash: '' })
     h.list = vi.fn(async () => ({ items: [{ ...row('ctr_a'), kind: 'contract', amount: '1234.50000', currency: 'ECU' }, { ...row('ctr_b'), kind: 'contract', amount: '0', currency: 'ECU' }],
@@ -134,17 +171,16 @@ describe('the work desk', () => {
     expect(tid(w, 'wd-tab-all').exists()).toBe(true)
   })
 
-  // V0678 (the console proof's group A): the desk's Board tab offers Post a task, the board's own form (GuildHome renders the board for
-  // ?post=1 at any width); the guild tour anchors on it
-  it('the Board tab offers Post a task, the board\'s own form; the other tabs do not', async () => {
-    h.route = reactive({ name: 'guild', params: {}, query: {} as Record<string, any>, hash: '' })
-    let w = mountIt(); await flushPromises()
-    const door = tid(w, 'wd-post')
-    expect(door.exists()).toBe(true)
-    expect(door.attributes('data-tour')).toBe('guild-post')
-    expect(JSON.parse(door.attributes('data-to') || '{}')).toEqual({ name: 'guild', query: { post: '1' } })
-    h.route = reactive({ name: 'guild-tab', params: { tab: 'my-orders' }, query: {} as Record<string, any>, hash: '' })
-    w = mountIt(); await flushPromises()
-    expect(tid(w, 'wd-post').exists()).toBe(false)
+  // V0678 (the console proof's group A): the desk offers Post a task and the guild tour anchors on it. 90-GW: it is a page of the desk, offered
+  // to whoever is signed in on every tab; the tabs that are pages hold no list
+  it('offers Post a task, the page, on every tab', async () => {
+    for (const route of [{ name: 'guild', params: {} }, { name: 'guild-tab', params: { tab: 'my-orders' } }]) {
+      h.route = reactive({ ...route, query: {} as Record<string, any>, hash: '' })
+      const w = mountIt(); await flushPromises()
+      const door = tid(w, 'wd-post')
+      expect(door.exists(), route.name).toBe(true)
+      expect(door.attributes('data-tour')).toBe('guild-post')
+      expect(JSON.parse(door.attributes('data-to') || '{}')).toEqual({ name: 'guild', query: { view: 'post' } })
+    }
   })
 })

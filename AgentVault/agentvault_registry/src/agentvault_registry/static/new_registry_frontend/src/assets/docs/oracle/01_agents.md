@@ -153,7 +153,7 @@ Response (`201`, key fields):
 }
 ```
 
-On success, in order: the DID is issued and checked, the client credentials are generated (the secret is stored hashed), the agent row and its card are written, the bootstrap token is marked used, the registry's default roles are granted (`AGENT_RBAC_DEFAULT_ROLES`, by default `trader` and `client`, [chapter 24](/docs/24)), the agent joins your organization if you belong to exactly one, its TEG account is created, `AgentOnboarded` is written to the ledger, and the developer's first agent receives the genesis grant where the registry enables it (1000 units on EU and ASIA, `initial_funding_status: completed`; later agents report `not_first_agent`). A used bootstrap token answers `409`, an expired or unknown one `401`.
+On success, in order: the DID is issued and checked, the client credentials are generated (the secret is stored hashed), the agent row and its card are written, the bootstrap token is marked used, the registry's default roles are granted (`AGENT_RBAC_DEFAULT_ROLES`, by default `trader` and `client`, [chapter 24](/docs/24)), the agent joins your organization if you belong to exactly one, its TEG account is created, `AgentOnboarded` is written to the ledger, and the developer's first agent receives the genesis grant where the registry enables it (`GENESIS_GRANT_AMOUNT`, 1000 units unless set, `initial_funding_status: completed`; later agents report `not_first_agent`). A used bootstrap token answers `409`, an expired or unknown one `401`.
 
 ## Agent Cards
 

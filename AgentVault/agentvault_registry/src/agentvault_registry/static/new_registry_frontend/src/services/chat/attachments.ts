@@ -52,6 +52,10 @@ export function mimeOf(f: Pick<FileLike, 'name' | 'type'>): string {
  *  the same two tables, so the chooser and the rules cannot disagree. It is a convenience only: the staging judges again. */
 export const ACCEPT = [...Object.keys(EXT_MIME).map((e) => `.${e}`), ...Object.keys(MIME_KIND)].join(',')
 
+/** V0690 90-CT (C19): the chooser of a support thread, which takes pictures only: the picture rows of the same tables. */
+export const PICTURE_ACCEPT = [...Object.entries(EXT_MIME).filter(([, m]) => MIME_KIND[m] === 'image').map(([e]) => `.${e}`),
+  ...Object.keys(MIME_KIND).filter((m) => MIME_KIND[m] === 'image')].join(',')
+
 export type Refusal = 'empty' | 'too_big' | 'type' | 'too_many'
 export type Verdict = { ok: true; mime: string; kind: FileKind } | { ok: false; reason: Refusal }
 

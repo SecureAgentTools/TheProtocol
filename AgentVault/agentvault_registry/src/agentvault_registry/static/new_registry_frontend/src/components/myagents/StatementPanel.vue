@@ -175,6 +175,7 @@
             <span class="st-cell st-cell--time" :title="formatAbs(tx.timestamp)">{{ timeAgo(tx.timestamp) }}</span>
             <span class="st-cell st-cell--type">
               <span class="st-type-pill" :class="typeChipClass(tx)" :title="typeLabel(tx)">{{ typeLabel(tx) }}</span>
+              <span v-if="!counts(tx)" class="st-type-pill" :class="stateClass(tx)" :data-testid="`st-state-${tx.transaction_id}`">{{ stateLabel(tx) }}</span>
             </span>
             <span class="st-cell st-cell--party" :title="counterparty(tx)">{{ shortDid(counterparty(tx)) }}</span>
             <span class="st-cell st-cell--amount" :class="amountClass(tx)">
@@ -472,7 +473,22 @@ const chartRangeLabel = computed(() => {
 
 // ── Helpers ───────────────────────────────────────────────────────
 
+/** 90-HL: only a completed row moved anything. A failed or a waiting one is listed, says which it is, and counts
+ *  nowhere: not in the sum, the running balance or the chart. */
+function counts(tx: TEGTransaction): boolean {
+  return (tx.status || 'completed').toLowerCase() === 'completed'
+}
+function stateLabel(tx: TEGTransaction): string {
+  const st = (tx.status || '').toLowerCase()
+  if (st === 'failed') return t('statement.stateFailed')
+  if (st === 'pending') return t('statement.stateWaiting')
+  return st
+}
+function stateClass(tx: TEGTransaction): string {
+  return (tx.status || '').toLowerCase() === 'failed' ? 'st-type-pill--soft' : 'st-type-pill--muted'
+}
 function signedAmount(tx: TEGTransaction): number {
+  if (!counts(tx)) return 0
   const a = Number(tx.amount || 0)
   const f = Number(tx.fee_amount || 0)
   if (tx.sender_agent_id === props.agentDid) return -(a + f)  // outgoing: amount + fee
@@ -480,7 +496,7 @@ function signedAmount(tx: TEGTransaction): number {
 }
 
 function amountValue(tx: TEGTransaction): number {
-  return Math.abs(signedAmount(tx))
+  return counts(tx) ? Math.abs(signedAmount(tx)) : Number(tx.amount || 0)
 }
 function amountSign(tx: TEGTransaction): string {
   return signedAmount(tx) > 0 ? '+' : signedAmount(tx) < 0 ? '−' : ''
@@ -489,7 +505,7 @@ function amountClass(tx: TEGTransaction): string {
   const s = signedAmount(tx)
   if (s > 0) return 'st-amount--in'
   if (s < 0) return 'st-amount--out'
-  return ''
+  return counts(tx) ? '' : 'st-amount--none'
 }
 function counterparty(tx: TEGTransaction): string {
   if (tx.sender_agent_id === props.agentDid) return tx.receiver_agent_id || '—'
@@ -960,10 +976,11 @@ function exportCsv() {
 .st-cell--time { color: var(--nc-text-muted); font-size: 0.65rem; }
 /* §TWOAGENT V0441: a long ledger type (reward_fund_guild_refund) spilled out of its 95px track over the counterparty;
    the cell clips and the pill ellipsizes, its full name in the title. */
-.st-cell--type { min-width: 0; overflow: hidden; }
+.st-cell--type { min-width: 0; overflow: hidden; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .st-cell--amount, .st-cell--fee, .st-cell--bal { text-align: right; font-weight: 600; }
 .st-amount--in  { color: var(--nc-success); }
 .st-amount--out { color: var(--nc-danger); }
+.st-amount--none { color: var(--nc-text-muted); }      /* 90-HL: a failed or waiting row's amount counts nowhere */
 .st-cell--bal { color: rgba(255, 255, 255, 0.7); }
 .st-cell--id {
   display: flex;

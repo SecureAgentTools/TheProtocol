@@ -214,11 +214,11 @@ async def resolve_peer_operator_did(
         prefix = "cloud" if getattr(app, "cloud_hosted", False) or getattr(app, "cloud_stack_dir", None) else "operator"
         return f"did:theprotocol:{prefix}:{operator_name}"
 
-    # Path 2: via FederationLicense.operator_name
+    # Path 2: via FederationLicense.operator_name. An operator licensed again has two rows or more: the newest names it
     lic_result = await db.execute(
         select(models.FederationLicense).where(
             models.FederationLicense.operator_name == peer_registry.name
-        )
+        ).order_by(models.FederationLicense.issued_at.desc(), models.FederationLicense.id.desc()).limit(1)
     )
     lic = lic_result.scalar_one_or_none()
     if lic is not None:

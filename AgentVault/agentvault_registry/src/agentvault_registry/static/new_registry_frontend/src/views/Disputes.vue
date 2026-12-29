@@ -225,7 +225,7 @@
     </div>
 
     <!-- ── File Dispute Modal ───────────────────────────────────────────────── -->
-    <FileDisputeModal v-model="showFileModal" @filed="refresh" />
+    <FileDisputeModal v-model="showFileModal" :against="fileAgainst" @filed="refresh" />
 
     <!-- ── Detail Modal ────────────────────────────────────────────────────── -->
     <Teleport to="body">
@@ -574,7 +574,7 @@ import { evidenceRoute, type EvidenceRoute } from '@/services/disputes/evidenceA
 import { PIECES_PER_SIDE, isOpen, mySides, piecesBy, waitsForYou, webLink } from '@/services/disputes/sides'
 import { ACCEPT, classify, humanSize } from '@/services/chat/attachments'
 import type { Evidence } from '@/services/api/disputes'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import { safeExternalUrl } from '@/utils/safeUrl'
 import '@/components/disputes/tp-disputes-modals.css'
@@ -596,6 +596,19 @@ const route            = useRoute()
 type Figure = 'waiting' | 'open' | 'decided' | 'all'
 const figure           = ref<Figure>('all')
 const showFileModal    = ref(false)
+// V0690 90-RM (C12): /dispute in a thread lands here with the other side in the address. The filing form opens with that agent
+// named and the address is cleaned, so that a reload opens nothing; the File button's own form stays empty.
+const router = useRouter()
+const fileAgainst = ref('')
+watch(() => route?.query?.against, (against) => {
+  if (!against) return
+  fileAgainst.value = String(against)
+  showFileModal.value = true
+  const query = { ...route.query }
+  delete query.against
+  router?.replace({ query }).catch(() => {})
+}, { immediate: true })
+watch(showFileModal, (open) => { if (!open) fileAgainst.value = '' })
 const showDetail       = ref(false)
 const showEvidenceModal = ref(false)
 const showRulingModal  = ref(false)

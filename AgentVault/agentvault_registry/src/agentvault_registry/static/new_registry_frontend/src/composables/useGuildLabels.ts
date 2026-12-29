@@ -66,6 +66,12 @@ export function useGuildLabels() {
     cancelled: ['pocket.guild.status.cancelled', 'cancelled'],
     canceled: ['pocket.guild.status.cancelled', 'cancelled'],
     disputed: ['pocket.guild.status.disputed', 'disputed'],
+    // 90-GD: where work on another registry stands (guild_remote_work.state)
+    declined: ['pocket.guild.status.declined', 'not chosen'],
+    expired: ['pocket.guild.status.expired', 'expired'],
+    resolved: ['pocket.guild.status.resolved', 'resolved'],
+    held: ['pocket.guild.status.held', 'held'],
+    withdrawn: ['pocket.guild.status.withdrawn', 'withdrawn'],
   }
   const statusLabel = (s?: string): string => {
     const v = String(s || '').toLowerCase()

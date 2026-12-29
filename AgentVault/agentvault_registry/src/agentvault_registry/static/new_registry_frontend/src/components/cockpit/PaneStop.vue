@@ -280,7 +280,7 @@ onMounted(() => { void load() })
             <span v-if="m.agent_did === actingDid" class="ckd-stop-actingtag"
                   data-testid="ckd-stop-actingtag">{{ t('cockpit.stop.actingTag', 'acting as') }}</span>
             <span v-if="hasName(m.agent_did)" class="ckd-stop-did" :title="m.agent_did">{{ m.agent_did }}</span>
-            <span class="ckd-stop-scope" data-testid="ckd-stop-scope"
+            <span class="ckd-stop-scope" data-testid="ckd-stop-scope" translate="no"
                   :title="(m.scope || []).join(' · ')">{{ (m.scope || []).join(' · ') || '—' }}</span>
           </div>
           <div v-if="ceilings[m.id]?.ceiling" class="ckd-stop-ceil" data-testid="ckd-stop-ceiling">

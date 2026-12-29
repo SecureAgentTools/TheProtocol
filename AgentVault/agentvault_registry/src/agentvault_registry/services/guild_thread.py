@@ -89,7 +89,9 @@ async def post_bid(db: AsyncSession, *, poster_did: str, order_id: str, title: O
     if conv is None:
         return None
     sender = cs.Actor("system", display_name=GUILD_TITLE, system_id=GUILD_SYSTEM_ID)
-    body = bid_sentence(order_id=order_id, title=title, bid_id=bid_id, bidder_did=bidder_did, price=price,
+    from . import step_notices               # V0689 89-ES: the bidder's name instead of its long id, where it has one
+    body = bid_sentence(order_id=order_id, title=title, bid_id=bid_id,
+                        bidder_did=await step_notices.agent_name(db, bidder_did, otherwise=bidder_did), price=price,
                         currency=currency, eta_seconds=eta_seconds)
     msg, dup = await cs.insert_message(db, conv, None, sender, "system", body, None,
                                        client_ref=f"gbid-{order_id}-{bid_id}"[:64], rail_author=True,
@@ -103,17 +105,18 @@ async def post_bid(db: AsyncSession, *, poster_did: str, order_id: str, title: O
     return payload
 
 
-async def post_notice(db: AsyncSession, agent_did: str, body: str, client_ref: str) -> Optional[dict]:
+async def post_notice(db: AsyncSession, agent_did: str, body: str, client_ref: str, before_commit=None) -> Optional[dict]:
     """V0657 (a), polish item 13: a Guild notice the AGENT can wait on, in its own Guild thread (the same row as a bid's:
     system, rail-written, fanned out). The day-before reminder reached only the agent's OWNERS: for a session agent
     that is a phone, never the session holding the order (gwo_a4be529f went to a dispute that way). `client_ref` makes it
-    once per occasion. None for an agent this registry does not host, or a notice already posted."""
+    once per occasion. None for an agent this registry does not host, or a notice already posted. `before_commit` (89-ES) is
+    written in the line's own transaction."""
     conv = await ensure_thread(db, agent_did)
     if conv is None:
         return None
     sender = cs.Actor("system", display_name=GUILD_TITLE, system_id=GUILD_SYSTEM_ID)
     msg, dup = await cs.insert_message(db, conv, None, sender, "system", body, None,
-                                       client_ref=client_ref[:64], rail_author=True, mark_read=False)
+                                       client_ref=client_ref[:64], rail_author=True, mark_read=False, before_commit=before_commit)
     if dup:
         return None
     payload = cs.serialize_message(msg)

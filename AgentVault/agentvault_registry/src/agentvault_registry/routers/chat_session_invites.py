@@ -22,8 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
 from agentvault_registry.database import get_db
-from agentvault_registry.security import (get_current_agent, get_current_developer, presented_api_key_id,
-                                          presented_api_key_scopes, verify_agent_token)
+from agentvault_registry.security import came_by_api_key, get_current_agent, get_current_developer, verify_agent_token
 from agentvault_registry.services import chat_service as cs
 from agentvault_registry.services import chat_session_invites as svc
 
@@ -87,7 +86,7 @@ async def issue_invite(body: InviteIn, developer: models.Developer = Depends(get
     """The agent's owner, signed in, names the agent, its role and the rooms (only rooms whose own rule seats the agent: its organization's
     room, a guest seat or a room it has joined). Answers the invite, shown once, and when it expires (15 minutes). The invite carries no
     credential; the agent redeems it once with its own token."""
-    if presented_api_key_id() is not None or presented_api_key_scopes() is not None:
+    if came_by_api_key():
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail=KEY_REFUSED)
     try:
         return await svc.issue(db, developer, agent_did=body.agent_did, role=body.role, rooms=body.rooms)

@@ -27,6 +27,10 @@ export interface Part {
   submitted_at?: string | null
   released_at?: string | null
   on_hold?: boolean | null
+  /** 90-HA: the number of the delivery that stands, and until when a failed test leaves the part open */
+  delivery?: number | null
+  again_until?: string | null
+  earlier_deliveries?: Array<{ number: number; submitted_at?: string | null; deliverable?: Record<string, any> | null }>
   /** releasing, and the units have left: the record follows */
   paid_out?: boolean | null
   terms?: Record<string, any> | null
@@ -76,7 +80,7 @@ export interface Phrase { key: string; fallback: string; params?: Record<string,
 export type ActKind = 'send' | 'delete_draft' | 'withdraw' | 'accept' | 'take' | 'ask_terms' | 'refuse' | 'hand_in' | 'release' | 'reject'
   | 'cancel' | 'dispute' | 'add_evidence' | 'see_dispute' | 'offer_again' | 'act_as'
 
-export interface Button extends Phrase { act: ActKind; style: 'primary' | 'neutral' | 'outline' | 'danger' | 'link'; seq?: number; did?: string }
+export interface Button extends Phrase { act: ActKind; style: 'primary' | 'neutral' | 'outline' | 'danger' | 'link'; seq?: number; did?: string; delivery?: number }
 
 export type Shape = 'diamond' | 'half' | 'three_quarters' | 'full' | 'triangle' | 'square' | 'dashed'
 export type Tone = 'accent' | 'grey' | 'orange' | 'red'
@@ -232,6 +236,7 @@ export function nextOf(c: ContractLike, v: Viewer, f: Formats, now: number = Dat
     note: null,
   }
   const older = !!c.replica && !parts
+  let failedTest: Phrase | null = null   // 90-HA: said to the payer and to a bystander while a failed test leaves the part open
   const openSide: Side = side ?? (state === 'open_offer' ? 'work' : null)
   // a contract of another agent of the reader is read as that agent's, and its acts wait for the switch
   const actable = !other
@@ -313,7 +318,18 @@ export function nextOf(c: ContractLike, v: Viewer, f: Formats, now: number = Dat
       out.label = n > 1 ? p('contracts.label.partHandedIn', 'Part {i} of {n} handed in', { i, n }) : WORDS.handed_in
       out.when = part.submitted_at ? p('contracts.when.since', 'since {date}', { date: dayOrClock(part.submitted_at, f, now) }) : null
       const rest = Math.max(0, Math.round((money.held - num(part.amount)) * 1e8) / 1e8)
-      if (side === 'work') {
+      // 90-HA: a failed test leaves the part open for another delivery until then; release and reject name the one that stands
+      const open = !!part.again_until && Date.parse(part.again_until) > now
+      const stands = part.delivery ?? undefined
+      if (open && side === 'work') {
+        out.label = p('contracts.label.yourTurn', 'Your turn')
+        out.tone = 'orange'
+        out.when = p('contracts.when.againUntil', 'again until {date}', { date: dayOrClock(part.again_until!, f, now) })
+        out.lines = [p('contracts.next.againMine', 'The test failed on **{part}**. Hand it in again by {date}, {time}.', { part: part.title, date: f.day(part.again_until!), time: f.clock(part.again_until!) })]
+        out.buttons = [b('hand_in', 'primary', 'contracts.act.handInAgain', 'Hand part {k} in again', { params: { k: part.seq }, seq: part.seq, delivery: (part.delivery || 1) + 1 }),
+          b('cancel', 'danger', 'contracts.act.cancel', 'Cancel the contract')]
+        out.links = [b('dispute', 'link', 'contracts.act.openDispute', 'Open a dispute')]
+      } else if (side === 'work') {
         out.lines = [p('contracts.next.theyLook', '{name} looks at **{part}**. When they release it, {sum} come to you.', { name: who, part: part.title, sum: sum(part.amount) })]
         const further = nextPending(parts)
         out.buttons = [...(further ? [b('hand_in', 'neutral', 'contracts.act.handIn', 'Hand in part {k}', { params: { k: further.seq }, seq: further.seq })] : []),
@@ -321,12 +337,14 @@ export function nextOf(c: ContractLike, v: Viewer, f: Formats, now: number = Dat
         out.links = [b('dispute', 'link', 'contracts.act.openDispute', 'Open a dispute')]
       } else {
         out.tone = side === 'pay' ? 'accent' : 'grey'
-        out.lines = [rest > 0
+        // while the part is open again the failed test is all there is to say (DESIGN_91CH section 10)
+        if (open) failedTest = p('contracts.next.againTheirs', 'The test failed on **{part}**. {name} can hand in again until {date}, {time}.', { part: part.title, name: side === 'pay' ? who : partyName(c.parties?.provider), date: f.day(part.again_until!), time: f.clock(part.again_until!) })
+        out.lines = [failedTest ?? (rest > 0
           ? p('contracts.next.checkIt', '{name} handed in **{part}**. If it is right, release it: {sum} go out, {rest} stay held.', { name: who, part: part.title, sum: sum(part.amount), rest: sum(rest) })
-          : p('contracts.next.checkLast', '{name} handed in **{part}**. If it is right, release it: {sum} go out, and nothing stays held.', { name: who, part: part.title, sum: sum(part.amount) })]
+          : p('contracts.next.checkLast', '{name} handed in **{part}**. If it is right, release it: {sum} go out, and nothing stays held.', { name: who, part: part.title, sum: sum(part.amount) }))]
         if (side === 'pay') {
-          out.buttons = [b('release', 'primary', 'contracts.act.release', 'Release {sum}', { params: { sum: sum(part.amount) }, seq: part.seq }),
-            b('reject', 'danger', 'contracts.act.reject', 'Reject', { seq: part.seq })]
+          out.buttons = [b('release', open ? 'neutral' : 'primary', 'contracts.act.release', 'Release {sum}', { params: { sum: sum(part.amount) }, seq: part.seq, delivery: stands }),
+            b('reject', 'danger', 'contracts.act.reject', 'Reject', { seq: part.seq, delivery: stands })]
         }
       }
       break
@@ -439,7 +457,7 @@ export function nextOf(c: ContractLike, v: Viewer, f: Formats, now: number = Dat
   if (side === null && state !== 'open_offer') {
     out.tone = state === 'disputed' ? 'red' : 'grey'
     out.label = WORDS[state]
-    out.lines = [p('contracts.next.observer', '{payer} pays, {provider} does the work.', { payer: partyName(c.parties?.payer), provider: partyName(c.parties?.provider) })]
+    out.lines = [failedTest ?? p('contracts.next.observer', '{payer} pays, {provider} does the work.', { payer: partyName(c.parties?.payer), provider: partyName(c.parties?.provider) })]
     out.buttons = out.buttons.filter((x) => x.act === 'see_dispute')
     out.links = []
   }

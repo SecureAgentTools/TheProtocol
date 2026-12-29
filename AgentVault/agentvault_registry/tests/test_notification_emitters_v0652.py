@@ -119,6 +119,12 @@ def test_guild_owners_are_told_once_each(monkeypatch):
     run(go())
     assert calls == [("guild.bid_declined", ["did:a", "did:b"], "/ui/#/guild")]
 
+    async def of_an_order():                                     # V0689 89-ES: a notice about an order opens that order
+        guild._notify_owners("guild.bid_declined", ["did:a"], "t", "m", oid="gwo_1")
+        await asyncio.sleep(0)
+    run(of_an_order())
+    assert calls[-1] == ("guild.bid_declined", ["did:a"], "/ui/#/guild/orders/gwo_1")
+
 
 def test_the_losing_bids_hear_it_after_the_award_claim():
     from agentvault_registry.routers import guild

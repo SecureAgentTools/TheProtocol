@@ -145,6 +145,9 @@ async def notify_not_heard(db: Any, redis: Any, now: _dt.datetime, notify=None) 
             continue
         if not first:
             continue
+        from ..background_tasks.push_notify import durable_claim      # 90-NF: kept by the registry, past a restart of the cache
+        if await durable_claim(mark_key(s["seat_id"], s["heard_at"]), MARK_TTL_S) is False:
+            continue
         name = names.get(s["agent_did"]) or f"agent …{s['agent_did'][-8:]}"
         room = s["title"] or "a room"
         await notify(

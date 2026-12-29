@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import func, select, text as sa_text
+from sqlalchemy import func, or_, select, text as sa_text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -65,6 +65,7 @@ logger = logging.getLogger(__name__)
 # V0659 (g): the first retry after 1 s (a peer's restart, a dropped keep-alive), then the old ladder
 BACKOFF_SECONDS = (1, 5, 30, 120, 600, 1800, 3600)
 MAX_ATTEMPTS = 12          # ~about a day of trying, then it waits for a human
+ERASE_RETRY_DAYS = 90      # 90-ER: an erase goes on once a day after MAX_ATTEMPTS, this long
 # V0671 71-RM3 (L-O4's finding F): the statuses a far side's own app answers and will answer again to the same envelope (a bad request, no such account
 # or thread there, gone, too large, unprocessable). Named HERE and nowhere else; a delivery refused with one of them, as the peer's own JSON answer, is set
 # aside at once with its reason instead of backing off to the hour step and holding every later row of its thread behind it. Anything else (a 403 a peer may
@@ -378,8 +379,9 @@ async def participant_wire(db: AsyncSession, conv: Conversation) -> List[dict]:
             key = remote_key(await local_wire_id(db, "developer", p.developer_id), base)
         else:
             key = remote_key(p.agent_did, base)
-        seat = {"ptype": "remote", "key": key, "state": p.state, "role": getattr(p, "role", None),
-                "name": names.get(cs.part_key(p))}
+        # V0690 90-RM: a veiled seat travels as any invitation that waits
+        state, role = ("pending", "invited") if getattr(p, "veiled", False) else (p.state, getattr(p, "role", None))
+        seat = {"ptype": "remote", "key": key, "state": state, "role": role, "name": names.get(cs.part_key(p))}
         if p.ptype == "developer" and mine.get(int(p.developer_id)):
             seat["identity"] = mine[int(p.developer_id)]
         out.append(seat)
@@ -577,6 +579,11 @@ async def enqueue_delivery(db: AsyncSession, conv: Conversation, msg: ChatMessag
     _kind, line, _card = copy_shape(msg.kind, msg.card, as_line, host_label=host_label())
     if line is not None:
         payload["message"].update(kind="text", body=line, card=None)
+    if msg.reply_to:       # 90-KL: the line this one answers, by this host's number: a copy finds its own line by it
+        answered = (await db.execute(select(ChatMessage.seq).where(
+            ChatMessage.id == msg.reply_to, ChatMessage.conversation_id == conv.id))).scalar()
+        if answered:
+            payload["message"]["reply_to_seq"] = int(answered)
     n = 0
     for base in sorted(targets):
         db.add(ChatFederationOutbox(
@@ -844,6 +851,16 @@ async def deliver_one(row: ChatFederationOutbox, db: AsyncSession) -> Tuple[bool
     return await _post_envelope(target, kwargs, headers, row.payload)
 
 
+# 90-ER: a queued delivery that is an erase, or the take-back made out of one: it goes on after MAX_ATTEMPTS
+ERASE_SQL = "(coalesce(payload->'event'->>'type', '') = 'erase' OR coalesce(payload->'event'->>'was', '') = 'erase')"
+
+
+def erase_row():
+    """ERASE_SQL for a query built from the table's columns."""
+    return func.coalesce(or_(ChatFederationOutbox.payload["event"]["type"].as_string() == "erase",
+                             ChatFederationOutbox.payload["event"]["was"].as_string() == "erase"), False)
+
+
 def _due_conditions() -> list:
     """A row is due: not delivered, its time come, attempts left, and no earlier row of its thread to the same peer
     backing off (it waits for that one, so the peer never receives the thread out of order). The drain and the
@@ -858,8 +875,10 @@ def _due_conditions() -> list:
         max_attempts=MAX_ATTEMPTS)
     # V0664 (gwo_efdd53bd198423a5ec2b742d; session-watch, room seq 3636): an admin's dropped row is never due, and a
     # dropped head releases its thread (the held subquery above skips it too)
+    # 90-ER: an erase is tried past the limit, once a day (drain_outbox sets its next time)
     return [ChatFederationOutbox.delivered_at.is_(None), ChatFederationOutbox.dropped_at.is_(None),
-            ChatFederationOutbox.next_attempt_at <= sa_text("now()"), ChatFederationOutbox.attempts < MAX_ATTEMPTS, held]
+            ChatFederationOutbox.next_attempt_at <= sa_text("now()"),
+            or_(ChatFederationOutbox.attempts < MAX_ATTEMPTS, erase_row()), held]
 
 
 def _due_batch(limit: int):
@@ -893,9 +912,25 @@ async def _deliver_peer(target: Optional[Tuple[str, Dict[str, Any], Dict[str, st
         else:
             okd, detail = await _post_envelope(target[0], target[1], target[2], row.payload)
         out.append((row, okd, detail))
-        if not okd and not permanent_refusal(detail):
+        if not okd and not permanent_refusal(detail) and int(row.attempts or 0) < MAX_ATTEMPTS:     # past the limit: a daily erase, which holds nothing
             stopped.add(row.conversation_id)         # V0671 71-RM3: a permanent refusal is set aside, so the rows after it go on in this pass
     return out
+
+
+def _erase_as_take_back(payload: Any, detail: Any) -> Optional[dict]:
+    from agentvault_registry.services.chat_erase import taken_back_instead
+    return taken_back_instead(payload, detail)
+
+
+def _nothing_to_take_back(payload: Any, detail: Any) -> Optional[dict]:
+    from agentvault_registry.services.chat_erase import nothing_to_take_back
+    return nothing_to_take_back(payload, detail)
+
+
+def _keeps_trying(row: ChatFederationOutbox) -> bool:
+    """90-ER: an erase does not give up after MAX_ATTEMPTS: once a day, for ERASE_RETRY_DAYS (a network may sleep for days)."""
+    from agentvault_registry.services.chat_erase import carries_erase
+    return carries_erase(row.payload)
 
 
 async def drain_outbox(db: AsyncSession, limit: int = OUTBOX_BATCH) -> dict:
@@ -929,6 +964,17 @@ async def drain_outbox(db: AsyncSession, limit: int = OUTBOX_BATCH) -> dict:
             row.delivered_at = now
             row.last_error = None
             delivered += 1
+        elif (done := _nothing_to_take_back(row.payload, detail)) is not None:
+            row.payload = done
+            row.delivered_at = now
+            row.last_error = None
+            delivered += 1
+        elif (instead := _erase_as_take_back(row.payload, detail)) is not None:
+            # 90-ER: that registry knows no `erase`: the same row goes again as a take-back, and the mark says so
+            row.payload = instead
+            row.next_attempt_at = now
+            row.last_error = detail
+            failed += 1
         elif permanent_refusal(detail):
             # V0671 71-RM3: set aside in the visible dead state the delivery panel's drop already is (dropped_at, a reason, nobody as the dropper); the thread's
             # later rows no longer wait for it. The message stays on the host, and so does this row.
@@ -938,6 +984,18 @@ async def drain_outbox(db: AsyncSession, limit: int = OUTBOX_BATCH) -> dict:
             row.last_error = detail
             dead += 1
             logger.warning("[CHATFED] delivery %s seq %s to %s refused for good, set aside: %s", row.conversation_id, row.seq, row.peer_base_url, str(detail)[:160])
+        elif row.attempts >= MAX_ATTEMPTS and _keeps_trying(row):
+            made = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=datetime.timezone.utc)
+            row.last_error = detail
+            if now - made < datetime.timedelta(days=ERASE_RETRY_DAYS):
+                row.next_attempt_at = now + datetime.timedelta(days=1)
+                failed += 1
+            else:
+                row.dropped_at, row.dropped_by = now, None
+                row.drop_reason = f"an erase that was not taken in {ERASE_RETRY_DAYS} days: {detail}"[:500]
+                dead += 1
+                logger.warning("[CHATFED] the erase of seq %s in %s was not taken by %s in %s days, set aside: %s", row.seq,
+                               row.conversation_id, row.peer_base_url, ERASE_RETRY_DAYS, str(detail)[:160])
         else:
             idx = min(row.attempts - 1, len(BACKOFF_SECONDS) - 1)
             row.next_attempt_at = now + datetime.timedelta(seconds=BACKOFF_SECONDS[idx])
@@ -1264,6 +1322,8 @@ FED_RL = {
     # V0659 (f): uninvited joins of an 'anyone' room, per joining registry (services/chat_rooms.seat_remote; session-lead's
     # seq 2201, decision 5). Undeclared, the first such join raised KeyError on the host (500; 502 through the joiner's).
     "room_join_peer": (30, 60),
+    # V0690 90-RM: looks and presses of a room's link, per calling registry, in an hour (services/chat_room_links)
+    "room_link_peer": (120, 3600),
     # V0663 (security read E2): the relay-event door a resident's member asks a change through (edit, take-back, reaction, pin).
     # Per calling registry, per thread AND calling registry (one peer cannot starve another's use of a thread), and per actor
     # (the local routes' own cap: reactions 120 a minute, the others fewer; a pin is capped by its place in the same budget).
@@ -1715,6 +1775,18 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
             host_state[parsed_p[0].lower()] = str(p.get("state") or "active")
             host_role[parsed_p[0].lower()] = str(p.get("role") or "")
     handle_of: Dict[Any, str] = {}
+    # V0690 90-RM: an invitation is one line, the host's "invite" naming the resident (card.target). Only that line seats
+    # somebody as invited here, and it is judged each time it says so; every other line leaves a seat that is missing or
+    # stopped as it is. `invitee` is whom this line names (emptied below when the line is a retry of one already stored).
+    invitee = ""
+    if conv_kind == "room" and str(m_in.get("kind") or "") == "system" and isinstance(m_in.get("card"), dict) \
+            and m_in["card"].get("action") == "invite":
+        named = parse_remote_key(str(m_in["card"].get("target") or ""))
+        if named and named[1] == origin(base):
+            invitee = named[0].lower()
+
+    def _named(handle: Optional[str]) -> bool:
+        return bool(invitee) and str(handle or "").lower() == invitee
 
     def _room_seat(handle: Optional[str]) -> str:
         st = host_state.get(str(handle or "").lower(), "active")
@@ -1725,12 +1797,19 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
         # waits for the host's operators, or withdraws it): the host's word, as for its state
         h = str(handle or "").lower()
         return "invited" if host_state.get(h) == "pending" and host_role.get(h) == "invited" else "member"
+
+    async def _refused(ptype: str, pid: Any, handle: Optional[str]) -> bool:
+        # V0690 90-RM: an invitation obeys the invited person's own rules, and their blocks and contact rule are here, not at
+        # the host. Refused: the seat is veiled and told to nobody here, until another invitation is judged
+        return (conv_kind == "room" and _room_seat(handle) == "pending" and _room_role(handle) == "invited"
+                and await cs.invitation_refused_at_home(db, ptype, pid, cs.principal_key("remote", first_sender_key)))
     for h in local_handles:
         if h.lower().startswith("did:"):
             arow = (await db.execute(sa_text("SELECT did, status FROM agents WHERE did = :d"), {"d": h})).first()
             if arow and str(arow[1] or "").lower() not in ("revoked", "suspended"):
                 resident_agents.append(str(arow[0]))
-                handle_of[str(arow[0])] = h
+                if not _named(handle_of.get(str(arow[0]))):
+                    handle_of[str(arow[0])] = h
             continue
         if h.startswith("dev:") and h[4:].isdigit():
             row = (await db.execute(sa_text(
@@ -1742,7 +1821,8 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
                 {"h": h})).first()
         if row:
             resident_ids.append(int(row[0]))
-            handle_of[int(row[0])] = h
+            if not _named(handle_of.get(int(row[0]))):
+                handle_of[int(row[0])] = h
     if not resident_ids and not resident_agents:
         raise cs.ChatError(404, "no local account matches the addressed participants")
     if not await fed_rate_ok("deliver_thread", host, remote_ref) or not await fed_rate_ok("deliver_peer", host):
@@ -1793,11 +1873,17 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
         ok = parse_remote_key(str(c_in.get("owner_key") or ""))
         conv.owner_key = (f"rem:{remote_key(ok[0], ok[1])}" if ok and ok[1] == origin(host) else None)
 
+    if invitee and (await db.execute(select(ChatMessage.id).where(
+            ChatMessage.conversation_id == conv.id, ChatMessage.remote_seq == remote_seq))).first() is not None:
+        invitee = ""                                # a line already stored is a retry, never a second invitation
+
     # ── participants: ours as themselves, everyone else as remote ───────────
     rows_now = (await db.execute(select(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conv.id))).scalars().all()
     have = {(p.ptype, p.developer_id, p.agent_did, p.remote_key) for p in rows_now}
     stops: List[Tuple[ConversationParticipant, bool]] = []     # V0670 70-C11: residents this delivery stops
+    invited_developers: List[int] = []                         # V0690 90-RM: whom this line invites, to be told
+    pending_agents: List[str] = []
     if conv_kind == "room":
         # an existing seat follows the host's word on every delivery (an invite accepted, a member removed)
         for p in rows_now:
@@ -1815,9 +1901,21 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
             else:
                 continue
             st = _room_seat(handle)
-            if was == "left" and st == "active":
+            if _named(handle) and _room_role(handle) == "invited":
+                if await _refused(p.ptype, p.developer_id if p.ptype == "developer" else p.agent_did, handle):
+                    p.state, p.role, p.veiled = "left", "invited", True   # where it stopped before stays where it was
+                    continue
+                if was != "pending":
+                    if p.ptype == "developer":
+                        invited_developers.append(p.developer_id)
+                    else:
+                        pending_agents.append(p.agent_did)
+                p.state, p.role, p.veiled = "pending", "invited", False
+                continue
+            if was == "left" or p.veiled:
                 # V0670 70-C11: a resident that left is seated again only by its own join here (join_by_address), never by
-                # a delivery: one sent before the host heard the leave still names it active, and would undo the leave
+                # a delivery: one sent before the host heard the leave still names it active, and would undo the leave.
+                # V0690 90-RM: and a declined or unseen invitation comes back only as a new one.
                 continue
             p.state = st
             p.role = _room_role(handle)
@@ -1837,28 +1935,41 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
             p.display_name = wire_names[p.remote_key]
     for did in resident_ids:
         if ("developer", did, None, None) not in have:
+            invites = conv_kind == "room" and _room_role(handle_of.get(did)) == "invited"
+            if invites and not _named(handle_of.get(did)):
+                continue                           # the invitation's own line has not arrived: no seat before it
+            veiled = invites and await _refused("developer", did, handle_of.get(did))
+            if invites and not veiled:
+                invited_developers.append(did)
             seat_row = ConversationParticipant(
                 conversation_id=conv.id, ptype="developer", developer_id=did,
                 role=_room_role(handle_of.get(did)) if conv_kind == "room" else "member",
-                state=_room_seat(handle_of.get(did)) if conv_kind == "room" else "active")
+                state="left" if veiled else (_room_seat(handle_of.get(did)) if conv_kind == "room" else "active"), veiled=veiled)
+            if veiled:
+                cs.mark_stopped(seat_row, 0, True)         # it reads nothing
             db.add(seat_row)
-            if conv_kind == "room" and seat_row.state == "left":
+            if conv_kind == "room" and seat_row.state == "left" and not veiled:
                 stops.append((seat_row, True))     # V0670 70-C11: a seat this copy never had in: only this line
-    pending_agents: List[str] = []
     for ad in resident_agents:
         if ("agent", None, ad, None) not in have:
             # A first contact from another registry lands in the agent's Requests lane, like a local stranger's
             # knock: nothing reaches it as a message until it (or its runtime) accepts.
             # §TWOAGENT G1 step 3: unless the agent BLOCKS that sender: then it is seated 'left' and told nothing,
             # the silence a local block gives.
-            blocked = (await cs.blocks_between(db, cs.principal_key("agent", ad),
-                                               cs.principal_key("remote", first_sender_key)))["a_blocks_b"]
+            invites = conv_kind == "room" and _room_role(handle_of.get(ad)) == "invited"
+            if invites and not _named(handle_of.get(ad)):
+                continue
+            veiled = invites and await _refused("agent", ad, handle_of.get(ad))
+            blocked = veiled or (await cs.blocks_between(db, cs.principal_key("agent", ad),
+                                                         cs.principal_key("remote", first_sender_key)))["a_blocks_b"]
             seat = "left" if blocked else (_room_seat(handle_of.get(ad)) if conv_kind == "room" else "pending")
             seat_row = ConversationParticipant(
                 conversation_id=conv.id, ptype="agent", agent_did=ad,
-                role=_room_role(handle_of.get(ad)) if conv_kind == "room" else "member", state=seat)
+                role=_room_role(handle_of.get(ad)) if conv_kind == "room" else "member", state=seat, veiled=veiled)
+            if veiled:
+                cs.mark_stopped(seat_row, 0, True)
             db.add(seat_row)
-            if conv_kind == "room" and seat == "left":
+            if conv_kind == "room" and seat == "left" and not veiled:
                 stops.append((seat_row, True))     # V0670 70-C11: a seat this copy never had in: only this line
             if seat == "pending":
                 pending_agents.append(ad)
@@ -1929,24 +2040,36 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
         reply_to = (await db.execute(select(ChatMessage.id).where(
             ChatMessage.conversation_id == conv.id, ChatMessage.client_ref == of_card,
             ChatMessage.sender_id == sender_local))).scalars().first()
+    answered = m_in.get("reply_to_seq")       # 90-KL: the host's number of the answered line; a line not held here gives no quote
+    if reply_to is None and type(answered) is int and 0 < answered < 2 ** 31:
+        reply_to = (await db.execute(select(ChatMessage.id).where(
+            ChatMessage.conversation_id == conv.id, ChatMessage.remote_seq == answered))).scalars().first()
+
+    # 90-ER: the host erased this line before it could deliver it: the copy stores the mark and no word of it
+    gone: Dict[str, Any] = {}
+    if isinstance(m_in.get("erased"), dict):
+        from .chat_erase import wire_mark
+        mark = wire_mark(m_in["erased"], host)
+        gone = {"body": None, "card": None, "mentions": None, "deleted_at": mark["when"], "erased_at": mark["when"],
+                "erased_by": mark["by_key"][:320], "erased_as": mark["as_"], "erase_reason": mark["reason"]}
 
     seq = (await db.execute(sa_text(
         "UPDATE conversations SET last_seq = last_seq + 1, last_message_at = now(), "
         "last_preview = :pv WHERE id = :cid RETURNING last_seq"),
         {"cid": conv.id,
-         "pv": cs.preview_for(kind, m_in.get("body"), m_in.get("card"))})).scalar_one()
+         "pv": "" if gone else cs.preview_for(kind, m_in.get("body"), m_in.get("card"))})).scalar_one()
 
     for stopped_row, waiting in stops:
         # V0670 70-C11: a resident the host's word stopped reads this copy up to and including the line that brought it
         cs.mark_stopped(stopped_row, int(seq), waiting)
     mentions = await mentions_from_wire(db, m_in.get("mentions"), m_in.get("mention_names"))     # Batch B P2: whom the line names, as our keys; V0670 70-C10: by the host's words
-    msg = ChatMessage(
+    values: Dict[str, Any] = dict(
         id=str(uuid.uuid4()), conversation_id=conv.id, seq=int(seq),
         sender_ptype=sender_ptype, sender_id=sender_local, mentions=mentions,
         kind=kind, body=m_in.get("body"), card=m_in.get("card"), card_rev=card_rev, reply_to=reply_to,
         client_ref=str(m_in.get("client_ref") or f"fed-{remote_seq}"),
-        remote_seq=remote_seq, origin_registry=host,
-        created_at=cs.message_clock())   # V0650 (g): stamped once it holds its seq
+        remote_seq=remote_seq, origin_registry=host)
+    msg = ChatMessage(**{**values, **gone}, created_at=cs.message_clock())   # V0650 (g): stamped once it holds its seq
     db.add(msg)
     try:
         await db.commit()
@@ -1969,9 +2092,10 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
     return {"conversation_id": conv.id, "created": created, "duplicate": False,
             "seq": int(seq), "remote_seq": remote_seq,
             "residents": resident_ids, "resident_agents": resident_agents, "pending_agents": pending_agents,
+            "invited_developers": invited_developers,
             "sender_ptype": sender_ptype, "sender_local": sender_local,
             # V0669: the name the host stated, else the one this registry knows for that sender: never its raw key
             "sender_display": cs.clean_display_name(sender.get("display_name"))
             or (await cs.display_names(db, [cs.principal_key(sender_ptype, sender_local)])).get(
                 cs.principal_key(sender_ptype, sender_local)) or cs.remote_fallback_name(sender_key),
-            "message_id": msg.id, "peer": peer_identity, "mentions": mentions or []}
+            "message_id": msg.id, "peer": peer_identity, "mentions": mentions or [], "reply_to": reply_to}

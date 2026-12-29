@@ -62,6 +62,9 @@ class _Db:
     async def commit(self):
         return None
 
+    async def rollback(self):
+        return None
+
     def params_of(self, needle):
         return [p for s, p in self.calls if needle in s]
 
@@ -138,7 +141,11 @@ def _db(state, events=None):
         if events is not None:
             events.append(json.loads(params["p"]) if isinstance(params.get("p"), str) else params.get("p"))
         return _Result([], rowcount=1)
-    return _Db([("SET status='submitted', deliverable", _store),
+    def _row(sql, params):   # 90-HA: the hand-in reads the order's row under its lock before it writes
+        return _Result([{"status": state["status"], "deliverable": state["deliverable"], "delivery_no": None, "again_until": None,
+                         "submitted_at": None}])
+    return _Db([("SELECT status, deliverable, delivery_no", _row),
+                ("SET status='submitted', deliverable", _store),
                 ("SELECT COALESCE(MAX(seq),0)+1", _Result([(3,)])),
                 ("INSERT INTO guild_order_events", _event),
                 ("FROM agents WHERE did = ANY", _Result([]))])

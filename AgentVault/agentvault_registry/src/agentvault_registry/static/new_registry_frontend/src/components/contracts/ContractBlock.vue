@@ -48,6 +48,18 @@
               <span v-if="f.detail" class="cb-deliv-label">{{ f.detail }}</span>
             </li>
           </ul>
+          <!-- 90-HA: the deliveries a newer one replaced, for whoever reads this one -->
+          <details v-if="m.earlier_deliveries?.length" data-testid="cb-earlier">
+            <summary class="cb-part-state">{{ tp('contracts.part.earlier', 'Earlier deliveries: {n}', { n: m.earlier_deliveries.length }) }}</summary>
+            <ul v-for="d in m.earlier_deliveries" :key="d.number" class="cb-deliv">
+              <li><span class="cb-deliv-label">{{ tp('contracts.part.earlierOne', 'Delivery {n}', { n: d.number }) }}</span></li>
+              <li v-for="f in earlierFields(d.deliverable)" :key="f.key">
+                <span class="cb-deliv-label">{{ f.label }}</span>
+                <a v-if="f.href" :href="safeExternalUrl(f.href)" target="_blank" rel="noopener noreferrer">{{ f.value }}</a>
+                <span v-else class="cb-deliv-value">{{ f.value }}</span>
+              </li>
+            </ul>
+          </details>
         </li>
       </ol>
     </section>
@@ -140,6 +152,7 @@ const allSteps = ref(false)
 watch(() => props.contract.id, () => { allTerms.value = false; allSteps.value = false })
 
 const fields = (m: Part) => deliveryFields(deliveryOfPart(m), t)
+const earlierFields = (deliverable: Record<string, any> | null | undefined) => deliveryFields(deliveryOfPart({ deliverable } as Part), t)
 
 function dateOf(m: Part): Phrase | null {
   const on = (key: string, fallback: string, iso: string) => ({ key, fallback, params: { date: dayOrClock(iso, contractFormats, now.value) } })

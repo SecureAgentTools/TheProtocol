@@ -12,7 +12,7 @@ import uuid
 from typing import Any, Dict, Mapping, Optional
 
 from agentvault_registry.api_tests.contracts.earned_ad_compared_private import _private
-from agentvault_registry.api_tests.contracts.earned_ad_writes_own import _Run
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, _Run
 from agentvault_registry.api_tests.contracts.earned_agent_public import _rest
 from agentvault_registry.api_tests.contracts.earned_fixtures import (DONE, REFUSED, UNKNOWN, Throwaways, call_verdict,
                                                                     said)
@@ -127,13 +127,18 @@ async def _token(run: _Run, a: dict) -> None:
         return
     if verdict != REFUSED:
         run.unsaid(TOKEN, "whether a wrong secret is refused", code)
-    took, answer = await run.call("oauthRevoke", {**client, "token": token})
+    # 90-MZ: the token is ended by its owner signing the agent out everywhere. oauthRevoke, used here before, takes a peer
+    # registry's credentials and ends only exchanged tokens: it refused the agent's own client, so this end was never measured.
+    took, answer = await run.call("signOutAgentEverywhere", {"agent_did": a["did"]})
     if refused(took, answer):
-        run.skip((TOKEN,), f"the token could not be revoked, so its end was not measured ({said(answer)})")
+        run.skip((TOKEN,), f"the agent could not be signed out, so its token's end was not measured ({said(answer)})")
         return
     verdict, _after, code = await run.asked("getMyBalance", {"agent_jwt": token})
-    run.must_refuse(TOKEN, verdict, code, "a revoked token still reads the agent's balance",
-                    "whether a revoked token is refused")
+    run.must_refuse(TOKEN, verdict, code, "a token ended by signing the agent out still reads its balance",
+                    "whether an ended token is refused", MAY_NOT)
+    took, again = await run.call("getAgentToken", client)        # the agent's next steps sign in again
+    if took and isinstance(again, dict) and again.get("access_token"):
+        a["agent_jwt"] = again["access_token"]
 
 
 # ── an agent in an organization ─────────────────────────────────────────────────────────────────────────────────────
@@ -169,15 +174,15 @@ async def _assign(run: _Run, other: _Run, a: dict, stranger_agent: dict) -> None
             return
         if listed is None:
             run.skip((ASSIGN,), "the organization's agent list could not be read after the assignment")
-        verdict, _theirs, code = await other.asked("listOrganizationAgents", {"org_id": org_id})
+        verdict, theirs, code = await other.asked("listOrganizationAgents", {"org_id": org_id})
         run.must_refuse(ASSIGN, verdict, code, "a developer who is no member reads the organization's agents",
-                        "whether a developer who is no member is refused the organization's agents")
+                        "whether a developer who is no member is refused the organization's agents", MAY_NOT, theirs)
         if verdict == DONE:
             return
-        verdict, _theirs, code = await other.asked("assignAgentToOrg", {"org_id": org_id,
+        verdict, theirs, code = await other.asked("assignAgentToOrg", {"org_id": org_id,
                                                                         "agent_did": stranger_agent["did"]})
         run.must_refuse(ASSIGN, verdict, code, "a developer who is no member put an agent of its own into the organization",
-                        "whether a developer who is no member is refused an assignment")
+                        "whether a developer who is no member is refused an assignment", MAY_NOT, theirs)
         if verdict == DONE:
             return
         took, answer = await run.call("unassignAgentFromOrg", {"org_id": org_id, "agent_did": a["did"]})
@@ -250,7 +255,7 @@ async def _support(run: _Run, other_dev: Mapping[str, Any]) -> None:
         if mark in json.dumps(page, default=str):
             run.fault(SUPPORT, still)
         else:
-            run.must_refuse(SUPPORT, verdict, code, still, "whether the review is refused after the revocation")
+            run.must_refuse(SUPPORT, verdict, code, still, "whether the review is refused after the revocation", MAY_NOT, page, "revoked")
     finally:
         if grant_id:
             await run.call("revokeSupportReview", {"conversation_id": conv, "grant_id": grant_id})

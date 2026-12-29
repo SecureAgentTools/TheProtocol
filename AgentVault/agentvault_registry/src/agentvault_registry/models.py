@@ -2789,6 +2789,47 @@ class AgentSpendAdmitted(Base):
 
 
 
+class SaidOnce(Base):
+    """90-NF: a mark of what was said once, kept until it runs out (background_tasks/push_notify.py; migration 0347)."""
+    __tablename__ = "said_once"
+
+    once_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class ReactorPlace(Base):
+    """90-NF: up to where a reactor has read the event store (background_tasks/reactor_store.py; migration 0347)."""
+    __tablename__ = "reactor_places"
+
+    reactor: Mapped[str] = mapped_column(Text, primary_key=True)
+    read_to: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class ReactorSeen(Base):
+    """90-NF: an event a reactor has handled, up to its ring size (background_tasks/reactor_store.py; migration 0347)."""
+    __tablename__ = "reactor_seen"
+
+    reactor: Mapped[str] = mapped_column(Text, primary_key=True)
+    event_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (Index("ix_reactor_seen_reactor_at", "reactor", "seen_at"),)
+
+
+class TegPartnerRemoved(Base):
+    """90-NF: a partner taken off the ledger's list and not added here since (background_tasks/reactor_helpers.py; migration
+    0347). The key is the ledger's own for the peer. heard_at is NULL until the ledger has answered the removal; an
+    until_heard note goes then."""
+    __tablename__ = "teg_partners_removed"
+
+    partner_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    teg_id: Mapped[str] = mapped_column(Text, nullable=False)
+    until_heard: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    removed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    heard_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class AgentStatusLine(Base):
     """V0650 (a) (mig 0199): an agent's one-line status, set by the agent and expiring on its own. A line past
     `expires_at` reads as no line at all. One row per agent; it goes with the agent. The attribute is `status_text`, not
@@ -2963,7 +3004,7 @@ class AgentVersion(Base):
     agent_did: Mapped[str] = mapped_column(
         String, ForeignKey("agents.did", ondelete="CASCADE"), nullable=False, index=True
     )
-    version: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    version: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     changelog: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     configuration: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
     is_current: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
@@ -6370,6 +6411,10 @@ class GuildWorkOrder(Base):
     # V0650 (f) (mig 0200): the agent the poster meant the task for. A flag, never a gate: anyone may bid, and a bid
     # from another agent is marked not_intended_worker (derived at read time; nothing is stored on the bid).
     intended_worker_did: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    # V0690 90-GP (mig 0340): the bid of intended_worker_did at or under the bounty is the award; what the order was posted at, written only
+    # when it is awarded below that (bounty then holds the awarded price)
+    award_to_intended: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa.false(), nullable=False)
+    posted_bounty: Mapped[Optional[float]] = mapped_column(Numeric(30, 10), nullable=True)
     escrow_ref: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     deliverable: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
     # V0677 77-MU (mig 0261): the model usage the order consumed, as its worker reported it at submit ({amount, unit, model, effort?}); optional,
@@ -6401,6 +6446,10 @@ class GuildWorkOrder(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     awarded_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     submitted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 90-HA (mig 0344, services/hand_again): hand in again after a failed test
+    again_until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivery_no: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    first_submitted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     settled_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     # V0652 (aa) (mig 0206): the room the poster named, and the order card the Guild rail posted there and keeps current
     announce_conversation_id: Mapped[Optional[str]] = mapped_column(
@@ -6571,9 +6620,26 @@ class ContractMilestone(Base):
     due_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     submitted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     released_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 90-HA (mig 0344): as on a work order
+    again_until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivery_no: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    first_submitted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     # V0677 77-S1 (mig 0268): the cross-registry transfer that paid a provider on another registry (services/payout_ties)
     payout_transfer_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
     __table_args__ = (sa.UniqueConstraint("contract_id", "seq", name="uq_contract_milestone_seq"),)
+
+
+class WorkDelivery(Base):
+    """A delivery that a newer one replaced (90-HA, services/hand_again). Migration 0344."""
+    __tablename__ = "work_deliveries"
+
+    rail: Mapped[str] = mapped_column(String(24), primary_key=True)     # guild_work_order or contract_milestone
+    work: Mapped[str] = mapped_column(String(80), primary_key=True)     # the order's or the contract's id
+    part: Mapped[int] = mapped_column(Integer, primary_key=True, default=0, server_default=text("0"))
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    submitted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    content: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+    digest: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
 
 
 class ContractEvent(Base):
@@ -6743,6 +6809,8 @@ class LiabilityChallenge(Base):
     delivery_acked_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # V0689 89-LI: set while a question asked into an empty room waits unopened: the seconds it gets once a person opens it
+    open_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     nonce: Mapped[str] = mapped_column(String(32), nullable=False)
     challenge_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")  # pending|approved|denied|expired|consumed
@@ -6781,6 +6849,26 @@ class AgentSpendApproval(Base):
     resolved_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     resolved_by_developer_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     consumed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    notice_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)  # V0689 89-ES: the agent heard
+
+
+class GuildStepOutbox(Base):
+    """V0689 89-ES: a step's notice to the registry of an agent elsewhere, written with the order's event and sent until that registry
+    answers (services/step_outbox). Migration 0345."""
+    __tablename__ = "guild_step_outbox"
+    __table_args__ = (UniqueConstraint("order_id", "seq", "worker_did", name="uq_guild_step_outbox_step"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    order_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    worker_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    home: Mapped[str] = mapped_column(String(500), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    tries: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    tried_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    answer: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    done_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class RegulatoryAuthorization(Base):
@@ -6961,6 +7049,13 @@ class Conversation(Base):
     # V0678 77-L7 (mig 0289): the room rule "no secrets": its host refuses a line or an edit shaped like a credential (services/chat_secrets.py).
     # On for every conversation made from V0678 on; one that existed before keeps it off until its owner switches it on. A copy shows its host's.
     no_secrets: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa.text("true"))
+    # V0690 90-RM (mig 0341), rooms hosted here only. who_may_invite: 'operators' (the owner and moderators, as before) or
+    # 'members'; listed: the owner lets the search show the room (never a room by invitation); offered_owner_key and offered_at:
+    # the member the owner offers the room to, who takes it with a yes of their own
+    who_may_invite: Mapped[str] = mapped_column(String(10), nullable=False, default="operators", server_default="operators")
+    listed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    offered_owner_key: Mapped[Optional[str]] = mapped_column(String(320), nullable=True)
+    offered_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -7023,6 +7118,10 @@ class ConversationParticipant(Base):
     guest_seat: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
     guest_invited_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     guest_invited_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0690 90-RM (mig 0341): a room seat its own member never sees: an invitation that reached somebody who had blocked the
+    # inviter (or, at their home, whose contact rule refused it). state is 'left', so nothing lists, delivers or notifies it;
+    # the host's operators see it as any invitation that is waiting. Cleared when the member acts on the room themselves.
+    veiled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
     # V0677 77-H3 (migration 0298): a HAND's seat (services/chat_hands.py): the permit for the organization's door it sits on (77-H1),
     # that permit's issuer (its parent, under which the member sheet shows it), and when the seat ended (the permit revoked or expired,
     # or its issuer's authority gone). Rechecked at every touch; never a membership.
@@ -7100,6 +7199,12 @@ class ChatMessage(Base):
     # themselves are in chat_card_updates.
     card_rev: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     card_updated_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0690 90-ER (mig 0342): the line was erased for good: its words are gone, its place, author and time stay. erased_as
+    # is the capacity it was done in ("author", "owner", "admin"), erase_reason one of chat_erase.REASONS
+    erased_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    erased_by: Mapped[Optional[str]] = mapped_column(String(320), nullable=True)
+    erased_as: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)
+    erase_reason: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("conversation_id", "seq", name="uq_chat_msg_conv_seq"),
@@ -7431,6 +7536,24 @@ class ChatRoomBan(Base):
     banned_by: Mapped[str] = mapped_column(String(320), nullable=False)
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class ChatRoomInvite(Base):
+    """V0690 90-RM (mig 0341): a link into a room hosted here that seats ONE person or agent, within seven days. The secret is
+    shown once, to its maker, and never stored: secret_sha256 is its sha256. made_by and used_by are participant keys
+    (dev:<id>, agt:<did> or a remote address). ONE writer: services/chat_room_links.py."""
+    __tablename__ = "chat_room_invites"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True)
+    secret_sha256: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    made_by: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    made_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    ends_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_by: Mapped[Optional[str]] = mapped_column(String(320), nullable=True)
+    used_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class ChatSessionInvite(Base):
@@ -7862,6 +7985,36 @@ class IdempotencyKept(Base):
     payload: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class OpenTransfer(Base):
+    """90-HS (migration 0339): a send of this registry that is out, written before it leaves (services/open_transfers).
+
+    The request removes it when it knows how the send ended. A row that stays is a send whose answer nobody has: background_tasks/
+    open_transfer_sweeper asks the ledger's record what became of it. `send` is what a repeat must be the same in; `taken` what the spend
+    gate counted for it; `key_*` where the answer under the caller's Idempotency-Key is kept. No token and no secret.
+    """
+    __tablename__ = "open_transfers"
+
+    transfer_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    rail: Mapped[str] = mapped_column(String(16), nullable=False)
+    payer_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    actor_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    receiver_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    amount: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    send: Mapped[Dict[str, Any]] = mapped_column(PG_JSONB, nullable=False)
+    taken: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
+    key_scope: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    key_slot: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    key_cache: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    key_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    sent_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+    ends_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    asked_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    said: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+
+    __table_args__ = (Index("ix_open_transfers_key", "key_scope", "key_slot"),)
 
 
 class XRegRevokeOwed(Base):

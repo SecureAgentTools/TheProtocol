@@ -19,6 +19,8 @@ Skipped, never silently passed.
 """
 from __future__ import annotations
 
+import asyncio
+
 import datetime as dt
 import os
 import types
@@ -88,6 +90,10 @@ async def world(monkeypatch):
                                bears_encirclement_flare=False))
         await s.commit()
     yield maker
+    # V0690: a step sends its notices after its commit, in tasks of their own; they are let finish (or the drop deadlocks with their reads)
+    left = [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+    if left:
+        await asyncio.wait(left, timeout=10)
     async with engine.begin() as c:
         await c.execute(text("DROP SCHEMA public CASCADE"))
         await c.execute(text("CREATE SCHEMA public"))
@@ -99,11 +105,14 @@ BUYER, AUTHOR = "did:theprotocol:buyer-0669", "did:theprotocol:author-0669"
 
 class Money:
     """The escrow's legs recorded instead of moved; everything else is real SQL. deposit_fails: one outcome per deposit call
-    (a status = refused before anything moved; "took" = the deposit moved and its answer was lost); payout_fails: payouts to
-    fail before one goes through."""
+    (a status = refused before anything moved; "took" = the deposit moved and its answer was lost; "lost" = no answer, and
+    nothing moved); payout_fails: payouts to fail before one goes through; payout_lost: payouts that move and lose their
+    answer. The ledger's rows are the legs recorded; no key dedupes anything, as after a day. unreadable: the rows cannot
+    be read."""
     def __init__(self):
         self.deposits, self.payouts = [], []
-        self.deposit_fails, self.payout_fails = [], 0
+        self.deposit_fails, self.payout_fails, self.payout_lost = [], 0, 0
+        self.unreadable = False
 
 
 @pytest.fixture()
@@ -115,6 +124,8 @@ def money(monkeypatch, world):
         outcome = m.deposit_fails.pop(0) if m.deposit_fails else None
         if isinstance(outcome, int):
             raise escrow.EscrowError(outcome, "escrow deposit failed: insufficient balance")
+        if outcome == "lost":
+            raise escrow.EscrowError(502, "escrow deposit failed: no answer")
         m.deposits.append((did, Decimal(str(amount)), ref))
         if outcome == "took":
             raise escrow.EscrowError(502, "escrow deposit failed: the ledger's answer was lost")
@@ -124,9 +135,23 @@ def money(monkeypatch, world):
             m.payout_fails -= 1
             raise HTTPException(503, "the ledger dropped the connection")
         m.payouts.append((did, Decimal(str(amount)), ref))
+        if m.payout_lost:
+            m.payout_lost -= 1
+            raise HTTPException(503, "the payout's answer was lost")
+
+    async def moved_under(db, refs):
+        from agentvault_registry.services.forensic_readers import ReadFailed
+        if m.unreadable:
+            raise ReadFailed("TEG rows: no answer")
+        wanted, shown = set(refs), {}
+        for _did, amount, ref in m.deposits + m.payouts:
+            if ref in wanted:
+                shown[ref] = shown.get(ref, Decimal(0)) + amount
+        return shown
 
     async def nothing(*a, **k):
         return None
+    monkeypatch.setattr(escrow, "moved_under", moved_under)
     monkeypatch.setattr(escrow, "escrow_deposit", deposit)
     monkeypatch.setattr(escrow, "escrow_payout", payout)
     monkeypatch.setattr(cs, "emit", lambda *a, **k: None)
@@ -258,6 +283,82 @@ async def test_an_unconfirmed_deposit_keeps_the_record_and_the_retry_pays_the_re
     res = await _buy_contract_template(world, "ctpl_u")
     assert Decimal(res["price"]) == Decimal("8") and [p[:2] for p in money.payouts] == [(AUTHOR, Decimal("8"))]
     assert {d[2] for d in money.deposits} == {f"ctpl:ctpl_u:{BUYER}:in"} and {d[1] for d in money.deposits} == {Decimal("8")}
+
+
+async def _refused_buy(world, tid):
+    with pytest.raises(HTTPException) as e:
+        await _buy_contract_template(world, tid)
+    return e.value
+
+
+async def _records(world, tid):
+    return await _count(world, "SELECT count(*) FROM contract_template_purchases WHERE template_id = :t", t=tid)
+
+
+async def test_a_repeat_after_the_key_is_forgotten_takes_the_price_once(world, money):
+    """90-HS: the deposit landed, its answer was lost, and the retry comes after the ledger forgot the key. RED before: a second
+    deposit (two times the price taken from the buyer)."""
+    await _contract_template(world, "ctpl_s", 8)
+    money.deposit_fails = ["took"]
+    assert (await _refused_buy(world, "ctpl_s")).status_code == 502
+    assert (await _buy_contract_template(world, "ctpl_s"))["ok"] is True
+    assert [d[1:] for d in money.deposits] == [(Decimal("8"), f"ctpl:ctpl_s:{BUYER}:in")]
+    assert [p[:2] for p in money.payouts] == [(AUTHOR, Decimal("8"))]
+
+
+async def test_a_repeat_after_a_payout_that_landed_pays_the_author_once(world, money):
+    await _contract_template(world, "ctpl_t", 8)
+    money.payout_lost = 1
+    assert (await _refused_buy(world, "ctpl_t")).status_code == 502
+    assert (await _buy_contract_template(world, "ctpl_t"))["ok"] is True
+    assert len(money.deposits) == 1 and [p[:2] for p in money.payouts] == [(AUTHOR, Decimal("8"))]
+    assert await _count(world, "SELECT status FROM contract_template_purchases WHERE template_id = 'ctpl_t'") == "done"
+
+
+async def test_where_the_ledger_shows_nothing_a_repeats_refusal_ends_the_record(world, money):
+    """The first send never arrived; the retry is refused. The rows show nothing under the reference, so nothing is left to finish."""
+    await _contract_template(world, "ctpl_v", 8)
+    money.deposit_fails = ["lost", 403]
+    assert (await _refused_buy(world, "ctpl_v")).status_code == 502
+    assert (await _refused_buy(world, "ctpl_v")).status_code == 402
+    assert money.deposits == [] and money.payouts == [] and await _records(world, "ctpl_v") == 0
+
+
+@pytest.mark.parametrize("why,status", [("unreadable", 503), ("another amount", 409)])
+async def test_a_repeat_sends_nothing_where_the_ledger_cannot_say(world, money, why, status):
+    await _contract_template(world, "ctpl_w", 8)
+    money.deposit_fails = ["took"]
+    assert (await _refused_buy(world, "ctpl_w")).status_code == 502
+    if why == "unreadable":
+        money.unreadable = True
+    else:
+        money.deposits[0] = (money.deposits[0][0], Decimal("5"), money.deposits[0][2])
+    assert (await _refused_buy(world, "ctpl_w")).status_code == status
+    assert len(money.deposits) == 1 and money.payouts == [] and await _records(world, "ctpl_w") == 1
+
+
+async def test_a_workflow_templates_repeat_after_the_key_is_forgotten_takes_the_price_once(world, money, monkeypatch):
+    from agentvault_registry.services import funds_hold, workflow_templates as wt
+
+    async def nothing(*a, **k):
+        return None
+    monkeypatch.setattr(funds_hold, "payout_wait", nothing)
+    await _workflow_template(world, "wt_old", 8)
+    money.deposit_fails = ["took"]
+
+    async def buy():
+        async with world() as s:
+            return await wt.Library(wt.store_for(s)).purchase({"kind": "agent", "did": BUYER, "org": None}, "wt_old")
+    with pytest.raises(wt.LibraryRefusal) as e:
+        await buy()
+    assert e.value.status == 502
+    money.unreadable = True
+    with pytest.raises(wt.LibraryRefusal) as e:
+        await buy()
+    assert (e.value.status, e.value.code) == (503, "ledger_unread") and len(money.deposits) == 1
+    money.unreadable = False
+    assert (await buy())["ok"] is True
+    assert [d[1] for d in money.deposits] == [Decimal("8")] and [p[:2] for p in money.payouts] == [(AUTHOR, Decimal("8"))]
 
 
 async def test_only_a_paid_purchase_counts_as_bought(world, money, monkeypatch):

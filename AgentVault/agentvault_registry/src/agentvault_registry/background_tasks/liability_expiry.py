@@ -38,11 +38,13 @@ BATCH = 200
 async def _sweep_challenges(db) -> int:
     """Expire lapsed confirmations, appending the denial each one is entitled to.
 
+    V0689 89-LI: a question that waited unopened was not answered; that is not recorded as a refusal (liab.lapse_record).
+
     V0684 83-EA: one transaction per mandate. Its own lock is taken before its confirmations' rows
     (liab.hold_mandate) and the transaction commits before the next mandate's, so the sweep never
     holds two mandates' locks at once."""
     rows = (await db.execute(text("""
-        SELECT id, mandate_id, action_ref FROM liability_challenges
+        SELECT id, mandate_id, action_ref, open_seconds FROM liability_challenges
         WHERE status = 'pending' AND expires_at <= now()
         ORDER BY expires_at LIMIT :lim
     """), {"lim": BATCH})).mappings().all()
@@ -62,9 +64,9 @@ async def _sweep_challenges(db) -> int:
             if not res.rowcount:
                 continue
             try:
-                await liab.append_evidence(db, mandate_id, "challenge_denied",
-                                           {"challenge_id": r["id"], "reason": "expired",
-                                            "swept": True},
+                event, why = liab.lapse_record(r["open_seconds"])
+                await liab.append_evidence(db, mandate_id, event,
+                                           {"challenge_id": r["id"], "reason": why, "swept": True},
                                            action_ref=r["action_ref"])
             except Exception:
                 # An unwritable evidence link must not strand the row as pending forever; the

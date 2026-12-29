@@ -139,9 +139,7 @@ def test_a_change_of_a_card_that_never_arrived_holds_nothing_back(copy):
     m = posting(copy, live={"rev": 0, "card": card()})
     out = change(copy, m, {"rev": 1, "card": card("awarded")}, seq=999)
     assert out["duplicate"] is True                                       # answered as done: the host stops asking
-    with pytest.raises(cs.ChatError) as e:
-        change(copy, m, None, seq=999)                                    # a plain edit keeps asking, as before
-    assert e.value.status_code == 503
+    assert change(copy, m, None, seq=999)["duplicate"] is True            # 90-ER: a plain edit of a line not held, too
 
 
 # ── the host sends it ───────────────────────────────────────────────────────
@@ -200,7 +198,7 @@ def test_the_posting_carries_the_card_beside_its_line(host):
     msg = host.sync.get(models.ChatMessage, "m3")
     run(fed.enqueue_delivery(host, conv, msg, "Guild"))
     host.sync.commit()
-    rows = host.sync.query(models.ChatFederationOutbox).all()
+    rows = host.sync.query(models.ChatFederationOutbox).filter_by(seq=3).all()
     assert {r.peer_base_url for r in rows} == {B, C}
     m = rows[0].payload["message"]
     assert m["kind"] == "text" and m["card"] is None and m["body"].startswith("Guild order: Proofread")

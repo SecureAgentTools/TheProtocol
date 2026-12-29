@@ -1101,7 +1101,7 @@ async def pending_challenges(dev: models.Developer = Depends(get_current_develop
     # Serves BOTH mandate confirms and step-up confirms — see _require_enabled_for_challenges.
     _require_enabled_for_challenges()
     rows = (await db.execute(text("""
-        SELECT id, mandate_id, action_type, action_ref, facts, challenge_hash, created_at, expires_at
+        SELECT id, mandate_id, action_type, action_ref, facts, challenge_hash, created_at, expires_at, open_seconds
         FROM liability_challenges WHERE developer_id=:d AND status='pending' AND expires_at > now()
         ORDER BY created_at DESC LIMIT 50
     """), {"d": dev.id})).mappings().all()
@@ -1122,6 +1122,7 @@ async def pending_challenges(dev: models.Developer = Depends(get_current_develop
     factors = await stepup.available_factors(db, dev) if rows else {"totp": False, "device": False, "any": False}
     for r in rows:
         d = dict(r)
+        d["waits_unopened"] = d.pop("open_seconds", None) is not None     # 89-LI: its time starts when a person opens it
         if d.get("action_type") in de.MATCHED_ACTIONS:
             # V0683 83-DW: the code is the asking side's to show (the new device, or the screen that asked a removal) and
             # the approving person's to type; no list carries it
@@ -1166,6 +1167,9 @@ class ChallengeAckIn(BaseModel):
     presentation_hash: Optional[str] = Field(default=None, pattern="^[0-9a-f]{64}$")
     # CLIENT-ASSERTED paint time. Never used to compute read_ms (R5).
     first_presented_at: Optional[_dt.datetime] = None
+    # V0689 89-LI: a PERSON is there (the page is visible and was touched after the question was drawn, or was opened from
+    # the push). Starts the time of a question that waits unopened; a surface that merely draws it does not send this.
+    opened: bool = False
 
 
 @router.post("/api/v1/liability/challenges/{chid}/ack",
@@ -1213,7 +1217,16 @@ async def ack_challenge(chid: str, body: ChallengeAckIn,
     await db.execute(text(
         "UPDATE liability_challenges SET delivery_acked_at = now() "
         "WHERE id = :c AND delivery_acked_at IS NULL"), {"c": chid})
+    opened_now = False
+    if body.opened:
+        # V0689 89-LI: the first opening alone starts the time (the column is null after it), and only of one still waiting
+        opened_now = (await db.execute(text(
+            "UPDATE liability_challenges SET expires_at = now() + make_interval(secs => open_seconds), open_seconds = NULL "
+            "WHERE id = :c AND status = 'pending' AND open_seconds IS NOT NULL AND expires_at > now()"),
+            {"c": chid})).rowcount > 0
     await db.commit()
+    waits = (await db.execute(text(
+        "SELECT expires_at, open_seconds FROM liability_challenges WHERE id = :c"), {"c": chid})).first()
 
     got = (await db.execute(text(
         "SELECT delivery_acked_at, presentation_hash, render_version, locale "
@@ -1224,6 +1237,9 @@ async def ack_challenge(chid: str, body: ChallengeAckIn,
         "first_ack_for_surface": first,
         "delivery_acked_at": got["delivery_acked_at"] if got else None,
         "presentation_hash": got["presentation_hash"] if got else None,
+        "opened_now": opened_now,
+        "expires_at": waits[0] if waits else None,
+        "waits_unopened": bool(waits and waits[1] is not None),
         "trust": {"delivery_acked_at": "attested",
                   "first_presented_at": "client_asserted",
                   "presentation_hash": "client_asserted"},
@@ -1249,10 +1265,14 @@ async def approve_challenge(chid: str, body: ChallengeApproveIn, request: Reques
     if ch.expires_at <= _now():
         await db.execute(text("UPDATE liability_challenges SET status='expired', resolved_at=now() "
                               "WHERE id=:c AND status='pending'"), {"c": chid})
-        await liab.append_evidence(db, ch.mandate_id, "challenge_denied",
-                                   {"challenge_id": chid, "reason": "expired"}, action_ref=ch.action_ref)
+        unopened = ch.open_seconds
+        event, why = liab.lapse_record(unopened)
+        await liab.append_evidence(db, ch.mandate_id, event,
+                                   {"challenge_id": chid, "reason": why}, action_ref=ch.action_ref)
         await db.commit()
-        raise HTTPException(status.HTTP_410_GONE, detail="Challenge expired — expiry is a denial")
+        raise HTTPException(status.HTTP_410_GONE, detail=(
+            "Nobody opened this question in time: it was not answered. The act can be asked again." if unopened is not None
+            else "Challenge expired — expiry is a denial"))
 
     # ── §POSTURE P4: the READ FLOOR ─────────────────────────────────────────
     # A signature that arrives sooner than the posture's floor after the human could

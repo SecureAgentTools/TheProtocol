@@ -35,6 +35,7 @@ from sqlalchemy import select
 from ..database import get_db_context
 from ..models import FederationLicense, OperatorApplication, PeerRegistry
 from ..event_emitter import get_event_emitter
+from ..services.frame_trust_manager import expiring_left, only_by_hand_age
 from .leader import try_acquire_leadership
 
 logger = logging.getLogger(__name__)
@@ -82,7 +83,9 @@ DRIFT_TYPE_FRAME_BUNDLE_EXPIRED = "frame_bundle_expired"
 
 # Env-tunable with the chosen value as the default (rule 16). 72h is three refresh attempts of
 # headroom at SPIRE's ~84h cadence, and well clear of the 4-6 days these bundles actually carry.
+# 90-TA: with no setting the window follows the authority's own life (frame_trust_manager.expiring_left: 72 h of 168 h), 72 h where the life cannot be read.
 BUNDLE_EXPIRY_WARN_SECONDS = int(os.getenv("FEDERATION_BUNDLE_EXPIRY_WARN_SECONDS", str(72 * 3600)))
+BUNDLE_EXPIRY_WARN_SET = bool((os.getenv("FEDERATION_BUNDLE_EXPIRY_WARN_SECONDS") or "").strip())
 # 2026-04-28: peer_url_misconfigured — ACTIVE peer that federation_sync can't
 # reach. Most common cause: peer.base_url is missing the mTLS-federation port
 # (`:27N43` for cloud operators) so requests land on the public-cert nginx
@@ -147,6 +150,23 @@ def _is_peer_chain_reachable(peer: PeerRegistry, now: datetime) -> bool:
     return (now - last_seen).total_seconds() <= TOPOLOGY_STALENESS_SECONDS
 
 
+def expiry_warn_seconds(life_seconds: Optional[float]) -> float:
+    """How long before the end the copy is called expiring: the setting where one is set, else from the authority's own life (90-TA)."""
+    if BUNDLE_EXPIRY_WARN_SET or not life_seconds:
+        return BUNDLE_EXPIRY_WARN_SECONDS
+    return expiring_left(life_seconds)
+
+
+def expiring_recovery(trust_domain: str, age_seconds: Optional[float], life_seconds: Optional[float]) -> str:
+    """What is true and what to do for a copy that is still valid but older than it should be (90-TA)."""
+    if age_seconds is not None and life_seconds and age_seconds > only_by_hand_age(life_seconds):
+        return ("the partner's new authority signs now and this copy does not have it. "
+                "Set it by hand: spire-server bundle set -id spiffe://%s with the partner's current bundle" % trust_domain)
+    return ("the partner's authority has its successor ready well before the end (at half of its life, or 30 days before for a long-lived one), so a newer "
+            "copy should be here; no action yet if the next refresh brings it, otherwise read the spire-server "
+            "log for \"Error updating bundle\"")
+
+
 def detect_drift_for_frame(
     peer: PeerRegistry,
     *,
@@ -155,6 +175,7 @@ def detect_drift_for_frame(
     now: Optional[datetime] = None,
     bundle_expires_in_seconds: Optional[float] = None,
     bundle_freshness_error: Optional[str] = None,
+    bundle_life_seconds: Optional[float] = None,
 ) -> List[str]:
     """Frame-specific drift detection (f058, rule-signal corrected 2026-04-21).
 
@@ -220,7 +241,7 @@ def detect_drift_for_frame(
     if bundle_expires_in_seconds <= 0:
         # 🔴 terminal: SPIRE cannot recover this on its own, ever. Needs `bundle set`.
         flags.append(DRIFT_TYPE_FRAME_BUNDLE_EXPIRED)
-    elif bundle_expires_in_seconds < BUNDLE_EXPIRY_WARN_SECONDS:
+    elif bundle_expires_in_seconds < expiry_warn_seconds(bundle_life_seconds):
         flags.append(DRIFT_TYPE_FRAME_BUNDLE_EXPIRING)
 
     return flags
@@ -658,6 +679,7 @@ async def run_once() -> Tuple[int, dict]:
                     now=cycle_started,
                     bundle_expires_in_seconds=exp_in,
                     bundle_freshness_error=fr_err,
+                    bundle_life_seconds=None if isinstance(_fr, Exception) else getattr(_fr, "life_seconds", None),
                 )
                 for _dt in (DRIFT_TYPE_FRAME_BUNDLE_STALE,
                             DRIFT_TYPE_FRAME_BUNDLE_EXPIRED,
@@ -678,7 +700,7 @@ async def run_once() -> Tuple[int, dict]:
                                          "authenticates against this bundle, so it cannot "
                                          "self-heal once expired)" % td)
                                         if _dt == DRIFT_TYPE_FRAME_BUNDLE_EXPIRED else
-                                        "no action if SPIRE refreshes before expiry; re-check next cycle",
+                                        expiring_recovery(td, getattr(_fr, "age_seconds", None), getattr(_fr, "life_seconds", None)),
                         }
                     await _emit_drift(
                         emitter,

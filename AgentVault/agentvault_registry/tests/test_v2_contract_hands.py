@@ -87,7 +87,7 @@ def wired(monkeypatch):
         rec.add("accept_as", cid, provider_did)
         return {"id": cid, "status": "agreed", "provider_did": provider_did}
 
-    async def _submit_as(db, cid, seq, provider_did, deliverable):
+    async def _submit_as(db, cid, seq, provider_did, deliverable, number=None):
         rec.add("submit_as", cid, seq, provider_did)
         return {"ok": True}
 

@@ -98,6 +98,9 @@ async def sweep_once(db, redis, now: Optional[_dt.datetime] = None, notify=None)
             continue
         if not first:
             continue
+        from .push_notify import durable_claim           # 90-NF: the cache mark is gone after a restart, the registry's is not
+        if await durable_claim(mark_key(o["agent_did"], o["expires_at"]), MARK_TTL_S) is False:
+            continue
         name = o["name"] or f"agent …{o['agent_did'][-8:]}"
         room = await _org_room(db, o["org_id"]) if o["org_id"] else None
         await notify(

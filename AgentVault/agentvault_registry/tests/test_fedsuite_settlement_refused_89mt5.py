@@ -15,6 +15,7 @@ from agentvault_registry.schemas import AgentHardDeleteRequest
 from agentvault_registry.api_tests.federation_suite.rig import PreconditionUnmet
 from agentvault_registry.api_tests.federation_suite.tests import test_cross_registry_settlement_reject as reject
 from agentvault_registry.api_tests.federation_suite.tests import test_cross_registry_settlement_refused as flow
+from tests._binds import bind_problem
 
 SID = "5d1c2b0e-3f9a-4c8e-9b7d-2a6f1e0c4d33"
 ADMIN_MAIL = "an-administrator@example.com"      # the close's answer names who closed; no evidence may carry it
@@ -41,6 +42,9 @@ def _drive(monkeypatch, *, deletes=True, outcome="refused", home_holds=False, no
 
     async def call(rig, label, tool, args):
         st["calls"].append((label, tool))
+        why = bind_problem(tool, args, admin=label in reject._ADMIN.values())   # what the dispatcher refuses first
+        if why:
+            return None, f"HTTP 400: {why}"
         if tool == "createAgent":
             tag = "c" if label == reject._A else "d"
             return {"did": f"did:theprotocol:{tag}", "client_id": "c", "client_secret": "s"}, None

@@ -161,7 +161,7 @@
           <div v-else-if="!grants.length" class="aap-muted aap-empty">{{ t('agentAccess.deleg.noGrants', 'No delegation grants.') }}</div>
           <div v-for="g in grants" :key="g.id" class="aap-row" :class="{ 'aap-row--dim': g.revoked }">
             <span class="aap-row-principal">{{ g.principal }}</span>
-            <span class="aap-row-perms">{{ g.permissions.join(', ') }}</span>
+            <span class="aap-row-perms" translate="no">{{ g.permissions.join(', ') }}</span>
             <span v-if="g.may_redelegate" class="aap-tag">{{ t('agentAccess.deleg.redelegable', 're-delegable') }}</span>
             <span v-if="g.expires_at" class="aap-muted aap-row-exp">{{ t('agentAccess.deleg.exp', 'exp') }} {{ new Date(g.expires_at).toLocaleDateString(appLocale()) }}</span>
             <span v-if="g.revoked" class="aap-muted">{{ t('agentAccess.deleg.revoked', 'revoked') }}</span>
@@ -209,7 +209,7 @@
             <div class="aap-row" :class="{ 'aap-row--dim': c.status === 'revoked' || c.status === 'expired' }">
               <span class="aap-tag" :class="'aap-tag--' + c.role">{{ c.role }}</span>
               <span class="aap-muted">#{{ c.id }}<template v-if="c.depth"> · d{{ c.depth }}</template></span>
-              <span class="aap-row-perms">{{ c.permissions.join(', ') }}</span>
+              <span class="aap-row-perms" translate="no">{{ c.permissions.join(', ') }}</span>
               <span class="aap-row-status" :class="'aap-st--' + c.status">{{ c.status }}</span>
               <span v-if="c.budget_remaining != null" class="aap-muted">{{ c.budget_remaining }}{{ c.currency ? ' ' + c.currency : '' }} {{ t('agentAccess.caps.left', 'left') }}</span>
               <!-- B5, attenuate: anyone holding a live token may derive a strictly-weaker child (SEC-11: not one whose
@@ -368,7 +368,7 @@
               <div v-for="d in xreg" :key="d.credential_id" class="aap-row" :class="{ 'aap-row--dim': d.state !== 'active' }" :data-testid="'aap-xreg-row-' + d.credential_id">
                 <code class="aap-row-did" :title="d.delegate_did">{{ shortDid(d.delegate_did) }}</code>
                 <span class="aap-muted">{{ hostOf(d.delegate_registry) }}</span>
-                <span class="aap-row-perms">{{ d.permissions.join(', ') }}</span>
+                <span class="aap-row-perms" translate="no">{{ d.permissions.join(', ') }}</span>
                 <span v-if="d.expires_at" class="aap-muted aap-row-exp">{{ t('agentAccess.deleg.exp', 'exp') }} {{ new Date(d.expires_at).toLocaleDateString(appLocale()) }}</span>
                 <span class="aap-tag" :data-testid="'aap-xreg-state-' + d.credential_id">{{ xregStateText(d.state) }}</span>
                 <span v-if="d.revoke_delivery && d.revoke_delivery.state !== 'delivered'" class="aap-muted"

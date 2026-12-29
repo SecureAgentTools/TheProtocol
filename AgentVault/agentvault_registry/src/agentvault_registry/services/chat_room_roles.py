@@ -74,9 +74,10 @@ async def role_rows(db: Any, conversation_id: str) -> Dict[str, List[str]]:
 
 def _may_set(actor: Any, owner_key: Optional[str]) -> Optional[str]:
     """None when this caller sets the room's roles, else the refusal's sentence."""
+    from agentvault_registry import security
     if actor.ptype != "developer" or owner_key is None or actor.key != owner_key:
         return "only the room's owner sets its roles"
-    if actor.sent_with != "session":
+    if actor.sent_with != "session" or security.came_by_api_key():
         return "the room's roles are set from a signed-in console (never with a key or an assistant)"
     return None
 

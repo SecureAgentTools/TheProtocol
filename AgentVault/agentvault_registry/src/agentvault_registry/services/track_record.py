@@ -235,10 +235,11 @@ def _on_time(row: Dict[str, Any]) -> Optional[bool]:
     """Honest on-time verdict: only orders whose AWARDED bid carried an eta promise
     enter the denominator (deadline on the order is the bidding deadline, not delivery)."""
     eta = row.get("eta_seconds")
-    if eta is None or row.get("awarded_at") is None or row.get("submitted_at") is None:
+    came = row.get("first_submitted_at") or row.get("submitted_at")    # 90-HA: "on time" is the first delivery's
+    if eta is None or row.get("awarded_at") is None or came is None:
         return None
     try:
-        return (row["submitted_at"] - row["awarded_at"]).total_seconds() <= float(eta)
+        return (came - row["awarded_at"]).total_seconds() <= float(eta)
     except Exception:  # noqa: BLE001
         return None
 
@@ -262,7 +263,7 @@ async def track_record_summaries(db: AsyncSession, dids: List[str], mode: Option
     local_rows = (await db.execute(text(_VSTARS_CTE + f"""
         , ord AS (
             SELECT o.id, o.worker_did, o.poster_did, o.awarded_bid_id, o.worker_home_registry,
-                   o.awarded_at, o.submitted_at, o.settled_at, {grp} AS grp
+                   o.awarded_at, COALESCE(o.first_submitted_at, o.submitted_at) AS submitted_at, o.settled_at, {grp} AS grp
             FROM guild_work_orders o
             WHERE o.status = 'settled' AND o.worker_did IN :dids AND o.worker_did <> ''
         )
@@ -471,7 +472,7 @@ async def track_record_detail(db: AsyncSession, did: str, limit: int = 5) -> Lis
         SELECT o.id, o.title, o.poster_did, o.worker_did, o.payee_did, o.payee_org_id,
                o.bounty::text AS bounty_text, o.currency, o.fee_charged::text AS fee_text,
                o.contract_id, o.worker_home_registry, o.cross_root->>'home_root' AS home_root,
-               o.awarded_at, o.submitted_at, o.settled_at,
+               o.awarded_at, o.submitted_at, o.first_submitted_at, o.settled_at,
                v.stars, b.eta_seconds
         FROM guild_work_orders o
         LEFT JOIN vstars v ON v.order_id = o.id
@@ -544,7 +545,7 @@ async def build_local_receipt(db: AsyncSession, did: str, order_id: str) -> Opti
         SELECT o.id, o.title, o.poster_did, o.worker_did, o.payee_did, o.payee_org_id,
                o.bounty::text AS bounty_text, o.bounty, o.currency,
                o.fee_charged::text AS fee_text, o.contract_id, o.worker_home_registry,
-               o.awarded_at, o.submitted_at, o.settled_at, v.stars,
+               o.awarded_at, o.submitted_at, o.first_submitted_at, o.settled_at, v.stars,
                o.acceptance_kind, o.party_relation, o.party_relation_basis, o.deliverable, o.cross_root
         FROM guild_work_orders o
         LEFT JOIN vstars v ON v.order_id = o.id

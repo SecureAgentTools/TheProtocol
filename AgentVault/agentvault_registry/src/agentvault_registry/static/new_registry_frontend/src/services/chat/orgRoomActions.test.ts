@@ -190,6 +190,29 @@ describe('V0669 T8 (R2): the open rooms\' acts read as sentences', () => {
   })
 })
 
+describe('V0690 90-RM: who may invite, the search, and the hand-over of a room', () => {
+  const by = { by_name: 'Ingrid Vale', target_name: 'Bob' }
+  const cases: Array<[string, any, string, string]> = [
+    ['room.invite_rule', { ...by, value: 'members' }, 'inviteRuleMembers', 'Ingrid Vale let every member invite'],
+    ['room.invite_rule', { ...by, value: 'operators' }, 'inviteRuleOperators', 'Ingrid Vale let only the owner and moderators invite'],
+    ['room.listed', { ...by, value: 'on' }, 'listedOn', 'Ingrid Vale let others find this room in the search'],
+    ['room.listed', { ...by, value: 'off' }, 'listedOff', 'Ingrid Vale took this room out of the search'],
+    ['room.offer_owner', by, 'offerOwner', 'Ingrid Vale offered the room to Bob'],
+    ['room.withdraw_offer', by, 'withdrawOffer', 'Ingrid Vale took back the offer of the room'],
+    ['room.take_offer', by, 'takeOffer', 'Ingrid Vale is now the owner of the room'],
+    ['room.refuse_offer', by, 'refuseOffer', 'Ingrid Vale did not take the room over'],
+  ]
+  it.each(cases)('%s %j', (body, card, key, text) => {
+    const r = systemRowText(body, card)
+    expect(r.key).toBe(key)
+    expect(r.text).toBe(text)
+  })
+  it('every one has its English line in en.json', async () => {
+    const en = (await import('@/i18n/locales/en.json')).default as any
+    for (const [, , key] of cases) expect(en['ourstate.rooms.row.' + key] ?? en.ourstate?.rooms?.row?.[key], key).toBeTruthy()
+  })
+})
+
 describe('V0669 T15: the agent mTLS rule\'s two rows', () => {
   it('on and off, worded as the server words them', () => {
     const on = systemRowText('room.mtls', { by_name: 'Ingrid Vale', value: 'on' })

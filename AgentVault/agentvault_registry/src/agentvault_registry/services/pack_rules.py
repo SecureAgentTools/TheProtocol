@@ -210,20 +210,36 @@ def act_sha256(facts: Dict[str, Any]) -> str:
     return ca.digest(facts)
 
 
+def enforcing() -> bool:
+    """Does this registry hold payments over an organization's pack (the switch is `enforce`)?"""
+    return cp.frame_mode() == "enforce"
+
+
+def payment_threshold(settings: Any) -> Optional[_Dec]:
+    """The amount from which a payment of an organization with these settings is held, or None where no pack binds."""
+    if not enforcing():
+        return None
+    binding = [t for e, t in thresholds(settings, HOLD_FIELD["payment"], frame=cp.frame_mode()) if e.mode == "enforce"]
+    return min(binding) if binding else None
+
+
 def threshold_hits(settings: Any, field: str, amount: _Dec, frame: Optional[str] = None, rule: str = HOLD_RULE) -> List[tuple]:
     """(entry, threshold) for every pack whose <rule>.<field> (approval_thresholds unless named: V0677 77-A11 asks agreed_tests.order_amount) is at or below
     the amount (0: every one), in name order."""
+    return [(e, t) for e, t in thresholds(settings, field, frame, rule) if amount >= t]
+
+
+def thresholds(settings: Any, field: str, frame: Optional[str] = None, rule: str = HOLD_RULE) -> List[tuple]:
+    """(entry, threshold) for every pack that states <rule>.<field>, in name order."""
     out = []
     for e in rule_entries(settings, rule, frame=frame):
         raw = e.values.get(field)
         if raw is None or isinstance(raw, bool):
             continue
         try:
-            t = _Dec(str(raw))
+            out.append((e, _Dec(str(raw))))
         except (_InvalidOp, ValueError, TypeError):
             continue
-        if amount >= t:
-            out.append((e, t))
     return out
 
 
@@ -1188,7 +1204,7 @@ def _tests_refusal(org: Dict[str, Any], d: AgreedTestsDecision, amount: _Dec, cu
     which = TEST_A1 + (", or a quantum acceptance test" if TEST_QUANTUM in counted else "")
     e = HTTPException(status_code=403, detail=(
         f"compliance_test_required: {org['name']}'s compliance pack {d.pack!r} requires an agreed test on its Guild orders at or above "
-        f"{plain(d.threshold)}{unit} ({TESTS_RULE}.{TESTS_FIELD}); this order's bounty is {plain(amount)}{unit} and it carries no agreed test "
+        f"{plain(d.threshold)}{unit} ({TESTS_RULE}.{TESTS_FIELD}); this order's posted bounty is {plain(amount)}{unit} (a lower bid does not change that) and it carries no agreed test "
         f"({which}), so it is not awarded (nothing moved). A test is named before the first bid and never after: cancel it (its bounty returns to its "
         "poster) and post it again with its test"))
     e.context = {"compliance": {"rule": TESTS_RULE, "field": TESTS_FIELD, "pack": d.pack, "threshold": plain(d.threshold), "amount": plain(amount),

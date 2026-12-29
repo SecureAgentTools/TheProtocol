@@ -149,6 +149,31 @@ async def sent_already(db, due: Dict[str, Decimal]) -> Set[str]:
     return set(moved)
 
 
+async def moved_before(db, refs: Iterable[str]) -> Dict[str, Decimal]:
+    """moved_under for a request that sends again: rows that cannot be read are the request's answer, 503, and nothing is sent."""
+    from fastapi import HTTPException
+    from agentvault_registry.services.forensic_readers import ReadFailed
+    try:
+        return await moved_under(db, refs)
+    except ReadFailed as e:
+        logger.warning("[escrow] the ledger's rows could not be read before a repeat: %s", e)
+        raise HTTPException(503, "Whether this was paid before could not be read on the ledger, so nothing was sent now; try again")
+
+
+async def sent_before(db, due: Dict[str, Decimal]) -> Set[str]:
+    """sent_already for a request that sends again (90-HS): the legs ({reference: amount due}) the ledger shows as moved, which are
+    not sent again, whatever their age. Rows that cannot be read: 503. Another amount under a reference: 409, an administrator
+    looks. Either way nothing is sent."""
+    from fastapi import HTTPException
+    moved = await moved_before(db, due)
+    for ref, took in moved.items():
+        if took != due[ref]:
+            logger.error("[escrow] the ledger shows %s under %s, where %s is due: nothing is sent", took, ref, due[ref])
+            raise HTTPException(409, f"The ledger shows another amount than is due for this, so nothing was sent now; "
+                                     f"an administrator has to look at it (reference {ref})")
+    return set(moved)
+
+
 def _detail(resp) -> str:
     try:
         return resp.json().get("detail", resp.text[:200])

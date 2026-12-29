@@ -46,7 +46,7 @@ D = Decimal
 
 
 # what the Guild's routes read and the models do not declare: these migrations make it
-BY_MIGRATION = ("0118_guild_travel_credentials", "0119_guild_v2_remote_money", "0130_guild_contract_link", "0287_trust_fold_marks", "0332_guild_remote_work")
+BY_MIGRATION = ("0118_guild_travel_credentials", "0119_guild_v2_remote_money", "0130_guild_contract_link", "0287_trust_fold_marks", "0332_guild_remote_work", "0345_step_notices")
 STEPS = "CREATE TABLE IF NOT EXISTS agent_workflow_steps (id BIGSERIAL PRIMARY KEY, workflow_id VARCHAR(40), step_key VARCHAR(64), order_id VARCHAR(40))"   # 0220
 GATEWAY = "ALTER TABLE exchange_gateway_credits ALTER COLUMN status SET DEFAULT 'pending', ALTER COLUMN attempts SET DEFAULT 0"   # 0091
 
@@ -257,7 +257,8 @@ async def post(w, bounty: float = 10, **body) -> str:
     return (await here(w, "POST", "/api/v1/guild/orders", {"title": "Translate a page", "spec": "From English to French.", "bounty": bounty, **body}))["order_id"]
 
 
-def bid_body(price: float = 9, **body) -> Dict[str, Any]:
+# the default bid asks the whole bounty of 10: since V0690 (90-GP) a lower price is what the order is worth
+def bid_body(price: float = 10, **body) -> Dict[str, Any]:
     return {"bidder_did": WORKER, "home_registry_url": "https://anywhere.example", "price": price, "eta_seconds": 3600, "reputation": 71, **body}
 
 

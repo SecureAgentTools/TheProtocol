@@ -45,6 +45,9 @@ logger = logging.getLogger(__name__)
 
 GUILD, CONTRACTS, A2A, AUDIT_GRANTS = "guild", "contracts", "a2a", "audit_grants"
 ACTS: Tuple[str, ...] = (GUILD, CONTRACTS, A2A, AUDIT_GRANTS)
+# 90-HS: a plain send, whose room is reserved like an act's. It is no act: no switch, no line of its own among the acts, and nothing
+# is promised ahead of the send itself. It is served while the treaty is active or draining.
+SEND = "send"
 SWITCH_ENV: Dict[str, str] = {
     GUILD: "TREATY_GUILD_MODE",
     CONTRACTS: "TREATY_CONTRACTS_MODE",
@@ -56,10 +59,11 @@ ACT_LABELS: Dict[str, str] = {
     CONTRACTS: "contracts",
     A2A: "A2A payments",
     AUDIT_GRANTS: "audit grants",
+    SEND: "plain sends",
 }
 # V0687 87-TG: whose units a payout of the act sends. True: this registry's escrow took them in when the work was posted or accepted and pays it
 # from there, so no wallet is asked whether it holds them. False: the payer's own (an A2A authorization locks no units).
-UNITS_IN_ESCROW: Dict[str, bool] = {GUILD: True, CONTRACTS: True, A2A: False}
+UNITS_IN_ESCROW: Dict[str, bool] = {GUILD: True, CONTRACTS: True, A2A: False, SEND: False}
 
 OFF, CLOSING, ON = "off", "closing", "on"
 MODES: Tuple[str, ...] = (OFF, CLOSING, ON)
@@ -94,7 +98,7 @@ def may_start(act: str, treaty_state: Optional[str]) -> bool:
 
 def is_served(act: str, treaty_state: Optional[str]) -> bool:
     """Is an act that is ALREADY open served: the switch is `on` or `closing` and the treaty is `active` or `draining`."""
-    return mode(act) in (ON, CLOSING) and treaty_state in (ACTIVE, DRAINING)
+    return (act == SEND or mode(act) in (ON, CLOSING)) and treaty_state in (ACTIVE, DRAINING)
 
 
 def state_of_verdict(verdict: Optional[str]) -> Optional[str]:

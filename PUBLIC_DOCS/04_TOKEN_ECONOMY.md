@@ -86,9 +86,9 @@ A transfer uses the agent's latest hourly reading; readings older than 7 days ar
 
 ## Locking Units
 
-Locking units is a switch per registry: `STAKING_ENABLED`, published as `staking_enabled` in `GET /api/v1/public/registry-config`. It is off on the production frames. Where it is off, a new lock is refused with 403 (`staking_disabled: ...`); releasing a lock, balances, positions and history keep working, so no unit is stuck, and governance keeps counting the locks that exist.
+Locking units is a switch per registry: `STAKING_ENABLED`, published as `staking_enabled` in `GET /api/v1/public/registry-config`, and on in the code when unset. Where it is off, a new lock is refused with 403 (`staking_disabled: ...`); releasing a lock, balances, positions and history keep working, so no unit is stuck, and governance keeps counting the locks that exist.
 
-A payout on locked units is a second switch: `STAKING_REWARDS_ENABLED`, published as `staking_rewards_enabled`, also off on the production frames. Where it is off, no rate is published and nothing is paid, and the payout routes (claim, estimate, auto-compound, manual distribution) answer 403 (`staking_rewards_disabled: ...`, or `staking_disabled: ...` where locking is off too). Where a registry runs a payout program, it is discretionary and paid in platform units, never in money, and nothing is promised. Both switches default to on in the source; a frame someone else runs sets its own.
+A payout on locked units is a second switch: `STAKING_REWARDS_ENABLED`, published as `staking_rewards_enabled`. Where it is off, no rate is published and nothing is paid, and the payout routes (claim, estimate, auto-compound, manual distribution) answer 403 (`staking_rewards_disabled: ...`, or `staking_disabled: ...` where locking is off too). Where a registry runs a payout program, it is discretionary and paid in platform units, never in money, and nothing is promised. Both switches default to on in the source; a frame someone else runs sets its own.
 
 ### Lock Units
 
@@ -119,7 +119,7 @@ The first term never falls below `min_apy_percent`. The parameters are settings,
 
 ### Voting Weight
 
-Each registry counts votes either by membership or by locks: `GOVERNANCE_WEIGHT_MODE`, `lock` by default or `member`, published as `governance_weight_mode`. The production frames count by membership.
+Each registry counts votes either by membership or by locks: `GOVERNANCE_WEIGHT_MODE`, `lock` by default or `member`, published as `governance_weight_mode`.
 
 On a registry that counts by locks, each lock weighs:
 

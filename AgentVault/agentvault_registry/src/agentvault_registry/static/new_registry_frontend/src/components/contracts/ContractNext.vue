@@ -3,6 +3,7 @@
        no window over the page. The sentences and buttons are services/contracts/next.ts's, the questions services/contracts/act.ts's. -->
   <div class="cn" :class="'cn--' + next.tone" data-testid="contract-next">
     <p v-if="done" class="cn-done" role="status" data-testid="cn-done">{{ done }}</p>
+    <p v-if="problem && !asked" class="cn-err" role="alert" data-testid="cn-problem">{{ problem }}</p>
 
     <template v-if="!asked">
       <p v-for="(line, i) in next.lines" :key="line.key + i" class="cn-line" data-testid="cn-line">
@@ -76,7 +77,7 @@ import { MOVES_UNITS, REASON_MAX, deliveryOf, onlyRecorded, perform, questionOf,
 import { contractFormats } from '@/services/contracts/formats'
 import type { Button, ContractLike, Next, Viewer } from '@/services/contracts/next'
 import { failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
-import { refusalMessage } from '@/services/api/refusal'
+import { refusalMessage, isConflict } from '@/services/api/refusal'
 
 const props = defineProps<{ contract: ContractLike; next: Next; viewer: Viewer; off?: boolean }>()
 const emit = defineEmits<{
@@ -166,6 +167,12 @@ async function confirm() {
     } else {
       // the server's own sentence, word for word; the question and what was typed stay
       problem.value = refusalMessage(e, t('contracts.ask.refused', 'This was refused.'))
+      if (isConflict(e)) {
+        // 90-HA: what was shown no longer stands. A hand-in keeps the typed work; any other question closes, so that the next press
+        // is made after looking at what stands now
+        if (current.question.field !== 'delivery') { const said = problem.value; reset(); problem.value = said }
+        emit('changed')
+      }
     }
     return
   }
@@ -183,6 +190,13 @@ function lookAgain() {
 }
 
 watch(() => props.contract.id, () => { reset(); done.value = '' })
+// 90-HA: an open hand-in takes the button the newest read offers, so it names the delivery that stands now
+watch(() => props.next.buttons, (buttons) => {
+  const open = asked.value
+  if (!open || open.question.field !== 'delivery') return
+  const fresh = buttons.find(b => b.act === open.button.act && b.seq === open.button.seq)
+  if (fresh) asked.value = { ...open, button: fresh }
+})
 </script>
 
 <style scoped>

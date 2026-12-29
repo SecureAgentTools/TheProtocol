@@ -145,8 +145,10 @@ CASES = {
         {"operators": [{"drift_flags": []}], "total_returned": 1, "drift_count": 0, "limit": 100}, 1, 1,
         put("drift_count", 1), None),
     "getPrometheusMetrics": (
-        {"content_type": "text/plain", "metric_count_lines": 3, "size_bytes": 90, "preview": "# HELP x y"},
-        None, ("x", [{"value": [0, "2"]}]), put("size_bytes", 0), None),
+        {"targets": [{"job": "registry", "health": "up"}, {"job": "teg", "health": "down"}],
+         "alerts": [{"alertname": "TegDown", "state": "firing"}],
+         "summary": {"total_targets": 2, "up_count": 1, "down_count": 1, "firing_alerts": 1, "pending_alerts": 0}},
+        None, (2.0, 1.0), put("summary.up_count", 2), None),
     "adminPromQuery": (
         {"query": "vector(42)", "status": "success", "result": [{"value": [0, "42"]}]}, None, None,
         put("result.0.value", [0, "7"]), None),
@@ -242,6 +244,14 @@ def test_the_token_read_names_no_value_in_its_words():
 
 def test_every_read_has_a_contract():
     for read in ops.READS:
+        if not read.contract:
+            # its sweep contract is written by hand: the admin lifecycle calls it on purpose, so the contract says that nothing
+            # here holds its success, and names the read row that measures it (adminGrafanaQuery: a success contract was red
+            # on every registry without Grafana's password); never a skip_reason, which that call batch would contradict
+            hand = MCP_CONTRACTS["theprotocol_" + read.tool]
+            assert hand.skip_reason is None, read.tool
+            assert hand.success_path_unmeasured and "earn_reads_proxies" in hand.success_path_unmeasured, read.tool
+            continue
         contract = MCP_CONTRACTS["theprotocol_" + read.tool]
         assert contract.override_coverage_fan is True, read.tool
         assert contract.expect_keys == sorted({p.split(".")[0] for p in read.fields}), read.tool
@@ -413,3 +423,47 @@ def test_a_category_with_endpoints_and_no_bucket_is_red_and_an_empty_one_is_not(
     assert "differ in 1" in check.compare(answer, seen, seen)
     assert check.compare(answer, seen, {"all": ["a", "empty"], "listing": ["a"]}) is None
     assert "differ in 1" in check.compare(answer, seen, {"all": ["empty"], "listing": []})
+
+
+@pytest.mark.parametrize("series, healthy", [((2.0, 1.0), True), ((3.0, 1.0), False), ((2.0, 2.0), False), ((None, None), True)])
+def test_the_metrics_row_holds_the_targets_to_prometheus_own_up_series(series, healthy):
+    answer = CASES["getPrometheusMetrics"][0]
+    found = BY_TOOL["getPrometheusMetrics"].compare(answer, None, series)
+    assert (found is None) is healthy, found
+
+
+def test_the_metrics_tool_answers_what_its_route_answers(monkeypatch):
+    """V0689's pair proof: the tool counted the newlines of the route's one line of JSON as metric lines (0)."""
+    from agentvault_registry.mcp import tools_admin
+    route = {"timestamp": "t", "targets": [{"job": "registry", "health": "up"}], "alerts": [], "alerts_readable": True,
+             "summary": {"total_targets": 1, "up_count": 1, "down_count": 0, "firing_alerts": 0, "pending_alerts": 0}}
+    asked = []
+
+    class Answer:
+        status_code, headers, text = 200, {"content-type": "application/json"}, json.dumps(route)
+
+        def json(self):
+            return route
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, **k):
+            asked.append(url)
+            return Answer()
+
+    monkeypatch.setattr(tools_admin.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(tools_admin, "require_admin_auth", lambda auth: None)
+    monkeypatch.setattr(tools_admin, "_get_effective_jwt", lambda auth: "j")
+    got = asyncio.run(tools_admin.get_prometheus_metrics(SimpleNamespace()))
+    assert asked and asked[0].endswith("/api/v1/admin/prometheus-metrics")
+    assert got.get("summary") == route["summary"] and got.get("targets") == route["targets"], got
+    assert "metric_count_lines" not in got
+    assert reads.fields_problem(got, BY_TOOL["getPrometheusMetrics"].fields) is None

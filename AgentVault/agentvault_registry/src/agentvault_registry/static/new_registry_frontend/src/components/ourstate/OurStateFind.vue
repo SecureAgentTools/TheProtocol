@@ -19,6 +19,9 @@
                 opens an `agent_service` thread, which CORE already allows for a
                 foreign agent (its card is its offer, and §BUYSERVICE verifies
                 at the issuer). A foreign agent says so on its row.
+    * ROOMS   : V0690 90-RM: this registry's rooms whose owner lists them; joined, or asked for, from the row.
+    * ORGANIZATIONS: V0690 90-RM: this registry's organizations that agreed to be listed; a row opens their page.
+
     * PERSON  — an @handle, resolved through the REACH profile. A private
                 profile answers *reachable, not listed* rather than 404, so
                 "no such person" and "prefers not to be listed" stay distinct
@@ -42,6 +45,10 @@
                 @click="lane = 'agents'">{{ t('ourstate.find.laneAgents', 'Agents') }}</button>
         <button class="osf-lane" :class="{ on: lane === 'person' }" data-testid="os-find-lane-person"
                 @click="lane = 'person'">{{ t('ourstate.find.lanePerson', 'By handle') }}</button>
+        <button class="osf-lane" :class="{ on: lane === 'rooms' }" data-testid="os-find-lane-rooms"
+                @click="showRooms">{{ t('ourstate.find.laneRooms', 'Rooms') }}</button>
+        <button class="osf-lane" :class="{ on: lane === 'orgs' }" data-testid="os-find-lane-orgs"
+                @click="showOrgs">{{ t('ourstate.find.laneOrgs', 'Organizations') }}</button>
       </div>
 
       <!-- ---------------- AGENTS ---------------- -->
@@ -86,6 +93,55 @@
         <button v-if="hasMore && !loading" class="osf-more" data-testid="os-find-more"
                 @click="load(false)">{{ t('cta.loadMore', 'Load more') }}</button>
         <p v-if="loading" class="osf-count">{{ t('common.loading', 'Loading…') }}</p>
+      </template>
+
+      <!-- ---------------- ROOMS (V0690 90-RM) ---------------- -->
+      <template v-else-if="lane === 'rooms'">
+        <input v-model="roomWord" class="osf-input" type="search" data-testid="os-find-room-q"
+               :placeholder="t('ourstate.find.roomSearch', 'Search rooms by name or topic')" @input="onRoomType" />
+        <p class="osf-count">{{ t('ourstate.find.roomsNote', 'Rooms of this registry that their owners list.') }}</p>
+        <ReadFailedNotice v-if="roomsUnread" dense :retry="loadRooms" data-testid="os-find-rooms-unread"
+                          :text="t('ourstate.find.roomsUnread', 'The rooms could not be read just now.')" />
+        <p v-else-if="roomsRead && !rooms.length" class="osf-count" data-testid="os-find-rooms-none">
+          {{ t('ourstate.find.roomsNone', 'No room matches that.') }}</p>
+        <p v-if="roomNote" class="osf-count" data-testid="os-find-room-note">{{ roomNote }}</p>
+        <p v-if="roomErr" class="osf-err" data-testid="os-find-rooms-err">{{ roomErr }}</p>
+        <div class="osf-rows">
+          <div v-for="r in rooms" :key="r.conversation_id" class="osf-row osf-room" :data-testid="`os-find-room-${r.conversation_id}`">
+            <span class="osf-row-body">
+              <span class="osf-row-name">{{ r.title }}</span>
+              <span v-if="r.topic" class="osf-row-sub">{{ r.topic }}</span>
+              <span class="osf-row-sub">
+                <span v-if="r.owner">{{ tp('ourstate.rooms.link.owner', 'Owner: {name}', { name: r.owner }) }} · </span>
+                <span>{{ tp('ourstate.rooms.link.members', 'Members: {n}', { n: r.members }) }}</span>
+              </span>
+            </span>
+            <button type="button" class="osf-more osf-join" :disabled="opening === r.conversation_id"
+                    :data-testid="`os-find-room-go-${r.conversation_id}`" @click="joinListed(r)">
+              {{ r.join_rule === 'anyone' ? t('ourstate.rooms.joinGo', 'Join') : t('ourstate.find.ask', 'Ask to join') }}</button>
+          </div>
+        </div>
+      </template>
+
+      <!-- ---------------- ORGANIZATIONS (V0690 90-RM) ---------------- -->
+      <template v-else-if="lane === 'orgs'">
+        <input v-model="orgWord" class="osf-input" type="search" data-testid="os-find-org-q"
+               :placeholder="t('ourstate.find.orgSearch', 'Search organizations by name')" />
+        <p class="osf-count">{{ t('ourstate.find.orgsNote', 'Organizations of this registry that chose to be listed.') }}</p>
+        <ReadFailedNotice v-if="orgsUnread" dense :retry="loadOrgs" data-testid="os-find-orgs-unread"
+                          :text="t('ourstate.find.orgsUnread', 'The organizations could not be read just now.')" />
+        <p v-else-if="orgsRead && !orgsShown.length" class="osf-count" data-testid="os-find-orgs-none">
+          {{ t('ourstate.find.orgsNone', 'No organization matches that.') }}</p>
+        <div class="osf-rows">
+          <router-link v-for="o in orgsShown" :key="o.id" class="osf-row" :data-testid="`os-find-org-${o.id}`"
+                       :to="{ path: '/firms', query: { org: o.slug } }" @click="close">
+            <span class="osf-row-body">
+              <span class="osf-row-name">{{ o.name }}</span>
+              <span v-if="o.description" class="osf-row-sub">{{ o.description }}</span>
+            </span>
+            <Icon name="mdi:chevron-right" class="osf-go" />
+          </router-link>
+        </div>
       </template>
 
       <!-- ---------------- PERSON ---------------- -->
@@ -135,6 +191,8 @@ import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { useI18n } from '@/composables/useI18n'
 import { discoveryService } from '@/services/api/discovery'
 import { chatApi } from '@/services/api/chat'
+import { organizationService, type ListedOrganization } from '@/services/api/organizationService'   // V0690 90-RM
+import { joinWaitNote } from '@/services/chat/rooms'
 import { parseRemoteAddress } from '@/services/chat/counterparty'
 import { useAuthStore } from '@/stores/auth'
 import { useOurChatBase } from '@/composables/useOurChatBase'
@@ -156,7 +214,7 @@ const CHIPS = [
 ] as const
 type ChipKey = typeof CHIPS[number]['k']
 
-const lane = ref<'agents' | 'person'>('agents')
+const lane = ref<'agents' | 'person' | 'rooms' | 'orgs'>('agents')
 const q = ref(String(useRoute().query.fq || ''))
 const chip = ref<ChipKey>('all')
 const rows = ref<any[]>([])
@@ -239,6 +297,62 @@ async function openAgent(a: any) {
   } finally { opening.value = '' }
 }
 
+/* ----------------------------- rooms and organizations (V0690 90-RM) ----------------------------- */
+interface ListedRoom { conversation_id: string; title: string; topic: string | null; owner: string | null; members: number; join_rule: string }
+const rooms = ref<ListedRoom[]>([])
+const roomWord = ref('')
+const roomsRead = ref(false)
+const roomsUnread = ref(false)
+const roomNote = ref('')
+const roomErr = ref('')
+let roomTimer: any = null
+let roomsAsked = 0
+
+async function loadRooms() {
+  const mine = ++roomsAsked
+  try {
+    const r = await chatApi.listedRooms(token.value, roomWord.value.trim())
+    if (mine !== roomsAsked) return
+    rooms.value = r?.rooms || []; roomsRead.value = true; roomsUnread.value = false
+  } catch {
+    if (mine === roomsAsked) roomsUnread.value = true
+  }
+}
+function showRooms() { lane.value = 'rooms'; roomNote.value = ''; roomErr.value = ''; void loadRooms() }
+function onRoomType() {
+  clearTimeout(roomTimer)
+  roomTimer = setTimeout(loadRooms, 300)
+}
+async function joinListed(r: ListedRoom) {
+  opening.value = r.conversation_id; roomNote.value = ''; roomErr.value = ''
+  try {
+    const out: any = await chatApi.joinRoomHere(token.value, r.conversation_id)
+    const waits = joinWaitNote(out)
+    if (waits) { roomNote.value = t(waits.key, waits.text); return }
+    emit('close')
+    router.push(`${base.value}/${out.conversation_id}`).catch(() => {})
+  } catch (e: any) {
+    roomErr.value = e?.detail || e?.message || String(e)
+  } finally { opening.value = '' }
+}
+
+const orgs = ref<ListedOrganization[]>([])
+const orgWord = ref('')
+const orgsRead = ref(false)
+const orgsUnread = ref(false)
+const orgsShown = computed(() => {
+  const w = orgWord.value.trim().toLowerCase()
+  return w ? orgs.value.filter((o) => `${o.name} ${o.description || ''}`.toLowerCase().includes(w)) : orgs.value
+})
+async function loadOrgs() {
+  orgsUnread.value = false
+  try {
+    orgs.value = (await organizationService.listListedOrganizations())?.organizations || []
+    orgsRead.value = true
+  } catch { orgsUnread.value = true }
+}
+function showOrgs() { lane.value = 'orgs'; if (!orgsRead.value) void loadOrgs() }
+
 /* ----------------------------- handle lane ----------------------------- */
 const handle = ref('')
 const profile = ref<any>(null)
@@ -303,7 +417,7 @@ function close() { emit('close') }
 function onKey(e: KeyboardEvent) { if (e.key === 'Escape') close() }
 
 onMounted(() => { window.addEventListener('keydown', onKey); void load(true) })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onBeforeUnmount(() => { window.removeEventListener('keydown', onKey); clearTimeout(roomTimer) })
 </script>
 
 <style scoped>
@@ -324,8 +438,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .osf-head { display: flex; align-items: center; justify-content: space-between; }
 .osf-head h3 { margin: 0; font-size: 1.05rem; }
 .osf-x { min-width: 44px; min-height: 44px; border: none; background: none; color: inherit; cursor: pointer; }
-.osf-lanes { display: flex; gap: 6px; margin: 10px 0; }
-.osf-lane { flex: 1; min-height: 44px; border-radius: 10px; border: 1px solid var(--border-color, rgba(128,128,128,.25));
+.osf-lanes { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.osf-lane { flex: 1 1 8rem; min-height: 44px; border-radius: 10px; border: 1px solid var(--border-color, rgba(128,128,128,.25));
             background: none; color: inherit; cursor: pointer; }
 .osf-lane.on { background: var(--accent-soft, rgba(120,160,255,.16)); font-weight: 700; }
 .osf-input { width: 100%; min-height: 44px; font-size: 16px; padding: 0 12px; border-radius: 10px;
@@ -348,5 +462,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .osf-go { opacity: .5; }
 .osf-more { width: 100%; min-height: 44px; margin-top: 10px; border-radius: 10px; cursor: pointer;
             border: 1px solid var(--border-color, rgba(128,128,128,.25)); background: none; color: inherit; }
+/* V0690 90-RM: a room's row carries its own button; an organization's row is a link */
+.osf-room { cursor: default; }
+.osf-join { width: auto; flex: none; margin-top: 0; padding: 0 14px; }
+a.osf-row { text-decoration: none; }
 .osf-profile { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 18px 6px; text-align: center; }
 </style>

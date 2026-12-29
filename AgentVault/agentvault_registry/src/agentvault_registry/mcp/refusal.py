@@ -52,6 +52,24 @@ def refusal_reason(r: Any) -> str:
     return (r.text or "")[:300]
 
 
+# V0690 90-MY: the payment gate's own sentences about a limit (security.enforce_agent_spend and the pack hold). A refusal that
+# carries one of them names the tool that reads what is still possible; the tools' results say it here, in one place.
+LIMIT_REFUSALS = (
+    "Agent spend policy violation", "Org spend ceiling", "Capability caveat violation", "Delegation caveat violation",
+    "could not settle this payment", "may pay only the receivers its owner named", "asks for an approval at or above",
+    "'s approval threshold, ",
+)
+ASK_WHAT_MAY_I = "theprotocol_whatMayIDo shows what you may send now."
+
+
+def names_the_limits(said: Any) -> Any:
+    """`said`, with the tool that reads the limits named behind it where it is a refusal over one; anything else unchanged."""
+    if not isinstance(said, str) or ASK_WHAT_MAY_I in said or not any(s in said for s in LIMIT_REFUSALS):
+        return said
+    said = said.rstrip()
+    return f"{said}{'' if said[-1:] in '.!?' else '.'} {ASK_WHAT_MAY_I}"
+
+
 def http_refusal(label: str, r: Any) -> str:
     """`<label> returned HTTP <code>`, then `: <the route's reason>` when its body carries one. A body that is not a
     reason (empty, or an HTML error page from a proxy) adds nothing: a reason is read, never invented."""

@@ -317,12 +317,13 @@ class _Rows:
     """The run's way to the target's rows: answers in turn, per table; keeps what was asked."""
 
     def __init__(self, **answers):
-        self.answers, self.asked = {k: list(v) for k, v in answers.items()}, []
+        # 90-KL: a table may answer by a function of what was asked (the administrators' record answers per action)
+        self.answers, self.asked = {k: v if callable(v) else list(v) for k, v in answers.items()}, []
 
     async def __call__(self, sql, params, write=False):
         table = next(k for k in self.answers if f"FROM {k}" in sql)
         self.asked.append((table, dict(params)))
-        got = self.answers[table].pop(0)
+        got = self.answers[table](params) if callable(self.answers[table]) else self.answers[table].pop(0)
         return (None, got[1]) if isinstance(got, tuple) else (None if got is None else json.dumps(got), None)
 
 
@@ -343,11 +344,40 @@ def test_the_webhook_test_delivery_is_read_in_its_table():
         assert not row["healthy"] and said in row["fail_reason"], (said, row["fail_reason"])
 
 
+HIDE_REASON = "MCP tester: its own bundle, hidden and shown again"
+
+
+class _Record:
+    """90-KL: the administrators' record of the bundle's hide and unhide, one row each; `lie` makes it wrong one way."""
+
+    def __init__(self, lie=""):
+        self.lie, self.reads = lie, []
+
+    def __call__(self, params):
+        action = params["a"]
+        self.reads.append(action)
+        assert params["t"] == "agent_bundle" and params["i"] == "b-1", params
+        details = {"name": "phase4-lifecycle-bundle", **({"reason": HIDE_REASON} if action == "admin.bundle.hidden" else {})}
+        n = 1
+        if self.lie == "no_hide_row" and action == "admin.bundle.hidden":
+            n = 0
+        if self.lie == "row_for_nothing" and action == "admin.bundle.unhidden" and self.reads.count(action) == 2:
+            n = 2
+        if self.lie == "no_reason" and action == "admin.bundle.hidden":
+            details.pop("reason")
+        if self.lie == "other_name":
+            details["name"] = "another bundle"
+        if self.lie == "unread":
+            return None, "no database"
+        return {"n": n, "details": json.dumps(details)}
+
+
 def test_the_bundle_is_read_hidden_with_its_reports_resolved_then_shown_again():
-    rows = _Rows(agent_bundles=[{"hidden": True, "open_reports": 0}, {"hidden": False, "open_reports": 0}])
+    rows = _Rows(agent_bundles=[{"hidden": True, "open_reports": 0}, {"hidden": False, "open_reports": 0}],
+                 security_audit_logs=_Record())
     _seen, outcomes, _ = _run(L.lifecycle_bundle_full_crud, _bundle_answers(), target_db=rows)
     assert _row(outcomes, "theprotocol_hideBundle")["healthy"] and _row(outcomes, "theprotocol_unhideBundle")["healthy"]
-    assert rows.asked == [("agent_bundles", {"id": "b-1"})] * 2
+    assert [a for a in rows.asked if a[0] == "agent_bundles"] == [("agent_bundles", {"id": "b-1"})] * 2
     for got, tool, said in (([{"hidden": False, "open_reports": 0}, {"hidden": False, "open_reports": 0}],
                              "theprotocol_hideBundle", "does not hold what was asked in hidden"),
                             ([{"hidden": True, "open_reports": 1}, {"hidden": False, "open_reports": 0}],
@@ -355,9 +385,45 @@ def test_the_bundle_is_read_hidden_with_its_reports_resolved_then_shown_again():
                             ([{"hidden": True, "open_reports": 0}, {"hidden": True, "open_reports": 0}],
                              "theprotocol_unhideBundle", "does not hold what was asked in hidden"),
                             ([None, None], "theprotocol_hideBundle", "the bundle it names is not in its table")):
-        _seen, outcomes, _ = _run(L.lifecycle_bundle_full_crud, _bundle_answers(), target_db=_Rows(agent_bundles=got))
+        _seen, outcomes, _ = _run(L.lifecycle_bundle_full_crud, _bundle_answers(),
+                                  target_db=_Rows(agent_bundles=got, security_audit_logs=_Record()))
         row = _row(outcomes, tool)
         assert not row["healthy"] and said in row["fail_reason"], (tool, said, row["fail_reason"])
+
+
+def _bundle_record_run(lie=""):
+    record = _Record(lie)
+    rows = _Rows(agent_bundles=[{"hidden": True, "open_reports": 0}, {"hidden": False, "open_reports": 0}],
+                 security_audit_logs=record)
+    seen, outcomes, _ = _run(L.lifecycle_bundle_full_crud, _bundle_answers(), target_db=rows)
+    return seen, outcomes, record
+
+
+def test_the_hide_and_the_unhide_each_leave_one_row_in_the_administrators_record_and_a_second_unhide_none():
+    seen, outcomes, record = _bundle_record_run()
+    assert record.reads == ["admin.bundle.hidden", "admin.bundle.unhidden", "admin.bundle.unhidden"], record.reads
+    assert [t for b, t, _ in seen if b == "admin"].count("theprotocol_unhideBundle") == 2
+    for tool in ("theprotocol_hideBundle", "theprotocol_unhideBundle"):
+        assert _row(outcomes, tool)["healthy"] and not _row(outcomes, tool).get("read_back"), _row(outcomes, tool)
+
+
+@pytest.mark.parametrize("lie, tool, said", [
+    ("no_hide_row", "theprotocol_hideBundle", "holds 0 rows of admin.bundle.hidden on its agent_bundle, not one"),
+    ("row_for_nothing", "theprotocol_unhideBundle", "after a second unhideBundle that changed nothing, not one"),
+    ("no_reason", "theprotocol_hideBundle", "does not hold what was asked in reason"),
+    ("other_name", "theprotocol_unhideBundle", "does not hold what was asked in name"),
+])
+def test_each_way_the_bundles_record_is_wrong_turns_its_own_row_red(lie, tool, said):
+    _seen, outcomes, _ = _bundle_record_run(lie)
+    row = _row(outcomes, tool)
+    assert not row["healthy"] and said in row["fail_reason"], (lie, row)
+
+
+def test_a_record_that_cannot_be_read_is_said_and_presses_nothing_again():
+    seen, outcomes, _ = _bundle_record_run("unread")
+    row = _row(outcomes, "theprotocol_unhideBundle")
+    assert row["healthy"] and "record was not read: no database" in row["read_back"], row
+    assert [t for b, t, _ in seen if b == "admin"].count("theprotocol_unhideBundle") == 1
 
 
 def test_the_ticket_status_is_read_in_its_row():

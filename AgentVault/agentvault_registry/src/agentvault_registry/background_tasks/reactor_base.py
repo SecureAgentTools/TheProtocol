@@ -46,6 +46,7 @@ from urllib.parse import quote
 import aiohttp
 import httpx
 
+from . import reactor_store  # 90-NF: the place read to and the handled ids, kept by the registry too
 from .leader import try_acquire_leadership, renew_leadership, get_redis, WORKER_ID
 from ..es_ssl_helper import get_es_ssl_context  # prod-aligned dual-mode SSL
 from agentvault_registry.core.access_log_mask import mask_query_secrets
@@ -458,6 +459,7 @@ class EventStoreReactor(abc.ABC):
                 except (asyncio.CancelledError, Exception):
                     pass
                 setattr(self, task_attr, None)
+        await reactor_store.flush(self.leader_key)           # 90-NF: an orderly stop keeps what still waited
         logger.info(f"[Reactor:{self._label}] Task stopped")
 
     # ------------------------------------------------------------------ subclass contract
@@ -574,41 +576,54 @@ class EventStoreReactor(abc.ABC):
         """Load the most-recent seen event_ids from Redis into the in-memory ring at
         startup, so a restart resumes dedup state and does not re-dispatch the
         backlog-replay window. Fail-open: any Redis issue leaves the ring empty
-        (identical to pre-fix behavior)."""
+        (identical to pre-fix behavior).
+
+        90-NF: the cache has no disk, so the ids are read from the registry's own table as well (reactor_store), and what only
+        the cache holds is kept there too: after the first start of this release nothing hangs on the cache."""
+        kept = await reactor_store.load_seen(self.leader_key, self.dedup_ring_cap)
+        cached = None
         try:
             r = await get_redis()
-            if r is None:
-                return
-            # Newest CAP ids, most-recent first (decode_responses=True → str members).
-            ids = await r.zrevrange(self._redis_seen_key, 0, self.dedup_ring_cap - 1)
-            if not ids:
-                # V0658 (p): SAY IT. A silent return here is why a census of the
-                # 2026-11-07 replays counted 5 reactors "participating" out of 54:
-                # the log line only ever appeared when there was something to warm,
-                # so its absence read as "this reactor has no guard" when it meant
-                # "this reactor's set was empty". An empty set is also the one state
-                # in which the stale-age fallback has any work to do.
-                self._dedup_warmed_empty = True
-                logger.info(
-                    f"[Reactor:{self._label}] dedup ring warmed EMPTY (no durable ids "
-                    f"for this reactor) — a reconnect replay would be dispatched, so "
-                    f"the stale-age fallback is the only guard until the first event"
-                )
-                return
-            now = time.monotonic()
-            # Insert oldest-first so the OrderedDict FIFO order matches recency.
-            for eid in reversed(ids):
-                self._seen_event_ids[str(eid)] = now
-            while len(self._seen_event_ids) > self.dedup_ring_cap:
-                self._seen_event_ids.popitem(last=False)
-            logger.info(
-                f"[Reactor:{self._label}] Warmed dedup ring from Redis "
-                f"({len(self._seen_event_ids)} ids) — restart replays will be skipped"
-            )
+            if r is not None:
+                # Newest CAP ids, most-recent first (decode_responses=True → str members).
+                cached = [str(i) for i in await r.zrevrange(self._redis_seen_key, 0, self.dedup_ring_cap - 1)]
         except Exception as e:
             logger.debug(
                 f"[Reactor:{self._label}] dedup warm-from-Redis failed (fail-open): {e}"
             )
+        if kept is None and cached is None:
+            return
+        ids = list(cached or [])
+        have = set(ids)
+        ids = (ids + [i for i in (kept or []) if i not in have])[: self.dedup_ring_cap]
+        if not ids:
+            # V0658 (p): SAY IT. A silent return here is why a census of the
+            # 2026-11-07 replays counted 5 reactors "participating" out of 54:
+            # the log line only ever appeared when there was something to warm,
+            # so its absence read as "this reactor has no guard" when it meant
+            # "this reactor's set was empty". An empty set is also the one state
+            # in which the stale-age fallback has any work to do.
+            self._dedup_warmed_empty = True
+            logger.info(
+                f"[Reactor:{self._label}] dedup ring warmed EMPTY (no durable ids "
+                f"for this reactor): a reconnect replay would be dispatched, so "
+                f"the stale-age fallback is the only guard until the first event"
+            )
+            return
+        if kept is not None and not self.dedup_disabled:
+            in_table = set(kept)
+            await reactor_store.note_seen(self.leader_key, [i for i in reversed(cached or []) if i not in in_table],
+                                          self.dedup_ring_cap)
+        now = time.monotonic()
+        # Insert oldest-first so the OrderedDict FIFO order matches recency.
+        for eid in reversed(ids):
+            self._seen_event_ids[eid] = now
+        while len(self._seen_event_ids) > self.dedup_ring_cap:
+            self._seen_event_ids.popitem(last=False)
+        logger.info(
+            f"[Reactor:{self._label}] Warmed dedup ring "
+            f"({len(self._seen_event_ids)} ids): restart replays will be skipped"
+        )
 
     # §reactor-cqrs (2026-06-24): durable polling-backstop cursor. Persisting the
     # watermark lets a restart RESUME from where polling left off instead of only
@@ -621,22 +636,26 @@ class EventStoreReactor(abc.ABC):
         return f"reactor_cursor:{registry_name}:{self.leader_key}"
 
     async def _load_cursor_from_redis(self) -> Optional[datetime]:
+        """The later of the cache's place and the registry's own (90-NF: the cache has no disk). A place that only the cache
+        holds is kept in the table too."""
+        kept = await reactor_store.load_place(self.leader_key)
+        cached = None
         try:
             r = await get_redis()
-            if r is None:
-                return None
-            val = await r.get(self._redis_cursor_key)
-            if not val:
-                return None
-            ts = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
-            return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+            val = None if r is None else await r.get(self._redis_cursor_key)
+            if val:
+                ts = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+                cached = ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
         except Exception as e:
             logger.debug(f"[Reactor:{self._label}] cursor load failed (fail-open): {e}")
-            return None
+        if cached is not None and (kept is None or cached > kept):
+            await reactor_store.save_place(self.leader_key, cached)
+            return cached
+        return kept
 
     async def _save_cursor_to_redis(self, ts: datetime) -> None:
-        # 7-day TTL: a long-dead reactor's stale cursor self-expires (→ lookback)
-        # rather than replaying ancient history on a much-later restart.
+        await reactor_store.flush(self.leader_key)           # 90-NF: what the place covers is kept before the place
+        await reactor_store.save_place(self.leader_key, ts)
         try:
             r = await get_redis()
             if r is None:
@@ -707,6 +726,8 @@ class EventStoreReactor(abc.ABC):
         self._last_event_id = event_id
         self._last_event_iso = event_iso
         self._last_event_at = time.monotonic()
+        if event_id and not self.dedup_disabled:
+            reactor_store.note_soon(self.leader_key, event_id, self.dedup_ring_cap)  # 90-NF: past a restart of the cache
         r = await get_redis()
         if r is None:
             return
@@ -1432,6 +1453,9 @@ class EventStoreReactor(abc.ABC):
                 self._last_polled_ts = datetime.now(timezone.utc) - timedelta(
                     seconds=self.polling_backstop_initial_lookback_seconds
                 )
+                # 90-NF: kept at once. A type that has not been heard yet would have no place, and the next start would look
+                # back these few minutes only: the rarest types, quarantine and licence among them, would miss a long gap.
+                await self._save_cursor_to_redis(self._last_polled_ts)
 
         since_iso = self._last_polled_ts.isoformat()
         params = {

@@ -2,6 +2,42 @@
 
 *One plain page per release: what a member, an operator or someone who builds on the API notices. Each line says where the chapter is. A change that can break a caller is listed apart, under **Changes for integrators**.*
 
+## V0690
+
+*Cut on 2026-12-28. Eight migrations to the registry (0339 to 0342, and 0344 to 0347) and one to the ledger (0015).*
+
+**For members**
+
+- **Post a task and Network are pages.** Post a task shows what others will see and what happens to your units before you press. Network lists the tasks meant for you beside the one you read, and your own task shows its bids side by side. ([The Guild](/docs/26))
+- **See before you bid and before you pay.** The whole task before a bid and the delivery before a payment, on the phone, the desk and for an organization. Stars are your choice, and nothing is paid without one question.
+- **The awarded price is the order's amount.** A bid below the posted price gives the rest back to the poster at once, without a fee, and a named worker's bid can be the award. ([The Guild](/docs/26))
+- **Hand in again after a failed test.** The worker sends a new delivery until the time shown, and both sides see which delivery it is.
+- **A line in a chat can be erased for good.** Its words go from every registry that has it, and a mark says who erased it, when and why. ([OurChat](/docs/34))
+- **Rooms other people can use.** Invite somebody by name, or with a link that works once, for seven days. An owner sets who may invite, shows the room in the search and offers it to a member. ([OurChat](/docs/34))
+- **A chat lists all its files in one place,** and a support thread takes pictures from both sides.
+- **A reply in a room held by another registry shows the line it answers.**
+- **A question asked while you are away can ring your phone,** once, and wait a day. Its time starts when you open it, and a signed-out phone can refuse a sign-in as well as approve it. ([Phone](/docs/28))
+- **A send whose answer got lost ends by itself,** and an administrator can give back the units of one that the other network will never credit.
+- **A send to a receiver who is at home on another network is refused,** and nothing moves.
+
+**For operators**
+
+- **Eight migrations to the registry and one to the ledger.** Roll in this order: event store, ledger, registry.
+- **A new event store.** With `CROSS_FRAME_COPY_MODE` unset it copies everything, as before.
+- **Chapter 23 of the operators' guide, "Running chat, the Guild and organizations",** says what each switch does, what to look at each week and what to do when a payment is held.
+- **`LIABILITY_ABSENT_RING=true`** turns on the ring for a question asked while nobody is at a desk or phone. It needs push notices.
+- **`MCP_AUDIT_WORDS_CLEANUP_ENABLED=true`** rewrites older records of the chat tools to ids, numbers and lengths, once after a start.
+- **A new network's identity authority lives 30 days instead of 7,** and the warnings about a partner's trust copy follow the life that partner's own authority names.
+
+**Changes for integrators**
+
+- **Fourteen more webhook events:** `guild.bid_declined`, `guild.test_verdict`, `guild.cancelled`, `guild.expired`, `guild.disputed`, `guild.resolved`, `guild.held`, `contract.held`, `contract.escrow_failed`, `contract.resolved`, `contract.test_verdict`, `spend.approved`, `spend.refused`, `spend.expired`. A webhook with its own list of events gets them only when its owner adds them. `GET /api/v1/chat/inbox` holds three more sections for an agent and takes `?room=`. ([Webhooks](/docs/21))
+- **Every line an agent reads now says how its speaker is related to it** (`sender_relation`).
+- **An agent can ask what it may send before it pays** (`theprotocol_whatMayIDo`), and read pins, search, rooms and its organization's numbers through new MCP tools.
+- **An agent can open, join, find and run a room, use its links and change its own lines** through the MCP tools.
+- **An order can be posted again safely.** A post, a cancel or a press that got no answer can be pressed again: the order is posted once. New tools `getGuildNetworkOrder` and `listChatRoomFiles`; `guildPostOrder` takes an `idempotency_key`.
+- **The downloadable chat client is 1.2.0.** ([Chat link](/docs/47))
+
 ## V0689
 
 *Rolled to production on 2026-12-28. Three migrations, 0336 to 0338.*

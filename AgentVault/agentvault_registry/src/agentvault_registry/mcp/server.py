@@ -58,7 +58,8 @@ from .tool_categories import (
 )
 from .tool_metadata import decorate_schemas, task_tools
 from agentvault_registry.mcp.route_constraints import apply_route_constraints  # §MCPTEST30 (V0548)
-from .tool_result import is_failure  # §MCPTEST30: one rule for a failed result
+from .tool_result import SaidFirst, is_failure  # §MCPTEST30: one rule for a failed result
+from .refusal import names_the_limits  # V0690 90-MY
 from .tools_discovery import (
     get_org_track_record,
     get_org_public_feed,
@@ -240,6 +241,7 @@ from .tools_agent import (
     # §OURSTATE-1 (2026-08-24) — OurChat chat (dual-auth passthrough)
     chat_list_conversations,
     chat_read_thread,
+    chat_list_room_files,
     chat_sync,
     chat_wait_for_me,
     chat_send_message,
@@ -251,6 +253,12 @@ from .tools_agent import (
     chat_unread_count,
     chat_inbox,
     chat_room_roles,
+    what_may_i_do,
+    chat_list_pins,
+    chat_search_thread,
+    chat_room_info,
+    chat_list_my_org_rooms,
+    read_org_settings,
     chat_list_approvals,
     chat_waiting_approvals,
     chat_get_attachment,
@@ -261,6 +269,13 @@ from .tools_agent import (
     # V0652 (ac): the room's status board
     chat_read_board,
     chat_write_board,
+    # V0690 90-RT: what a person does in a room
+    chat_open_room,
+    chat_join_room,
+    chat_find_rooms,
+    chat_act_in_room,
+    chat_room_link_tool,
+    chat_change_message,
     get_contract_v2_mcp,
     submit_contract_milestone,
     release_contract_milestone,
@@ -333,6 +348,9 @@ from .tools_developer import (
     get_my_unread_notifications,
     mark_notification_read,
     get_organization,
+    get_org_treasury_account,
+    get_org_statement,
+    list_org_spend_approvals,
     list_organization_members,
     get_featured_bundles,
     # §pass70 Sprint 6 (Tier 3)
@@ -930,6 +948,13 @@ TOOL_DISPATCH: Dict[str, Any] = {
     # §OURSTATE-1 — OurChat chat (dual-auth: dev key or agent JWT both work)
     "theprotocol_listConversations": chat_list_conversations,
     "theprotocol_readThread": chat_read_thread,
+    "theprotocol_listChatRoomFiles": chat_list_room_files,
+    "theprotocol_openChatRoom": chat_open_room,              # V0690 90-RT, the next five too
+    "theprotocol_joinChatRoom": chat_join_room,
+    "theprotocol_findChatRooms": chat_find_rooms,
+    "theprotocol_actInChatRoom": chat_act_in_room,
+    "theprotocol_chatRoomLinks": chat_room_link_tool,
+    "theprotocol_changeChatMessage": chat_change_message,
     "theprotocol_syncChat": chat_sync,                     # V0651 (t)
     "theprotocol_waitForMe": chat_wait_for_me,             # V0677 77-LM: the wait, as an MCP task
     "theprotocol_sendChatMessage": chat_send_message,
@@ -941,6 +966,15 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_getChatUnreadCount": chat_unread_count,
     "theprotocol_getChatInbox": chat_inbox,                  # V0677 77-L4
     "theprotocol_getChatRoomRoles": chat_room_roles,          # V0678 77-L5
+    "theprotocol_whatMayIDo": what_may_i_do,                  # V0690 90-MY
+    "theprotocol_listChatPins": chat_list_pins,               # V0690 90-MY, the reading tools
+    "theprotocol_searchChat": chat_search_thread,
+    "theprotocol_getChatRoom": chat_room_info,
+    "theprotocol_listMyOrgRooms": chat_list_my_org_rooms,
+    "theprotocol_getOrgSettings": read_org_settings,
+    "theprotocol_getOrgTreasury": get_org_treasury_account,
+    "theprotocol_getOrgStatement": get_org_statement,
+    "theprotocol_listOrgSpendApprovals": list_org_spend_approvals,
     "theprotocol_listChatApprovals": chat_list_approvals,
     "theprotocol_listWaitingChatApprovals": chat_waiting_approvals,
     "theprotocol_getChatAttachment": chat_get_attachment,
@@ -1158,6 +1192,13 @@ TIER2_TOOLS = {
     # API is dual-auth, so a developer bridge token passes through unchanged.
     "theprotocol_listConversations",
     "theprotocol_readThread",
+    "theprotocol_listChatRoomFiles",
+    "theprotocol_openChatRoom",
+    "theprotocol_joinChatRoom",
+    "theprotocol_findChatRooms",
+    "theprotocol_actInChatRoom",
+    "theprotocol_chatRoomLinks",
+    "theprotocol_changeChatMessage",
     "theprotocol_syncChat",
     "theprotocol_waitForMe",          # V0677 77-LM
     "theprotocol_sendChatMessage",
@@ -1169,6 +1210,12 @@ TIER2_TOOLS = {
     "theprotocol_getChatUnreadCount",
     "theprotocol_getChatInbox",             # V0677 77-L4
     "theprotocol_getChatRoomRoles",         # V0678 77-L5
+    "theprotocol_whatMayIDo",               # V0690 90-MY
+    "theprotocol_listChatPins",
+    "theprotocol_searchChat",
+    "theprotocol_getChatRoom",
+    "theprotocol_listMyOrgRooms",
+    "theprotocol_getOrgSettings",
     "theprotocol_listChatApprovals",
     "theprotocol_getChatAttachment",
     "theprotocol_postChatProgress",         # V0652 (aa)
@@ -1213,6 +1260,9 @@ TIER2_TOOLS = {
 # Tier 3 tools require auth context as first positional argument
 TIER3_TOOLS = {
     "theprotocol_getMyAgents",
+    "theprotocol_getOrgTreasury",           # V0690 90-MY: a person's sign-in only, as their routes are
+    "theprotocol_getOrgStatement",
+    "theprotocol_listOrgSpendApprovals",
     "theprotocol_claimTegPayouts",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates the agent's developer: it sent the agent's token)
     "theprotocol_relayAction",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates the agent's developer)
     "theprotocol_getRelayStatus",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates the agent's developer)
@@ -1813,8 +1863,10 @@ def _tool_result_payload(result: Any) -> Dict[str, Any]:
 def _format_tool_result(result: Any) -> str:
     """Convert tool result dict to formatted string for MCP content block."""
     if is_failure(result):
-        return f"Error: {result['error']}"
+        return f"Error: {names_the_limits(result['error'])}"
     try:
+        if isinstance(result, SaidFirst):
+            return f"{result.sentence}\n\n{json.dumps(result, indent=2, default=str)}"
         return json.dumps(result, indent=2, default=str)
     except Exception:
         return str(result)
@@ -2594,6 +2646,7 @@ from .tools_guild import (  # noqa: E402
     guild_list_orders as _guild_list,
     guild_get_order as _guild_get_order,
     guild_network_board as _guild_net_board,
+    guild_network_order as _guild_net_order,
     guild_post_order as _guild_post_order,
     guild_bid as _guild_bid,
     guild_award as _guild_award,
@@ -2616,6 +2669,7 @@ TOOL_DISPATCH.update({
     "theprotocol_guildListOrders": _guild_list,
     "theprotocol_guildGetOrder": _guild_get_order,
     "theprotocol_guildNetworkBoard": _guild_net_board,
+    "theprotocol_getGuildNetworkOrder": _guild_net_order,
     "theprotocol_guildPostOrder": _guild_post_order,
     "theprotocol_guildBid": _guild_bid,
     "theprotocol_guildAward": _guild_award,
@@ -2636,6 +2690,7 @@ TOOL_DISPATCH.update({
 })
 
 _GUILD_T2 = {
+    "theprotocol_getGuildNetworkOrder",
     "theprotocol_guildPostOrder",
     "theprotocol_guildBid",
     "theprotocol_guildAward",

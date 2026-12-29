@@ -4,8 +4,8 @@ import { createPinia, setActivePinia } from 'pinia'
 
 /**
  * V0662 (OurChat lane, the organizations package's item 8): a guest seat in the member sheet. A guest is listed as a guest; the
- * room's operator sees Remove on a guest and an Add-a-guest field (an agent DID or a developer id), the registry's refusal is
- * said in its sentence; anyone else sees the guest chip and no controls. BASE (2d8181416): no chip, no controls.
+ * room's operator sees Remove on a guest and an Add-a-guest search (V0690 90-RM: a name or @handle, as "Find someone" does it;
+ * no typed id), the registry's refusal is said in its sentence; anyone else sees the guest chip and no controls. BASE (2d8181416): no chip, no controls.
  * The harness is PocketOurStateThread.wake.test.ts's.
  */
 const AGENT = { did: 'did:theprotocol:eu.theprotocol.cloud:19c1aa48', name: 'session-tester' }   // the harness's own agent
@@ -22,6 +22,8 @@ vi.mock('@/services/api/client', () => {
   const c = { get: no(), post: no(), put: no(), delete: no() }
   return { default: c, apiClient: c }
 })
+const found = vi.hoisted(() => ({ agents: [] as any[] }))
+vi.mock('@/services/api/discovery', () => ({ discoveryService: { discover: vi.fn(async () => ({ results: found.agents })) } }))
 vi.mock('@/services/chat/localCache', () => ({
   getThread: vi.fn().mockResolvedValue(null), putThread: vi.fn().mockResolvedValue(false), dropThread: vi.fn().mockResolvedValue(undefined),
   cacheAvailable: () => false, burnDeviceNote: () => '',
@@ -92,6 +94,12 @@ async function openSheet(op: boolean, answers: any[] = [sheet()]) {
   return w
 }
 const settle = async () => { for (let i = 0; i < 3; i++) await flushPromises() }
+/** type a word into the guest search and wait out its pause */
+async function look(w: any, word: string) {
+  await w.find('[data-testid="ost-guest-q"]').setValue(word)
+  await new Promise((r) => setTimeout(r, 350))
+  await settle()
+}
 
 describe('guests in the member sheet', () => {
   beforeEach(() => {
@@ -113,39 +121,42 @@ describe('guests in the member sheet', () => {
     expect(w.find('[data-testid="ost-guest-add"]').exists()).toBe(false)
     expect(w.find(`[data-testid="ost-guest-remove-${GUEST}"]`).exists()).toBe(false)
   })
-  it('the operator adds a guest by agent DID: one call, then the sheet is read again', async () => {
+  it('the operator finds an agent by name and adds it: one call, then the sheet is read again', async () => {
     h.chat.seatGuest = vi.fn().mockResolvedValue({ guest: { key: GKEY } })
+    found.agents = [{ did: GUEST, name: 'quantum-session' }]
     const w = await openSheet(true, [sheet(false), sheet(true)])
-    expect(w.find(`[data-testid="ost-guest-${GUEST}"]`).exists()).toBe(false)
-    await w.find('[data-testid="ost-guest-input"]').setValue(`  ${GUEST} `)
-    await w.find('[data-testid="ost-guest-add-btn"]').trigger('click')
+    expect(w.find('[data-testid="ost-guest-input"]').exists()).toBe(false)        // no raw id any more
+    await look(w, 'quantum')
+    await w.find(`[data-testid="ost-guest-go-${GKEY}"]`).trigger('click')
     await settle()
     expect(h.chat.seatGuest).toHaveBeenCalledWith('dev.tok', 'room-a', { agent_did: GUEST })
     expect(w.find(`[data-testid="ost-guest-${GUEST}"]`).exists()).toBe(true)
-    expect((w.find('[data-testid="ost-guest-input"]').element as HTMLInputElement).value).toBe('')
+    expect((w.find('[data-testid="ost-guest-q"]').element as HTMLInputElement).value).toBe('')
   })
-  it('a developer id is sent as a number', async () => {
+  it('a person is found by @handle and sent as a number', async () => {
     h.chat.seatGuest = vi.fn().mockResolvedValue({ guest: {} })
+    h.chat.handleProfile = vi.fn().mockResolvedValue({ developer_id: 42, handle: 'mira', display_name: 'Mira' })
+    found.agents = []
     const w = await openSheet(true)
-    await w.find('[data-testid="ost-guest-input"]').setValue('42')
-    await w.find('[data-testid="ost-guest-add-btn"]').trigger('click')
+    await look(w, '@mira')
+    await w.find('[data-testid="ost-guest-go-dev:42"]').trigger('click')
     await settle()
     expect(h.chat.seatGuest).toHaveBeenCalledWith('dev.tok', 'room-a', { developer_id: 42 })
   })
-  it('says what to give for a name that is neither, and sends nothing', async () => {
-    h.chat.seatGuest = vi.fn()
+  it('who is already in the room is named as such, with no button', async () => {
+    found.agents = [{ did: GUEST, name: 'quantum-session' }]
     const w = await openSheet(true)
-    await w.find('[data-testid="ost-guest-input"]').setValue('Mira')
-    await w.find('[data-testid="ost-guest-add-btn"]').trigger('click')
-    await settle()
-    expect(h.chat.seatGuest).not.toHaveBeenCalled()
-    expect(w.find('[data-testid="ost-guest-err"]').text()).toContain('agent DID')
+    await look(w, 'quantum')
+    expect(w.find(`[data-testid="ost-guest-row-${GKEY}"]`).exists()).toBe(true)
+    expect(w.find(`[data-testid="ost-guest-go-${GKEY}"]`).exists()).toBe(false)
   })
   it('shows the registry\'s refusal as its sentence', async () => {
     h.chat.seatGuest = vi.fn().mockRejectedValue(Object.assign(new Error('x'), { detail: 'they are already a member of this organization: the room is theirs' }))
+    h.chat.handleProfile = vi.fn().mockResolvedValue({ developer_id: 7, handle: 'lena', display_name: 'Lena' })
+    found.agents = []
     const w = await openSheet(true)
-    await w.find('[data-testid="ost-guest-input"]').setValue('7')
-    await w.find('[data-testid="ost-guest-add-btn"]').trigger('click')
+    await look(w, 'lena')
+    await w.find('[data-testid="ost-guest-go-dev:7"]').trigger('click')
     await settle()
     expect(w.find('[data-testid="ost-guest-err"]').text()).toContain('already a member of this organization')
   })

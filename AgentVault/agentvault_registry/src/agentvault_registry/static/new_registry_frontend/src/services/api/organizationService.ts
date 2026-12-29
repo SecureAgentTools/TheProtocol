@@ -827,8 +827,25 @@ class OrganizationService {
   }
 
   /** Accept + pay (or reject → dispute) the firm's order (org admin). */
-  async verifyOrgWorkOrder(orgId: string, oid: string, body: { accept: boolean; stars?: number; feedback?: string }): Promise<any> {
+  async verifyOrgWorkOrder(orgId: string, oid: string, body: { accept: boolean; stars?: number; feedback?: string; delivery?: number }): Promise<any> {
     const response = await apiClient.post(`${this.basePath}/${orgId}/work-orders/${oid}/verify`, body)
+    return response.data
+  }
+
+  /** V0690 90-GD: a short token for an agent of yours, for one act at the organization's agent door. */
+  async agentSessionToken(did: string): Promise<string> {
+    const response = await apiClient.post(`/developers/me/agents/${encodeURIComponent(did)}/session-token`)
+    return String(response.data?.access_token || '')
+  }
+
+  /** V0690 90-GD: the agent door's award and verify, under that agent's token (a worker of another registry is awarded and paid there). */
+  async awardAsAgent(orgId: string, oid: string, bidId: number, token: string): Promise<any> {
+    const response = await apiClient.post(`/org-orders/${orgId}/${oid}/award`, { bid_id: bidId }, { headers: { Authorization: `Bearer ${token}` } })
+    return response.data
+  }
+
+  async verifyAsAgent(orgId: string, oid: string, body: { accept: boolean; stars?: number; feedback?: string; delivery?: number }, token: string): Promise<any> {
+    const response = await apiClient.post(`/org-orders/${orgId}/${oid}/verify`, body, { headers: { Authorization: `Bearer ${token}` } })
     return response.data
   }
 

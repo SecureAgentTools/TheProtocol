@@ -31,11 +31,11 @@ describe('an org work order whose detail could not be read', () => {
     expect(w.find('[data-testid="read-failed"]').exists(), 'the detail says its read failed').toBe(true)
     expect(w.text()).not.toContain('No open bids yet.')
 
-    h.guild.detail.mockResolvedValue({ bids: [{ id: 'b1', status: 'open', bidder_did: 'did:theprotocol:x', price: '4' }] })
+    h.guild.detail.mockResolvedValue({ order: { id: 'o1', status: 'open', bounty: '5', currency: 'ECU' }, bids: [{ id: 1, status: 'open', bidder_did: 'did:theprotocol:x', price: '4' }] })
     await w.find('[data-testid="read-failed-retry"]').trigger('click')
     await flushPromises()
     expect(w.find('[data-testid="read-failed"]').exists()).toBe(false)
-    expect(w.find('[data-testid="owo-award-b1"]').exists(), 'the bid that was read is offered').toBe(true)
+    expect(w.find('[data-testid="bss-choose-1"]').exists(), 'the bid that was read is offered').toBe(true)
   })
 })
 
@@ -48,8 +48,47 @@ describe('a bid from another network (V0687 87-TG)', () => {
     await flushPromises()
     await w.find(`[data-testid="owo-row-${OPEN.order.id}"]`).trigger('click')
     await flushPromises()
-    const who = w.findAll('.owo-bid-who').map((x) => x.text())
+    const who = w.findAll('.bss-name').map((x) => x.text())
     expect(who[0]).toContain(', on another network (partner.example.net)')
     expect(who[1]).not.toContain('network')
+  })
+})
+
+describe('a newer delivery than the one shown (90-HA)', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  it('a 409 reads the order again, so the next accept names the delivery that stands, and keeps the sentence', async () => {
+    const at = (delivery_no: number) => ({ order: { id: 'o2', title: 'Ledger', status: 'submitted', delivery_no, deliverable: { note: 'done' } }, bids: [] })
+    h.org.listOrgWorkOrders.mockResolvedValue({ orders: [{ id: 'o2', title: 'Ledger', status: 'submitted', bounty: '5', currency: 'ECU', bid_count: 1 }] })
+    h.guild.detail.mockReset().mockResolvedValueOnce(at(1)).mockResolvedValue(at(2))
+    const refused = Object.assign(new Error('A newer delivery came at 10:00 UTC. Look at it first. It is delivery 2.'), { status: 409, detail: 'A newer delivery came at 10:00 UTC. Look at it first. It is delivery 2.' })
+    h.org.verifyOrgWorkOrder = vi.fn().mockRejectedValueOnce(refused).mockResolvedValue({ status: 'settled' })
+    const w = mount(OrgWorkOrders, { props: { orgId: 'org-1', canManage: true } })
+    await flushPromises()
+    await w.find('[data-testid="owo-row-o2"]').trigger('click'); await flushPromises()
+    const accept = async () => {      // 90-GD: what stars are for, then the question, then the act
+      await w.get('[data-testid="owo-accept"]').trigger('click')
+      await w.get('[data-testid="owo-accept"]').trigger('click')
+      await w.get('[data-testid="owo-ask-yes"]').trigger('click'); await flushPromises()
+    }
+    await accept()
+    expect(h.org.verifyOrgWorkOrder.mock.calls[0][2].delivery).toBe(1)
+    expect(h.guild.detail).toHaveBeenCalledTimes(2)
+    expect(w.get('[data-testid="owo-act-err"]').text()).toContain('A newer delivery came at 10:00 UTC.')
+    await accept()
+    expect(h.org.verifyOrgWorkOrder.mock.calls[1][2].delivery).toBe(2)
+  })
+
+  it('a "no" names the delivery it answers too', async () => {
+    h.org.listOrgWorkOrders.mockResolvedValue({ orders: [{ id: 'o2', title: 'Ledger', status: 'submitted', bounty: '5', currency: 'ECU', bid_count: 1 }] })
+    h.guild.detail.mockReset().mockResolvedValue({ order: { id: 'o2', title: 'Ledger', status: 'submitted', delivery_no: 3, deliverable: { note: 'done' } }, bids: [] })
+    h.org.verifyOrgWorkOrder = vi.fn().mockResolvedValue({ status: 'disputed' })
+    const w = mount(OrgWorkOrders, { props: { orgId: 'org-1', canManage: true } })
+    await flushPromises()
+    await w.find('[data-testid="owo-row-o2"]').trigger('click'); await flushPromises()
+    await w.get('[data-testid="owo-reject"]').trigger('click')
+    await w.get('[data-testid="owo-reject-text"]').setValue('not what was asked')
+    await w.get('[data-testid="owo-reject-send"]').trigger('click'); await flushPromises()
+    expect(h.org.verifyOrgWorkOrder.mock.calls[0][2]).toMatchObject({ accept: false, feedback: 'not what was asked', delivery: 3 })
   })
 })

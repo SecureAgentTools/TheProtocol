@@ -10,9 +10,11 @@ On V0635 each of these passed on one refusal (404 for an id that names nothing).
   emission        setEventEmissionPolicy writes one policy row back with the values it reads (no change)
   API tester      testApiEndpoint on a public read of the target, /public/registry-config (the route answers what
                   that read answered)
-  canaries        toggleCanaryPath twice on the first active path (inactive, then active again: the second toggle
-                  runs whatever happened in between) and fireCanaryPath on it (scheduled: getCanaryResults reads a
-                  fire after it); the canary runner fires the same path on its own schedule. On a follower (every
+  canaries        toggleCanaryPath is named, not run (90-MX): no route makes a canary path of the run's own (only the
+                  host's bootstrap writes canary_paths) and the toggle always flips, so it could only pause a live path
+                  of the target; a path id that names nothing is refused (404), which changes nothing. fireCanaryPath on
+                  the first active path (scheduled: getCanaryResults reads a fire after it); the canary runner fires the
+                  same path on its own schedule. On a follower (every
                   cloud operator) or a paused fleet no runner fires it: since V0637 the route says so (409), a
                   refusal row, and the fire is NOT MEASURED there, said
 
@@ -160,6 +162,32 @@ async def _broadcast(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) 
         await _settle_retracted(bag, parse, bid, outcomes)
 
 
+_RESOLVED_SQL = "SELECT resolution FROM bundle_reports WHERE id = :i AND resolved_at IS NOT NULL"
+
+
+async def _dismissed(bag: Any, parse: Any, outcomes: Dict[str, dict], rid: int, bid: str, note: str) -> None:
+    """After dismissBundleReport (90-MW): the report is resolved as asked, and the open queue no longer holds it. 90-KL: the
+    administrators' record holds one row of the dismissal, naming the bundle, the resolution and the note; a second dismiss
+    changes nothing and adds no row."""
+    tool = "theprotocol_dismissBundleReport"
+    held, why = await lc()._target_db(bag, _RESOLVED_SQL, {"i": rid})
+    okl, lst, _c = await _admin_read(bag, parse, "theprotocol_listAdminBundlesReports", {})
+    still = [r for r in _rows(lst, "reports", "items", "results") if r.get("id") == rid]
+    if why:
+        effect_unmeasured(outcomes, tool, f"the report could not be read back ({why})")
+    elif held != "dismissed":
+        _bug(outcomes, tool, f"it answered dismissed and the report reads resolution={held!r}")
+    elif not okl:
+        effect_unmeasured(outcomes, tool, "the report is resolved, and the open queue could not be read")
+    elif still:
+        _bug(outcomes, tool, "the report is resolved and still in the open queue")
+    elif await lc()._admin_recorded(bag, outcomes, tool, "admin.bundle.report_dismissed", "bundle_report", rid,
+                                    {"bundle_id": bid, "resolution": "dismissed", "note": note}):
+        await lc()._pressed_again(bag.rpc_admin, bag, outcomes, tool, {"report_id": rid, "resolution": "dismissed",
+                                                                         "note": note}, bag.developer_jwt,
+                                  "admin.bundle.report_dismissed", "bundle_report", rid)
+
+
 async def _bundle_report(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
     tool = "theprotocol_dismissBundleReport"
     t = Throwaways(rpc, parse, bag, "bundle-report")
@@ -196,10 +224,12 @@ async def _bundle_report(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dic
         if not isinstance(rid, int):
             effect_unmeasured(outcomes, tool, "the report on the run's own bundle named no id the admin list shows")
             return
-        await effect(bag, parse, tool, {"report_id": rid, "resolution": "dismissed",
-                                        "note": "MCP tester: its own report"}, outcomes,
-                     check=lambda a: None if a.get("dismissed") is True or a.get("ok") is True
-                     else f"the answer reads {sorted(a)[:6]}")
+        note = "MCP tester: its own report"
+        ok, _ans = await effect(bag, parse, tool, {"report_id": rid, "resolution": "dismissed", "note": note}, outcomes,
+                                check=lambda a: None if a.get("dismissed") is True or a.get("ok") is True
+                                else f"the answer reads {sorted(a)[:6]}")
+        if ok:
+            await _dismissed(bag, parse, outcomes, rid, bid, note)
         await refusal_step(bag.rpc_admin, parse, tool, ADMIN, {"report_id": 2_000_000_000, "resolution": "dismissed"},
                            bag.developer_jwt, outcomes, "a report that does not exist", codes=(404,),
                            text="not found")
@@ -233,12 +263,37 @@ async def _emission_policy(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, d
                        bag.developer_jwt, outcomes, "an event type with no policy", codes=(404,), text="No policy")
 
 
+def _api_tester_said(answer: Any, environment: str) -> Optional[str]:
+    """What is wrong with the API tester's answer to GET /public/registry-config, or None."""
+    if not isinstance(answer, dict) or not answer:
+        return "the API tester answered nothing it ran"
+    code = answer.get("statusCode")
+    if not (isinstance(code, int) and 200 <= code < 300) or answer.get("healthy") is not True:
+        return f"the read it ran answered statusCode={code!r} healthy={answer.get('healthy')!r}"
+    data = answer.get("responseData")
+    if environment and (not isinstance(data, dict) or str(data.get("environment") or "") != environment):
+        got = data.get("environment") if isinstance(data, dict) else type(data).__name__
+        return f"the read it ran answered environment={got!r}, not the target's {environment!r}"
+    return None
+
+
 async def _api_tester(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
     tool = "theprotocol_testApiEndpoint"
     # the API tester's paths are relative to /api/v1 (its own example: "/agents")
+    # 90-MX: the tester answers statusCode, healthy and responseData (routers/admin_api_test); the older check read status_code,
+    # status and success, which it never sends, so it passed on any answer, an empty one too. The read it ran must have
+    # answered 2xx, healthy, with the target's own registry config (its environment, as the public read names it).
+    took, body, _code = await rpc("theprotocol_getPublicRegistryConfig", {}, jwt=bag.developer_jwt, timeout=20)
+    own = parse(body) if took and isinstance(body, dict) else {}
+    want = str(own.get("environment") or "") if isinstance(own, dict) else ""
     await effect(bag, parse, tool, {"endpoint_path": "/public/registry-config", "method": "GET"}, outcomes,
-                 check=lambda a: None if not a or str(a.get("status_code") or a.get("status") or "200").startswith("2")
-                 or a.get("success") is True else f"the read it ran answered {a.get('status_code') or a.get('status')!r}")
+                 check=lambda a: _api_tester_said(a, want))
+
+
+TOGGLE_NOT_RUN = ("named, not run: no route makes a canary path of the run's own (only the host's sandbox_canary_bootstrap "
+                  "writes canary_paths) and the toggle always flips (routers/admin_canary.toggle_canary_path), so it could "
+                  "only pause a live path of the target; no door sets a path to the value it already has")
+NO_SUCH_PATH = 2_000_000_000
 
 
 async def _canary(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
@@ -251,15 +306,10 @@ async def _canary(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> 
         return
     pid = active[0]["id"]
     tool = "theprotocol_toggleCanaryPath"
-    try:
-        await effect(bag, parse, tool, {"path_id": pid}, outcomes,
-                     check=lambda a: None if a.get("is_active") is False else f"the answer reads is_active={a.get('is_active')!r}")
-    finally:
-        # the path is active again whatever happened above; if the first toggle never landed, nothing is toggled
-        if _passed(outcomes, tool):
-            ok2, back, code2 = await _admin_read(bag, parse, tool, {"path_id": pid})
-            if not (ok2 and isinstance(back, dict) and back.get("is_active") is True):
-                _bug(outcomes, tool, f"the second toggle did not make the path active again (HTTP {code2})")
+    # 90-MX: never on a path of the target's (it would pause a live path between the two flips); see effect_rows.NOT_MEASURED
+    effect_unmeasured(outcomes, tool, TOGGLE_NOT_RUN)
+    await refusal_step(bag.rpc_admin, parse, tool, ADMIN, {"path_id": NO_SUCH_PATH}, bag.developer_jwt, outcomes,
+                       "a path id that names no canary path", codes=(404,), text="not found")
     tool = "theprotocol_fireCanaryPath"
     # §MCPTEST30 V0637: a follower's runner fires a path only on its master's dispatch, and a paused fleet fires
     # nothing; the route refuses a manual fire there with its reason (admin_canary.fire_would_not_run)

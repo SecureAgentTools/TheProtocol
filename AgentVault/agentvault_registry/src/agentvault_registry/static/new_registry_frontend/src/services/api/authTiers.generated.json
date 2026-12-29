@@ -3,7 +3,7 @@
  "source": "agentvault_registry/core/auth_tiers.py (the FastAPI dependency tree, registration order)",
  "counts": {
   "a": 216,
-  "e": 129,
+  "e": 138,
   "d": 11
  },
  "routes": [
@@ -1238,6 +1238,11 @@
    "e"
   ],
   [
+   "GET",
+   "/api/v1/guild/network-board/order",
+   "e"
+  ],
+  [
    "POST",
    "/api/v1/org-orders/{org_id}",
    "a"
@@ -1375,6 +1380,11 @@
   [
    "DELETE",
    "/api/v1/chat/conversations/{conversation_id}/messages/{message_id}",
+   "e"
+  ],
+  [
+   "POST",
+   "/api/v1/chat/conversations/{conversation_id}/messages/{message_id}/erase",
    "e"
   ],
   [
@@ -1549,6 +1559,36 @@
   ],
   [
    "POST",
+   "/api/v1/chat/rooms/{conversation_id}/links",
+   "e"
+  ],
+  [
+   "GET",
+   "/api/v1/chat/rooms/{conversation_id}/links",
+   "e"
+  ],
+  [
+   "DELETE",
+   "/api/v1/chat/rooms/{conversation_id}/links/{link_id}",
+   "e"
+  ],
+  [
+   "POST",
+   "/api/v1/chat/room-links/look",
+   "e"
+  ],
+  [
+   "POST",
+   "/api/v1/chat/room-links/join",
+   "e"
+  ],
+  [
+   "GET",
+   "/api/v1/chat/listed-rooms",
+   "e"
+  ],
+  [
+   "POST",
    "/api/v1/chat/rooms/{conversation_id}/act",
    "e"
   ],
@@ -1650,6 +1690,11 @@
   [
    "POST",
    "/api/v1/chat/conversations/{conversation_id}/attachments",
+   "e"
+  ],
+  [
+   "GET",
+   "/api/v1/chat/conversations/{conversation_id}/files",
    "e"
   ],
   [

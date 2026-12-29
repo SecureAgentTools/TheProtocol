@@ -1090,9 +1090,12 @@ async def schedule(db: Any, actor: Actor, item_id: Any, body: Mapping[str, Any])
         try:
             await _procurement_cap_or_raise(db, org_id, actor.developer.id, amt, commissioning_poster=treasury.did)
         except ProcurementCapExceeded as exc:
-            raise BacklogRefusal(403, "procurement_limit", str(exc))
+            # 90-GW: an earlier try of this order may have taken its bounty before the budget was used up: then only its order is written
+            if not await _guild._bounty_landed(db, oid, Decimal(str(float(amt))), keyed=False):
+                raise BacklogRefusal(403, "procurement_limit", str(exc))
         bal = await mover.agent_balance(treasury.did)
-        if bal < amt:
+        # a short balance after an earlier try: the ledger is asked whether that try took this order's bounty already (90-GW)
+        if bal < amt and not await _guild._bounty_landed(db, oid, Decimal(str(float(amt))), keyed=False):
             raise BacklogRefusal(409, "insufficient_treasury", f"insufficient treasury balance: has {bal}, needs {amt}")
         order = _guild.OrderPostIn(title=f"Backlog: {it['title']}"[:200], spec=_order_spec(it)[:8000], bounty=float(amt),
                                    currency=(str(body.get("currency")).strip() or None) if body.get("currency") else None,

@@ -24,7 +24,7 @@ from fastapi import FastAPI, HTTPException  # noqa: E402
 from sqlalchemy import select, text  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
-from agentvault_registry import models, security  # noqa: E402
+from agentvault_registry import database, models, security  # noqa: E402
 from agentvault_registry.database import get_db  # noqa: E402
 from agentvault_registry.routers import agent_locations, teg_send  # noqa: E402
 from agentvault_registry.routers import teg_integration as ti  # noqa: E402
@@ -56,6 +56,8 @@ class Ledger:
         if request.method == "POST" and path.endswith("/auth/token"):
             self.tokens_for.append(body.get("agent_id"))
             return httpx.Response(200, json={"access_token": "teg-token", "expires_in": 900})
+        if request.method == "POST" and path.endswith("/token/transfer/outcome"):
+            return httpx.Response(404, json={"detail": "Not Found"})        # a ledger that books no ids of the caller's
         if request.method == "POST" and "transfer" in path:
             self.moves.append((path, body.get("receiver_agent_id") or body.get("target_agent_id"), Decimal(str(body.get("amount")))))
             tid = str(uuid.uuid4())
@@ -93,6 +95,7 @@ async def world(monkeypatch):
         await conn.execute(text("DROP TABLE exchange_gateway_credits"))
         await conn.execute(text(CREDITS_SQL))
     maker = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(database, "AsyncSessionLocal", maker)      # the list of the sends that are out is written through it (90-HS)
     async with maker() as db:
         developer = models.Developer(email="market@example.org", hashed_password="x" * 40, name="market")
         db.add(developer)

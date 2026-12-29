@@ -254,7 +254,9 @@ async def test_a_federated_submit_must_come_from_the_workers_home(g, monkeypatch
     async def _load(db, oid):
         return _order(status="awarded", worker_did=WORKER, worker_home_registry="https://eu.theprotocol.cloud")
     monkeypatch.setattr(g, "_load", _load)
-    db = _Db([("SET status='submitted'", _Result([], rowcount=1))])
+    # 90-HA: the hand-in reads the order's row under its lock before it writes
+    row = {"status": "awarded", "deliverable": None, "delivery_no": None, "again_until": None, "submitted_at": None}
+    db = _Db([("SELECT status, deliverable, delivery_no", _Result([row])), ("SET status='submitted'", _Result([], rowcount=1))])
     with pytest.raises(HTTPException) as e:
         await g.submit_federated(OID, g.FederatedSubmitIn(worker_did=WORKER, deliverable={"uri": "x"}), db=db,
                                  peer_spiffe_id=STRANGER_SVID)
@@ -301,7 +303,10 @@ async def test_only_the_orders_host_can_slash_a_stake_held_here(g):
 async def test_control_the_host_itself_can_release_a_stake(g, monkeypatch):
     async def _payout(*a, **k):
         return None
+    async def _none_sent(*a, **k):          # V0690: the ledger's books are asked before a way back is sent
+        return set()
     monkeypatch.setattr(g.guild_escrow, "escrow_payout", _payout)
+    monkeypatch.setattr(g.guild_escrow, "sent_before", _none_sent)
     db = _stake_db()
     out = await g.federated_stake_action(g.FederatedStakeIn(order_id=OID, bidder_did=WORKER, action="release",
                                                             host_registry="https://asia.theprotocol.cloud"),

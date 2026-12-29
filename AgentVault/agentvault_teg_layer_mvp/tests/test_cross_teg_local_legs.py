@@ -134,7 +134,7 @@ def test_a_transfer_is_started_only_by_the_own_frame():
 def test_the_sender_no_longer_forwards_the_agent_jwt():
     src = _src(COORD)
     assert "auth_token=request.authorization_token" not in src
-    assert src.count("auth_token=PEER_BEARER_PLACEHOLDER") == 3
+    assert src.count("auth_token=PEER_BEARER_PLACEHOLDER") == 4   # prepare, commit, abort, and the 90-HS question
 
 
 GATE = SRC / "core" / "external_credit.py"

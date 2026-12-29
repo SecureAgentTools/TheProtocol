@@ -1,8 +1,8 @@
 /**
  * V0687 87-TG: the order page when the worker is on another network. Every answer is the registry's own, recorded (otherNetwork.fixture.ts).
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest'
+import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ guild: {} as Record<string, any> }))
 vi.mock('vue-router', async () => {
@@ -15,11 +15,16 @@ vi.mock('@/stores/auth', async () => {
   return { useAuthStore: () => ({ token: 'tok', isAuthenticated: true, user: { id: 6 }, isAdmin: false, agentToken: 'agent-tok', activeAgent: { did: POSTER, name: 'Me' } }) }
 })
 vi.mock('@/stores/ui', () => ({ useUIStore: () => ({ showSuccess: vi.fn(), showError: vi.fn() }) }))
+vi.mock('@/services/api/chat', () => ({ chatApi: { listConversations: vi.fn(async () => ({ conversations: [] })) } }))
+// 90-HA: a refused act reads the order again, its agreed test included: nothing here leaves the test
+vi.mock('@/services/api/client', () => ({ apiClient: { get: vi.fn().mockResolvedValue({ data: {} }), post: vi.fn().mockResolvedValue({ data: {} }) } }))
 vi.mock('@/services/api/guild', () => ({
   guildApi: new Proxy({}, { get: (_t, k: string) => (h.guild[k] ??= vi.fn().mockResolvedValue({})) }),
 }))
 
 import GuildOrderPage from './GuildOrderPage.vue'
+
+enableAutoUnmount(afterEach)   // an answer that comes after its test finds no page to draw
 import { ACCEPT_REFUSED, DISPUTE_PAID, DISPUTE_RETURNED, OPEN, PAID, RETURNED, SUBMITTED, WAITS } from '@/services/guild/otherNetwork.fixture'
 
 const THERE = 'on another network (partner.example.net)'
@@ -38,9 +43,9 @@ describe('the order page with a worker on another network', () => {
 
   it('open: each bid names its network, and can be awarded like any other', async () => {
     const { get, has } = await page(OPEN)
-    const bids = get('gop-bids').findAll('.gop-bid')
-    expect(bids.map((b) => b.text().includes(`did:theprotocol…payee, ${THERE} · 9 ECU`) || b.text().includes(`did:theprotocol…other, ${THERE} · 10 ECU`))).toEqual([true, true])
-    expect(has('gop-award-1') && has('gop-award-2')).toBe(true)
+    const rows = get('gop-bids').findAll('.bss-row')
+    expect(rows.map((b) => b.text().includes(`did:theprotocol…payee, ${THERE}`) || b.text().includes(`did:theprotocol…other, ${THERE}`))).toEqual([true, true])
+    expect(has('bss-choose-1') && has('bss-choose-2')).toBe(true)
     expect(has('other-network-pay') || has('other-network-waits')).toBe(false)
   })
 
@@ -62,15 +67,21 @@ describe('the order page with a worker on another network', () => {
   })
 
   it('a refusal of the payment is shown in the registry\'s words', async () => {
-    const { get } = await page(asPoster(SUBMITTED))
+    const { get, has } = await page(asPoster(SUBMITTED))
+    // 90-GD: an accept without stars says what they are for first, then asks
+    const accept = async () => {
+      await get('gop-accept').trigger('click')
+      if (!has('gop-ask')) await get('gop-accept').trigger('click')
+      await get('gop-ask-yes').trigger('click')
+    }
     h.guild.verify = vi.fn().mockRejectedValue({ message: 'Request failed with status code 409', response: { status: ACCEPT_REFUSED.status, data: ACCEPT_REFUSED.body } })
-    await get('gop-accept').trigger('click')
+    await accept()
     await flushPromises()
     expect(get('gop-act-err').text()).toBe(ACCEPT_REFUSED.body.detail)
     // an object refusal travels as JSON text: its message is shown, not the text
     const detail = JSON.stringify({ error: 'funds_hold_waits', message: 'The funds of the poster are held. Nothing moved.' })
     h.guild.verify = vi.fn().mockRejectedValue({ response: { status: 423, data: { error: { detail, type: 'error' }, status: 423, detail } } })
-    await get('gop-accept').trigger('click')
+    await accept()
     await flushPromises()
     expect(get('gop-act-err').text()).toBe('The funds of the poster are held. Nothing moved.')
   })

@@ -291,6 +291,8 @@ def guild_order_card(order: Dict[str, Any], events: List[Dict[str, Any]], *, bid
         "bids": int(bid_count),
         "events": ev,
     }
+    if order.get("posted_bounty") is not None:       # 90-GP: awarded below what it was posted at: the card says both
+        data["posted_bounty"] = str(order["posted_bounty"])
     if order.get("worker_did"):
         data["worker_did"] = order.get("worker_did")
         if worker_name:

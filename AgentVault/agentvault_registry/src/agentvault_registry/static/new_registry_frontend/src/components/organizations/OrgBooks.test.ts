@@ -25,3 +25,20 @@ describe('the org Books over a statement read that failed', () => {
     expect(w.find('[data-testid="ob-empty"]').exists(), 'an answered empty statement says so').toBe(true)
   })
 })
+
+// V0690: the list shows words, a posted order says that its units were held and what became of them
+describe('the org Books say what each row is', () => {
+  it('words the kinds it knows and the state of a posted order, and leaves an unknown kind as it is', async () => {
+    const row = (kind: string, state: string | null = null) => ({ at: null, source: 'audit', kind, amount: '1', currency: 'AVT', state })
+    h.get.mockResolvedValue({ data: { note: null, rows: [
+      row('treasury.fund'), row('work.commissioned'), row('org.treasury_sweep'), row('org.work_order_posted', 'held'),
+      row('org.work_order_posted', 'returned'), row('org.work_order_posted', 'paid'), row('something.new'),
+    ] } })
+    const w = mount(OrgBooks, { props: { orgId: 'org-1' } })
+    await flushPromises()
+    expect(w.findAll('.ob-kind').map((c) => c.text())).toEqual([
+      'Treasury funded an agent', 'Work order paid', 'Treasury swept to an agent', 'Work order posted (held)',
+      'Work order posted (held, returned since)', 'Work order posted (held, paid since)', 'something.new',
+    ])
+  })
+})

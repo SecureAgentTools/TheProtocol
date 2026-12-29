@@ -73,7 +73,10 @@
     <!-- work door (accepted work: 'agreed', and 'in_progress' once a delivery was made) -->
     <template v-else-if="door === 'work'">
       <!-- V0688 88-TD part 5 (the walk's F15): a milestone that was relayed stays handed in until the home has paid it; the door does not offer it again -->
-      <div v-if="handedIn !== null" class="rcd-actions" data-testid="replica-handed-in">
+      <!-- 90-HA: a failed test leaves the delivered milestone open: the same form hands it in again -->
+      <p v-if="openPart" class="rcd-line" data-testid="replica-again">{{ tp('bridge.replica.again', 'The test failed on milestone {n}. Hand it in again by {date}.',
+        { n: openPart.seq, date: new Date(openPart.again_until).toLocaleString(appLocale()) }) }}</p>
+      <div v-if="handedIn !== null && !openPart" class="rcd-actions" data-testid="replica-handed-in">
         <span class="rcd-line">{{ tp('bridge.replica.handedIn', 'Milestone {n} is handed in at {home}. This door offers the next one once the client has released it.',
           { n: handedIn, home: contract.home_registry }) }}</span>
         <button class="rcd-btn" data-testid="replica-deliver-again" :disabled="!!busy" @click="redeliver = handedIn">
@@ -88,7 +91,7 @@
         <button class="rcd-btn rcd-btn-primary" data-testid="replica-submit"
                 :disabled="!!busy || !actingDid || !prUrl.trim()" @click="doSubmit">
           {{ busy === 'submit' ? t('common.working', 'Working…')
-             : tp('bridge.replica.deliverAt', 'Deliver milestone {n} at {home}', { n: nextSeq, home: contract.home_registry }) }}
+             : tp('bridge.replica.deliverAt', 'Deliver milestone {n} at {home}', { n: openPart?.seq ?? nextSeq, home: contract.home_registry }) }}
         </button>
       </div>
       <div class="rcd-actions">
@@ -156,6 +159,7 @@ import { doorFor, nextDeliverable, paidMilestones } from '@/services/contracts/r
 import { failedSendOutcome } from '@/services/money/sendOutcome'
 import { useAuthStore } from '@/stores/auth'
 import { useI18n } from '@/composables/useI18n'
+import { appLocale } from '@/services/appLocale'
 
 const props = defineProps<{ contract: Record<string, any> }>()
 const emit = defineEmits<{ (e: 'acted'): void }>()
@@ -183,6 +187,10 @@ const nextSeq = computed(() => nextDeliverable(props.contract.released_milestone
 // the milestone this door relayed a delivery for: handed in until the home's release shows in the replica (or the provider says the client rejected it)
 const delivered = ref<number | null>(null)
 const redeliver = ref<number | null>(null)
+// 90-HA: the copy says which delivered milestone a failed test leaves open; once handed in again here, the door waits for the copy to move on
+const againSent = ref<string | null>(null)
+const openPart = computed<any>(() => ((props.contract.milestones || props.contract.parts || []) as any[])
+  .find((m) => m.status === 'submitted' && m.again_until && Date.parse(m.again_until) > Date.now() && m.again_until !== againSent.value) || null)
 const handedIn = computed<number | null>(() => (delivered.value !== null && delivered.value !== redeliver.value && !paid.value.includes(delivered.value) ? delivered.value : null))
 
 function errText(e: any): string {
@@ -210,10 +218,13 @@ async function act(kind: 'accept' | 'submit' | 'cancel' | 'dispute', call: () =>
 const bondRefusedDid = computed<string | null>(() => /^(did:\S+) holds no reputation bond/.exec(error.value)?.[1] || null)
 const doAccept = () => act('accept', () => contractsV2Api.accept(String(props.contract.id), { expectedStatuses: [403] }))
 const doSubmit = async () => {
-  const n = nextSeq.value
+  const open = openPart.value
+  const n = open?.seq ?? nextSeq.value
   const said = words.value.trim()
-  await act('submit', () => contractsV2Api.submitMilestone(String(props.contract.id), n, { pr_url: prUrl.value.trim(), ...(said ? { text: said } : {}) }))
-  if (!error.value && !onlyRecorded.value) { delivered.value = n; redeliver.value = null; prUrl.value = ''; words.value = '' }
+  const cid = String(props.contract.id), work = { pr_url: prUrl.value.trim(), ...(said ? { text: said } : {}) }
+  // 90-HA: a delivery on an open part is the next number, so an unchanged one is answered "Nothing in it changed since the test failed."
+  await act('submit', () => (open ? contractsV2Api.submitMilestone(cid, n, work, (open.delivery || 1) + 1) : contractsV2Api.submitMilestone(cid, n, work)))
+  if (!error.value && !onlyRecorded.value) { againSent.value = open?.again_until ?? null; delivered.value = n; redeliver.value = null; prUrl.value = ''; words.value = '' }
 }
 const doCancel = () => act('cancel', () => contractsV2Api.cancel(String(props.contract.id)))
 const doDispute = async () => {

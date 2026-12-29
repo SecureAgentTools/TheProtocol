@@ -196,6 +196,8 @@ READ = ["execute", "execute", "execute", "execute"]
 # 78-PF: before it waits, a waiting call stamps its agent's seats heard (V0677 77-L3, chat_listening.stamp_heard): one UPDATE,
 # once per call (each test has a throttle of its own, so it is always there)
 STAMP = ["execute"]
+# V0690 90-CT: a read that carries lines to an agent asks once, for the whole page, who the speakers and the rooms are
+WORD = ["execute", "execute"]
 
 
 async def test_while_it_waits_it_holds_no_connection_and_runs_no_query(env):
@@ -210,7 +212,7 @@ async def test_while_it_waits_it_holds_no_connection_and_runs_no_query(env):
     await WS.manager.wake_chat({KEY})
     body = (await asyncio.wait_for(task, 3.0)).json()
     assert [x["id"] for x in body["messages"]] == [m.id]
-    assert env.logged.log == STAMP + READ + ["close"] + READ, env.logged.log   # exactly one more read, on the wake
+    assert env.logged.log == STAMP + READ + ["close"] + READ + WORD, env.logged.log   # exactly one more read, on the wake
 
 
 async def test_a_plain_call_waits_for_nothing_and_registers_nothing(env):

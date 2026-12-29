@@ -115,7 +115,7 @@ async def test_an_expiry_whose_refund_did_not_go_through_is_finished_the_same_wa
 
 async def _bid_with_a_held_stake(w, oid: str, amount: int = 5) -> str:
     """The neighbour bid on the order and its stake is held; the name of the stake's leg on the ledger."""
-    await g.here(w, "POST", f"/api/v1/guild/orders/{oid}/bids", {"price": 9}, agent=NEIGHBOUR)
+    await g.here(w, "POST", f"/api/v1/guild/orders/{oid}/bids", {"price": 10}, agent=NEIGHBOUR)
     await g.sql(w, "UPDATE guild_bids SET stake_status = 'held', stake_amount = :a, stake_escrow_ref = 'local' WHERE order_id = :o", a=amount, o=oid)
     return f"stake_refund:{NEIGHBOUR[-12:]}"
 

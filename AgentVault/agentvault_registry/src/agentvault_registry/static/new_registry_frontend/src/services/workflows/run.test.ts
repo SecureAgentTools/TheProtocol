@@ -36,6 +36,15 @@ describe('the units a run holds and has paid', () => {
     ] } as any)
     expect(m).toEqual({ budget: 100, held: 25.5, paid: 10, ruled: 1, currency: 'ECU' })
   })
+
+  it('a step awarded below its budget counts the price it went for, held and paid', () => {
+    const m = runMoney({ total_budget: '100', currency: 'ECU', steps: [
+      step('a', { budget: '10', awarded_amount: '8', order_id: 'gwo_a', order_status: 'settled', receipt: 'r1' }),
+      step('b', { budget: '20', awarded_amount: '15.5', order_id: 'gwo_b', order_status: 'submitted' }),
+      step('c', { budget: '5', awarded_amount: null, order_id: 'gwo_c', order_status: 'awarded' }),
+    ] } as any)
+    expect(m).toMatchObject({ held: 20.5, paid: 8 })
+  })
 })
 
 describe('the list answer names the organization it listed', () => {

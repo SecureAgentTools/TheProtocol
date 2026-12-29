@@ -108,7 +108,7 @@
            biometric lock's key and the desk with its own. -->
       <!-- V0683 83-DW: removals that wait a day (a code confirmed them, or an account recovery asked them): cancelled here -->
       <WaitingRemovals :removals="removals" @changed="refreshKeyState" />
-      <DecisionQueue variant="phone" :sign-with="pocketSign" :sign-ready="signReady" :sign-blocked="signBlocked"
+      <DecisionQueue variant="phone" :sign-with="pocketSign" :sign-ready="signReady" :sign-blocked="signBlocked" :arrived="arrivedByPush"
                      :own-device-ref="ownDeviceRef" :own-device-code="ownDeviceCode" :approvers="approvers" :removals="removals"
                      :empty-text="t('pocket.approvals.emptyHere', 'Nothing waits here. This page covers confirmations and permits.')"
                      @count="n => challengeCount = n" />
@@ -601,6 +601,13 @@ const panicConfirm = ref(false)
 // EMERGENCY — global freeze across ALL owned agents (works with nothing selected)
 const route = useRoute()
 const router = useRouter()
+// V0689 89-LI: coming in through the notification counts as being there; said once, then taken off the address
+const arrivedByPush = ref(0)
+watch(() => route.query.from, (from) => {
+  if (from !== 'push') return
+  arrivedByPush.value = Date.now()
+  void router.replace({ query: { ...route.query, from: undefined } })
+}, { immediate: true })
 const globalConfirm = ref(false)
 const sweeping = ref(false)
 const sweepProgress = ref('')

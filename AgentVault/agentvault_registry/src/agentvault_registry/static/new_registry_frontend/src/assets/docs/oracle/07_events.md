@@ -61,7 +61,7 @@ Not every event changes a balance. On a frame built from the template, one event
 | `DisputeCompensationMinted` | Registry | Recorded; as above |
 | `TokensTransferred` | Registry | Recorded; as above |
 | `TransactionFeeCollected` | Registry | Recorded; as above |
-| `TokensStaked` / `TokensUnstaked` | Registry | Recorded; as above. Locking units is switched off on the production frames (`STAKING_ENABLED`) |
+| `TokensStaked` / `TokensUnstaked` | Registry | Recorded; as above. A new lock needs `STAKING_ENABLED` (on by default; `staking_enabled` in `GET /api/v1/public/registry-config`); a release works either way |
 | `BalanceCorrected` | Registry | Recorded; as above |
 | `RewardsDistributed` | Registry | Audit only (`skip_in_projection`) |
 | `CrossRegistryTransferCompleted` | Registry | Audit only (`skip_in_projection`); the transfer itself is counted elsewhere |
@@ -461,7 +461,7 @@ The synchronous endpoint that produced the event (for example `POST /api/v1/admi
 | **Attestations** | `AttestationDueReminder`, `AttestationExpired`, `AttestationRevoked` | Webhooks to the owner, and an email on a revocation; each runs while its phase switch is on (`ZKP_PHASE_2_ENABLED` for expiry and revocation, `ZKP_PHASE_5_ENABLED` for reminders, both on unless a registry turns them off) |
 | **Canary validators** | `TokensTransferred`, `TransactionFeeCollected`, `CrossFrameTransferInitiated`, `CrossFrameTransferSettled`, `CrossFrameTransferRefunded` | Stamp synthetic test transfers for the canary judge (chapter 16) |
 
-Some reactors start only with their feature: device push notices (`PUSH_NOTIFY_ENABLED`, off in code and on in the frame template) and cross-frame contract mirrors (`CONTRACTS_XFRAME_MODE` at `shadow` or `enforce`; the frame template sets `enforce`). The canary validators (`CANARY_VALIDATOR_ENABLED`, on in code and off in the frame template) and the two routed settlement reactors of the fiat on-ramp run outside the master switch; the on-ramp they serve is switched off on the public network (`fiat_onramp_enabled` false). The live set, with dispatch counts and errors, is at `GET /api/v1/admin/reactor/status` (admin with `admin_platform`).
+Some reactors start only with their feature: device push notices (`PUSH_NOTIFY_ENABLED`, off in code and on in the frame template) and cross-frame contract mirrors (`CONTRACTS_XFRAME_MODE` at `shadow` or `enforce`; the frame template sets `enforce`). The canary validators (`CANARY_VALIDATOR_ENABLED`, on in code and off in the frame template) and the two routed settlement reactors of the fiat on-ramp run outside the master switch; the on-ramp they serve is its own switch (`FIAT_ONRAMP_ENABLED`, off by default; a registry publishes it as `fiat_onramp_enabled`). The live set, with dispatch counts and errors, is at `GET /api/v1/admin/reactor/status` (admin with `admin_platform`).
 
 ### Operational properties
 

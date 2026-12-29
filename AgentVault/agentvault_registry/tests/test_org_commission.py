@@ -97,7 +97,7 @@ def door(monkeypatch):
     """The agent door with every outside effect recorded or stubbed."""
     from agentvault_registry.routers import guild, organizations, a2a_payment
     from agentvault_registry.routers import org_commission as oc
-    from agentvault_registry.services import admin_audit, org_treasury, org_room_events
+    from agentvault_registry.services import admin_audit, escrow, org_treasury, org_room_events
     from agentvault_registry.services.idempotency import cache
     from agentvault_registry.services.exchange_service import mover
     d = types.SimpleNamespace(oc=oc, granted=True, grants=[], cached=None, caps=[], posted=[], awarded=[], verified=[], disputed=[],
@@ -168,6 +168,20 @@ def door(monkeypatch):
     monkeypatch.setattr(organizations, "_org_order_or_404", _order)
     monkeypatch.setattr(cache, "idempotency_lookup", _lookup)
     monkeypatch.setattr(cache, "idempotency_store", _nothing)
+    async def _begin(scope, key, body, principal=None):
+        return types.SimpleNamespace(replay=None)
+
+    async def _run(attempt, fn, **kw):
+        return await fn()
+
+    async def _standing(db, oid):
+        return d.cached
+    monkeypatch.setattr(cache, "begin_attempt", _begin)
+    monkeypatch.setattr(cache, "run_kept", _run)
+    monkeypatch.setattr(guild, "_posted_answer", _standing)
+    async def _nothing_on_the_ledger(db, refs):          # 90-GW: asked when a limit or a short balance would refuse a post
+        return {}
+    monkeypatch.setattr(escrow, "moved_under", _nothing_on_the_ledger)
     monkeypatch.setattr(org_treasury, "_procurement_cap_or_raise", _cap)
     monkeypatch.setattr(mover, "agent_balance", _balance)
     monkeypatch.setattr(guild, "_post_order", _post)
@@ -243,7 +257,8 @@ async def test_a_post_is_the_treasurys_order_commissioned_by_the_agent_inside_it
     res = await _post(door, room_id="room-1")
     (body, poster, kw), = door.posted
     assert poster == TREASURY
-    assert kw == {"room_principal": AGENT, "actor_did": AGENT}
+    assert kw.pop("order_id").startswith("gwo_")               # 90-GW: from the treasury, the agent, the key and the body
+    assert kw == {"room_principal": AGENT, "actor_did": AGENT, "at_door": True}
     assert body.room_id == "room-1" and body.bounty == 10.0
     assert door.caps == [(ORG, None, Decimal("10"), {"agent_did": AGENT, "commissioning_poster": TREASURY})]
     assert res["poster_did"] == TREASURY and res["commissioned_by"] == AGENT and res["org_id"] == ORG
@@ -251,7 +266,8 @@ async def test_a_post_is_the_treasurys_order_commissioned_by_the_agent_inside_it
 
 async def test_a_replay_answers_its_order_before_any_limit_is_read(door):
     door.cached = {"order_id": "gwo_first", "status": "open"}
-    assert await _post(door) == {"order_id": "gwo_first", "status": "open"}
+    res = await _post(door)
+    assert (res["order_id"], res["status"], res["org_id"], res["poster_did"]) == ("gwo_first", "open", ORG, TREASURY)
     assert door.caps == [] and door.posted == []
 
 

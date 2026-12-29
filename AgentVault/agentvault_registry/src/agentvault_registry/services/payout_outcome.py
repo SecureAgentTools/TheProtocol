@@ -41,6 +41,8 @@ from typing import Any, Optional, Tuple
 
 import httpx
 
+from agentvault_registry.core.typed_refusal import AGENT_SUSPENDED
+
 PAID, RETRY, WAIT, SENDER_REFUSED, HOLD = "paid", "retry", "wait", "sender_refused", "hold"
 
 # A refusal made before any money moved anywhere. The FX route's ingress refusal has said it since §FXSTRAND; V0603
@@ -65,6 +67,10 @@ _NO_MOVE = (
     "ledger_unavailable:",              # §LEDGERGATE: the TEG's ledger gate refused before anything moved
     "registry temporarily overloaded",  # admission control shed the request before any handler ran
 )
+# 90-KL: the ledger's answer for a fund send that the other ledger refused (agentvault_teg_layer_mvp, endpoints_treasury,
+# cross-teg-fund-send): it has put the units back and committed that before it says so. Proof only as the answer itself, a 502: an
+# uncertain answer (503) can quote these words from the other side.
+_PUT_BACK = "peer teg rejected (rolled back)"
 # Converted money that waits at the gateway of the receiver's side for its delivery. It never returns to the payer.
 CONVERTED = "failed post-conversion"
 # Sentences that say money moved and is on its way, parked or split, or that nobody knows. Checked FIRST.
@@ -207,6 +213,8 @@ def error_moved_nothing(status_code: int, detail: Any) -> bool:
         return False
     if any(s in low for s in _NO_MOVE):
         return True
+    if int(status_code or 0) == 502 and _PUT_BACK in low:
+        return True
     return int(status_code or 0) == 402
 
 
@@ -338,6 +346,24 @@ def refused_first(status: Any) -> bool:
     """Whether a status of the ledger's is a refusal that came before it took anything: a 4xx, but for a 409 (an earlier request under the
     key is still running, or had another body) and a 408 (the request timed out)."""
     return 400 <= int(status or 0) < 500 and int(status) not in (408, 409)
+
+
+# A deposit's two routes on the ledger look the request's key up first. These are their refusals that come after it.
+_AFTER_LOOKUP = ("Insufficient agent balance", "Treasury receive failed", "exchange/move transfer failed:")
+
+
+def refused_again(status: Any, message: Any) -> bool:
+    """A deposit asked AGAIN under its key: whether this answer of the ledger's (its status and its own `message`) proves that no send
+    under that key took anything. Only what it says after it has looked the key up does: its refusal for the balance, a stop or a hold;
+    its ledger gate's 503 counts too (services/ledger_unavailable.ledger_refusal, asked by the callers). What it says before the
+    lookup (the sign-in, the body, the rate limit) and what stands in front of it (a proxy's page) says nothing about the first send:
+    the row stays and is asked again. refused_first speaks about a first send only."""
+    code, said = int(status or 0), str(message or "")
+    if code == 423:
+        return True
+    if code == 403:
+        return said.startswith(f"{AGENT_SUSPENDED}:")
+    return code == 400 and said.startswith(_AFTER_LOOKUP)
 
 
 async def stored_answer(key: str, scopes: Tuple[str, ...] = _SCOPES, *, callers: Tuple[str, ...],

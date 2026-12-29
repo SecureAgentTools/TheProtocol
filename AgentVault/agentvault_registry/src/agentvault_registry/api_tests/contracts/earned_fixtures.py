@@ -125,6 +125,62 @@ async def refusal_step(rpc: RpcCall, parse: ParseResult, tool: str, tier: str, a
     return bool(row.get("healthy"))
 
 
+# 90-MZ: who may not. Another developer of the run's own, no member of the agent's organization, asks between the owner's
+# steps (earned_ad_devtools, mcp_lifecycles' pipeline flow).
+BY_ANOTHER = "on another developer's agent"
+
+
+async def by_another(rpc: Any, parse: Any, outcomes: Dict[str, dict], tool: str, args: Dict[str, Any],
+                      other: Optional[Dict[str, Any]], who: Any, words: str, stands: Any, tier: str = "3",
+                     what: str = BY_ANOTHER) -> bool:
+    """90-MZ: `other`, a second developer of the run's own, asks `tool` on the run's own agent: refused for who asks (one of
+    `who`, with the door's `words`), and `stands()` reads the run's own thing right after: True as it was, False changed,
+    None unread. Its row is `refusal: <tool> <what>` (on another developer's agent, unless the caller names whom).
+    Returns whether the owner's own step is still judged: False only where another developer's call went through (2xx)
+    or the thing changed, because the owner's read-back would then see a second effect; the owner's call then runs as a
+    setup and its row says it was not reached."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import who_needs_words  # noqa: PLC0415 (90-MZ: cycle)
+    who_needs_words(who, words)
+    name = refusal_row(tool, what)
+    if not other or other.get("why") or not other.get("access_token"):
+        outcomes[name] = lc()._not_measured(name, tier, "NOT MEASURED: no second developer of the run's own: "
+                                                       f"{(other or {}).get('why') or 'none was made'}")
+        outcomes[name]["tool_name"] = name
+        return True
+    held = await refusal_step(rpc, parse, tool, tier, args, other["access_token"], outcomes, what,
+                              codes=tuple(sorted(who)), text=words)
+    kept = await stands()
+    row = outcomes.get(name) or {}
+    st = row.get("status_code")
+    went_through = isinstance(st, int) and 200 <= st < 300
+    if kept is False:
+        row["healthy"], row["skip_reason"] = False, None
+        row["fail_reason"] = (f"{row['fail_reason']}; " if row.get("fail_reason") else "") + (
+            f"BUG-FIND: {bare(tool)}: the run's own thing changed after another developer's call")
+        return False
+    if kept is None and held:
+        outcomes[name] = lc()._not_measured(name, tier, f"NOT MEASURED: {bare(tool)} was refused, and the run's own thing "
+                                                       "could not be read right after")
+        outcomes[name]["tool_name"] = name
+    return not went_through
+
+
+def ensure_asked(outcomes: Dict[str, dict], tools: Tuple[str, ...], what: str = BY_ANOTHER,
+                 why: str = "the flow ended before it asked (an earlier step failed or was switched off)",
+                 tier: str = "3") -> None:
+    """90-MZ: every who-may row a flow owes stands in the run, NOT MEASURED with the reason where the flow never asked."""
+    for tool in tools:
+        name = refusal_row(tool, what)
+        if name not in outcomes:
+            outcomes[name] = lc()._not_measured(name, tier, f"NOT MEASURED: {why}")
+            outcomes[name]["tool_name"] = name
+
+
+def not_reached(outcomes: Dict[str, dict], tool: str, what: str = BY_ANOTHER) -> None:
+    unmeasured(outcomes, tool, "3", f"not reached: another developer's call went through or changed the run's thing "
+                                    f"({refusal_row(tool, what)} says which); the owner's own call ran as a setup")
+
+
 async def effect(bag: Any, parse: ParseResult, tool: str, args: Dict[str, Any], outcomes: Dict[str, dict], *,
                  check: Optional[Callable[[dict], Optional[str]]] = None, jwt: Optional[str] = None,
                  expect_events: Optional[List[str]] = None) -> Tuple[bool, dict]:

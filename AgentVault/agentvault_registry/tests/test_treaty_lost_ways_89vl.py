@@ -19,7 +19,7 @@ REG = _HERE.parents[1] / "src" / "agentvault_registry"
 REG_DIRS = ("routers", "services", "crud", "background_tasks", "core")
 LOOPBACK = "teg/cross-registry-transfer"      # a registry asking itself: the legs that cross are the ones it then asks for
 
-_PATH = (r"/(teg/cross-registry-transfer|teg/fx/route-hop|cross-teg/(?:transfer|accept|prepare|commit|abort|lock-async|credit-async|"
+_PATH = (r"/(teg/cross-registry-transfer|teg/fx/route-hop|cross-teg/(?:transfer|accept|prepare|commit|abort|never|lock-async|credit-async|"
          r"credit-async-bulk|reverse-async|refund-async|treasury-fund)|admin/fx/(?:move|reservation|reservations)|"
          r"federation/disputes/(?:slash-request|slash-confirmation)|federation/guild/stake|federation/routed-settle-callback)(/\{\})?$")
 # an address: nothing but a base before the path (a sentence that names a route has spaces and is not one)

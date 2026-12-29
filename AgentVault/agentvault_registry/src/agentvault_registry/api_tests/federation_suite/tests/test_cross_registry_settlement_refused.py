@@ -65,7 +65,7 @@ async def test_xframe_settlement_refused_and_closed(rig: FederationTestRig) -> A
             return
         _e, why = await _call(rig, _A, "submitDisputeEvidence", {
             "agent_jwt": complainant["jwt"], "dispute_id": dispute_id,
-            "evidence_type": "text", "evidence_data": {"amount_disputed": 1, "note": "federation suite"}})
+            "evidence_data": {"amount_disputed": 1, "note": "federation suite"}})   # the tool takes no evidence_type
         if not legs.check("the_evidence_names_the_amount", not why, {"refused": why}):
             return
 

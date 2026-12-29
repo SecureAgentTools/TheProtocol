@@ -66,7 +66,7 @@ class _World:
                 {"id": 77, "submitter_did": PEER, "status": "submitted",
                  "award": dict(self.award) if self.state.get(sid) in ("closed", "paid") and self.funded() else None}]
         return {"id": sid, "status": self.state.get(sid), "budget": "1.000000", "min_voters": self.min_voters,
-                "submissions": subs if sid == 4 else []}
+                "cancel_reason": getattr(self, "reasons", {}).get(sid), "submissions": subs if sid == 4 else []}
 
     def answer(self, tool, args):
         sid = args.get("season_id")
@@ -128,6 +128,7 @@ class _World:
             if self.state[sid] == "paid":
                 return 409, f"Error: HTTP 409: season_settled: season {sid} is paid."
             self.state[sid] = "cancelled"
+            self.reasons = {**getattr(self, "reasons", {}), sid: args["reason"]}     # 90-MX: the season keeps the reason given
             return 200, {"id": sid, "status": "cancelled"}
         if tool == "theprotocol_adminQueryEventStore":
             assert args["path"] == f"/api/v1/projections/balance/{PEER}"

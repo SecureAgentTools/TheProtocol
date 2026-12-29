@@ -2,8 +2,8 @@
  * V0677 77-A6 (order gwo_6d3fa0333a4819650fe65a3f): the order page shows the order's agreed test (77-A1's read) and where it stands
  * on the delivery standing, and its poster may name one while the order is open and has no bid. RED before: no such section.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ route: null as any, auth: null as any, guild: {} as Record<string, any>, acc: {} as Record<string, any> }))
 
@@ -14,10 +14,13 @@ vi.mock('vue-router', async () => {
 })
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => h.auth }))
 vi.mock('@/stores/ui', () => ({ useUIStore: () => ({ showSuccess: vi.fn(), showError: vi.fn() }) }))
+vi.mock('@/services/api/chat', () => ({ chatApi: { listConversations: vi.fn(async () => ({ conversations: [] })) } }))
 vi.mock('@/services/api/guild', () => ({ guildApi: new Proxy({}, { get: (_t, k: string) => (h.guild[k] ??= vi.fn().mockResolvedValue({})) }) }))
 vi.mock('@/services/api/acceptance', () => ({ acceptanceApi: new Proxy({}, { get: (_t, k: string) => (h.acc[k] ??= vi.fn().mockResolvedValue({})) }) }))
 
 import GuildOrderPage from './GuildOrderPage.vue'
+
+enableAutoUnmount(afterEach)   // an answer that comes after its test finds no page to draw
 
 const POSTER = 'did:theprotocol:eu.theprotocol.cloud:poster'
 const WORKER = 'did:theprotocol:eu.theprotocol.cloud:worker'

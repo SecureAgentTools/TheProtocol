@@ -25,6 +25,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 from fastapi import HTTPException, status
 from sqlalchemy import text
 
+from . import hand_again     # 90-HA: a part a failed test leaves open is the provider's turn
+
 GROUPS = ("yours", "running", "disputed", "ended")
 OPEN = ("draft", "offered", "agreed", "in_progress")       # not ended and not disputed
 WORKING = ("agreed", "in_progress")
@@ -68,9 +70,9 @@ def checked_block(alias: str) -> str:
 
 _REPLICA_COLUMNS = ("r.cid, r.home_registry, r.client_did, r.provider_did, r.title, r.currency, r.total_amount, r.status, r.stale,"
                     " r.created_at, r.updated_at, r.payload->'released_milestones' AS released_milestones")
-_PART_KEYS = ("seq", "title", "amount", "status", "due_at", "submitted_at", "released_at", "on_hold", "pr_url")
+_PART_KEYS = ("seq", "title", "amount", "status", "due_at", "submitted_at", "released_at", "on_hold", "pr_url", "delivery", "again_until")
 # what a step of the record says of itself to the other side: its words, its part and its sums. Ledger references and the like stay at home
-_STEP_KEYS = ("reason", "seq", "phase", "refused", "provider_pct", "provider_amt", "client_amt", "refunded", "amount", "deadline")
+_STEP_KEYS = ("reason", "seq", "phase", "refused", "provider_pct", "provider_amt", "client_amt", "refunded", "amount", "deadline", "delivery")
 _STEPS = 30
 
 # how long before its date a part asks its provider to hand it in
@@ -99,7 +101,8 @@ def turn(c: Mapping[str, Any], parts: Optional[Sequence[Mapping[str, Any]]]) -> 
             and c.get("origin_surface") != "legacy"):
         return None      # the accept is still setting the client's units aside (contract_settlement.SETTING_ASIDE)
     states = {p["status"] for p in parts}
-    if "submitted" in states:
+    # 90-HA: a part whose failed test leaves it open is still the provider's to do; any other delivered part waits for the client
+    if any(p["status"] == "submitted" and not hand_again.is_open(p.get("again_until")) for p in parts):
         return "client"
     if "releasing" in states:
         return None
@@ -137,6 +140,7 @@ async def parts_of(db: Any, ids: Sequence[str]) -> Dict[str, List[Dict[str, Any]
         return out
     rows = (await db.execute(text(
         f"SELECT m.contract_id, m.seq, m.title, m.amount, m.status, m.due_at, m.submitted_at, m.released_at, {ON_HOLD} AS on_hold, "
+        "m.delivery_no AS delivery, m.again_until, "      # 90-HA
         "m.deliverable->>'pr_url' AS pr_url "
         "FROM contract_milestones m WHERE m.contract_id = ANY(:ids) ORDER BY m.contract_id, m.seq"), {"ids": list(ids)})).mappings().all()
     for r in rows:
@@ -208,7 +212,8 @@ async def agreed_of(db: Any, cid: str) -> Optional[Dict[str, Any]]:
         return None
     c = dict(c)
     parts = [dict(p) for p in (await db.execute(text(
-        f"SELECT m.seq, m.title, m.terms, m.amount, m.status, m.deliverable, m.due_at, m.submitted_at, m.released_at, {ON_HOLD} AS on_hold "
+        f"SELECT m.seq, m.title, m.terms, m.amount, m.status, m.deliverable, m.due_at, m.submitted_at, m.released_at, {ON_HOLD} AS on_hold, "
+        "m.delivery_no, m.again_until "
         "FROM contract_milestones m WHERE m.contract_id = :c ORDER BY m.seq"), {"c": cid})).mappings().all()]
     money = await money_of(db, cid)
     record = (await _records_of(db, [cid]))[cid]
@@ -228,6 +233,10 @@ async def agreed_of(db: Any, cid: str) -> Optional[Dict[str, Any]]:
         out_parts.append({"seq": int(p["seq"]), "title": p["title"], "terms": _object(p["terms"]), "amount": _plain(p["amount"]), "status": p["status"],
                           "deliverable": delivery, "due_at": _iso(p["due_at"]), "submitted_at": _iso(p["submitted_at"]),
                           "released_at": _iso(p["released_at"]), "on_hold": bool(p["on_hold"]),
+                          # 90-HA: the number of the delivery that stands and until when another is taken; a copy without them is of an
+                          # earlier release's home, which takes none
+                          **({"delivery": int(p["delivery_no"] or 1), "again_until": _iso(p["again_until"])
+                              if hand_again.is_open(p["again_until"]) else None} if p["submitted_at"] is not None else {}),
                           "pr_url": delivery.get("pr_url") if isinstance(delivery, dict) else None})
     return _fitted({"contract_type": c.get("contract_type"), "terms": _object(c.get("terms")), "deadline": _iso(c.get("deadline")),
                     "offer_expires_at": _iso(c.get("offer_expires_at")), "paid": money["paid"], "held": money["held"],
@@ -300,7 +309,8 @@ def _map(v: Any) -> bool:
 
 def _part(p: Any) -> bool:
     return (isinstance(p, dict) and _number(p.get("seq")) and isinstance(p.get("status"), str) and p.get("amount") is not None
-            and _money(p.get("amount")) and all(_date(p.get(k)) for k in ("due_at", "submitted_at", "released_at"))
+            and _money(p.get("amount")) and all(_date(p.get(k)) for k in ("due_at", "submitted_at", "released_at", "again_until"))
+            and (p.get("delivery") is None or _number(p.get("delivery")))
             and _words(p.get("title")) and _words(p.get("pr_url")) and _map(p.get("terms")))
 
 
@@ -390,12 +400,17 @@ def _wants(client: str, provider: str) -> str:
     is handed in and they are the client), 'hand_in' (they are the provider, nothing waits, and the next part is due within a day or late),
     'send' (their own draft), else NULL."""
     from .contract_settlement import SETTING_ASIDE      # here: that module reads OPEN_PART from this one
-    handed = "EXISTS (SELECT 1 FROM contract_milestones m WHERE m.contract_id = c.id AND m.status = 'submitted')"
+    # 90-HA: a delivered part waits for the client unless a failed test leaves it open: then it is the provider's to hand in again
+    handed = ("EXISTS (SELECT 1 FROM contract_milestones m WHERE m.contract_id = c.id AND m.status = 'submitted' "
+              "AND (m.again_until IS NULL OR m.again_until <= now()))")
+    open_again = ("EXISTS (SELECT 1 FROM contract_milestones m WHERE m.contract_id = c.id AND m.status = 'submitted' "
+                  "AND m.again_until > now())")
     working = "c.status IN ('agreed','in_progress')"
     return (
         "CAST(CASE "
         f"WHEN c.status = 'offered' AND ({provider}) THEN 'answer' "
         f"WHEN {working} AND ({client}) AND {handed} THEN 'check' "
+        f"WHEN {working} AND ({provider}) AND {open_again} AND NOT {handed} THEN 'hand_in' "
         f"WHEN {working} AND ({provider}) AND NOT {SETTING_ASIDE} "
         "AND NOT EXISTS (SELECT 1 FROM contract_milestones m WHERE m.contract_id = c.id AND m.status IN ('submitted','releasing')) "
         "AND (SELECT COALESCE(n.due_at, c.deadline) FROM contract_milestones n WHERE n.contract_id = c.id "

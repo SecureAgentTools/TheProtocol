@@ -834,7 +834,8 @@ async def prepare_transfer(
             {
                 "transfer_id": transfer_id,
                 "data": request_data,
-                "auth_token": (authorization or "")[7:]
+                "auth_token": (authorization or "")[7:],
+                "caller": caller if _partner_rule.identity(caller) else None,   # 90-HS: kept on the record
             }
         )
         
@@ -881,6 +882,45 @@ async def commit_transfer(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to commit transfer"
         )
+
+
+@router.post("/never/{transfer_id}")
+async def refuse_for_good(
+    request: Request,
+    transfer_id: str,
+    authorization: Optional[str] = Security(_cross_teg_auth_header),
+):
+    """
+    The paying TEG asks whether this TEG will ever credit a transfer it cannot get confirmed (90-HS).
+
+    Answers `credited` when the credit is booked, `not_known` when books and record do not agree on that, else ends this
+    side's record as refused and answers `never`: no later prepare or commit books it. Only the ledger the record names as
+    its payer is answered, by its verified identity (403 otherwise, and always for the shared key). It may be one this TEG
+    no longer counts as a partner, since the word only ever takes the power to credit away; such a caller gets `never`
+    about a transfer unknown here without a row being written for it.
+    """
+    caller = _validate_cross_teg_auth(request, authorization)
+    if _partner_rule.identity(caller) is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="this word is given to the paying ledger's own certificate only")
+    own = {"own_trust_domain": _own_trust_domain(), "own_operator": _own_operator_key()}
+    partners = await _current_partners()
+    peer = _partner_rule.peer_of(caller, **own)
+    current = peer is None or _partner_rule.find_partner_for_peer(partners, peer) is not None
+
+    def is_payer(record) -> bool:
+        return _partner_rule.is_payer(caller, prepared_by=record.source_identity, payer_teg_id=record.source_teg_id,
+                                      partners=partners, **own)
+
+    try:
+        answer = transaction_coordinator.store.refuse_for_good(transfer_id, caller, is_payer=is_payer, keep_unknown=current)
+    except PermissionError as e:
+        logger.warning(f"[CrossTEG] REFUSED route=never caller={caller}: {e}")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    logger.warning(f"[CrossTEG] asked by {caller} whether {transfer_id} is ever credited here: {answer}")
+    return {"transfer_id": transfer_id, "teg_id": transaction_coordinator.store.teg_id, "answer": answer}
 
 
 @router.post("/abort/{transfer_id}")
@@ -1026,8 +1066,37 @@ async def get_transfer_record(
     from ..database.models import CrossTEGTransfer as _Row, CrossTEGTransferStatus as _Status
     from ..core.cross_teg.coordination_store import outcome_of
     row = db.query(_Row).filter(_Row.transfer_id == transfer_id, _Row.role == "source").one_or_none()
-    return {"transfer_id": transfer_id,
+    said = {"transfer_id": transfer_id,
             "outcome": outcome_of(row, from_before=row is not None and transaction_coordinator.store.is_from_before(row))}
+    if row is not None:     # 90-HS: the registry writes its record of a send whose answer was lost from these
+        said.update({"receiver_did": row.target_agent_id, "amount": format(row.amount.normalize(), "f"), "memo": row.memo})
+    return said
+
+
+@router.post("/record/{transfer_id}/return")
+async def return_refused_transfer(
+    transfer_id: str,
+    body: Dict[str, str],
+    admin_auth: AdminAuth
+):
+    """
+    Admin act (90-HS) on a decided transfer the paid TEG does not confirm: units back to the payer, on the paid TEG's word.
+
+    The paid TEG is asked whether it will ever credit the transfer. `returned`: it said never, and the units are with the
+    payer again. `arrived`: it had credited, and the record is finished. 409: not a decided, unconfirmed transfer of this
+    TEG. 503: it did not say (unreachable, silent, or a release without this question): nothing changed.
+    """
+    reason = str(body.get("reason") or "").strip()
+    if not 3 <= len(reason) <= 300:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="a reason of 3 to 300 characters is required")
+    outcome = await transaction_coordinator.return_refused(transfer_id, reason)
+    if outcome == "not_open":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="not_open: not a decided, unconfirmed transfer of this ledger")
+    if outcome == "no_word":
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="no_word: the paid ledger did not say what it will do with this transfer; nothing changed")
+    return {"transfer_id": transfer_id, "outcome": outcome}
 
 
 @router.get("/config")
@@ -1608,6 +1677,9 @@ async def lock_async(
                 )
             )).scalar_one_or_none()
             if existing is not None and existing.role == "source":
+                from ..core.cross_teg.coordination_store import GIVEN_BACK, RETURNED
+                if existing.phase == RETURNED:   # 90-HS: its units went back; "already locked" would let the paid side credit
+                    raise HTTPException(409, GIVEN_BACK)
                 logger.info(f"[CrossTEG/lock-async] {transfer_id} already locked — idempotent")
                 return {"status": "already_locked", "transfer_id": transfer_id}
 

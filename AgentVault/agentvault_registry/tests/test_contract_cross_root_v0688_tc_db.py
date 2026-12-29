@@ -336,6 +336,47 @@ async def test_an_accept_whose_units_the_client_cannot_cover_gives_the_rooms_bac
     assert (await contract(w, cid))["status"] == "agreed" and w.theirs.reserved("contracts") == D("15.75")
 
 
+async def _release_with_every_answer_lost(w) -> str:
+    """A release whose payment that ledger carries out and whose every answer is lost."""
+    import httpx
+    from tests._treaty_ledgers import lost_after
+    cid = await delivered(w)
+    silent = httpx.ReadTimeout("no answer")
+    w.theirs.script_path, w.theirs.script = "/api/v1/admin/fx/move", [lost_after(w.theirs), silent, silent]
+    out = await release(w, cid, 1, status=None)
+    assert out.status_code >= 400, out.text
+    assert (await milestones(w, cid))[1] == "releasing"
+    return cid
+
+
+@pytest.mark.asyncio
+async def test_a_payment_learned_to_be_made_is_written_on_the_contract_in_the_same_pass(contract_world):
+    """90-HS: the other network's ledger says "paid". RED before: the part read "releasing" until the reaper's half hour was over."""
+    from agentvault_registry.services import cross_root_reservations as crr
+    w = contract_world
+    cid = await _release_with_every_answer_lost(w)
+    before = w.theirs.accounts[WORKER]
+    await crr.ledger_pass()
+    assert (await milestones(w, cid))[1] == "released"
+    assert w.theirs.accounts[WORKER] == before and before > 0, "it was paid once, by the first send"
+    events_then = len(await events(w, cid))
+    await crr.ledger_pass()
+    assert (await milestones(w, cid))[1] == "released" and len(await events(w, cid)) == events_then, "and written once"
+
+
+@pytest.mark.asyncio
+async def test_while_the_clients_funds_are_held_the_part_waits_for_the_sweep(contract_world, monkeypatch):
+    from agentvault_registry.services import cross_root_reservations as crr, funds_hold
+    w = contract_world
+    cid = await _release_with_every_answer_lost(w)
+
+    async def waits(*a, **k):
+        return True
+    monkeypatch.setattr(funds_hold, "waits_in", waits)
+    await crr.ledger_pass()
+    assert (await milestones(w, cid))[1] == "releasing"
+
+
 @pytest.mark.asyncio
 async def test_a_return_whose_payment_got_no_answer_stays_claimed_and_the_next_sweep_pays_it_once(contract_world):
     """The part that goes back to the client is claimed first (the event `treaty_returning`), and its payment runs under a reference of that claim: a ledger

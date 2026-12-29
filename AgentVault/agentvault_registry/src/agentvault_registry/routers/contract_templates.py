@@ -688,6 +688,7 @@ async def purchase_template(tid: str, agent: models.Agent = Depends(get_current_
     # price in the treasury and the author unpaid.
     row = await _purchase_row(db, tid, agent.did)
     taken = None        # 89-LH: what the gate took for the record written here
+    first = False       # whether this request wrote the record: only then is its deposit the first under the key
     if row is None:
         actor = {"kind": "agent", "agent_did": agent.did}
         if not await _actor_may_see(db, t, actor, listing=False):
@@ -708,6 +709,7 @@ async def purchase_template(tid: str, agent: models.Agent = Depends(get_current_
             "VALUES (:t, :b, :p, :c, 'pending') ON CONFLICT (template_id, buyer_did) DO NOTHING RETURNING id"),
             {"t": tid, "b": agent.did, "p": price, "c": t.get("price_currency") or _FRAME_CCY})).first()
         await db.commit()      # the record, and what the gate took
+        first = ours is not None
         if ours is None:       # a concurrent first attempt wrote the record, and its gate counted the purchase
             await spend_taken.give_back(taken)
             taken = None
@@ -723,39 +725,43 @@ async def purchase_template(tid: str, agent: models.Agent = Depends(get_current_
     # buyer → treasury → author: two exactly-once legs on the SHARED rail (the CICD paid-template
     # pattern, re-keyed). A retry re-drives them under the same keys, which dedup server-side.
     from agentvault_registry.services.ledger_unavailable import refusal_from_error  # §LEDGERGATE (V0598)
-    try:
-        await escrow.escrow_deposit(agent.did, price, f"ctpl:{tid}:{agent.did}:in",
-                                    reason="contract_escrow")
-    except escrow.EscrowError as e:
-        refusal = refusal_from_error(e)          # the ledger gate's own refusal (503, Retry-After), as it came
-        if 400 <= e.status_code < 500 and e.status_code != 409:
-            # a refusal before anything moved (an insufficient balance): the record goes, nothing is left to finish
-            await db.execute(text(
-                "DELETE FROM contract_template_purchases WHERE template_id=:t AND buyer_did=:b AND status='pending'"),
-                {"t": tid, "b": agent.did})
-            await db.commit()
-            await spend_taken.give_back(taken)
-            raise refusal or HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
-                                           detail=f"Purchase failed (insufficient balance?): {e.message}")
-        raise refusal or HTTPException(
-            status.HTTP_502_BAD_GATEWAY,
-            detail=f"The ledger did not confirm the deposit ({e.message}): the purchase is recorded at {price} and a "
-                   f"retry finishes it, the deposit moving once")
-    # V0682 82-FH (D4b): what the buyer set aside is paid out only while no hold on the buyer's funds stands
-    # (services/funds_hold); a hold leaves the purchase recorded with its deposit, and a retry after it finishes it
-    from agentvault_registry.services import funds_hold
-    await funds_hold.payout_gate(db, agent.did, t["owner_agent_did"], "template_purchase")
-    try:
-        await escrow.escrow_payout(db, t["owner_agent_did"], price, f"ctpl:{tid}:{agent.did}:out",
-                                   reason="contract_settle")
-    except Exception as e:  # noqa: BLE001 — the record stays pending; the retry re-drives the payout under its key
-        # logged before the rollback, which expires the agent the request loaded in this session
-        logger.warning("[CTPL] %s payout to the author for %s not confirmed: %s", tid, agent.did, e)
-        await db.rollback()
-        raise refusal_from_error(e) or HTTPException(
-            status.HTTP_502_BAD_GATEWAY,
-            detail=f"The payout to the template's author is not confirmed: the purchase is recorded at {price} and a "
-                   f"retry finishes it, each leg moving once")
+    into, out = f"ctpl:{tid}:{agent.did}:in", f"ctpl:{tid}:{agent.did}:out"
+    # 90-HS: a repeat sends no leg the ledger already shows: a key is forgotten after 24 hours, the ledger's rows are not
+    sent = set() if first else await escrow.sent_before(db, {into: price, out: price})
+    if not sent:
+        try:
+            await escrow.escrow_deposit(agent.did, price, into, reason="contract_escrow")
+        except escrow.EscrowError as e:
+            refusal = refusal_from_error(e)          # the ledger gate's own refusal (503, Retry-After), as it came
+            if 400 <= e.status_code < 500 and e.status_code != 409:
+                # a refusal before anything moved (an insufficient balance), and nothing lay under the reference before: the
+                # record goes, nothing is left to finish
+                await db.execute(text(
+                    "DELETE FROM contract_template_purchases WHERE template_id=:t AND buyer_did=:b AND status='pending'"),
+                    {"t": tid, "b": agent.did})
+                await db.commit()
+                await spend_taken.give_back(taken)
+                raise refusal or HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
+                                               detail=f"Purchase failed (insufficient balance?): {e.message}")
+            raise refusal or HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                detail=f"The ledger did not confirm the deposit ({e.message}): the purchase is recorded at {price} and a "
+                       f"retry finishes it, the deposit moving once")
+    if out not in sent:
+        # V0682 82-FH (D4b): what the buyer set aside is paid out only while no hold on the buyer's funds stands
+        # (services/funds_hold); a hold leaves the purchase recorded with its deposit, and a retry after it finishes it
+        from agentvault_registry.services import funds_hold
+        await funds_hold.payout_gate(db, agent.did, t["owner_agent_did"], "template_purchase")
+        try:
+            await escrow.escrow_payout(db, t["owner_agent_did"], price, out, reason="contract_settle")
+        except Exception as e:  # noqa: BLE001  the record stays pending; a retry pays what the ledger's rows do not show
+            # logged before the rollback, which expires the agent the request loaded in this session
+            logger.warning("[CTPL] %s payout to the author for %s not confirmed: %s", tid, agent.did, e)
+            await db.rollback()
+            raise refusal_from_error(e) or HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                detail=f"The payout to the template's author is not confirmed: the purchase is recorded at {price} and a "
+                       f"retry finishes it, each leg moving once")
     flipped = (await db.execute(text(
         "UPDATE contract_template_purchases SET status='done', done_at=now() "
         "WHERE template_id=:t AND buyer_did=:b AND status='pending' RETURNING id"),

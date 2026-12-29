@@ -40,7 +40,7 @@
         </h2>
         <div v-for="ch in challenges" :key="ch.id" class="rounded-sm border border-gray-700 p-3 flex flex-wrap items-center gap-3">
           <div class="flex-1 min-w-[220px]">
-            <div class="font-mono text-sm">{{ ch.action_type }} <span v-if="ch.action_ref" class="opacity-60">· {{ ch.action_ref }}</span></div>
+            <div class="font-mono text-sm" translate="no">{{ ch.action_type }} <span v-if="ch.action_ref" class="opacity-60">· {{ ch.action_ref }}</span></div>
             <div class="text-xs opacity-60 mt-0.5">hash {{ ch.challenge_hash.slice(0, 16) }}… · expires {{ fmtTime(ch.expires_at) }}</div>
           </div>
           <div class="flex items-center gap-2">
@@ -84,14 +84,14 @@
             <span class="opacity-50">(your live authority allows {{ info?.delegatable.length ?? 0 }} permissions)</span>
           </label>
           <div class="flex flex-wrap gap-2 mt-2">
-            <button v-for="p in info?.delegatable ?? []" :key="p" @click="toggleScope(p)"
+            <button v-for="p in info?.delegatable ?? []" :key="p" @click="toggleScope(p)" translate="no"
                     class="px-2 py-1 rounded-sm text-xs font-mono border transition"
                     :class="form.scope.includes(p) ? 'border-rose-400 bg-rose-400/10 text-rose-300' : 'border-gray-600 opacity-70 hover:opacity-100'">
               {{ p }}
             </button>
           </div>
           <p class="text-xs opacity-50 mt-2">
-            Never delegatable: <span class="font-mono">{{ (info?.non_delegatable ?? []).join(', ') }}</span>
+            Never delegatable: <span class="font-mono" translate="no">{{ (info?.non_delegatable ?? []).join(', ') }}</span>
             — a mandate is for doing work, not for handing out authority.
           </p>
         </div>
@@ -131,10 +131,10 @@
               <div>
                 <div class="text-xs uppercase opacity-60 mb-1">Effective scope (now)</div>
                 <div class="flex flex-wrap gap-1">
-                  <span v-for="p in (m.resolved?.effective_scope ?? [])" :key="p" class="px-1.5 py-0.5 rounded-sm bg-emerald-500/10 text-emerald-300 text-xs font-mono">{{ p }}</span>
+                  <span v-for="p in (m.resolved?.effective_scope ?? [])" :key="p" translate="no" class="px-1.5 py-0.5 rounded-sm bg-emerald-500/10 text-emerald-300 text-xs font-mono">{{ p }}</span>
                   <span v-if="!(m.resolved?.effective_scope ?? []).length" class="text-xs opacity-60">∅ — {{ (m.resolved?.reasons ?? []).join(', ') || 'nothing conveyed' }}</span>
                 </div>
-                <div class="text-xs opacity-50 mt-1">Declared: <span class="font-mono">{{ m.scope.join(', ') }}</span></div>
+                <div class="text-xs opacity-50 mt-1">Declared: <span class="font-mono" translate="no">{{ m.scope.join(', ') }}</span></div>
               </div>
               <div>
                 <div class="text-xs uppercase opacity-60 mb-1">Card</div>

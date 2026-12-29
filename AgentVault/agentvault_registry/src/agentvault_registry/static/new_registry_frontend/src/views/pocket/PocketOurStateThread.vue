@@ -19,6 +19,8 @@
         <!-- V0657 (b), item 5: an agent counterparty's organization, as its home states it (a listed one only) -->
         <OrgMark v-if="counterpartyOrg" :mark="counterpartyOrg" :local="counterparty.ptype === 'agent'"
                  class="ost-org-mark" data-testid="ost-counterparty-org" />
+        <!-- V0689 89-ES: an owner reading an agent's notice thread sees the agent above, and what the thread is -->
+        <span v-if="isNoticeThread" class="ost-announce ost-notices-mark" data-testid="ost-notices-mark">{{ t('ourstate.notices.title', 'Notices') }}</span>
       </template>
       <span v-else-if="room" class="ost-who ost-room-head" data-testid="ost-room-head" data-tour="ourchat-room">
         <span class="ost-room-title">
@@ -40,6 +42,9 @@
       <span v-else-if="isSupportThread" class="ost-who ost-room-head" data-testid="ost-support-head">
         <span class="ost-room-title">{{ t('ourstate.support.desk', 'Support') }}</span>
         <span v-if="supportTicket?.subject" class="ost-room-topic">{{ supportTicket.subject }}</span>
+      </span>
+      <span v-else-if="isNoticeThread" class="ost-who ost-room-head" data-testid="ost-notices-head">
+        <span class="ost-room-title">{{ t('ourstate.notices.title', 'Notices') }}</span>
       </span>
       <span v-else class="ost-who-loading">{{ err ? t('ourstate.thread.unavailable', 'Unavailable') : '…' }}</span>
       <!-- V0652 (ag): live, catching up or offline, by shape (a filled, half or hollow mark) and a word -->
@@ -284,7 +289,7 @@
          V0653 (al), his seq 686 ("the pinned version was way more clear to spot"): pinned at every width again, the
          side panel beside or not, and compact: one card with "n more", the one-line strip on a phone-width pane. -->
     <!-- V0659 (f): a cross-frame room's address, rule, members and (for its operators on its host) their menu -->
-    <RoomPanel v-if="roomNow" :conversation-id="convId" :token="token" :viewer-key="myKey || ''" @closed="router.push(base)"
+    <RoomPanel v-if="roomNow" ref="roomPanelEl" :conversation-id="convId" :token="token" :viewer-key="myKey || ''" @closed="router.push(base)"
                @message="openMemberThread" @mention="insertMention" />
     <!-- V0670 70-C1 (design B0b): an organization's room, or a room whose owner named the organization that owns it -->
     <OurChatApprovals v-if="hasOrgRails(kind, room)" ref="approvalsPanel" compact :narrow="narrowPane(paneWidth)"
@@ -344,7 +349,7 @@
           <!-- V0663 (order 418): the line that names you, marked (by name only: an @all line keeps the room's tint) -->
           <span v-if="mentionedYou(m)" class="ost-at-tag" :data-testid="`ost-at-tag-${m.seq}`">
             <Icon name="mdi:bell" aria-hidden="true" /> {{ t('ourstate.mentions.tag', 'Mentions you') }}</span>
-          <div v-if="m.deleted" class="ost-tombstone">{{ t('ourstate.thread.deleted', 'message deleted') }}</div>
+          <div v-if="m.deleted" class="ost-tombstone" :data-testid="m.erased ? `ost-erased-${m.seq}` : undefined">{{ m.erased ? erasedSays(m) : t('ourstate.thread.deleted', 'message deleted') }}</div>
           <div v-else-if="m.kind === 'system' && m.body === 'ping'" class="ost-ping-row" data-testid="ost-ping-row">
             <Icon name="mdi:bell" /> {{ tp('ourstate.thread.pinged', '{who} pinged', { who: m.sender_name || '' }) }}</div>
           <div v-else-if="m.kind === 'system' && String(m.body || '').startsWith('room.')"
@@ -412,6 +417,10 @@
             </div>
             <ChatMessageBody class="ost-bubble ost-md" :body="String(m.body || '')" :mentions="m.mentions"
                              :my-key="myKey" :my-names="myNames" />
+            <!-- V0689 89-ES: a line of the notice thread opens the order or the contract it is about -->
+            <RouterLink v-if="noticeOf(m)" :to="noticeOf(m)!.to" class="ost-notice-open" :data-testid="`ost-notice-open-${m.seq}`">
+              {{ noticeOf(m)!.kind === 'order' ? t('ourstate.notices.openOrder', 'Open the order') : t('ourstate.notices.openContract', 'Open the contract') }}
+            </RouterLink>
           </template>
           <!-- V0652 (x): a time on every message: the local time today, the date before it, the full time on hover/tap -->
           <time v-if="m.created_at && m.kind !== 'system'" class="ost-time" :datetime="shownAt(m)"
@@ -469,6 +478,19 @@
             <button type="button" class="ost-reply-btn ost-change-btn" :data-testid="`ost-delete-${m.seq}`" @click="askDelete(m)">
               {{ t('ourstate.thread.delete', 'Delete') }}</button>
           </template>
+          <!-- 90-ER: erase for good (your own line at any age, your agents' lines, the room owner's and an administrator's) -->
+          <button v-if="canErase(m) && !(eraseAsk && eraseAsk.id === m.id)" type="button" class="ost-reply-btn ost-change-btn" :data-testid="`ost-erase-${m.seq}`" @click="askErase(m)">
+            {{ m.deleted ? t('ourstate.erase.forGood', 'Erase for good') : t('ourstate.erase.button', 'Erase') }}</button>
+          <button v-if="m.erased && canSeeCopies(m)" type="button" class="ost-reply-btn ost-change-btn" :data-testid="`ost-erase-where-${m.seq}`" @click="toggleCopies(m)">
+            {{ t('ourstate.erase.where', 'Other registries') }}</button>
+          <ChatEraseAsk v-if="eraseAsk && eraseAsk.id === m.id" :seq="m.seq" :days="backupDays" :busy="eraseAsk.busy" :error="eraseAsk.error"
+                        :can-take-back="changeable(m)" @confirm="confirmErase" @keep="eraseAsk = null" @take-back="takeBackInstead(m)" />
+          <div v-if="copiesFor && copiesFor.id === m.id" class="ost-delask ost-copies" role="status" :data-testid="`ost-erase-copies-${m.seq}`">
+            <span v-if="copiesFor.loading">…</span>
+            <span v-else-if="copiesFor.failed">{{ t('ourstate.erase.readFailed', 'This could not be read.') }}</span>
+            <span v-else-if="!copiesFor.rows.length">{{ t('ourstate.erase.whereNone', 'No other registry has this line.') }}</span>
+            <template v-else><span v-for="c in copiesFor.rows" :key="c.registry">{{ copyLine(c, tp) }}</span></template>
+          </div>
           <div v-if="deleteAsk && deleteAsk.id === m.id" class="ost-delask" role="alertdialog" :data-testid="`ost-delask-${m.seq}`">
             <span>{{ t('ourstate.thread.deleteAsk', 'Take this message back? Its text stays on the record.') }}</span>
             <button type="button" class="ost-edit-btn2" :data-testid="`ost-delete-keep-${m.seq}`" @click="deleteAsk = null">{{ t('ourstate.thread.deleteKeep', 'Keep it') }}</button>
@@ -575,6 +597,7 @@
         </div>
         <div v-if="hint" class="ost-hint" data-testid="ost-hint">{{ hint }}
           <button v-if="hintSendAsText" class="ost-hint-send" @click="sendPlainAnyway">{{ t('ourstate.thread.sendAsText', 'send as text') }}</button>
+          <button v-if="offerSendAs" type="button" class="ost-hint-send" data-testid="ost-hint-send-as" @click="sendAsChosen">{{ tp('ourstate.thread.sendAs', 'Send as {who}', { who: senderName(senderNow) }) }}</button>
           <button v-if="hintNeedsAgent" type="button" class="ost-hint-send" data-testid="ost-hint-create" @click="uiStore.openQuickAgentModal()">{{ t('ourstate.thread.createAgent', 'create your wallet agent') }}</button>
         </div>
         <!-- V0666 D3: /change in an organization with several release lines: the person picks the line -->
@@ -690,11 +713,12 @@
       <!-- V0677 77-M2: the microphone; a take lands in the composer as editable text, never sent by itself -->
       <VoiceButton class="ost-voice" testid-prefix="ost" @take="onVoiceTake" />
       <!-- V0662: the paperclip opens the file chooser (a plain room or direct thread only); the files are staged like a paste -->
-      <template v-if="plainRoom">
-        <input ref="fileInput" type="file" multiple class="ost-file" data-testid="ost-file" :accept="ACCEPT" tabindex="-1"
+      <!-- V0690 90-CT (C19): a support thread takes pictures, and they go with the reply -->
+      <template v-if="takesFiles">
+        <input ref="fileInput" type="file" multiple class="ost-file" data-testid="ost-file" :accept="isSupportThread ? PICTURE_ACCEPT : ACCEPT" tabindex="-1"
                aria-hidden="true" @change="onPicked" />
-        <button type="button" class="ost-attach" data-testid="ost-attach" :aria-label="t('ourstate.thread.attach', 'Attach a file')"
-                :title="t('ourstate.thread.attach', 'Attach a file')" @click="fileInput?.click()"><Icon name="mdi:paperclip" /></button>
+        <button type="button" class="ost-attach" data-testid="ost-attach" :aria-label="attachLabel"
+                :title="attachLabel" @click="fileInput?.click()"><Icon name="mdi:paperclip" /></button>
       </template>
       <!-- The speaker chip: who says the next message, beside the button that sends it (V0652 (aj): it is always
            shown, and it says "you" unless an agent was chosen for this thread). Tap = choose who speaks here. -->
@@ -1009,11 +1033,15 @@
     <!-- V0652 (aa): a card's history (who, when, what changed), read when asked -->
     <ChatCardHistory v-if="cardHistoryFor" :token="token" :conversation-id="convId" :message-id="cardHistoryFor.id"
                      :title="cardHistoryFor.title" @close="cardHistoryFor = null" />
+    <!-- V0690 90-CT (C13): all files of this thread -->
+    <ChatFilesSheet v-if="filesOpen" :key="convId" :token="token" :conversation-id="convId" :title="settingsTitle" @close="filesOpen = false" />
     <ChatNotifySheet v-if="notifyOpen" :kind="settingsKind" :title="settingsTitle" :muted="mutedNow" :muted-until="mutedUntil"
                      :busy="notifyBusy" :error="notifyErr" @cancel="notifyOpen = false" @save="saveNotify" />
     <ChatRoomSettings v-if="roomSettingsOpen && room" ref="roomSettingsEl" :title="settingsTitle" :topic="room.topic"
                       :rules="room.genesis?.stated" :mode="room.mode" :is-operator="!!room.my_is_operator"
                       :assistant-present="!!room.assistant_present" :busy="roomBusy" :error="roomErr"
+                      :org-id="String(room.org_id || '')" :token="token" :conversation-id="convId" :no-secrets="!!room.no_secrets"
+                      :members="roleHolders" @secrets="(on: boolean) => { if (room) room.no_secrets = on }"
                       @close="roomSettingsOpen = false" @mode="stageModeChange" @save="saveRoomText" />
     <div v-if="leaveConfirm" class="ost-sheet-veil" @click.self="leaveConfirm = false">
       <div class="ost-sheet" role="alertdialog" data-testid="ost-leave-confirm">
@@ -1036,10 +1064,14 @@
       <div class="ost-sheet" role="dialog" :aria-label="t('ourstate.rooms.members', 'Members')" data-testid="ost-members" data-tour="ourchat-members">
         <h3>{{ t('ourstate.settings.membersTitle', 'Who has opened this room') }}</h3>
         <p class="ost-audit-note">{{ t('ourstate.rooms.membersNote', 'Members who have opened the room. Roles are the org roster, live.') }}
-          <router-link to="/organization" class="ost-roster-door" data-testid="ost-roster" @click="membersOpen = false">{{ t('ourstate.settings.roster', "The organization's whole roster") }} ›</router-link></p>
+          <router-link :to="orgDoor" class="ost-roster-door" data-testid="ost-roster" @click="membersOpen = false">{{ t('ourstate.settings.roster', "The organization's whole roster") }} ›</router-link></p>
         <div v-for="mb in members" :key="mb.ptype + ':' + (mb.agent_did || mb.developer_id)" class="ost-member-row"
              :class="{ 'ost-member-row--hand': !!mb.hand }" :data-testid="`ost-member-${mb.developer_id || mb.agent_did}`">
-          <span class="ost-member-name">{{ mb.name || mb.agent_did || ('dev ' + mb.developer_id) }}
+          <span class="ost-member-name">
+            <!-- V0690 90-RM (C12): a member's name opens the organization they are a member of; a guest is none of it -->
+            <router-link v-if="room?.org_id && !mb.guest" :to="orgDoor" class="ost-roster-door" :data-testid="`ost-member-org-${mb.developer_id || mb.agent_did}`"
+                         @click="membersOpen = false">{{ mb.name || mb.agent_did || ('dev ' + mb.developer_id) }}</router-link>
+            <template v-else>{{ mb.name || mb.agent_did || ('dev ' + mb.developer_id) }}</template>
             <span v-if="mb.org_role" class="ost-role">{{ mb.org_role }}</span>
             <Icon v-if="!mb.can_post" name="mdi:volume-off" class="ost-mutedico" />
             <!-- V0662: a seat in this room only, held with no membership in the organization -->
@@ -1065,11 +1097,11 @@
         <!-- V0662: the room's owner or an admin adds a guest: one named principal, a seat in this room only -->
         <div v-if="canSeatGuests(room)" data-testid="ost-guest-add">
           <p class="ost-audit-note">{{ t('ourstate.thread.guestAddHelp', 'A guest reads and posts in this room only; they gain nothing else of the organization.') }}</p>
-          <div class="ost-propose-row">
-            <input v-model="guestInput" class="ost-sheet-input" :placeholder="t('ourstate.thread.guestInput', 'An agent DID (did:theprotocol:…) or a developer id')"
-                   :aria-label="t('ourstate.thread.guestAdd', 'Add a guest')" data-testid="ost-guest-input" @keydown.enter.prevent="addGuestSeat" />
-            <button class="ost-btn ost-accept" :disabled="guestBusy" data-testid="ost-guest-add-btn" @click="addGuestSeat">{{ t('ourstate.thread.guestAdd', 'Add a guest') }}</button>
-          </div>
+          <!-- V0690 90-RM (C11): found by name or @handle, as in "Find someone"; no typed id -->
+          <PrincipalSearch ref="guestSearchEl" testid="ost-guest" :taken="members.map((m: any) => String(m.key || ''))" :busy="guestBusy"
+                           :go="t('ourstate.thread.guestAdd', 'Add a guest')"
+                           :nobody="t('ourstate.thread.guestNobody', 'Nobody here goes by that.')"
+                           @typed="guestErr = ''" @pick="(p) => addGuestSeat(p.key)" />
           <div v-if="guestErr" class="ost-edit-err" role="alert" data-testid="ost-guest-err">{{ guestErr }}</div>
         </div>
         <button class="ost-btn" @click="membersOpen = false">{{ t('common.close', 'Close') }}</button>
@@ -1285,10 +1317,12 @@ import { agentAvatarUrl } from '@/services/agentAvatar'   // V0662 item 14: card
 import AgentSwitchList from '@/components/pocket/AgentSwitchList.vue'
 import OurStateCard from '@/components/ourstate/OurStateCard.vue'
 import ChatMessageBody from '@/components/ourstate/ChatMessageBody.vue'
+import { noticeTarget, type NoticeTarget } from '@/services/noticeLinks'
 import VoiceButton from '@/components/voice/VoiceButton.vue'
 import ChatAssistAsk from '@/components/ourstate/ChatAssistAsk.vue'
 import WakeModeSwitch from '@/components/ourstate/WakeModeSwitch.vue'
 import ChatSettingsMenu from '@/components/ourstate/ChatSettingsMenu.vue'
+import ChatFilesSheet from '@/components/ourstate/ChatFilesSheet.vue'
 import ChatBurnConfirm from '@/components/ourstate/ChatBurnConfirm.vue'
 import ChatNotifySheet from '@/components/ourstate/ChatNotifySheet.vue'
 import ChatRoomSettings from '@/components/ourstate/ChatRoomSettings.vue'
@@ -1296,6 +1330,8 @@ import ChatYouPanel from '@/components/ourstate/ChatYouPanel.vue'
 import ChatSidePanel from '@/components/ourstate/ChatSidePanel.vue'
 import ChatDmWindow from '@/components/ourstate/ChatDmWindow.vue'
 import ChatCardHistory from '@/components/ourstate/ChatCardHistory.vue'
+import ChatEraseAsk from '@/components/ourstate/ChatEraseAsk.vue'
+import { copyLine, markDate, markLine, offerErase, type EraseCopy } from '@/services/chat/erase'
 import ChatBoard from '@/components/ourstate/ChatBoard.vue'
 import ChatAgentStatus from '@/components/ourstate/ChatAgentStatus.vue'
 import ChatMentionsList from '@/components/ourstate/ChatMentionsList.vue'
@@ -1323,9 +1359,11 @@ import { guildApi } from '@/services/api/guild'
 import { copyText } from '@/services/chat/codeCopy'
 import { quoteBlock, withQuote } from '@/services/chat/quote'
 import { canSeatGuests, guestTarget } from '@/services/chat/guestSeat'
+import { refusalMessage } from '@/services/api/refusal'                   // V0690 90-RM
+import PrincipalSearch from '@/components/ourstate/PrincipalSearch.vue'   // V0690 90-RM
 import { MIN_PX, composerSize, dragHeight, nudgeHeight, parseStoredHeight, type SizeMode } from '@/services/chat/composerSize'
 import { applyFormat, shortcutFormat, type FormatKind } from '@/services/chat/composerFormat'
-import { ACCEPT, MAX_FILE_BYTES, MAX_STAGED, classify, filesOf, humanSize, type FileKind, type Refusal } from '@/services/chat/attachments'
+import { ACCEPT, PICTURE_ACCEPT, MAX_FILE_BYTES, MAX_STAGED, classify, filesOf, humanSize, type FileKind, type Refusal } from '@/services/chat/attachments'
 import { cardPayload, composerLift, foldPictures, isPictureMime, planSend } from '@/services/chat/attachmentGroups'
 import { floorOfBox, setNoticeFloor } from '@/composables/useNoticeFloor'
 import ChatPicture from '@/components/ourstate/ChatPicture.vue'
@@ -1359,6 +1397,7 @@ import { orderDoor } from '@/services/uiMode'   // V0658 (q): an order's door fo
 import { useAuthStore } from '@/stores/auth'
 import { usePocketAgent } from '@/composables/usePocketAgent'
 import { rememberedSpeaker, rememberSpeaker, resolveSpeaker, speakerNote } from '@/services/chat/speakAs'
+import { readDraft, writeDraft, forgetDrafts, readQueue, writeQueue, queueLine, dropOldLines, type WaitingLine } from '@/services/chat/typedLines'
 import { YOU, assistantIds, rememberAssistant, readAsks, writeAsks, placeAsks, type AssistAsk } from '@/services/chat/assistOn'
 import { useUIStore } from '@/stores/ui'
 import { usePocketLock } from '@/composables/usePocketLock'
@@ -1385,6 +1424,7 @@ const { codeDistributionsEnabled } = useRegistryConfig() as any
 const changePick = ref<Extract<ChangeDoor, { kind: 'pick' }> | null>(null)
 function openChange(to: { name: string; query: Record<string, string> }) { changePick.value = null; input.value = ''; void router.push(to) }
 async function changeIntent(title: string) {
+  const from = boxNow()
   changePick.value = null
   const tr = (k: string, f: string, p?: Record<string, unknown>) => (p ? tp(k, f, p as any) : t(k, f))
   const orgId = String(room.value?.org_id || '')
@@ -1396,7 +1436,7 @@ async function changeIntent(title: string) {
   const door = changeDoor({ enabled, orgId, convId: convId.value, title, lines }, tr)
   if (door.kind === 'refuse') { hint.value = door.sentence; hintIsChange.value = true; return }
   if (door.kind === 'go') { openChange(door.to); return }
-  input.value = ''
+  clearBox(from)
   changePick.value = door
 }
 const { base } = useOurChatBase()
@@ -1433,6 +1473,9 @@ const kindFor = ref('')
 const roomNow = computed(() => kind.value === 'room' && kindFor.value === convId.value)
 const counterparty = ref<any | null>(null)
 const room = ref<any | null>(null)        // §OURSTATE-2: org-room state from the page
+/* V0690 90-RM (C12): a door to the organization carries which one */
+const orgDoor = computed(() => ({ path: '/organization', query: room.value?.org_id ? { org: String(room.value.org_id) } : {} }))
+const roomPanelEl = ref<InstanceType<typeof RoomPanel> | null>(null)
 // V0657 (b), item 5: the room's organization (its logo, hosted by this registry) and an agent counterparty's mark
 const roomLogoBroken = ref(false)
 const roomLogo = computed(() => {
@@ -1507,6 +1550,8 @@ const isAgentThread = computed(() => kind.value === 'agent_service')
    placeholder and `send()` both read it and a computed that is only defined
    further down is one refactor away from a temporal-dead-zone throw. */
 const isSupportThread = computed(() => kind.value === 'support')
+// V0689 89-ES: an agent's notice thread (the registry's own lines: services/noticeLinks reads what each is about)
+const isNoticeThread = computed(() => kind.value === 'system')
 const counterpartyDid = computed(() =>
   counterparty.value?.ptype === 'agent' ? counterparty.value.agent_did : null)
 
@@ -1547,6 +1592,7 @@ async function load() {
     pageBound.value = Number(r.page_bound || 40)
     hosting.value = r.hosting || null
     retentionHours.value = r.retention_hours ?? null
+    backupDays.value = Number(r.backup_days || 0)
     deliveryWatch.read(ownWaiting())
     // Best-effort and never blocking: the thread paints from the stored cards
     // first, then upgrades any receipt still mid-flight.
@@ -1620,9 +1666,20 @@ function applyChange(c: any) {
   const b = applyMessageChange(beside.value as any, c)
   if (b.changed) beside.value = b.messages as any
   if (r.changed && c?.deleted && historyFor.value?.id === c.id) historyFor.value = null
+  if (c?.erased) {                  // 90-ER: nothing on the page keeps quoting an erased line
+    pins.value = pins.value.filter((x: any) => String(x?.message?.id ?? x?.message_id) !== String(c.id))
+    searchHits.value = searchHits.value.filter((x: any) => String(x?.id) !== String(c.id))
+    mentionRows.value = mentionRows.value.filter((x: any) => String(x?.id) !== String(c.id))
+    if (replyTo.value?.id === String(c.id)) replyTo.value = null
+    if (editing.value?.id === String(c.id)) editing.value = null
+    void putThread(convId.value, messages.value).catch(() => {})      // and this device's kept copy of the thread is written anew
+  }
 }
 const editing = ref<{ id: string; text: string; busy: boolean; error: string } | null>(null)
 const deleteAsk = ref<{ id: string; busy: boolean; error: string } | null>(null)
+const eraseAsk = ref<{ id: string; busy: boolean; error: string } | null>(null)
+const copiesFor = ref<{ id: string; loading: boolean; failed: boolean; rows: EraseCopy[] } | null>(null)
+const backupDays = ref(0)          // 90-ER: how long this registry's backups keep a line; 0: not said
 const historyFor = ref<{ id: string; loading: boolean; failed: boolean; rows: any[] } | null>(null)
 /* V0662: pinned messages. The registry keeps them; the thread reads the list on open, when its socket says they changed and
    after its own press, and draws a strip under the header. Pin / Unpin is offered where the registry says can_pin. */
@@ -1654,6 +1711,7 @@ async function togglePin(m: any) {
   }
 }
 watch(convId, () => { pins.value = []; canPin.value = false; pinsOpen.value = false; pinError.value = ''; void loadPins() })
+watch(convId, () => { eraseAsk.value = null; copiesFor.value = null; backupDays.value = 0 })
 /* V0662: search in this thread. The registry searches (text lines, newest first); a press jumps to the line: scrolled to
    when it is loaded, else older pages are read until it is (bounded). A new query replaces the results; a stale answer
    is dropped. */
@@ -1785,7 +1843,56 @@ const editOver = computed(() => editBytes.value > BODY_MAX_BYTES)
 function changeable(m: any): boolean {
   return canChange(m, isMine(m), nowTick.value) && myState.value !== 'pending'
 }
+/* 90-ER (V0690): erase for good. The registry decides (services/chat_erase.py); this only offers it where it can be. */
+function eraserOf(m: any) {
+  const as = String(speakerDid.value || '').toLowerCase()      // speaking as an agent: that agent's own lines only
+  return {
+    mine: as ? m.sender_ptype === 'agent' && String(m.sender_id || '').toLowerCase() === as : isMine(m),
+    ownAgentLine: !as && isOwnAgentLine(m),
+    roomOwner: !isMirror.value && (kind.value === 'room' || kind.value === 'org') && room.value?.my_role === 'owner',
+    admin: !isMirror.value && !as && (auth as any).userRole === 'admin',      // a room another registry holds takes the author only
+  }
+}
+function canErase(m: any): boolean { return myState.value !== 'pending' && offerErase(m, kind.value, eraserOf(m)) }
+/** Where the erase stands elsewhere is known to the registry that holds the thread, and asked by who could have erased. */
+function canSeeCopies(m: any): boolean {
+  const who = eraserOf(m)
+  return !isMirror.value && (who.mine || who.ownAgentLine || who.roomOwner || who.admin)
+}
+function erasedSays(m: any): string { return markLine(m.erased, markDate(m.erased?.at, appLocale()), t, tp) }
+function askErase(m: any) {
+  editing.value = null
+  deleteAsk.value = null
+  eraseAsk.value = { id: String(m.id), busy: false, error: '' }
+}
+function takeBackInstead(m: any) { eraseAsk.value = null; askDelete(m) }
+async function confirmErase(reason: string) {
+  const d = eraseAsk.value
+  if (!d || d.busy) return
+  d.busy = true; d.error = ''
+  try {
+    const r = await chatApi.eraseMessage(speakingToken.value, convId.value, d.id, reason)
+    applyChange({ ...(r?.message || {}), id: d.id, deleted: true })
+    if (r?.copies?.length) copiesFor.value = { id: d.id, loading: false, failed: false, rows: r.copies }
+    if (eraseAsk.value === d) eraseAsk.value = null
+  } catch (err: any) {
+    d.error = err?.detail || err?.message || String(err)
+    d.busy = false
+  }
+}
+async function toggleCopies(m: any) {
+  const id = String(m.id)
+  if (copiesFor.value?.id === id) { copiesFor.value = null; return }
+  copiesFor.value = { id, loading: true, failed: false, rows: [] }
+  let rows: EraseCopy[] = [], failed = false
+  try {
+    const r = await chatApi.messageHistory(speakingToken.value, convId.value, id)
+    rows = r?.erased?.copies || []
+  } catch { failed = true }
+  if (copiesFor.value?.id === id) copiesFor.value = { id, loading: false, failed, rows }
+}
 function startEdit(m: any) {
+  eraseAsk.value = null
   deleteAsk.value = null
   editing.value = { id: String(m.id), text: String(m.body || ''), busy: false, error: '' }
 }
@@ -1804,6 +1911,7 @@ async function saveEdit() {
   }
 }
 function askDelete(m: any) {
+  eraseAsk.value = null
   editing.value = null
   deleteAsk.value = { id: String(m.id), busy: false, error: '' }
 }
@@ -1843,7 +1951,10 @@ const chatStream: any = useChatStream({
   onPing: (env) => { if (env.conversation_id === convId.value) ingest(env.message) },
   onCardUpdate: (env) => { if (env.conversation_id === convId.value) applyUpdate(env.message as any) },
   onMessageEdited: (env) => { if (env.conversation_id === convId.value) applyChange(env.message) },
-  onMessageDeleted: (env) => { if (env.conversation_id === convId.value) applyChange({ ...(env.message || {}), deleted: true }) },
+  onMessageDeleted: (env) => {
+    if (env.conversation_id === convId.value) applyChange({ ...(env.message || {}), deleted: true })
+    else if (env.message?.erased) dropThread(env.conversation_id)      // 90-ER: this device's kept copy of that thread goes
+  },
   onReaction: (env) => { if (env.conversation_id === convId.value) applyReaction(env.message) },
   onPinsChanged: (env) => { if (env.conversation_id === convId.value) void loadPins() },
   onBoardUpdate: (env) => {
@@ -2443,13 +2554,14 @@ function suggestPrice(a: any): string {
 /** Post an agent.card. Sharing a card moves nothing and names nobody's money —
  *  it is a message, so a deliberate pick from the list IS the send. */
 async function shareAgentCard(did: string, name?: string) {
+  const from = boxNow()
   if (!did) return
   sending.value = true
   try {
     const r = await chatApi.postMessage(speakingToken.value, convId.value,
       { kind: 'card', card: buildAgentCard(did, name), client_ref: uuid() })
     ingest(r.message)
-    input.value = ''
+    clearBox(from)
     agentSuggest.value = []
   } catch (e: any) { hint.value = e?.detail || String(e) } finally { sending.value = false }
 }
@@ -2529,6 +2641,7 @@ async function showBalance() {
   } finally { balanceBusy.value = false }
 }
 async function showStockList(query: string | null) {
+  const from = boxNow()
   sending.value = true
   try {
     const [netR, locR, fxR, tkR] = await Promise.all([
@@ -2552,13 +2665,14 @@ async function showStockList(query: string | null) {
     rows.sort((a: any, b: any) => (a.isLocal === b.isLocal ? a.symbol.localeCompare(b.symbol) : (a.isLocal ? -1 : 1)))
     stockList.value = rows.map((r: any) => priceLine(r, actingCurrencyLabel.value || null, fxR))
     stockListOpen.value = true
-    input.value = ''
+    clearBox(from)
   } catch (e: any) {
     hint.value = e?.detail || e?.message || t('ourstate.card.venueDown', 'Could not reach the market just now.')
   } finally { sending.value = false }
 }
 
 async function resolveAndShareListing(symbol: string) {
+  const from = boxNow()
   const sym = String(symbol || '').trim().toUpperCase()
   if (!sym) {
     hint.value = t('ourstate.card.needSymbol', '/listing needs a ticker: /listing SMKD')
@@ -2595,7 +2709,7 @@ async function resolveAndShareListing(symbol: string) {
     const res = await chatApi.postMessage(speakingToken.value, convId.value,
       { kind: 'card', card, client_ref: uuid() })
     ingest(res.message)
-    input.value = ''
+    clearBox(from)
   } catch (e: any) {
     hint.value = e?.detail || e?.message || t('ourstate.card.venueDown', 'Could not reach the market just now.')
   } finally { sending.value = false }
@@ -2637,59 +2751,36 @@ async function resolveAndShareCard(query: string) {
   await shareAgentCard(pick[0].did, pick[0].name)
 }
 
-const draftKey = computed(() => `os_draft_${convId.value}`)
-watch(input, v => { try { v ? localStorage.setItem(draftKey.value, v) : localStorage.removeItem(draftKey.value) } catch { /* private mode */ } })
-
 const uuid = () => (crypto as any).randomUUID ? crypto.randomUUID() :
   'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16) })
-
-/* offline queue: replays through client_ref idempotency — a replayed double
-   is refused by the schema, not by luck. */
-const OUTBOX_KEY = 'os_outbox'
-function outboxPush(item: any) {
-  try {
-    const q = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]')
-    q.push(item); localStorage.setItem(OUTBOX_KEY, JSON.stringify(q))
-  } catch { /* full/private */ }
-}
-async function outboxReplay() {
-  let q: any[] = []
-  try { q = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]') } catch { q = [] }
-  if (!Array.isArray(q) || !q.length) return
-  const rest: any[] = []
-  for (const item of q) {
-    try { await chatApi.postMessage(token.value, item.conversationId, item.payload) }
-    catch (e: any) { if (!e?.status) rest.push(item) /* network-down: keep; a 4xx is consumed */ }
-  }
-  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(rest)) } catch { /* ignore */ }
-  if (rest.length < q.length) void load()
-}
 
 async function postText(body: string, clientRef?: string) {
   const payload: { kind: 'text'; body: string; client_ref: string; reply_to?: string } = { kind: 'text' as const, body, client_ref: clientRef || uuid() }
   if (replyTo.value) payload.reply_to = replyTo.value.id      // V0652 (ac): the reply folds under the message it answers
+  const from = boxNow()
+  const to = { conv: convId.value, sender: senderNow.value }
   sending.value = true
   try {
-    const r = await chatApi.postMessage(speakingToken.value, convId.value, payload)
+    const r = await chatApi.postMessage(speakingToken.value, to.conv, payload)
     if (r?.my_state) myState.value = r.my_state
     ingest(r.message)
-    if (r?.relayed && isMirror.value) relayHold.track(payload)         // V0664: its line shows until the host's copy comes back
+    if (r?.relayed && isMirror.value) { heldFor.set(payload.client_ref, to); relayHold.track(payload) }  // V0664: its line shows until the host's copy comes back
     replyTo.value = null
     // your own message never vanishes into a fold: the thread it joined opens
     const root = folded.value?.rootOf[String(r?.message?.id || '')]
     if (root && bars.value[root] && !bars.value[root].expanded) toggleThread(bars.value[root])
-    input.value = ''
+    clearBox(from)
   } catch (e: any) {
-    if (!e?.status) { outboxPush({ conversationId: convId.value, payload }); input.value = ''; hint.value = t('ourstate.thread.queued', 'Offline — queued, sends when you are back.') }
+    if (!e?.status && myKey.value) { queueLine({ account: myKey.value, sender: to.sender, conversationId: to.conv, payload }); clearBox(from); hint.value = t('ourstate.thread.queued', 'Offline — queued, sends when you are back.') }
     else if (e.status === 429 && isMirror.value) {
       // V0664: the host's relay limit holds this line: it shows with its wait and goes again by itself (same client_ref)
-      relayHold.take(payload, e); input.value = ''; replyTo.value = null; hint.value = ''
+      heldFor.set(payload.client_ref, to); relayHold.take(payload, e); clearBox(from); replyTo.value = null; hint.value = ''
     }
     else hint.value = e?.detail || String(e)
   } finally { sending.value = false }
 }
 
-async function sendPlainAnyway() { hint.value = ''; hintSendAsText.value = false; await postText(input.value.trim()) }
+async function sendPlainAnyway() { hint.value = ''; hintSendAsText.value = false; if (!lineIsAnothers()) await postText(input.value.trim()) }
 
 /* PocketSend prefill (the /pay door + pay.request taps) */
 const sendEver = ref(false)
@@ -2788,6 +2879,9 @@ function askBack(p: { amount: string; currency: string; txId: string | null }) {
 const askBackOpen = ref(false)
 
 /** §DEALTHREADS — a system sender's human label (a rail is machinery, not a person). */
+function noticeOf(m: any): NoticeTarget | null {
+  return isNoticeThread.value && m?.kind === 'system' && m?.sender_id === 'guild' ? noticeTarget(m.body) : null
+}
 function railLabel(senderId: any): string {
   const id = String(senderId || '')
   if (id === 'room-assistant') return t('ourstate.thread.railAssistant', '@assistant')
@@ -2827,7 +2921,8 @@ async function submitOrder() {
     orderOpen.value = false
     hint.value = tp('ourstate.thread.orderPosted', 'Order posted ({id}). Its card follows the order here.', { id: String(out?.order_id || '') })
   } catch (e: any) {
-    orderErr.value = tp('ourstate.thread.orderFailed', 'The order was not posted: {why}', { why: e?.detail || e?.message || String(e) })
+    // V0690 90-RM (C12): the registry's words are in the answer's body; the error's own message is only the status code
+    orderErr.value = tp('ourstate.thread.orderFailed', 'The order was not posted: {why}', { why: refusalMessage(e) || e?.detail || String(e) })
   } finally { orderBusy.value = false }
 }
 const proposeOpen = ref(false)
@@ -2924,14 +3019,21 @@ async function sendAskBack() {
 const hosting = ref<any>(null)
 // V0664: a thread another registry hosts sends through its host, whose limit can hold a line back (services/chat/relayHold.ts)
 const isMirror = computed(() => hosting.value?.here === false)
+const heldFor = new Map<string, { conv: string; sender: string }>()   // client_ref: the thread and the sender of a held line
 const relayHold = useRelayHold({
   send: async (p) => {
-    const r = await chatApi.postMessage(speakingToken.value, convId.value, p)
-    if (r?.message) ingest(r.message)
+    const to = heldFor.get(p.client_ref)
+    const as = to && tokenFor(to.sender)
+    if (!to || !as) {
+      if (to) keepAsDraft(to.sender, to.conv, String(p.body || ''))
+      throw Object.assign(new Error('the sender cannot send now'), { status: 409, keptElsewhere: true })
+    }
+    const r = await chatApi.postMessage(as, to.conv, p)
+    if (r?.message && to.conv === convId.value) ingest(r.message)
     return r
   },
 })
-const pendingLines = relayHold.lines
+const pendingLines = computed(() => relayHold.lines.value.filter(l => heldFor.get(l.clientRef)?.conv === convId.value))
 /* V0682 82-DP: a line of your own still on its way to another registry. The page marks the reader's lines this registry
    has not delivered to every registry the thread is copied to (`delivery_waiting`); after a line of your own in such a
    thread, and while one waits, the thread reads the marks again (services/chat/deliveryWaiting.ts). */
@@ -3258,13 +3360,30 @@ async function loadSupport() {
 /** A reply from the thread writes the TICKET; the mirror follows. Posting the
  *  chat message directly would be a second writer and the server refuses it. */
 async function sendSupportReply(text: string) {
+  const from = boxNow()
   sending.value = true
+  // V0690 90-CT (C19): the pictures first go up, then ONE reply carries them; a retry re-sends the same files, which the
+  // registry keeps once per thread
+  const pictures = [...staged.value]
+  const marked = (state?: 'uploading' | 'failed', why?: string) => {
+    for (const f of staged.value) if (pictures.some((p) => p.id === f.id)) { f.state = state; f.why = why }
+  }
   try {
-    const r = await chatApi.supportReply(token.value, convId.value, text)
+    marked('uploading')
+    const ids: string[] = []
+    for (const p of pictures) ids.push((await chatApi.uploadAttachment(token.value, convId.value, p.file)).attachment_id)
+    const r = await chatApi.supportReply(token.value, convId.value, text, ids.length ? ids : undefined)
+    for (const p of pictures) unstage(p.id)
     if (r?.status && supportTicket.value) supportTicket.value.status = r.status
-    input.value = ''
+    clearBox(from)
     await load()
-  } catch (e: any) { hint.value = e?.detail || String(e) } finally { sending.value = false }
+  } catch (e: any) {
+    hint.value = e?.detail || String(e)
+    if (pictures.length) {
+      if (!e?.status) hint.value = t('ourstate.thread.attachOffline', 'Offline — a file needs the connection. The files stay here.')
+      marked('failed', !e?.status ? t('ourstate.thread.attachOfflineShort', 'offline') : String(e?.detail || e))
+    }
+  } finally { sending.value = false }
 }
 
 /* ── V0654 (aq): wake modes (what of the room wakes a member). The room's owner, signed in, sets a session's here and in
@@ -3301,7 +3420,9 @@ async function openMembers() {
   } catch (e: any) { hint.value = e?.detail || String(e); membersOpen.value = false }
 }
 /* V0662: guest seats in the member sheet (the registry judges who may; this offers the controls to the room's operators) */
-const guestInput = ref('')
+const guestSearchEl = ref<InstanceType<typeof PrincipalSearch> | null>(null)
+/* V0690 90-RM (C11): the room's members, as its roles name them */
+const roleHolders = computed(() => members.value.map((m: any) => ({ key: String(m.key || ''), name: String(m.name || m.agent_did || `dev ${m.developer_id}`) })))
 const guestBusy = ref(false)
 const guestErr = ref('')
 async function reloadMembers() {
@@ -3309,14 +3430,13 @@ async function reloadMembers() {
   members.value = r.members || []
   membersCanSetWake.value = !!r.can_set_wake
 }
-async function addGuestSeat() {
-  if (guestBusy.value) return
-  const target = guestTarget(guestInput.value)
-  if (!target) { guestErr.value = t('ourstate.thread.guestInputBad', 'Give an agent DID (did:theprotocol:…) or a developer id (digits).'); return }
+async function addGuestSeat(key: string) {
+  const target = guestTarget(key)
+  if (guestBusy.value || !target) return
   guestBusy.value = true; guestErr.value = ''
   try {
     await chatApi.seatGuest(token.value, convId.value, target)
-    guestInput.value = ''
+    guestSearchEl.value?.clear()
     await reloadMembers()
   } catch (e: any) {
     guestErr.value = tp('ourstate.thread.guestFailed', 'The guest could not be added: {why}', { why: e?.detail || e?.message || String(e) })
@@ -3345,7 +3465,7 @@ function onMemberOp(op: RoomActionOffer, mb: any) {
     // The one DOOR out of chat: org removal happens on the org page, its own
     // confirm, its own audit — never through a chat schema.
     membersOpen.value = false
-    router.push('/organization').catch(() => {})
+    router.push(orgDoor.value).catch(() => {})
     return
   }
   membersOpen.value = false
@@ -3390,6 +3510,7 @@ function stageRoomSettings() {
   roomConfirm.value = { action: 'mode', destructive: true, value: flip.value || 'announce' }
 }
 async function executeRoomOp() {
+  const from = boxNow()
   const c = roomConfirm.value
   if (!c || roomBusy.value) return
   roomBusy.value = true; roomErr.value = ''
@@ -3407,7 +3528,7 @@ async function executeRoomOp() {
                        ? { assistant_present: c.action === 'assistant_on' } : {}) }
     }
     roomConfirm.value = null
-    input.value = ''
+    clearBox(from)
   } catch (e: any) {
     roomErr.value = e?.detail || String(e)   // the 403 names the missing rank
   } finally { roomBusy.value = false }
@@ -3459,6 +3580,8 @@ const speakerNoteText = computed(() => speakerNote({
 function chooseSpeaker(did: string | null) {
   threadSpeaker.value = did
   rememberSpeaker(convId.value, did)
+  if (input.value) moveLine(did || YOU)
+  else showDraft()
 }
 const localCredAgents = computed(() =>
   credAgents.value.filter(a => !a.registry_url || a.registry_url.startsWith(location.origin)))
@@ -3496,6 +3619,108 @@ async function pickSpeaker(did: string | null) {
  *  the agent's own identity forever — that is the point of the chip. */
 const speakingToken = computed(() =>
   speakerDid.value ? ((auth as any).agentToken || token.value) : token.value)
+
+/* V0689 89-LI: a line typed and not sent belongs to the account and the sender it was typed for (services/chat/typedLines.ts).
+   The box keeps one line per account, sender and thread. A line that waits for the network or for the host's relay goes out
+   only as that sender; where that sender cannot send it now, it stays as a draft and says so. */
+const senderNow = computed<string>(() => speakerDid.value || YOU)
+const typedFor = ref<string>(senderNow.value)    // the sender the line in the box was typed for
+let shownDraft = ''                              // what showDraft put into the box: untouched, it follows its owner
+function senderName(sender: string): string {
+  if (sender === YOU) return t('ourstate.thread.speakerYou', 'You')
+  const act: any = (auth as any).activeAgent
+  if (act?.did === sender && act?.name) return act.name
+  return credAgents.value.find(x => x.did === sender)?.name || sender
+}
+/** The token that sends as this sender now, or null: an agent's line goes out only while that agent is the acting one. */
+function tokenFor(sender: string): string | null {
+  if (sender === YOU) return token.value || null
+  return (auth as any).activeAgent?.did === sender ? ((auth as any).agentToken || null) : null
+}
+function showDraft() {
+  if (input.value && input.value !== shownDraft) return    // a line being typed stays on the screen
+  typedFor.value = senderNow.value
+  shownDraft = myKey.value ? readDraft(myKey.value, typedFor.value, convId.value) : ''
+  input.value = shownDraft
+}
+/** The person chose who says the line in the box: it goes with the choice. A line already kept for that sender stays above it. */
+function moveLine(to: string) {
+  if (to === typedFor.value) return
+  if (myKey.value) {
+    const kept = readDraft(myKey.value, to, convId.value)
+    writeDraft(myKey.value, typedFor.value, convId.value, '')
+    if (kept && kept !== input.value) input.value = `${kept}\n${input.value}`
+    writeDraft(myKey.value, to, convId.value, input.value)
+  }
+  typedFor.value = to
+}
+function keepAsDraft(sender: string, conversationId: string, text: string) {
+  const mine = myKey.value
+  if (!mine || !text) return
+  if (conversationId === convId.value && sender === typedFor.value && input.value) input.value = `${input.value}\n${text}`
+  else {
+    const kept = readDraft(mine, sender, conversationId)
+    writeDraft(mine, sender, conversationId, kept ? `${kept}\n${text}` : text)
+    if (conversationId === convId.value && sender === senderNow.value) showDraft()
+  }
+  hint.value = tp('ourstate.thread.keptAsDraft', 'A waiting line was not sent: {was} cannot send it now. It is kept as a draft for {was}.',
+                  { was: senderName(sender) })
+}
+/** where the box stands as an act begins, so that its end clears that line and no other */
+const boxNow = () => ({ conv: convId.value, sender: typedFor.value })
+function clearBox(from: { conv: string; sender: string }) {
+  if (from.conv === convId.value) input.value = ''
+  else if (myKey.value) writeDraft(myKey.value, from.sender, from.conv, '')
+}
+const otherSenderHint = ref('')
+const offerSendAs = computed(() => !!hint.value && hint.value === otherSenderHint.value)
+/** The line in the box was typed for another sender than the one that would send it now: say so and send nothing. */
+function lineIsAnothers(): boolean {
+  if (!input.value.trim() || typedFor.value === senderNow.value) return false
+  otherSenderHint.value = hint.value = tp('ourstate.thread.typedAs', 'This line was typed as {was}. It would now go out as {now}.',
+                                          { was: senderName(typedFor.value), now: senderName(senderNow.value) })
+  return true
+}
+async function sendAsChosen() {
+  moveLine(senderNow.value)
+  await send()
+}
+watch(input, (v, old) => {
+  if (!old) typedFor.value = senderNow.value       // a new line belongs to the sender chosen as it begins
+  if (myKey.value) writeDraft(myKey.value, typedFor.value, convId.value, v)
+})
+// another thread has its own line, and an open question about a call belongs to the thread it was typed in
+watch(convId, () => { input.value = ''; shownDraft = ''; callConfirm.value = null; showDraft() })
+watch(myKey, (now, was) => { if (was && now !== was) { input.value = ''; shownDraft = '' } showDraft() })
+watch(senderNow, () => { if (!speakerPickerOpen.value) showDraft() })
+
+/* offline queue: replays through client_ref idempotency, so a replayed double
+   is refused by the schema, not by luck. */
+let replaying = false
+async function outboxReplay() {
+  const mine = myKey.value
+  const queued = readQueue()
+  if (replaying || !mine || !queued.length) return
+  replaying = true
+  const rest: WaitingLine[] = []
+  let went = 0
+  try {
+    for (const line of queued) {
+      if (line.account !== mine) { rest.push(line); continue }
+      const as = tokenFor(line.sender)
+      if (!as) {
+        if (!(auth as any).activeAgent) rest.push(line)      // no acting agent yet (the page is still signing in): it waits
+        else keepAsDraft(line.sender, line.conversationId, line.payload.body)
+        continue
+      }
+      try { await chatApi.postMessage(as, line.conversationId, line.payload); went++ }
+      catch (e: any) { if (!e?.status) rest.push(line) /* network-down: keep; a 4xx is consumed */ }
+    }
+    writeQueue([...rest, ...readQueue().slice(queued.length)])     // lines queued meanwhile stay
+  } finally { replaying = false }
+  if (went) void load()
+}
+watch(() => (auth as any).activeAgent?.did, (did) => { if (did) void outboxReplay() })
 
 /* ── V0654 (ap), order gwo_03a846cb91b37628c3c6710a: the assistant in OurChat ──
    Pickable per identity in the "send as" choice, the chip amber while it is on,
@@ -3694,6 +3919,7 @@ async function toggleAwayHere() {
     ambiguity opens the sheet instead of guessing (a moderation act never
     lands on a fuzzy match). */
 async function stageRoomTargetOp(op: 'kick' | 'mute' | 'unmute', targetText: string) {
+  const from = boxNow()
   try {
     const r = await chatApi.roomMembers(token.value, convId.value)
     members.value = r.members || []
@@ -3706,7 +3932,7 @@ async function stageRoomTargetOp(op: 'kick' | 'mute' | 'unmute', targetText: str
     const offer = memberOffers(mb).find(o => o.key === op)
     if (!offer) { hint.value = t('ourstate.rooms.cannotAct', 'You cannot act on that member (equal or higher rank).'); return }
     onMemberOp(offer, mb)
-    input.value = ''
+    clearBox(from)
   } else {
     hint.value = hits.length === 0
       ? tp('ourstate.rooms.noMatch', 'No member matches “{q}” — pick from the sheet.', { q: targetText })
@@ -3777,6 +4003,7 @@ async function ensureActingAgent(): Promise<boolean> {
 }
 
 async function runServiceCall() {
+  const from = boxNow()
   const staged = callConfirm.value
   if (!staged) return
   // Priced call = a money moment: the pocket lock gates it (biometric where enrolled).
@@ -3791,7 +4018,7 @@ async function runServiceCall() {
   try {
     const r = await chatApi.serviceCall((auth as any).agentToken, convId.value,
       { client_ref: uuid(), text: staged.ask })
-    input.value = ''
+    clearBox(from)
     if (r?.call_message) ingest(r.call_message)
     if (r?.result_message) ingest(r.result_message)
   } catch (e: any) {
@@ -3807,6 +4034,10 @@ async function runServiceCall() {
    summarises it. Only a plain room or direct thread does this: a service call, a support reply and an assistant ask
    have their own, smaller limits and keep their own refusals. */
 const plainRoom = computed(() => !isSupportThread.value && !isAgentThread.value && !assistOn.value)
+/* V0690 90-CT (C19): where the composer takes files; a support thread takes pictures, which go with its reply */
+const takesFiles = computed(() => plainRoom.value || isSupportThread.value)
+const attachLabel = computed(() => (isSupportThread.value
+  ? t('ourstate.support.attachPicture', 'Attach a picture') : t('ourstate.thread.attach', 'Attach a file')))
 const composerLen = computed(() => lengthState(input.value))
 const documentMode = computed(() => plainRoom.value && composerLen.value.over)
 const counterOn = computed(() => plainRoom.value && composerLen.value.showCounter)
@@ -3941,6 +4172,11 @@ function stageFiles(files: File[]) {
       if (v.reason === 'too_many') break
       continue
     }
+    if (isSupportThread.value && v.kind !== 'image') {          // V0690 90-CT (C19): the support rail takes pictures only
+      notes.push(tp('ourstate.support.picturesOnly', '{name}: a support thread takes pictures only.', { name }))
+      refused.value.push({ id: uuid(), name, why: t('ourstate.support.picturesOnlyWhy', 'a support thread takes pictures only') })
+      continue
+    }
     // the registry judges the type the file goes up as: a markdown file often has none, so it is given the one it is
     staged.value.push({ id: uuid(), file: new File([f], name, { type: v.mime }), name, bytes: f.size, kind: v.kind })
   }
@@ -3965,14 +4201,14 @@ function onPicked(e: Event) {
   if (files.length) stageFiles(files)
 }
 function onPaste(e: ClipboardEvent) {
-  if (!plainRoom.value) return
+  if (!takesFiles.value) return
   const files = filesOf(e.clipboardData as any)
   if (!files.length) return                  // words are pasted as words
   e.preventDefault()
   stageFiles(files)
 }
 function onDragOver(e: DragEvent) {
-  if (!plainRoom.value) return
+  if (!takesFiles.value) return
   if (Array.from(e.dataTransfer?.types || []).includes('Files')) { e.preventDefault(); dropping.value = true }
 }
 function onDragLeave(e: DragEvent) {
@@ -3981,7 +4217,7 @@ function onDragLeave(e: DragEvent) {
 }
 function onDrop(e: DragEvent) {
   dropping.value = false
-  if (!plainRoom.value) return
+  if (!takesFiles.value) return
   const files = filesOf(e.dataTransfer as any)
   if (!files.length) return
   e.preventDefault()
@@ -4016,6 +4252,7 @@ async function sendWithoutRefused() {
 /** The staged files go out one by one (upload, then its card), then the text. A file that is in the room leaves the
  *  staging, so a retry after a failure never sends it twice; the ones not yet sent, and the text, stay where they are. */
 async function sendWithFiles(raw: string) {
+  const from = boxNow()
   sending.value = true
   let failed = false
   const plan = planSend(uuid().replace(/-/g, '').slice(0, 8), [...staged.value], replyTo.value?.id || null)
@@ -4027,11 +4264,12 @@ async function sendWithFiles(raw: string) {
   try {
     // a snapshot, so the loop ends whatever the staging does; each file leaves it by id once its card is in the room
     for (const [i, next] of [...staged.value].entries()) {
+      if (convId.value !== from.conv) break               // V0689 89-LI: the person went to another thread: nothing of this one follows them
       current = next.id
       mark(next.id, 'uploading')                          // V0683 83-FC: the chip says it is going up
-      const up = await chatApi.uploadAttachment(speakingToken.value, convId.value, next.file)
+      const up = await chatApi.uploadAttachment(speakingToken.value, from.conv, next.file)
       // V0664: the cards carry the reply and the batch of the text that follows, so they belong to it for every reader
-      const cr = await chatApi.postMessage(speakingToken.value, convId.value,
+      const cr = await chatApi.postMessage(speakingToken.value, from.conv,
         cardPayload(up.card, plan.cards[i].client_ref, replyTo.value?.id || null))
       unstage(next.id)
       if (cr?.my_state) myState.value = cr.my_state
@@ -4045,18 +4283,19 @@ async function sendWithFiles(raw: string) {
     // the file that did not go keeps its chip, and the chip keeps the reason
     if (current) mark(current, 'failed', !e?.status ? t('ourstate.thread.attachOfflineShort', 'offline') : String(e?.detail || e))
   } finally { sending.value = false }
-  if (failed || !raw) return
+  if (failed || !raw || convId.value !== from.conv) return     // left behind, the text is that thread's draft
   if (documentMode.value) await sendAsDocument(raw)
   else await postText(raw, plan.text.client_ref)
 }
 
 async function sendAsDocument(raw: string) {
+  const from = boxNow()
   const d = documentFor(raw, new Date())
   sending.value = true
   let cardPosted = false
   try {
-    const up = await chatApi.uploadAttachment(speakingToken.value, convId.value, d.file)
-    const cr = await chatApi.postMessage(speakingToken.value, convId.value,
+    const up = await chatApi.uploadAttachment(speakingToken.value, from.conv, d.file)
+    const cr = await chatApi.postMessage(speakingToken.value, from.conv,
       { kind: 'card', card: up.card, client_ref: uuid() })
     cardPosted = true                       // from here the file IS in the room: a retry must not upload it twice
     if (cr?.my_state) myState.value = cr.my_state
@@ -4066,15 +4305,15 @@ async function sendAsDocument(raw: string) {
       body: postedLine(d.summary, d.name, d.bytes),
     }
     if (replyTo.value) line.reply_to = replyTo.value.id
-    const r = await chatApi.postMessage(speakingToken.value, convId.value, line)
+    const r = await chatApi.postMessage(speakingToken.value, from.conv, line)
     if (r?.my_state) myState.value = r.my_state
     ingest(r.message)
     replyTo.value = null
-    input.value = ''
+    clearBox(from)
   } catch (e: any) {
     if (cardPosted) {
       // The whole text is in the room as a file: keeping it in the composer would invite a second upload.
-      input.value = ''
+      clearBox(from)
       hint.value = tp('ourstate.thread.documentLineFailed', 'The file is in the room; its line did not post: {why}',
         { why: e?.detail || String(e) })
     } else if (!e?.status) {
@@ -4090,7 +4329,9 @@ async function send() {
   // service call is going, with nothing to send, or in a room the person left; Enter calls this directly, so it asks the same
   // question here instead of a second copy of the condition: a second Enter while the first send is still going sends nothing.
   if (sendDisabled.value) return
+  if (lineIsAnothers()) return
   const raw = input.value.trim()
+  const from = boxNow()
   if (!raw && !staged.value.length) {
     // V0683 83-FC: nothing to send but a refused file: say why nothing went (the chip stays)
     if (refused.value.length && plainRoom.value) {
@@ -4099,8 +4340,11 @@ async function send() {
     return
   }
   const plainSend = plainRoom.value && (!raw || parseComposer(raw, composerCtx.value).kind === 'text')
+  // V0690 90-CT (C19): in a support thread the staged pictures go with the reply, through the ticket
+  const supportSend = isSupportThread.value && (!raw || parseComposer(raw, composerCtx.value).kind === 'text')
   // V0683 83-FC: a refused file is still on the screen: the text does not go out without a word about it
-  if (refused.value.length && plainSend) return openRefusedAsk()
+  if (refused.value.length && (plainSend || supportSend)) return openRefusedAsk()
+  if (staged.value.length && supportSend) return sendSupportReply(raw)
   // staged files go with plain text, or alone; a slash command is a command and leaves them staged
   if (staged.value.length && plainSend) {
     return sendWithFiles(raw)
@@ -4143,7 +4387,7 @@ async function send() {
       sending.value = true
       try {
         const r = await chatApi.postMessage(token.value, convId.value, { kind: 'card', card, client_ref: uuid() })
-        ingest(r.message); input.value = ''
+        ingest(r.message); clearBox(from)
       } catch (e: any) { hint.value = e?.detail || String(e) } finally { sending.value = false }
       return
     }
@@ -4182,10 +4426,15 @@ async function send() {
       return openHere()
     case 'dispute':
       input.value = ''
-      // The WORK modal's disputes lane (§POCKETBRIDGE5) is the ONE place a
-      // dispute is filed. Opening it here is a shortcut to that surface, not
-      // a second way to file — filing still happens there, with its own words.
-      router.push({ path: base.value, query: { work: 'disputes' } }).catch(() => {})
+      // A shortcut to the surface where a dispute is filed, not a second way to file: on the phone the WORK modal's disputes
+      // lane (§POCKETBRIDGE5), which only the phone's shell reads; on the desktop the disputes page.
+      // V0690 90-RM (C12): with an agent on the other side, the filing form opens with that agent named
+      {
+        const against = counterpartyDid.value ? { against: counterpartyDid.value } : {}
+        router.push(base.value.startsWith('/pocket')
+          ? { path: base.value, query: { work: 'disputes', ...against } }
+          : { path: '/disputes', query: against }).catch(() => {})
+      }
       return
     case 'ledger':
       // Local-only, from what THIS page can see — and it says so.
@@ -4198,7 +4447,7 @@ async function send() {
       return openWorkPicker()
     case 'ping': {
       sending.value = true
-      try { const r = await chatApi.ping(token.value, convId.value, uuid()); ingest(r.message); input.value = '' }
+      try { const r = await chatApi.ping(token.value, convId.value, uuid()); ingest(r.message); clearBox(from) }
       catch (e: any) { hint.value = e?.detail || String(e) } finally { sending.value = false }
       return
     }
@@ -4242,9 +4491,13 @@ async function send() {
       return
     case 'room-invite':
       if (intent.refusal === 'not-a-room') { hint.value = t('ourstate.rooms.notARoom', 'Room commands work inside an org room.'); return }
-      // The org rail's own invite — a door, never a chat write.
       input.value = ''
-      router.push('/organization').catch(() => {})
+      // V0690 90-RM (C12): in a room, the invite block of its own panel; in an organization's room, that organization's page
+      if (kind.value === 'room') {
+        if (!(await roomPanelEl.value?.openInvite())) hint.value = t('ourstate.rooms.inviteNotHere', 'You cannot invite people into this room.')
+        return
+      }
+      router.push(orgDoor.value).catch(() => {})
       return
     case 'unknown-slash':
       hint.value = tp('ourstate.thread.unknownSlash', 'Unknown command {cmd} — /help lists them.', { cmd: intent.cmd })
@@ -4302,6 +4555,8 @@ const onWide = () => { wideMenu.value = !!wideMq?.matches }
 const inPocket = computed(() => String(route.path || '').startsWith('/pocket'))
 const burnOpen = ref(false)
 const notifyOpen = ref(false)
+const filesOpen = ref(false)
+watch(convId, () => { filesOpen.value = false })
 const notifyBusy = ref(false)
 const notifyErr = ref('')
 const mutedUntil = ref<string | null>(null)
@@ -4378,7 +4633,7 @@ let menuPushed = false
 /* the menu and every sheet a row opens are one layer: the entry holds while any of them is open (follow-up, seq 406) */
 const settingsLayerOpen = computed(() => menuOpen.value || notifyOpen.value || burnOpen.value || roomSettingsOpen.value
   || youOpen.value || leaveConfirm.value || timerOpen.value || privacyOpen.value || membersOpen.value || blockConfirm.value
-  || !!roomConfirm.value)
+  || filesOpen.value || !!roomConfirm.value)
 watch(settingsLayerOpen, (open) => {
   if (open && !wideMenu.value && route.query.settings !== '1') {
     menuPushed = true
@@ -4395,8 +4650,9 @@ function onSettingsPick(a: string) {
   menuOpen.value = false
   nowTick.value = Date.now()
   if (a === 'members') void openMembers()
-  else if (a === 'room') { roomErr.value = ''; roomSettingsOpen.value = true }
+  else if (a === 'room') { roomErr.value = ''; roomSettingsOpen.value = true; void reloadMembers().catch(() => {}) }   // V0690 90-RM: whom a role can name
   else if (a === 'assistant') stageAssistantToggle()
+  else if (a === 'files') filesOpen.value = true
   else if (a === 'timer') timerOpen.value = true
   else if (a === 'privacy') void openPrivacy()
   else if (a === 'notify') { notifyErr.value = ''; notifyOpen.value = true }
@@ -4421,7 +4677,7 @@ async function burnNow() {
     // The plain-words footnote, once, at the moment of burning (law 5).
     hint.value = t('ourstate.thread.burnFootnote', 'Burned for you. The other side may keep copies; this registry retains the thread until account deletion.')
       + (deviceNote ? ' ' + t('ourstate.thread.burnDevice', 'The copy on this device was encrypted and has been deleted.') : '')
-    try { localStorage.removeItem(draftKey.value) } catch { /* ignore */ }
+    if (myKey.value) forgetDrafts(myKey.value, convId.value)
     setTimeout(() => router.push(base.value), 1400)
   } catch (e: any) { hint.value = e?.detail || String(e) }
 }
@@ -4539,6 +4795,7 @@ function closeTopSheet() {
   else if (callConfirm.value) callConfirm.value = null
   else if (burnOpen.value) burnOpen.value = false
   else if (notifyOpen.value) notifyOpen.value = false
+  else if (filesOpen.value) filesOpen.value = false
   else if (leaveConfirm.value) leaveConfirm.value = false
   else if (youOpen.value) youOpen.value = false
   else if (roomSettingsOpen.value) { if (roomSettingsEl.value?.tryClose) roomSettingsEl.value.tryClose(); else roomSettingsOpen.value = false }
@@ -4618,7 +4875,8 @@ onMounted(() => {
   if (typeof ResizeObserver !== 'undefined' && rootEl.value) { paneRo = new ResizeObserver(measurePane); paneRo.observe(rootEl.value) }
   else window.addEventListener('resize', measurePane)
   window.addEventListener('online', outboxReplay)
-  try { input.value = localStorage.getItem(draftKey.value) || '' } catch { /* ignore */ }
+  dropOldLines()
+  showDraft()
   // §OURSTATE-2 voice door: a spoken draft prefills the composer and is then
   // SCRUBBED from the URL (consume-then-scrub — a draft that survives a reload
   // would resurrect words the human already dismissed).
@@ -4867,6 +5125,7 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
 .ost-edit-btn2:disabled { opacity: .5; cursor: default; }
 .ost-edit-err { flex-basis: 100%; font-size: .76rem; color: var(--warning-color, #f59e0b); }
 .ost-delask { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; font-size: .78rem; }
+.ost-copies { flex-direction: column; align-items: flex-start; gap: 2px; }      /* 90-ER: one registry a line */
 .ost-history { flex-basis: 100%; margin: 4px 6px 0; padding: 6px 10px; border-left: 2px solid var(--nc-border, rgba(255,255,255,.3)); font-size: .76rem; }
 .ost-history-h { font-size: .66rem; letter-spacing: .08em; text-transform: uppercase; color: #8b96a5; }
 .ost-history-row { display: flex; gap: 8px; margin-top: 3px; }
@@ -5151,6 +5410,7 @@ textarea.ost-sheet-input { resize: vertical; }
 .ost-joingate-body { margin: 0; flex: 1 1 100%; line-height: 1.45; opacity: .85; }
 .ost-roomgate { display: flex; align-items: center; gap: 8px; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border-color, rgba(128,128,128,.2)); font-size: .85rem; opacity: .85; }
 .ost-sys-row { font-size: .8rem; opacity: .7; display: inline-flex; align-items: center; gap: 6px; }
+.ost-notice-open { display: inline-block; margin-top: 4px; font-size: .85rem; font-weight: 600; text-decoration: underline; }
 /* V0670 70-C7: a request's Accept and Decline, on its line, at full strength beside the dimmed sentence */
 .ost-join-answer { display: inline-flex; gap: 6px; margin-left: 6px; opacity: 1; }
 .ost-sys-row:has(.ost-join-answer) { opacity: 1; }
@@ -5210,6 +5470,11 @@ textarea.ost-sheet-input { resize: vertical; }
 /* V0663 (the browser pass, seq 3591): a short window (a keyboard open, a phone on its side) left the thread 20 px when a long room
    name wrapped to three lines and the members row took a line more. The name stays on one line, the members row folds away (its
    panel is one tap in the room's settings), and the hosting line stays: it is the visibility law and is never hidden. */
+/* 89-ES: on a phone the mark stands under the agent's name, which it would otherwise push out of the header */
+@media (max-width: 599px) {
+  .ost-head:has(.ost-notices-mark) { flex-wrap: wrap; row-gap: 2px; }
+  .ost-notices-mark { order: 1; flex-basis: 100%; border: 0; padding-left: 46px; }
+}
 @media (max-height: 560px) {
   .ost-room-title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ost--narrow .ost-room-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

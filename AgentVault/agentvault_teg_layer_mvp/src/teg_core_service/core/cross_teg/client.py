@@ -182,6 +182,20 @@ class CrossTEGClient:
             count_failure=not asked_again
         )
     
+    async def refuse_transfer(
+        self,
+        transfer_id: str,
+        auth_token: str
+    ) -> Dict[str, Any]:
+        """Ask the paid TEG whether it will ever credit this transfer (90-HS): {"answer": "never" | "credited"}."""
+        return await self._make_request(
+            method="POST",
+            endpoint=f"/api/v1/cross-teg/never/{transfer_id}",
+            auth_token=auth_token,
+            skip_circuit_breaker=True,      # an administrator asks about one transfer the other side does not confirm
+            count_failure=False
+        )
+
     async def abort_transfer(
         self,
         transfer_id: str,

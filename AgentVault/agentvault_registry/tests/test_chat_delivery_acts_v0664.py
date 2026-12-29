@@ -21,6 +21,7 @@ import pathlib
 
 import httpx
 import pytest
+from sqlalchemy import Boolean
 from sqlalchemy.dialects import postgresql
 
 from agentvault_registry.services import chat_delivery as cd
@@ -90,8 +91,13 @@ def test_a_given_up_head_holds_nothing():
 # --- the statements ------------------------------------------------------------------------------------------------
 
 def test_the_rows_read_never_selects_the_payload_and_skips_delivered_and_dropped():
-    s = sql(cd.rows_stmt(ASIA, 50))
-    assert s.startswith("select") and "payload" not in s
+    stmt = cd.rows_stmt(ASIA, 50)
+    s = sql(stmt)
+    # the payload (the message's text) is never read; 90-ER reads one yes or no out of it: whether the row is an erase
+    assert s.startswith("select")
+    for name, column in stmt.selected_columns.items():
+        assert name == "erase" or "payload" not in str(column), name
+    assert isinstance(stmt.selected_columns["erase"].type, Boolean)
     assert "delivered_at is null" in s and "dropped_at is null" in s and "order by" in s
 
 
@@ -145,6 +151,9 @@ class _Res:
     def __init__(self, rowcount):
         self.rowcount = rowcount
 
+    def first(self):
+        return None                 # 90-ER: the line these rows carry was not taken back or edited since
+
 
 class Db:
     """Records the statements; an UPDATE answers the rowcount it is told."""
@@ -194,7 +203,9 @@ def test_retry_moves_one_row_records_it_and_wakes_the_drain(world):
     rows["g"] = _r("g", attempts=MAX, next_in=-3600)
     db = Db()
     out = run(cd.retry_row(db, "g", actor_id=7))
-    assert out["ok"] is True and db.stmts[0].startswith("update chat_federation_outbox") and db.commits == 1
+    assert out["ok"] is True and db.commits == 1
+    read, update = db.stmts                                    # 90-ER: first whether the line reads as it did, then the one update
+    assert read.startswith("select 1 from chat_messages") and update.startswith("update chat_federation_outbox")
     assert audits[0]["action"] == "chat_federation.outbox_retry" and audits[0]["target_id"] == "g"
     assert audits[0]["actor_id"] == "7" and audits[0]["details"]["attempts_before"] == MAX
     assert wakes == [True]

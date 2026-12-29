@@ -37,7 +37,7 @@ export function mergeBySeq(have: SeqMsg[], incoming: SeqMsg[]): { messages: SeqM
     const n = newer.get(m.id)
     if (!n) return m
     // V0662: a line the answer shows edited or taken back since the thread last held it takes that (by its time)
-    const ch = applyMessageChange([m], n.deleted ? { id: n.id, deleted: true } : { id: n.id, body: n.body, edited_at: n.edited_at })
+    const ch = applyMessageChange([m], n.deleted ? { id: n.id, deleted: true, ...(n.erased ? { erased: n.erased } : {}) } : { id: n.id, body: n.body, edited_at: n.edited_at })
     let base: any = ch.changed ? ch.messages[0] : m
     // V0662: the reaction words the answer shows (counts and which are the reader's) replace the held ones
     if (Array.isArray(n.reactions) && JSON.stringify(n.reactions) !== JSON.stringify(m.reactions || [])) {

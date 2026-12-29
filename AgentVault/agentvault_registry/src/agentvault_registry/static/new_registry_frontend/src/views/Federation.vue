@@ -196,8 +196,8 @@ const DRIFT_LABELS: Record<string, string> = {
   frame_bundle_stale: 'Frame trust bundle stale — SPIRE federation relationship or bundle missing',
   frame_bundle_expired: 'Frame trust bundle EXPIRED — every root is past not_after. SPIRE cannot self-heal this: the refresh authenticates against this very bundle',
   frame_bundle_expiring: 'Frame trust bundle expires soon — SPIRE should refresh before then; if it does not, it becomes unrecoverable',
-  frame_bundle_refresh_overdue: 'Frame trust bundle refresh OVERDUE — bundle older than 5 days (>120h since cert NotBefore)',
-  frame_bundle_refresh_critical: 'Frame trust bundle refresh CRITICAL — bundle older than 6 days OR expires within 24h',
+  frame_bundle_refresh_overdue: 'Frame trust bundle refresh OVERDUE: the copy is older than its authority\'s life allows',
+  frame_bundle_refresh_critical: 'Frame trust bundle refresh CRITICAL: the copy is much older than that, or little of the authority\'s life is left',
   peer_url_misconfigured: 'Peer URL misconfigured — base_url likely missing the :8443 mTLS federation port',
   operator_network_topology: 'Operator Docker network drift — missing identity_network attachment or wrong per-frame alias',
 }
@@ -234,17 +234,17 @@ const DRIFT_HINTS: Record<string, DriftHint> = {
     autoHeal: 'NONE, by construction. The https_spiffe profile authenticates the peer bundle endpoint AGAINST THE BUNDLE THE CALLER ALREADY HOLDS, so once it expires the fetch that would replace it can never be verified. A frame stopped across its peer\'s CA rotation lands here and stays. Measured 2026-09-09 on frame-b and frame-c.',
   },
   frame_bundle_expiring: {
-    cause: 'The bundle is still valid but inside the warning window (FEDERATION_BUNDLE_EXPIRY_WARN_SECONDS, default 72h).',
+    cause: 'The bundle is still valid but less of its authority\'s life is left than should be (72 hours of a 7 day life; a long-lived authority counts as 60 days at most), or less than FEDERATION_BUNDLE_EXPIRY_WARN_SECONDS where that is set.',
     remediation: 'Usually none — SPIRE refreshes on its own well before this. If the window keeps shrinking cycle over cycle, the refresh is failing: read the spire-server log for "Error updating bundle" and fix that BEFORE it expires, because after expiry only a manual bundle set can recover it.',
     autoHeal: 'Yes, while it is still valid. That is the whole reason this warning exists separately from frame_bundle_expired.',
   },
   frame_bundle_refresh_overdue: {
-    cause: 'Federated trust bundle has not been refreshed in >120h (5d). SPIRE federation auto-refresh is silently failing — bundle is still trusted, but the next rotation will leave us without a valid chain.',
+    cause: 'The federated trust bundle is older than its authority\'s life allows (5 days of a 7 day life, about 21 of 30). SPIRE federation auto-refresh is silently failing: the bundle is still trusted, but the next rotation will leave us without a valid chain.',
     remediation: 'Check SPIRE server logs for `federation` errors. Manually refresh: `docker exec <peer-spire> bundle show -format pem | docker exec -i <our-spire> bundle set -id spiffe://<td> -format pem`.',
     autoHeal: 'SPIRE\'s built-in federation refresh runs every refresh_hint (default ~84h). If it\'s overdue, the federation_relationship config or DNS to the peer\'s bundle endpoint is broken.',
   },
   frame_bundle_refresh_critical: {
-    cause: 'Trust bundle is >6d old OR expires in <24h. Cross-frame mTLS will start failing within hours.',
+    cause: 'The trust bundle is much older than its authority\'s life allows, or little of that life is left (6 days of a 7 day life, or its last 24 hours). Cross-frame mTLS will fail soon or already does.',
     remediation: 'URGENT: Manual bundle exchange via FrameTrustManager.add_peer_bundle(). Investigate why federation auto-refresh stopped (network path? federation relationship deleted?).',
   },
   peer_url_misconfigured: {
@@ -1852,10 +1852,10 @@ function drawerTabLabel(key: string): string {
     >
       <Icon :name="kpis.bundlesCritical > 0 ? 'mdi:alert-octagon' : 'mdi:clock-alert'" :size="16" aria-hidden="true" />
       <span v-if="kpis.bundlesCritical > 0">
-        {{ kpis.bundlesCritical }} federated SPIRE bundle(s) CRITICAL — refresh chain broken or expiring within 24h
+        {{ kpis.bundlesCritical }} federated SPIRE bundle(s) CRITICAL: refresh chain broken or little of the authority&#39;s life left
       </span>
       <span v-else>
-        {{ kpis.bundlesOverdue }} federated SPIRE bundle(s) OVERDUE — auto-refresh has not run in &gt;120h
+        {{ kpis.bundlesOverdue }} federated SPIRE bundle(s) OVERDUE: auto-refresh has not brought the newer copy in time
       </span>
       <button class="fed-drift-action" @click="filter = 'frame'">Inspect frames</button>
     </div>

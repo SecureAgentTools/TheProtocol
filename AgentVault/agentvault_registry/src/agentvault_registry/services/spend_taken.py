@@ -33,6 +33,55 @@ class Taken:
         return bool(self.permit or self.day or self.windows)
 
 
+def to_row(taken: Optional[Taken]) -> Optional[dict]:
+    """What was taken, for the list of the sends that are out (90-HS), so that whoever ends the send can give it back."""
+    if not taken:
+        return None
+    return {"permit": [taken.permit[0], str(taken.permit[1])] if taken.permit else None, "day": list(taken.day),
+            "windows": [list(w) for w in taken.windows], "hour": taken.hour}
+
+
+def from_row(row: Optional[dict]) -> Optional[Taken]:
+    if not row:
+        return None
+    permit = row.get("permit")
+    return Taken(permit=(int(permit[0]), Decimal(str(permit[1]))) if permit else None, day=[int(i) for i in row.get("day") or []],
+                 windows=[(str(w[0]), int(w[1])) for w in row.get("windows") or []], hour=str(row.get("hour") or ""))
+
+
+def empty(taken: Optional[Taken]) -> None:
+    """What was taken is held somewhere else now: this holder gives nothing back."""
+    if taken is not None:
+        taken.permit, taken.day, taken.windows = None, [], []
+
+
+def both(first: Optional[Taken], then: Optional[Taken]) -> Optional[Taken]:
+    """What two sends of one payment took, as one: a send that is made again because the first ended without a debit (89-NE) keeps what the
+    first was counted with. The hours' counts of an hour that is over are left out."""
+    if not first:
+        return then
+    if not then:
+        return first
+    hour = then.hour if then.windows else first.hour
+    return Taken(permit=then.permit or first.permit, day=first.day + then.day,
+                 windows=(first.windows if first.hour == hour else []) + then.windows, hour=hour)
+
+
+async def give_back_within(db: AsyncSession, taken: Taken) -> None:
+    """The permit's budget and use and the day's rows, inside the caller's transaction (the hours' counts are uncount's)."""
+    from agentvault_registry.agent_delegation import give_back_permit
+    if taken.permit:
+        await give_back_permit(db, taken.permit[0], taken.permit[1])
+    for row in taken.day:
+        await db.execute(text("DELETE FROM agent_spend_admitted WHERE id = :i"), {"i": row})
+
+
+async def uncount(taken: Taken) -> None:
+    if taken.windows:
+        from agentvault_registry.agent_authz import uncount_windows
+        await uncount_windows(taken.windows, taken.hour)
+
+
 def keep(request: Any, taken: Optional[Taken]) -> None:
     """Leave what was taken on the request, for the place that learns how the send ended."""
     state = getattr(request, "state", None)
@@ -57,6 +106,15 @@ async def day_used(db: AsyncSession, agent_did: str) -> Decimal:
         "SELECT COALESCE(SUM(amount), 0) FROM agent_spend_admitted "
         "WHERE agent_did = :d AND admitted_at > now() - interval '24 hours'"), {"d": agent_did})).scalar()
     return Decimal(str(used or 0))
+
+
+async def day_oldest(db: AsyncSession, agent_did: str) -> Optional[Tuple[Any, Decimal]]:
+    """The oldest payment still counted in the agent's last 24 hours, (when, amount): what comes back first."""
+    row = (await db.execute(text(
+        "SELECT admitted_at, amount FROM agent_spend_admitted "
+        "WHERE agent_did = :d AND admitted_at > now() - interval '24 hours' ORDER BY admitted_at, id LIMIT 1"),
+        {"d": agent_did})).first()
+    return None if row is None else (row[0], Decimal(str(row[1])))
 
 
 async def take_day(db: AsyncSession, agent_dids: Iterable[str], amount: Any, *, refuse: bool) -> Tuple[List[int], Optional[str]]:
@@ -89,24 +147,18 @@ async def give_back(taken: Optional[Taken]) -> None:
     The caller has committed or rolled back its own. Never raises: what cannot be given back stands, and is written to the log."""
     if not taken:
         return
-    permit, day, windows = taken.permit, list(taken.day), list(taken.windows)
-    taken.permit, taken.day, taken.windows = None, [], []
-    if permit or day:
+    mine = Taken(permit=taken.permit, day=list(taken.day), windows=list(taken.windows), hour=taken.hour)
+    empty(taken)
+    if mine.permit or mine.day:
         try:
-            from agentvault_registry.agent_delegation import give_back_permit
             from agentvault_registry.database import AsyncSessionLocal
             async with AsyncSessionLocal() as db:
-                if permit:
-                    await give_back_permit(db, permit[0], permit[1])
-                for row in day:
-                    await db.execute(text("DELETE FROM agent_spend_admitted WHERE id = :i"), {"i": row})
+                await give_back_within(db, mine)
                 await db.commit()
         except Exception:  # noqa: BLE001  the strict side: it stays counted
             logger.error("[AGENT-RBAC] what a payment that moved nothing had taken could not be given back (permit %s, day rows %s)",
-                         permit, day, exc_info=True)
-    if windows:
-        from agentvault_registry.agent_authz import uncount_windows
-        await uncount_windows(windows, taken.hour)
+                         mine.permit, mine.day, exc_info=True)
+    await uncount(mine)
 
 
 async def give_back_if_nothing_moved(taken: Optional[Taken], error: BaseException) -> None:

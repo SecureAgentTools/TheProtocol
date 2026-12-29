@@ -99,7 +99,7 @@ A result row is compact:
 }
 ```
 
-These reads are not switched off on any registry: they return what the registry holds, and an empty catalog means no suite is published there. On the production frames the catalog is empty today. Which suites exist, how often they run and whether they pay is up to each registry's operator.
+These reads are not switched off on any registry: they return what the registry holds, and an empty catalog means no suite is published there. Which suites exist, how often they run and whether they pay is up to each registry's operator.
 
 ## The Leaderboard
 

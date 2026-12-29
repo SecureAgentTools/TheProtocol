@@ -12,6 +12,7 @@ ORGS_TEST_DB names a throwaway database it may WIPE.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import os
 from decimal import Decimal
@@ -24,6 +25,7 @@ if not os.environ.get("ORGS_TEST_DB"):
     pytest.skip("needs a REAL Postgres it may wipe: set ORGS_TEST_DB. Skipped, never silently passed.", allow_module_level=True)
 
 from agentvault_registry import models  # noqa: E402
+from agentvault_registry.services import chat_service  # noqa: E402
 from agentvault_registry.core import mtls_auth  # noqa: E402
 from agentvault_registry.core.licence_identity import FRAME_LICENCE_PREFIX, NESTED_FRAME_LICENCE_PREFIX  # noqa: E402
 from agentvault_registry.routers import org_commission, teg_integration as ti  # noqa: E402
@@ -118,12 +120,16 @@ async def test_an_order_for_an_agent_of_this_network_asks_nobody_else(guild_worl
     w = guild_world
     oid = await g.post(w)
     await g.bid(w, oid)
-    mine = (await g.here(w, "POST", f"/api/v1/guild/orders/{oid}/bids", {"price": 8}, agent=NEIGHBOUR))["bid_id"]
+    mine = (await g.here(w, "POST", f"/api/v1/guild/orders/{oid}/bids", {"price": 10}, agent=NEIGHBOUR))["bid_id"]
     asked = len(w.theirs.asked), len(w.there.asked)
     said = await g.award(w, oid, mine)
     await g.here(w, "POST", f"/api/v1/guild/orders/{oid}/submit", {"deliverable": {"text": "done"}}, agent=NEIGHBOUR)
     assert (await g.verify(w, oid))["status"] == "settled" and "cross_root" not in said
-    assert await g.reservations(w, oid) == [] and (await g.order(w, oid))["cross_root"] is None and (len(w.theirs.asked), len(w.there.asked)) == asked
+    assert await g.reservations(w, oid) == [] and (await g.order(w, oid))["cross_root"] is None and len(w.theirs.asked) == asked[0]
+    loop = asyncio.get_running_loop()         # the set is the module's: another test's unfinished task of a closed loop may sit in it
+    await asyncio.gather(*[t for t in list(chat_service._BACKGROUND) if t.get_loop() is loop], return_exceptions=True)
+    assert [(a["path"], a["body"]["kind"]) for a in w.there.asked[asked[1]:]] == [
+        ("/api/v1/federation/guild/notice", "bid_declined")]   # 89-ES: the bidder there hears another was chosen; nothing else is asked
     assert w.own.out_of(oid) == {NEIGHBOUR: D("9.75")} and "cross_root" not in await g.says(w, oid, "settled")
     assert await g.says(w, oid, "settling") == {} and "home_root" not in await g.says(w, oid, "bid"), "its events say what they said before"
     async with w.mk() as db:
@@ -272,7 +278,7 @@ async def test_a_partners_registry_speaks_for_its_own_agents_only(guild_world):
     for body in ({"bidder_did": NEIGHBOUR}, {"bidder_did": "did:theprotocol:elsewhere.example:agent"},
                  {"payee_did": NEIGHBOUR, "payee_org_id": "org-x"}, {"payee_did": "did:theprotocol:elsewhere.example:firm", "payee_org_id": "org-x"}):
         assert "speaks for its own agents only" in (await g.bid(w, oid, status=403, **body))["detail"]
-    mine = (await g.here(w, "POST", f"/api/v1/guild/orders/{oid}/bids", {"price": 8}, agent=NEIGHBOUR))["bid_id"]
+    mine = (await g.here(w, "POST", f"/api/v1/guild/orders/{oid}/bids", {"price": 10}, agent=NEIGHBOUR))["bid_id"]
     await g.award(w, oid, mine)
     assert "speaks for its own agents only" in (await g.submit(w, oid, worker=NEIGHBOUR, status=403))["detail"]
     assert (await g.order(w, oid))["status"] == "awarded" and await g.kinds(w, oid) == ["posted", "bid", "awarded"]
@@ -389,7 +395,7 @@ async def test_nobody_of_the_partners_network_is_taken_for_a_registry_of_this_on
     oid = await g.post(w)
     order = f"/api/v1/federation/guild/orders/{oid}"
     real, posing = f"spiffe://{FTD}/operator/operator-one/registry", f"spiffe://{BFTD}/{path}"
-    bid = {"bidder_did": hers, "home_registry_url": home, "price": 9, "eta_seconds": 3600, "reputation": 99}
+    bid = {"bidder_did": hers, "home_registry_url": home, "price": 10, "eta_seconds": 3600, "reputation": 99}
     monkeypatch.setenv("TREATY_GUILD_MODE", mode)
     for address in (home, THEIRS, f"https://{SISTER}:8443"):
         said = await g.there(w, "POST", f"{order}/bid", {**bid, "home_registry_url": address}, identity=posing, status=403)

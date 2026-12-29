@@ -200,9 +200,15 @@ def door(monkeypatch):
     async def _poster(db, org_id):
         return types.SimpleNamespace(did=TREASURY)
 
-    async def _lookup(scope, key, body, principal=None):
+    async def _begin(scope, key, body, principal=None):
         steps.append("lookup")
-        return door.cached, None
+        return types.SimpleNamespace(replay=door.cached)
+
+    async def _run(attempt, fn, **kw):
+        return await fn()
+
+    async def _standing(db, oid):
+        return None
 
     async def _cap(db, org_id, developer_id, amount, **kw):
         steps.append("cap")
@@ -217,8 +223,9 @@ def door(monkeypatch):
     monkeypatch.setattr(orgs, "get_organization_with_permission", _nothing)
     monkeypatch.setattr(orgs, "_org_poster_or_raise", _poster)
     monkeypatch.setattr(ot, "_procurement_cap_or_raise", _cap)
-    monkeypatch.setattr(cache, "idempotency_lookup", _lookup)
-    monkeypatch.setattr(cache, "idempotency_store", _nothing)
+    monkeypatch.setattr(cache, "begin_attempt", _begin)
+    monkeypatch.setattr(cache, "run_kept", _run)
+    monkeypatch.setattr(guild, "_posted_answer", _standing)
     monkeypatch.setattr(mover, "agent_balance", _balance)
     monkeypatch.setattr(guild, "_post_order", _post)
     monkeypatch.setattr(admin_audit, "log_admin_action", _nothing)

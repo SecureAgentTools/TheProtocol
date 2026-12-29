@@ -21,6 +21,7 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+from decimal import Decimal
 from typing import Any, Dict
 
 from sqlalchemy import func, select
@@ -60,9 +61,17 @@ def next_state(row_attempts: int, outcome: Dict[str, Any], max_attempts: int, no
             "next_attempt_at": now + datetime.timedelta(seconds=backoff_seconds(attempts))}
 
 
-async def _drain(row) -> Dict[str, Any]:
-    from agentvault_registry.services.escrow import EscrowError, escrow_deposit
+async def _drain(db, row) -> Dict[str, Any]:
+    from agentvault_registry.services.escrow import EscrowError, OtherAmount, escrow_deposit, sent_already
     from agentvault_registry.services.ledger_unavailable import refusal_from_error
+    # 90-HS: this is a send again (the deletion sent first), and its key is forgotten after 24 hours: the ledger's rows are asked
+    try:
+        if await sent_already(db, {row.id: Decimal(str(row.amount))}):
+            return {"moved": True}
+    except OtherAmount as e:
+        return {"status": 409, "why": "other_amount", "error": str(e)}
+    except Exception as e:  # noqa: BLE001 - rows that cannot be read say nothing: nothing is sent
+        return {"status": None, "why": "ledger_unavailable", "error": f"the ledger's rows could not be read: {type(e).__name__}: {e}"}
     try:
         await escrow_deposit(row.agent_did, row.amount, row.id, reason="account_deletion_forfeit")
         return {"moved": True}
@@ -117,7 +126,7 @@ class ForfeitureRetry(BackgroundWorker):
                     row.last_error = ("waits: " + w.message)[:500]
                     retried += 1
                     continue
-                outcome = await _drain(row)
+                outcome = await _drain(db, row)
                 for k, v in next_state(row.attempts, outcome, self.max_attempts,
                                        datetime.datetime.now(datetime.timezone.utc)).items():
                     setattr(row, k, v)

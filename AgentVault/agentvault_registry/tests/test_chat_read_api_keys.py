@@ -153,7 +153,9 @@ def test_the_read_routes_moved_and_of_the_writes_only_the_mcp_tools():
         elif "get" in methods and "Depends(get_current_actor_for_read)" in sig:
             raise AssertionError(f"{n.name} is a read route still on the JWT-only reader")
     assert len(got) >= 19 and {"list_conversations", "get_messages", "sync", "download_attachment"} <= got
-    # V0653 (w): of the write routes, exactly the ones the MCP chat tools call take it too (test_chat_write_keys_v0653.py)
+    # V0653 (w): of the write routes, exactly the ones the MCP chat tools call take it too (test_chat_write_keys_v0653.py);
+    # V0690 90-RT added the person's own seat in a room: open, join by address, look at a link, join by it
     mcp_tool_writes = {"create_conversation", "post_message", "update_card", "write_board", "read_mark",
-                       "accept_conversation", "decline_conversation", "leave_conversation", "create_block", "remove_block"}
+                       "accept_conversation", "decline_conversation", "leave_conversation", "create_block", "remove_block",
+                       "create_room", "join_room_by_address", "look_at_room_link", "join_by_room_link"}
     assert writes_with_new == mcp_tool_writes, f"a write route took the new reader: {writes_with_new - mcp_tool_writes}"

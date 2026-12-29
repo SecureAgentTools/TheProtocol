@@ -335,3 +335,88 @@ async def test_after_an_approved_amendment_later_challenges_show_the_steps_curre
     r = await w.c.post(f"/api/v1/chat/approvals/{aid}/resume", headers=_owner(), json={})
     assert r.status_code == 428, r.text
     assert {x["step"]: x["sha256_tail"] for x in (await latest_facts())["plan_steps"]}[2] == NEW[-12:]
+
+
+def _made_from_a_key() -> dict:
+    """The owner's session as the admin tools make one from an API key: no key is presented with it."""
+    from agentvault_registry import security
+    return _h(security.create_access_token(data=security.developer_session_claims(1, from_key=True)))
+
+
+async def _value(w, sql, **p):
+    async with w.mk() as s:
+        return (await s.execute(text(sql), p)).scalar_one()
+
+
+async def test_a_session_made_from_a_key_decides_nothing(w):
+    aid = await _plan(w, decide=False)
+    body = {"decision": "approve", "approval_ids": [aid]}
+    r = await w.c.post(f"/api/v1/chat/conversations/{ROOM}/approvals/decide", headers=_made_from_a_key(), json=body)
+    assert r.status_code == 403 and "API key cannot decide" in r.text, r.text
+    assert await _value(w, "SELECT status FROM chat_approvals WHERE id = :i", i=aid) == "pending"
+    r = await w.c.post(f"/api/v1/chat/conversations/{ROOM}/approvals/decide", headers=_owner(), json=body)
+    assert r.status_code == 200 and r.json()["decided"], r.text
+
+
+async def test_a_session_made_from_a_key_resumes_no_plan(w):
+    aid = await _plan(w)
+    assert (await _use(w, aid, 1)).status_code == 200
+    assert (await w.c.post(f"/api/v1/chat/approvals/{aid}/steps/1/fail", headers=_runner(w), json={})).status_code == 200
+    r = await w.c.post(f"/api/v1/chat/approvals/{aid}/resume", headers=_made_from_a_key(), json={})
+    assert r.status_code == 403 and "API key cannot resume" in r.text, r.text
+    unchanged = "SELECT coalesce(jsonb_array_length(plan_resumes), 0) FROM chat_approvals WHERE id = :i"
+    assert await _value(w, unchanged, i=aid) == 0
+    r = await w.c.post(f"/api/v1/chat/approvals/{aid}/resume", headers=_owner(), json={})
+    assert r.status_code == 200, r.text
+    assert await _value(w, unchanged, i=aid) == 1
+
+
+async def test_a_session_made_from_a_key_decides_no_amendment(w):
+    aid = await _plan(w)
+    amid = (await _amend(w, aid)).json()["amendment"]["id"]
+    r = await _decide(w, aid, amid, headers=_made_from_a_key())
+    assert r.status_code == 403 and "API key cannot decide" in r.text, r.text
+    assert await _value(w, "SELECT status FROM chat_approval_amendments WHERE id = :i", i=amid) == "pending"
+    r = await _decide(w, aid, amid)
+    assert r.status_code == 200, r.text
+
+
+async def test_the_chat_hears_a_key_where_the_session_was_made_from_one(w):
+    """The word the room's doors read (roles, another member's settings, the assistant) and a line records."""
+    from agentvault_registry import security
+    words = []
+    for headers in (_owner(), _made_from_a_key()):
+        async with w.mk() as s:
+            actor = await security.get_current_actor_for_read(db=s, token=headers["Authorization"].split()[1])
+        words.append(actor["credential"])
+    assert words == ["session", "api_key"]
+
+
+async def test_a_session_made_from_a_key_creates_no_api_key(w):
+    """Both rails that make a developer API key. Whoever holds a key that may mint presents the key itself."""
+    from agentvault_registry.routers import auth_secure, developers
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(auth_secure.router, prefix="/api/v1")
+    app.include_router(developers.router, prefix="/api/v1")
+
+    async def db():
+        async with w.mk() as s:
+            yield s
+    app.dependency_overrides[get_db] = db
+    rails = (("/api/v1/auth/api-keys", "made-by-a-person", 200), ("/api/v1/developers/me/apikeys", {"description": "made by a person"}, 201))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://registry.test") as c:
+        for path, body, _made in rails:
+            r = await c.post(path, headers=_made_from_a_key(), json=body)
+            assert r.status_code == 403 and "cannot create API keys" in r.text, (path, r.status_code, r.text)
+        assert await _value(w, "SELECT count(*) FROM developer_api_keys") == 0
+        keys = []
+        for path, body, made in rails:                                   # a person's own session
+            r = await c.post(path, headers=_owner(), json=body)
+            assert r.status_code == made, (path, r.status_code, r.text)
+            keys.append(r.json()["plain_api_key"])
+        for path, body, made in rails:                                   # a "*" key presented itself
+            r = await c.post(path, headers=_h(keys[0]), json=body)
+            assert r.status_code == made, (path, r.status_code, r.text)
+    assert await _value(w, "SELECT count(*) FROM developer_api_keys") == 4
+

@@ -36,6 +36,8 @@ export interface GuildOrder {
   /** V0677 77-A1: the order's copy of its agreed test (its kind; agreed, passed, failed, no_control or not_measured), null for none */
   acceptance_kind?: string | null
   acceptance_state?: string | null
+  /** the organization a treasury posted it for (the lists and the detail), so a card names it */
+  poster_org_name?: string | null
   /** V0687 87-TG: the worker's network when it is another one than this registry's (the lists), or the treaty the order was awarded under (the detail) */
   worker_home_root?: string | null
   cross_root?: { home_root: string; host_root: string; treaty: string; governing_policy: string } | null
@@ -65,9 +67,12 @@ export interface GuildEvent {
   created_at: string
 }
 
+/** How a page wants a call's failure: the statuses it says itself, and no general notice when nothing answers. */
+export interface CallHow { expectedStatuses?: number[]; quietNoAnswer?: boolean }
+
 export const guildApi = {
-  async board(status = 'open', limit = 50): Promise<{ orders: GuildOrder[]; total: number; names?: Record<string, string | null> }> {
-    const { data } = await apiClient.get('/guild/orders', { params: { status_filter: status, limit } })
+  async board(status = 'open', limit = 50, cursor?: string): Promise<{ orders: GuildOrder[]; total: number; names?: Record<string, string | null>; next_cursor?: string | null }> {
+    const { data } = await apiClient.get('/guild/orders', { params: { status_filter: status, limit, ...(cursor ? { cursor } : {}) } })
     return data
   },
   async detail(id: string): Promise<{ order: GuildOrder; bids: GuildBid[]; events: GuildEvent[] }> {
@@ -85,8 +90,8 @@ export const guildApi = {
 
   /** V0658 (q): the orders of every agent the signed-in developer owns and of the organizations he owns, whichever
    *  agent is acting (the developer's token: reading follows ownership; acting still needs the party agent). */
-  async owned(limit = 100): Promise<{ orders: GuildOrder[]; total: number }> {
-    const { data } = await apiClient.get('/guild/owned', { params: { limit } })
+  async owned(limit = 100, cursor?: string): Promise<{ orders: GuildOrder[]; total: number; bids?: any[]; next_cursor?: string | null }> {
+    const { data } = await apiClient.get('/guild/owned', { params: { limit, ...(cursor ? { cursor } : {}) } })
     return data
   },
 
@@ -95,12 +100,13 @@ export const guildApi = {
     const { data } = await apiClient.get('/guild/mine')
     return data
   },
-  async post(body: { title: string; spec?: string; bounty: number; currency?: string; required_skills?: string[]; deadline_seconds?: number; stake_required?: number; room_id?: string }): Promise<any> {   // V0662: room_id: the conversation the Guild rail shows the order in
-    const { data } = await apiClient.post('/guild/orders', body)
+  /** `key`: the post's Idempotency-Key (90-GD): the same key with the same body posts once, however often it is sent */
+  async post(body: { title: string; spec?: string; bounty: number; currency?: string; required_skills?: string[]; deadline_seconds?: number; stake_required?: number; room_id?: string }, key?: string, how?: CallHow): Promise<any> {   // V0662: room_id: the conversation the Guild rail shows the order in
+    const { data } = await apiClient.post('/guild/orders', body, key ? { ...how, headers: { 'Idempotency-Key': key } } : how)
     return data
   },
-  async bid(id: string, body: { price: number; eta_seconds?: number; pitch?: string; on_behalf_of_org_id?: string }): Promise<any> {
-    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/bids`, body)
+  async bid(id: string, body: { price: number; eta_seconds?: number; pitch?: string; on_behalf_of_org_id?: string }, how?: CallHow): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/bids`, body, how)
     return data
   },
   async myFirm(): Promise<{ has_org: boolean; org_id?: string; org_name?: string; listed?: boolean; treasury_did?: string }> {
@@ -119,8 +125,8 @@ export const guildApi = {
     return data
   },
   /** `order_title`: the order's title as the board showed it; this registry keeps it with its record of an accepted bid (V0688 88-TD) and never sends it on */
-  async crossRegistryAct(body: { target_registry_url: string; order_id: string; action: 'bid' | 'submit'; price?: number; eta_seconds?: number; pitch?: string; deliverable?: any; order_title?: string }): Promise<any> {
-    const { data } = await apiClient.post('/guild/cross-registry/proxy', body)
+  async crossRegistryAct(body: { target_registry_url: string; order_id: string; action: 'bid' | 'submit'; price?: number; eta_seconds?: number; pitch?: string; deliverable?: any; order_title?: string; delivery?: number }, how?: CallHow): Promise<any> {
+    const { data } = await apiClient.post('/guild/cross-registry/proxy', body, how)
     return data
   },
   /** V0688 88-TD: the orders on other registries that the caller's agents bid on through this one (the caller's own agents only); `orderId` narrows it to one order */
@@ -132,12 +138,20 @@ export const guildApi = {
     const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/award`, { bid_id: bidId })
     return data
   },
-  async submitWork(id: string, deliverable: Record<string, any>): Promise<any> {
-    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/submit`, { deliverable })
+  /* 90-HA: `delivery` is the number of a new delivery after a failed test (the order's hand_in_again.number) */
+  async submitWork(id: string, deliverable: Record<string, any>, delivery?: number): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/submit`, { deliverable, ...(delivery ? { delivery } : {}) })
     return data
   },
-  async verify(id: string, accept: boolean, stars = 5, feedback?: string): Promise<any> {
-    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/verify`, { accept, stars, feedback })
+  /* 90-GD: no stars means nobody rated the work: it is paid and no reputation changes.
+     90-HA: `delivery` is the one the caller looked at (the order's delivery_no): an answer to an older one is refused */
+  async verify(id: string, accept: boolean, stars?: number, feedback?: string, delivery?: number): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/verify`, { accept, stars, feedback, ...(delivery ? { delivery } : {}) })
+    return data
+  },
+  /* 90-GW: the room an order shows in, named after the post (the poster's own agent) */
+  async nameRoom(id: string, roomId: string): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/room`, { room_id: roomId })
     return data
   },
   async cancel(id: string): Promise<any> {

@@ -27,6 +27,12 @@ On V0635 each of these passed on one refusal (an id that names nothing, or a bod
                  a second record answers already_earned), agentBuilderGenerate (a zip), agentBuilderGenerateTemplate
                  (a template bundle for the first agent, a zip: the route leaves the client secret out of it)
 
+Who may not (90-MZ): a second throwaway developer, no member of the agent's organization, asks deleteVersion,
+triggerDeployment, appendDeploymentLogs, updateDeploymentStatus, purchasePipelineTemplate (for the run's agent) and
+resetAgentCredentialsOnboard (with its own right password) on the run's agent right before the owner does: each refused
+401/403 with the door's words, and the owner's thing read as it was (refusal rows "<tool> on another developer's agent";
+tests/test_mcp_cicd_who_90mz.py).
+
 Not here: createTegPolicy and createTegPoliciesBatch (a TEG policy sets rules and rewards on the TEG every agent of the
 frame uses, and the tool cannot create one inactive; both since V0641 the setups' own creates), a priced pipeline
 template (its price goes to the seller, and nothing brings it back), oauthIntrospect, oauthRevoke and
@@ -49,8 +55,9 @@ import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, MAY_NOT_OR_HIDDEN, NOT_THE_INVITEE
 from agentvault_registry.api_tests.contracts.earned_fixtures import (
-    Throwaways, lc, refusal_step, said, step, tool_row, unmeasured, zip_answer,
+    Throwaways, by_another, ensure_asked, lc, not_reached, refusal_step, said, step, tool_row, unmeasured, zip_answer,
 )
 
 CICD = ("theprotocol_deleteVersion", "theprotocol_triggerDeployment", "theprotocol_getDeployment",
@@ -104,7 +111,57 @@ def _guarded(tools: Tuple[str, ...]):
     return wrap
 
 
+# 90-MZ: who may not. Another developer, no member of the agent's organization, asks between the owner's steps.
+CICD_DOOR = "require ownership"   # services/agent_cicd_service._get_agent_with_permission: every CI/CD write, 403
+NOT_THE_CREATOR = "Only the creator can reset credentials"   # routers/onboarding.reset_agent_credentials, 403
+# 90-MZ, the organization's doors (routers/organizations.py; services/org_actor.org_authority)
+NOT_ITS_ADMIN = "Insufficient permissions"                     # update, member removal, withdrawal: 403 below the role
+ONLY_THE_OWNER_DELETES = "Only the owner can delete the organization"   # delete: 403 for a member who is not the owner
+NOT_ITS_ADDRESS = "Invitation is for a different email address"        # accept: 400 (NOT_THE_INVITEE)
+BY_A_MEMBER, BY_ANOTHER_PERSON = "by a plain member", "by somebody it was not sent to"
+BY_AN_OUTSIDER = "by somebody outside the organization"
+BY_AN_ADMIN = "by an administrator, of an agent not theirs"
+NOT_ITS_CREATOR = "Only the agent creator can assign agents"          # routers/organizations.assign_agent_to_org, 403
+TICKET_NOT_YOURS = "Ticket not found"                                   # routers/support.reply_to_ticket, 404
+BY_NOT_THE_REQUESTER = "by somebody who did not open the ticket"
+CICD_WHO = ("theprotocol_deleteVersion", "theprotocol_triggerDeployment", "theprotocol_appendDeploymentLogs",
+            "theprotocol_updateDeploymentStatus", "theprotocol_purchasePipelineTemplate")
+ORG_BY_MEMBER = ("theprotocol_updateOrganization", "theprotocol_deleteOrganization", "theprotocol_removeOrganizationMember",
+                 "theprotocol_unassignAgentFromOrg", "theprotocol_removeTeamMember")
+
+
 # ── CI/CD ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+async def _achievement(rpc: Any, parse: Any, outcomes: Dict[str, dict], jwt: str) -> None:
+    """recordAchievement: the cheapest enabled achievement, no agent named, is awarded and pays nothing; a second record
+    answers already_earned; the developer's own list holds it once, unpaid (90-MW)."""
+    # an enabled achievement, no agent named: recorded, nothing paid (the cheapest one, a free one where listed)
+    tool = "theprotocol_recordAchievement"
+    ok, cat, code = await _call(rpc, parse, "theprotocol_getAchievementCatalog", {}, jwt)
+    rows = sorted((r for r in _rows(cat, "achievements") if r.get("type")),
+                  key=lambda r: float(r.get("payout_avt") or 0))
+    if not rows:
+        _nm(outcomes, tool, f"the catalog lists no enabled achievement (HTTP {code})")
+    else:
+        kind = str(rows[0]["type"])
+        ok, rec = await step(rpc, parse, tool, "3", {"achievement_type": kind}, jwt, outcomes)
+        got = rec.get("achievement") if isinstance(rec.get("achievement"), dict) else {}
+        if ok and (rec.get("status") != "awarded" or got.get("type") != kind or float(got.get("payout_avt") or 0)):
+            _bug(outcomes, tool, f"the answer reads status={rec.get('status')!r} type={got.get('type')!r} "
+                                 f"payout={got.get('payout_avt')!r}, not a fresh award that paid nothing")
+        elif ok:
+            ok2, again, _c = await _call(rpc, parse, tool, {"achievement_type": kind}, jwt)
+            if ok2 and again.get("status") != "already_earned":
+                _bug(outcomes, tool, f"a second record answered status={again.get('status')!r}, not already_earned")
+            else:                       # 90-MW: the developer's own list holds it once, unpaid
+                okm, mine, code_m = await _call(rpc, parse, "theprotocol_getMyAchievements", {}, jwt)
+                held = [r for r in _rows(mine, "achievements") if r.get("type") == kind]
+                if not okm:
+                    _nm(outcomes, tool, f"the developer's achievements could not be read back (HTTP {code_m})")
+                elif len(held) != 1 or float(held[0].get("payout_avt") or 0):
+                    _bug(outcomes, tool, f"after it was recorded twice the developer's achievements list {kind!r} "
+                                         f"{len(held)} time(s), paid {[r.get('payout_avt') for r in held]}")
+
 
 async def lifecycle_earn_cicd(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
     t = Throwaways(rpc, parse, bag, "cicd")
@@ -115,15 +172,30 @@ async def lifecycle_earn_cicd(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str
             for tool in CICD:
                 _nm(outcomes, tool, f"no agent of the run's own: {ag['why']}")
             return
-        await _cicd(rpc, parse, bag, outcomes, dev, ag)
+        other = await t.developer("cicd-other", verify=False)   # 90-MZ: no member of the agent's organization
+        await _cicd(rpc, parse, bag, outcomes, dev, ag, other)
     finally:
+        ensure_asked(outcomes, CICD_WHO)
         await t.close()
 
 
 @_guarded(CICD)
 async def _cicd(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], dev: Dict[str, Any],
-                ag: Dict[str, Any]) -> None:
+                ag: Dict[str, Any], other: Optional[Dict[str, Any]] = None) -> None:
     jwt, did = dev["access_token"], ag["did"]
+
+    async def versions() -> Optional[set]:
+        ok, lst, _c = await _call(rpc, parse, "theprotocol_getMyCicdVersions", {"agent_did": did}, jwt)
+        return {str(r.get("id")) for r in _rows(lst, "versions")} if ok else None
+
+    async def deployments() -> Optional[List[Dict[str, Any]]]:
+        ok, lst, _c = await _call(rpc, parse, "theprotocol_getMyCicdDeployments", {"agent_did": did}, jwt)
+        return _rows(lst, "deployments") if ok else None
+
+    async def deployment(dep: str) -> Optional[Dict[str, Any]]:
+        ok, got, _c = await _call(rpc, parse, "theprotocol_getDeployment", {"agent_did": did, "deployment_id": dep}, jwt)
+        return got if ok else None
+
     tool = "theprotocol_deleteVersion"
     v_ids: List[str] = []
     ans: Dict[str, Any] = {}
@@ -144,7 +216,17 @@ async def _cicd(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], dev: 
         else:
             await refusal_step(rpc, parse, tool, "3", {"agent_did": did, "version_id": v_ids[1]}, jwt, outcomes,
                                "the current version", codes=(409,), text="current version")
-            ok, _ = await step(rpc, parse, tool, "3", {"agent_did": did, "version_id": v_ids[0]}, jwt, outcomes)
+            first = {"agent_did": did, "version_id": v_ids[0]}
+
+            async def first_stands() -> Optional[bool]:
+                ids = await versions()
+                return None if ids is None else v_ids[0] in ids
+            if not await by_another(rpc, parse, outcomes, tool, first, other, MAY_NOT, CICD_DOOR, first_stands):
+                await _call(rpc, parse, tool, first, jwt)
+                not_reached(outcomes, tool)
+                ok = False
+            else:
+                ok, _ = await step(rpc, parse, tool, "3", first, jwt, outcomes)
             if ok:
                 ok2, lst, code2 = await _call(rpc, parse, "theprotocol_getMyCicdVersions", {"agent_did": did}, jwt)
                 ids = {str(r.get("id")) for r in _rows(lst, "versions")}
@@ -154,9 +236,18 @@ async def _cicd(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], dev: 
                     _bug(outcomes, tool, "getMyCicdVersions still lists the deleted version")
                 elif v_ids[1] not in ids:
                     _bug(outcomes, tool, "getMyCicdVersions no longer lists the current version either")
-    # a manual deployment (no pipeline: nothing leaves the frame), born `success`
-    ok, dep = await step(rpc, parse, "theprotocol_triggerDeployment", "3", {"agent_did": did, "environment": "staging"},
-                         jwt, outcomes)
+    # a manual deployment (no pipeline: nothing leaves the frame), born `success`; another developer asks first
+    trigger = {"agent_did": did, "environment": "staging"}
+
+    async def none_recorded() -> Optional[bool]:
+        rows = await deployments()
+        return None if rows is None else rows == []
+    if not await by_another(rpc, parse, outcomes, "theprotocol_triggerDeployment", trigger, other, MAY_NOT, CICD_DOOR,
+                             none_recorded):
+        ok, dep, _c = await _call(rpc, parse, "theprotocol_triggerDeployment", trigger, jwt)
+        not_reached(outcomes, "theprotocol_triggerDeployment")
+    else:
+        ok, dep = await step(rpc, parse, "theprotocol_triggerDeployment", "3", trigger, jwt, outcomes)
     dep_id = str(dep.get("deployment_id")) if ok and dep.get("deployment_id") else None
     if not dep_id:
         for t in CICD[2:5]:
@@ -169,12 +260,35 @@ async def _cicd(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], dev: 
             _bug(outcomes, "theprotocol_getDeployment",
                  f"the answer reads id={got.get('id')!r} environment={got.get('environment')!r}, not the run's own")
         line = f"MCP tester log line {tag}"
-        ok_l, _ = await step(rpc, parse, "theprotocol_appendDeploymentLogs", "3",
-                             {"agent_did": did, "deployment_id": dep_id, "logs": line}, jwt, outcomes)
+        theirs = secrets.token_hex(4)                       # 90-MZ: what another developer's refused calls would write
+
+        async def logs_untouched() -> Optional[bool]:
+            got_now = await deployment(dep_id)
+            return None if got_now is None else theirs not in str(got_now.get("logs") or "")
+
+        async def status_untouched() -> Optional[bool]:
+            got_now = await deployment(dep_id)
+            return None if got_now is None else (theirs not in str(got_now.get("error_message") or "")
+                                                 and str(got_now.get("status") or "").lower() == "success")
+        logs = {"agent_did": did, "deployment_id": dep_id, "logs": line}
+        if await by_another(rpc, parse, outcomes, "theprotocol_appendDeploymentLogs",
+                             {**logs, "logs": f"MCP tester: another developer's line {theirs}"}, other, MAY_NOT, CICD_DOOR,
+                             logs_untouched):
+            ok_l, _ = await step(rpc, parse, "theprotocol_appendDeploymentLogs", "3", logs, jwt, outcomes)
+        else:
+            await _call(rpc, parse, "theprotocol_appendDeploymentLogs", logs, jwt)
+            ok_l = False
+            not_reached(outcomes, "theprotocol_appendDeploymentLogs")
         why = f"MCP tester: its own deployment, cancelled ({tag})"
-        ok_s, _ = await step(rpc, parse, "theprotocol_updateDeploymentStatus", "3",
-                             {"agent_did": did, "deployment_id": dep_id, "status": "cancelled", "error_message": why},
-                             jwt, outcomes)
+        status = {"agent_did": did, "deployment_id": dep_id, "status": "cancelled", "error_message": why}
+        if await by_another(rpc, parse, outcomes, "theprotocol_updateDeploymentStatus",
+                             {**status, "status": "failed", "error_message": f"MCP tester: another developer {theirs}"},
+                             other, MAY_NOT, CICD_DOOR, status_untouched):
+            ok_s, _ = await step(rpc, parse, "theprotocol_updateDeploymentStatus", "3", status, jwt, outcomes)
+        else:
+            await _call(rpc, parse, "theprotocol_updateDeploymentStatus", status, jwt)
+            ok_s = False
+            not_reached(outcomes, "theprotocol_updateDeploymentStatus")
         if ok_l or ok_s:
             ok2, back, code2 = await _call(rpc, parse, "theprotocol_getDeployment",
                                            {"agent_did": did, "deployment_id": dep_id}, jwt)
@@ -202,8 +316,22 @@ async def _cicd(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], dev: 
             f"this frame lists no free official pipeline template (HTTP {code}, {len(free)} free, none without an "
             "author); a purchase counts a download on its template, so the run buys only an official one")
     else:
-        ok_p, got_p = await step(rpc, parse, "theprotocol_purchasePipelineTemplate", "3",
-                                 {"template_id": str(official[0]["id"]), "buyer_did": did}, jwt, outcomes)
+        tid, buy = str(official[0]["id"]), {"template_id": str(official[0]["id"]), "buyer_did": did}
+
+        async def downloads_kept() -> Optional[bool]:
+            # 90-MZ: a purchase counts a download on its template (services/agent_cicd_service.purchase_template)
+            okt, now, _c = await _call(rpc, parse, "theprotocol_getPipelineTemplates", {}, jwt)
+            row = next((r for r in _rows(now, "templates") if str(r.get("id")) == tid), None) if okt else None
+            if row is None or "downloads" not in row or "downloads" not in official[0]:
+                return None
+            return row.get("downloads") == official[0].get("downloads")
+        if await by_another(rpc, parse, outcomes, "theprotocol_purchasePipelineTemplate", buy, other, MAY_NOT, CICD_DOOR,
+                             downloads_kept):
+            ok_p, got_p = await step(rpc, parse, "theprotocol_purchasePipelineTemplate", "3", buy, jwt, outcomes)
+        else:
+            ok_p, got_p = False, {}
+            await _call(rpc, parse, "theprotocol_purchasePipelineTemplate", buy, jwt)
+            not_reached(outcomes, "theprotocol_purchasePipelineTemplate")
         if ok_p and ("template_config" not in got_p or got_p.get("transaction_id")):
             _bug(outcomes, "theprotocol_purchasePipelineTemplate",
                  f"the free template's purchase answered {sorted(got_p)} with transaction_id "
@@ -231,8 +359,13 @@ async def lifecycle_earn_org(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str,
             for tool in ORG:
                 _nm(outcomes, tool, f"no two developers of the run's own: {why}")
             return
-        await _org(rpc, parse, bag, outcomes, owner, member)
+        mine, theirs = await t.agent(owner, "o"), await t.agent(member, "m")   # 90-MZ: one agent each
+        await _org(rpc, parse, bag, outcomes, owner, member, mine, theirs)
     finally:
+        ensure_asked(outcomes, ("theprotocol_acceptOrgInvitation",), BY_ANOTHER_PERSON)
+        ensure_asked(outcomes, ("theprotocol_assignAgentToOrg",), BY_AN_ADMIN)
+        ensure_asked(outcomes, ORG_BY_MEMBER, BY_A_MEMBER)
+        ensure_asked(outcomes, ("theprotocol_withdrawOrganizationInvitation",), BY_AN_OUTSIDER)
         await t.close()
 
 
@@ -241,8 +374,80 @@ def _member_ids(lst: Dict[str, Any]) -> set:
 
 
 @_guarded(ORG)
+async def _org_agents_and_team(rpc: Any, parse: Any, outcomes: Dict[str, dict], oid: str, owner: Dict[str, Any],
+                               member: Dict[str, Any], mine: Optional[Dict[str, Any]], theirs: Optional[Dict[str, Any]]) -> None:
+    """90-MZ: the organization's agents and teams. The owner, an administrator, assigns the member's agent: only its
+    creator may (routers/organizations.assign_agent_to_org). The plain member takes the owner's agent out of the
+    organization and the owner out of a team: an administrator's acts. Each thing is read right after by the owner."""
+    jwt = owner["access_token"]
+
+    async def org_agents() -> Optional[set]:
+        ok_a, lst, _c = await _call(rpc, parse, "theprotocol_listOrganizationAgents", {"org_id": oid}, jwt)
+        return {str(r.get("did") or r.get("agent_did")) for r in _rows(lst, "agents")} if ok_a else None
+    if not (theirs or {}).get("did"):
+        ensure_asked(outcomes, ("theprotocol_assignAgentToOrg",), BY_AN_ADMIN,
+                     why=f"no agent of the member's: {(theirs or {}).get('why')}")
+    else:
+        tdid = str(theirs["did"])
+
+        async def theirs_outside() -> Optional[bool]:
+            got = await org_agents()
+            return None if got is None else tdid not in got
+        await by_another(rpc, parse, outcomes, "theprotocol_assignAgentToOrg", {"org_id": oid, "agent_did": tdid}, owner,
+                         MAY_NOT, NOT_ITS_CREATOR, theirs_outside, what=BY_AN_ADMIN)
+        if await theirs_outside() is False:                     # let through: the member's agent is taken out again
+            await _call(rpc, parse, "theprotocol_unassignAgentFromOrg", {"org_id": oid, "agent_did": tdid}, jwt)
+    if not (mine or {}).get("did"):
+        ensure_asked(outcomes, ("theprotocol_unassignAgentFromOrg",), BY_A_MEMBER,
+                     why=f"no agent of the owner's: {(mine or {}).get('why')}")
+    else:
+        mdid = str(mine["did"])
+        ok_s, ans, code_s = await _call(rpc, parse, "theprotocol_assignAgentToOrg", {"org_id": oid, "agent_did": mdid}, jwt)
+        if not ok_s:
+            ensure_asked(outcomes, ("theprotocol_unassignAgentFromOrg",), BY_A_MEMBER,
+                         why=f"the owner could not assign its own agent (HTTP {code_s}: {said(ans)})")
+        else:
+            async def mine_inside() -> Optional[bool]:
+                got = await org_agents()
+                return None if got is None else mdid in got
+            try:
+                await by_another(rpc, parse, outcomes, "theprotocol_unassignAgentFromOrg",
+                                 {"org_id": oid, "agent_did": mdid}, member, MAY_NOT, NOT_ITS_ADMIN, mine_inside,
+                                 what=BY_A_MEMBER)
+            finally:
+                await _call(rpc, parse, "theprotocol_unassignAgentFromOrg", {"org_id": oid, "agent_did": mdid}, jwt)
+    ok_t, team, code_t = await _call(rpc, parse, "theprotocol_createOrganizationTeam",
+                                     {"org_id": oid, "name": f"mcp-earn-team-{secrets.token_hex(2)}",
+                                      "description": "The MCP tester's team: deleted with its organization."}, jwt)
+    tid = str(team.get("id")) if ok_t and team.get("id") else None
+    ok_m = False
+    if tid:
+        ok_m, ans, code_t = await _call(rpc, parse, "theprotocol_addTeamMember",
+                                        {"org_id": oid, "team_id": tid, "developer_id": int(owner["developer_id"]),
+                                         "role": "member"}, jwt)
+        team = ans
+
+    async def in_team() -> Optional[int]:
+        ok_g, got, _c = await _call(rpc, parse, "theprotocol_getOrganizationTeam", {"org_id": oid, "team_id": tid}, jwt)
+        n = got.get("member_count") if ok_g else None
+        return n if isinstance(n, int) else None
+    n0 = await in_team() if ok_m else None
+    if not n0:
+        ensure_asked(outcomes, ("theprotocol_removeTeamMember",), BY_A_MEMBER,
+                     why=f"no team of the run's own with the owner in it (HTTP {code_t}: {said(team)})")
+        return
+
+    async def team_stands() -> Optional[bool]:
+        n = await in_team()
+        return None if n is None else n == n0
+    await by_another(rpc, parse, outcomes, "theprotocol_removeTeamMember",
+                     {"org_id": oid, "team_id": tid, "developer_id": int(owner["developer_id"])}, member, MAY_NOT,
+                     NOT_ITS_ADMIN, team_stands, what=BY_A_MEMBER)
+
+
 async def _org(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner: Dict[str, Any],
-               member: Dict[str, Any]) -> None:
+               member: Dict[str, Any], mine: Optional[Dict[str, Any]] = None,
+               theirs: Optional[Dict[str, Any]] = None) -> None:
     jwt = owner["access_token"]
     ok, org, code = await _call(rpc, parse, "theprotocol_createOrganization",
                                 {"name": f"mcp-earn-org-{int(time.time())}-{secrets.token_hex(2)}",
@@ -252,6 +457,19 @@ async def _org(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner:
         for tool in ORG:
             _nm(outcomes, tool, f"no organization of the run's own could be made (HTTP {code}: {said(org)})")
         return
+    async def org_reads() -> Optional[Dict[str, Any]]:
+        ok_o, got, _c = await _call(rpc, parse, "theprotocol_getOrganization", {"org_id": oid}, jwt)
+        return got if ok_o else None
+
+    async def invitation_pending(email: str = "", iid: str = "") -> Optional[bool]:
+        ok_l, lst, _c = await _call(rpc, parse, "theprotocol_listOrganizationInvitations", {"org_id": oid}, jwt)
+        row = next((r for r in _rows(lst, "invitations") if (iid and str(r.get("id")) == iid) or
+                    (email and str(r.get("email") or "").lower() == email.lower())), None) if ok_l else None
+        return None if row is None else str(row.get("status") or "").lower() == "pending"
+
+    async def owner_listed() -> Optional[bool]:
+        ok_m, mem, _c = await _call(rpc, parse, "theprotocol_listOrganizationMembers", {"org_id": oid}, jwt)
+        return str(owner["developer_id"]) in _member_ids(mem) if ok_m else None
     try:
         ok, inv, code = await _call(rpc, parse, "theprotocol_inviteOrganizationMember",
                                     {"org_id": oid, "email": member["email"], "role": "member"}, jwt)
@@ -264,6 +482,10 @@ async def _org(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner:
             _nm(outcomes, "theprotocol_acceptOrgInvitation", f"the invite answered no token (HTTP {code}: {said(inv)})")
             _nm(outcomes, "theprotocol_removeOrganizationMember", "no member of the run's own joined")
         else:
+            # 90-MZ: the owner, to whom it was not sent, accepts the member's invitation first: refused 400 for the address
+            await by_another(rpc, parse, outcomes, "theprotocol_acceptOrgInvitation", {"token": token}, owner,
+                             NOT_THE_INVITEE, NOT_ITS_ADDRESS, lambda: invitation_pending(email=member["email"]),
+                             what=BY_ANOTHER_PERSON)
             ok, _ = await step(rpc, parse, "theprotocol_acceptOrgInvitation", "3", {"token": token},
                                member["access_token"], outcomes)
             if not ok:
@@ -272,6 +494,26 @@ async def _org(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner:
                 ok_m, mem, _c = await _call(rpc, parse, "theprotocol_listOrganizationMembers", {"org_id": oid}, jwt)
                 if ok_m and str(member["developer_id"]) not in _member_ids(mem):
                     _bug(outcomes, "theprotocol_acceptOrgInvitation", "the member list does not name the new member")
+                # 90-MZ: the plain member renames the organization, deletes it, removes its owner: each refused
+                was = await org_reads() or {}
+
+                async def org_unchanged() -> Optional[bool]:
+                    now = await org_reads()
+                    return None if now is None or not was else (now.get("name"), now.get("description")) == (
+                        was.get("name"), was.get("description"))
+                await by_another(rpc, parse, outcomes, "theprotocol_updateOrganization",
+                                 {"org_id": oid, "description": f"MCP tester: a plain member's words {secrets.token_hex(3)}"},
+                                 member, MAY_NOT, NOT_ITS_ADMIN, org_unchanged, what=BY_A_MEMBER)
+
+                async def org_stands() -> Optional[bool]:
+                    ok_o, got, code_o = await _call(rpc, parse, "theprotocol_getOrganization", {"org_id": oid}, jwt)
+                    return True if ok_o and str(got.get("id")) == oid else (False if str(code_o) == "404" else None)
+                await by_another(rpc, parse, outcomes, "theprotocol_deleteOrganization", {"org_id": oid}, member,
+                                 MAY_NOT, ONLY_THE_OWNER_DELETES, org_stands, what=BY_A_MEMBER)
+                await by_another(rpc, parse, outcomes, "theprotocol_removeOrganizationMember",
+                                 {"org_id": oid, "developer_id": int(owner["developer_id"])}, member, MAY_NOT,
+                                 NOT_ITS_ADMIN, owner_listed, what=BY_A_MEMBER)
+                await _org_agents_and_team(rpc, parse, outcomes, oid, owner, member, mine, theirs)
                 ok, _ = await step(rpc, parse, "theprotocol_removeOrganizationMember", "3",
                                    {"org_id": oid, "developer_id": int(member["developer_id"])}, jwt, outcomes)
                 if ok:
@@ -290,6 +532,10 @@ async def _org(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner:
             _nm(outcomes, "theprotocol_withdrawOrganizationInvitation",
                 f"no second invitation could be sent (HTTP {code}: {said(inv2)})")
         else:
+            # 90-MZ: the member just removed, now outside the organization, withdraws it first
+            await by_another(rpc, parse, outcomes, "theprotocol_withdrawOrganizationInvitation",
+                             {"org_id": oid, "invitation_id": str(iid)}, member, MAY_NOT, NOT_ITS_ADMIN,
+                             lambda: invitation_pending(iid=str(iid)), what=BY_AN_OUTSIDER)
             ok, ans = await step(rpc, parse, "theprotocol_withdrawOrganizationInvitation", "3",
                                  {"org_id": oid, "invitation_id": str(iid)}, jwt, outcomes)
             if ok and str(ans.get("status") or "").lower() != "cancelled":
@@ -318,6 +564,7 @@ async def lifecycle_earn_support_review(rpc: Any, parse: Any, bag: Any, outcomes
             return
         await _support(rpc, parse, bag, outcomes, owner, other)
     finally:
+        ensure_asked(outcomes, ("theprotocol_replySupportTicket",), BY_NOT_THE_REQUESTER)
         await t.close()
 
 
@@ -351,6 +598,21 @@ async def _support(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], ow
             _nm(outcomes, tool, f"no support ticket of the run's own could be opened (HTTP {code}: {said(tk)})")
         return
     try:
+        # 90-MZ: the other developer replies to the owner's ticket first: 404, and the ticket holds what it held
+        async def messages() -> Optional[int]:
+            okd, got, _c = await _call(rpc, parse, "theprotocol_getSupportTicketDetail", {"ticket_id": str(ticket)}, jwt)
+            return len(got["messages"]) if okd and isinstance(got.get("messages"), list) else None
+        n0 = await messages()
+        if n0 is None:
+            ensure_asked(outcomes, ("theprotocol_replySupportTicket",), BY_NOT_THE_REQUESTER,
+                         why="the run's own ticket could not be read")
+        else:
+            async def ticket_stands() -> Optional[bool]:
+                n = await messages()
+                return None if n is None else n == n0
+            await by_another(rpc, parse, outcomes, "theprotocol_replySupportTicket",
+                             {"ticket_id": str(ticket), "message": f"MCP tester: another developer's words ({tag})"}, other,
+                             MAY_NOT_OR_HIDDEN, TICKET_NOT_YOURS, ticket_stands, what=BY_NOT_THE_REQUESTER)
         ok, gr = await step(rpc, parse, "theprotocol_grantSupportReview", "3",
                             {"conversation_id": conv, "ticket_id": ticket}, jwt, outcomes)
         gid = str(gr.get("grant_id")) if ok and gr.get("grant_id") else None
@@ -397,8 +659,10 @@ async def lifecycle_earn_dev_agents(rpc: Any, parse: Any, bag: Any, outcomes: Di
             for tool in AGENTS:
                 _nm(outcomes, tool, f"no two agents of the run's own: {why}")
             return
-        await _dev_agents(rpc, parse, bag, outcomes, dev, a1, a2)
+        other = await t.developer("dev-agents-other", verify=False)   # 90-MZ: a second developer, its own password
+        await _dev_agents(rpc, parse, bag, outcomes, dev, a1, a2, other)
     finally:
+        ensure_asked(outcomes, ("theprotocol_resetAgentCredentialsOnboard",))
         await t.close()
 
 
@@ -411,7 +675,7 @@ async def _token_for(rpc: Any, parse: Any, cid: str, secret: str, jwt: str) -> T
 
 @_guarded(AGENTS)
 async def _dev_agents(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], dev: Dict[str, Any],
-                      a1: Dict[str, Any], a2: Dict[str, Any]) -> None:
+                      a1: Dict[str, Any], a2: Dict[str, Any], other: Optional[Dict[str, Any]] = None) -> None:
     jwt = dev["access_token"]
     # a transfer between the run's two agents (the first holds the frame's grant), then its ledger record
     tool = "theprotocol_getTegTransactionDetail"
@@ -435,7 +699,19 @@ async def _dev_agents(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict],
     tool = "theprotocol_resetAgentCredentialsOnboard"
     await refusal_step(rpc, parse, tool, "3", {"agent_did": a2["did"], "password": dev["password"] + "-not-it"}, jwt,
                        outcomes, "with a wrong password", codes=(403,), text="invalid password")
-    ok, ans = await step(rpc, parse, tool, "3", {"agent_did": a2["did"], "password": dev["password"]}, jwt, outcomes)
+
+    async def old_pair_works() -> Optional[bool]:
+        return (await _token_for(rpc, parse, a2["client_id"], a2["client_secret"], jwt))[0]
+    mine = {"agent_did": a2["did"], "password": dev["password"]}
+    # 90-MZ: another developer, with its own right password, resets the run's agent: the same 403 as a wrong password, so
+    # only the door's words say who (routers/onboarding.reset_agent_credentials)
+    if await by_another(rpc, parse, outcomes, tool, {"agent_did": a2["did"], "password": (other or {}).get("password")},
+                         other, MAY_NOT, NOT_THE_CREATOR, old_pair_works):
+        ok, ans = await step(rpc, parse, tool, "3", mine, jwt, outcomes)
+    else:
+        ok, ans = False, {}
+        await _call(rpc, parse, tool, mine, jwt)
+        not_reached(outcomes, tool)
     if ok:
         cid, secret = ans.get("client_id"), ans.get("client_secret")
         if not (cid and secret) or cid == a2["client_id"]:
@@ -447,24 +723,7 @@ async def _dev_agents(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict],
                 _bug(outcomes, tool, "the OLD credentials still get an agent token after the reset")
             elif not new_ok:
                 _bug(outcomes, tool, f"the NEW credentials get no agent token (HTTP {code_n})")
-    # an enabled achievement, no agent named: recorded, nothing paid (the cheapest one, a free one where listed)
-    tool = "theprotocol_recordAchievement"
-    ok, cat, code = await _call(rpc, parse, "theprotocol_getAchievementCatalog", {}, jwt)
-    rows = sorted((r for r in _rows(cat, "achievements") if r.get("type")),
-                  key=lambda r: float(r.get("payout_avt") or 0))
-    if not rows:
-        _nm(outcomes, tool, f"the catalog lists no enabled achievement (HTTP {code})")
-    else:
-        kind = str(rows[0]["type"])
-        ok, rec = await step(rpc, parse, tool, "3", {"achievement_type": kind}, jwt, outcomes)
-        got = rec.get("achievement") if isinstance(rec.get("achievement"), dict) else {}
-        if ok and (rec.get("status") != "awarded" or got.get("type") != kind or float(got.get("payout_avt") or 0)):
-            _bug(outcomes, tool, f"the answer reads status={rec.get('status')!r} type={got.get('type')!r} "
-                                 f"payout={got.get('payout_avt')!r}, not a fresh award that paid nothing")
-        elif ok:
-            ok2, again, _c = await _call(rpc, parse, tool, {"achievement_type": kind}, jwt)
-            if ok2 and again.get("status") != "already_earned":
-                _bug(outcomes, tool, f"a second record answered status={again.get('status')!r}, not already_earned")
+    await _achievement(rpc, parse, outcomes, jwt)
     # the agent builder: a package for a simple wrapper, a zip
     tool = "theprotocol_agentBuilderGenerate"
     ok, pkg = await step(rpc, parse, tool, "3", {"spec": {

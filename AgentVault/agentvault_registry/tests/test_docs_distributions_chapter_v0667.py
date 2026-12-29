@@ -149,16 +149,18 @@ def test_the_governance_chapter_says_only_eu_governs_code_and_what_every_other_r
     hits = [p for p in re.split(r"\n\s*\n", section) if "Only one registry governs code" in p]
     assert len(hits) == 1, f"want one governing-registry paragraph, found {len(hits)}"
     p = _flat(hits[0])
-    for words in ("EU (theprotocol.cloud)", "propose, review and vote there", "every other registry", "read-only",
-                  "link to EU", "developer passport", "CODE_CHANGES_GOVERNING_REGISTRY"):
+    # 90-DT: the paragraph names the setting and where to read it, not which network governs today
+    for words in ("propose, review and vote there", "every other registry", "read-only", "/api/v1/code-changes-authority",
+                  "with a link to its console", "developer passport", "CODE_CHANGES_GOVERNING_REGISTRY"):
         assert words in p, words
     # it comes before the first numbered step: a reader meets it before the flow
     assert section.index("Only one registry governs code") < section.index("1. **Propose**")
 
 
-def test_chapter_40_names_eu_as_the_registry_that_governs_lines_and_points_to_the_passport():
+def test_chapter_40_names_the_governing_registry_setting_and_points_to_the_passport():
     t = _flat(_text())
-    for words in ("EU (theprotocol.cloud)", "every other registry", "read-only", "developer passport"):
+    for words in ("CODE_CHANGES_GOVERNING_REGISTRY", "/api/v1/code-changes-authority", "every other registry", "read-only",
+                  "developer passport"):
         assert words in t, words
 
 
@@ -204,14 +206,15 @@ def test_no_example_names_a_regulator():
 
 def test_the_builds_paragraph_is_session_leads_words_and_the_protected_set_check_is_the_gate():
     """session-lead, room seq 5606 (room seq 5604: no conflict, the pipeline builds; any conflict, it stops and the line's team resolves it; publishing is an approval
-    in the admin queue), its last sentence replaced by his seq 5609 (room seq 5608: on production distributions are on for EU and ASIA). The protected-set check
-    is the gate (seq 5590)."""
+    in the admin queue). 90-DT: its last sentence no longer names the networks that run the switch (no chapter states a live setting); it says where a line
+    lives instead. The protected-set check is the gate (seq 5590)."""
     t = _flat(_text())
     para = ("When distributions are switched on, our pipeline carries each line to every new release of ours and builds it whenever nothing conflicts: our checker, "
             "the gates of our own releases and the protected-set check run on every build, and a built line is published after an approval in the platform's admin queue. "
-            "On any conflict the pipeline stops and the line's team resolves it: we never merge for anyone. On production they are switched on for EU and ASIA.")
+            "On any conflict the pipeline stops and the line's team resolves it: we never merge for anyone. Lines are recorded, built and served on the "
+            "governing registry only; on another registry, with the switch on, the line routes answer from its own empty tables and show no lines.")
     assert para in t, "the builds paragraph is not in session-lead's words"
-    assert t.count("On production they are switched on for EU and ASIA.") == 1
+    assert "On production they are switched on" not in t
     for words in ("protected set", "byte for byte", "federation", "compliance", "money", "identity", "the build's own inputs",
                   "intact", "refused", "each removed module", "optional module"):
         assert words in t, words

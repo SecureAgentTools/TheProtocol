@@ -113,9 +113,9 @@ async def test_system_resources(rig: FederationTestRig) -> AssertionResult:
     tags=["prometheus", "metrics"],
 )
 async def test_prometheus_metrics(rig: FederationTestRig) -> AssertionResult:
-    """getPrometheusMetrics returns the /metrics scrape envelope.
+    """getPrometheusMetrics answers Prometheus' scrape targets and the active alerts (JSON) with a summary of both.
 
-    Used by Prometheus to scrape the registry's metrics surface.
+    The admin health page reads the same route.
     """
     state: dict = {}
 

@@ -54,6 +54,7 @@ logger = logging.getLogger(__name__)
 ACTIVE, WINDING_DOWN, ENDED, UNTOLD = "active", "winding_down", "ended", "unknown"   # how the treaty stands here
 OPEN, TAKEN, PAID, CLOSED, UNKNOWN = "open", "taken", "paid", "closed", "unknown"
 MAX_OPEN_DEFAULT = 500
+MAX_OPEN_SENDS_DEFAULT = 100        # of them, the reservations of plain sends (90-HS): a burst of small sends never shuts out an award
 FORGET_AFTER_SECONDS = 600
 MAX_IDS = 2000
 MAX_RENEWED = 100
@@ -62,6 +63,9 @@ WAS_PAID = "paid"
 RELEASED = "released by its frame"
 GOES_ON = "its room goes on as"      # ... the id of the reservation it goes on under
 TREATY_ENDED = "the treaty with its frame has ended here"
+# 90-HS: the reservation of a plain send of a partner root's frame. No promise and no switch of its own: it holds room under the cap
+# only, from the moment the send asks until its move takes it, and it never counts for the share for work, in either direction.
+SEND_ACT = "send"
 
 _MOVE = ("SELECT 1 FROM teg_transactions t WHERE t.attached_message = 'fxref:' || r.taken_key "
          "AND t.sender_agent_id = :reserve AND t.status {status}")
@@ -75,7 +79,8 @@ WORK_MOVED_SQL = ("SELECT COALESCE(SUM(t.amount), 0) FROM fx_peer_moves m "
                   "JOIN teg_transactions t ON t.attached_message = 'fxref:' || m.idempotency_key "
                   "JOIN fx_reservations r ON r.peer_trust_domain = m.peer_trust_domain AND r.taken_key = m.idempotency_key "
                   f"WHERE m.peer_trust_domain = :peer AND m.moved_at > now() - interval '{fx_peers.WINDOW_HOURS} hours' "
-                  "AND t.sender_agent_id = :reserve AND t.status IN ('pending', 'completed')")
+                  "AND t.sender_agent_id = :reserve AND t.status IN ('pending', 'completed')"
+                  f" AND r.act <> '{SEND_ACT}'")
 ROW_SQL = (f"SELECT r.reservation_id, r.act, r.payee_did, r.amount, r.placed_at, r.taken_key, r.closed_at, r.close_reason, "
            f"{_LIVE} AS live, {_PAID} AS paid FROM fx_reservations r WHERE r.peer_trust_domain = :peer ")
 INSERT_SQL = ("INSERT INTO fx_reservations (peer_trust_domain, reservation_id, act, payee_did, amount, placed_at) "
@@ -97,6 +102,15 @@ def max_open() -> int:
         return min(MAX_IDS, max(1, int(os.environ.get("TEG_FX_RESERVATIONS_MAX") or MAX_OPEN_DEFAULT)))
     except ValueError:
         return MAX_OPEN_DEFAULT
+
+
+def max_open_sends() -> int:
+    """How many of one frame's open reservations may be plain sends (TEG_FX_SEND_RESERVATIONS_MAX, default 100): from 0, which keeps
+    none for them, to max_open()."""
+    try:
+        return min(max_open(), max(0, int(os.environ.get("TEG_FX_SEND_RESERVATIONS_MAX") or MAX_OPEN_SENDS_DEFAULT)))
+    except ValueError:
+        return min(max_open(), MAX_OPEN_SENDS_DEFAULT)
 
 
 def plain(value) -> str:
@@ -196,6 +210,10 @@ class Numbers:
         return self.held.get(act, (0, Decimal("0")))[1]
 
     @property
+    def reserved_for_work(self) -> Decimal:
+        return self.reserved - self.reserved_for(SEND_ACT)
+
+    @property
     def room(self) -> Decimal:
         return max(Decimal("0"), (self.cap or Decimal("0")) - self.moved - self.reserved)
 
@@ -241,14 +259,18 @@ def room_refusal(n: Numbers, act: str, amount: Decimal, *, work_share_pct: Decim
     """Why there is no room for a reservation of `amount`; None when there is. The sentence names every number it was
     decided with. Pure."""
     cap = n.cap or Decimal("0")
+    if act == SEND_ACT:
+        return None if n.moved + n.reserved + amount <= cap else (
+            f"This needs {plain(amount)} of room. The cap here is {plain(cap)} in {fx_peers.WINDOW_HOURS} hours. Moved: "
+            f"{plain(n.moved)}; reserved: {plain(n.reserved)}. The cap leaves {plain(n.room)}")
     work = cap * work_share_pct / Decimal("100")
     moved = f"Moved in {fx_peers.WINDOW_HOURS} hours: {plain(n.moved)}, {plain(n.work_moved)} of it for such work"
     head = (f"This needs {plain(amount)} of room. The cap here is {plain(cap)} in {fx_peers.WINDOW_HOURS} hours and such work "
             f"may use {plain(work)} of it. {moved}; reserved: {plain(n.reserved)}")
     if n.moved + n.reserved + amount > cap:
         return f"{head}. The cap leaves {plain(n.room)}"
-    if n.work_moved + n.reserved + amount > work:
-        return f"{head}. The part for such work leaves {plain(max(Decimal('0'), work - n.work_moved - n.reserved))}"
+    if n.work_moved + n.reserved_for_work + amount > work:
+        return f"{head}. The part for such work leaves {plain(max(Decimal('0'), work - n.work_moved - n.reserved_for_work))}"
     if act_share_pct is not None:
         own, mine = work * act_share_pct / Decimal("100"), n.reserved_for(act)
         if mine + amount > own:
@@ -307,6 +329,10 @@ def place(db, caller: str, cap: Optional[Decimal], *, reservation_id: str, act: 
         db.rollback()
         _refuse(429, f"{domain} holds {now.open} reservations open here, and at most {max_open()} are kept at once",
                 code=ErrorCode.SYS_RATE_LIMIT_EXCEEDED)
+    if act == SEND_ACT and now.held.get(SEND_ACT, (0, None))[0] >= max_open_sends():
+        db.rollback()
+        _refuse(429, f"{domain} holds {now.held.get(SEND_ACT, (0, None))[0]} reservations of plain sends open here, and at most "
+                     f"{max_open_sends()} are kept at once", code=ErrorCode.SYS_RATE_LIMIT_EXCEEDED)
     why = room_refusal(now, act, amount, work_share_pct=work_share_pct, act_share_pct=act_share_pct)
     if why:
         db.rollback()

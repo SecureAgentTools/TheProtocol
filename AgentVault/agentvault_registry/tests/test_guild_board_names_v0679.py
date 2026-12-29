@@ -92,11 +92,12 @@ async def test_a_page_with_no_orders_reads_no_cards(guild):
     assert out["names"] == {} and db.sql_of("FROM agent_cards") == []
 
 
-async def test_the_federation_peers_board_is_unchanged_and_reads_no_cards(guild):
-    """The network board a peer reads (/api/v1/federation/guild/board) answers as before: its rows, no names, and no card read on a peer's
-    behalf (the backlog's own test pins that answer exactly)."""
+async def test_the_federation_peers_board_names_its_posters_and_only_them(guild):
+    """V0690 90-GW: the board a peer reads (/api/v1/federation/guild/board) names each row's poster, from one read for the page of the posters'
+    cards alone; it sends no `names` map and asks for no worker's card."""
     db = _db()
     out = await guild.federated_board(db=db, peer_spiffe_id="spiffe://asia.test/service/registry")
     assert set(out) == {"orders", "total"} and out["total"] == 3
-    assert db.sql_of("FROM agent_cards") == []
-
+    assert [r["poster_name"] for r in out["orders"]] == ["TheProtocol Sessions Treasury", "session-lead", None]
+    (asked,) = [p for s, p in db.calls if "FROM agent_cards" in s]
+    assert sorted(asked["d"]) == sorted(d.lower() for d in (TREASURY, LEAD, NAMELESS))

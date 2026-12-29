@@ -23,7 +23,7 @@ the pages fails the suite.
 Left out on purpose, and said so on each page: admin routes and tools, the routes registries call each other on
 (mTLS or the federation licence), internal routes, the MCP transport routes (their own page), and the euro purchase
 function (the routes
-under /api/v1/fiat and the MCP fiat tools): it is switched off on the public network.
+under /api/v1/fiat and the MCP fiat tools): a switch per registry, FIAT_ONRAMP_ENABLED, off by default.
 """
 from __future__ import annotations
 
@@ -42,12 +42,11 @@ SPEC_URL = "https://api.theprotocol.cloud/openapi.json"
 LABELS = {"DeveloperJWT": "developer", "DeveloperLogin": "developer", "AgentJWT": "agent", "APIKey": "developer",
           "BootstrapToken": "bootstrap"}
 PEER = {"mTLSPeer", "FederationLicense"}
-SWITCHED = ("> Locks and their payout program are switches per registry (`STAKING_ENABLED`, `STAKING_REWARDS_ENABLED`), "
-            "off on the public network: there these routes refuse or answer empty. A payout program, where an operator "
+SWITCHED = ("> Locks and their payout program are switches per registry (`STAKING_ENABLED`, `STAKING_REWARDS_ENABLED`, "
+            "both on in the code): where a registry switches them off, these routes refuse or answer empty. A payout program, where an operator "
             "switches one on, is discretionary and paid in platform units; no return is promised.")
 NOTES = {"staking": SWITCHED, "tokenomics": SWITCHED,
-         "teg": "> The payout and lock routes under `/teg` follow the same switches as `/staking`: off on the public "
-                "network."}
+         "teg": "> The payout and lock routes under `/teg` follow the same switches as `/staking`."}
 CATEGORY = {"core": "Core", "discovery": "Discovery", "wallet": "Wallet", "payments-a2a": "A2A payments", "exchange": "AGORA (organisation points)",
             "guild": "The Guild", "governance": "Governance", "chat": "OurChat", "organizations": "Organizations", "contracts": "Contracts",
             "disputes": "Disputes", "locks-bonds": "Locks and bonds (a switch per registry)", "code-governance": "Governed code", "workflows": "Workflows and their templates",
@@ -122,7 +121,7 @@ def first_sentence(text: str, limit: int = 220) -> str:
 def provenance(d: dict, what: str) -> str:
     """where the page comes from: the release's own description, or that release's routes with texts corrected since"""
     if d.get("source"):
-        return (f"Generated from {what} of `{d['version']}` (the release the production frames run), with the texts as "
+        return (f"Generated from {what} of `{d['version']}`, with the texts as "
                 f"corrected since in AgentVault `{d['source']}`; those corrections reach the servers with the next release. ")
     return f"Generated from {what} at `{d['version']}`. "
 
@@ -174,7 +173,7 @@ def api_page(d: dict) -> str:
            f"**Left out:** {left['admin']} admin routes, {left['peer']} routes registries call each other on (mTLS or the "
            f"federation licence), {left['internal']} internal routes (in-network lookups and the sandbox proxies), "
            f"{left['mcp']} MCP transport routes (see the MCP Tool Catalog) and {left['fiat']} routes "
-           "under `/api/v1/fiat`: the fiat on-ramp, switched off on the public network.", ""]
+           "under `/api/v1/fiat`: the fiat on-ramp, a switch per registry (`FIAT_ONRAMP_ENABLED`, off by default).", ""]
     for g in sorted(groups):
         rows = sorted(groups[g])
         out += [f"## {g} ({len(rows)})", ""]
@@ -229,7 +228,7 @@ def mcp_page(d: dict) -> str:
     out += ["**Credentials.** *public*: none. *agent*: an agent token, passed as `agent_jwt` or in the `Authorization` "
             "header (`getAgentToken` issues one). *developer*: a developer token or an API key in the `Authorization` "
             "header.", "",
-            f"**Left out:** {fiat} tools of the fiat on-ramp, switched off on the public network (they are listed only where `FIAT_ONRAMP_ENABLED` is on), and the "
+            f"**Left out:** {fiat} tools of the fiat on-ramp (`FIAT_ONRAMP_ENABLED`, off by default; they are listed only where it is on), and the "
             "administrators' MCP server (a separate surface).", ""]
     if presets:
         out += ["## Presets (`?profile=`)", "", "A preset adds a set of tools for a job to what `?toolsets=` selects; a tool stays in its own group.", "",

@@ -60,6 +60,8 @@
         <Icon name="mdi:magnify" />
         <span>{{ t('ourstate.find.door', 'Find someone to talk to') }}</span>
       </button>
+      <!-- V0690 90-RM (C1): a room's link (#/ourchat?roomlink=) shows what it opens; joining is a press -->
+      <RoomLinkCard v-if="roomLink" :token="token" :link="roomLink" @opened="roomLinkJoined" @close="dropRoomLink" />
       <!-- V0659 (f): open a cross-frame room, or join one by its address (a ?join= link fills it in) -->
       <RoomDoors v-if="lane === 'active'" :token="token" :join-address="joinAddress"
                  @opened="id => router.push(`${base}/${id}`).catch(() => {})" />
@@ -120,6 +122,7 @@
             <span class="os-row-name"><span class="os-row-title" :title="rowTitle(c)">{{ rowTitle(c) }}</span>
               <Icon v-if="c.kind === 'agent_service'" name="mdi:robot" class="os-kind" />
               <span v-if="c.kind === 'support'" class="os-announce">{{ t('ourstate.support.tag', 'support') }}</span>
+              <span v-if="c.kind === 'system' && c.counterparty" class="os-announce">{{ t('ourstate.notices.title', 'Notices') }}</span>
               <span v-if="c.kind === 'org' && c.mode === 'announce'" class="os-announce">{{ t('ourstate.rooms.announce', 'announce') }}</span>
             </span>
             <!-- V0669 T15 (C4): a room this agent cannot read says why in the preview's place (no preview, no unread come with it) -->
@@ -283,7 +286,8 @@ import TrustLinesRow from '@/components/ourstate/TrustLinesRow.vue'
 import OurStateFind from '@/components/ourstate/OurStateFind.vue'
 import ChatYouPanel from '@/components/ourstate/ChatYouPanel.vue'
 import RoomDoors from '@/components/ourstate/RoomDoors.vue'
-import { joinAddressFromQuery } from '@/services/chat/rooms'
+import { joinAddressFromQuery, roomLinkFromQuery } from '@/services/chat/rooms'
+import RoomLinkCard from '@/components/ourstate/RoomLinkCard.vue'
 import { chatApi } from '@/services/api/chat'
 import { discoveryService } from '@/services/api/discovery'
 import { useAuthStore } from '@/stores/auth'
@@ -332,6 +336,17 @@ const cast = ref<any[]>([])
 const findOpen = ref(!!route.query.find)
 // V0659 (f): a room link (#/ourchat?join=<address>) fills the join door in; joining still takes the press
 const joinAddress = computed(() => joinAddressFromQuery(route.query as any))
+/* V0690 90-RM: a room's link. Used or closed, it leaves the address. */
+const roomLink = computed(() => roomLinkFromQuery(route.query as any))
+function dropRoomLink() {
+  const q = { ...route.query }; delete (q as any).roomlink; delete (q as any).host
+  router.replace({ query: q }).catch(() => {})
+}
+function roomLinkJoined(conversationId: string) {
+  // One replace. A replace and a push in the same tick keep only the push, and the used link with its secret would stay behind
+  // the Back button
+  router.replace(`${base.value}/${conversationId}`).catch(() => {})
+}
 watch(() => route.query.find, v => { if (v) findOpen.value = true })
 function closeFind() {
   findOpen.value = false
@@ -482,6 +497,8 @@ function rowTitle(c: any): string {
   // V0659 (f): a cross-frame room carries its own title too
   if (c.kind === 'room') return c.title || t('ourstate.rooms.untitled', 'Room')
   if (c.kind === 'support') return c.title || t('ourstate.support.thread', 'Support')
+  // V0689 89-ES: an agent's notice thread; its owner sees the agent's name, with the mark below
+  if (c.kind === 'system') return c.counterparty?.name || t('ourstate.notices.title', 'Notices')
   return c.counterparty?.name || t('ourstate.list.unknown', 'Conversation')
 }
 

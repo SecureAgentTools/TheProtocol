@@ -223,6 +223,61 @@ def test_control_a_readable_bundle_is_rated(monkeypatch, row, who):
     assert any("INSERT INTO bundle_ratings" in s for s, _ in db.sql) and db.commits == 1
 
 
+def _report(db, dev_id, bid=None):
+    from agentvault_registry.routers import bundles as B
+    return B.report_bundle(bundle_id=bid or str(uuid.uuid4()), body=B.ReportRequest(reason_code="spam", comment=None),
+                           current_developer=SimpleNamespace(id=dev_id), db=db)
+
+
+ORG = "0b6f3c8e-2f0a-4c57-9d2e-6a1f4b8c9d10"
+
+
+def _org_bundle_db(member):
+    def answer(sql, p):
+        if "SELECT source_dev_id" in sql:
+            return _R(row=(OWNER, "org", False, False, ORG))
+        return _R(scalar=member) if "organization_members" in sql else _R()
+    return RecordingDB(answer)
+
+
+# 90-NF: a report asks what a rating asks
+@pytest.mark.parametrize("row,who", [
+    ((OWNER, "private", False, False, None), STRANGER),
+    ((OWNER, "public", False, True, None), STRANGER),
+    ((OWNER, "public", True, True, None), OWNER),
+    (None, STRANGER),
+])
+def test_a_bundle_the_caller_cannot_read_cannot_be_reported(monkeypatch, row, who):
+    from agentvault_registry.routers import bundles as B
+    emitted = []
+    monkeypatch.setattr(B, "_emit_bundle", lambda *a, **k: emitted.append(a))
+    db = _bundle_db(row)
+    assert _status(_report(db, who)) == 404
+    assert not any("INSERT INTO bundle_reports" in s for s, _ in db.sql) and db.commits == 0 and emitted == []
+
+
+def test_an_organizations_bundle_is_reported_by_its_member_and_not_by_a_stranger(monkeypatch):
+    from agentvault_registry.routers import bundles as B
+    monkeypatch.setattr(B, "_emit_bundle", lambda *a, **k: None)
+    stranger = _org_bundle_db(False)
+    assert _status(_report(stranger, STRANGER)) == 404 and stranger.commits == 0
+    member = _org_bundle_db(True)
+    assert asyncio.run(_report(member, STRANGER)) == {"ok": True, "queued": True} and member.commits == 1
+
+
+def test_a_report_of_a_malformed_id_is_not_found_before_any_sql():
+    db = _bundle_db(None)
+    assert _status(_report(db, STRANGER, bid="not-a-uuid")) == 404 and db.sql == []
+
+
+def test_control_a_public_bundle_is_reported(monkeypatch):
+    from agentvault_registry.routers import bundles as B
+    monkeypatch.setattr(B, "_emit_bundle", lambda *a, **k: None)
+    db = _bundle_db((OWNER, "public", False, False, None))
+    assert asyncio.run(_report(db, STRANGER)) == {"ok": True, "queued": True}
+    assert any("INSERT INTO bundle_reports" in s for s, _ in db.sql) and db.commits == 1
+
+
 # ── the Guild deliverable ────────────────────────────────────────────────────────────────────────────────────────────
 
 ORDER = {"id": "o1", "poster_did": "did:p", "worker_did": "did:w", "status": "submitted",

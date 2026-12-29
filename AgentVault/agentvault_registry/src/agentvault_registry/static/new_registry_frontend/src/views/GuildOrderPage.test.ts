@@ -3,8 +3,8 @@
  * Per state (open, awarded, submitted, settled, disputed): the order and its spec, the bids, the hand-in, the verification, escrow and settlement, its room, its history;
  * the doors are the ones services/guildActions offers (the one brain the board and the phone use).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ route: null as any, auth: null as any, guild: {} as Record<string, any> }))
 
@@ -15,11 +15,14 @@ vi.mock('vue-router', async () => {
 })
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => h.auth }))
 vi.mock('@/stores/ui', () => ({ useUIStore: () => ({ showSuccess: vi.fn(), showError: vi.fn() }) }))
+vi.mock('@/services/api/chat', () => ({ chatApi: { listConversations: vi.fn(async () => ({ conversations: [] })) } }))
 vi.mock('@/services/api/guild', () => ({
   guildApi: new Proxy({}, { get: (_t, k: string) => (h.guild[k] ??= vi.fn().mockResolvedValue({})) }),
 }))
 
 import GuildOrderPage from './GuildOrderPage.vue'
+
+enableAutoUnmount(afterEach)   // an answer that comes after its test finds no page to draw
 
 const POSTER = 'did:theprotocol:eu.theprotocol.cloud:poster'
 const WORKER = 'did:theprotocol:eu.theprotocol.cloud:worker'
@@ -44,7 +47,7 @@ describe('the order page by state', () => {
     expect(w.get('[data-testid="gop-title"]').text()).toContain('Ship it')
     expect(w.get('[data-testid="gop-spec"]').text()).toContain('what done is')
     expect(w.get('[data-testid="gop-bids"]').text()).toContain('4')
-    expect(w.find('[data-testid="gop-award-7"]').exists()).toBe(true)
+    expect(w.find('[data-testid="bss-choose-7"]').exists()).toBe(true)
     expect(w.get('[data-testid="gop-money"]').attributes('data-outcome')).toBe('held')
     expect(w.find('[data-testid="gop-cancel"]').exists()).toBe(true)
     expect(w.get('[data-testid="gop-handin"]').attributes('data-state')).toBe('none')
@@ -54,6 +57,7 @@ describe('the order page by state', () => {
     const w = await page({ order: { ...base, status: 'open' }, bids: [{ id: 7, bidder_did: WORKER, price: '4', status: 'open', created_at: '' }], events: [], names: {} }, null)
     expect(w.find('[data-testid="gop-bids"]').exists()).toBe(true)
     expect(w.find('[data-testid="gop-award-7"]').exists()).toBe(false)
+    expect(w.find('[data-testid="bss-choose-7"]').exists()).toBe(false)
     expect(w.find('[data-testid="gop-cancel"]').exists()).toBe(false)
   })
 
@@ -62,6 +66,7 @@ describe('the order page by state', () => {
     expect(w.get('[data-testid="gop-awarded-bid"]').text()).toContain('4')
     expect(w.find('[data-testid="gop-submit-text"]').exists()).toBe(true)
     expect(w.find('[data-testid="gop-award-7"]').exists()).toBe(false)
+    expect(w.find('[data-testid="bss-choose-7"]').exists()).toBe(false)
   })
 
   it('SUBMITTED, as the poster: the hand-in and the verification doors', async () => {
@@ -111,7 +116,8 @@ describe('the order page by state', () => {
   it('the doors act through the guild API and read the order again', async () => {
     const w = await page({ order: { ...base, status: 'open' }, bids: [{ id: 7, bidder_did: WORKER, price: '4', status: 'open', created_at: '' }], events: [], names: {} }, POSTER)
     h.guild.award = vi.fn(async () => ({}))
-    await w.get('[data-testid="gop-award-7"]').trigger('click')
+    await w.get('[data-testid="bss-choose-7"]').trigger('click')
+    await w.get('[data-testid="bss-give"]').trigger('click')
     await flushPromises()
     expect(h.guild.award).toHaveBeenCalledWith('gwo_1', 7)
     expect(h.guild.detail.mock.calls.length).toBeGreaterThanOrEqual(2)
@@ -155,7 +161,7 @@ describe('what a settled order says it was settled by (finding 1)', () => {
 
 describe('Reject asks why first, and the poster chooses the stars (finding 2)', () => {
   beforeEach(() => { h.guild = {}; h.route.params = { id: 'gwo_1' } })
-  const submitted = { order: { ...base, status: 'submitted', worker_did: WORKER, deliverable: { text: 'done' } }, bids: [], events: [ev(1, 'posted'), ev(3, 'submitted')], names: {} }
+  const submitted = { order: { ...base, status: 'submitted', worker_did: WORKER, deliverable: { text: 'done' }, delivery_no: 2 }, bids: [], events: [ev(1, 'posted'), ev(3, 'submitted')], names: {} }
 
   it('one click on Reject files NOTHING (RED before: it filed a dispute with an empty reason and five stars)', async () => {
     const w = await page(submitted, POSTER)
@@ -173,7 +179,7 @@ describe('Reject asks why first, and the poster chooses the stars (finding 2)', 
     expect(w.get('[data-testid="gop-reject-send"]').attributes('disabled')).toBeUndefined()
     await w.get('[data-testid="gop-reject-send"]').trigger('click')
     await flushPromises()
-    expect(h.guild.verify).toHaveBeenCalledWith('gwo_1', false, 2, 'The tests are missing')
+    expect(h.guild.verify).toHaveBeenCalledWith('gwo_1', false, 2, 'The tests are missing', 2)
   })
 
   it('Back closes the reason and files nothing; accepting uses the chosen stars too', async () => {
@@ -184,8 +190,42 @@ describe('Reject asks why first, and the poster chooses the stars (finding 2)', 
     expect(h.guild.verify).toBeUndefined()
     await w.get('[data-testid="gop-star-4"]').trigger('click')
     await w.get('[data-testid="gop-accept"]').trigger('click')
+    expect(w.get('[data-testid="gop-question"]').text()).toContain('with 4 stars?')
+    expect(h.guild.verify).toBeUndefined()
+    await w.get('[data-testid="gop-ask-yes"]').trigger('click')
     await flushPromises()
-    expect(h.guild.verify).toHaveBeenCalledWith('gwo_1', true, 4, undefined)
+    expect(h.guild.verify).toHaveBeenCalledWith('gwo_1', true, 4, undefined, 2)
+  })
+})
+
+describe('90-GD: no star set for anybody, and one question before an act', () => {
+  beforeEach(() => { h.guild = {}; h.route.params = { id: 'gwo_1' } })
+  const submitted = { order: { ...base, status: 'submitted', worker_did: WORKER, deliverable: { text: 'done' } }, bids: [], events: [ev(1, 'posted'), ev(3, 'submitted')], names: { [WORKER]: 'Harbor Clerk' } }
+
+  it('no star is preselected; an accept without one says what stars are for, then asks and pays unrated', async () => {
+    const w = await page(submitted, POSTER)
+    expect(w.findAll('.acp-star.on')).toHaveLength(0)
+    await w.get('[data-testid="gop-accept"]').trigger('click')
+    expect(w.get('[data-testid="gop-stars-why"]').text()).toContain('Harbor Clerk')
+    expect(w.find('[data-testid="gop-ask"]').exists()).toBe(false)
+    await w.get('[data-testid="gop-accept"]').trigger('click')
+    expect(w.get('[data-testid="gop-question"]').text()).toBe('Pay 10 ECU to Harbor Clerk without a rating?')
+    await w.get('[data-testid="gop-ask-back"]').trigger('click')
+    expect(h.guild.verify).toBeUndefined()
+    await w.get('[data-testid="gop-accept"]').trigger('click')
+    await w.get('[data-testid="gop-ask-yes"]').trigger('click')
+    await flushPromises()
+    expect(h.guild.verify).toHaveBeenCalledWith('gwo_1', true, undefined, undefined, undefined)
+  })
+
+  it('taking the task back asks first', async () => {
+    const w = await page({ order: { ...base, status: 'open' }, bids: [], events: [ev(1, 'posted')], names: {} }, POSTER)
+    await w.get('[data-testid="gop-cancel"]').trigger('click')
+    expect(h.guild.cancel).toBeUndefined()
+    expect(w.get('[data-testid="gop-question"]').text()).toBe('Take the task back? 10 ECU come back to you.')
+    await w.get('[data-testid="gop-ask-yes"]').trigger('click')
+    await flushPromises()
+    expect(h.guild.cancel).toHaveBeenCalledWith('gwo_1')
   })
 })
 

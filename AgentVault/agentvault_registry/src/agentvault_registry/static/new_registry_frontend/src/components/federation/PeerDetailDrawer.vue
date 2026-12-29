@@ -662,8 +662,8 @@ const DRIFT_LABELS: Record<string, string> = {
   operator_revoked_license_active: 'Operator revoked — license still active',
   peer_inactive_license_active: 'Peer unreachable — direct peering INACTIVE and no chain connection',
   frame_bundle_stale: 'Frame trust bundle stale — SPIRE federation relationship or bundle missing',
-  frame_bundle_refresh_overdue: 'Frame trust bundle refresh OVERDUE — bundle older than 5 days',
-  frame_bundle_refresh_critical: 'Frame trust bundle refresh CRITICAL — bundle older than 6 days OR expires within 24h',
+  frame_bundle_refresh_overdue: 'Frame trust bundle refresh OVERDUE: the copy is older than its authority\'s life allows',
+  frame_bundle_refresh_critical: 'Frame trust bundle refresh CRITICAL: the copy is much older than that, or little of the authority\'s life is left',
   peer_url_misconfigured: 'Peer URL misconfigured — base_url likely missing the :8443 mTLS federation port',
   operator_network_topology: 'Operator Docker network drift — missing identity_network attachment',
 }

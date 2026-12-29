@@ -402,6 +402,9 @@ class Settings(BaseSettings):
     # above this amount PAUSES for a live human presence proof (Cockpit fingerprint/TOTP) in enforce;
     # in shadow it only logs "would require presence". 0 = step-up disabled (default, byte-inert).
     LIABILITY_PRESENCE_THRESHOLD_AVT: float = 0.0
+    # V0689 89-LI: with presence gating on and nobody at a desk or phone, ask anyway: the question waits a day, the person's
+    # phone rings once, and its time starts when they open it. Off: such an act is refused and nobody is asked.
+    LIABILITY_ABSENT_RING: bool = False
     LIABILITY_ISSUE_ORG_ADMIN_ONLY: bool = False   # decision #2: self-service default; registries may restrict
 
     # Where the INSTALLED Pocket PWA lives. Push deep links must point at the origin the app was

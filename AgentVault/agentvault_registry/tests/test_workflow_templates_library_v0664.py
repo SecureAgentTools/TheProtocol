@@ -55,6 +55,7 @@ class FakeStore:
         self.templates, self.versions, self.purchases, self.uses = {}, {}, {}, []
         self.legs, self.paid_keys, self.events, self.workflows, self.attestations = [], {}, [], {}, {}
         self.fail_payout_once, self.decline, self.lose_deposit_answer_once = False, False, False
+        self.keys_forgotten, self.lose_payout_answer = False, ""   # 90-HS: a day later no key dedupes; a leg that lands unheard
         self.clock = T0
         self.bond_mode, self.bonded, self.bond_asks = "off", set(), []   # the reputation bond gate, site template_publish
         self.enf_mode, self.enforced, self.enf_asks = "off", set(), []    # the suspension gate (enforcement_propagation)
@@ -134,7 +135,7 @@ class FakeStore:
 
     def _leg(self, kind, did, amount, ref):
         """As the TEG's durable key: a replay with the same amount moves nothing, another amount is refused (409)."""
-        if ref in self.paid_keys:
+        if ref in self.paid_keys and not self.keys_forgotten:
             if self.paid_keys[ref] != Decimal(str(amount)):
                 raise RuntimeError(f"409: the key {ref} was used with another amount")
             return
@@ -158,6 +159,13 @@ class FakeStore:
             self.fail_payout_once = False
             raise RuntimeError("the ledger dropped the connection")
         self._leg("payout", did, amount, ref)
+        if self.lose_payout_answer and ref.endswith(self.lose_payout_answer):
+            self.lose_payout_answer = ""
+            raise RuntimeError("the payout's answer was lost")
+
+    async def sent_before(self, due):
+        """As DbStore's: the legs the ledger's rows show, here the legs recorded."""
+        return {ref for ref in due if any(leg[3] == ref for leg in self.legs)}
 
     def taken_and_paid(self, ref_prefix):
         took = sum(l[2] for l in self.legs if l[0] == "deposit" and l[3].startswith(ref_prefix))
@@ -476,6 +484,37 @@ def test_an_unconfirmed_deposit_is_502_and_the_retry_finishes_at_the_recorded_pr
     run(lib(s).purchase(agent(BUYER), tid))
     assert s.legs == [("deposit", BUYER, Decimal("10"), f"wtpl:{tid}:{BUYER}:in"),
                       ("payout", OWNER, Decimal("10"), f"wtpl:{tid}:{BUYER}:out")]
+
+
+def test_a_repeat_after_the_key_is_forgotten_sends_no_leg_the_ledger_shows():
+    """90-HS: the deposit landed unheard, then the payout to the author did; each retry comes after the ledger forgot the keys.
+    RED before: every retry sent the deposit and the payouts again."""
+    s = FakeStore()
+    parent = make(s, by=PARENT_AUTHOR, slug="parent")
+    fork = run(lib(s).fork(agent(OWNER), parent, {"slug": "my-fork"}))["template_id"]
+    run(lib(s).publish(agent(OWNER), fork, 1))
+    run(lib(s).patch(agent(OWNER), fork, {"visibility": "public", "pricing_model": "purchase", "price": "10"}))
+    s.keys_forgotten, s.lose_deposit_answer_once = True, True
+    refused(lib(s).purchase(agent(BUYER), fork), 502, "deposit_unconfirmed")
+    s.lose_payout_answer = ":out"
+    with pytest.raises(RuntimeError):
+        run(lib(s).purchase(agent(BUYER), fork))
+    assert run(lib(s).purchase(agent(BUYER), fork))["ok"] is True
+    assert [(leg[0], leg[2], leg[3].rsplit(":", 1)[1]) for leg in s.legs] == [
+        ("deposit", Decimal("10"), "in"), ("payout", Decimal("8"), "out"), ("payout", Decimal("2"), "up")]
+
+
+def test_where_the_rows_show_nothing_a_repeats_refusal_ends_the_purchase():
+    s = FakeStore()
+    tid = make(s, pricing="purchase", price="10")
+
+    async def silent(did, amount, ref):
+        raise wt.PaymentDeclined("no answer", status=502)
+    real, s.deposit = s.deposit, silent
+    refused(lib(s).purchase(agent(BUYER), tid), 502, "deposit_unconfirmed")    # nothing moved, and nobody knows it
+    s.deposit, s.decline = real, True
+    refused(lib(s).purchase(agent(BUYER), tid), 402, "payment_declined")
+    assert s.legs == [] and not s.purchases
 
 
 def test_a_clean_decline_records_nothing_and_a_later_purchase_pays_the_price_then():

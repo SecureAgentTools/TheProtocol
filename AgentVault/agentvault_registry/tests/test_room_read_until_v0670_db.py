@@ -95,6 +95,7 @@ def _app(mk, base, caller, member):
 
 @pytest.fixture
 async def two(monkeypatch, tmp_path):
+    cs._LOCAL_RL.clear()      # no Redis here: the in-process counts (the strangers' daily limit among them) start at none
     base = create_async_engine(URL)
     async with base.begin() as conn:
         for schema in ("host", "home"):
@@ -110,6 +111,10 @@ async def two(monkeypatch, tmp_path):
             await conn.execute(text("ALTER TABLE organizations ADD COLUMN chat_enabled boolean NOT NULL DEFAULT true"))
             await conn.execute(text("ALTER TABLE organizations ADD COLUMN chat_open_policy varchar(32) DEFAULT 'owner_admin'"))
             await conn.execute(text(ATTACHMENTS_DDL))       # a table only migration 0161 creates
+            # a person's contact rule (migration 0160): an invitation reads it (V0690 90-RM)
+            await conn.execute(text("ALTER TABLE developers ADD COLUMN contact_policy varchar(16) NOT NULL DEFAULT 'open', "
+                                    "ADD COLUMN contact_price numeric(24,8), ADD COLUMN contact_currency varchar(12), "
+                                    "ADD COLUMN contact_purse_did varchar(255), ADD COLUMN genesis jsonb"))
         engines[schema], makers[schema] = eng, async_sessionmaker(eng, expire_on_commit=False)
     host_mk, home_mk = makers["host"], makers["home"]
 

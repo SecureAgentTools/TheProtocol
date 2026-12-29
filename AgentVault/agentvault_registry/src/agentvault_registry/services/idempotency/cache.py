@@ -640,6 +640,59 @@ def _beat_key(ck: str) -> str:
     return f"{ck}:beat"
 
 
+# 90-HS: the record of one send, brought to how the send ended, if it is still the one that was read
+_SENT_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  if ARGV[2] == '' then redis.call('DEL', KEYS[1], KEYS[2])
+  else redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]); redis.call('DEL', KEYS[2]) end
+  return 1
+end
+return 0
+"""
+
+
+def _stopped_send_error(send: dict) -> dict:
+    """What a request that stopped with its send out would have kept (90-HS): not known, and the send that may be made again."""
+    local = send.get("rail") == "local"      # V0690 90-HL: a payment inside this registry
+    return {"status_code": 503, "repeat": send, "detail": (
+        f"{'Transfer' if local else 'Cross-registry transfer'} service unavailable {_OUTCOME_UNKNOWN}: the request that sent it "
+        f"stopped before its answer ({'transaction_id' if local else 'transfer_id'}={send.get('transfer_id')}). "
+        f"Do not send it again another way.")}
+
+
+async def settle_sent(*, scope: str, cache_key: Optional[str], slot: str, body_hash: str, transfer_id: str,
+                      answer: Optional[dict]) -> None:
+    """90-HS: the record a send left under its key, brought to how the send ended: `answer` (the success it would have given, which a later
+    press reads), or, when nothing moved (answer None), the key given back. Only a record of THIS send: the kept error that names it, or the
+    claim of a request that stopped without an answer. A claim that still runs is left to its request. Never raises: a record that cannot be
+    written stays as it is."""
+    try:
+        redis = await _redis()
+    except Exception:  # noqa: BLE001
+        redis = None
+    if redis is not None and cache_key:
+        try:
+            payload = "" if answer is None else json.dumps({"body_hash": body_hash, "response": answer}, default=str)
+            raw = await redis.get(cache_key)
+            if raw is None:
+                if answer is not None:       # the record ran out: the success is kept anew, so that a reader never finds "nothing"
+                    await redis.set(cache_key, payload, nx=True, ex=IDEMPOTENCY_TTL_SECONDS)
+            else:
+                rec = json.loads(raw)
+                send = _repeat_of(rec.get("error"))
+                if rec.get("pending") and await redis.exists(_beat_key(cache_key)):
+                    return                   # a request under the key runs now: its answer is the key's
+                mine = (send is not None and send.get("transfer_id") == transfer_id) or (
+                    bool(rec.get("pending") and rec.get("kept")) and rec.get("body_hash") == body_hash)
+                if not mine:
+                    return                   # another send's record, or an answer: it stays
+                await redis.eval(_SENT_LUA, 2, cache_key, _beat_key(cache_key), raw, payload, IDEMPOTENCY_TTL_SECONDS)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[idempotency] the record of a send on scope={scope!r} could not be brought up to date: {type(e).__name__}: {e}")
+    await _durable("sent", lambda d: d.settle_sent(scope, slot, body_hash, transfer_id, answer, IDEMPOTENCY_TTL_SECONDS,
+                                                   DURABLE_CLAIM_RUNNING_S))
+
+
 def kept_claim_message(idempotency_key: str) -> str:
     """A kept claim whose request is still running. "is claimed on this endpoint" and "in progress" stay in the text: the
     payout lane reads a 422 carrying either as an earlier send still claimed (services/payout_outcome._CLAIMED)."""
@@ -724,6 +777,14 @@ class IdempotentAttempt:
 
     def mark_dispatched(self) -> None:
         self.dispatched = True
+
+    def kept_under(self) -> Optional[dict]:
+        """90-HS: where this request's answer is kept, for the row of a send that is out (services/open_transfers), or None when no key
+        is held. What ends such a send later finds the record there (settle_sent)."""
+        if self._claim is None:
+            return None
+        return {"key_scope": self.scope, "key_slot": _durable_key(self.key, self.principal),
+                "key_cache": _cache_key(self.scope, self.key, self.principal), "key_hash": _record_hash(self.principal, self.body)}
 
     @contextlib.asynccontextmanager
     async def alive(self):
@@ -919,6 +980,10 @@ async def begin_attempt(scope: str, idempotency_key: Optional[str], body: dict, 
     token = secrets.token_hex(8)
     claim = json.dumps({"body_hash": bh, "pending": True, "kept": True, "owner": token})
 
+    async def _hold_copy():     # after each takeover of an earlier send: what this request settles or gives back reaches the copy too
+        await _durable("take_over", lambda d: d.take_over(scope, _durable_key(idempotency_key, principal), bh, token,
+                                                          IDEMPOTENCY_TTL_SECONDS))
+
     async def _claim_it():
         """True: this request holds the key (in Redis, and in the durable copy when it can be written). False: another
         request holds it in Redis. A dict: Redis had no record of the key but the durable copy kept an earlier
@@ -953,6 +1018,7 @@ async def begin_attempt(scope: str, idempotency_key: Optional[str], body: dict, 
         if rec.get("state") == "error" and rec.get("body_hash") == bh and _repeat_of(rec.get("payload")) is not None:
             a._claim, a._token = claim, token
             a.earlier, a.repeat = rec["payload"], _repeat_of(rec["payload"])
+            await _hold_copy()
             return True
         await _give_back()
         return rec
@@ -1022,10 +1088,28 @@ async def begin_attempt(scope: str, idempotency_key: Optional[str], body: dict, 
             if won:
                 a._claim, a._token = claim, token
                 a.earlier, a.repeat = err, send
+                await _hold_copy()
                 return a
             continue   # another request took it: read what is there now
         if cached.get("kept") and not running:
-            raise HTTPException(status_code=409, detail=ended_without_answer_message(idempotency_key))
+            # 90-HS: the request stopped with a send out: the list of those names it, and this press takes it over as it takes a kept
+            # "not known" over, so that it asks about the same transfer instead of saying that nobody can
+            from ..open_transfers import send_under_key
+            send = await send_under_key(a.scope, _durable_key(idempotency_key, principal), bh)
+            if send is None or _repeat_of({"repeat": send}) is None:
+                raise HTTPException(status_code=409, detail=ended_without_answer_message(idempotency_key))
+            try:
+                won = await redis.eval(_REPEAT_LUA, 2, ck, bk, raw, claim, IDEMPOTENCY_TTL_SECONDS, token,
+                                       IDEMPOTENCY_BEAT_TTL_SECONDS)
+            except Exception as e:  # noqa: BLE001, the record stays as it is
+                logger.warning(f"[idempotency] could not take over key {idempotency_key!r}: {e}")
+                raise HTTPException(status_code=409, detail=ended_without_answer_message(idempotency_key))
+            if won:
+                a._claim, a._token = claim, token
+                a.earlier, a.repeat = _stopped_send_error(send), send
+                await _hold_copy()
+                return a
+            continue
         if time.monotonic() >= deadline:
             if cached.get("kept"):
                 raise HTTPException(status_code=422, detail=kept_claim_message(idempotency_key))

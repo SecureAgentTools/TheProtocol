@@ -719,7 +719,11 @@ class CrossTEGTransfer(Base):
         nullable=False
     )
     currency = Column(String(10), default="TEG", nullable=False)
-    
+
+    # 90-HS: on the paid side, the verified identity of the ledger that prepared the transfer (source_teg_id is only what the
+    # request's body says). Only that ledger may later end the record for good. None on the paying side and on older records.
+    source_identity = Column(String(255), nullable=True)
+
     # Status tracking
     status = Column(
         SQLEnum(CrossTEGTransferStatus),

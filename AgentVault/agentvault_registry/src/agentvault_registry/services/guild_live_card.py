@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import chat_live_cards as lc
 from . import chat_service as cs
+from . import hand_again
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +171,7 @@ def standing(order: Dict[str, Any], events: List[Dict[str, Any]], *, bids: int, 
     # an organization's order stands on its treasury; who acts for it is the agent that posted it
     asker = (posted or {}).get("actor_did") or poster
     acts: Optional[Tuple[str, str]] = None
-    deadline = back_at = hold = dispute = ended = decision = None
+    deadline = back_at = hold = dispute = ended = decision = again = again_delivery = None
 
     steps: Dict[str, str] = {}
     for step, kinds in (("posted", ("posted",)), ("awarded", ("awarded",)), ("submitted", ("submitted",)), ("paid", ("settled",))):
@@ -188,8 +189,14 @@ def standing(order: Dict[str, Any], events: List[Dict[str, Any]], *, bids: int, 
         deadline = _iso(due)
         if due and not order.get("dispute_id"):                 # a filed dispute holds the order: it never lapses
             back_at = (due + dt.timedelta(days=lapse)).isoformat()
+    elif status == "submitted" and hand_again.is_open(order.get("again_until"), now):
+        acts = (worker, "hand_in")          # 90-HA: a failed test leaves the order with its worker
+        deadline = _iso(order.get("again_until"))
+        again = {"until": deadline, "then": asker}      # once that time is over, the one who looks at it
     elif status == "submitted":
         acts = (asker, "check")
+        if int(order.get("delivery_no") or 1) > 1:
+            again_delivery = int(order["delivery_no"])
     elif status == "resolved":
         acts = (asker, "pay_out")
         if order.get("resolved_worker_amt") is not None:
@@ -233,6 +240,7 @@ def standing(order: Dict[str, Any], events: List[Dict[str, Any]], *, bids: int, 
         ended = {"as": "expired", "at": _iso((done or {}).get("at")), "to_worker": None, "to_poster": bounty}
 
     return {"acts": {"did": acts[0], "what": acts[1]} if acts and acts[0] else None, "deadline": deadline, "back_at": back_at,
+            "again": again, "again_delivery": again_delivery,
             "hold": hold, "dispute": dispute, "ended": ended, "decision": decision, "steps": steps}
 
 
@@ -260,9 +268,10 @@ def compose(o: Dict[str, Any], events: List[Dict[str, Any]], *, bids: int, names
 async def render(db: AsyncSession, order_id: str) -> Optional[Dict[str, Any]]:
     """The order as its card shows it now, and where the card lives; None when the order names no room."""
     o = (await db.execute(sa_text(
-        "SELECT id, poster_did, title, bounty, currency, status, worker_did, model_usage, acceptance_kind, acceptance_state, "
-        "deadline, dispute_id, cross_root, announce_conversation_id, announce_message_id FROM guild_work_orders WHERE id = :o")
-        .columns(deadline=DateTime(timezone=True)), {"o": order_id})).mappings().first()
+        "SELECT id, poster_did, title, bounty, currency, status, worker_did, posted_bounty, model_usage, acceptance_kind, acceptance_state, "
+        "deadline, dispute_id, cross_root, announce_conversation_id, announce_message_id, delivery_no, again_until "
+        "FROM guild_work_orders WHERE id = :o")
+        .columns(deadline=DateTime(timezone=True), again_until=DateTime(timezone=True)), {"o": order_id})).mappings().first()
     if not o or not o["announce_conversation_id"]:
         return None
     events = [dict(r) for r in (await db.execute(sa_text(

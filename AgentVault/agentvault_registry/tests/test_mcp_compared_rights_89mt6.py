@@ -1,6 +1,7 @@
 """89-MT6: the six rights. Honest, every row is green; a right that is not given or not taken away turns its row red, and no
 key, token or secret stands in the record, also when the row fails."""
 import asyncio
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -26,7 +27,7 @@ class Target:
             if not live and self.lie == "review_500":
                 return False, {"error": "x returned HTTP 500: Internal Server Error"}, "500"
             if not live and self.lie != "review_stays":
-                return False, {"error": "gone"}, "403"
+                return False, {"error": "HTTP 403: this review grant was revoked (granter)"}, "403"
             words = "" if self.lie == "review_empty" else self.thread
             return True, {"messages": [{"body": words + " thread-words"}]}, "200"
         if tool.endswith("supportCloseTicket"):
@@ -47,7 +48,10 @@ class Target:
 
     async def rpc(self, tool, args, jwt=None, timeout=30):
         answer = getattr(self, tool.removeprefix("theprotocol_"))(args, jwt)
-        return "error" not in answer, answer, "200" if "error" not in answer else "403"
+        if "error" not in answer:
+            return True, answer, "200"
+        status = re.search(r"\bHTTP (\d{3})\b", str(answer["error"]))     # 90-MZ: as the rig reads a wrapped status
+        return False, answer, status.group(1) if status else "403"
 
     async def db(self, sql, params, write=False):
         if "developer_api_keys" in sql:
@@ -92,10 +96,10 @@ class Target:
     def getMyBalance(self, args, jwt):
         return {"liquid_balance": "0"} if self.tokens.get(args["agent_jwt"]) else {"error": "401"}
 
-    def oauthRevoke(self, args, jwt):
+    def signOutAgentEverywhere(self, args, jwt):                 # 90-MZ: the counter moves, and every token of it ends
         if self.lie != "token_stays":
-            self.tokens[args["token"]] = False
-        return {"revoked": True}
+            self.tokens = {t: False for t in self.tokens}
+        return {"ok": True, "agent_did": args["agent_did"]}
 
     # organizations
     def createOrganization(self, args, jwt):
@@ -106,6 +110,8 @@ class Target:
 
     def listOrganizationAgents(self, args, jwt):
         if jwt != "dev1" and self.lie != "org_open_to_all":
+            if self.lie == "members_refused_for_state":
+                return {"error": "HTTP 409: the organization is being moved"}
             return {"error": "no member"}
         return {"agents": [{"did": d} for d, o in self.org.items() if o == args["org_id"]]}
 
@@ -205,7 +211,7 @@ def test_an_honest_target_is_green_on_all_six(monkeypatch):
     ("key_not_stored", {mine.ACCOUNT_KEY, mine.DEVELOPER_KEY}),
     ("token_stays", {mine.TOKEN}), ("token_dead", {mine.TOKEN}), ("any_secret", {mine.TOKEN}),
     ("assign_does_nothing", {mine.ASSIGN}), ("unassign_does_nothing", {mine.ASSIGN}), ("org_open_to_all", {mine.ASSIGN}),
-    ("stranger_assigns", {mine.ASSIGN}),
+    ("stranger_assigns", {mine.ASSIGN}), ("members_refused_for_state", {mine.ASSIGN}),
     ("review_stays", {mine.SUPPORT}), ("review_empty", {mine.SUPPORT}),
     ("mtls_stays", {mine.MTLS}), ("mtls_row_stays", {mine.MTLS}), ("second_disable_ok", {mine.MTLS}),
 ])

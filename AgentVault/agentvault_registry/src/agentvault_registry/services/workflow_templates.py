@@ -829,6 +829,7 @@ class Library:
         buyer = a["did"]
         row = await self.s.purchase_row(tid, buyer)
         taken = None      # 89-LH: what the gate took for the record written here
+        first = False       # whether this request wrote the record: only then is its deposit the first under the key
         if row is None:
             await self._see(a, t)
             if t["pricing_model"] != "purchase":
@@ -852,6 +853,7 @@ class Library:
                 "template_id": tid, "buyer_did": buyer, "price": price, "share": share,
                 "currency": t.get("price_currency"), "author_did": t["owner_agent_did"],
                 "parent_did": parent["owner_agent_did"] if share > 0 else None, "at": self.s.now()})
+            first = ours is not False
             if ours is False:     # 89-LH: a concurrent first attempt wrote the record, and its gate counted the purchase
                 await spend_taken.give_back(taken)
                 taken = None
@@ -864,22 +866,29 @@ class Library:
             return {"ok": True, "already": "purchased"}
         # from here the record decides every amount and payee: what the first attempt deposited is what a retry pays
         price, share = _money(row["price"]), _money(row.get("share")) or Decimal(0)
-        try:
-            await self.s.deposit(buyer, price, f"wtpl:{tid}:{buyer}:in")
-        except PaymentDeclined as e:
-            if e.nothing_moved:
-                await self.s.withdraw_pending_purchase(tid, buyer)
-                await spend_taken.give_back(taken)
-                raise LibraryRefusal(402, "payment_declined", f"the purchase was declined ({e}): nothing moved") from None
-            raise LibraryRefusal(502, "deposit_unconfirmed", f"the ledger did not confirm the deposit ({e}): the purchase "
-                                                             f"is recorded at {price} and a retry finishes it, the "
-                                                             f"deposit moving once") from None
-        # V0682 82-FH (D4b): what the buyer set aside is paid out only while no hold on the buyer's funds stands
-        # (services/funds_hold); a hold leaves the purchase recorded with its deposit, and a retry after it finishes it
-        await self.s.payout_gate(buyer, row["author_did"])
-        await self.s.payout(row["author_did"], price - share, f"wtpl:{tid}:{buyer}:out")
-        if share > 0:
-            await self.s.payout(row["parent_did"], share, f"wtpl:{tid}:{buyer}:up")
+        into, out, up = (f"wtpl:{tid}:{buyer}:{leg}" for leg in ("in", "out", "up"))
+        # 90-HS: a repeat sends no leg the ledger already shows: a key is forgotten after 24 hours, the ledger's rows are not
+        sent = set() if first else await self.s.sent_before(
+            {ref: amount for ref, amount in ((into, price), (out, price - share), (up, share)) if amount > 0})
+        if not sent:
+            try:
+                await self.s.deposit(buyer, price, into)
+            except PaymentDeclined as e:
+                if e.nothing_moved:     # and nothing lay under the reference before: the purchase is over
+                    await self.s.withdraw_pending_purchase(tid, buyer)
+                    await spend_taken.give_back(taken)
+                    raise LibraryRefusal(402, "payment_declined", f"the purchase was declined ({e}): nothing moved") from None
+                raise LibraryRefusal(502, "deposit_unconfirmed", f"the ledger did not confirm the deposit ({e}): the purchase "
+                                                                 f"is recorded at {price} and a retry finishes it, the "
+                                                                 f"deposit moving once") from None
+        pays = [(did, amount, ref) for did, amount, ref in ((row["author_did"], price - share, out), (row.get("parent_did"), share, up))
+                if ref not in sent and (ref == out or amount > 0)]
+        if pays:
+            # V0682 82-FH (D4b): what the buyer set aside is paid out only while no hold on the buyer's funds stands
+            # (services/funds_hold); a hold leaves the purchase recorded with its deposit, and a retry after it finishes it
+            await self.s.payout_gate(buyer, row["author_did"])
+            for did, amount, ref in pays:
+                await self.s.payout(did, amount, ref)
         if await self.s.finish_purchase(row, self.s.now()):
             await self.s.emit("WorkflowTemplatePurchased", tid, {"buyer": buyer, "price": str(price)})
             logger.info("[WTPL] %s bought by %s for %s (parent share %s)", tid, buyer, price, share)
@@ -1212,6 +1221,15 @@ class DbStore:
     async def payout(self, did: str, amount: Decimal, ref: str) -> None:
         from . import escrow
         await escrow.escrow_payout(self.db, did, amount, ref, reason="contract_settle")
+
+    async def sent_before(self, due: Dict[str, Decimal]) -> set:
+        """escrow.sent_before for a purchase's legs, its refusals as the library's."""
+        from fastapi import HTTPException
+        from . import escrow
+        try:
+            return await escrow.sent_before(self.db, due)
+        except HTTPException as e:
+            raise LibraryRefusal(e.status_code, "ledger_unread" if e.status_code == 503 else "ledger_amount", str(e.detail)) from None
 
     async def payout_gate(self, payer: str, payee: str) -> None:
         """services/funds_hold.payout_wait for the buyer's deposit paid out (D4b): a hold placed in enforce on the buyer's

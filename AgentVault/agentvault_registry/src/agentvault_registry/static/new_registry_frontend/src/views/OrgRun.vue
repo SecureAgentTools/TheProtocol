@@ -32,7 +32,7 @@
         <ul class="orun-steps">
           <li v-for="s in g.steps" :key="s.key" class="orun-step" :data-testid="`orun-step-${s.key}`">
             <div class="orun-line">
-              <strong>{{ s.role }}</strong> <span class="orun-mute">{{ s.key }} · {{ fmt(s.budget, 4) }} {{ view.currency }}</span>
+              <strong>{{ s.role }}</strong> <span class="orun-mute">{{ s.key }} · {{ fmt(s.awarded_amount ?? s.budget, 4) }} {{ view.currency }}</span>
               <RouterLink v-if="s.order_id" :to="{ name: 'guild-order', params: { id: s.order_id } }" class="orun-link" :data-testid="`orun-order-${s.key}`">
                 {{ tp('orgRun.order', 'order {status}', { status: s.order_status || '' }) }}</RouterLink>
             </div>

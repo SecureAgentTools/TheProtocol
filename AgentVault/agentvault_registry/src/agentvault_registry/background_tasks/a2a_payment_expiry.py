@@ -156,6 +156,16 @@ async def _settlement_outcome(token_id: str, token_hash: str, scope: str,
     # the token waits for the next sweep when it cannot
     # the settlement key carries a digest only the token's parties can derive: a record kept before records were the
     # caller's (D6-777) is read as it was written (unscoped_reads)
+    # 90-HS: while the send is out (services/open_transfers) nobody may call the payment failed: the sweep of those ends it and
+    # writes the answer under the key, which is read here afterwards
+    from ..services import open_transfers
+    from ..services.idempotency.cache import _durable_key
+    try:
+        if await open_transfers.any_under_keys(scope, [_durable_key(key, caller) for caller in callers]):
+            return "wait", None
+    except Exception as e:  # noqa: BLE001  a list that cannot be read is no answer: the next round
+        logger.warning("[A2APay] whether the send of %s is still out could not be read: %s", token_id, type(e).__name__)
+        return "wait", None
     state, rec = await stored_answer(key, scopes=(scope,), callers=callers, unscoped_reads=True, bodies=bodies)
     if state in ("none", "unknown"):
         durable_state, durable_rec = await _durable_record(key, scope, callers, bodies)

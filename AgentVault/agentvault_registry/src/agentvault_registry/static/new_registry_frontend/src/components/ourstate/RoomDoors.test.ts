@@ -7,8 +7,8 @@ import { mount, flushPromises } from '@vue/test-utils'
  * operators decide. A ?join= link fills the address in and waits for the press: a link never joins anyone on its own.
  * BASE (V0657's cut): the component does not exist.
  */
-const m = vi.hoisted(() => ({ create: vi.fn(), join: vi.fn() }))
-vi.mock('@/services/api/chat', () => ({ chatApi: { createRoom: m.create, joinRoom: m.join } }))
+const m = vi.hoisted(() => ({ create: vi.fn(), join: vi.fn(), look: vi.fn(), byLink: vi.fn() }))
+vi.mock('@/services/api/chat', () => ({ chatApi: { createRoom: m.create, joinRoom: m.join, lookRoomLink: m.look, joinByRoomLink: m.byLink } }))
 
 import RoomDoors from './RoomDoors.vue'
 
@@ -97,5 +97,22 @@ describe('the room doors', () => {
     await flushPromises()
     expect(w.find('[data-testid="room-door-error"]').text()).toContain('removed you for good')
     expect(w.emitted('opened')).toBeUndefined()
+  })
+
+  it('a pasted link shows what it opens and waits for the press (V0690 90-RM)', async () => {
+    m.look.mockReset().mockResolvedValue({ title: 'Night shift', topic: null, owner: 'ana', members: 2, in_room: false })
+    m.byLink.mockReset().mockResolvedValue({ conversation_id: 'copy7' })
+    const secret = 'S'.repeat(32)
+    const w = mount(RoomDoors, { props: { token: 't' } })
+    await w.find('[data-testid="room-join-door"]').trigger('click')
+    await w.find('[data-testid="room-address-in"]').setValue(`https://b.example/ui#/ourchat?roomlink=${secret}&host=https%3A%2F%2Fa.example`)
+    expect((w.find('[data-testid="room-join-go"]').element as HTMLButtonElement).disabled).toBe(false)
+    await w.find('[data-testid="room-join-form"]').trigger('submit')
+    await flushPromises()
+    expect(m.join).not.toHaveBeenCalled()
+    expect(m.look).toHaveBeenCalledWith('t', secret, 'https://a.example')
+    await w.find('[data-testid="room-link-join"]').trigger('click')
+    await flushPromises()
+    expect(w.emitted('opened')?.[0]).toEqual(['copy7'])
   })
 })

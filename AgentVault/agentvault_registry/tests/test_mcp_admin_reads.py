@@ -372,3 +372,61 @@ def test_a_listed_event_is_looked_for_in_its_aggregate(tool):
     assert BY_TOOL[tool].compare(listed, None, found) is None
     missing = asyncio.run(BY_TOOL[tool].lookup(Store(held[:1]), listed))
     assert "not in the event store" in BY_TOOL[tool].compare(listed, None, missing)
+
+
+# ── the treasury rows read again while the treasury moves (V0689's pair proof) ──────────────────────────────────────────
+
+
+class Books:
+    """A ledger and an event store whose treasury figures are scripted by the number of reads so far: `ledger(n)` and
+    `store(n)`. A busy pair moves the treasury under every read, and the event store follows a few reads late."""
+
+    def __init__(self, ledger, store):
+        self.ledger, self.store, self.n = ledger, store, 0
+
+    async def rpc(self, tool, args, jwt=None, timeout=30):
+        self.n += 1
+        name = tool[len("theprotocol_"):]
+        if name == "getPublicRegistryConfig":
+            return True, {"environment": "sandbox"}, "200"
+        held = {T + "@teg-layer": str(self.store(self.n))}
+        listing = {"agents": [{"agent_did": d, "liquid_balance": v} for d, v in held.items()], "total_agents": len(held),
+                   "total_liquid": sum(float(v) for v in held.values())}
+        if name == "adminRequest" and args["endpoint"] == reads.TREASURY_ROUTE:
+            return True, {"status_code": 200, "response": {"treasury": {"treasury_did": T, "balance": str(self.ledger(self.n))}}}, "200"
+        if name == "adminRequest" and args["endpoint"] == reads.BALANCES_ROUTE:
+            return True, {"status_code": 200, "response": listing}, "200"
+        if name == "getEventStoreBalances":
+            return True, listing, "200"
+        if name == "getTreasuryAggregate":
+            return True, {"supply_audit": {"delta": 0}, "treasury": {"balance": str(self.ledger(self.n)), "treasury_did": T}}, "200"
+        return True, {}, "200"
+
+    def bag(self):
+        return SimpleNamespace(developer_jwt="j", rpc_admin=self.rpc, target_db=None)
+
+
+def _treasury_rows(books, monkeypatch):
+    monkeypatch.setattr(reads, "SETTLE_PAUSE_S", 0, raising=False)
+    table = (BY_TOOL["getEventStoreBalances"], BY_TOOL["getTreasuryAggregate"])
+    out = run(books, table)
+    return {tool: row(out, tool) for tool in ("getEventStoreBalances", "getTreasuryAggregate")}
+
+
+def test_a_treasury_that_moves_under_every_read_is_not_measured(monkeypatch):
+    got = _treasury_rows(Books(ledger=lambda n: 1000 + n, store=lambda n: 1000 + n - 7), monkeypatch)
+    for tool, r in got.items():
+        assert r["healthy"] is False and "NOT MEASURED" in (r.get("skip_reason") or ""), (tool, r)
+        assert "no still moment" in r["skip_reason"], (tool, r)
+
+
+def test_an_event_store_that_catches_up_while_the_treasury_stands_still_is_green(monkeypatch):
+    got = _treasury_rows(Books(ledger=lambda n: 1000, store=lambda n: 990 if n < 6 else 1000), monkeypatch)
+    assert {tool: r["healthy"] for tool, r in got.items()} == {"getEventStoreBalances": True, "getTreasuryAggregate": True}, got
+
+
+def test_an_event_store_that_disagrees_with_a_still_treasury_is_red(monkeypatch):
+    got = _treasury_rows(Books(ledger=lambda n: 1000, store=lambda n: 990), monkeypatch)
+    for tool, r in got.items():
+        assert r["healthy"] is False and "BUG-FIND" in (r.get("fail_reason") or ""), (tool, r)
+        assert "990" in r["fail_reason"], (tool, r)

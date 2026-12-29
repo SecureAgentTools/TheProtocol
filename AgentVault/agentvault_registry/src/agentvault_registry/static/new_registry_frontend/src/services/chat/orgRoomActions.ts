@@ -192,6 +192,17 @@ export function systemRowText(body: string, card: any):
       if (value === 'anyone') return mk('ruleAnyone', '{by} opened the room to anyone', { by })
       return mk('rule', '{by} changed who may join the room', { by })
     case 'title': return mk('title', '{by} renamed the room to {value}', { by, value })
+    // V0690 90-RM: who may invite, the room in the search, and the hand-over of a room, worded as the server words them
+    case 'invite_rule': return value === 'members'
+      ? mk('inviteRuleMembers', '{by} let every member invite', { by })
+      : mk('inviteRuleOperators', '{by} let only the owner and moderators invite', { by })
+    case 'listed': return value === 'on'
+      ? mk('listedOn', '{by} let others find this room in the search', { by })
+      : mk('listedOff', '{by} took this room out of the search', { by })
+    case 'offer_owner': return mk('offerOwner', '{by} offered the room to {target}', { by, target })
+    case 'withdraw_offer': return mk('withdrawOffer', '{by} took back the offer of the room', { by })
+    case 'take_offer': return mk('takeOffer', '{by} is now the owner of the room', { by })
+    case 'refuse_offer': return mk('refuseOffer', '{by} did not take the room over', { by })
     case 'archive': return mk('archive', '{by} archived the room', { by })
     case 'unarchive': return mk('unarchive', '{by} reopened the room', { by })
     case 'join': return mk('join', '{target} joined the room', { target })

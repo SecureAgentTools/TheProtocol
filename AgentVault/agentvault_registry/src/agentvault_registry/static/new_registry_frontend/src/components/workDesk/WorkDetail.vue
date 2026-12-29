@@ -54,6 +54,9 @@
     <p v-if="contractError" class="wdp-error" role="alert" data-testid="wdp-contract-error">{{ contractError }}</p>
     <p v-if="loading" class="wdp-mute" role="status">{{ t('guildDesk.detail.reading', 'Reading the work') }}</p>
 
+    <!-- V0690 90-GD: the order's own acts, where the work is chosen; after one the order, its contract and the list are read again -->
+    <OrderActs v-if="orderRaw" :key="item.order_id || ''" class="wdp-sec" :read="orderRaw" :name-of="nameOf" @acted="afterAct" @stale="readOrderAgain" />
+
     <section v-if="contract?.milestones?.length" class="wdp-sec" data-testid="wdp-milestones" data-tour="wdp-milestones">
       <h3 class="wdp-k">{{ t('guildDesk.detail.milestones', 'Milestones') }}</h3>
       <ol class="wdp-list">
@@ -129,9 +132,12 @@ import { fmt } from '@/services/cockpit/num'
 import { useAuthStore } from '@/stores/auth'
 import ReplicaContractDoor from '@/components/contracts/ReplicaContractDoor.vue'
 import RelayedHandIn from '@/components/guild/RelayedHandIn.vue'
+import OrderActs from '@/components/workDesk/OrderActs.vue'
 import { matchesForReplica, type RelayedWork } from '@/services/guild/relayedWork'
+import { isConflict } from '@/services/api/refusal'
 
 const props = defineProps<{ item: WorkItem }>()
+const emit = defineEmits<{ (e: 'acted'): void }>()
 const { t, tp } = useI18n()
 
 const sections = ref<OrderSections | null>(null)
@@ -167,6 +173,25 @@ async function load() {
   if (mine === seq) loading.value = false
 }
 watch(() => props.item?.key, () => { void load() }, { immediate: true })
+
+/** After an act: the order is read again in place (the pane does not blank), then its contract, then the desk's list. */
+async function readOrderAgain(): Promise<boolean> {
+  const mine = seq, oid = props.item.order_id
+  if (oid) {
+    try {
+      const r: any = await guildApi.detail(oid)
+      if (mine !== seq) return false
+      orderRaw.value = r
+      names.value = { ...names.value, ...(r?.names || {}) }
+      sections.value = orderSections(r, null)
+    } catch (e) { if (mine === seq) orderError.value = sentenceOf(e, t('guildDesk.detail.orderError', 'The order could not be read.')) }
+  }
+  await readAgain()
+  return true
+}
+async function afterAct() {
+  if (await readOrderAgain()) emit('acted')
+}
 
 /** A party's name: the row's parties first, then the read's names; never its DID. */
 function nameOf(did: string | null | undefined): string {
@@ -268,12 +293,18 @@ async function act(seq: number, step: () => Promise<unknown>) {
     confirming[seq] = false; rejecting[seq] = false; reasons[seq] = ''
   } catch (e: any) {
     actError[seq] = sentenceOf(e, t('guildDesk.w3.actError', 'That did not go through; try again.'))
+    if (isConflict(e)) {
+      confirming[seq] = false; rejecting[seq] = false        // an open question would act on what was not looked at; the reason stays typed
+      try { contract.value = await contractsV2Api.get(cid) } catch { /* the pane keeps what it had */ }
+    }
   } finally {
     busy.value = false
   }
 }
-const release = (seq: number) => act(seq, () => contractsV2Api.releaseMilestone(props.item.contract_id as string, seq))
-const reject = (seq: number) => act(seq, () => contractsV2Api.rejectMilestone(props.item.contract_id as string, seq, (reasons[seq] || '').trim()))
+// 90-HA: both name the delivery that was looked at, so a newer one is never paid or rejected unseen
+const shownDelivery = (seq: number): number | undefined => (contract.value as any)?.milestones?.find((m: any) => m.seq === seq)?.delivery
+const release = (seq: number) => act(seq, () => contractsV2Api.releaseMilestone(props.item.contract_id as string, seq, undefined, shownDelivery(seq)))
+const reject = (seq: number) => act(seq, () => contractsV2Api.rejectMilestone(props.item.contract_id as string, seq, (reasons[seq] || '').trim(), shownDelivery(seq)))
 
 // V0688 88-TD part 2: a replica is this registry's signed copy of a contract another registry holds. Its provider acts through the Bridge's door, as the acting agent:
 // an open offer names no one yet (the acting agent binds), accepted work names the provider, who must be the agent acting.

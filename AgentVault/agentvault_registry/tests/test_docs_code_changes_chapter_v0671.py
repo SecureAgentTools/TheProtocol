@@ -58,7 +58,8 @@ def test_the_chapter_says_the_eight_steps_in_order():
 
 def test_the_chapter_says_who_may_take_part_and_who_decides():
     t = _flat(_text())
-    for words in ("One registry governs code: EU", "every write answers 403", "A member proposes, reviews and votes", "developer passport",
+    # 90-DT: the chapter names the setting that says which registry governs, never a network's live value
+    for words in ("One registry governs code", "CODE_CHANGES_GOVERNING_REGISTRY", "every write answers 403", "A member proposes, reviews and votes", "developer passport",
                   "never done for you", "never review their own change", "one approval is needed, two for a sensitive change",
                   "veto and the go are one account's alone", "A merge is a record and a release is a release"):
         assert words in t, words
@@ -101,6 +102,10 @@ def test_every_refusal_in_the_table_is_raised_by_the_rail_at_that_status():
     raised: dict[str, set[str]] = {}
     for m in re.finditer(r"CodeChangeRefusal\((?:503 if code == \"no_checker\" else )?(?:422 if code == \"unsigned\" else )?(\d{3}), \"([a-z_]+)\"", svc):
         raised.setdefault(m.group(2), set()).add(m.group(1))
+    # 90-DT: the repository account's refusals are the rail's too (services/repo_accounts.py, answered by routers/code_changes.py)
+    acc = (SRC / "services" / "repo_accounts.py").read_text(encoding="utf-8")
+    for m in re.finditer(r"RepoAccountRefusal\((\d{3}), \"([a-z_]+)\"", acc):
+        raised.setdefault(m.group(2), set()).add(m.group(1))
     for code, status in rows:
         want = set(status.split(" or "))
         assert code in raised, f"{code} is not a code the rail raises"
@@ -126,6 +131,9 @@ def test_every_chapter_it_links_is_a_chapter_of_the_reader():
         assert re.search(r"\{ id: '%s'," % n, reader), f"/docs/{n} is no chapter of the reader"
 
 
-def test_the_planned_thing_is_said_to_be_planned_in_its_own_sentence():
+def test_the_invariants_are_said_to_bind_nothing_in_their_own_sentence():
+    # 90-DT: the invariants are built and watched (services/opa_invariants.py) where OPA runs, and bind nothing yet
     t = _flat(_text())
-    assert re.search(r"Rego invariants[^.]*are planned, not built", t), "the policy invariants are planned, not built: say so in the same sentence"
+    assert re.search(r"Rego invariants are built and watched, not yet binding: where the registry runs OPA \(`OPA_ENABLED`", t), \
+        "the policy invariants are watched, not binding, and only where OPA runs: say so in the same sentence"
+    assert not re.search(r"Rego invariants[^.]*are planned", t)

@@ -336,8 +336,13 @@ async def attach_intro_to_conversation(db: AsyncSession, tx_ref: str, conversati
 
 async def has_existing_thread(db: AsyncSession, actor_key: str, target_key: str) -> bool:
     """Is there already a thread between these two? The `contacts` policy's
-    whole question. Any prior conversation counts, in any state: "we have
+    whole question. Any prior direct thread counts, in any state: "we have
     spoken" is not undone by a burn or by leaving.
+
+    V0690 90-RM, rooms: a room makes two people contacts only where both were in
+    it (seated, or left after being seated), never by a seat that was only
+    invited or only asked, and never a room anyone may join: finding it and
+    joining it costs nothing.
 
     ⚠ `conversation_participants` has NO `principal_key` column — the first
     draft of this query invented one, which is the never-guess-a-column class
@@ -349,7 +354,11 @@ async def has_existing_thread(db: AsyncSession, actor_key: str, target_key: str)
         SELECT 1
         FROM conversation_participants p1
         JOIN conversation_participants p2 ON p2.conversation_id = p1.conversation_id
-        WHERE CASE p1.ptype
+        JOIN conversations c ON c.id = p1.conversation_id
+        WHERE (c.kind <> 'room' OR (COALESCE(c.join_rule, '') <> 'anyone'
+                 AND (p1.state = 'active' OR (p1.state = 'left' AND COALESCE(p1.stopped_waiting, p1.role = 'invited') = FALSE))
+                 AND (p2.state = 'active' OR (p2.state = 'left' AND COALESCE(p2.stopped_waiting, p2.role = 'invited') = FALSE))))
+          AND CASE p1.ptype
                 WHEN 'developer' THEN 'dev:' || p1.developer_id
                 WHEN 'agent'     THEN 'agt:' || lower(p1.agent_did)
                 ELSE                  'rem:' || p1.remote_key END = :a

@@ -78,11 +78,32 @@ updateOrganizationTeam updatePayoutRelock updatePeerSlashConfig updatePipeline u
 updateWebhook uploadRegistryCardIcon verify2FA withdrawCodeChange withdrawOrganizationInvitation withdrawTegDispute
 """.split())
 
-# acting tools that came with V0689 after the list of 26 December (89-SO: the two sign-outs everywhere; 89-CS: four contract
-# tools): no check holds them yet, so they are not KNOWN; their rows are batch 12's (89-MT14), and each leaves here with its row
-WAITING = frozenset("""
+# acting tools that no check holds yet: each leaves here with its row. Empty since 90-MW, which gave the six that came with V0689
+# after the list of 26 December (89-SO: the two sign-outs everywhere; 89-CS: four contract tools) their rows (V0690_MW below)
+WAITING = frozenset()
+
+# V0690 90-RT's acting room tools, held since 90-MV point 1 by the room-door flows of the federation suite, which open every door
+# through them and read back what each changed (tests/test_room_doors_fed_90mv.py proves the flows against a stand-in)
+ROOM_DOORS = frozenset("openChatRoom joinChatRoom actInChatRoom chatRoomLinks changeChatMessage".split())
+KNOWN = KNOWN | ROOM_DOORS
+
+# V0690 90-MW: the six held by earned_ad_v0690_mw, each called once and read back (tests/test_mcp_v0690_mw_90mw.py)
+V0690_MW = frozenset("""
 adminSignOutAgentEverywhere signOutAgentEverywhere cancelContract createContract refuseContract rejectContractMilestone
 """.split())
+KNOWN = KNOWN | V0690_MW
+
+
+def test_the_room_tools_in_known_are_called_by_the_flows_that_hold_them():
+    from agentvault_registry.api_tests.federation_suite.tests import test_room_doors_v0690_federation as doors
+    src = pathlib.Path(doors.__file__).read_text(encoding="utf-8")
+    assert doors.DOOR == "tools"
+    assert {n for n in ROOM_DOORS if f'_tool(rig, label, "{n}"' in src} == ROOM_DOORS
+
+
+def test_the_tools_90mw_holds_are_the_ones_its_module_measures():
+    from agentvault_registry.api_tests.contracts import earned_ad_v0690_mw as mw
+    assert {t.removeprefix("theprotocol_") for t in mw.TOOLS} == V0690_MW
 
 
 def catalogue():
@@ -375,9 +396,12 @@ class Caller:
 
     async def asked(self, name, args):
         self.env.calls.append((self.jwt, name))
-        verdict, answer, change = self.env.answers.pop(0) if self.env.answers else (REFUSED, {}, None)
+        entry = self.env.answers.pop(0) if self.env.answers else (REFUSED, {}, None)
+        verdict, answer, change = entry[:3]
         if change:
             change(self.env.db)
+        if len(entry) > 3:                                   # 90-MZ: the status the refusal names
+            return verdict, answer, entry[3]
         return verdict, answer, "403" if verdict == REFUSED else ("200" if verdict == DONE else "")
 
 
@@ -530,6 +554,38 @@ def test_a_refusal_that_is_done_or_changes_something_is_a_fault(answers, moved, 
     t = _run(Target(db, answers=answers, moved=moved), REFUSE, case)
     assert len(t.faults) == 1 and said in t.faults[0], t.faults
     assert t.passes == []
+
+
+_MAY_NOT = frozenset({401, 403})
+
+
+@pytest.mark.parametrize("other, says, faulted", [
+    ((REFUSED, {"error": "HTTP 403: Only the owner may"}, None, "403"), "Only the owner may", ""),
+    ((REFUSED, {"error": "HTTP 409: already exists"}, None, "409"), "", "refused, but not for who asked (HTTP 409"),
+    ((REFUSED, {"error": "HTTP 403: Admin flag required"}, None, "403"), "Only the owner may",
+     "refused, but not for who asked (HTTP 403"),
+    ((REFUSED, {}, None, ""), "", None),
+], ids=["for who asked", "for the state", "another gate's words", "no status named"])
+def test_the_other_persons_refusal_counts_only_for_who_asked(other, says, faulted):
+    """90-MZ: a row with may_not holds the other person's refusal to those statuses and the door's words; one that names no
+    status is not measured. The wrong kind of sign-in keeps the old rule."""
+    db = {"a": {"agent": "active"}, "b": {"agent": "active"}}
+    case = A.Case(args={}, asker="O", other="P", wrong="AGENT", read=_reader(db, "a"), theirs=_reader(db, "b"),
+                  may_not=_MAY_NOT, says=says)
+    t = _run(Target(db, answers=[(REFUSED, {}, None), (REFUSED, {}, None), other, (REFUSED, {}, None, "422")]), REFUSE, case)
+    if faulted == "":
+        assert t.faults == [] and t.passes == [A.tool_of("claimTegPayouts")], (t.faults, t.skips)
+    elif faulted is None:
+        assert t.faults == [] and t.passes == [] and "named no status" in t.skips[0], t.skips
+    else:
+        assert len(t.faults) == 1 and faulted in t.faults[0] and t.passes == [], t.faults
+
+
+def test_a_row_without_may_not_keeps_the_old_rule():
+    db = {"a": {"agent": "active"}, "b": {"agent": "active"}}
+    case = A.Case(args={}, asker="O", other="P", wrong="AGENT", read=_reader(db, "a"), theirs=_reader(db, "b"))
+    t = _run(Target(db, answers=[(REFUSED, {}, None)] * 2 + [(REFUSED, {"error": "HTTP 409: x"}, None, "409")]), REFUSE, case)
+    assert t.faults == [] and t.passes == [A.tool_of("claimTegPayouts")]
 
 
 def test_what_was_not_measured_is_never_a_pass():
@@ -707,6 +763,26 @@ def test_every_flow_calls_every_tool_with_the_fields_it_requires(monkeypatch):
         assert required <= set(args), (tool, required - set(args))
 
 
+_DOORS_90MZ = {   # 90-MZ: the other person's refusal, as each route words it (read at the source, 2026-12-28)
+    "createVersion": ({401, 403}, "require ownership"), "createPipeline": ({401, 403}, "require ownership"),
+    "activateVersion": ({401, 403}, "require ownership"), "rollbackVersion": ({401, 403}, "require ownership"),
+    "createBundle": ({401, 403, 404}, "not found or not owned by you"), "forkBundle": ({401, 403, 404}, "Bundle not found"),
+    "composeBroadcast": ({401, 403}, ""),      # one reason only: the administrators' server signs in no one else
+}
+
+
+def test_each_row_holds_the_other_persons_refusal_to_its_doors_status_and_words(monkeypatch):
+    env = _Maker()
+
+    async def keep(e, row, case):
+        e.cases.append((row, case))
+    monkeypatch.setattr(A, "hold", keep)
+    for name, flow in A.FLOWS.items():
+        asyncio.run(flow(env, A.ROWS[name], dict(_A), dict(_B)))
+    held = {row.name: (set(case.may_not), case.says) for row, case in env.cases if case.may_not is not None}
+    assert held == _DOORS_90MZ, held
+
+
 # ── 89-MT13 point 3: the organization a lifecycle makes, read in its table beside its event ─────────────────────────
 
 def _org_run(lifecycle, row, developer_id="7"):
@@ -817,12 +893,14 @@ class _Registry:
 
         class _Caller:
             async def call(self, tool, args):
-                ok, answer = reg.route(A.tool_of(tool).removeprefix("theprotocol_"), args, jwt)
+                ok, answer = reg.route(A.tool_of(tool).removeprefix("theprotocol_"), args, jwt)[:2]
                 return ok, answer
 
             async def asked(self, name, args):
-                ok, answer = reg.route(A.tool_of(name).removeprefix("theprotocol_"), args, jwt)
-                return (DONE, answer, "200") if ok else (REFUSED, answer, "403")
+                got = reg.route(A.tool_of(name).removeprefix("theprotocol_"), args, jwt)
+                ok, answer = got[:2]
+                code = got[2] if len(got) > 2 else ("200" if ok else "403")    # 90-MZ: a route may name its status
+                return (DONE if ok else REFUSED), answer, code
         return _Caller()
 
     async def act(self, caller, tool, args):
@@ -885,7 +963,9 @@ class _Registry:
         if tool == "forkBundle":
             b = self.bundles.get(args["bundle_id"])
             if not b or (b["visibility"] == "private" and b["dev"] != dev and "forks_open" not in self.broken):
-                return True, {"success": False, "errors": ["Bundle not found"], "produced_agents": []}
+                if "fork_answers_200" in self.broken:      # the route before V0690 (plan 5b number 18)
+                    return True, {"success": False, "errors": ["Bundle not found"], "produced_agents": []}, "200"
+                return False, {"detail": "Bundle not found"}, "404"
             child = self._id("bundle")
             did = self._agent("copy", dev)
             self.bundles[child] = {"name": args.get("new_name"), "kind": "snapshot", "dev": dev, "visibility": "private",
@@ -947,6 +1027,7 @@ def test_each_new_flow_holds_the_registry_as_its_routes_are_written_and_leaves_n
     ("restoreFromUpload", "nameless", "does not hold what was asked in name"),
     ("forkBundle", "no_lineage", "the rows grew from 0 to 0, where it names 1 new"),
     ("forkBundle", "forks_open", "the other person acted on the asker's thing"),
+    ("forkBundle", "fork_answers_200", "refused, but not for who asked (HTTP 200"),
     ("composeBroadcast", "mails", "does not hold what was asked in email"),
     ("composeBroadcast", "anyone_composes", "the other person acted on the asker's thing"),
     ("verifyPayment", "not_consumed", "does not hold what was asked in consumed, status"),

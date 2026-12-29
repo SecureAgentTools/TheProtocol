@@ -247,6 +247,11 @@ CATALOG: Tuple[NotificationType, ...] = (
        default_enabled={"inapp": True, "push_desktop": True}, coalesce_window_s=60, desc_key="notifCatalog.a2a_payment_authorized.desc"),
     _t("a2a.payment_expired", "money", "info",
        default_enabled={"inapp": True}, coalesce_window_s=600),
+    # 90-HS: a send whose answer was lost has ended: it arrived, or nothing was sent and it can be sent again
+    _t("money.send_arrived", "money", "info",
+       default_enabled={"inapp": True}, desc_key="notifCatalog.money_send_arrived.desc"),
+    _t("money.send_not_sent", "money", "warning",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}, desc_key="notifCatalog.money_send_not_sent.desc"),
     _t("bond.released", "money", "info",
        default_enabled={"inapp": True, "push_desktop": True}),
 

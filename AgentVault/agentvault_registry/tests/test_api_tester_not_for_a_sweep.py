@@ -64,6 +64,7 @@ POST /admin/evals/suites/{suite_id}/tasks
 POST /liability/webauthn/register
 POST /auth/push-login/{approval_id}/approve
 POST /auth/push-login/{approval_id}/approve-direct
+POST /auth/push-login/{approval_id}/deny-direct
 POST /phone/sessions
 POST /phone/sessions/{sid}/act"""
 
@@ -79,7 +80,7 @@ def test_red_each_row_left_a_runner_gap_names_what_it_would_do():
         assert kind in ("moves_money", "frame_control", "suite_launch", "for_a_person"), (m, p, kind)
         assert "not a call a sweep makes" in why and "runner gap" not in why, (m, p, why)
         kinds[kind] = kinds.get(kind, 0) + 1
-    assert kinds == {"moves_money": 12, "frame_control": 9, "suite_launch": 5, "for_a_person": 20}, kinds
+    assert kinds == {"moves_money": 12, "frame_control": 9, "suite_launch": 5, "for_a_person": 21}, kinds
 
 
 def test_red_a_concrete_path_matches_its_route():

@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Security
 
 from .. import models, security
 from ..es_ssl_helper import get_httpx_verify
+from ..services.federation_licence import local_trust_domain
 from ..core import unread
 
 
@@ -85,24 +86,6 @@ def _result_to_teg_map(result: List[Dict[str, Any]]) -> Dict[str, float]:
     return out
 
 
-def _result_to_teg_job_map(result: List[Dict[str, Any]]) -> Dict[str, str]:
-    """Build a {teg_id: job_label} index from a Prom result. Used as the
-    authoritative disambiguator when a TEG's `TEG_ID` is generic enough to
-    collide with another (e.g. Frame B's literal `teg-layer`). The Prom
-    `job` label is unambiguous per scrape target.
-    Last-write-wins is acceptable — within one cycle, every TEG has exactly
-    one job label.
-    """
-    out: Dict[str, str] = {}
-    for series in result:
-        labels = series.get("metric", {})
-        teg_id = labels.get("teg_id")
-        job = labels.get("job")
-        if teg_id and job:
-            out[teg_id] = job
-    return out
-
-
 async def _build_status() -> Dict[str, Any]:
     """Build the full /status response by querying Prometheus."""
     async with httpx.AsyncClient(timeout=5.0, verify=get_httpx_verify()) as client:
@@ -128,16 +111,6 @@ async def _build_status() -> Dict[str, Any]:
     e_map = unread.when_read(errors, _result_to_teg_map)
     p_map = unread.when_read(pending, _result_to_teg_map)
 
-    # Build a single (teg_id → job) index across ALL series so we can
-    # disambiguate teg_ids whose literal value would otherwise collide
-    # (e.g. Frame B's TEG_ID=`teg-layer` historically matches Frame A's
-    # legacy `teg-layer` alias). Job labels are unambiguous per scrape
-    # target and stable across rebuilds.
-    job_map: Dict[str, str] = {}
-    for series_list in (cycles, aborted, resumed, errors, pending):
-        for tid, job in _result_to_teg_job_map(series_list or []).items():
-            job_map.setdefault(tid, job)
-
     maps = (c_map, a_map, r_map, e_map, p_map)
     # Union of TEG IDs observed across any series. Sorted below for stable UI order.
     teg_ids = unread.keys_of(*maps)
@@ -148,7 +121,7 @@ async def _build_status() -> Dict[str, Any]:
             errors_24h = unread.total(e_map, lambda k: k == teg_id)
             per_op.append({
                 "teg_id": teg_id,
-                "op_slug": _teg_id_to_op_slug(teg_id, job=job_map.get(teg_id)),
+                "op_slug": _teg_id_to_op_slug(teg_id),
                 "cycles_24h": unread.total(c_map, lambda k: k == teg_id),
                 "aborted_24h": unread.total(a_map, lambda k: k == teg_id),
                 "resumed_24h": unread.total(r_map, lambda k: k == teg_id),
@@ -172,59 +145,20 @@ async def _build_status() -> Dict[str, Any]:
     }, prometheus=[cycles, aborted, resumed, errors, pending])
 
 
-def _teg_id_to_op_slug(teg_id: str, *, job: Optional[str] = None) -> str:
-    """Best-effort mapping of teg_id → human-friendly op_slug.
-
-    Frame-aware: when `job` is supplied (always available on Prometheus-
-    sourced responses; absent on EventStore-sourced events), it's used as
-    the authoritative disambiguator first. The Prom `job` label is
-    derived from the scrape target name (e.g. `frame-b-teg`, `op-tokyo-teg`),
-    which is unambiguous even when two frames share the same generic
-    `TEG_ID` value (Frame B's `teg-layer` collides with Frame A's
-    legacy alias).
-
-    Resolution order:
-      1. job=='frame-b-teg' → 'frame-b'
-      2. teg_id starts with 'teg-layer-op-' → cloud-op slug
-      3. teg_id exactly 'teg-layer' (no suffix) → 'frame-b' (Frame B's
-         current generic ID; the only TEG that uses this literal value)
-      4. teg_id contains 'frame-b' / 'frame_b' → 'frame-b'
-      5. teg_id in {'teg-layer-a', 'teg_layer_a'} → 'mainframe-a'
-      6. teg_id starts with 'teg-layer-test' → sandbox slug
-      7. fallback: pass through
-
-    Generic enough to extend to additional frames if they ever ship — add
-    the new frame's scrape-job name to step 1.
+def _teg_id_to_op_slug(teg_id: str) -> str:
+    """The name a ledger goes by on this page. What is read here is this registry's own ledger (its own metrics and events), and every
+    network's ledger starts with the id "teg-layer": such a one is named by this registry's trust domain. An id of its own keeps
+    its own name; the operators' ids lose their "teg-" or "teg-layer-" in front.
     """
-    # 1. Job-based fast path: unambiguous when Prom is the data source.
-    if job:
-        jl = job.lower()
-        if jl == "frame-b-teg":
-            return "frame-b"
-
     if not teg_id:
         return ""
     lower = teg_id.lower()
-    # 2a. Cloud-op pattern (`teg-layer-op-tokyo` → `op-tokyo`).
+    if lower == "teg-layer":
+        return local_trust_domain()
     if lower.startswith("teg-layer-op-"):
         return lower[len("teg-layer-"):]
-    # 2b. Current cloud-op pattern (`teg-op-tokyo` → `op-tokyo`). The
-    # registry-side TEG_ID env was originally `teg-layer-op-{city}` but
-    # the cloud_provisioner today writes `teg-op-{city}`. Handle both.
     if lower.startswith("teg-op-"):
         return lower[len("teg-"):]
-    # 3. Frame B's current literal TEG_ID. Distinct from Frame A's legacy
-    # `teg-layer-a`. If a future deployment ever reuses this literal for
-    # another frame, the job-label fast path above (step 1) catches it.
-    if lower == "teg-layer":
-        return "frame-b"
-    # 4. Any other frame-b-tagged identifier.
-    if "frame-b" in lower or "frame_b" in lower:
-        return "frame-b"
-    # 5. Frame A mainframe.
-    if lower in ("teg-layer-a", "teg_layer_a"):
-        return "mainframe-a"
-    # 6. Sandbox.
     if lower.startswith("teg-layer-test"):
         return lower[len("teg-layer-"):]
     return teg_id
@@ -298,7 +232,7 @@ async def status_endpoint(
 
 @router.get("/events")
 async def events_endpoint(
-    op: Optional[str] = Query(None, description="Filter by op_slug (e.g. op-paris, mainframe-a)"),
+    op: Optional[str] = Query(None, description="Filter by op_slug: a registry's trust domain, or an operator's name such as op-amsterdam"),
     action: Optional[str] = Query(
         None,
         description="Filter by action: aborted | resumed | error",

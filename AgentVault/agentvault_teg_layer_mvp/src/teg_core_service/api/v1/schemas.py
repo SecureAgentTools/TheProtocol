@@ -47,6 +47,15 @@ class TokenTransferRequest(BaseModel):
                     "If provided, TEG uses this value instead of reading system_config. "
                     "TEG deducts fee from sender and credits the configured fee_collection_address."
     )
+    transaction_id: Optional[str] = Field(None, max_length=64, description="V0690 90-HL: the caller's own canonical uuid. The move "
+                                                                          "is booked under it; a repeat is answered from the row.")
+
+    @field_validator('transaction_id')
+    def validate_transaction_id(cls, v):
+        if v is not None:
+            from ...core.move_ids import canonical
+            canonical(v)
+        return v
 
     @field_validator('amount')
     def validate_amount(cls, v):
@@ -83,11 +92,40 @@ class TokenTransferResponse(BaseModel):
     new_sender_balance: Decimal = Field(..., description="Sender's balance after transfer")
     timestamp: datetime = Field(..., description="Transaction timestamp")
     attached_message: Optional[str] = Field(None, description="Message attached to the transfer")
+    replayed: Optional[bool] = Field(None, description="V0690 90-HL: true when this answers a move made before under its id")
     
     class Config:
         json_encoders = {
             Decimal: lambda v: str(v)
         }
+
+
+class TransferOutcomeRequest(BaseModel):
+    """V0690 90-HL: what became of a move sent under the caller's own id (server-to-server, admin-only)."""
+    transaction_id: str = Field(..., max_length=64, description="The id the move was sent under, a canonical uuid")
+    sender_agent_id: str = Field(..., description="Sender agent DID")
+    receiver_agent_id: str = Field(..., description="Receiver agent DID")
+    amount: Decimal = Field(..., gt=0, description="Amount of the move")
+    fee_amount: Optional[Decimal] = Field(None, ge=0, description="Fee of the move; compared when named")
+    close: bool = Field(False, description="Close an id with no move, so that nothing moves under it afterwards")
+
+    @field_validator('transaction_id')
+    def validate_transaction_id(cls, v):
+        from ...core.move_ids import canonical
+        return canonical(v)
+
+
+class TransferOutcomeResponse(BaseModel):
+    """`outcome`: moved, never, open, other_move, or none (only when the question did not close and there is no row)."""
+    outcome: str
+    transaction_id: str
+    status: Optional[str] = None
+    sender_agent_id: Optional[str] = None
+    receiver_agent_id: Optional[str] = None
+    amount: Optional[Decimal] = None
+    fee_amount: Optional[Decimal] = None
+    timestamp: Optional[datetime] = None
+    attached_message: Optional[str] = None
 
 
 class TokenSystemTransferRequest(BaseModel):
@@ -1068,6 +1106,8 @@ class BulkTransferItem(BaseModel):
     amount: str = Field(..., description="Amount to transfer (as string for Decimal precision)")
     fee_amount: Optional[str] = Field("0", description="Pre-calculated fee amount")
     message: Optional[str] = Field(None, max_length=256, description="Optional message to attach")
+    transaction_id: Optional[str] = Field(None, max_length=64, description="V0690 90-HL: the caller's own canonical uuid. The move "
+                                                                          "is booked under it; a repeat is answered from the row.")
 
 
 class BulkTransferRequest(BaseModel):
@@ -1088,6 +1128,7 @@ class BulkTransferResult(BaseModel):
     fee_amount: Optional[str] = Field(None, description="Fee charged (as string)")
     new_sender_balance: Optional[str] = Field(None, description="Sender balance after debit")
     timestamp: Optional[str] = Field(None, description="Commit timestamp (ISO 8601)")
+    replayed: Optional[bool] = Field(None, description="V0690 90-HL: true when this answers a move made before under its id")
     attached_message: Optional[str] = Field(None, description="Per-transfer message (echoed)")
 
 

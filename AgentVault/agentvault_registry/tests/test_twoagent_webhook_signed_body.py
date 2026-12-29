@@ -49,6 +49,10 @@ class _Db:
     async def commit(self):
         return None
 
+    async def execute(self, *args, **kwargs):
+        # 90-ER: a chat delivery asks whether its line was erased on the way; this registry holds no such line
+        return types.SimpleNamespace(first=lambda: None)
+
 
 def _deliver(data):
     svc = ws.WebhookService()

@@ -12,7 +12,7 @@ import logging
 from typing import Any, Dict, List, Literal, Optional
 
 import json
-from fastapi import APIRouter, Depends, HTTPException, Security, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Security, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +23,9 @@ from agentvault_registry.core.frame_currency import frame_currency
 from agentvault_registry.services.peer_identity import card_currency
 from agentvault_registry.database import get_db
 from agentvault_registry.services.admin_audit import log_ironkey_action
-from agentvault_registry.security import get_current_agent, get_current_developer, require_admin_flag, admin_credential
+from agentvault_registry.security import (admin_credential, get_current_agent, get_current_developer, require_admin_flag,
+                                          verify_agent_token)
+from agentvault_registry.services import what_may_i
 from agentvault_registry.agent_authz import (
     ROLE_PERMISSIONS, ALL_PERMISSIONS, BASE_PERMISSIONS, DEV_DELEGATABLE_PERMISSIONS,
     agent_rbac_mode, resolve_agent_permissions, resolve_agent_roles,
@@ -273,7 +275,9 @@ async def authz_catalog(current: models.Developer = Depends(get_current_develope
 # V0659 (c): registered before /agents/{did}/authz (FastAPI matches in registration order: "me" would be read as a DID)
 @router.get("/agents/me/authz", summary="The calling agent's own roles, permissions and spend cap")
 async def get_my_authz(
+    request: Request,
     current_agent: models.Agent = Security(get_current_agent),
+    agent_info: dict = Depends(verify_agent_token),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -281,15 +285,34 @@ async def get_my_authz(
     spend cap (`max_per_tx`, `max_per_day`, the currencies and counterparties it may pay). Read-only and only the
     caller's own. TheProtocol Proxy reads it before a payment action starts: an agent without a spend cap, or with one
     above the mandate it pays under, does not pay.
+
+    It also answers what the agent may do NOW: `can_send_now` (null where a limit cannot be read; see `not_known`) with a
+    sentence (`summary`), what is used of the day and the hour and when it frees, who is asked above which amount, the
+    permits and mandates held and what is left of each, the price of a payment, and what is not possible at all. A permit
+    sent with the call (X-Capability-Token) counts. It is a reading, not a promise: two payments at once are decided
+    where they are made.
     """
     did = current_agent.did
-    return {
+    act = agent_info.get("act") if isinstance(agent_info, dict) else None
+    answer = {
         "agent_did": did,
         "mode": agent_rbac_mode(),
         "roles": await resolve_agent_roles(db, did),
         "effective_permissions": sorted(await resolve_agent_permissions(db, did)),
         "spend_policy": await _spend_policy(db, did),
     }
+    try:
+        answer.update(await what_may_i.limits_now(db, current_agent, request=request,
+                                                  act_principal=act.get("sub") if isinstance(act, dict) else None))
+    except Exception:  # noqa: BLE001  a payment client starts only on a 200: the five fields above never depend on this part
+        logger.warning("[WHAT-MAY-I] %s: what may be done now could not be worked out", did, exc_info=True)
+        answer.update(what_may_i.not_worked_out())
+        if db is not None:
+            try:
+                await db.rollback()      # a failed read may have left the transaction unusable; nothing was written
+            except Exception:  # noqa: BLE001
+                logger.debug("[WHAT-MAY-I] nothing to roll back", exc_info=True)
+    return answer
 
 
 @router.get("/agents/{did}/authz", summary="Agent roles + spend policy + effective permissions")

@@ -71,7 +71,7 @@ def _posting(monkeypatch, db, *, crash_on=()):
         row = (await db_.execute(text("SELECT order_id FROM agent_workflow_steps WHERE order_id=:o"), {"o": order_id})).first()
         exists = (await db_.execute(text("SELECT 1 FROM guild_work_orders WHERE id=:o"), {"o": order_id})).first()
         seen["step_at_post"].append((row[0] if row else None, bool(exists)))
-        if seen["n"] in crash_on:
+        if len(seen["ids"]) in crash_on:                  # the nth post, whatever id it brings
             raise _Crash()
         await db_.execute(text("INSERT INTO guild_work_orders (id, poster_did, status) VALUES (:i,:p,'open')"),
                           {"i": order_id, "p": agent.did})
@@ -112,7 +112,9 @@ async def test_W1_a_stop_between_the_claim_and_the_order_is_recovered_by_the_nex
     stranded = (await db.execute(text("SELECT order_id FROM agent_workflow_steps WHERE step_key='build'"))).scalar()
     assert stranded == "gwo_s1"                                            # claimed, never posted
     out = await W.advance(db, owner, v["id"])                              # nothing holds the posting lock now
-    assert out["posted_order_id"] == "gwo_s2" and out["steps"][0]["order_id"] == "gwo_s2"
+    # 90-GW: the same id is posted again (the post asks the ledger for that id's bounty first), never a new one
+    assert seen["ids"] == ["gwo_s1", "gwo_s1"]
+    assert out["posted_order_id"] == "gwo_s1" and out["steps"][0]["order_id"] == "gwo_s1"
     assert (await db.execute(text("SELECT count(*) FROM guild_work_orders"))).scalar() == 1
 
 

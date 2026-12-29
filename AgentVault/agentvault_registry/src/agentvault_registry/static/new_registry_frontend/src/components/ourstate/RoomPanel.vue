@@ -25,6 +25,15 @@
           {{ tp('ourstate.rooms.hostedAt', 'hosted at {host}', { host: hostName }) }}</span>
         <Icon :name="open ? 'mdi:chevron-up' : 'mdi:chevron-down'" />
       </button>
+      <!-- V0690 90-RM (C11): the room is offered to the viewer: it changes hands only on their yes -->
+      <div v-if="info.offer?.mine" class="rp-offer" data-testid="room-offer">
+        <span>{{ tp('ourstate.rooms.offer.mine', '{name} offers you this room. You would own it, and they stay as a moderator.', { name: ownerName }) }}</span>
+        <button type="button" class="rp-btn" data-testid="room-offer-yes" :disabled="busy" @click="act('take_offer')">
+          {{ t('ourstate.rooms.offer.take', 'Take it') }}</button>
+        <button type="button" class="rp-btn" data-testid="room-offer-no" :disabled="busy" @click="act('refuse_offer')">
+          {{ t('ourstate.rooms.offer.refuse', 'No, thank you') }}</button>
+        <p v-if="error && !open" class="rp-error" data-testid="room-offer-error">{{ error }}</p>
+      </div>
       <div v-if="open" class="rp-body">
         <div class="rp-addr">
           <span class="rp-label">{{ t('ourstate.rooms.address', 'Address to share') }}</span>
@@ -35,6 +44,9 @@
         <p v-if="!info.hosted_here" class="rp-note rp-hosted-note" data-testid="room-hosted-note">
           {{ tp('ourstate.rooms.hostedAt', 'hosted at {host}', { host: hostName }) }}</p>
         <p class="rp-note">{{ t('ourstate.rooms.shareHow', 'Someone on another registry pastes this address under "Join a room" in OurChat there.') }}</p>
+        <!-- V0690 90-RM (C1): invite by name, address or a link, for whoever may invite here -->
+        <RoomInvite v-if="mayInvite" ref="inviteEl" :token="token" :conversation-id="conversationId" :members="info.members"
+                    @invited="changed('invite')" />
         <!-- V0669 T15 (C4): the owner, on the host, asks every agent for an active mTLS identity, or stops asking (stopping is always possible) -->
         <!-- V0674 74-AT: where the room's files are kept, the owner's word on the host -->
         <div v-if="info.hosted_here && info.my_role === 'owner'" class="rp-mtls-ctl" data-testid="room-files-ctl">
@@ -124,6 +136,9 @@
             <option v-for="r in JOIN_RULES" :key="r" :value="r">{{ ruleWords(r) }}</option>
           </select>
         </div>
+        <!-- V0690 90-RM (C11, C12): name, topic, who may invite, shown in the search, a new owner -->
+        <RoomOwnerControls v-if="isOwnerHere && !info.archived" :token="token" :conversation-id="conversationId" :info="info"
+                           @changed="changed" />
         <ul class="rp-members" data-testid="room-members">
           <!-- V0672 72-W2: the same member as the side panel draws it (where a phone has no side panel): its face, where it is homed when
                that is another registry (a link to it there), and Message, Mention and Profile for a seated member -->
@@ -161,6 +176,10 @@
             </span>
           </li>
         </ul>
+        <!-- V0690 90-RM (C11): the room's roles and its rule "no secrets", for older rooms too -->
+        <RoomRoles v-if="info.hosted_here" :token="token" :conversation-id="conversationId" :members="seated" />
+        <RoomSecretsRule v-if="info.hosted_here || info.no_secrets" :token="token" :conversation-id="conversationId"
+                         :on="!!info.no_secrets" :may-set="isOwnerHere" @changed="changed('no_secrets')" />
         <!-- V0663: archive takes the room out of the lists and out of its owner's cap of 20 rooms, history kept and readable;
              close removes a room nobody has spoken in (a room with messages is archived instead) -->
         <p v-if="info.archived" class="rp-note" data-testid="room-archived-note">
@@ -181,7 +200,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { chatApi, type RoomAction } from '@/services/api/chat'
@@ -190,6 +209,10 @@ import { safeRoomLogo } from '@/services/chat/roomLogo'
 import { useI18n } from '@/composables/useI18n'
 import { memberCountText } from '@/services/memberCount'
 import OurStateIdentity from '@/components/ourstate/OurStateIdentity.vue'
+import RoomInvite from '@/components/ourstate/RoomInvite.vue'              // V0690 90-RM
+import RoomOwnerControls from '@/components/ourstate/RoomOwnerControls.vue'
+import RoomRoles from '@/components/ourstate/RoomRoles.vue'
+import RoomSecretsRule from '@/components/ourstate/RoomSecretsRule.vue'
 import { memberDm, memberHome, memberKind, memberMention, memberPid, memberProfile, type DmTarget } from '@/services/chat/roomMembers'
 import { safeExternalUrl } from '@/utils/safeUrl'   // V0672 72-W2 fix-up: a profile on another registry is an address that registry wrote
 import { useFrameManifest } from '@/composables/useFrameManifest'
@@ -223,6 +246,15 @@ interface RoomInfo {
   my_role: string
   member_count: number
   members: RoomMember[]
+  /** V0690 90-RM: the room's name and topic; who may invite and whether the viewer may; shown in "Find someone"; an open offer
+      of the room (to its owner and to the member it is made to); the rule "no secrets" */
+  title?: string | null
+  topic?: string | null
+  who_may_invite?: string | null
+  can_invite?: boolean
+  listed?: boolean
+  offer?: { key: string; name?: string | null; mine: boolean; until: string } | null
+  no_secrets?: boolean
 }
 
 const info = ref<RoomInfo | null>(null)
@@ -271,6 +303,23 @@ async function uploadLogo(file: File | null | undefined) {
 const confirming = ref(false)
 const rule = computed(() => info.value?.mtls_rule || null)
 const isOwnerHere = computed(() => !!info.value?.hosted_here && info.value?.my_role === 'owner')
+/* V0690 90-RM */
+const mayInvite = computed(() => !!info.value?.can_invite && !!info.value?.hosted_here && !info.value?.archived)
+const seated = computed(() => (info.value?.members || []).filter((m) => m.state === 'active'))
+const ownerName = computed(() => (info.value?.members || []).find((m) => m.role === 'owner')?.name || '')
+const inviteEl = ref<InstanceType<typeof RoomInvite> | null>(null)
+async function changed(action: string) {
+  emit('acted', action)
+  await load()
+}
+/** The composer's /invite in a room hosted here: open at the invite block. False where the viewer may not invite. */
+async function openInvite(): Promise<boolean> {
+  if (!mayInvite.value) return false
+  open.value = true
+  await nextTick()
+  inviteEl.value?.focus()
+  return true
+}
 async function turnOn() {
   await act('mtls', undefined, 'on')
   confirming.value = false
@@ -332,7 +381,7 @@ function actWords(a: string) {
 
 onMounted(load)
 watch(() => props.conversationId, load)
-defineExpose({ load })
+defineExpose({ load, openInvite })
 </script>
 
 <style scoped>
@@ -350,7 +399,11 @@ defineExpose({ load })
   .rp-hosted { display: none; }
   .rp-hosted-note { display: block; }
 }
-.rp-body { display: flex; flex-direction: column; gap: .5rem; padding: .4rem 0 .2rem; font-size: .82rem; }
+.rp-body { display: flex; flex-direction: column; gap: .5rem; padding: .4rem 0 .2rem; font-size: .82rem;
+  max-height: clamp(10rem, calc(100vh - 36rem), 36rem); max-height: clamp(10rem, calc(100dvh - 36rem), 36rem); overflow-y: auto; }   /* V0690 90-RM: the panel scrolls; the thread below it keeps its room */
+.rp-offer { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; font-size: .82rem; margin: .3rem 0; padding: .45rem .6rem;
+  border: 1px solid #c9a227; border-radius: .5rem; }
+.rp-offer .rp-error { flex-basis: 100%; }
 .rp-addr { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .rp-addr code { word-break: break-all; font-size: .76rem; }
 .rp-label { color: #8b96a5; }

@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 
 /**
  * V0652 (ab) (order gwo_dfa5e1d0ce56a8ceb0d1f61b): choice cards. A choice is one tap on one of its options in the pinned
@@ -15,6 +15,10 @@ import OurChatApprovals from './OurChatApprovals.vue'
 import OurStateCard from '@/components/ourstate/OurStateCard.vue'
 import { approveAllIds, isChoice, liveApprovalStatus } from '@/services/chat/approvals'
 import { cardView } from '@/services/chat/cards'
+
+// The panel redraws once a second. One left mounted is drawn with the stubs of whatever a later test mounted, and the real
+// StepUpConfirm then asks for a store that is not there.
+enableAutoUnmount(afterEach)
 
 const OPTS = ['Roll now', 'Wait for V0652', 'Roll the sandbox only']
 const later = () => new Date(Date.now() + 3600e3).toISOString()

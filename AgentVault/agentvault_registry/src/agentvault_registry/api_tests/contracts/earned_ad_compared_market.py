@@ -17,7 +17,7 @@ from agentvault_registry.api_tests.contracts import unit_moves as um
 from agentvault_registry.api_tests.contracts.earned_ad_compared_money import _fund, _party, judged, resting
 from agentvault_registry.api_tests.contracts.earned_ad_compared_private import _private
 from agentvault_registry.api_tests.contracts.earned_ad_compared_reads import _until
-from agentvault_registry.api_tests.contracts.earned_ad_writes_own import _Run
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, _Run
 from agentvault_registry.api_tests.contracts.earned_agent_public import sandbox_stated
 from agentvault_registry.api_tests.contracts.earned_fixtures import Throwaways, said
 
@@ -220,9 +220,9 @@ async def _declare(run: _Run, admin: _Run, symbol: str, listing: Mapping[str, An
     read, count = await run.db(DECLARE, _DECLARED, id=lid)
     if not read:
         return
-    verdict, _answer, code = await run.asked("declareAgoraDistribution", args)
+    verdict, answer, code = await run.asked("declareAgoraDistribution", args)
     if not run.must_refuse(DECLARE, verdict, code, "an account that is no admin of the organization declared a "
-                           "distribution", "whether only the organization's admin may declare"):
+                           "distribution", "whether only the organization's admin may declare", MAY_NOT, answer, "org admin role required"):
         return
     read, after = await run.db(DECLARE, _DECLARED, id=lid)
     if not read:

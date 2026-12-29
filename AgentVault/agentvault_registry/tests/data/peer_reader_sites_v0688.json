@@ -150,6 +150,13 @@
   "page": null,
   "reads": "one order of a host registry, read before a staked bid"
  },
+ "guild_network_order_read": {
+  "file": "routers/guild.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "one task of another registry with its text and test, read through this one before a bid"
+ },
  "guild_cross_registry_action": {
   "file": "routers/guild.py",
   "cls": "A1",

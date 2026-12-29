@@ -84,6 +84,9 @@ class AsyncSessionShim:
     async def rollback(self):
         self.sync.rollback()
 
+    def get_bind(self, *a, **k):              # V0690 90-RM: a row lock is taken only where the database has one
+        return self.sync.get_bind(*a, **k)
+
     async def refresh(self, obj, *a, **k):
         self.sync.refresh(obj, *a, **k)
 
@@ -101,6 +104,18 @@ def sqlite_db(*models) -> AsyncSessionShim:
     models = list(models)
     if ConversationParticipant in models and ChatRoomRole not in models:
         models.append(ChatRoomRole)       # V0678 77-L5: the mention roster reads a room's roles with its participants
+    from agentvault_registry.models import ChatBlock
+    if ConversationParticipant in models and ChatBlock not in models:
+        models.append(ChatBlock)          # V0690 90-RM: an invitation asks the invited person's blocks
+    from agentvault_registry.models import Agent, ChatMessage, Organization, OrganizationMember
+    if ChatMessage in models:             # V0690 90-CT: an agent's read asks which organization a speaker belongs to
+        models += [m for m in (Agent, Organization, OrganizationMember) if m not in models]
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine, tables=[m.__table__ for m in models])
+    from agentvault_registry.models import Developer
+    if ConversationParticipant in models and Developer in models:     # V0690 90-RM: and their contact rule (migration 0160, no model)
+        with engine.begin() as conn:
+            for ddl in ("contact_policy VARCHAR(16) NOT NULL DEFAULT 'open'", "contact_price NUMERIC(24,8)",
+                        "contact_currency VARCHAR(12)", "contact_purse_did VARCHAR(255)", "genesis JSON"):
+                conn.exec_driver_sql(f"ALTER TABLE developers ADD COLUMN {ddl}")
     return AsyncSessionShim(Session(engine, expire_on_commit=False))

@@ -4707,6 +4707,7 @@ def create_app() -> FastAPI:
         from agentvault_registry.services.guild_reputation import fold_mode as _trust_fold_mode   # V0677 77-R3
         from agentvault_registry.services import exchange_service as _exchange_service
         from agentvault_registry.routers.guild import guild_enabled as _guild_enabled
+        from agentvault_registry.routers.guild import _fee_bps as _guild_fee_bps
         from agentvault_registry.services.acceptance import mode as _acceptance_mode
         from agentvault_registry.routers.org_commission import permits_served as _org_door_permits_served   # V0677 77-H1
         from agentvault_registry.services.declared_links import enabled as _declared_links_enabled   # V0677 77-R5
@@ -4864,6 +4865,9 @@ def create_app() -> FastAPI:
             # read): the organization page shows its Compliance tab only where packs can act
             "exchange_enabled": bool(_exchange_service.EXCHANGE_ENABLED),
             "guild_enabled": _guild_enabled(),
+            # 90-GW: the Guild's share of an order posted now, in basis points (GUILD_FEE_BPS, the function the post stores on the order), so
+            # the post page says what the worker gets
+            "guild_fee_bps": _guild_fee_bps(),
             # V0677 77-A1: agreed tests on Guild orders and contract milestones (GUILD_ACCEPTANCE_MODE: off | shadow | on, the function the
             # acceptance routes and the gate read; off = the routes answer 403 and the gate reads nothing), so a console offers them only where served
             "guild_acceptance_mode": _acceptance_mode(),
@@ -5912,6 +5916,11 @@ def create_app() -> FastAPI:
                 logger.info("Starting worker: session_offline_watch (org.session_offline)")
                 asyncio.create_task(start_session_offline_watch())
 
+            # V0690 90-NF: the ledger keeps its partners in a cache without a disk; the registry tells it them again
+            from agentvault_registry.background_tasks.teg_partner_keeper import start_teg_partner_keeper
+            logger.info("Starting worker: teg_partner_keeper (the ledger's list of partners)")
+            asyncio.create_task(start_teg_partner_keeper())
+
             # THE GUILD — order reaper (deadline auto-refund / ETA flag). Gated GUILD_ENABLED.
             if os.getenv("GUILD_ENABLED", "false").lower() == "true":
                 from agentvault_registry.background_tasks.guild_order_reaper import (
@@ -6045,6 +6054,11 @@ def create_app() -> FastAPI:
         asyncio.create_task(a2a_payment_expiry_loop())
         logger.info("Started A2A payment token expiry worker")
 
+        # 90-HS: a two-phase send whose answer was lost ends by itself (services/open_transfers)
+        from agentvault_registry.background_tasks.open_transfer_sweeper import open_transfer_sweep_loop
+        asyncio.create_task(open_transfer_sweep_loop())
+        logger.info("Started the sweep of the sends that are out")
+
         # COCKPIT CARD: lapsed confirmations and sign-in approvals reach a terminal state on
         # their own, and a lapsed confirmation appends the denial that expiry-is-a-denial owes it.
         from agentvault_registry.background_tasks.liability_expiry import liability_expiry_loop
@@ -6142,6 +6156,10 @@ def create_app() -> FastAPI:
         from agentvault_registry.background_tasks.audit_retention_worker import start_audit_retention_worker
         logger.info("Starting audit-retention worker (daily cycle)")
         asyncio.create_task(start_audit_retention_worker())
+
+        # 90-ER (V0690): the room tools' rows from before the words stayed out are cleaned once (switch, default off)
+        from agentvault_registry.background_tasks.audit_words_cleanup import start_audit_words_cleanup
+        asyncio.create_task(start_audit_words_cleanup())
 
         # V0677 77-HB7: agent_requests rolled up into agent_daily_stats each whole UTC day and pruned past its retention (31 days)
         from agentvault_registry.background_tasks.agent_request_rollup import start_agent_request_rollup_worker

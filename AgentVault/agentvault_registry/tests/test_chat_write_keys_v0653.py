@@ -38,9 +38,12 @@ DEV = SimpleNamespace(id=6, name="Commander", email="c@example.test", is_active=
 DID = "did:theprotocol:eu.theprotocol.cloud:00000000-0000-4000-8000-0000000000ab"
 PAST_THE_KEY_RULE = 418   # the room lookup after decide's key rule, replaced: reaching it answers this
 
-# the write routes the MCP chat tools call (mcp/tools_agent.py: send, progress, board, mark read, respond, block)
+# the write routes the MCP chat tools call (mcp/tools_agent.py: send, progress, board, mark read, respond, block), and
+# since V0690 90-RT the person's own seat in a room: open one, join by its address, look at a link and join by it. The
+# room's acts, making and taking back a link and changing a line stay signed in or with an agent's own token.
 KEY_WRITES = {"create_conversation", "post_message", "update_card", "write_board", "read_mark", "accept_conversation",
-              "decline_conversation", "leave_conversation", "create_block", "remove_block"}
+              "decline_conversation", "leave_conversation", "create_block", "remove_block",
+              "create_room", "join_room_by_address", "look_at_room_link", "join_by_room_link"}
 
 
 class _Db:

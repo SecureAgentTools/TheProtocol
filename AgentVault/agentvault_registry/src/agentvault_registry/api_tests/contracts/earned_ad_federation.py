@@ -30,7 +30,10 @@ peer registry's federation identity, never an administrator's).
 """
 from __future__ import annotations
 
+import ipaddress
+import json
 import logging
+import re
 import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -159,6 +162,37 @@ async def _shows(bag: Any, parse: Any, outcomes: Dict[str, dict], tool: str, pid
                                           f"{st!r} afterwards, not {want!r}" + (f" ({why})" if why else ""))
 
 
+def _registered(answer: Any, pid: int, want: Dict[str, str]) -> Optional[str]:
+    """What the owner's own list of registrations (GET /federation/peers/my/registrations, every state) reads for peer `pid`
+    against what was sent, or None when it reads that."""
+    items = answer.get("items") if isinstance(answer, dict) else None
+    if not isinstance(items, list):
+        return f"getMyFederationRegistrations names no items ({sorted(answer)[:5] if isinstance(answer, dict) else answer!r})"
+    row = next((p for p in items if isinstance(p, dict) and p.get("id") == pid), None)
+    if row is None:
+        return f"its owner's registrations do not list peer {pid} ({len(items)} listed)"
+    for key, value in want.items():
+        got = row.get(key)
+        same = (str(got or "").upper() == value.upper()) if key == "status" else (str(got or "").rstrip("/") == value.rstrip("/"))
+        if not same:
+            return f"its owner's registrations read peer {pid} with {key}={got!r}, not {value!r}"
+    return None
+
+
+async def _registrations_show(rpc: Any, parse: Any, outcomes: Dict[str, dict], jwt: str, pid: int, sent: Dict[str, Any],
+                              new_desc: str) -> None:
+    """90-MX: the registration and its update, read back through the owner's own list before the approval changes the status:
+    the new peer pending with the name and address sent (createFederationPeer's row), then the new description
+    (updateFederationPeer's row)."""
+    await step(rpc, parse, "theprotocol_getMyFederationRegistrations", "3", {}, jwt, outcomes,
+               verify_against="theprotocol_createFederationPeer",
+               verify_against_check=lambda a: _registered(a, pid, {"status": "PENDING_APPROVAL", "name": sent["name"],
+                                                                   "base_url": sent["base_url"]}))
+    await step(rpc, parse, "theprotocol_getMyFederationRegistrations", "3", {}, jwt, outcomes,
+               verify_against="theprotocol_updateFederationPeer",
+               verify_against_check=lambda a: _registered(a, pid, {"description": new_desc}))
+
+
 def _fixture(tag: str) -> Dict[str, Any]:
     return {"name": f"MCP Earn Peer {tag}", "base_url": f"https://mcp-earn-{tag}.theprotocol.test",
             "description": "The MCP tester's fixture peer: a reserved host no registry dials, retired after its run.",
@@ -200,8 +234,8 @@ async def _peer_a(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], own
             effect_unmeasured(outcomes, tool, "no fixture peer of the run's own")
         return
     tag = f"{int(time.time())}-{secrets.token_hex(2)}"
-    ok, made = await step(rpc, parse, "theprotocol_createFederationPeer", "3", {"peer_data": _fixture(tag)}, jwt,
-                          outcomes)
+    sent = _fixture(tag)
+    ok, made = await step(rpc, parse, "theprotocol_createFederationPeer", "3", {"peer_data": sent}, jwt, outcomes)
     pid = made.get("id") if ok and isinstance(made, dict) else None
     if not isinstance(pid, int):
         if ok:
@@ -217,6 +251,7 @@ async def _peer_a(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], own
                          {"peer_id": str(pid), "updates": {"description": new_desc}}, jwt, outcomes)
     if ok and ans.get("description") != new_desc:
         _bug(outcomes, "theprotocol_updateFederationPeer", "the answer does not carry the new description", "3")
+    await _registrations_show(rpc, parse, outcomes, jwt, pid, sent, new_desc)
     tool = "theprotocol_approvePeerRegistry"
     ok, _ = await effect(bag, parse, tool, {"peer_id": str(pid)}, outcomes, check=_status_is("ACTIVE"))
     if ok:
@@ -398,6 +433,39 @@ async def _bundle_address(bag: Any, parse: Any, own: str, card_of: Any = None) -
                  f"({'; '.join(tried[:6])})")
 
 
+# 90-MT (point 5): the probe's own words when it could not reach the address at all (services/frame_trust_manager.py
+# probe_bundle_endpoint, through routers/frame_invitations.py as a federation admin sees them)
+_PROBE_UNREACHED = ("Timed out connecting to", "Connection failed:")
+_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _container_address(url: str) -> Optional[str]:
+    """90-MT: a network on this same host reached by its SPIRE server's container name, as the standup's federate step
+    names it (scripts/hetzner_demo/standup_federate.py invitation_bundle_url): https://<the host's first label>-spire-server:8443/.
+    A container does not reach a published port on its own host (the hairpin), so a fresh pair's public bundle address
+    times out from inside (V0689's pair, 2026-12-27: nt261227x1b...:9115). None for an IP or a name without a domain."""
+    host = (urlsplit(url).hostname or "").lower()
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        pass
+    label = host.split(".")[0]
+    if "." not in host or not _LABEL.fullmatch(label):
+        return None
+    return f"https://{label}-spire-server:8443/"
+
+
+def _words(row: Any, answer: Any) -> str:
+    """What a refused step said: its row's reason and the tool's answer, as one text."""
+    parts = [str((row or {}).get(k) or "") for k in ("fail_reason", "response_excerpt", "error")] if isinstance(row, dict) else []
+    try:
+        parts.append(json.dumps(answer, default=str) if answer else "")
+    except (TypeError, ValueError):
+        parts.append(str(answer))
+    return " ".join(p for p in parts if p)
+
+
 async def _invitation(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner: Dict[str, Any]) -> None:
     create, reject = "theprotocol_createFrameInvitation", "theprotocol_rejectFrameInvitation"
     ok, body, code = await rpc("theprotocol_getRegistryCard", {}, jwt=bag.developer_jwt, timeout=20)
@@ -409,14 +477,34 @@ async def _invitation(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict],
         return
     endpoint, which = await _bundle_address(bag, parse, own)
     tag = f"{int(time.time())}{secrets.token_hex(2)}"
-    ok, inv = await step(rpc, parse, create, "3", {
+    args = {
         "trust_domain": f"mcp-earn-{tag}.invalid", "bundle_endpoint_url": endpoint,
         "federation_endpoint_url": f"https://mcp-earn-{tag}.theprotocol.test",
         "name": f"MCP Earn Frame {tag}", "contact_email": "mcp-earn-frame@throwaway-pl.example.com",
         "initiator_nonce": secrets.token_hex(16),
-        "description": "The MCP tester's invitation: a trust domain that does not exist, rejected at once."},
-        bag.developer_jwt, outcomes)
+        "description": "The MCP tester's invitation: a trust domain that does not exist, rejected at once."}
+    ok, inv = await step(rpc, parse, create, "3", args, bag.developer_jwt, outcomes)
     row = outcomes.get(create)
+    said = _words(row, inv) if not ok else ""
+    alt = _container_address(endpoint) if "Bundle endpoint probe failed" in said and any(
+        m in said for m in _PROBE_UNREACHED) else None
+    if alt and alt != endpoint:
+        # 90-MT (point 5): the address did not answer from inside this host; the same network's SPIRE server by its container
+        # name is asked once more. Refused again, the first refusal stays the row's, and the second try is written beside it.
+        first = dict(row) if isinstance(row, dict) else None
+        ok, inv = await step(rpc, parse, create, "3", {**args, "bundle_endpoint_url": alt,
+                                                       "initiator_nonce": secrets.token_hex(16)}, bag.developer_jwt, outcomes)
+        if ok:
+            which = (f"{which}; it did not answer from inside this host ({said[:160]}), so its SPIRE server by its container "
+                     f"name, {alt}, as the standup's federate step names it")
+        else:
+            again = _words(outcomes.get(create), inv)
+            if first is not None:
+                outcomes[create] = first
+            if isinstance(outcomes.get(create), dict):
+                outcomes[create]["args_used"] = {**(outcomes[create].get("args_used") or {}),
+                                                 "bundle_address_retry": f"{alt}, refused too: {again[:200]}"}
+        row = outcomes.get(create)
     if isinstance(row, dict):
         # the row says which address was asked: a refusal of a wrong or dead address stays a refusal, and a reader of the run sees whose it was
         row["args_used"] = {**(row.get("args_used") or {}), "bundle_address_asked": which}

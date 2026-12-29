@@ -28,11 +28,16 @@ WAYS: Tuple[Way, ...] = (
     Way("send", "an agent sends units to an agent of the other registry", SEND_LEGS + SWAP_LEGS),
     Way("send_later", "the same, settled later by the event worker, with its refunds",
         ("cross-teg/lock-async", "cross-teg/credit-async", "cross-teg/credit-async-bulk", "cross-teg/reverse-async",
-         "cross-teg/refund-async")),
+         "cross-teg/refund-async"),
+        never="could not be driven: no two networks share a unit (it runs only between two frames of one unit in two trust "
+              "domains; a frame and its operator settle in two phases)"),
+    Way("send_given_back", "an administrator has the units of an unconfirmed send given back", ("cross-teg/record", "cross-teg/never")),
     Way("smart_send", "a send whose route the registry picks", SEND_LEGS + SWAP_LEGS),
     Way("a2a_payment", "an authorised payment between two agents is settled", SEND_LEGS + SWAP_LEGS),
     Way("order_payout", "a work order is verified and its worker on the other registry is paid", SEND_LEGS + SWAP_LEGS),
-    Way("order_dispute_payout", "a ruled work order is paid out as ruled", SEND_LEGS + SWAP_LEGS),
+    Way("order_dispute_payout", "a ruled work order is paid out as ruled", SEND_LEGS + SWAP_LEGS,
+        never="no route leads to it any more: a ruling pays the split in one call, and only an order of an earlier release can "
+              "stand in `resolved`, where this press starts"),
     Way("contract_milestone", "a contract's milestone is paid to a worker of the other registry", SEND_LEGS + SWAP_LEGS),
     Way("treaty_order", "a work order is paid across a treaty", SWAP_LEGS),
     Way("treaty_contract", "a contract's milestone is paid across a treaty", SWAP_LEGS),
@@ -68,6 +73,7 @@ SENDERS: Dict[Tuple[str, str], str] = {
     (_T + "core/cross_teg/client.py", "prepare_transfer"): "send",
     (_T + "core/cross_teg/client.py", "commit_transfer"): "send",
     (_T + "core/cross_teg/client.py", "abort_transfer"): "send",
+    (_T + "core/cross_teg/client.py", "refuse_transfer"): "send_given_back",      # asks whether a send will ever be credited (90-HS)
     (_R + "teg_integration.py", "_cross_registry_transfer_async"): "send_later",
     (_T + "api/cross_teg_router.py", "lock_async"): "send_later",
     (_B + "reactor_cross_frame_initiated.py", "handle_event"): "send_later",
@@ -87,6 +93,7 @@ SENDERS: Dict[Tuple[str, str], str] = {
     (_S + "cross_root_reservations.py", "credit_of_swap"): "treaty_room",
     (_S + "cross_root_reservations.py", "_tell"): "treaty_room",
     (_S + "cross_root_reservations.py", "_give_back"): "treaty_room",
+    (_S + "cross_root_reservations.py", "for_send"): "treaty_room",      # room for a plain send, before its first leg (90-HS)
     ("crud/crud_disputes.py", "_process_cross_registry_compensation"): "dispute_settlement",
     (_R + "guild.py", "_notify_home_stake"): "order_stake",
     (_R + "teg_integration.py", "_fx_cross_currency_swap"): "fx_swap",

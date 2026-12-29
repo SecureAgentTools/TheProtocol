@@ -59,6 +59,10 @@ async def world(monkeypatch):
         await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(models.Base.metadata.create_all)
         await conn.execute(text("ALTER TABLE guild_bids ADD COLUMN payee_did_hint varchar(120)"))      # a migration's column the models do not carry
+        # a person's contact rule (migration 0160): an invitation reads it (V0690 90-RM)
+        await conn.execute(text("ALTER TABLE developers ADD COLUMN contact_policy varchar(16) NOT NULL DEFAULT 'open', "
+                                "ADD COLUMN contact_price numeric(24,8), ADD COLUMN contact_currency varchar(12), "
+                                "ADD COLUMN contact_purse_did varchar(255), ADD COLUMN genesis jsonb"))
     mk = async_sessionmaker(engine, expire_on_commit=False)
     async with mk() as s:
         for i in (1, 2):

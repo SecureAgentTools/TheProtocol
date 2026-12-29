@@ -259,8 +259,9 @@ def bounds(field):
 def test_the_tool_its_schema_and_the_rest_model_name_the_same_fields():
     # BASE: room_id, currency and required_skills are in the model and nowhere in the tool
     from agentvault_registry.mcp import server
-    model = set(guild.OrderPostIn.model_fields)
+    model = set(guild.AgentOrderPostIn.model_fields)
     params = set(inspect.signature(G.guild_post_order).parameters) - {"auth"}
+    model |= {"idempotency_key"}                       # 90-GW: the route takes it as its Idempotency-Key header, the tool as an argument
     assert params == model, f"the tool's own parameters: missing {sorted(model - params)}, extra {sorted(params - model)}"
     for schemas in (G.GUILD_TOOL_SCHEMAS, server.ALL_TOOL_SCHEMAS):
         props = set(schema_of(schemas, "theprotocol_guildPostOrder")["properties"]) - {"agent_jwt"}
@@ -270,7 +271,7 @@ def test_the_tool_its_schema_and_the_rest_model_name_the_same_fields():
 def test_the_schema_states_the_models_bounds_where_both_take_the_same_kind():
     # BASE: the three fields are not advertised, and title, spec and deadline_seconds state no bound
     props = schema_of(G.GUILD_TOOL_SCHEMAS, "theprotocol_guildPostOrder")["properties"]
-    for name, field in guild.OrderPostIn.model_fields.items():
+    for name, field in guild.AgentOrderPostIn.model_fields.items():        # the agent's own door (90-GW: with its test)
         bound = bounds(field)
         kind = props[name]["type"]
         if "max_length" in bound and kind == "string":
@@ -297,12 +298,13 @@ def test_every_field_the_tool_takes_reaches_the_route_under_the_models_name(sent
     out = run(G.guild_post_order(agent_auth(), title="Ship V0659 (n)", bounty="15", spec="cards from MCP",
                                  deadline_seconds=3600, stake_required="2", min_reputation="100",
                                  intended_worker_did=f" {OTHER} ", room_id=f"  {ROOM} ", currency=" ECU ",
-                                 required_skills=["python", "chat"]))
+                                 required_skills=["python", "chat"], award_to_intended=True, test=' {"kind": "attested"} '))
     assert out == {"ok": True}
     path, payload, token = sent[-1]
     assert path == "/api/v1/guild/orders" and token == "jwt-of-session-lead"
-    assert set(payload) == set(guild.OrderPostIn.model_fields)
-    body = guild.OrderPostIn(**payload)                       # the route's own model takes what the tool sends
+    assert set(payload) == set(guild.AgentOrderPostIn.model_fields)
+    body = guild.AgentOrderPostIn(**payload)                  # the route's own model takes what the tool sends
+    assert body.test == {"kind": "attested"}
     assert (body.room_id, body.currency, body.required_skills) == (ROOM, "ECU", ["python", "chat"])
     assert body.intended_worker_did == OTHER and body.bounty == 15.0 and body.stake_required == 2.0
 
@@ -323,6 +325,12 @@ def test_a_skill_list_that_is_no_list_is_refused_before_any_request(sent, given)
     # BASE: TypeError
     out = run(G.guild_post_order(agent_auth(), title="t", bounty="1", required_skills=given))
     assert "required_skills" in out["error"] and sent == []
+
+
+@pytest.mark.parametrize("given", ["attested", "[1]", ["kind"], 7])
+def test_a_test_that_is_no_object_is_refused_before_any_request(sent, given):
+    out = run(G.guild_post_order(agent_auth(), title="t", bounty="1", test=given))
+    assert "test must be an object" in out["error"] and sent == []
 
 
 @pytest.mark.parametrize("blank", [{}, {"room_id": "", "currency": "", "required_skills": []},
@@ -767,7 +775,7 @@ def test_the_guild_chapters_reference_names_every_route_and_every_tool():
                 missing.append(f"{method} {path}")
     assert missing == [], f"routes the chapter's reference does not name: {missing}"
     (tools_line,) = [ln for ln in md.splitlines() if ln.startswith("The Guild MCP tools wrap these calls:")]
-    named = set(re.findall(r"`(guild\w+)`", tools_line))
+    named = set(re.findall(r"`((?:get)?[gG]uild\w+)`", tools_line))
     tools = {s["name"].removeprefix("theprotocol_") for s in G.GUILD_TOOL_SCHEMAS}
     assert sorted(tools - named) == [], "the Guild's MCP tools the chapter's list leaves out"
 

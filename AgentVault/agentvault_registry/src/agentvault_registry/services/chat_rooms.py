@@ -36,7 +36,15 @@ ROOM_ACTIONS = ("invite", "mute", "unmute", "remove", "ban", "accept", "moderato
                 "set_org", "clear_org",   # V0670 70-C1 (design B0b R6-a): the owner names the organization that owns the room
                 "set_logo", "clear_logo",   # V0670 70-C6: the room's own logo (set_logo by its upload, clear_logo here)
                 "decline",                # V0670 70-C7: an operator refuses a request to join (accept's other answer)
-                "files")                  # V0674 74-AT: the owner keeps the room's files on its host (`host`) or lets copies fetch them (`copies`)
+                "files",                  # V0674 74-AT: the owner keeps the room's files on its host (`host`) or lets copies fetch them (`copies`)
+                # V0690 90-RM: the owner says who may invite (`operators` or `members`), lists the room in the search (`on` or
+                # `off`) and offers it to a member, who takes it with a yes of their own
+                "invite_rule", "listed", "offer_owner", "withdraw_offer", "take_offer", "refuse_offer")
+OFFER_DAYS = 7                    # an offer of a room ends after this
+OFFER_ANSWERS = ("take_offer", "refuse_offer")     # the offered member's own acts: no operator rank asked
+#: the acts that decide by a seat's state or role: they hold the room's row before they read a seat, so two of them
+#: at once decide one after the other. Not `mtls`, which asks other registries while it runs.
+LOCKED_ACTIONS = ("remove", "ban", "moderator", "unmoderator", "offer_owner", "withdraw_offer") + tuple(OFFER_ANSWERS)
 #: V0670 70-C7: the acts whose line tells the seat they concern its outcome; that seat's home receives the line even when
 #: the seat is not (or no longer) active, and nothing else of the room
 OUTCOME_ACTIONS = ("invite", "accept", "decline", "remove", "ban")
@@ -85,6 +93,45 @@ async def _org_presence_for(db: AsyncSession, conv: Conversation, actor: cs.Acto
     return {str(a["did"]).lower(): a for a in (await sl.org_presence(db, str(conv.org_id)))["agents"]}
 
 
+def may_invite(conv: Conversation, row: Optional[ConversationParticipant]) -> bool:
+    """V0690 90-RM: who may invite, by name or by a link: the owner and moderators, or every member when the owner says so
+    (a muted member is no inviter)."""
+    if row is None or row.state != "active":
+        return False
+    return row.role in OPERATOR_ROLES or (getattr(conv, "who_may_invite", None) == "members" and bool(row.can_post))
+
+
+def offer_live(conv: Conversation) -> bool:
+    """V0690 90-RM: the room is offered to a member and the offer has not run out."""
+    import datetime
+    at = getattr(conv, "offered_at", None)
+    if not getattr(conv, "offered_owner_key", None) or at is None:
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=datetime.timezone.utc)
+    return _now() - at <= datetime.timedelta(days=OFFER_DAYS)
+
+
+def clear_offer(conv: Conversation) -> None:
+    conv.offered_owner_key, conv.offered_at = None, None
+
+
+async def _lock_room(db: AsyncSession, conv: Conversation) -> None:
+    """The room's row, held until this transaction ends, and read again: two presses decide one after the other."""
+    await db.execute(select(Conversation.id).where(Conversation.id == conv.id).with_for_update(key_share=True))
+    await db.refresh(conv)
+
+
+async def _lock_principal(db: AsyncSession, ptype: str, pid: Any) -> None:
+    """One owner's rooms are counted one act at a time: their own row is held until this transaction ends."""
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    from agentvault_registry.models import Agent, Developer
+    q = (select(Developer.id).where(Developer.id == int(pid)) if ptype == "developer"
+         else select(Agent.did).where(func.lower(Agent.did) == str(pid).lower()))
+    await db.execute(q.with_for_update(key_share=True))
+
+
 def _key_of_row(p: ConversationParticipant) -> str:
     if p.ptype == "remote":
         from agentvault_registry.services import chat_federation as fed
@@ -104,7 +151,8 @@ async def _hosted_room(db: AsyncSession, conversation_id: str) -> Conversation:
 async def _seated_count(db: AsyncSession, conv_id: str) -> int:
     return int((await db.execute(select(func.count()).select_from(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conv_id,
-        ConversationParticipant.state.in_(SEATED)))).scalar() or 0)
+        # V0690 90-RM: a veiled invitation holds its place too, as it shows to the operators
+        ConversationParticipant.state.in_(SEATED) | ConversationParticipant.veiled.is_(True)))).scalar() or 0)
 
 
 async def _banned(db: AsyncSession, conv_id: str, key: str) -> bool:
@@ -129,7 +177,7 @@ async def _queue_for(db: AsyncSession, conv: Conversation, name: str, outcome_fo
     return _queue
 
 
-async def _post_system(db: AsyncSession, conv: Conversation, actor: cs.Actor, actor_row: ConversationParticipant,
+async def _post_system(db: AsyncSession, conv: Conversation, actor: cs.Actor, actor_row: Optional[ConversationParticipant],
                        action: str, target_name: Optional[str] = None, value: Optional[str] = None,
                        target_key: Optional[str] = None, outcome_for: Optional[str] = None,
                        stop_seat: Optional[ConversationParticipant] = None, stop_waiting: bool = False,
@@ -138,7 +186,10 @@ async def _post_system(db: AsyncSession, conv: Conversation, actor: cs.Actor, ac
     V0670 70-C7: `target_key` rides on the card as `target` (the key the room's panel knows the member by: an operator's
     answer to a request to join names it), and `outcome_for` is the remote seat whose home hears this line (_queue_for).
     V0670 70-C11: `stop_seat` is the seat this line stops (removed, banned, declined, withdrawn): it reads the room up to and
-    including this line (only this line when `stop_waiting`, a seat never let in), recorded in the line's own transaction."""
+    including this line (only this line when `stop_waiting`, a seat never let in), recorded in the line's own transaction.
+    V0690 90-RM: `actor_row` is the seat of the member who acts. A line the room writes itself (a join, a request, a
+    withdrawal) has no seat (None): it is signed with the owner's name, is written whether the owner is in the room or
+    away, and marks nothing as read for anybody."""
     # V0669 T8: the card carries NAMES. An agent whose session gave no display name used to be written under its raw key (a DID), and the target under
     # the key the act named; both are looked up now (the card or profile name), and an address nobody here can name stays the address, never blank.
     keys = [actor.key] + ([target_name] if target_name else [])
@@ -165,7 +216,7 @@ async def _post_system(db: AsyncSession, conv: Conversation, actor: cs.Actor, ac
     hook = _stop_then_queue if stop_seat is not None else queue
     msg, _dup = await cs.insert_message(
         db, conv, actor_row, actor, "system", f"room.{action}", card,
-        f"room-{action}-{uuid.uuid4().hex}", before_commit=hook)
+        f"room-{action}-{uuid.uuid4().hex}", rail_author=actor_row is None, before_commit=hook)
     return msg
 
 
@@ -173,19 +224,20 @@ async def note_withdrawn(db: AsyncSession, conv: Conversation, row: Conversation
     """V0670 70-C7: a request to join that its joiner withdrew (its own leave or decline here, or its copy's, which the host
     hears through apply_remote_state), said in the room where its operators were asked."""
     key = _key_of_row(row)
-    owner_row, owner = await _owner_of(db, conv)
-    await _post_system(db, conv, owner, owner_row, "withdraw", target_name=await _name_of_key(db, key), target_key=key,
+    _row, owner = await _owner_of(db, conv)
+    await _post_system(db, conv, owner, None, "withdraw", target_name=await _name_of_key(db, key), target_key=key,
                        stop_seat=row, stop_waiting=True)      # V0670 70-C11: it reads only this line
 
 
 # ── opening a room ────────────────────────────────────────────────────────────────────────────────────────────────
-async def open_rooms_owned(db: AsyncSession, created_by_ptype: str, created_by_id: str) -> int:
+async def open_rooms_owned(db: AsyncSession, ptype: str, pid: str) -> int:
     """The rooms one principal owns here that count against its cap: hosted here and not archived (an archived room leaves
-    the cap, its history kept)."""
+    the cap, its history kept). V0690 90-RM: by the owner's SEAT, which a hand-over moves, not by who opened the room."""
+    P = ConversationParticipant
+    mine = (P.developer_id == int(pid)) if ptype == "developer" else (func.lower(P.agent_did) == str(pid).lower())
     return int((await db.execute(select(func.count()).select_from(Conversation).where(
         Conversation.kind == "room", Conversation.host_registry.is_(None), Conversation.archived_at.is_(None),
-        Conversation.created_by_ptype == created_by_ptype,
-        Conversation.created_by_id == created_by_id))).scalar() or 0)
+        select(P.id).where(P.conversation_id == Conversation.id, P.role == "owner", P.ptype == ptype, mine).exists()))).scalar() or 0)
 
 
 async def create_room(db: AsyncSession, actor: cs.Actor, title: str, topic: Optional[str] = None,
@@ -198,6 +250,7 @@ async def create_room(db: AsyncSession, actor: cs.Actor, title: str, topic: Opti
         raise cs.ChatError(422, f"a room needs a title of 1 to {TITLE_MAX} characters")
     if join_rule not in JOIN_RULES:
         raise cs.ChatError(422, f"join_rule is one of {', '.join(JOIN_RULES)}")
+    await _lock_principal(db, actor.ptype, actor.sender_id)
     owned = await open_rooms_owned(db, actor.ptype, str(actor.sender_id))
     if owned >= MAX_ROOMS_PER_OWNER:
         raise cs.ChatError(409, f"you own {owned} open rooms here, the most one owner may ({MAX_ROOMS_PER_OWNER}); "
@@ -321,7 +374,7 @@ async def _residency(db: AsyncSession, conv: Conversation, far_registry: str, ra
 
 async def seat_remote(db: AsyncSession, conversation_id: str, participant_key: str, display: Optional[str],
                       peer_identity: str, member_mtls: Optional[Dict[str, Any]] = None,
-                      identity: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                      identity: Optional[Dict[str, Any]] = None, linked: bool = False) -> Dict[str, Any]:
     """HOST side of a join carried by the joiner's own registry (POST /api/v1/federation/chat/rooms/join). The calling
     registry must be the participant's home (the binding rule); then the ban list, the per-peer join rate for 'anyone',
     the cap, and the room's rule. An invite already seated (pending, by an operator) is accepted by this join."""
@@ -340,7 +393,7 @@ async def seat_remote(db: AsyncSession, conversation_id: str, participant_key: s
         ConversationParticipant.remote_key.in_(fed.remote_key_forms(key))))).scalars().first()
     if row is not None and row.remote_key != key:
         row.remote_key = key            # V0670 70-C12: an invitation written as agt:did:... is this agent's seat
-    invited = row is not None and row.state == "pending" and row.role == "invited"
+    invited = linked or (row is not None and row.state == "pending" and row.role == "invited")   # V0690: a link invites
     if row is not None and row.state == "active":
         if (cs.room_requires_agent_mtls(conv) and _is_agent_key(parsed[0])
                 and vouch_verdict(member_mtls, None) == WITHDRAWN):
@@ -386,14 +439,14 @@ async def seat_remote(db: AsyncSession, conversation_id: str, participant_key: s
     _rid.keep_on_seat(row, identity, parsed[1])
     await db.flush()
     name = (row.display_name or await cs.remote_known_name(db, key))[:120]
-    owner_row, owner = await _owner_of(db, conv)
+    _row, owner = await _owner_of(db, conv)
     if state == "active":
-        await _post_system(db, conv, owner, owner_row, "join", target_name=name)
+        await _post_system(db, conv, owner, None, "join", target_name=name)
     else:
         # V0670 70-C7: a request to join is one line in the room, naming the joiner and its home: its operators answer it
         # there (accept or decline) and have it in their requests; nobody else of the room heard of it before
         home = await fed.registry_name_of(db, parsed[1])
-        await _post_system(db, conv, owner, owner_row, "ask", target_name=name, value=home, target_key=key)
+        await _post_system(db, conv, owner, None, "ask", target_name=name, value=home, target_key=key)
     return _head(conv, row)
 
 
@@ -408,6 +461,15 @@ async def join_local(db: AsyncSession, actor: cs.Actor, conversation_id: str) ->
     row = await cs._my_row(db, conv.id, actor)
     if row is not None and row.state == "active":
         return _head(conv, row)
+    if row is not None and row.role == "owner":
+        # V0690 90-RM: the owner who left comes back as the owner, at once, whatever the join rule or the room's size
+        await cs.require_room_mtls(db, conv, actor)
+        row.state, row.can_post, row.veiled = "active", True, False
+        await db.flush()
+        name = await cs.stated_name(db, actor) or actor.key
+        _row, owner = await _owner_of(db, conv)
+        await _post_system(db, conv, owner, None, "join", target_name=name)
+        return _head(conv, row)
     if row is not None and row.state == "pending" and row.role != "invited":
         # V0670 70-C7: asked already: the request still waits for the operators; nothing is written and no second line
         return {**_head(conv, row), "still_pending": True}
@@ -416,7 +478,7 @@ async def join_local(db: AsyncSession, actor: cs.Actor, conversation_id: str) ->
     state = _state_for(conv.join_rule or DEFAULT_JOIN_RULE, invited)
     if state is None:
         raise cs.ChatError(403, "this room is by invitation: ask one of its members for an invite")
-    if row is None and await _seated_count(db, conv.id) >= MAX_MEMBERS:
+    if (row is None or row.veiled) and await _seated_count(db, conv.id) >= MAX_MEMBERS:
         raise cs.ChatError(409, f"this room is full ({MAX_MEMBERS} members)")
     if row is None:
         row = ConversationParticipant(conversation_id=conv.id, ptype=actor.ptype,
@@ -425,15 +487,15 @@ async def join_local(db: AsyncSession, actor: cs.Actor, conversation_id: str) ->
                                       role="member", state=state)
         db.add(row)
     else:
-        row.state, row.role, row.can_post = state, "member", True
+        row.state, row.role, row.can_post, row.veiled = state, "member", True, False
     await db.flush()
     name = await cs.stated_name(db, actor) or actor.key      # V0670 70-C7: an agent by its card, never its DID
-    owner_row, owner = await _owner_of(db, conv)
+    _row, owner = await _owner_of(db, conv)
     if state == "active":
-        await _post_system(db, conv, owner, owner_row, "join", target_name=name)
+        await _post_system(db, conv, owner, None, "join", target_name=name)
     else:
         # V0670 70-C7: a request to join is one line in the room naming the joiner; its operators answer it there
-        await _post_system(db, conv, owner, owner_row, "ask", target_name=name, target_key=_key_of_row(row))
+        await _post_system(db, conv, owner, None, "ask", target_name=name, target_key=_key_of_row(row))
     return _head(conv, row)
 
 
@@ -454,20 +516,8 @@ async def join_by_address(db: AsyncSession, actor: cs.Actor, address: str) -> Di
     if actor.ptype not in ("developer", "agent"):
         raise cs.ChatError(403, "a developer or an agent joins a room")
     await fed.assert_peer_allowed(db, host_origin)
-    pid = actor.developer_id if actor.ptype == "developer" else actor.agent_did
-    key = fed.remote_key(await fed.local_wire_id(db, actor.ptype, pid), fed.self_base_url())
     target, kwargs, headers = await fed.federation_target(db, host_origin)
-    # V0669: an agent states its card's name, never its DID (its Actor carries the DID until the card is read)
-    body: Dict[str, Any] = {"room_ref": room_id, "participant_key": key,
-                            "participant_display": await cs.stated_name(db, actor)}
-    if actor.ptype == "developer":       # V0670 70-C9: a person's home states their public identity with the join (an agent is drawn from its card)
-        from agentvault_registry.services import chat_remote_identity as _rid
-        stated = (await fed.developers_stated_identity(db, [actor.developer_id])).get(int(actor.developer_id))
-        if stated:
-            body["participant_identity"] = stated
-    vouching = await local_vouching(db, actor)           # Batch B P4: a room that asks for agent mTLS reads it; others ignore it
-    if vouching is not None:
-        body["member_mtls"] = vouching
+    body: Dict[str, Any] = {"room_ref": room_id, **await resident_words(db, actor)}
     try:
         # V0688 87-FU2: the host is an allowed peer's (assert_peer_allowed), and the chat legs' client reads its answer bounded (A1)
         r = await fed.peer_client(target, kwargs).post(f"{target.rstrip('/')}/api/v1/federation/chat/rooms/join", headers=headers, json=body)
@@ -480,7 +530,32 @@ async def join_by_address(db: AsyncSession, actor: cs.Actor, address: str) -> Di
             detail = ""
         raise cs.ChatError(r.status_code if 400 <= r.status_code < 500 else 502,
                            detail or f"the room's host answered HTTP {r.status_code}; you did not join")
-    head = r.json()
+    return await keep_copy(db, actor, r.json(), host_origin, room_id, address)
+
+
+async def resident_words(db: AsyncSession, actor: cs.Actor) -> Dict[str, Any]:
+    """What this registry states to a room's host about one of its own that joins: the key, the name, and what the host reads
+    of an identity."""
+    from agentvault_registry.services import chat_federation as fed
+    pid = actor.developer_id if actor.ptype == "developer" else actor.agent_did
+    key = fed.remote_key(await fed.local_wire_id(db, actor.ptype, pid), fed.self_base_url())
+    # V0669: an agent states its card's name, never its DID (its Actor carries the DID until the card is read)
+    words: Dict[str, Any] = {"participant_key": key, "participant_display": await cs.stated_name(db, actor)}
+    if actor.ptype == "developer":       # V0670 70-C9: a person's home states their public identity with the join (an agent is drawn from its card)
+        from agentvault_registry.services import chat_remote_identity as _rid
+        stated = (await fed.developers_stated_identity(db, [actor.developer_id])).get(int(actor.developer_id))
+        if stated:
+            words["participant_identity"] = stated
+    vouching = await local_vouching(db, actor)           # Batch B P4: a room that asks for agent mTLS reads it; others ignore it
+    if vouching is not None:
+        words["member_mtls"] = vouching
+    return words
+
+
+async def keep_copy(db: AsyncSession, actor: cs.Actor, head: Dict[str, Any], host_origin: str, room_id: str,
+                    address: str) -> Dict[str, Any]:
+    """RESIDENT side, after the host answered a join: the copy of the room and the joiner's seat in it, as the host said."""
+    from agentvault_registry.services import chat_federation as fed
     host = str(head.get("host_registry") or host_origin).rstrip("/")
     conv = (await db.execute(select(Conversation).where(
         Conversation.host_registry == host, Conversation.remote_ref == room_id))).scalars().first()
@@ -504,7 +579,7 @@ async def join_by_address(db: AsyncSession, actor: cs.Actor, address: str) -> Di
             developer_id=actor.developer_id if actor.ptype == "developer" else None,
             agent_did=actor.agent_did if actor.ptype == "agent" else None, role="member", state=state))
     else:
-        row.state = state
+        row.role, row.veiled, row.state = "member", False, state     # V0690 90-RM: their own join, whatever an invitation left here
     await db.commit()
     return {**head, "conversation_id": conv.id, "local": False}
 
@@ -560,15 +635,25 @@ async def room_action(db: AsyncSession, conversation_id: str, actor: cs.Actor, a
         from agentvault_registry.services import chat_federation as fed
         target_key = fed.canonical_remote_key(target_key)   # V0670 70-C12: one form for a remote member
     conv = await _hosted_room(db, conversation_id)
+    if action in LOCKED_ACTIONS:
+        await _lock_room(db, conv)
     my_row = await cs._my_row(db, conv.id, actor)
-    if my_row is None or my_row.state != "active" or my_row.role not in OPERATOR_ROLES:
+    if action == "invite":
+        if not may_invite(conv, my_row):
+            raise cs.ChatError(403, "in this room only the owner and moderators invite")
+        await cs.require_room_mtls(db, conv, actor)
+    elif action in OFFER_ANSWERS:
+        if my_row is None or my_row.state != "active":
+            raise cs.ChatError(403, "only a member of this room answers an offer of it")
+    elif my_row is None or my_row.state != "active" or my_row.role not in OPERATOR_ROLES:
         raise cs.ChatError(403, "room operations need the room's owner or a moderator")
     target: Optional[ConversationParticipant] = None
     target_name: Optional[str] = None
     stop_waiting = False                 # V0670 70-C11: the stopped seat was never let in (a request refused)
     was_state: Optional[str] = None
+    was_veiled = False                   # V0690 90-RM: a seat its member never saw: no line is theirs to read
     if action == "invite":
-        target = await _invite(db, conv, target_key, who=str(actor.sender_id))
+        target = await _invite(db, conv, actor, target_key)
         target_name = await _name_of_key(db, target_key)
     elif action in ("mute", "unmute", "remove", "ban", "accept", "decline", "moderator", "unmoderator"):
         if not target_key:
@@ -581,7 +666,12 @@ async def room_action(db: AsyncSession, conversation_id: str, actor: cs.Actor, a
         if target is None and action != "ban":
             raise cs.ChatError(404, "that member is not in this room")
         if target is not None:
-            was_state = target.state
+            was_veiled = bool(target.veiled)
+            was_state = "pending" if was_veiled else target.state
+            if target.veiled and action == "accept":
+                raise cs.ChatError(409, "that member was invited: its own join seats it")
+            if target.veiled and action == "decline":
+                raise cs.ChatError(409, "that member was invited: remove the invitation instead")
             if target.id == my_row.id:
                 raise cs.ChatError(422, "you cannot act on yourself")
             if target.role == "owner" or (target.role == "moderator" and my_row.role != "owner"):
@@ -619,18 +709,86 @@ async def room_action(db: AsyncSession, conversation_id: str, actor: cs.Actor, a
         target.state, target.role = "left", "member"
     elif action in ("remove", "ban"):
         if target is not None:
-            stop_waiting = target.state == "pending"
+            if conv.offered_owner_key == _key_of_row(target):
+                clear_offer(conv)
+            target.veiled = False            # V0690 90-RM: a seat that was only invited keeps that role: it was never taken
+            stop_waiting = was_state == "pending"
             target.state, target.can_post, target.parked_role = "left", True, None
         if action == "ban" and not await _banned(db, conv.id, target_key):
             db.add(ChatRoomBan(conversation_id=conv.id, participant_key=target_key, banned_by=actor.key))
     elif action == "moderator":
+        if target.veiled or target.state != "active":
+            raise cs.ChatError(409, "only a member who is in the room is made a moderator")
         target.role = "moderator"
     elif action == "unmoderator":
+        if target.role != "moderator":
+            raise cs.ChatError(409, "that member is not a moderator")
         target.role = "member"
     elif action == "rule":
         if value not in JOIN_RULES:
             raise cs.ChatError(422, f"join_rule is one of {', '.join(JOIN_RULES)}")
         conv.join_rule = value
+        if value == "invited":
+            conv.listed = False                  # V0690 90-RM: a room by invitation is never listed
+    elif action == "invite_rule":
+        if my_row.role != "owner":
+            raise cs.ChatError(403, "only the room's owner says who may invite")
+        if value not in ("operators", "members"):
+            raise cs.ChatError(422, "who may invite is operators or members")
+        conv.who_may_invite = value
+    elif action == "listed":
+        if my_row.role != "owner":
+            raise cs.ChatError(403, "only the room's owner lists it in the search")
+        if value not in ("on", "off"):
+            raise cs.ChatError(422, "listed is on or off")
+        if value == "on" and (conv.join_rule or DEFAULT_JOIN_RULE) == "invited":
+            raise cs.ChatError(409, "a room by invitation is never listed: let people ask to join first, or let anyone join")
+        conv.listed = value == "on"
+    elif action == "offer_owner":
+        if my_row.role != "owner":
+            raise cs.ChatError(403, "only the room's owner offers it to somebody")
+        if conv.archived_at is not None:
+            raise cs.ChatError(409, "this room is archived")
+        if not target_key:
+            raise cs.ChatError(422, "offer_owner needs a member")
+        rows = (await db.execute(select(ConversationParticipant).where(
+            ConversationParticipant.conversation_id == conv.id, ConversationParticipant.state == "active",
+            ConversationParticipant.ptype.in_(("developer", "agent"))))).scalars().all()
+        target = next((p for p in rows if _key_of_row(p) == target_key.lower() or _key_of_row(p) == target_key), None)
+        if target is None:
+            raise cs.ChatError(404, "that member is not in this room: a room is offered to a member of this registry who is in it")
+        if target.id == my_row.id:
+            raise cs.ChatError(422, "you own this room already")
+        whom = cs.Actor(target.ptype, developer_id=target.developer_id, agent_did=target.agent_did, display_name="")
+        if not await _may_own_in_its_organization(db, conv, whom):
+            raise cs.ChatError(409, "this room belongs to an organization that member may not name, so it cannot pass to "
+                                    "them; take the organization off the room first")
+        conv.offered_owner_key, conv.offered_at = _key_of_row(target), _now()
+        target_name = await _name_of_key(db, conv.offered_owner_key)
+    elif action == "withdraw_offer":
+        if my_row.role != "owner":
+            raise cs.ChatError(403, "only the room's owner takes its offer back")
+        if not offer_live(conv):
+            raise cs.ChatError(409, "this room is not offered to anybody")
+        clear_offer(conv)
+    elif action in OFFER_ANSWERS:
+        if not offer_live(conv):
+            raise cs.ChatError(409, "this room is not offered to anybody (an offer ends after 7 days, or when it is taken back)")
+        if conv.offered_owner_key != actor.key:
+            raise cs.ChatError(403, "this room is not offered to you")
+        if action == "take_offer":
+            if not await _may_own_in_its_organization(db, conv, actor):
+                raise cs.ChatError(409, "this room belongs to an organization you may not name, so you cannot take it over; "
+                                        "its owner can take the organization off the room first")
+            await _lock_principal(db, actor.ptype, actor.sender_id)
+            owned = await open_rooms_owned(db, actor.ptype, str(actor.sender_id))
+            if owned >= MAX_ROOMS_PER_OWNER:
+                raise cs.ChatError(409, f"you own {owned} open rooms here, the most one owner may ({MAX_ROOMS_PER_OWNER}); "
+                                        "archive one first")
+            old, _old_actor = await _owner_of(db, conv)
+            old.role = "moderator"
+            my_row.role, my_row.can_post = "owner", True
+        clear_offer(conv)
     elif action == "mtls":
         held_seats = await _set_agent_mtls(db, conv, actor, my_row, value)      # V0672 72-CF3: the seats the rule held, named on the line
     elif action == "files":
@@ -654,13 +812,19 @@ async def room_action(db: AsyncSession, conversation_id: str, actor: cs.Actor, a
         if conv.archived_at is not None:
             raise cs.ChatError(409, "this room is already archived")
         conv.archived_at, conv.archived_by = _now(), actor.key
+        clear_offer(conv)
         await _publish_room(db, conv, "archive")
     elif action == "unarchive":
         if conv.archived_at is None:
             raise cs.ChatError(409, "this room is not archived")
-        if await open_rooms_owned(db, conv.created_by_ptype, str(conv.created_by_id)) >= MAX_ROOMS_PER_OWNER:
-            raise cs.ChatError(409, f"its owner already has {MAX_ROOMS_PER_OWNER} open rooms here, the most one owner may; "
-                                    "archive another first")
+        holder = (await db.execute(select(ConversationParticipant).where(
+            ConversationParticipant.conversation_id == conv.id, ConversationParticipant.role == "owner"))).scalars().first()
+        if holder is not None:                       # a room without an owner's seat counts against nobody
+            who = holder.developer_id if holder.ptype == "developer" else holder.agent_did
+            await _lock_principal(db, holder.ptype, who)
+            if await open_rooms_owned(db, holder.ptype, str(who)) >= MAX_ROOMS_PER_OWNER:
+                raise cs.ChatError(409, f"its owner already has {MAX_ROOMS_PER_OWNER} open rooms here, the most one owner may; "
+                                        "archive another first")
         conv.archived_at, conv.archived_by = None, None
         await _publish_room(db, conv, "unarchive")
     # V0670 70-C7: an act on a member names it on the line (its key), and an act that decides a remote seat's fate reaches
@@ -668,13 +832,21 @@ async def room_action(db: AsyncSession, conversation_id: str, actor: cs.Actor, a
     outcome = (target.remote_key if action in OUTCOME_ACTIONS and target is not None and target.ptype == "remote"
                else None)
     # V0670 70-C11: a seat this act stops reads the room up to this act's line (a seat already gone keeps its own stop)
-    stops = (target if action in ("remove", "ban", "decline") and target is not None and was_state != "left" else None)
+    stops = (target if action in ("remove", "ban", "decline") and target is not None and was_state != "left" and not was_veiled
+             else None)
     msg = await _post_system(db, conv, actor, my_row, action, target_name, value,
                              target_key=target_key if target is not None else None, outcome_for=outcome,
                              stop_seat=stops, stop_waiting=stop_waiting,
                              extra=({"held": held_seats[:20]} if action == "mtls" and held_seats else None))
+    # V0690 90-RM: whom an invitation or an offer is for hears of it (a resident of another registry hears it from its own,
+    # with the delivery of this line); never somebody whose seat is veiled
+    if action in ("invite", "offer_owner") and target is not None and target.ptype in ("developer", "agent") and not target.veiled:
+        cs.spawn(cs.notify_room_invitation(
+            conv.id, conv.title, str((msg.card or {}).get("by_name") or ""), developer_id=target.developer_id,
+            agent_did=target.agent_did, line=cs.serialize_message(msg), offer=action == "offer_owner"))
     return {"ok": True, "action": action, "seq": int(msg.seq), "system_message": cs.serialize_message(msg),
-            "target": target_key, "target_state": getattr(target, "state", None),
+            # a veiled seat answers as any invitation that waits
+            "target": target_key, "target_state": "pending" if getattr(target, "veiled", False) else getattr(target, "state", None),
             "target_can_post": getattr(target, "can_post", None), "join_rule": conv.join_rule,
             "archived": conv.archived_at is not None,
             "agent_mtls_required": bool(getattr(conv, "agent_mtls_required", False)),
@@ -812,6 +984,12 @@ async def orgs_owner_may_name(db: AsyncSession, actor: cs.Actor) -> List[Dict[st
     return [{"id": str(r[0]), "name": str(r[1] or "")} for r in rows]
 
 
+async def _may_own_in_its_organization(db: AsyncSession, conv: Conversation, whom: cs.Actor) -> bool:
+    """V0690 90-RM: a room keeps the organization it belongs to when it changes hands, so it passes only to somebody who
+    could have named that organization themselves."""
+    return not conv.org_id or str(conv.org_id) in {o["id"] for o in await orgs_owner_may_name(db, whom)}
+
+
 async def _set_org(db: AsyncSession, conv: Conversation, actor: cs.Actor, my_row: ConversationParticipant,
                    value: Optional[str]) -> str:
     """V0670 70-C1 (design B0b R6-a): the room's owner names the organization that owns the room: its own organization only
@@ -920,6 +1098,31 @@ async def _set_agent_mtls(db: AsyncSession, conv: Conversation, actor: cs.Actor,
     return held
 
 
+async def listed_rooms(db: AsyncSession, q: Optional[str] = None, limit: int = 30) -> List[Dict[str, Any]]:
+    """V0690 90-RM: the rooms of this registry whose owner lists them: name, topic, owner, how many are in it and how one
+    joins. Never a line, never a member's name but the owner's; a room by invitation or an archived one is never here."""
+    stmt = select(Conversation).where(
+        Conversation.kind == "room", Conversation.host_registry.is_(None), Conversation.archived_at.is_(None),
+        Conversation.listed.is_(True), Conversation.join_rule.in_(("request", "anyone")))
+    word = (q or "").strip()
+    if word:
+        like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        stmt = stmt.where(Conversation.title.ilike(like, escape="\\") | Conversation.topic.ilike(like, escape="\\"))
+    convs = (await db.execute(stmt.order_by(Conversation.last_message_at.desc().nulls_last(), Conversation.id)
+                              .limit(max(1, min(int(limit), 50))))).scalars().all()
+    if not convs:
+        return []
+    ids = [c.id for c in convs]
+    P = ConversationParticipant
+    counts = dict((await db.execute(select(P.conversation_id, func.count()).where(
+        P.conversation_id.in_(ids), P.state == "active").group_by(P.conversation_id))).all())
+    owners = (await db.execute(select(P).where(P.conversation_id.in_(ids), P.role == "owner"))).scalars().all()
+    names = await cs.display_names(db, [cs.part_key(p) for p in owners]) if owners else {}
+    owner_of = {p.conversation_id: names.get(cs.part_key(p)) for p in owners}
+    return [{"conversation_id": c.id, "address": room_address(c), "title": c.title, "topic": c.topic,
+             "owner": owner_of.get(c.id), "members": int(counts.get(c.id, 0)), "join_rule": c.join_rule} for c in convs]
+
+
 async def _publish_room(db: AsyncSession, conv: Conversation, action: str) -> None:
     """V0663: tell the registries that have a member in this room (services/chat_fed_events): they follow an archive, an
     unarchive and a close. Queued in the act's own transaction."""
@@ -946,43 +1149,73 @@ async def close_room(db: AsyncSession, conversation_id: str, actor: cs.Actor) ->
     return {"ok": True, "closed": conversation_id}
 
 
-async def _invite(db: AsyncSession, conv: Conversation, key: Optional[str], who: Optional[str] = None) -> ConversationParticipant:
+async def _invite(db: AsyncSession, conv: Conversation, actor: cs.Actor, key: Optional[str]) -> ConversationParticipant:
     """Seat an invitee PENDING with role 'invited': a remote address (its home learns it with the next delivery and
-    shows it in its Requests lane; its accept is its own registry's join) or a local principal (dev:<id>, agt:<did>)."""
+    shows it in its Requests lane; its accept is its own registry's join) or a local principal (dev:<id>, agt:<did>).
+    V0690 90-RM: an invitation is a first contact and obeys the invited person's own rules (chat_service.first_contact);
+    from somebody they block it is seated veiled, which they never see, and the inviter reads the same answer."""
     from agentvault_registry.services import chat_federation as fed
+    shape = "invite needs a member: dev:<id>, agt:<did> or id@https://their.registry"
     if not key:
-        raise cs.ChatError(422, "invite needs a member: dev:<id>, agt:<did> or id@https://their.registry")
+        raise cs.ChatError(422, shape)
+    ptype, pid, arow = None, None, None
     if "@" in key:
         key = fed.canonical_remote_key(key)   # V0670 70-C12: agt:did:x@https://peer and did:x@https://peer are one agent
+    elif key.startswith("dev:") and key[4:].isdigit():
+        ptype, pid = "developer", int(key[4:])
+        if not await cs._developer_exists(db, pid):
+            raise cs.ChatError(404, "there is no such person here")
+        key = cs.principal_key(ptype, pid)
+    elif key.startswith("agt:"):
+        arow = await cs._agent_row(db, key[4:])
+        if arow is None or str(arow[1] or "").lower() in ("revoked", "suspended"):
+            raise cs.ChatError(404, "there is no such agent here: an agent of another registry is invited by its address")
+        ptype, pid = "agent", str(arow[0])
+        key = cs.principal_key(ptype, pid)
+    else:
+        raise cs.ChatError(422, shape)
     if await _banned(db, conv.id, key):
         raise cs.ChatError(403, "this room's operators removed that participant for good")
     rows = (await db.execute(select(ConversationParticipant).where(
         ConversationParticipant.conversation_id == conv.id))).scalars().all()
     have = next((p for p in rows if _key_of_row(p) == key), None)
-    if have is not None and have.state in SEATED:
-        raise cs.ChatError(409, f"that member is already {have.state} here")
+    if have is not None and (have.veiled or have.state in SEATED):
+        raise cs.ChatError(409, f"that member is already {'pending' if have.veiled else have.state} here")
+    if have is not None and have.role == "owner":
+        # an invitation would rewrite the seat's role and leave the room without an owner
+        raise cs.ChatError(409, "that member owns this room: the owner may come back at any time by joining")
     if have is None and await _seated_count(db, conv.id) >= MAX_MEMBERS:
         raise cs.ChatError(409, f"this room is full ({MAX_MEMBERS} members)")
+    parsed = None
+    if ptype is None:
+        parsed = fed.parse_remote_key(key)
+        if not parsed:
+            raise cs.ChatError(422, shape)
+        await fed.assert_peer_allowed(db, parsed[1])
+        await _residency(db, conv, parsed[1], "room invite", str(actor.sender_id))   # V0673 73-P5: the organization's data_residency, at the invite
+    target_key = cs.principal_key(ptype, pid) if ptype else cs.principal_key("remote", key)
+    blocks = await cs.blocks_between(db, actor.key, target_key)
+    if blocks["a_blocks_b"]:
+        raise cs.ChatError(403, "you have blocked this person or agent: unblock to invite them")
+    household = ptype is not None and await cs.same_household_of(db, actor, ptype, pid, arow)
+    state, _receipt = await cs.first_contact(db, actor, ptype or "remote", pid if ptype else key, target_key,
+                                             same_household=household, blocks=blocks, invitation=True)
+    veiled = state == "left"
+    seat_state = "left" if veiled else "pending"
     if have is not None:
-        have.state, have.role, have.can_post, have.parked_role = "pending", "invited", True, None
+        have.state, have.role, have.can_post, have.parked_role, have.veiled = seat_state, "invited", True, None, veiled
         if have.ptype == "remote":
             have.remote_key = key
         return have
-    # an address on another registry first: a peer's developer with no handle goes by dev:<id>@https://... on the wire
-    if "@" not in key and key.startswith("dev:") and key[4:].isdigit():
-        row = ConversationParticipant(conversation_id=conv.id, ptype="developer", developer_id=int(key[4:]),
-                                      role="invited", state="pending")
-    elif "@" not in key and key.startswith("agt:"):
-        row = ConversationParticipant(conversation_id=conv.id, ptype="agent", agent_did=key[4:],
-                                      role="invited", state="pending")
+    row = ConversationParticipant(conversation_id=conv.id, role="invited", state=seat_state, veiled=veiled)
+    if ptype == "developer":
+        row.ptype, row.developer_id = "developer", pid
+    elif ptype == "agent":
+        row.ptype, row.agent_did = "agent", pid
     else:
-        parsed = fed.parse_remote_key(key)
-        if not parsed:
-            raise cs.ChatError(422, "invite needs a member: dev:<id>, agt:<did> or id@https://their.registry")
-        await fed.assert_peer_allowed(db, parsed[1])
-        await _residency(db, conv, parsed[1], "room invite", who)    # V0673 73-P5: the organization's data_residency, at the invite
-        row = ConversationParticipant(conversation_id=conv.id, ptype="remote", remote_key=fed.remote_key(*parsed),
-                                      role="invited", state="pending")
+        row.ptype, row.remote_key = "remote", fed.remote_key(*parsed)
+    if veiled:
+        cs.mark_stopped(row, 0, True)            # it reads nothing, whatever asks
     db.add(row)
     await db.flush()
     return row
@@ -997,7 +1230,7 @@ async def room_info(db: AsyncSession, actor: cs.Actor, conversation_id: str) -> 
     if conv is None or conv.kind != "room":
         raise cs.ChatError(404, "no such room here")
     me = await cs._my_row(db, conv.id, actor)
-    if me is None:
+    if me is None or me.veiled:
         raise cs.ChatError(403, "you are not in this room")
     hosted = conv.host_registry is None
     operator = hosted and me.state == "active" and me.role in OPERATOR_ROLES
@@ -1033,12 +1266,14 @@ async def room_info(db: AsyncSession, actor: cs.Actor, conversation_id: str) -> 
                 remote_words[d.lower()] = None if got is None else got.get(d.lower())
     members = []
     for p in rows:
-        if p.state == "left" or (p.state == "pending" and not operator and p.id != me.id):
+        # V0690 90-RM: a veiled seat shows to the room's operators as any invitation that waits
+        seat_state, seat_role = ("pending", "invited") if p.veiled else (p.state, p.role)
+        if seat_state == "left" or (seat_state == "pending" and not operator and p.id != me.id):
             continue
         k = _key_of_row(p)
         m = {"key": k, "name": names.get(cs.part_key(p)) or names.get(k) or k, "remote": p.ptype == "remote",
-             "role": p.role,
-             "state": p.state, "can_post": bool(p.can_post), "ptype": p.ptype}
+             "role": seat_role,
+             "state": seat_state, "can_post": bool(p.can_post), "ptype": p.ptype}
         if p.ptype == "developer":
             m["pid"], m["handle"] = int(p.developer_id), handles.get(int(p.developer_id))
         elif p.ptype == "agent":
@@ -1079,6 +1314,18 @@ async def room_info(db: AsyncSession, actor: cs.Actor, conversation_id: str) -> 
         head["org"] = None
     if hosted and me.state == "active" and me.role == "owner":
         head["org_choices"] = await orgs_owner_may_name(db, actor)
+    # V0690 90-RM: who may invite and whether I may; whether the search shows the room; an open offer of it, told to its
+    # owner and to the member it is offered to. A copy's members do none of these from here.
+    head["who_may_invite"] = conv.who_may_invite if hosted else None
+    head["can_invite"] = bool(hosted and may_invite(conv, me))
+    head["listed"] = bool(hosted and conv.listed)
+    head["offer"] = None
+    if hosted and offer_live(conv):
+        mine = conv.offered_owner_key == actor.key
+        if mine or (me.state == "active" and me.role == "owner"):
+            import datetime as _dt
+            head["offer"] = {"key": conv.offered_owner_key, "name": await _name_of_key(db, conv.offered_owner_key), "mine": mine,
+                             "until": (conv.offered_at + _dt.timedelta(days=OFFER_DAYS)).isoformat()}
     # V0671 71-RM3: the room's operators see a delivery to another registry that was refused for good and set aside (the line's seq, the peer, why):
     # what it would otherwise take the host's own outbox to show
     if hosted and operator:

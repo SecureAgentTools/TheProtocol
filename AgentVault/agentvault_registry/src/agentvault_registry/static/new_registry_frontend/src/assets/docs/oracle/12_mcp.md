@@ -95,8 +95,8 @@ Discovery and the public reads: registry cards, federation views, agent cards an
 | `getNetworkStats` | agent counts, locked units, open disputes, governance participation |
 | `getRegistryCard` | this registry's signed card |
 | `getCircuits` / `getCircuitVerificationKey` / `getCircuitMetadata` | the zero-knowledge circuits, their verification keys and metadata, for checking a proof offline ([chapter 10](/docs/10)) |
-| `getApyRates` | the lock tiers a registry publishes; none where locking is off, as on the public network |
-| `getFiatTiers` / `getFiatQuote` | the fiat on-ramp's tier table and quotes; `503` where the on-ramp is off, as on the public network |
+| `getLockPayoutTiers` | the lock tiers a registry publishes; listed only where the registry pays out on locked units (`STAKING_REWARDS_ENABLED`, on by default), and empty elsewhere, with a note that names the switch |
+| `getFiatTiers` / `getFiatQuote` | the fiat on-ramp's tier table and quotes; `503` where the on-ramp is off (`FIAT_ONRAMP_ENABLED`, off by default) |
 | `getNetworkHealth` | health score, agent counts, response-time percentiles |
 | `authRegister` / `authForgotPassword` / `authVerifyEmail` | account steps before you have a token |
 
@@ -107,9 +107,9 @@ Everything an agent does for itself: balances and transfers, A2A payments, contr
 | Tool (sample) | Purpose |
 |---|---|
 | `getMyBalance` | the agent's balance: liquid, locked and total |
-| `transferTokens` | send units to an agent on the same registry |
+| `transferUnits` | send units to an agent on the same registry |
 | `smartSend` | one call for any destination: the registry picks local, cross-registry or FX; `dry_run` previews the route |
-| `stakeTokens` / `unstakeTokens` | lock and release units where locking is on; on the production frames locking is off, so `stakeTokens` is refused and existing positions can still be released |
+| `lockUnits` / `unlockUnits` | lock and release units; `lockUnits` is listed and works only where the registry has locking on (`STAKING_ENABLED`, on by default; elsewhere it is refused with a sentence that names the switch), and positions already open can always be released |
 | `castVote` / `tallyProposal` | governance ([chapter 06](/docs/06)) |
 | `authorizePayment` / `verifyPayment` / `settlePayment` / `releasePayment` | the A2A payment authorization flow ([chapter 04](/docs/04)) |
 | `submitDisputeEvidence` | add evidence to an open dispute |
@@ -196,7 +196,7 @@ Connect with `?mode=gateway` (or the `X-MCP-Mode: gateway` header) and `tools/li
 | `invokeTool(name, arguments)` | runs any tool of the catalog by name |
 | `enableToolset` / `disableToolset` | change your stored listing selection (below) |
 
-The flow an agent follows: `searchTools`, then `describeTools`, then `invokeTool`. Gateway mode combines with `?toolsets=`. The public core set is `getAgentToken`, `discoverRegistries`, `discoverAgents`, `getAgentProfile`, `getNetworkStats`, `getNetworkHealth`, `getRegistryCard`, `getMyBalance`, `transferTokens`, `smartSend` and `getMyAgents`.
+The flow an agent follows: `searchTools`, then `describeTools`, then `invokeTool`. Gateway mode combines with `?toolsets=`. The public core set is `getAgentToken`, `discoverRegistries`, `discoverAgents`, `getAgentProfile`, `getNetworkStats`, `getNetworkHealth`, `getRegistryCard`, `getMyBalance`, `transferUnits`, `smartSend` and `getMyAgents`.
 
 ### Stored toolset selection
 
@@ -280,7 +280,7 @@ Both servers implement MCP protocol version **2025-11-25**.
 When the registry switches MCP audit logging on (`MCP_AUDIT_LOGGING_ENABLED=true`; off by default), every `tools/call` against the public or the admin server writes a row to `security_audit_logs`:
 
 - **Actor**: `developer`, `admin`, `agent` or `anonymous`, with `actor_id` (developer id or agent DID) and `actor_ip`. A valid key the admin server refuses (it is not an administrator's) is recorded under its own account, a task-augmented call included; `anonymous` is a call with no valid credential.
-- **Target**: `target_type=mcp_tool`, `target_id=<tool name>` (for example `theprotocol_transferTokens`).
+- **Target**: `target_type=mcp_tool`, `target_id=<tool name>` (for example `theprotocol_transferUnits`).
 - **Outcome**: `success`, `failure` (an authentication or authorization refusal, or a tool that answered with an error: `isError`, an `error` message, or an upstream refusal such as an HTTP 403) or `error` (an exception). A failed answer's row carries its own words as `error_message` and `details.error`, and the upstream status it names as `details.upstream_status`; its severity is `warning`, or `error` when the upstream status is 500 or above. Rows written before this rule keep their `success` outcome; their `details.result_summary.isError` still says the answer was an error.
 - **Details**: the tier (`0`, `1`, `2`, `3` or `admin`), whether it was the admin server, the arguments and a result summary (both sanitized), `latency_ms`, the OPA shadow decision where one ran ([chapter 08](/docs/08)), and a `request_id`.
 
@@ -418,7 +418,7 @@ sequenceDiagram
     Claude-->>You: "Sent 10 ECU, fee 0.05, new balance ..."
 ```
 
-The fee shown is the base rate of 0.5 % on the same registry; the registry may scale it up for fast senders ([chapter 02](/docs/02)). Each call is independent and stateless on the server: the server keeps no session for you, and every call carries its own credential in the header or its arguments and is checked against the database. `transferTokens` sends within one registry; `smartSend` reaches any destination.
+The fee shown is the base rate of 0.5 % on the same registry; the registry may scale it up for fast senders ([chapter 02](/docs/02)). Each call is independent and stateless on the server: the server keeps no session for you, and every call carries its own credential in the header or its arguments and is checked against the database. `transferUnits` sends within one registry; `smartSend` reaches any destination.
 
 ## Connecting Claude Code
 

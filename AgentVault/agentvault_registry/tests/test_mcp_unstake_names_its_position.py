@@ -84,6 +84,71 @@ def test_a_released_position_is_not_released_again_and_nothing_is_posted(posts):
     assert "already unlocked" in out["error"] and posts == []
 
 
+class _Route(_Client):
+    """The release route as it answers: a stored answer for a key it has seen, before anything else; else the route's own rule
+    for a named position (_positions_for_unstake) over the positions still active, and the released one reads "unstaked"."""
+    rows: list = []
+    stored: dict = {}
+    released: list = []
+
+    async def get(self, url, headers=None, **k):
+        return _Resp(200, [dict(p) for p in _Route.rows])
+
+    async def post(self, url, json=None, headers=None, **k):
+        from decimal import Decimal
+        from types import SimpleNamespace
+        from fastapi import HTTPException
+        from agentvault_registry.routers.staking_enhanced import _positions_for_unstake
+        _Client.posts.append((url, json))
+        key = (headers or {}).get("Idempotency-Key")
+        if key in _Route.stored:
+            body, first = _Route.stored[key]
+            assert body == json, "the route refuses one key used with another body"
+            return _Resp(200, first)
+        active = [SimpleNamespace(id=str(p["id"]), amount=Decimal(p["amount"]), lock_period_days=0, staked_at=None, row=p)
+                  for p in _Route.rows if p["status"] == "active"]
+        try:
+            (pos,) = _positions_for_unstake(active, json.get("position_id"), Decimal(json["amount"]), None)
+        except HTTPException as e:
+            return _Resp(e.status_code, {"detail": e.detail})
+        pos.row["status"] = "unstaked"
+        _Route.released.append(pos.id)
+        answer = {"transaction_id": f"tx-{len(_Route.released)}", "stake_id": pos.id, "amount": json["amount"]}
+        if key:
+            _Route.stored[key] = (dict(json), answer)
+        return _Resp(200, answer)
+
+
+@pytest.fixture
+def route(posts, monkeypatch):
+    _Route.rows, _Route.stored, _Route.released = [dict(p) for p in POSITIONS], {}, []
+    monkeypatch.setattr(tools_agent.httpx, "AsyncClient", _Route)
+    return _Route
+
+
+def _unlock(stake_id, key=None):
+    return asyncio.run(tools_agent.unstake_tokens(_Auth(), stake_id=stake_id, idempotency_key=key))
+
+
+def test_the_same_key_twice_releases_once_and_gives_the_first_answer_again(route):
+    first, again = _unlock("11", "press-1"), _unlock("11", "press-1")
+    assert first == again and first["status"] == "unstaked" and first["unstaked_amount"] == "5", (first, again)
+    assert route.released == ["11"]
+
+
+def test_a_new_key_on_a_released_position_is_refused_and_nothing_else_is_released(route, posts):
+    out = _unlock("12", "press-2")
+    assert "No active lock position with that id" in out["error"], out
+    assert route.released == [] and [b["position_id"] for _u, b in posts] == ["12"]
+    assert [p["status"] for p in route.rows] == ["active", "unstaked", "active"]
+
+
+def test_without_a_key_a_repeat_is_stopped_before_the_route(route, posts):
+    _unlock("11")
+    out = _unlock("11")
+    assert "already unlocked" in out["error"] and route.released == ["11"] and len(posts) == 1, out
+
+
 def test_control_an_unknown_id_posts_nothing(posts):
     out = asyncio.run(tools_agent.unstake_tokens(_Auth(), stake_id="99"))
     assert "not found" in out["error"] and posts == []

@@ -1,0 +1,4 @@
+{
+  "_comment": "V0690 90-MW: the MCP tools that write and have no row of the tester that looks at their effect (no counted row, no reason in api_tests/contracts/effect_rows.py), as tests/mcp_effect_row_survey.py finds them. test_mcp_effect_row_survey_90mw.py holds the survey to this list both ways: a new writer without a row is red and named, and a tool that got its row is taken off here in the same commit. Never add a tool to make it pass.",
+  "without": []
+}

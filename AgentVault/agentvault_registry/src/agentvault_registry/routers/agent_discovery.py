@@ -14,6 +14,7 @@ from sqlalchemy import select, or_, func, String, exists, text
 from sqlalchemy.orm import aliased
 
 from ..database import get_db
+from ..services.peer_identity import GONE_SOURCE_SQL, gone_source_binds
 from ..models import Agent, AgentCard, Developer, PeerRegistry
 from ..schemas import AgentRead
 from ..security import get_current_developer, get_current_developer_optional
@@ -696,7 +697,7 @@ def discover_statement(query: str):
     return stmt.order_by(Agent.id.desc(), AgentCard.id.desc())
 
 
-def federated_statement(escaped_query: str, rid: str = ""):
+def federated_statement(escaped_query: str, rid: str = "", gone: Optional[Dict[str, Optional[str]]] = None):
     """The mirrors GET /discover lists (V0640, agentvault2-aa, 2026-10-25): cards a peer federated here that no local
     agent row holds, under the console's own population rule (agent_cards.CARD_POPULATION_SQL: active, listed, bonded
     where the bond binds, not enforced where enforcement propagates), asked as the public (this route marks no row
@@ -704,7 +705,8 @@ def federated_statement(escaped_query: str, rid: str = ""):
     (a UUID, unique) breaking a tie, so the order is total. Before V0640 this half took only cards with agent_did NULL,
     and every mirror federation_sync stores carries agent_did: no mirror was ever listed (the pair proof nt261025x1:
     146 mirrors on each operator, discoverAgents 0). `rid` (lower-cased): "" or "federated" keeps every mirror, any
-    other value only the mirrors whose source or origin registry it names."""
+    other value only the mirrors whose source or origin registry it names. `gone` (V0690 90-RM, peer_identity's binds):
+    a mirror whose network is gone is not listed."""
     from .agent_cards import CARD_POPULATION_SQL, card_population_params
     c = aliased(AgentCard, name="c")
     meta = c.card_data["federation_metadata"]
@@ -719,6 +721,9 @@ def federated_statement(escaped_query: str, rid: str = ""):
     if rid and rid != "federated":
         stmt = stmt.where(or_(func.lower(func.trim(meta["source_registry"].astext)) == rid,
                               func.lower(func.trim(meta["origin_registry_name"].astext)) == rid))
+    if gone and gone.get("gone_sources"):
+        stmt = stmt.where(text(GONE_SOURCE_SQL.format(source="(c.card_data->'federation_metadata'->>'source_registry')"))
+                          .bindparams(**gone))
     return stmt.order_by(c.created_at.desc().nulls_last(), c.id.desc())
 
 
@@ -809,7 +814,7 @@ async def discover_agents(
     # Step 4: the mirrors (V0640), paged after the local agents as ONE sequence (locals in discover_statement's order,
     # then mirrors newest card first, the card id breaking a tie), so `limit` bounds the whole answer and two pages of
     # 3 partition one page of 6. Before V0640 every matching federated card was appended whatever the limit.
-    fed_base = federated_statement(escaped_query, rid)
+    fed_base = federated_statement(escaped_query, rid, await gone_source_binds(db))
     fed_total = (await db.execute(select(func.count()).select_from(fed_base.order_by(None).subquery()))).scalar() or 0
     fed_offset = max(0, offset - (total_count if include_local else 0))
     fed_limit = max(0, limit - len(discovered_agents))

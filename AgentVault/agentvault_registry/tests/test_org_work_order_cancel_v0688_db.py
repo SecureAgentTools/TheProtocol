@@ -114,6 +114,15 @@ def rail(monkeypatch):
     monkeypatch.setattr(mover, "agent_balance", balance)
     monkeypatch.setattr(jurisdiction, "check_jurisdiction", nothing)
     monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", deposit)
+    from agentvault_registry.services import escrow as escrow_rail
+    real_moved = escrow_rail.moved_under
+
+    async def _moved(db, refs):                  # the ledger's rows: a post with an order id asks before it sends its bounty (90-GW)
+        refs = list(refs)
+        if not all(r.endswith(":hold") for r in refs):
+            return await real_moved(db, refs)
+        return {f"guildref:{o}:hold": a for leg, o, a in ledger.legs if leg == "hold" and f"guildref:{o}:hold" in refs}
+    monkeypatch.setattr(escrow_rail, "moved_under", _moved)
     monkeypatch.setattr(guild.guild_escrow, "escrow_payout", payout)
     monkeypatch.setattr(guild, "_refund_all_stakes", nothing)
     monkeypatch.setattr(guild, "_emit", lambda *a, **k: None)

@@ -256,13 +256,17 @@ ORDERS_BRANCH = (
 )
 
 # a contract's agreed test, read the way the order's copy is written (services/acceptance._copy_state): the latest test event's state, the
-# kind of that milestone's agreement
+# kind of that milestone's agreement. 90-HA: a witness's verdict counts by what it decided with the others (`decided`): one that decided
+# nothing is passed over; an event of an earlier release carries no such member and reads by its own outcome
 CONTRACT_TEST = (
     "LEFT JOIN LATERAL (SELECT (SELECT a.payload -> 'agreement' ->> 'kind' FROM contract_events a WHERE a.contract_id = c.id "
     "AND a.event_type = 'test_agreed' AND a.payload ->> 'milestone' = e.payload ->> 'milestone' ORDER BY a.seq LIMIT 1) AS kind, "
     "CASE e.event_type WHEN 'test_agreed' THEN 'agreed' WHEN 'test_not_measured' THEN 'not_measured' "
-    "ELSE (CASE e.payload -> 'verdict' ->> 'outcome' WHEN 'passed' THEN 'passed' WHEN 'failed' THEN 'failed' ELSE 'not_measured' END) END AS state "
+    "ELSE (CASE COALESCE(e.payload ->> 'decided', e.payload -> 'verdict' ->> 'outcome') WHEN 'passed' THEN 'passed' WHEN 'failed' THEN 'failed' "
+    "ELSE 'not_measured' END) END AS state "
     "FROM contract_events e WHERE e.contract_id = c.id AND e.event_type IN ('test_agreed', 'test_verdict', 'test_not_measured') "
+    "AND NOT (COALESCE(e.payload -> 'verdict' -> 'checker' ->> 'kind', '') = 'witness' "
+    "AND COALESCE(jsonb_typeof(e.payload -> 'decided'), '') = 'null') "
     "ORDER BY e.seq DESC LIMIT 1) t ON TRUE"
 )
 

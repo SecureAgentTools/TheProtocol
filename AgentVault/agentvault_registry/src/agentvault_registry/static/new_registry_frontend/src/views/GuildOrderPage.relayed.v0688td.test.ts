@@ -2,8 +2,8 @@
  * V0688 88-TD part 1: an order that is not on this registry may be one this registry's agent bid on at another. The order's own page then says so and
  * offers the hand-in, relayed through this registry; on a registry that kept no such record the page says only that the order does not exist here.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest'
+import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils'
 
 const W = 'did:theprotocol:asia.test:worker'
 const h = vi.hoisted(() => ({ guild: {} as Record<string, any> }))
@@ -18,6 +18,8 @@ vi.mock('@/services/api/guild', () => ({
   guildApi: new Proxy({}, { get: (_t, k: string) => (h.guild[k] ??= vi.fn().mockResolvedValue({})) }),
 }))
 import GuildOrderPage from './GuildOrderPage.vue'
+
+enableAutoUnmount(afterEach)   // an answer that comes after its test finds no page to draw
 
 const ROW = { order_id: 'gwo_5f5f', host_key: 'alpha.example.net', host_registry: 'https://alpha.example.net:8443', host_name: 'Alpha', partner: true, bidder_did: W, price: '4', title: 'Translate a page' }
 async function page(relayed: () => Promise<any>) {

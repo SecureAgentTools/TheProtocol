@@ -67,7 +67,7 @@
     <BridgeAttention v-if="!onNeedsYou" :show="false" :decisions-only="true" @count="attnCount = $event" />
     <!-- #PK13 — contracts / guild work / disputes arrive in Pocket through the
          existing WORK view (Teleported; its phone sheet CSS is global). -->
-    <component :is="BridgeWorkView" v-if="workEver" :show="workOpen" :initial-tab="workLane" :initial-id="workId" :land-seq="workSeq" @close="workOpen = false" />
+    <component :is="BridgeWorkView" v-if="workEver" :show="workOpen" :initial-tab="workLane" :initial-id="workId" :against="workAgainst" :land-seq="workSeq" @close="workOpen = false" />
     <!-- #PK17 — the senate sheet; also reachable from Home's VOTE door via ?sheet=senate. -->
     <PocketSenate :open="senateOpen" @close="senateOpen = false" />
     <!-- §POCKETCREDS — the global agent sheet (switch / import / adopt), owned
@@ -258,8 +258,9 @@ const workId = ref<string | undefined>(undefined)
 // modal is already open would otherwise be invisible to the modal (identical
 // prop values fire no watcher) — and the record may have changed under it.
 const workSeq = ref(0)
-function openWork(tab?: 'contracts' | 'guild' | 'disputes', id?: string) {
-  workLane.value = tab; workId.value = id; workSeq.value++
+const workAgainst = ref<string | undefined>(undefined)   // V0690 90-RM: the other side of the thread /dispute was typed in
+function openWork(tab?: 'contracts' | 'guild' | 'disputes', id?: string, against?: string) {
+  workLane.value = tab; workId.value = id; workAgainst.value = against; workSeq.value++
   workEver.value = true; workOpen.value = true
 }
 function onAttnLane(lane: string, ref?: string) {
@@ -288,7 +289,10 @@ watch(() => route.query, (q) => {
   // §POCKETBRIDGE5 — ?dispute=<id> lands ON that dispute in the WORK modal;
   // ?work=<lane> opens the modal on a lane (the Earn disputed-order door).
   if (q.dispute) { openWork('disputes', String(q.dispute)); delete clean.dispute; dirty = true }
-  else if (q.work === 'disputes' || q.work === 'contracts' || q.work === 'guild') { openWork(q.work as any); delete clean.work; dirty = true }
+  else if (q.work === 'disputes' || q.work === 'contracts' || q.work === 'guild') {
+    openWork(q.work as any, undefined, q.work === 'disputes' && q.against ? String(q.against) : undefined)
+    delete clean.work; delete clean.against; dirty = true
+  }
   if (dirty) router.replace({ query: clean }).catch(() => {})
 }, { immediate: true, deep: true })
 async function doUnlock() { unlockErr.value = ''; const ok = await lock.unlock(); if (!ok) unlockErr.value = t('pocket.shell.unlockFailed', 'Verification failed or cancelled. Try again.') }

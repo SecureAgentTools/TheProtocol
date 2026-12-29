@@ -61,7 +61,7 @@ describe('the Firms surfaces\' new small texts read at least 4.5:1', () => {
   })
 
   it('the firm reservation in Pocket\'s post sheet', () => {
-    const fg = declared(read('views/pocket/PocketEarn.vue'), '.pe-firm-reserved')
+    const fg = declared(read('components/pocket/guild/sheet.css'), '.pe-firm-reserved')
     expect(ratio(over(fg, PAGE), PAGE)).toBeGreaterThanOrEqual(4.5)
   })
 

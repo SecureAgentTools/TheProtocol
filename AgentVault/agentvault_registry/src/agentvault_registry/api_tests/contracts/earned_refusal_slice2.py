@@ -28,8 +28,11 @@ MEASURED, said, and nothing is guessed):
                           put in a row). Read back with getAcceptanceTest
   fileAcceptanceVerdict   a third developer's agent bids, is awarded and delivers; the attestor's signed verdict (passed) on the delivery
                           standing is filed and read back, and the poster's verify then settles the order
-The refusals kept beside them: both tools on an order that exists nowhere (404, writing nothing), a second test for the order (409
-already_agreed), a verdict signed with a key the checker does not hold (409 bad_signature) and, where the mode is on, the verify before any
+The refusals kept beside them: both tools on an order that exists nowhere (404, writing nothing), the worker naming a test for the
+poster's order before the poster does (90-MZ: 401 or 403 not_the_payer, and the public read then names no agreement), a second test for
+the order (409 already_agreed), the worker carrying a passed verdict that names the agreed checker and is signed with its own key
+(409 bad_signature) or names itself the checker (409 not_the_checker: 90-MZ, the caller only carries a verdict and the signature is the
+right; the public read then holds no verdict and the delivery reads as before) and, where the mode is on, the verify before any
 verdict (409 acceptance_verdict_required). The money is a `guild:` row: the order ends settled or cancelled, the poster paid the bounty
 once and the worker got the payout (payout and fee add up to the bounty), or a cancel left both holding what they held. A delivery the run
 could not judge is filed could_not_check by the attestor, which hands the decision to the poster's own check, so the order never keeps its
@@ -44,6 +47,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agentvault_registry.api_tests.contracts import earned_fixtures as ef
 from agentvault_registry.api_tests.contracts.earned_ad_ephemeral import EPHEMERAL_ENV, ephemeral_target
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, NOT_THE_SIGNER
 from agentvault_registry.api_tests.contracts.earned_agent_public import (
     DUST, _admin_dev, _backstop, _check, _d, _guild_held, _guild_status, _rest, _supply_delta, _tag, _unmeasured_all,
     close_guild_orders, sandbox_stated,
@@ -182,6 +186,51 @@ def _skipped_problem(v: Dict[str, Any], key: str, by: str) -> Optional[str]:
     return None
 
 
+async def _bounty_holds(rpc: Any, parse: Any, bag: Any, jwt: str, oid: str) -> Optional[List[Decimal]]:
+    """The owner's ledger entries that hold an order's bounty (the escrow rail's reference guildref:<id>:hold); None when unread."""
+    ok, body, _code = await rpc("theprotocol_getMyTegTransactions", {"limit": 100, "agent_jwt": jwt}, jwt=bag.developer_jwt, timeout=20)
+    rows = _d(parse(body)).get("transactions") if ok else None
+    if not isinstance(rows, list):
+        return None
+    mark = f"guildref:{oid}:hold"
+    return [abs(_money(r.get("amount")) or Decimal(0)) for r in rows if isinstance(r, dict) and mark in str(r.get("attached_message") or "")]
+
+
+def _order_problem(got: Dict[str, Any], oid: str, owner: str, held0: Optional[Decimal], held: Optional[Decimal],
+                   holds: Optional[List[Decimal]]) -> Optional[str]:
+    """What the Guild and the owner's balance get wrong about a step's order just posted, or None: open, the owner's, at the step's
+    budget, one 'posted' event; the owner holds the budget less, held once under the order."""
+    o = _d(got.get("order"))
+    if o.get("status") != "open" or o.get("poster_did") != owner:
+        return f"guildGetOrder reads order {oid} status={o.get('status')!r} poster={o.get('poster_did')!r}, not open for the owner"
+    if _money(o.get("bounty")) != Decimal(DUST):
+        return f"order {oid} reads bounty={o.get('bounty')!r}, not the step's budget {DUST}"
+    posted = [e for e in got.get("events") or [] if isinstance(e, dict) and e.get("event_type") == "posted"]
+    if len(posted) != 1:
+        return f"order {oid} lists {len(posted)} 'posted' events, not one"
+    if held0 is not None and held != held0 - Decimal(DUST):
+        return (f"the owner holds {'an unread balance' if held is None else format(held, 'f')} with the step's order open, not "
+                f"{format(held0 - Decimal(DUST), 'f')} (the step's budget less than before it was posted)")
+    if holds is not None and holds != [Decimal(DUST)]:
+        return f"the owner's ledger holds the order's bounty {[format(h, 'f') for h in holds]}, not {DUST} once"
+    return None
+
+
+async def _posted_shows(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], tool: str, wid: str, jwt: str, oid: str,
+                        owner: str, held0: Optional[Decimal], view_problem: Any) -> None:
+    """90-MX: what an act that posted a step's order changed, read through other doors than its answer: the workflow as getWorkflow
+    reads it (view_problem), the order on the Guild (guildGetOrder) and the owner's balance and ledger (_order_problem)."""
+    await ef.step(rpc, parse, GET, "2", {"workflow_id": wid, "agent_jwt": jwt}, bag.developer_jwt, outcomes,
+                  verify_against=tool, verify_against_check=lambda v: view_problem(_d(v)))
+    ok, body, _code = await rpc("theprotocol_guildGetOrder", {"order_id": oid}, jwt=bag.developer_jwt, timeout=20)
+    got = _d(parse(body)) if ok else {}
+    if not got:
+        return _check(outcomes, tool, f"guildGetOrder could not read the step's order {oid}")
+    held = await _guild_held(rpc, parse, owner, bag.developer_jwt)
+    holds = await _bounty_holds(rpc, parse, bag, jwt, oid)
+    _check(outcomes, tool, _order_problem(got, oid, owner, held0, held, holds))
+
+
 async def _workflow_refusals(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
     """The refusals the six contracts measured, kept as `refusal:` rows (the tools' own rows are this lifecycle's): nothing is written."""
     jwt = getattr(bag, "sentinel_jwt", "") or ""
@@ -244,6 +293,7 @@ async def lifecycle_earn_agent_workflows(rpc: Any, parse: Any, bag: Any, outcome
         ok, r = await ef.step(rpc, parse, GET, "2", {"workflow_id": wid, "agent_jwt": jwt}, bag.developer_jwt, outcomes)
         if ok:
             _check(outcomes, GET, _draft_problem(_d(r), wid, title, P["did"]))
+            _check(outcomes, CREATE, _draft_problem(_d(r), wid, title, P["did"]))   # 90-MX: the draft as getWorkflow reads it
         # start: step a is posted
         ok, r = await ef.step(rpc, parse, START, "2", {"workflow_id": wid, "agent_jwt": jwt}, bag.developer_jwt, outcomes, timeout=30)
         a1 = str(_d(r).get("posted_order_id") or "") if ok else ""
@@ -251,6 +301,9 @@ async def lifecycle_earn_agent_workflows(rpc: Any, parse: Any, bag: Any, outcome
             oids.append(a1)
         if ok:
             _check(outcomes, START, _posted_problem(_d(r), "a", a1, 1))
+        if ok and a1:
+            await _posted_shows(rpc, parse, bag, outcomes, START, wid, jwt, a1, P["did"], held0,
+                                lambda v: _posted_problem(v, "a", a1, 1))
         if not a1:
             return _unmeasured_all(outcomes, WORKFLOW_TOOLS, "the workflow's first step was not posted")
         await ef.refusal_step(rpc, parse, AGAIN, "2", {"workflow_id": wid, "step_key": "a", "agent_jwt": jwt}, bag.developer_jwt,
@@ -269,6 +322,8 @@ async def lifecycle_earn_agent_workflows(rpc: Any, parse: Any, bag: Any, outcome
                    or (f"step a was posted again under its first order {a1}" if a2 == a1 else None))
         if not a2 or a2 == a1:
             return _unmeasured_all(outcomes, WORKFLOW_TOOLS, "step a was not posted again under a new order")
+        await _posted_shows(rpc, parse, bag, outcomes, AGAIN, wid, jwt, a2, P["did"], held0,
+                            lambda v: _posted_problem(v, "a", a2, 2))
         # skip: a's second order cancelled, then a skipped, and b posted
         cancelled, st_a2 = await _cancel_order(rpc, parse, bag, a2, jwt)
         if not cancelled:
@@ -283,6 +338,8 @@ async def lifecycle_earn_agent_workflows(rpc: Any, parse: Any, bag: Any, outcome
                    or _posted_problem(_d(r), "b", b1, 1))
         if not b1:
             return _unmeasured_all(outcomes, WORKFLOW_TOOLS, "step b was not posted after a was skipped")
+        await _posted_shows(rpc, parse, bag, outcomes, SKIP, wid, jwt, b1, P["did"], held0,
+                            lambda v: _skipped_problem(v, "a", P["did"]) or _posted_problem(v, "b", b1, 1))
         await ef.refusal_step(rpc, parse, CANCEL, "2", {"workflow_id": wid, "agent_jwt": jwt}, bag.developer_jwt, outcomes,
                               "a workflow whose step order is still open", codes=(409,), text="Cancel or settle the open step order first")
         # cancel: b's order cancelled, then the workflow, read back
@@ -375,6 +432,57 @@ async def _read(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], oid: 
     """getAcceptanceTest for the order (public), as a read-back: no row of its own."""
     ok, r = await ef.step(rpc, parse, READ, "1", {"ref": oid}, bag.developer_jwt, outcomes, record_as_separate=False)
     return _d(r) if ok else {}
+
+
+NOT_THE_PAYER = "not_the_payer"   # services/acceptance.agree: only the order's poster names its test
+BY_THE_WORKER = "the worker naming the test of the poster's order"
+
+
+async def _worker_agrees_first(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], oid: str, agreement: Dict[str, Any],
+                               W: Dict[str, Any]) -> bool:
+    """90-MZ: the worker names a test for the poster's order before the poster does: refused for who asks, and the public read then
+    names no agreement. False where one stands (its refusal row says so): the poster's own test can then not be named."""
+    await ef.refusal_step(rpc, parse, AGREE, "2", {"ref": oid, "agreement": agreement, "agent_jwt": W["agent_jwt"]},
+                          bag.developer_jwt, outcomes, BY_THE_WORKER, codes=tuple(sorted(MAY_NOT)), text=NOT_THE_PAYER)
+    standing = (await _read(rpc, parse, bag, outcomes, oid)).get("agreement")
+    if standing:
+        row = outcomes.get(ef.refusal_row(AGREE, BY_THE_WORKER)) or {}
+        row["healthy"] = False
+        row["fail_reason"] = (f"{row.get('fail_reason') or ''}; " if row.get("fail_reason") else "") + (
+            "BUG-FIND: agreeAcceptanceTest: the order holds an agreed test after the worker's attempt, before the poster named one")
+        return False
+    return True
+
+
+_WORKER_SIGNS = (("the worker carrying a passed verdict it signed itself", "bad_signature", False),
+                 ("the worker naming itself the checker of its own delivery", "not_the_checker", True))
+
+
+async def _worker_carries_verdicts(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], oid: str, agreed: Dict[str, Any],
+                                   delivery: str, W: Dict[str, Any], tag: str) -> bool:
+    """90-MZ: the worker carries a passed verdict on its own delivery, signed with a key of its own: once naming the agreed checker,
+    once naming itself. Each is refused 409 with the door's word (NOT_THE_SIGNER: the signature is the right, not the caller), and the
+    public read then holds no verdict and the delivery as it stood. False where one stands (its refusal row says so)."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    view = await _read(rpc, parse, bag, outcomes, oid)
+    before = _d(view.get("delivery")).get("status")
+    for what, word, self_named in _WORKER_SIGNS:
+        v = _verdict(agreed, delivery, "passed", tag)
+        if self_named:
+            v["checker"] = {"kind": "agent", "did": W["did"]}
+        await ef.refusal_step(rpc, parse, VERDICT, "2", {"ref": oid, "verdict": _signed(v, Ed25519PrivateKey.generate()),
+                                                         "agent_jwt": W["agent_jwt"]},
+                              bag.developer_jwt, outcomes, what, codes=tuple(sorted(NOT_THE_SIGNER)), text=word)
+        view = await _read(rpc, parse, bag, outcomes, oid)
+        now = _d(view.get("delivery")).get("status")
+        why = ("the public read holds a verdict on the delivery after the worker's attempt" if view.get("verdicts") else
+               f"the delivery reads {now!r} after the worker's attempt, not {before!r}" if now != before else None)
+        if why:
+            row = outcomes.get(ef.refusal_row(VERDICT, what)) or {}
+            row["healthy"] = False
+            row["fail_reason"] = (f"{row.get('fail_reason')}; " if row.get("fail_reason") else "") + f"BUG-FIND: fileAcceptanceVerdict: {why}"
+            return False
+    return True
 
 
 def _verdict(agreed: Dict[str, Any], delivery: str, outcome: str, tag: str) -> Dict[str, Any]:
@@ -508,6 +616,9 @@ async def lifecycle_earn_acceptance_tests(rpc: Any, parse: Any, bag: Any, outcom
             return _unmeasured_all(outcomes, ACCEPTANCE_TOOLS, f"no order could be posted (HTTP {code}: {ef.said(_d(parse(body)))})")
         agreement = {"type": AGREEMENT_TYPE, "kind": "attested", "params": {"what": f"the delivery names the run's tag {tag}"},
                      "checker": {"kind": "agent", "did": X["did"]}, "on_pass": "gate", "verdict_within_hours": 1}
+        if not await _worker_agrees_first(rpc, parse, bag, outcomes, oid, agreement, W):
+            return _unmeasured_all(outcomes, ACCEPTANCE_TOOLS, "the order holds a test the worker named, so the poster's own cannot be "
+                                   "named or judged")
         ok, r = await ef.step(rpc, parse, AGREE, "2", {"ref": oid, "agreement": agreement, "agent_jwt": P["agent_jwt"]},
                               bag.developer_jwt, outcomes, timeout=30)
         if ok:
@@ -537,12 +648,9 @@ async def lifecycle_earn_acceptance_tests(rpc: Any, parse: Any, bag: Any, outcom
             await ef.refusal_step(rpc, parse, VERIFY, "2", {"order_id": oid, "accept": True, "stars": 5, "agent_jwt": P["agent_jwt"]},
                                   bag.developer_jwt, outcomes, "a delivery whose agreed test has no verdict yet", codes=(409,),
                                   text="acceptance_verdict_required")
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        await ef.refusal_step(rpc, parse, VERDICT, "2", {"ref": oid, "verdict": _signed(_verdict(agreed, delivery, "passed", tag),
-                                                                                         Ed25519PrivateKey.generate()),
-                                                         "agent_jwt": X["agent_jwt"]},
-                              bag.developer_jwt, outcomes, "a verdict signed with a key the checker does not hold", codes=(409,),
-                              text="bad_signature")
+        if not await _worker_carries_verdicts(rpc, parse, bag, outcomes, oid, agreed, delivery, W, tag):
+            return _unmeasured_all(outcomes, ((VERDICT, "2"),), "a verdict the worker carried stands on its delivery, so the "
+                                   "checker's own cannot be filed")
         ok, r = await ef.step(rpc, parse, VERDICT, "2", {"ref": oid, "verdict": _signed(_verdict(agreed, delivery, "passed", tag), key),
                                                          "agent_jwt": X["agent_jwt"]}, bag.developer_jwt, outcomes, timeout=30)
         if ok:

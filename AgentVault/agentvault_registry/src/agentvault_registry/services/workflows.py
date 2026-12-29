@@ -27,6 +27,7 @@ import secrets
 from decimal import Decimal
 from typing import Any, Optional
 
+import httpx
 from fastapi import HTTPException, status
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -94,6 +95,9 @@ def _step_view(s: dict, order: Optional[dict]) -> dict:
         "acceptance": s["acceptance"], "budget": str(s["budget"]), "deadline_seconds": s["deadline_seconds"],
         "ruleset": s["ruleset"], "input_from": s["input_from"], "order_id": s["order_id"],
         "order_status": (order or {}).get("status"), "output_hash": s["output_hash"], "receipt": s["receipt"],
+        # 90-GP: the step's order was awarded below its budget: the price it went for (the rest is back with the poster)
+        "awarded_amount": (format(Decimal(str(order["bounty"])).normalize(), "f")
+                           if order and order.get("posted_bounty") is not None else None),
         "needs_attention": bool(order and (order.get("status") in _ENDED or (order.get("status") == "settled" and order.get("resolution")))
                                 and not s["receipt"] and not s.get("skipped_at")),
         # V0677 77-WF2
@@ -108,8 +112,8 @@ async def _orders_of(db: AsyncSession, steps: list[dict]) -> dict[str, dict]:
     ids = [s["order_id"] for s in steps if s["order_id"]]
     out: dict[str, dict] = {}
     for oid in ids:
-        r = (await db.execute(text("SELECT id, status, worker_did, deliverable, acceptance_kind, acceptance_state FROM guild_work_orders "
-                                   "WHERE id=:o"),
+        r = (await db.execute(text("SELECT id, status, worker_did, deliverable, acceptance_kind, acceptance_state, bounty, posted_bounty "
+                                   "FROM guild_work_orders WHERE id=:o"),
                               {"o": oid})).mappings().first()
         if r:
             d = dict(r)
@@ -549,6 +553,27 @@ def _lock_key(step_id: Any) -> str:
     return f"workflows:posting:{step_id}"
 
 
+def _unsure_key(step_id: Any) -> str:
+    """90-GW: set when a post of this step ended with its outcome not known (its deposit may still be on its way at the ledger): while it
+    stands, a cancel does not believe that the ledger holds nothing. The next advance runs at once: the escrow's own key guards it."""
+    return f"workflows:unsure:{step_id}"
+
+
+async def _mark_unsure(r: Any, step_id: Any) -> None:
+    if r is None:
+        return
+    try:
+        await r.set(_unsure_key(step_id), "1", ex=POSTING_LOCK_S)
+    except Exception:  # noqa: BLE001 - the post's own error is the answer; the posting lock and the ledger still stand
+        logger.warning("[WORKFLOWS] step %s: could not note that its post's outcome is not known", step_id, exc_info=True)
+
+
+BEING_POSTED = "This step is being posted, or a call that was posting it stopped: try again in a minute"
+NO_ANSWER_OWN = ("The ledger gave no answer (outcome not known). The step keeps its order's id: advance the workflow again, its bounty is "
+                 "taken once.")
+CANCEL_UNREAD = "The ledger could not be read, so the workflow stays open. Try again in a moment."
+
+
 async def _redis():
     try:
         from agentvault_registry.background_tasks.leader import get_redis
@@ -625,43 +650,52 @@ async def advance(db: AsyncSession, agent, wid: str, *, permit: Optional[str] = 
     posted = None
     nxt = next((s for s in steps if not s["receipt"]), None)
     r = await _redis()
+    kept = None
     if nxt is not None and nxt["order_id"] is not None and nxt["order_id"] not in orders:
-        # a claim whose order is not there: another call is posting it right now, or a stop left it. Cleared only when a lock
-        # that nothing holds proves nobody is posting (without Redis that cannot be proved, and nothing is guessed).
+        # a claim whose order is not there: another call is posting it right now, or an earlier try left it. It is posted again,
+        # under the same id, only when a lock that nothing holds proves nobody is posting (without Redis that cannot be proved).
         if r is None or await r.get(_lock_key(nxt["id"])) is not None:
-            raise _bad("This step is being posted, or a call that was posting it stopped: try again in a minute",
-                       status.HTTP_409_CONFLICT)
-        await db.execute(text("UPDATE agent_workflow_steps SET order_id=NULL WHERE id=:i AND order_id=:o"),
-                         {"i": nxt["id"], "o": nxt["order_id"]})
-        await db.commit()
-        nxt["order_id"] = None
-    if nxt is not None and nxt["order_id"] is None:
-        spent = sum((Decimal(str(s["budget"])) for s in steps if s["order_id"]), Decimal(0))
+            raise _bad(BEING_POSTED, status.HTTP_409_CONFLICT)
+        kept = nxt["order_id"]
+    if nxt is not None and (nxt["order_id"] is None or kept is not None):
+        spent = sum((Decimal(str(s["budget"])) for s in steps if s["order_id"] and s["id"] != nxt["id"]), Decimal(0))
         if spent + Decimal(str(nxt["budget"])) > Decimal(str(w["total_budget"])):
             raise _bad("Posting this step would exceed the workflow's total budget", status.HTTP_409_CONFLICT)
         spec = _step_spec(w, nxt, steps)
         from agentvault_registry.routers import guild as _g
+        order = _g.OrderPostIn(title=f"[{w['title']}] {nxt['role']}"[:200], spec=spec[:8000], bounty=float(nxt["budget"]),
+                               currency=w["currency"], deadline_seconds=nxt["deadline_seconds"])
         # Security read W1: the step is linked to the id the order WILL have before the order exists, so there is no moment the
         # order is open and unlinked (the ruleset gate finds its step from the first bid). A stop between the claim and the order's
-        # insert leaves a claim naming an order that is not there; the next advance clears it once nothing holds the posting lock.
-        oid = _g.new_order_id()
+        # insert leaves a claim naming an order that is not there; the next advance posts that same id again (90-GW: the post asks
+        # the ledger for its bounty first, so it is taken once).
+        oid = kept or _g.new_order_id()
         if r is not None and not await r.set(_lock_key(nxt["id"]), "1", nx=True, ex=POSTING_LOCK_S):
             raise _bad("Another call is posting this step", status.HTTP_409_CONFLICT)
         try:
-            claim = await db.execute(text("UPDATE agent_workflow_steps SET order_id=:o WHERE id=:i AND order_id IS NULL"),
-                                     {"o": oid, "i": nxt["id"]})
-            if getattr(claim, "rowcount", 0) == 0:
-                raise _bad("Another call is posting this step", status.HTTP_409_CONFLICT)
-            await db.commit()
-            try:
-                res = await _g._post_order(_g.OrderPostIn(
-                    title=f"[{w['title']}] {nxt['role']}"[:200], spec=spec[:8000], bounty=float(nxt["budget"]),
-                    currency=w["currency"], deadline_seconds=nxt["deadline_seconds"]), agent, db, order_id=oid, request=request)
-            except Exception:
-                await db.rollback()
-                await db.execute(text("UPDATE agent_workflow_steps SET order_id=NULL WHERE id=:i AND order_id=:o"),
-                                 {"i": nxt["id"], "o": oid})
+            if (await _load_workflow(db, wid))["status"] == "cancelled":      # a cancel came first (it may have freed this step's id)
+                raise _bad(CANCELLED, status.HTTP_409_CONFLICT)
+            if kept is None:
+                claim = await db.execute(text("UPDATE agent_workflow_steps SET order_id=:o WHERE id=:i AND order_id IS NULL"),
+                                         {"o": oid, "i": nxt["id"]})
+                if getattr(claim, "rowcount", 0) == 0:
+                    raise _bad("Another call is posting this step", status.HTTP_409_CONFLICT)
                 await db.commit()
+            try:
+                if kept is not None and await _order_exists(db, oid):
+                    res = {"order_id": oid}          # another call posted the kept id since this one read the step: its one order
+                else:
+                    res = await _g._post_order(order, agent, db, order_id=oid, request=request)
+            except Exception as e:
+                await db.rollback()
+                if not _may_hold_the_bounty(e, kept is not None):          # nothing was taken: the step is free again
+                    await db.execute(text("UPDATE agent_workflow_steps SET order_id=NULL WHERE id=:i AND order_id=:o"),
+                                     {"i": nxt["id"], "o": oid})
+                    await db.commit()
+                elif _may_hold_the_bounty(e, False):                       # this try's own outcome is not known
+                    await _mark_unsure(r, nxt["id"])
+                    if isinstance(e, httpx.HTTPError):
+                        raise _bad(NO_ANSWER_OWN, status.HTTP_502_BAD_GATEWAY) from e
                 raise
         finally:
             if r is not None:
@@ -695,20 +729,32 @@ async def cancel(db: AsyncSession, agent, wid: str) -> dict:
         _owned(w, agent.did)
     steps = await _load_steps(db, wid)
     orders = await _orders_of(db, steps)
-    live = [s["step_key"] for s in steps if s["order_id"] and not s.get("parked_reason")
-            and (orders.get(s["order_id"]) or {}).get("status") not in ("settled", *_ENDED)]
+    live = [s["step_key"] for s in steps if s["order_id"] in orders and not s.get("parked_reason")
+            and orders[s["order_id"]].get("status") not in ("settled", *_ENDED)]
     if live:
         if org:
             await db.rollback()
         raise _bad("Cancel or settle the open step order first (" + ", ".join(live) + "), then cancel the workflow",
                    status.HTTP_409_CONFLICT)
-    held = [s for s in steps if org and s.get("parked_reason") and _keeps_an_id(s, orders)]
-    if held:
-        await db.rollback()
-        raise _bad(HELD_SENTENCE.format(steps=", ".join(f"{s['step_key']} (order id {s['order_id']})" for s in held)),
-                   status.HTTP_409_CONFLICT)
-    await db.execute(text("UPDATE agent_workflows SET status='cancelled', updated_at=now() WHERE id=:i"), {"i": wid})
-    await db.commit()
+    kept = [s for s in steps if _keeps_an_id(s, orders)]
+    held: list[str] = []                       # the posting locks this call holds
+    r = await _redis() if kept else None
+    try:
+        if kept:
+            try:
+                await _free_kept_ids(db, kept, org=org, r=r, held=held)
+            except HTTPException:
+                if org:
+                    await db.rollback()
+                raise
+        await db.execute(text("UPDATE agent_workflows SET status='cancelled', updated_at=now() WHERE id=:i"), {"i": wid})
+        await db.commit()
+    finally:
+        for key in held:
+            try:
+                await r.delete(key)
+            except Exception:  # noqa: BLE001 - the lock expires on its own
+                pass
     if w.get("organization_id") and w.get("room_id"):
         from agentvault_registry.services import workflow_live_card
         workflow_live_card.refresh_soon(wid)
@@ -727,11 +773,49 @@ KEPT_NOTE = ("An earlier try at this step may have moved its bounty into escrow 
 HELD_SENTENCE = ("A parked step keeps an order id whose deposit may already be held in escrow, with no order to refund it: {steps}. Post "
                  "the step again under that id (a deposit that went through is answered, never taken twice) and cancel its order, then "
                  "cancel the workflow")
+UNWRITTEN_SENTENCE = ("The bounty of step {steps} may be held already and its order is not written yet, so the workflow stays open. "
+                      "{next} Then cancel that order, and then the workflow")
+UNWRITTEN_OWN = "Advance the workflow: it posts the same order again and takes the bounty once."
+UNWRITTEN_ORG = "The run asks again by itself and takes the bounty once; advancing it does the same."
 
 
 def _keeps_an_id(step: dict, orders: dict[str, dict]) -> bool:
     """A step that keeps an order id with no order: an earlier try's deposit may be held in escrow under it (_post_org_step)."""
     return bool(step.get("order_id")) and step["order_id"] not in orders
+
+
+async def _free_kept_ids(db: AsyncSession, steps: list[dict], *, org: bool, r: Any, held: list[str]) -> None:
+    """90-GW: a cancel meets steps that keep an order id with no order. A bounty on the ledger under such an id has no order to refund it,
+    so the ledger is asked, with the step's posting lock held so that no post runs meanwhile. What the ledger holds keeps the run open with
+    the sentence of what to do next. An empty answer is believed only when no post is running and no try's outcome was left open: then the
+    id goes with the cancel. Without Redis neither can be shown, and the run stays open. Nothing is freed unless the cancel goes through."""
+    from agentvault_registry.services import escrow as _escrow_rail
+    from agentvault_registry.services.forensic_readers import ReadFailed
+    busy = False
+    for s in steps:
+        if r is not None and await r.set(_lock_key(s["id"]), "1", nx=True, ex=POSTING_LOCK_S):
+            held.append(_lock_key(s["id"]))
+        else:
+            busy = True
+    refs = {s["id"]: f"guildref:{s['order_id']}:hold" for s in steps}
+    try:
+        moved = await _escrow_rail.moved_under(db, list(refs.values()))
+    except ReadFailed as e:
+        logger.warning("[WORKFLOWS] cancel: the ledger could not be read: %s", e)
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=CANCEL_UNREAD, headers={"Retry-After": "30"}) from e
+    there = [s for s in steps if r is None or refs[s["id"]] in moved]
+    unwritten = [s["step_key"] for s in there if not s.get("parked_reason")]
+    if unwritten:
+        raise _bad(UNWRITTEN_SENTENCE.format(steps=", ".join(unwritten), next=UNWRITTEN_ORG if org else UNWRITTEN_OWN),
+                   status.HTTP_409_CONFLICT)
+    if there:
+        raise _bad(HELD_SENTENCE.format(steps=", ".join(f"{s['step_key']} (order id {s['order_id']})" for s in there)),
+                   status.HTTP_409_CONFLICT)
+    for s in steps:
+        if busy or await r.get(_unsure_key(s["id"])) is not None:
+            raise _bad(BEING_POSTED, status.HTTP_409_CONFLICT)
+    for s in steps:
+        await db.execute(text("UPDATE agent_workflow_steps SET order_id=NULL WHERE id=:i AND order_id=:o"), {"i": s["id"], "o": s["order_id"]})
 
 
 async def _hold_run(db: AsyncSession, wid: str, *, open_only: bool = False) -> bool:
@@ -743,20 +827,37 @@ async def _hold_run(db: AsyncSession, wid: str, *, open_only: bool = False) -> b
     return bool(getattr(res, "rowcount", 0))
 
 
+def _escrow_error(exc: BaseException) -> Optional[BaseException]:
+    """The ledger's own error behind `exc` (routers/guild._post_order raises its refusal from it, or inside its except clause), or None."""
+    from agentvault_registry.services.escrow import EscrowError
+    e: Optional[BaseException] = exc
+    for _ in range(8):
+        if e is None:
+            return None
+        if isinstance(e, EscrowError):
+            return e
+        e = e.__cause__ or e.__context__
+    return None
+
+
 def _from_escrow(exc: BaseException) -> bool:
     """A refusal the Guild raised from its escrow's answer (routers/guild._post_order turns a GuildEscrowError into a 402, or the ledger
     gate's 503, inside its except clause, so the escrow's error is the refusal's context). Such a deposit may have moved: the TEG commits
     the move and can still answer 400 (its Window B), and keeps the answer for a retry under the same key. Any refusal before the escrow
     has no such context: nothing moved."""
-    from agentvault_registry.services.escrow import EscrowError
-    e: Optional[BaseException] = exc
-    for _ in range(8):
-        if e is None:
-            return False
-        if isinstance(e, EscrowError):
-            return True
-        e = e.__cause__ or e.__context__
-    return False
+    return _escrow_error(exc) is not None
+
+
+def _may_hold_the_bounty(exc: BaseException, kept: bool) -> bool:
+    """Whether the bounty of an agent's own step may be on the ledger after its post raised `exc`: the step then keeps the order's id,
+    and posting it again takes the bounty once. The ledger's refusal of the deposit answers it (a 4xx but 409 and 408, or its gate:
+    nothing taken). A refusal before the deposit was sent says nothing about an earlier try (`kept`). Anything else, a lost answer
+    above all, is not known."""
+    from agentvault_registry.services.payout_outcome import deposit_took_nothing
+    escrow = _escrow_error(exc)
+    if escrow is not None:
+        return not deposit_took_nothing(escrow)
+    return kept if isinstance(exc, HTTPException) else True
 
 
 def org_workflows_enabled() -> bool:
@@ -954,8 +1055,7 @@ async def _post_org_step(db: AsyncSession, w: dict, steps: list[dict], nxt: dict
     r = await _redis()
     kept = nxt["order_id"]                       # a claim an earlier try left: its order is not there
     if kept is not None and (r is None or await r.get(_lock_key(nxt["id"])) is not None):
-        raise _bad("This step is being posted, or a call that was posting it stopped: try again in a minute",
-                   status.HTTP_409_CONFLICT)
+        raise _bad(BEING_POSTED, status.HTTP_409_CONFLICT)
     why = _switch_refusal()
     if why is None:
         spent = sum((Decimal(str(s["budget"])) for s in steps if s["order_id"] and s["id"] != nxt["id"]), Decimal(0))
@@ -1000,6 +1100,8 @@ async def _post_org_step(db: AsyncSession, w: dict, steps: list[dict], nxt: dict
             await db.rollback()
             if await _order_exists(db, oid):
                 return oid, None
+            if _may_hold_the_bounty(e, False):          # an escrow answer that does not say whether the deposit went through
+                await _mark_unsure(r, nxt["id"])
             # a refusal from the escrow's answer may follow a deposit that went through: the step keeps this id, whose escrow key answers it
             held = kept or (oid if _from_escrow(e) else None)
             return None, await _park(db, nxt, _sentence(e.detail), kept=held, claimed=oid)
@@ -1010,6 +1112,7 @@ async def _post_org_step(db: AsyncSession, w: dict, steps: list[dict], nxt: dict
                                exc_info=True)
                 return oid, None
             release = False
+            await _mark_unsure(r, nxt["id"])
             raise
     finally:
         if r is not None and release:

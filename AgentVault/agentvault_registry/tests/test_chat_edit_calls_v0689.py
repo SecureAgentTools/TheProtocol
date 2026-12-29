@@ -139,7 +139,7 @@ async def test_the_rooms_line_names_only_the_new_ones_and_is_delivered(monkeypat
     assert (ptype, kind, body, rail, reply_to, ref) == ("system", "system", "room.named", True, None, "named-m1-2")
     assert mentions == new
     assert card == {"by": "dev:4", "by_name": "Dev Four", "action": "named", "target_name": "Theo", "message_id": "m1",
-                    "at": "2026-12-26T17:05:00+00:00"}
+                    "message_seq": 4, "at": "2026-12-26T17:05:00+00:00"}
     assert delivered[0][3][0]["key"] == "dev:4-others" and delivered[0][4] == "Dev Four"
 
 

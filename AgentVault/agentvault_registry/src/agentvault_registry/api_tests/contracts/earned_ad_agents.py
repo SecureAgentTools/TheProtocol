@@ -85,6 +85,38 @@ async def _detail_shows(bag: Any, parse: Any, outcomes: Dict[str, dict], tool: s
         _bug(outcomes, tool, f"the agent's detail reads {key}={v!r} afterwards, not {want!r}")
 
 
+async def _entry_exists(rpc: Any, parse: Any, agent: Dict[str, Any]) -> Tuple[Optional[bool], str]:
+    """The agent's own mTLS status: (spire_entry_exists, why it could not be read). None where the registry looks for no
+    entry (IRONHAND in proxy mode, or a key the registry holds itself: routers/agent_mtls.get_mtls_status)."""
+    ok, body, code = await rpc("theprotocol_getMyMtlsStatus", {"agent_jwt": agent.get("agent_jwt")}, jwt=agent.get("owner_jwt"),
+                               timeout=20)
+    read = parse(body) if isinstance(body, dict) else {}
+    if not ok or not isinstance(read, dict) or "spire_entry_exists" not in read:
+        return None, f"the agent's own mTLS status could not be read (HTTP {code}: {said(read)})"
+    value = read.get("spire_entry_exists")
+    return (value if isinstance(value, bool) else None), ("" if isinstance(value, bool) else
+                                                          "the agent's own mTLS status looks for no SPIRE entry here (null)")
+
+
+async def _orphan_removed(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], agent: Dict[str, Any], spiffe: str) -> None:
+    """90-MX: the SPIRE entry of the run's own agent, deleted as an orphan, read back through the agent's own mTLS status: the
+    entry there before (the read must find it), gone after. The agent's record still says enrolled, so only that status shows
+    it (listIronhandIdentities reads an enrolled agent's entry as there whatever SPIRE holds)."""
+    tool = "theprotocol_deleteSpireOrphan"
+    there, why = await _entry_exists(rpc, parse, agent)
+    ok, _ = await effect(bag, parse, tool, {"spiffe_id": spiffe}, outcomes, check=_reads("status", "deleted"))
+    if not ok:
+        return
+    if there is not True:
+        effect_unmeasured(outcomes, tool, f"the delete answered, but before it {why or 'the agent read no SPIRE entry of its own'}, "
+                                          "so its going could not be seen")
+        return
+    await step(rpc, parse, "theprotocol_getMyMtlsStatus", "2", {"agent_jwt": agent.get("agent_jwt")}, agent.get("owner_jwt"),
+               outcomes, verify_against=effect_name(tool),
+               verify_against_check=lambda a: None if a.get("spire_entry_exists") is False
+               else f"the agent's own mTLS status reads spire_entry_exists={a.get('spire_entry_exists')!r} after the delete")
+
+
 ALL_TOOLS = (
     "theprotocol_rotateAgentCredentials", "theprotocol_rotateAgentSigningKey", "theprotocol_transferAgentOwnership",
     "theprotocol_deleteAdminAgent", "theprotocol_forceMtlsEnroll", "theprotocol_ironhandRevokeAgent",
@@ -94,6 +126,26 @@ ALL_TOOLS = (
     "theprotocol_rejectPendingEnforcement", "theprotocol_approvePendingEnforcement", "theprotocol_updateDisputeRuling",
     "theprotocol_slashAgent", "theprotocol_updateEnforcementPolicy",
 )
+
+
+async def _card_drift(bag: Any, parse: Any, outcomes: Dict[str, dict], did: str) -> None:
+    """refreshAgentCardDrift on the run's own agent: a pull moves the card's last pull, anything else (a card on a host
+    that is not public is skipped) leaves it as it was (90-MW)."""
+    tool = "theprotocol_refreshAgentCardDrift"
+    okb, before, _cb = await _admin_read(bag, parse, "theprotocol_getAgentCardDriftDetail", {"did": did})
+    ok, ans = await effect(bag, parse, tool, {"did": did}, outcomes,
+                           check=lambda a: None if a.get("agent_did") == did and "outcome" in a
+                           else f"the answer names no pull outcome for the agent ({sorted(a)[:6]})")
+    if ok:                              # 90-MW: a pull moves the card's last pull, anything else leaves it as it was
+        oka, after, _ca = await _admin_read(bag, parse, "theprotocol_getAgentCardDriftDetail", {"did": did})
+        outcome = ans.get("outcome") if isinstance(ans.get("outcome"), dict) else {}
+        pulled, was, now = outcome.get("status"), before.get("last_pulled_at"), after.get("last_pulled_at")
+        if not (okb and oka):
+            effect_unmeasured(outcomes, tool, "the card's last pull could not be read before and after the refresh")
+        elif pulled == "ok" and (not now or now == was):
+            _bug(outcomes, tool, f"it answered a pull and the card's last pull reads {now!r}, as before")
+        elif pulled != "ok" and now != was:
+            _bug(outcomes, tool, f"it answered {pulled!r}, no pull, and the card's last pull moved from {was!r} to {now!r}")
 
 
 async def lifecycle_earn_agent_admin(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
@@ -174,7 +226,7 @@ async def _steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], t: T
     spiffe = ans.get("spiffe_id") if ok else None
     tool = "theprotocol_deleteSpireOrphan"
     if spiffe:
-        await effect(bag, parse, tool, {"spiffe_id": spiffe}, outcomes, check=_reads("status", "deleted"))
+        await _orphan_removed(rpc, parse, bag, outcomes, first, spiffe)
         await refusal_step(bag.rpc_admin, parse, tool, ADMIN, {"spiffe_id": "spiffe://mcp-earn.invalid/service/x"},
                            bag.developer_jwt, outcomes, "a SPIFFE id that names no agent entry", codes=(400,),
                            text="agent entries")
@@ -184,10 +236,7 @@ async def _steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], t: T
     await _admin_read(bag, parse, "theprotocol_ironhandRevokeAgent", {"agent_did": did})
 
     # ── the card ─────────────────────────────────────────────────────────────────────────────────────────────────
-    tool = "theprotocol_refreshAgentCardDrift"
-    await effect(bag, parse, tool, {"did": did}, outcomes,
-                 check=lambda a: None if a.get("agent_did") == did and "outcome" in a
-                 else f"the answer names no pull outcome for the agent ({sorted(a)[:6]})")
+    await _card_drift(bag, parse, outcomes, did)
     tool = "theprotocol_forceRegisterAgentCard"
     await effect(bag, parse, tool, {"did": did}, outcomes, check=_reads("flagged", True),
                  expect_events=["CommanderFlaggedDrift"])

@@ -61,8 +61,8 @@ describe('Pocket work: the four gaps (77-W5)', () => {
     await cards[0].trigger('click'); await flushPromises()
     expect(w.find('[data-testid="pe-bid-here"]').exists()).toBe(true)
     await w.find('.pe-bidsheet .pe-amt').setValue('35')
-    await w.find('.pe-bidsheet .pe-primary').trigger('click'); await flushPromises()
-    expect(h.guild.bid).toHaveBeenCalledWith('gwo_here', { price: 35, pitch: undefined })
+    await w.find('[data-testid="pe-bid-sheet"] form').trigger('submit'); await flushPromises()
+    expect(h.guild.bid).toHaveBeenCalledWith('gwo_here', { price: 35, eta_seconds: 172800 }, expect.objectContaining({ quietNoAnswer: true }))
     expect(h.guild.crossRegistryAct).toBeUndefined()
   })
 
@@ -92,7 +92,7 @@ describe('Pocket work: the four gaps (77-W5)', () => {
 
   it('Reject needs a reason, sends it, and says a dispute opened and the bounty stays in escrow', async () => {
     fresh({ detail: vi.fn().mockResolvedValue({ order: { id: 'gwo_v', title: 'To verify', poster_did: ME, worker_did: OTHER,
-      status: 'submitted', bounty: '20', currency: 'ECU', deliverable: { note: 'done' }, my_parties: [{ role: 'poster', agent_did: ME, via: 'agent' }] },
+      status: 'submitted', bounty: '20', currency: 'ECU', deliverable: { note: 'done' }, delivery_no: 2, my_parties: [{ role: 'poster', agent_did: ME, via: 'agent' }] },
       bids: [], events: [] }), verify: vi.fn().mockResolvedValue({ ok: true }) })
     h.route.query = { order: 'gwo_v' }
     const w = mount(PocketEarn, STUBS); await flushPromises()
@@ -102,8 +102,45 @@ describe('Pocket work: the four gaps (77-W5)', () => {
     expect(w.find('[data-testid="pe-reject-note"]').text()).toMatch(/dispute/)
     await w.find('[data-testid="pe-reject-reason"]').setValue('The tests named in the spec are missing.')
     await w.find('[data-testid="pe-reject"]').trigger('click'); await flushPromises()
-    expect(h.guild.verify).toHaveBeenCalledWith('gwo_v', false, 5, 'The tests named in the spec are missing.')
+    // 90-GD: one question before a "no"; no stars go with it
+    expect(h.guild.verify).not.toHaveBeenCalled()
+    expect(w.find('[data-testid="pe-question"]').text()).toMatch(/dispute/)
+    await w.find('[data-testid="pe-ask-yes"]').trigger('click'); await flushPromises()
+    expect(h.guild.verify).toHaveBeenCalledWith('gwo_v', false, undefined, 'The tests named in the spec are missing.', 2)
     expect(w.text()).toMatch(/opened a dispute/)
     expect(w.text()).not.toMatch(/can revise/)
+  })
+})
+
+describe("Pocket work: a newer delivery than the one looked at (90-HA)", () => {
+  it('a 409 reads the order again, so the next press names the delivery that stands, and keeps the sentence', async () => {
+    const order = (delivery_no: number) => ({ order: { id: 'gwo_v', title: 'To verify', poster_did: ME, worker_did: OTHER, status: 'submitted', bounty: '20', currency: 'ECU',
+      deliverable: { note: 'done' }, delivery_no, my_parties: [{ role: 'poster', agent_did: ME, via: 'agent' }] }, bids: [], events: [] })
+    const newer = Object.assign(new Error('409'), { response: { status: 409, data: { detail: 'A newer delivery came at 10:00 UTC. Look at it first. It is delivery 2.' } } })
+    fresh({ detail: vi.fn().mockResolvedValueOnce(order(1)).mockResolvedValue(order(2)), verify: vi.fn().mockRejectedValueOnce(newer).mockResolvedValue({ ok: true }) })
+    h.route.query = { order: 'gwo_v' }
+    const w = mount(PocketEarn, STUBS); await flushPromises()
+    await w.find('[data-testid="pe-reject-reason"]').setValue('not what was asked')
+    const reject = async () => {      // 90-GD: one question before a "no"
+      await w.get('[data-testid="pe-reject"]').trigger('click')
+      await w.get('[data-testid="pe-ask-yes"]').trigger('click'); await flushPromises()
+    }
+    await reject()
+    expect(h.guild.detail).toHaveBeenCalledTimes(2)
+    expect(w.text()).toContain('A newer delivery came at 10:00 UTC.')
+    await reject()
+    expect(h.guild.verify).toHaveBeenLastCalledWith('gwo_v', false, undefined, 'not what was asked', 2)
+  })
+
+  it('after a failed test the sheet asks its worker to hand in again, and the hand-in names delivery 2', async () => {
+    fresh({ detail: vi.fn().mockResolvedValue({ order: { id: 'gwo_v', title: 'To deliver', poster_did: OTHER, worker_did: ME, status: 'submitted', bounty: '20', currency: 'ECU',
+      deliverable: { note: 'first' }, delivery_no: 1, hand_in_again: { until: '2099-01-02T18:00:00Z', number: 2 },
+      my_parties: [{ role: 'worker', agent_did: ME, via: 'agent' }] }, bids: [], events: [] }), submitWork: vi.fn().mockResolvedValue({ ok: true }) })
+    h.route.query = { order: 'gwo_v' }
+    const w = mount(PocketEarn, STUBS); await flushPromises()
+    expect(w.get('[data-testid="pe-hand-again"]').text()).toMatch(/^The test failed\. Hand it in again by .+\.$/)
+    await w.get('.pe-ordersheet textarea').setValue('the fixed one')
+    await w.get('.pe-ordersheet .pe-btn.pe-primary.pe-wide').trigger('click'); await flushPromises()
+    expect(h.guild.submitWork).toHaveBeenCalledWith('gwo_v', { note: 'the fixed one' }, 2)
   })
 })

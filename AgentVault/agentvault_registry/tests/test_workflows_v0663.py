@@ -43,7 +43,7 @@ def _env():
     s.commit()
     s.execute(text("UPDATE agents SET reputation_bond_status='locked' WHERE did IN (:a, :a2)"), {"a": A, "a2": A2})
     s.execute(text("CREATE TABLE guild_work_orders (id TEXT PRIMARY KEY, poster_did TEXT, status TEXT, worker_did TEXT, deliverable TEXT, "
-                   "acceptance_kind TEXT, acceptance_state TEXT)"))   # V0677 77-WF3: a run reads A10's copy of its orders' tests (migration 0290)
+                   "acceptance_kind TEXT, acceptance_state TEXT, bounty NUMERIC, posted_bounty NUMERIC)"))   # V0677 77-WF3: a run reads A10's copy of its orders' tests (migration 0290)
     s.execute(text("CREATE TABLE guild_order_events (order_id TEXT, seq INTEGER, event_type TEXT, actor_did TEXT, payload TEXT)"))   # V0677 77-WF2: the pass rule reads the settle event
     s.execute(text("""CREATE TABLE agent_workflows (id TEXT PRIMARY KEY, owner_did TEXT, title TEXT, ruleset TEXT, ruleset_hash TEXT,
         total_budget NUMERIC, currency TEXT, status TEXT DEFAULT 'draft', created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)"""))

@@ -37,7 +37,7 @@ from agentvault_registry.services import chat_service as cs
 
 logger = logging.getLogger(__name__)
 
-EVENT_TYPES = ("edit", "delete", "reaction", "pin", "room")
+EVENT_TYPES = ("edit", "delete", "reaction", "pin", "room", "erase")      # "erase": V0690 90-ER (services.chat_erase)
 ROOM_EVENTS = ("archive", "unarchive", "close")
 
 
@@ -86,7 +86,13 @@ async def publish(db: AsyncSession, conv: Conversation, event: Dict[str, Any], o
     registry reaches)."""
     if conv.host_registry:
         return 0
-    targets = [t for t in await _targets(db, conv) if only is None or t in only]
+    if event.get("type") == "erase":
+        targets = await _sent_to(db, conv, int(event["message_seq"]))
+    else:
+        targets = [t for t in await _targets(db, conv) if only is None or t in only]
+        if targets and "message_seq" in event:      # 90-ER: a change of a line goes only where the line is
+            holds = await _holding(db, conv, int(event["message_seq"]))
+            targets = [t for t in targets if t in holds]
     if not targets:
         return 0
     env = event_envelope(conv, event, await fed.participant_wire(db, conv))
@@ -97,16 +103,30 @@ async def publish(db: AsyncSession, conv: Conversation, event: Dict[str, Any], o
     return len(targets)
 
 
+async def _sent_to(db: AsyncSession, conv: Conversation, seq: int) -> List[str]:
+    """Every registry the line with this number was ever queued for, delivered or not, set aside or not: where its words may
+    stand (90-ER). An erase goes there and nowhere else: a registry whose first member came later never had the line."""
+    return [row[0] for row in (await db.execute(sa_text(
+        "SELECT DISTINCT peer_base_url FROM chat_federation_outbox WHERE conversation_id = :c AND seq = :q AND event_id IS NULL "
+        "ORDER BY peer_base_url"), {"c": conv.id, "q": seq})).all()]
+
+
+async def _holding(db: AsyncSession, conv: Conversation, seq: int) -> set:
+    """The registries the line with this number reached, or is still on its way to. One whose first member came after it has nothing
+    to change, and an event it could not apply would hold the thread's later lines back from it."""
+    return {row[0] for row in (await db.execute(sa_text(
+        "SELECT peer_base_url FROM chat_federation_outbox WHERE conversation_id = :c AND seq = :q AND event_id IS NULL "
+        "AND dropped_at IS NULL AND (delivered_at IS NOT NULL OR attempts < :n)"),
+        {"c": conv.id, "q": seq, "n": fed.MAX_ATTEMPTS})).all()}
+
+
 async def publish_card(db: AsyncSession, conv: Conversation, msg: ChatMessage, at: datetime.datetime,
                        sender_display: Optional[str]) -> int:
     """V0689 89-OC, HOST: the new state of a card that lives, as a change of its line: the plain line with the present state (a
     registry that does not know the card keeps it current as an edit) and the card beside it. It goes to the registries that
     received the line, and no other: one that joined after has nothing to change, and an event it cannot apply would hold the
     thread's later lines back from it. In a room it goes only where a seat is active now, as a new line does. Commits nothing."""
-    had = {row[0] for row in (await db.execute(sa_text(
-        "SELECT peer_base_url FROM chat_federation_outbox WHERE conversation_id = :c AND seq = :q AND event_id IS NULL "
-        "AND dropped_at IS NULL AND (delivered_at IS NOT NULL OR attempts < :n)"),
-        {"c": conv.id, "q": int(msg.seq), "n": fed.MAX_ATTEMPTS})).all()}
+    had = await _holding(db, conv, int(msg.seq))
     if had and conv.kind == "room":
         had &= set(await _targets(db, conv, active_only=True))
     if not had:
@@ -126,7 +146,7 @@ class _KeyOnly:
         self.key = key
 
 
-async def _relayed_target(db: AsyncSession, conversation_ref: str, actor_key: str, peer: str
+async def _relayed_target(db: AsyncSession, conversation_ref: str, actor_key: str, peer: str, *, erase: bool = False
                           ) -> Tuple[Conversation, ConversationParticipant]:
     """The thread this registry hosts and the REMOTE seat the request comes from: the peer must be the actor's own home, the actor
     seated and not gone, and in a room the host's own gates (not banned, not pending, not muted)."""
@@ -144,6 +164,8 @@ async def _relayed_target(db: AsyncSession, conversation_ref: str, actor_key: st
         ConversationParticipant.remote_key.in_(fed.remote_key_forms(actor_key))))).scalars().first()   # V0670 70-C12
     if part is None:
         raise cs.ChatError(403, f"'{actor_key}' is not a participant in that thread")
+    if erase:
+        return conv, part     # 90-ER: their own words go even when they have left, are muted or banned, or the room is archived
     if part.state == "left":
         raise cs.ChatError(409, "that participant has left the thread")
     from agentvault_registry.services import chat_rooms as rooms
@@ -151,10 +173,11 @@ async def _relayed_target(db: AsyncSession, conversation_ref: str, actor_key: st
     return conv, part
 
 
-async def _host_message(db: AsyncSession, conv: Conversation, seq: int, part: ConversationParticipant) -> ChatMessage:
+async def _host_message(db: AsyncSession, conv: Conversation, seq: int, part: ConversationParticipant, *, erase: bool = False
+                        ) -> ChatMessage:
     msg = (await db.execute(select(ChatMessage).where(
         ChatMessage.conversation_id == conv.id, ChatMessage.seq == int(seq)).with_for_update())).scalars().first()
-    if msg is None or msg.seq <= int(part.hidden_before_seq or 0):
+    if msg is None or (msg.seq <= int(part.hidden_before_seq or 0) and not erase):
         raise cs.ChatError(404, "no such message in this thread")
     return msg
 
@@ -162,29 +185,35 @@ async def _host_message(db: AsyncSession, conv: Conversation, seq: int, part: Co
 async def host_apply_relayed(db: AsyncSession, req: Dict[str, Any], peer: str) -> Dict[str, Any]:
     """HOST: one change a resident's member asked for. `req`: conversation_ref, actor_key, actor_display, type, message_seq and the
     type's fields (edit: body; reaction: word, on; pin: on). Applied under the rules of a local thread, published to every
-    registry (the asker's included), and answered with the host's own copy of the result. COMMITS."""
+    registry (the asker's included), and answered with the host's own copy of the result. COMMITS. "erase" (90-ER) takes a
+    reason and the rules of services.chat_erase."""
     from agentvault_registry.services import chat_edits as ce
     from agentvault_registry.services import chat_pins as cp
     from agentvault_registry.services import chat_reactions as cr
     etype = str(req.get("type") or "")
-    if etype not in ("edit", "delete", "reaction", "pin"):
-        raise cs.ChatError(422, f"a resident may ask for: edit, delete, reaction, pin (not {etype!r})")
+    if etype not in ("edit", "delete", "reaction", "pin", "erase"):
+        raise cs.ChatError(422, f"a resident may ask for: edit, delete, reaction, pin, erase (not {etype!r})")
     actor_key = str(req.get("actor_key") or "")
     # E2: the caps the message relay and the local routes have, per calling registry and per thread-and-registry first (before
     # any read), then per actor once it is known to be seated. Each change queues a row per registry with a member.
     if (not await fed.fed_rate_ok("relay_event_peer", peer)
             or not await fed.fed_rate_ok("relay_event_thread", str(req.get("conversation_ref") or ""), peer)):
         raise cs.ChatError(429, "this registry is asking for changes faster than the thread's host accepts; slow down")
-    conv, part = await _relayed_target(db, str(req.get("conversation_ref") or ""), actor_key, peer)
+    erase = etype == "erase"
+    conv, part = await _relayed_target(db, str(req.get("conversation_ref") or ""), actor_key, peer, erase=erase)
     if not await fed.fed_rate_ok("relay_event_actor", actor_key):
         raise cs.ChatError(429, "that member is changing messages faster than the thread's host accepts; slow down")
-    msg = await _host_message(db, conv, int(req.get("message_seq") or 0), part)
+    msg = await _host_message(db, conv, int(req.get("message_seq") or 0), part, erase=erase)
     me = cs.principal_key("remote", actor_key)
     display = str(req.get("actor_display") or actor_key)
     now = cs.message_clock()
     event: Dict[str, Any]
     called: list = []                          # V0689 89-CL: whom an edit names anew
-    if etype in ("edit", "delete"):
+    if erase:
+        from agentvault_registry.services import chat_erase
+        event = await chat_erase.erase_for_member(db, conv, msg, actor_key, req.get("reason"))
+        result: Dict[str, Any] = {"message": cs.serialize_message(msg), "changed": True}
+    elif etype in ("edit", "delete"):
         revs = await cs._edit_revs(db, msg.id)
         mine = cs.sender_key_of(msg) == me
         why = ce.refusal(msg.kind, deleted=msg.deleted_at is not None, mirrored=False, mine=mine, created_at=msg.created_at,
@@ -219,7 +248,7 @@ async def host_apply_relayed(db: AsyncSession, req: Dict[str, Any], peer: str) -
             if int(conv.last_seq or 0) == int(msg.seq):
                 conv.last_preview = ""
             event = {"type": "delete", "message_seq": int(msg.seq), "at": _iso(now), "actor": actor_key}
-        result: Dict[str, Any] = {"message": cs.serialize_message(msg), "changed": True}
+        result = {"message": cs.serialize_message(msg), "changed": True}
     elif etype == "reaction":
         word, on = str(req.get("word") or ""), bool(req.get("on", True))
         if not cr.valid(word):
@@ -327,7 +356,7 @@ async def relay_change(db: AsyncSession, conv: Conversation, actor: "cs.Actor", 
     host's own sentence when it refuses, or 502 when it cannot be reached (nothing was changed)."""
     if not conv.host_registry or not conv.remote_ref:
         raise cs.ChatError(409, "this thread is not a mirror of another registry's thread")
-    if getattr(conv, "archived_at", None) is not None:
+    if getattr(conv, "archived_at", None) is not None and etype != "erase":      # 90-ER: an archived room can be erased in
         # V0663 recut: the mirror's own copy shows the room archived, so a member's change is refused here, before it leaves
         raise cs.ChatError(409, cs.ARCHIVED_CHANGE)
     if message.remote_seq is None:
@@ -355,6 +384,9 @@ async def relay_change(db: AsyncSession, conv: Conversation, actor: "cs.Actor", 
         detail = str((r.json() or {}).get("detail") or "")[:240]
     except ValueError:
         pass
+    if etype == "erase" and r.status_code == 422:          # 90-ER: a host of an earlier release knows no such request
+        from agentvault_registry.services.chat_erase import OLD_HOST
+        raise cs.ChatError(409, OLD_HOST)
     raise cs.ChatError(502 if r.status_code >= 500 else r.status_code,
                        detail or f"the thread's host registry refused the change ({r.status_code})")
 
@@ -404,12 +436,10 @@ async def receive_event(db: AsyncSession, envelope: Dict[str, Any], peer: str) -
     msg = (await db.execute(select(ChatMessage).where(
         ChatMessage.conversation_id == conv.id, ChatMessage.remote_seq == seq))).scalars().first()
     if msg is None:
-        if etype == "edit" and isinstance(ev.get("live_card"), dict):
-            # V0689 89-OC: a card's state for a line that never arrived here (set aside on the way): nothing to change, and
-            # asking the host to send it again would hold the thread's later lines
-            return {"conversation_id": conv.id, "duplicate": True}
-        # the message itself has not been delivered here yet: say so, and the host sends this again
-        raise cs.ChatError(503, "the message this event is about has not been delivered here yet")
+        # 90-ER: a change of a line this copy does not hold: there is nothing to change. A host sends a thread's rows in their order, so
+        # the line is not on its way any more (its first member here came later, or its delivery was given up); asking for it again
+        # would hold the thread's later lines back.
+        return {"conversation_id": conv.id, "duplicate": True}
     actor_key = str(ev.get("actor") or "")
     live = fed.live_card_in(ev.get("live_card"), ev.get("sender"), host) if etype == "edit" else None
     if live and msg.sender_ptype == "remote" and msg.sender_id == fed.remote_key(fed.LIVE_CARDS[live[0]["type"]], host):
@@ -448,6 +478,12 @@ async def receive_event(db: AsyncSession, envelope: Dict[str, Any], peer: str) -
         await db.execute(sa_delete(ChatPin).where(ChatPin.message_id == msg.id))
         if int(conv.last_seq or 0) == int(msg.seq):
             conv.last_preview = ""
+    elif etype == "erase":
+        from agentvault_registry.services import chat_erase
+        msg = await chat_erase._locked(db, conv.id, msg.id)
+        if msg.erased_at is not None:
+            return {"conversation_id": conv.id, "duplicate": True}
+        await chat_erase.apply_to_copy(db, conv, msg, ev, host)
     elif etype == "reaction":
         from agentvault_registry.services import chat_reactions as cr
         word, on = str(ev.get("word") or ""), bool(ev.get("on", True))
@@ -530,7 +566,8 @@ async def _receive_room(db: AsyncSession, conv: Conversation, action: str, at: O
 
 
 # ── live fan-out to THIS registry's members (the same envelopes the local changes send) ─────────────────────────────
-_WS_EVENT = {"edit": "chat.message_edited", "delete": "chat.message_deleted", "reaction": "chat.message_reaction",
+_WS_EVENT = {"edit": "chat.message_edited", "delete": "chat.message_deleted", "erase": "chat.message_deleted",
+             "reaction": "chat.message_reaction",
              "pin": "chat.pins_changed", "room": "chat.room_changed"}
 
 
@@ -544,7 +581,7 @@ async def announce(db: AsyncSession, conv_id: str, event: Dict[str, Any], *, mes
     if conv is None and etype != "room":
         return
     payload: Dict[str, Any]
-    if etype in ("edit", "delete", "card"):   # "card": a live card's new state, told as a card's update
+    if etype in ("edit", "delete", "erase", "card"):   # "card": a live card's new state, told as a card's update
         msg = (await db.execute(select(ChatMessage).where(ChatMessage.id == message_id))).scalars().first()
         if msg is None or conv is None:
             return
@@ -568,4 +605,4 @@ async def announce(db: AsyncSession, conv_id: str, event: Dict[str, Any], *, mes
             return
     recipients = await cs.recipients_snapshot(db, conv, _KeyOnly("fed:event"))
     await cs.fan_out_card_update(conv.id, conv.kind, payload, recipients, actor_display, sender_owner_dev_id=None,
-                                 event=_WS_EVENT.get(etype, "chat.card_updated"), wake=etype in ("edit", "delete"))
+                                 event=_WS_EVENT.get(etype, "chat.card_updated"), wake=etype in ("edit", "delete", "erase"))

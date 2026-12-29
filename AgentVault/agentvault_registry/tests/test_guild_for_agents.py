@@ -208,7 +208,7 @@ def _bid(**kw):
 async def test_a_bid_wakes_the_poster_agents_wait_with_the_order_and_the_bid(env):
     # BASE: ImportError (no guild_thread on V0650): a bid reached only the owners
     cursor = (await _sync(env.app)).json()["next_cursor"]
-    task = asyncio.create_task(_sync(env.app, wait=5, cursor=cursor))
+    task = asyncio.create_task(_sync(env.app, wait=25, cursor=cursor))   # the route's most: a stalled box stays inside the wait (CI run 5041)
     await asyncio.sleep(0.3)
     assert not task.done()
     t0 = time.monotonic()

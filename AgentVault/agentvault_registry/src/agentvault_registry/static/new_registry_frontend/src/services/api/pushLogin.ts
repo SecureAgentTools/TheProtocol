@@ -37,6 +37,9 @@ export const pushLoginApi = {
     apiClient.post(`/auth/push-login/${id}/approve`, body).then(r => r.data),
 
   deny: (id: string) => apiClient.post(`/auth/push-login/${id}/deny`).then(r => r.data),
+  /** V0689 89-LI: without a session, with the same proof as approving */
+  denyDirect: (id: string, body: { credential_id?: string; authenticator_data: string; client_data_json: string; signature: string }) =>
+    apiClient.post(`/auth/push-login/${id}/deny-direct`, body).then(r => r.data),
 
   token: (id: string) =>
     apiClient.post<{ access_token: string; token_type: string; refresh_token?: string }>(`/auth/push-login/${id}/token`).then(r => r.data),

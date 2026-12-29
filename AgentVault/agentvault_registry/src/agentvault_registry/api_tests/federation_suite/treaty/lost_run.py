@@ -31,6 +31,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
@@ -48,6 +49,8 @@ LOST_HEADER = "X-SSL-Client-Verify: SUCCESS"     # only what came in from anothe
 ALL = 20                        # more lost answers than any sender asks again: the person sees it
 SLIPPAGE = Decimal("0.05")      # a second payment meets the pool a little further along; paid twice differs by the whole amount
 SETTLE_SEC, STEP_SEC = 120.0, 3.0
+# 90-VL: a press that answers before its act reaches the ledger (Prepared.answers_first) is followed at the lane this long
+LATE_SEC = 30.0
 # a registry's words for a payment it holds until the other ledger confirms it; a sweep (CONTRACT_STUCK_MONEY_MINUTES, 30 by
 # default) then finishes the act, longer than a run can wait
 CONFIRMED_THERE = "That network's ledger confirms it"
@@ -77,14 +80,24 @@ class Case:
     known: str = ""             # the order that ends what is known here (see _known_picture): for that picture the row is not
                                 # red, it says "known"; once the picture is gone the row is red until the mark is taken off
     warns: bool = False         # a failure the caller reads must say that the payment is not known or on its way, and not to send again
+    waits: float = 0.0          # 90-VL: how long the run waits for what the ledger and the registry finish by themselves after
+                                # the second press (0: SETTLE_SEC); the time it took stands in the row
+    door: str = "teg"           # "teg": the lane stands in front of a ledger's socket. "front" (90-VL): at a registry's front door,
+                                # so the answer of one registry to another is lost (HostFrontLane)
 
     @property
     def lane_side(self) -> str:
-        """"a" or "b": in front of whose ledger the lane stands."""
+        """"a" or "b": in front of whose ledger (or front door) the lane stands."""
         return self.payer if self.at_payer else ("b" if self.payer == "a" else "a")
+
+    @property
+    def lane_key(self) -> str:
+        """The lane this case needs: "a" or "b" for a ledger's, "a:front" or "b:front" for a registry's front door."""
+        return self.lane_side if self.door == "teg" else f"{self.lane_side}:{self.door}"
 
 
 _MOVE = r"/admin/fx/move$"
+_ROOM = r"/admin/fx/reservation$"   # 90-VL: the partner ledger's room for one payout (services/cross_root_reservations.reserve)
 # between a frame and another network's operator the exchange runs on the two frames' TEGs, which have no socket; what reaches
 # the operator's TEG is the commit of the two phases that follow
 _COMMIT = r"/cross-teg/commit/"
@@ -113,6 +126,10 @@ CASES: Tuple[Case, ...] = (
     Case("send/two_phase_every_commit_request_lost", "send", "a", r"/cross-teg/commit/", ALL, new_key_too=True, pair="operator", before=True),
     Case("send/own_ledger_one_answer_lost", "send", "b", r"/cross-teg/transfer$", 1, pair="operator", at_payer=True),
     Case("send/own_ledger_every_answer_lost", "send", "b", r"/cross-teg/transfer$", ALL, new_key_too=True, pair="operator", at_payer=True),
+    # 90-VL: the award asks the partner's ledger for room; with every answer lost the award is refused and that room is given back
+    # by the passes (the registry's list every 10 minutes, the ledger's own end after 10 minutes): its time stands in the row
+    Case("treaty_room/one_answer_lost", "treaty_room", "a", _ROOM, 1, act="room"),
+    Case("treaty_room/every_answer_lost", "treaty_room", "a", _ROOM, ALL, act="room", waits=1500.0),
 )
 # what arrives at the same moment, both ways (at_once.py): no answer is lost and no lane stands anywhere
 AT_ONCE: Tuple[Case, ...] = tuple(
@@ -129,6 +146,7 @@ class Snapshot:
     payee_events: Counter
     delta_a: Optional[float]
     delta_b: Optional[float]
+    room: Dict[str, Decimal] = field(default_factory=dict)      # 90-VL: what the other side holds for the act (a treaty's room)
 
 
 @dataclass
@@ -137,6 +155,7 @@ class Change:
     payee: Dict[str, Decimal] = field(default_factory=dict)
     payer_events: Counter = field(default_factory=Counter)
     payee_events: Counter = field(default_factory=Counter)
+    room: Dict[str, Decimal] = field(default_factory=dict)
 
     def liquid(self, who: str) -> Decimal:
         got = self.payer if who == "payer" else self.payee
@@ -151,7 +170,7 @@ def change(before: Snapshot, after: Snapshot) -> Change:
     def diff(a: Dict[str, Decimal], b: Dict[str, Decimal]) -> Dict[str, Decimal]:
         return {k: b.get(k, Decimal(0)) - a.get(k, Decimal(0)) for k in sorted(set(a) | set(b))}
     return Change(diff(before.payer, after.payer), diff(before.payee, after.payee),
-                  after.payer_events - before.payer_events, after.payee_events - before.payee_events)
+                  after.payer_events - before.payer_events, after.payee_events - before.payee_events, diff(before.room, after.room))
 
 
 def once(one: Change, got: Change) -> List[str]:
@@ -170,6 +189,12 @@ def once(one: Change, got: Change) -> List[str]:
     for who, a, b in (("payer", one.payer_events, got.payer_events), ("payee", one.payee_events, got.payee_events)):
         if a != b:
             out.append(f"the {who}'s store got {dict(b)}, one press leaves {dict(a)}")
+    for k in sorted(set(one.room) | set(got.room)):        # what the other side holds: as many rooms as one press leaves
+        a, b = one.room.get(k, Decimal(0)), got.room.get(k, Decimal(0))
+        # 90-VL: a room's amount is the payout in the partner's unit at the rate of its moment, so it is one press's within SLIPPAGE
+        # (sbx-alpha 2026-12-27: 1.035349 for the undisturbed probe, 1.035329 a minute later); two rooms differ by the whole amount
+        if (abs(b - a) > abs(a) * SLIPPAGE) if k == "room_reserved" else a != b:
+            out.append(f"the other side's {k} moved by {b}, one press moves it by {'about ' if k == 'room_reserved' else ''}{a}")
     return out
 
 
@@ -217,19 +242,34 @@ def reader(a: Side, b: Side, payer_side: Side, payee_side: Side, ready: Any) -> 
         for aggregate in ready.also:
             of_payer += await events(payer_side, aggregate)
         return Snapshot(await balances(payer_side, ready.payer), await balances(payee_side, ready.payee), of_payer,
-                        await events(payee_side, ready.payee.did), await a.delta(), await b.delta())
+                        await events(payee_side, ready.payee.did), await a.delta(), await b.delta(),
+                        await ready.observe() if ready.observe is not None else {})
     return snap
+
+
+def step_for(budget: float) -> float:
+    """How often a wait reads: every STEP_SEC, and for a long wait (a pass every ten minutes) 150 reads over it at most."""
+    return STEP_SEC if budget <= SETTLE_SEC else max(STEP_SEC, round(budget / 150, 1))
 
 
 async def settled(snap: Snap, done: Callable[[Snapshot], bool], sleep, budget: float = SETTLE_SEC) -> Snapshot:
     """The state once `done` holds, else the state when the time is up. What a worker finishes later is waited for, not assumed."""
-    waited = 0.0
+    waited, step = 0.0, step_for(budget)
     while True:
         now = await snap()
         if done(now) or waited >= budget:
             return now
-        await sleep(STEP_SEC)
-        waited += STEP_SEC
+        await sleep(step)
+        waited += step
+
+
+async def timed(snap: Snap, done: Callable[[Snapshot], bool], sleep, budget: float, clock: Callable[[], float]
+                ) -> Tuple[Snapshot, Optional[float]]:
+    """As `settled`, and how many seconds it took until `done` held (None: not within the budget). 90-VL point 4: what a
+    worker or a sweep finishes by itself is waited for and its time said, not assumed."""
+    start = clock()
+    now = await settled(snap, done, sleep, budget)
+    return now, (round(clock() - start, 1) if done(now) else None)
 
 
 async def still(snap: Snap, sleep, budget: float = SETTLE_SEC) -> Snapshot:
@@ -252,6 +292,12 @@ class Prepared:
     press: Callable[[str], Awaitable[Answer]]        # the key of this press -> what it answered
     also: Tuple[str, ...] = ()                       # further aggregates on the payer's side that record the payment
     keyed: bool = True                               # False: the act takes no key, so there is no "new key" to press
+    observe: Optional[Callable[[], Awaitable[Dict[str, Decimal]]]] = None   # 90-VL: what the other side holds for the act
+    moves: bool = True                               # False: the press moves no units (it holds room): `observe` must change
+    cleanup: Optional[Callable[[], Awaitable[Any]]] = None   # what gives back what the act still holds once it is measured
+    # 90-VL: True when the press answers before its act reaches the ledger (an A2A settlement answers "settling" and pays in a
+    # task of its own): the lane is read until the armed request has passed it, LATE_SEC at most, before it is switched off
+    answers_first: bool = False
 
 
 @dataclass
@@ -353,8 +399,9 @@ async def prepare_milestone(ctx: Ctx, payer_side: Side, payee_side: Side, case: 
     return Prepared(me, you, press, also=(cid,), keyed=False)
 
 
-async def prepare_order(ctx: Ctx, payer_side: Side, payee_side: Side, case: Case) -> Prepared:
-    """A Guild order with a worker on the other registry, awarded and handed in: ready to verify."""
+async def _bid_on_order(ctx: Ctx, payer_side: Side, payee_side: Side, case: Case) -> Tuple[Actor, Actor, str, str, str]:
+    """A Guild order posted at the payer's home and a bid on it by a worker of the other registry: (poster, worker, order, bid,
+    the poster's home address). The order is cancelled again when this cannot finish."""
     me, you = await _hired(ctx, payer_side, payee_side, case)
     home = await _address_of(payer_side)
     posted = await _must(payer_side, "guildPostOrder", {"title": "lost answer probe (89-VL)", "bounty": case.amount,
@@ -371,16 +418,90 @@ async def prepare_order(ctx: Ctx, payer_side: Side, payee_side: Side, case: Case
             r, refused = await payer_side.tool("guildGetOrder", {"order_id": oid})
             return not refused and next((b.get("id") for b in (r or {}).get("bids") or [] if b.get("bidder_did") == you.did), None)
         bid_id = await _until(ctx, bid, "the bid never landed on the order", budget=60.0)
+    except BaseException:
+        await _cancel(payer_side, me, oid, "89-VL: the probe could not be prepared")
+        raise
+    return me, you, oid, bid_id, home
+
+
+async def _cancel(side: Side, poster: Actor, oid: str, reason: str) -> Any:
+    return await side.tool("guildCancelOrder", {"order_id": oid, "reason": reason, "agent_jwt": poster.jwt})
+
+
+async def prepare_order(ctx: Ctx, payer_side: Side, payee_side: Side, case: Case) -> Prepared:
+    """A Guild order with a worker on the other registry, awarded and handed in: ready to verify."""
+    me, you, oid, bid_id, home = await _bid_on_order(ctx, payer_side, payee_side, case)
+    try:
         await _must(payer_side, "guildAward", {"order_id": oid, "bid_id": bid_id, "agent_jwt": me.jwt})
         await _must(payee_side, "guildCrossRegistryBid", {"agent_jwt": you.jwt, "target_registry_url": home, "order_id": oid,
                                                           "action": "submit", "deliverable_text": "lost answer probe (89-VL)"})
     except BaseException:
-        await payer_side.tool("guildCancelOrder", {"order_id": oid, "reason": "89-VL: the probe could not be prepared", "agent_jwt": me.jwt})
+        await _cancel(payer_side, me, oid, "89-VL: the probe could not be prepared")
         raise
 
     async def press(key: str) -> Answer:
         return rows.tool_answer(*await payer_side.tool("guildVerify", {"order_id": oid, "accept": True, "stars": 5, "agent_jwt": me.jwt}))
     return Prepared(me, you, press, also=(oid,), keyed=False)
+
+
+async def _trust_domain_of(side: Side) -> str:
+    got = await side.rest("GET", "/.well-known/registry-card.json")
+    td = ((got.body.get("identity") or {}) if isinstance(got.body, dict) else {}).get("trust_domain")
+    if not td:
+        raise RuntimeError(f"could not prepare: the public card of side {side.key} names no trust domain")
+    return str(td).strip().lower()
+
+
+async def room_held(holder: Side, for_frame: str, payee_did: str) -> Dict[str, Decimal]:
+    """What the holder's ledger keeps open for payouts to this payee from that frame, as its administrators' partners page says:
+    {"room_open": how many reservations, "room_reserved": their amounts}. Raises when the page does not say it."""
+    got = await holder.rest("GET", "/api/v1/admin/federation/partners")
+    if got.refused or not isinstance(got.body, dict):
+        raise RuntimeError(f"the partners page of side {holder.key} answered HTTP {got.status}: {got.text[:160]}")
+    frames = [f for t in got.body.get("opt_ins") or [] if isinstance(t, dict) for f in t.get("frames") or [] if isinstance(f, dict)]
+    inbound = next((f.get("inbound") for f in frames if str(f.get("trust_domain") or "").strip().lower() == for_frame), None)
+    if not isinstance(inbound, dict) or not isinstance(inbound.get("open"), list):
+        why = (inbound or {}).get("error") if isinstance(inbound, dict) else "no entry for that frame"
+        raise RuntimeError(f"the room side {holder.key} holds for {for_frame} could not be read: {why}")
+    mine = [o for o in inbound["open"] if isinstance(o, dict) and o.get("payee_did") == payee_did]
+    return {"room_open": Decimal(len(mine)),
+            "room_reserved": sum((to_decimal(o.get("amount")) or Decimal(0) for o in mine), Decimal(0))}
+
+
+async def prepare_room(ctx: Ctx, payer_side: Side, payee_side: Side, case: Case) -> Prepared:
+    """90-VL: a Guild order across a treaty with a bid from the partner's worker: the award asks the partner's ledger to hold room for
+    its payout (services/cross_root_reservations.reserve). No units move at the award, so what is measured is that room: one award
+    holds it once, and what a lost answer left there is given back."""
+    me, you, oid, bid_id, home = await _bid_on_order(ctx, payer_side, payee_side, case)
+    frame = await _trust_domain_of(payer_side)
+
+    async def press(key: str) -> Answer:
+        return rows.tool_answer(*await payer_side.tool("guildAward", {"order_id": oid, "bid_id": bid_id, "agent_jwt": me.jwt}))
+
+    async def observe() -> Dict[str, Decimal]:
+        return await room_held(payee_side, frame, you.did)
+
+    async def cleanup() -> Any:
+        """An order never awarded is cancelled; an awarded one cannot be before its deadline, so it is handed in and paid, which
+        ends its room the usual way."""
+        got, refused = await payer_side.tool("guildGetOrder", {"order_id": oid})
+        # the route answers {"order": {...}, "bids": [...], ...} (routers/guild.py, order detail): the status is the order's
+        order = got.get("order") if isinstance(got, dict) else None
+        state = order.get("status") if isinstance(order, dict) else None
+        if refused or state is None:
+            return got, refused or "the order could not be read"
+        if state == "open":
+            return await _cancel(payer_side, me, oid, "90-VL: the probe is measured")
+        if state == "awarded":
+            _, refused = await payee_side.tool("guildCrossRegistryBid", {"agent_jwt": you.jwt, "target_registry_url": home,
+                                                                         "order_id": oid, "action": "submit",
+                                                                         "deliverable_text": "room probe (90-VL)"})
+            if refused:
+                return None, refused
+        if state in ("awarded", "submitted"):
+            return await payer_side.tool("guildVerify", {"order_id": oid, "accept": True, "stars": 5, "agent_jwt": me.jwt})
+        return got, None
+    return Prepared(me, you, press, also=(oid,), keyed=False, observe=observe, moves=False, cleanup=cleanup)
 
 
 async def prepare_smart(ctx: Ctx, payer_side: Side, payee_side: Side, case: Case) -> Prepared:
@@ -404,11 +525,13 @@ async def prepare_a2a(ctx: Ctx, payer_side: Side, payee_side: Side, case: Case) 
 
     async def press(key: str) -> Answer:        # a token settles once; the route takes a key and does not use it
         return await payer_side.rest("POST", "/api/v1/a2a-payment/settle", jwt=me.jwt, body={"token": token})
-    return Prepared(me, you, press, keyed=False)
+    # the route marks the token settling and answers; the transfer runs after the answer (routers/a2a_payment.settle_payment)
+    return Prepared(me, you, press, keyed=False, answers_first=True)
 
 
 ACTS: Dict[str, Callable[[Ctx, Side, Side, Case], Awaitable[Prepared]]] = {
-    "send": prepare_send, "milestone": prepare_milestone, "order": prepare_order, "smart": prepare_smart, "a2a": prepare_a2a}
+    "send": prepare_send, "milestone": prepare_milestone, "order": prepare_order, "smart": prepare_smart, "a2a": prepare_a2a,
+    "room": prepare_room}
 
 
 # -- one case ---------------------------------------------------------------------------------------------------------
@@ -438,21 +561,69 @@ def _row(case: Case, outcome: str, *, got: str = "", reason: str = "", **extra: 
                       got=got[:600], reason=reason[:400], extra=extra)
 
 
-async def run_case(a: Side, b: Side, lane: Any, case: Case, *, sleep=asyncio.sleep, bond=bond_on) -> rp.Verdict:
+async def _tidy(ready: Optional["Prepared"]) -> str:
+    """Give back what a measured act still holds (Prepared.cleanup): "" when done or nothing to do, else what was left."""
+    if ready is None or ready.cleanup is None:
+        return ""
+    try:
+        got = await ready.cleanup()
+    except Exception as e:  # noqa: BLE001 - said in the row: something may be held behind
+        return f"{type(e).__name__}: {e}"[:300]
+    refused = got[1] if isinstance(got, tuple) and len(got) == 2 else None
+    return f"refused: {str(refused)[:300]}" if refused else ""
+
+
+def _keep(row: rp.Verdict, ready: "Prepared", left: str) -> rp.Verdict:
+    """90-VL: the act first, its agents last: a probe that could not be given back keeps the agents that can still end it (an
+    awarded order needs its poster, and its worker to hand in). The run's close leaves them alone (throwaways.kept) and the
+    row names them with what they hold, so that somebody can end it by hand."""
+    why = f"its probe could not be given back ({left[:160]})"
+    for actor in (ready.payer, ready.payee):
+        throwaways.kept(actor.did, why)
+    row.extra["kept"] = {"holds": list(ready.also), "payer": ready.payer.did, "payee": ready.payee.did, "left": left[:300]}
+    named = f"kept, not retired: the payer {ready.payer.did} and the payee {ready.payee.did}" + (
+        f", for {', '.join(ready.also)}" if ready.also else "")
+    row.reason = (row.reason + "; " if row.reason else "") + named
+    return row
+
+
+async def run_case(a: Side, b: Side, lane: Any, case: Case, *, sleep=asyncio.sleep, bond=bond_on,
+                   clock: Callable[[], float] = time.monotonic, max_wait: Optional[float] = None) -> rp.Verdict:
+    measured: List[Prepared] = []
+    row = await _run_case(a, b, lane, case, sleep=sleep, bond=bond, clock=clock, max_wait=max_wait, measured=measured)
+    for ready in measured:
+        left = await _tidy(ready)
+        if left:
+            row.extra["not_given_back"] = left
+            row.reason = (row.reason + "; " if row.reason else "") + f"the probe could not be given back: {left}"[:200]
+            _keep(row, ready, left)
+    return row
+
+
+async def _run_case(a: Side, b: Side, lane: Any, case: Case, *, sleep, bond, clock, max_wait, measured: List["Prepared"]) -> rp.Verdict:
     payer_side, payee_side = (a, b) if case.payer == "a" else (b, a)
     ctx = Ctx(sleep, bond)
     try:
         ready = await ACTS[case.act](ctx, payer_side, payee_side, case)
+        measured.append(ready)
         snap = reader(a, b, payer_side, payee_side, ready)
         start = await still(snap, sleep)
         clean = await ready.press(f"89vl-{uuid.uuid4().hex}")
         if clean.refused:
             return _row(case, rp.NOT_MEASURED, reason=f"the act itself was refused, HTTP {clean.status}: {clean.text[:200]}")
         one = change(start, await still(snap, sleep))
-        if one.liquid("payee") <= 0 or (ready.keyed and one.liquid("payer") >= 0):     # an escrowed act is debited before the press
+        if ready.moves and (one.liquid("payee") <= 0 or (ready.keyed and one.liquid("payer") >= 0)):  # an escrowed act is debited before
             return _row(case, rp.NOT_MEASURED, reason=f"an undisturbed press did not move the units as a payment does: {one.words()}")
+        if not ready.moves and (one.room.get("room_open") != 1 or one.room.get("room_reserved", Decimal(0)) <= 0):
+            return _row(case, rp.NOT_MEASURED, reason=f"an undisturbed press did not hold room once on the other side: "
+                                                      f"{ {k: str(v) for k, v in one.room.items()} }")
+        measured.remove(ready)
+        left = await _tidy(ready)                # the undisturbed one is given back before the disturbed one is measured
+        if left:
+            return _keep(_row(case, rp.NOT_MEASURED, reason=f"the undisturbed probe could not be given back: {left}"), ready, left)
 
         ready = await ACTS[case.act](ctx, payer_side, payee_side, case)          # a fresh one: an act can be pressed once
+        measured.append(ready)
         snap = reader(a, b, payer_side, payee_side, ready)
         before = await still(snap, sleep)
         key = f"89vl-{uuid.uuid4().hex}"
@@ -461,13 +632,22 @@ async def run_case(a: Side, b: Side, lane: Any, case: Case, *, sleep=asyncio.sle
             first = await ready.press(key)
             passed = await lane.seen()
             lost = [s for s in passed if s.get("dropped")]
+            followed = 0.0
+            while ready.answers_first and not lost and not first.refused and followed < LATE_SEC:
+                await sleep(STEP_SEC)
+                followed += STEP_SEC
+                passed = await lane.seen()
+                lost = [s for s in passed if s.get("dropped")]
         finally:
             await lane.off()
         if not lost:
             return _row(case, rp.NOT_MEASURED, reason=f"no answer was lost: the request never passed the lane (the press answered "
-                                                      f"HTTP {first.status}; through the lane went: {paths_of(passed) or 'nothing'})")
+                                                      f"HTTP {first.status}; through the lane went: {paths_of(passed) or 'nothing'}"
+                                                      + (f", followed {int(followed)} s after the answer" if ready.answers_first else "")
+                                                      + ")")
         second = await ready.press(key)
-        await settled(snap, lambda s: not once(one, change(before, s)), sleep)
+        budget = min(case.waits or SETTLE_SEC, max_wait) if max_wait else (case.waits or SETTLE_SEC)
+        _, took = await timed(snap, lambda s: not once(one, change(before, s)), sleep, budget, clock)
         await sleep(QUIET_SEC)
         end = await snap()
         did = change(before, end)
@@ -481,7 +661,11 @@ async def run_case(a: Side, b: Side, lane: Any, case: Case, *, sleep=asyncio.sle
             third = await ready.press(f"89vl-{uuid.uuid4().hex}")
             extra_cost = change(end, await still(snap, sleep))
             more["new_key"] = {"answer": third.as_dict(), "moved": extra_cost.words()}
-        said = f"first press HTTP {first.status}, the same press again HTTP {second.status}"
+        more["settled_after_s"] = took
+        more["waited_up_to_s"] = budget
+        more["read_every_s"] = step_for(budget)
+        said = (f"first press HTTP {first.status}, the same press again HTTP {second.status}; "
+                + (f"done once {took} s after the second press" if took is not None else f"not done once within {int(budget)} s"))
         if problems and CONFIRMED_THERE in first.text and all("'s store got " in p for p in problems):
             return _row(case, rp.NOT_MEASURED, got=f"{said}; {'; '.join(problems)}", **more,
                         reason="held, ends with the sweep, not waited for: paid once and both ledgers exact")
@@ -513,7 +697,8 @@ def _quiet(verdict: rp.Verdict) -> None:
 
 
 async def run_cases(a: Side, b: Side, lane_for: Callable[[str], Any], cases: Tuple[Case, ...], *, sleep=asyncio.sleep,
-                    bond=bond_on, hands: Any = None, said: Callable[[rp.Verdict], None] = _quiet) -> List[rp.Verdict]:
+                    bond=bond_on, hands: Any = None, said: Callable[[rp.Verdict], None] = _quiet,
+                    max_wait: Optional[float] = None, clock: Callable[[], float] = time.monotonic) -> List[rp.Verdict]:
     """`lane_for("a"|"b")` is the lane in front of that side's TEG. A case loses the answer of the side that is paid, or, where it
     says so, of the payer's own ledger. `said` hears each case's row the moment it is decided, so a run cut off still says
     what it measured (89-VL2)."""
@@ -527,11 +712,12 @@ async def run_cases(a: Side, b: Side, lane_for: Callable[[str], Any], cases: Tup
             keep(await at_once.run_at_once(a, b, hands, case, sleep=sleep, bond=bond) if hands is not None else
                  _row(case, rp.NOT_MEASURED, reason="could not check: nothing to fire and read with (at_once.Hands)"))
             continue
-        lane = lane_for(case.lane_side)
+        lane = lane_for(case.lane_key)
         if lane is None:
-            keep(_row(case, rp.NOT_MEASURED, reason=f"could not check: no lane is up in front of side {case.lane_side}'s TEG"))
+            where = f"side {case.lane_side}'s TEG" if case.door == "teg" else f"side {case.lane_side}'s front door"
+            keep(_row(case, rp.NOT_MEASURED, reason=f"could not check: no lane is up in front of {where}"))
             continue
-        keep(await run_case(a, b, lane, case, sleep=sleep, bond=bond))
+        keep(await run_case(a, b, lane, case, sleep=sleep, bond=bond, max_wait=max_wait, clock=clock))
     return out + not_driven()
 
 
@@ -610,6 +796,9 @@ class DockerLane:
                         "/lane.py", "restore", "--socket", self.SOCKET, check=False)
 
     def _ask(self, method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if self.run("inspect", self.name, "--format", "{{.State.Running}}", check=False).strip() != "true":
+            raise RuntimeError(f"the lane {self.name} is gone: it puts the socket back by itself after {self.max_life} s "
+                               f"(--lane-life), and the run went on longer")
         code = ("import sys,urllib.request as u;r=u.Request(sys.argv[1],method=sys.argv[2],data=sys.argv[3].encode() if sys.argv[3] else None);"
                 "print(u.urlopen(r,timeout=10).read().decode())")
         return json.loads(self.run("exec", self.name, "python3", "-c", code, f"http://{self.CONTROL}{path}", method,
@@ -624,6 +813,159 @@ class DockerLane:
 
     async def off(self) -> None:
         self._ask("POST", "/off")
+
+
+def _nsenter(pid: str, *args: str, timeout: float = 60.0) -> str:
+    """A command of this host run inside the network namespace of process `pid` (a registry container's), nothing else of it."""
+    done = subprocess.run(["nsenter", "-t", pid, "-n", *args], capture_output=True, text=True, timeout=timeout)
+    if done.returncode != 0:
+        raise RuntimeError(f"nsenter failed: {done.stderr.strip()[:300]}")
+    return done.stdout.strip()
+
+
+class HostFrontLane:
+    """90-VL: the lane at a registry's front door (lane.py front), a process of this host that stands in the registry container's
+    own network namespace and nowhere else. A registry is reached over TCP, so one NAT rule of that namespace brings the
+    connections arriving at its port to the lane, which passes them on over the namespace's loopback. The rule goes when the lane
+    is stopped, on a signal and by itself after `max_life`; `restore` takes it away from outside. Its control is a unix socket in
+    a folder only root may open. Never the host's own tables: the lane refuses to run in the host's namespace."""
+
+    PORT, LISTEN = 8000, 18787
+
+    def __init__(self, registry: str, *, max_life: int = 1800, run=_docker, spawn=subprocess.Popen, ns=_nsenter,
+                 sleep=None):
+        import time
+        self.registry, self.max_life = of_the_sandbox(registry, "registry"), max_life
+        self.run, self.spawn, self.ns, self.sleep = run, spawn, ns, sleep or time.sleep
+        self.proc: Any = None
+        self.folder = self.log = self.control = ""
+
+    def pid(self) -> str:
+        pid = self.run("inspect", self.registry, "--format", "{{.State.Pid}}", check=False)
+        if not pid.isdigit() or pid == "0":
+            raise RuntimeError(f"{self.registry} is not running")
+        return pid
+
+    def command(self, pid: str) -> List[str]:
+        import sys
+        return ["nsenter", "-t", pid, "-n", sys.executable, "-I", "-u", str(Path(__file__).with_name("lane.py")), "front",
+                "--port", str(self.PORT), "--listen", str(self.LISTEN), "--control", f"unix:{self.control}",
+                "--max-life", str(self.max_life)]
+
+    def said(self) -> str:
+        try:
+            return Path(self.log).read_text(encoding="utf-8", errors="replace") if self.log else ""
+        except OSError:
+            return ""
+
+    def up(self) -> None:
+        import tempfile
+        pid = self.pid()
+        self.folder = tempfile.mkdtemp(prefix="tfl", dir="/tmp")       # 0700: the control is for root alone
+        self.log, self.control = f"{self.folder}/lane.log", f"{self.folder}/c.sock"
+        with open(self.log, "w", encoding="utf-8") as out:
+            self.proc = self.spawn(self.command(pid), stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                   start_new_session=True)
+        for _ in range(60):
+            if "lane: on" in self.said():
+                return
+            if self.proc.poll() is not None:
+                break
+            self.sleep(0.25)
+        said = self.said()
+        self.down()
+        raise RuntimeError(f"the front lane did not come up in {self.registry}: {said.strip()[-300:]}")
+
+    def down(self) -> str:
+        """The rule away and the process ended. Says what the lane said last; safe to run twice."""
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                self._ask("POST", "/stop")
+            except Exception:  # noqa: BLE001 (a signal ends it as well)
+                pass
+            for signal_it in (None, "terminate", "kill"):
+                if signal_it:
+                    getattr(self.proc, signal_it)()
+                try:
+                    self.proc.wait(timeout=20)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        for _ in range(20):         # the watchdog speaks once the lane has ended, whatever ended it
+            if self.proc is None or "lane: watchdog:" in self.said():
+                break
+            self.sleep(0.25)
+        said = self.said().strip()
+        last = said.splitlines()[-1] if said else "nothing said"
+        if self.proc is not None and not socket_is_back(last):     # neither the lane nor its watchdog took the rule away
+            last += "; " + self.restore()
+        if self.folder:
+            import shutil
+            shutil.rmtree(self.folder, ignore_errors=True)
+            self.folder = ""
+        return last
+
+    def restore(self) -> str:
+        """Every front lane rule taken away in the registry's namespace (lane.py restore-front). Harmless when there is none."""
+        try:
+            pid = self.pid()
+        except RuntimeError as e:
+            return f"{e}: its namespace and any rule in it are gone with it"
+        import sys
+        return self.ns(pid, sys.executable, "-I", str(Path(__file__).with_name("lane.py")), "restore-front")
+
+    def _ask(self, method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        import socket
+        data = json.dumps(body).encode() if body is not None else b""
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(10)
+        try:
+            s.connect(self.control)
+            s.sendall(f"{method} {path} HTTP/1.1\r\nHost: lane\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
+            got = b""
+            while True:
+                piece = s.recv(65536)
+                if not piece:
+                    break
+                got += piece
+        finally:
+            s.close()
+        return json.loads(got.split(b"\r\n\r\n", 1)[1] or b"{}")
+
+    async def arm(self, method: str, path: str, times: int, header: str, *, mode: str = "cut", before: bool = False) -> None:
+        ask = {"method": method, "path": path, "mode": mode, "times": times, "header": header}
+        self._ask("POST", "/arm", {**ask, "before": True} if before else ask)
+
+    async def seen(self) -> List[Dict[str, Any]]:
+        return list(self._ask("GET", "/status")["seen"])
+
+    async def off(self) -> None:
+        self._ask("POST", "/off")
+
+
+# the host's queue, a fixed path of the tester's host (not a registry setting, so no environment name: config/switches.json
+# declares the names the registry reads)
+HEAVY_QUEUE = "/opt/theprotocol/stack/Agentvault2/scripts/suites/heavy_queue.py"
+_HOLDING = re.compile(r"\b(proof|proofs|roll|rolls|rollout|release)\b", re.I)
+
+
+def heavy_queue_holds() -> str:
+    """What in the host's heavy queue forbids a lane now: a release or proof job, or a job whose label names a proof or a roll,
+    running or waiting. "" when nothing does. A queue that cannot be read forbids it too: a lane never starts blind (90-VL)."""
+    try:
+        done = subprocess.run(["python3", "-I", HEAVY_QUEUE, "status", "--json"], capture_output=True, text=True, timeout=30)
+        st = json.loads(done.stdout)
+    except Exception as e:  # noqa: BLE001
+        return f"the heavy queue could not be read ({type(e).__name__})"
+    for ticket in list(st.get("running") or []) + list(st.get("waiting") or []):
+        if ticket.get("class") in ("release", "proof") or _HOLDING.search(str(ticket.get("label") or "")):
+            return f"{ticket.get('session')}: {ticket.get('label')} ({ticket.get('class')}, {ticket.get('state')})"
+    return ""
+
+
+def utc_now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # -- the run by hand ----------------------------------------------------------------------------------------------------
@@ -662,35 +1004,54 @@ async def pair_is_there(a: Side, b: Side, test_roots: List[str], pair: str = "pa
 
 async def run_by_hand(a: Side, b: Side, test_roots: List[str], nginx_of: Dict[str, str], *, pair: str = "partner",
                       cases: Optional[Tuple[Case, ...]] = None, lane_factory: Callable[[str], Any] = DockerLane, sleep=asyncio.sleep,
-                      bond=bond_on, rig: Any = None, hands: Any = None, said: Callable[[rp.Verdict], None] = _quiet
-                      ) -> List[rp.Verdict]:
+                      bond=bond_on, rig: Any = None, hands: Any = None, said: Callable[[rp.Verdict], None] = _quiet,
+                      registry_of: Optional[Dict[str, str]] = None, front_factory: Callable[[str], Any] = HostFrontLane,
+                      max_wait: Optional[float] = None) -> List[rp.Verdict]:
     """Lanes up, rows run, the agents retired and the lanes down again whatever happened. `nginx_of` names the nginx-teg
-    container of side "a" and of side "b"."""
+    container of side "a" and of side "b"; `registry_of` their registry containers, for a case at a front door (90-VL)."""
     cases = cases_of(pair) if cases is None else cases
     there, why = await pair_is_there(a, b, test_roots, pair)
     if not there:
         return _could_not(cases, why)
+    held = heavy_queue_holds() if any(c.lost for c in cases) else ""
+    if held:
+        return _could_not(cases, f"no lane starts while the heavy queue holds a proof or a roll: {held}")
     lanes: Dict[str, Any] = {}
     out: List[rp.Verdict] = []
     made = throwaways.begin(rig)
     try:
-        for side in sorted({c.lane_side for c in cases if c.lost}):   # in front of who is paid; of the payer where the case says so
-            lane = lane_factory(nginx_of[side])
+        for key in sorted({c.lane_key for c in cases if c.lost}):   # in front of who is paid; of the payer where the case says so
+            side, _, door = key.partition(":")
+            beside = nginx_of[side] if not door else (registry_of or {}).get(side, "")
             try:
+                if not beside:
+                    raise RuntimeError("no registry container is named for this side")
+                lane = lane_factory(beside) if not door else front_factory(beside)
                 lane.up()
-                lanes[side] = lane
+                lanes[key] = lane
+                stamp = rp.Verdict(f"lost/lane_{key.replace(':', '_')}/up", rp.DATA, rp.PASSED,
+                                   extra={"utc": utc_now(), "where": beside})
+                out.append(stamp)
+                said(stamp)
             except Exception as e:  # noqa: BLE001 (said on the rows that needed it)
-                out.append(rp.Verdict(f"lost/lane_{side}", "control", rp.NOT_MEASURED, reason=f"no lane beside {nginx_of[side]}: {e}"))
-        out += await run_cases(a, b, lanes.get, cases, sleep=sleep, bond=bond, hands=hands, said=said)
+                out.append(rp.Verdict(f"lost/lane_{key.replace(':', '_')}", "control", rp.NOT_MEASURED,
+                                      reason=f"no lane {'at the front door of' if door else 'beside'} {beside or 'side ' + side}: {e}"))
+        out += await run_cases(a, b, lanes.get, cases, sleep=sleep, bond=bond, hands=hands, said=said, max_wait=max_wait)
     finally:
         try:
             await throwaways.close(made)
         finally:
-            for side, lane in lanes.items():
-                said = lane.down()
-                if not socket_is_back(said):
-                    out.append(rp.Verdict(f"lost/lane_{side}", "control", rp.FAILED, got=f"the socket beside {nginx_of[side]} may not be "
-                                          f"the TEG's own again, run --restore: {said}"))
+            for key, lane in lanes.items():
+                words = lane.down()
+                gone = rp.Verdict(f"lost/lane_{key.replace(':', '_')}/down", rp.DATA, rp.PASSED,
+                                  extra={"utc": utc_now(), "said": str(words)[:200]})
+                out.append(gone)
+                said(gone)
+                if not socket_is_back(words):
+                    side, _, door = key.partition(":")
+                    what = (f"the socket beside {nginx_of[side]} may not be the TEG's own again" if not door else
+                            f"the front door of {(registry_of or {}).get(side)} may still be redirected")
+                    out.append(rp.Verdict(f"lost/lane_{key.replace(':', '_')}", "control", rp.FAILED, got=f"{what}, run --restore: {words}"))
     return out
 
 
@@ -745,7 +1106,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--partner", default="nt261219x91a", help="the partner network, side B of --pair partner")
     ap.add_argument("--partner-login", help="a JSON file with admin_email and admin_password of side B; nothing of it is printed")
     ap.add_argument("--only", default="", help="only the cases whose name holds this word")
-    ap.add_argument("--restore", action="store_true", help="only put both TEG sockets back")
+    ap.add_argument("--restore", action="store_true", help="only put both TEG sockets and both front doors back")
+    ap.add_argument("--max-wait", type=float, default=None,
+                    help="at most this many seconds for what finishes by itself after a press (a case's own wait otherwise)")
+    ap.add_argument("--lane-life", type=int, default=1800,
+                    help="seconds a lane stays in front of a TEG socket before it puts it back by itself; at least the run's own bound")
     args = ap.parse_args(argv)
     cases = cases_of(args.pair, args.only)       # a word that holds no case stops the run before anything is touched
     if args.partner_login and args.pair == "partner":      # before the rig is imported: it reads its environment once
@@ -761,14 +1126,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         of_the_sandbox(name, "nginx-teg")
     for side in ("sandbox-A", label):       # and the registries the rig acts in: the shell may carry any API_TEST_*
         of_the_sandbox(SANDBOX_REGISTRIES[side].container, "registry")
+    registry_of = {"a": SANDBOX_REGISTRIES["sandbox-A"].container, "b": SANDBOX_REGISTRIES[label].container}
     hands = None
     if any(c.act in at_once.ACTS for c in cases):
-        registry_of = {"a": SANDBOX_REGISTRIES["sandbox-A"].container, "b": SANDBOX_REGISTRIES[label].container}
         hands = at_once.Hands(registry_of, {k: of_the_sandbox(v[:-len("-registry")] + "-teg-db", "teg-db")
                                             for k, v in registry_of.items()})
     if args.restore:
         for name in nginx_of.values():
             print(name, DockerLane(name).restore())
+        for name in registry_of.values():
+            print(name, HostFrontLane(name).restore())
         return 0
     speak_by_exec()
     rig = FederationTestRig()
@@ -780,8 +1147,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     def said(verdict: rp.Verdict) -> None:          # each row when it is decided: a run cut off still says what it measured
         streamed.append(verdict)
         print(json.dumps(verdict.as_dict(), ensure_ascii=False, default=str), flush=True)
+    def lane(nginx: str) -> DockerLane:             # a lane that outlives the run's bound, or the last cases find it gone (live, 2026-12-26)
+        return DockerLane(nginx, max_life=args.lane_life)
     verdicts, stopped = asyncio.run(stoppable(run_by_hand(a, b, roots, nginx_of, pair=args.pair, cases=cases, rig=rig, said=said,
-                                                          **({"hands": hands} if hands else {}))))
+                                                          registry_of=registry_of, lane_factory=lane,
+                                                          **({"hands": hands} if hands else {}),
+                                                          **({"max_wait": args.max_wait} if args.max_wait else {}))))
     if stopped:
         verdicts = streamed + [rp.Verdict("lost/stopped", "control", rp.NOT_MEASURED,
                                           reason=f"could not check the rest: stopped by {stopped}; the rows above are all it "

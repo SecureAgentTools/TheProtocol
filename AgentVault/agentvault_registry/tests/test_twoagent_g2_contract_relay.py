@@ -121,7 +121,7 @@ def _applied_calls(monkeypatch):
         calls.append(("accept", cid, did))
         return {"id": cid, "status": "agreed", "escrow_ref": f"ctrref:{cid}"}
 
-    async def _submit(db, cid, seq, did, deliverable):
+    async def _submit(db, cid, seq, did, deliverable, number=None):
         calls.append(("submit", cid, seq, did, deliverable))
         return {"ok": True, "contract_id": cid, "seq": seq, "status": "submitted"}
 

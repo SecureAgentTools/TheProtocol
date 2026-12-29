@@ -238,6 +238,7 @@ class TEGStreamProxy:
         fee_amount: str,
         message: Optional[str],
         teg_token: str,  # interface parity; unused (admin key used)
+        transaction_id: Optional[str] = None,
     ) -> dict:
         r = await get_redis()
         if r is None or not self._started:
@@ -258,6 +259,7 @@ class TEGStreamProxy:
             "amount": str(amount),
             "fee_amount": str(fee_amount or "0"),
             "message": message or "",
+            "transaction_id": transaction_id or "",
         }
 
         t0 = time.monotonic()
@@ -583,6 +585,8 @@ class TEGStreamFlusher:
             msg = f.get("message", "")
             if msg:
                 entry["message"] = msg
+            if f.get("transaction_id"):
+                entry["transaction_id"] = f["transaction_id"]
             transfers.append(entry)
 
         client = _get_teg_client()

@@ -80,6 +80,8 @@ export interface LiabilityChallenge {
   expires_at: string
   /** the ways the registry takes this prompt (a device; a code where the action allows one) */
   methods?: string[]
+  /** V0689 89-LI: asked while nobody was there: its time starts when a person opens it (ackChallenge with `opened`) */
+  waits_unopened?: boolean
 }
 
 export interface DelegatableInfo {
@@ -240,7 +242,7 @@ export const liabilityApi = {
   /** §SHOWN — record that a surface PRESENTED this decision, and what it showed. */
   ackChallenge: (id: string, body: { surface: 'desk' | 'device'; render_version?: string;
                                      locale?: string; presentation_hash?: string | null;
-                                     first_presented_at?: string }) =>
+                                     first_presented_at?: string; opened?: boolean }) =>
     apiClient.post(`/liability/challenges/${id}/ack`, body).then(r => r.data),
 
   /** §POSTURE — the dials in force, so a surface can WEAR the posture rather than

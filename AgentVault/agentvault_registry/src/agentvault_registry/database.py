@@ -1,7 +1,9 @@
 import logging
+import re
 from typing import AsyncGenerator
 import os # Import os to check environment
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy.orm import declarative_base
 # --- ADDED: Import InvalidRequestError for specific catch ---
@@ -67,11 +69,36 @@ _POOL_SIZE, _MAX_OVERFLOW = pool_settings()
 logger.info(f"database pool per process: pool_size={_POOL_SIZE} max_overflow={_MAX_OVERFLOW} "
             f"(up to {_POOL_SIZE} idle and {_POOL_SIZE + _MAX_OVERFLOW} in all; DB_POOL_SIZE / DB_MAX_OVERFLOW)")
 
+# 90-ER (V0690): a failed statement's error goes into the log, so it must not carry what a person wrote. hide_parameters
+# (below) keeps the statement's values out; PostgreSQL's DETAIL for a refused row quotes the whole row by itself, and this
+# takes those values out before anything prints the error.
+_ROW_VALUES = re.compile(r"(Failing row contains) \(.*\)\.", re.DOTALL)
+
+
+def _without_row_values(context) -> None:
+    seen: set = set()
+    todo = [context.original_exception, context.sqlalchemy_exception]
+    while todo:
+        exc = todo.pop()
+        if exc is None or id(exc) in seen:
+            continue
+        seen.add(id(exc))
+        if isinstance(getattr(exc, "detail", None), str):          # the driver's own, which its text is built from
+            exc.detail = _ROW_VALUES.sub(r"\1 (values hidden).", exc.detail)
+        exc.args = tuple(_ROW_VALUES.sub(r"\1 (values hidden).", a) if isinstance(a, str) else a for a in exc.args)
+        todo += [getattr(exc, "orig", None), exc.__cause__, exc.__context__]
+
+
+def keep_values_out_of_errors(engine) -> None:
+    event.listen(engine.sync_engine, "handle_error", _without_row_values)
+
+
 # Create an asynchronous engine instance.
 try:
     engine = create_async_engine(
         DATABASE_URL_TO_USE, # Use the potentially adjusted URL
         pool_pre_ping=True,
+        hide_parameters=True,       # 90-ER: no statement's values in an error's text, so none in the log
         pool_recycle=1800,  # recycle connections older than 30m (defense-in-depth vs server-side idle/idle-in-txn reaps)
         pool_size=_POOL_SIZE,      # §MCPTEST30 V0527: DB_POOL_SIZE (default 40), see pool_settings
         max_overflow=_MAX_OVERFLOW,  # DB_MAX_OVERFLOW (default 40)
@@ -105,6 +132,7 @@ except Exception as e:
 from agentvault_registry.core.release_sql_tag import RELEASE_SQL_TAG, tag_engine_statements
 
 _RELEASE_TAG_LISTENER = tag_engine_statements(engine)
+keep_values_out_of_errors(engine)
 logger.info(f"statements carry the release comment {RELEASE_SQL_TAG.strip()}")
 
 # --- Session Factory ---

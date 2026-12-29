@@ -51,9 +51,10 @@ def test_every_tool_of_a_family_is_in_its_bucket_by_name_pattern(bucket, pattern
     assert not wrong, f"{bucket}: {wrong}"
 
 
-def test_chat_is_one_bucket_of_about_two_dozen_tools_and_the_chat_tools_the_design_names_are_in_it():
+def test_chat_is_one_bucket_and_the_chat_tools_the_design_names_are_in_it():
     chat = {n for n in _names() if tc.PUBLIC_TOOL_CATEGORIES[n] == "chat"}
-    assert 20 <= len(chat) <= 30, len(chat)
+    # about two dozen at V0669; V0690 90-RT added the six room tools. The bound is the one every bucket has (below)
+    assert 20 <= len(chat) <= 45, len(chat)
     assert {"sendChatMessage", "listConversations", "readThread", "syncChat", "guildSetOrderRoom"} <= chat
 
 

@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query, Body, Secu
 from datetime import datetime, timedelta, timezone
 import os
 import logging
+import re
 import httpx
 
 from sqlalchemy import select
@@ -555,10 +556,18 @@ async def _run_batch_transfers(
     request: "Request",
     db: AsyncSession,
 ) -> Dict[str, Any]:
-    """Shared executor for /batch-transfer and /transactions/batch."""
+    """Shared executor for /batch-transfer and /transactions/batch.
+
+    An item is "completed", "failed" (nothing moved, or it was never sent) or "unknown": its answer did not say, so it may have
+    moved. An unknown item carries the transaction id that its answer names, and its error is not cut."""
     from fastapi import HTTPException as _HTTPException
     from sqlalchemy import select as _select
+    from ..services.payout_outcome import OUTCOME_UNKNOWN, not_known
     from .teg_integration import transfer_teg_tokens, TEGTransferRequest
+
+    def _unknown(base: Dict[str, Any], error: str) -> Dict[str, Any]:
+        named = re.search(r"\(transaction_id=([0-9a-f-]{36})\)", error)
+        return {**base, "status": "unknown", "transaction_id": named.group(1) if named else None, "error": error}
 
     if not items:
         raise HTTPException(status_code=422, detail="No transfer items supplied")
@@ -569,7 +578,7 @@ async def _run_batch_transfers(
         )
 
     results: List[Dict[str, Any]] = []
-    succeeded = 0
+    succeeded = unknown = 0
     for item in items:
         from_did = (item.get("from") or item.get("sender_agent_id") or "").strip()
         to_did = (item.get("to") or item.get("receiver_agent_id") or "").strip()
@@ -614,14 +623,21 @@ async def _run_batch_transfers(
                             "fee_amount": _resp.get("fee_amount")})
             succeeded += 1
         except _HTTPException as e:
-            results.append({**base, "status": "failed", "error": str(e.detail)[:300]})
+            if not_known(e.status_code, e.detail):
+                results.append(_unknown(base, str(e.detail)))
+                unknown += 1
+            else:
+                results.append({**base, "status": "failed", "error": str(e.detail)[:300]})
         except Exception as e:  # noqa: BLE001 — isolate the item, keep the batch going
-            logger.warning(f"[BatchTransfer] item {from_did}→{to_did} failed: {e}")
-            results.append({**base, "status": "failed", "error": str(e)[:300]})
+            # an error that is no answer of the route says nothing about the units
+            logger.warning(f"[BatchTransfer] item {from_did}→{to_did} ended without an answer: {type(e).__name__}: {e}")
+            results.append(_unknown(base, f"the payment ended without an answer {OUTCOME_UNKNOWN}"))
+            unknown += 1
     return {
         "total": len(items),
         "succeeded": succeeded,
-        "failed": len(items) - succeeded,
+        "failed": len(items) - succeeded - unknown,
+        "unknown": unknown,
         "results": results,
     }
 
@@ -674,7 +690,7 @@ async def batch_transactions(
                              "error": f"unsupported batch type '{t}' — use the dedicated "
                                       f"lock and contract endpoints"})
     result = await _run_batch_transfers(transfer_items, current_developer, request, db) \
-        if transfer_items else {"total": 0, "succeeded": 0, "failed": 0, "results": []}
+        if transfer_items else {"total": 0, "succeeded": 0, "failed": 0, "unknown": 0, "results": []}
     result["results"].extend(rejected)
     result["total"] += len(rejected)
     result["failed"] += len(rejected)

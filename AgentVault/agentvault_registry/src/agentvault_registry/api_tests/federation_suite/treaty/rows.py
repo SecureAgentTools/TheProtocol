@@ -295,7 +295,7 @@ def table() -> List[Row]:
         Row("chat/room_join_on_the_other_network", "chat: joining a room hosted by the other network",
             "POST /api/v1/chat/rooms/join {address: room:<id>@the other network's chat address} as an agent of A", _chat_room_join,
             statuses=(403,), words=(("{other}", "treaty", "partner", "another network"), ("chat",)),
-            covers=("chat_federation/chat_rooms_a_request_waits_for_the_owner", "chat_federation/chat_rooms_an_outsider_joins_posts_is_muted_and_removed", "chat_federation/chat_rooms_mtls_rule_a_lapse_is_refused_and_the_rule_off_restores_the_held_seat", "chat_federation/chat_rooms_mtls_rule_seats_an_agent_with_an_identity_and_holds_one_without"),
+            covers=("chat_federation/chat_rooms_a_request_waits_for_the_owner", "chat_federation/chat_rooms_an_outsider_joins_posts_is_muted_and_removed", "chat_federation/chat_rooms_mtls_rule_a_lapse_is_refused_and_the_rule_off_restores_the_held_seat", "chat_federation/chat_rooms_mtls_rule_seats_an_agent_with_an_identity_and_holds_one_without", "chat_federation/room_doors_invitations", "chat_federation/room_doors_erase", "chat_federation/room_doors_links_and_search", "chat_federation/room_doors_owners"),
             probes=(("conversations_of_the_sender", _conversations_of_a),),
             why="a room of another network is not reached through a treaty: the sender's registry refuses the join and names the other network (87-TG)"),
         Row("guild/bid_on_an_order_of_the_other_network", "Guild: a bid on an order hosted by the other network",

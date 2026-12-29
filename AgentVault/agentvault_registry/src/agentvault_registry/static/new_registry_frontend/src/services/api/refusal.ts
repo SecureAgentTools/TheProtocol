@@ -51,3 +51,9 @@ export function refusalMessage(e: any, fallback = ''): string {
   if (e?.response) return fallback || String(e?.message || '')
   return String(e?.message || '') || fallback
 }
+
+/** 90-HA: the registry refused because the thing is no longer as it was shown (409): the caller reads it again and keeps the sentence,
+ *  so the next press names what is on screen. */
+export function isConflict(e: any): boolean {
+  return (e?.response?.status ?? e?.status) === 409
+}

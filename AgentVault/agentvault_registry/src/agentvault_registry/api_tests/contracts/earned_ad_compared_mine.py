@@ -23,7 +23,7 @@ from agentvault_registry.api_tests.contracts.earned_ad_compared_access import _g
 from agentvault_registry.api_tests.contracts.earned_ad_compared_market import _rows
 from agentvault_registry.api_tests.contracts.earned_ad_compared_private import events_of
 from agentvault_registry.api_tests.contracts.earned_ad_ephemeral import _settled, ephemeral_target
-from agentvault_registry.api_tests.contracts.earned_ad_writes_own import _Run
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, _Run
 from agentvault_registry.api_tests.contracts.earned_agent_public import _backstop, _rest, sandbox_stated
 from agentvault_registry.api_tests.fixture_tags import MCP_LIFECYCLE as _FIXTURE_TAGS   # V0681 80-FT: the test reads this import
 from agentvault_registry.api_tests.contracts.earned_fixtures import (DONE, UNKNOWN, Throwaways, call_verdict, effect_name,
@@ -78,6 +78,11 @@ def _pairs(answer: Any) -> list:
 
 def _vote(answer: Any) -> list:
     return [answer["vote"]] if isinstance(answer, dict) and isinstance(answer.get("vote"), dict) else []
+
+
+def _org_rooms(answer: Any) -> list:
+    """Every organization of the person stands in one of the two lists: with its room, or as one that may have one."""
+    return list((answer or {}).get("rooms") or []) + list((answer or {}).get("enableable") or [])
 
 
 def _one_key(answer: Any) -> list:
@@ -160,6 +165,9 @@ TABLE: Tuple[Mine, ...] = (
     Mine("getMyOrganizations", things=("org",), items=("organizations",), rows=_list(
         "SELECT o.id::text AS id, o.name, o.slug, o.owner_id FROM organizations o "
         "JOIN organization_members m ON m.organization_id = o.id WHERE m.developer_id = :dev AND m.is_active AND o.is_active")),
+    Mine("listMyOrgRooms", things=("org",), items=_org_rooms, ident=("org_id",), rows=_list(
+        "SELECT o.id::text AS org_id FROM organizations o JOIN organization_members m ON m.organization_id = o.id "
+        "WHERE m.developer_id = :dev AND m.is_active AND o.is_active")),
     Mine("getMySupportTickets", things=("ticket",), items=("tickets",), page=("limit", "offset"),
          standing="a support ticket stays", rows=_list(
              "SELECT id::text AS id, subject, category, status, priority FROM support_tickets WHERE developer_id = :dev")),
@@ -611,9 +619,9 @@ async def _wrong_sign_in(env: Env, row: Mine, a: dict) -> None:
     tool = _tool_named(row.name)
     other_kind = a["agent_jwt"] if row.who == "person" else a["owner_jwt"]
     args, jwt = _arguments(row, a, as_jwt=other_kind)
-    verdict, _answer, code = await env.ask(row.name, args, jwt)
+    verdict, answer, code = await env.ask(row.name, args, jwt)
     whose = "an agent's sign-in on a person's tool" if row.who == "person" else "a person's sign-in on an agent's tool"
-    env.run.must_refuse(tool, verdict, code, f"it answered {whose}", f"the ask with {whose}")
+    env.run.must_refuse(tool, verdict, code, f"it answered {whose}", f"the ask with {whose}", MAY_NOT, answer)
 
 
 # ── what each of the two is given ──────────────────────────────────────────────�

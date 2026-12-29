@@ -116,6 +116,49 @@ def test_every_image_is_copied_by_its_digest_and_a_second_run_copies_nothing():
     assert len(reg.copies()) == before
 
 
+class Stalls(Registry):
+    """The copy of one image stands still `times` times before it goes through."""
+
+    def __init__(self, image, times):
+        super().__init__()
+        self.image, self.left = image, times
+
+    def run(self, args):
+        if args[0] == "copy" and self.image in args[-1] and self.left:
+            self.calls.append(args)
+            self.left -= 1
+            raise ci.subprocess.TimeoutExpired("skopeo", ci.TRY_SECONDS)
+        return super().run(args)
+
+
+def test_a_try_that_runs_into_its_limit_is_repeated():
+    reg, said = Stalls("directory", 2), []
+    assert ci.publish(listed("1.0.0-beta.44"), "1.0.0-beta.44", DEST, run=reg.run, sleep=reg.slept.append, say=said.append) == []
+    assert reg.tags[f"{DEST}/directory:1.0.0-beta.44"] == dg("directory", "1.0.0-beta.44")
+    assert len([c for c in reg.copies() if c == f"{DEST}/directory:1.0.0-beta.44"]) == 3
+    assert sum("ran into its limit" in line for line in said) == 2
+
+
+def test_after_the_third_try_the_job_fails_and_names_the_image():
+    reg = Stalls("directory", 99)
+    with pytest.raises(ci.Failed, match="directory:1.0.0-beta.44 ran into its limit of 300 s 3 times"):
+        reg.go(listed("1.0.0-beta.44"), "1.0.0-beta.44")
+    assert len([c for c in reg.copies() if "directory" in c]) == 3
+    assert not any("event-store" in c for c in reg.copies())
+
+
+def test_every_call_to_skopeo_has_the_limit(monkeypatch):
+    seen = {}
+
+    def fake(cmd, **kw):
+        seen.update(kw)
+        return ci.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(ci.subprocess, "run", fake)
+    ci.run_skopeo(["inspect", "docker://x"])
+    assert seen["timeout"] == 300 and ci.TRIES == 3
+
+
 def test_another_digest_after_the_copy_is_red():
     reg = Registry(lie=dg("another"))
     with pytest.raises(ci.Failed, match="reads back"):

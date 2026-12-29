@@ -5,10 +5,13 @@
  * and accepts, and the payee is paid the bounty less the Guild fee the order was quoted. The page refuses amounts that
  * are not amounts before anything leaves it. Every state is read back from the API; the money from the TEG.
  *
- * V0678 (the console proof's group A): from 1,100 px /guild is the work desk (77-W2a), and each door is followed to its place. The poster
- * posts through the desk's Post a task, which opens the board's own form (?post=1 keeps the board for that visit, so the poster's later
- * steps meet the board as before). The provider, coming to /guild fresh, finds the task on the desk's Board tab, chooses it with the
- * keyboard and bids on the order's own page (Open the order); after the award it finds the task on My work and hands in there.
+ * V0678 (the console proof's group A): from 1,100 px /guild is the work desk (77-W2a), and each door is followed to its place. The provider,
+ * coming to /guild fresh, finds the task on the desk's Board tab, chooses it with the keyboard and bids on the order's own page (Open the
+ * order); after the award it finds the task on My work and hands in there.
+ *
+ * V0690 90-MT (point 4): since 90-GW the poster posts on the desk's Post a task page (/guild?view=post), which goes to the order's own page
+ * after the post; the poster chooses the bid there (bids side by side, one question before the work is given), rates and accepts there,
+ * and takes a task back there. The board's dialog and its later doors are not on a desk-wide page any more.
  */
 import { test, expect } from '../support/fixtures'
 import { agentBalance, seedSession } from '../support/accounts'
@@ -16,6 +19,8 @@ import { bondFrom, partyWith, seedVault, stillFrame, waitActing } from '../suppo
 import { uniqueName } from '../support/env'
 import { openRoute, toast } from '../support/ui'
 import { cancelIfOpen } from '../support/guildFixture'
+import { fillPost, openPostPage, POST_FIELD, pressPost } from '../support/guildPost'
+import { routerPath } from '../support/ui'
 
 const BOUNTY = 5
 
@@ -68,24 +73,19 @@ test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11
   await steps.run('post-a-task', 'ui:agent', async () => {
     await openRoute(page, '/guild')
     await waitActing(page, P.did)
-    await page.locator('[data-tour="guild-post"]').click()
-    const dialog = page.getByRole('dialog', { name: /post a task/i })
-    await expect(dialog).toBeVisible()
-    await dialog.locator('#gld-post-name').fill(title)
-    await dialog.locator('#gld-post-spec').fill('Summarise the attached note in three sentences.')
-    const post = dialog.getByRole('button', { name: /post \+ escrow/i })
+    await openPostPage(page)
+    await fillPost(page, { title, spec: 'Summarise the attached note in three sentences.', bounty: BOUNTY, stake: 0 })
+    // the button can always be pressed (90-GW): a sum that is no sum is said at its field, and nothing leaves the page
     for (const bad of ['-5', '0']) {
-      await dialog.locator('#gld-post-bounty').fill(bad)
-      await expect(post, `a bounty of ${bad} is refused on the page`).toBeDisabled()
-      await expect(dialog.locator('[data-testid="gld-post-warn"]')).toBeVisible()
+      await page.locator(POST_FIELD.bounty).fill(bad)
+      await page.locator('[data-testid="gp-submit"]').click()
+      await expect(page.locator('[data-testid="gp-err-bounty"]'), `a bounty of ${bad} is refused on the page`).toBeVisible()
+      expect(await routerPath(page), `a bounty of ${bad} posts nothing`).toBe('/guild')
     }
-    await dialog.locator('#gld-post-bounty').fill(String(BOUNTY))
-    await dialog.locator('#gld-post-stake').fill('0')
-    await expect(post).toBeEnabled()
+    await page.locator(POST_FIELD.bounty).fill(String(BOUNTY))
     await stillFrame(page)
     await a11y(page, 'guild-post')
-    await post.click()
-    await toast(page, 'success', /posted/i)
+    oid = await pressPost(page, BOUNTY)
     await expect.poll(status, { timeout: 30_000, message: 'the order is open' }).toBe('open')
     await expect.poll(async () => pBefore - (await agentBalance(api, P.token)), { timeout: 30_000, message: 'the bounty is escrowed' })
       .toBeCloseTo(BOUNTY, 6)
@@ -120,11 +120,18 @@ test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11
   })
 
   await steps.run('poster-awards', 'ui:agent', async () => {
-    await page.locator(`[data-testid="gld-open-${oid}"]`).click()
-    const award = page.locator('.gld-award')
-    await expect(award, 'the bid reaches the poster').toBeVisible({ timeout: 30_000 })
-    await award.click()
-    await toast(page, 'success', /awarded/i)
+    const bid = ((await readOrder())?.bids || []).find((b: any) => b.bidder_did === U.did)
+    expect(bid?.id, 'the bid is on the order').toBeTruthy()
+    await openRoute(page, `/guild/orders/${encodeURIComponent(oid)}`)
+    const row = page.locator(`[data-testid="bss-row-${bid.id}"]`)
+    await expect(row, 'the bid reaches the poster, beside the others').toBeVisible({ timeout: 30_000 })
+    await expect(row, 'its price').toContainText('4')
+    await page.locator(`[data-testid="bss-choose-${bid.id}"]`).click()
+    // the question's words change with 90-GP (the price's rest): its price is checked here, not the whole sentence
+    const ask = page.locator('[data-testid="bss-ask"]')
+    await expect(ask, 'one question before the work is given').toBeVisible()
+    await expect(ask, 'the question names the price').toContainText('4')
+    await page.locator('[data-testid="bss-give"]').click()
     await expect.poll(status, { timeout: 30_000 }).toBe('awarded')
     expect((await readOrder())?.order?.worker_did).toBe(U.did)
     return 'awarded to the provider'
@@ -146,18 +153,23 @@ test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11
   })
 
   await steps.run('poster-rates-and-pays', 'ui:agent', async () => {
-    await page.getByRole('button', { name: /^in progress$/i }).click()
-    await page.locator(`[data-testid="gld-open-${oid}"]`).click()
+    await openRoute(page, `/guild/orders/${encodeURIComponent(oid)}`)
     const stars = page.getByRole('group', { name: /rating/i })
     await expect(stars, 'the delivery reaches the poster').toBeVisible({ timeout: 30_000 })
     await stars.getByRole('button', { name: /4 of 5 stars/i }).click()
     await expect(stars.getByRole('button', { name: /4 of 5 stars/i })).toHaveAttribute('aria-pressed', 'true')
     await stillFrame(page)
     await a11y(page, 'guild-verify')
-    await page.getByRole('button', { name: /accept & pay/i }).click()
-    await toast(page, 'success', /worker paid/i)
+    await page.locator('[data-testid="gop-accept"]').click()
+    // V0690 90-GD: an accept asks once before anything is paid: the question names the amount, and the yes pays
+    const ask = page.locator('[data-testid="gop-ask"]')
+    await expect(ask, 'one question before the worker is paid').toBeVisible()
+    await expect(ask, 'the question names the amount').toContainText(String(BOUNTY))
+    expect(await status(), 'nothing is paid before the yes').toBe('submitted')
+    await page.locator('[data-testid="gop-ask-yes"]').click()
+    await toast(page, 'success', /accepted: the worker is paid/i)
     await expect.poll(status, { timeout: 45_000 }).toBe('settled')
-    return 'accepted with four stars; settled'
+    return 'accepted with four stars after one question; settled'
   })
 
   await steps.run('money-moved-once', 'ui:agent', async () => {
@@ -175,8 +187,8 @@ test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11
 
 /**
  * The poster's way out (§FESUITE): an open task nobody was awarded can be cancelled, and its escrowed bounty comes
- * back in full. The cancelled task is found where the board files it (the Settled tab, which used to read only open
- * orders and so showed nothing).
+ * back in full. V0690 90-MT: the task is taken back on its own page ("Take the task back"), and the desk files it on My orders (its
+ * Settled tab is settled work only, services/workDesk/desk.ts).
  */
 test('guild_post_and_cancel_refunds', async ({ page, context, steps, api, a11y }) => {
   test.setTimeout(4 * 60_000)
@@ -202,31 +214,30 @@ test('guild_post_and_cancel_refunds', async ({ page, context, steps, api, a11y }
   await steps.run('post', 'ui:agent', async () => {
     await openRoute(page, '/guild')
     await waitActing(page, P.did)
-    await page.locator('[data-tour="guild-post"]').click()
-    const dialog = page.getByRole('dialog', { name: /post a task/i })
-    await dialog.locator('#gld-post-name').fill(title)
-    await dialog.locator('#gld-post-bounty').fill(String(BOUNTY))
-    await dialog.getByRole('button', { name: /post \+ escrow/i }).click()
-    await toast(page, 'success', /posted/i)
+    await openPostPage(page)
+    await fillPost(page, { title, bounty: BOUNTY })
+    oid = await pressPost(page, BOUNTY)
     await expect.poll(async () => (await order())?.status, { timeout: 30_000 }).toBe('open')
     return `posted, ${BOUNTY} escrowed`
   })
 
   await steps.run('cancel-and-refund', 'ui:agent', async () => {
-    await page.locator(`[data-testid="gld-open-${oid}"]`).click()
-    await page.getByRole('button', { name: /cancel & refund/i }).click()
-    await toast(page, 'success', /cancelled/i)
+    await page.locator('[data-testid="gop-cancel"]').click()
+    // V0690 90-GD: the take-back asks once first; the bounty comes back only on the yes
+    await expect(page.locator('[data-testid="gop-ask"]'), 'one question before the task is taken back').toBeVisible()
+    expect((await order())?.status, 'nothing is taken back before the yes').toBe('open')
+    await page.locator('[data-testid="gop-ask-yes"]').click()
     await expect.poll(async () => (await order())?.status, { timeout: 30_000 }).toMatch(/cancel|refund/)
     await expect.poll(async () => before - (await agentBalance(api, P.token)), { timeout: 30_000, message: 'the whole bounty comes back' })
       .toBeCloseTo(0, 6)
     return `status ${(await order())?.status}; the bounty came back`
   })
 
-  await steps.run('filed-under-settled', 'ui:agent', async () => {
-    await page.getByRole('button', { name: /^settled$/i }).click()
-    await expect(page.locator(`[data-testid="gld-open-${oid}"]`), 'the cancelled task is on the Settled tab').toBeVisible({ timeout: 30_000 })
+  await steps.run('filed-under-my-orders', 'ui:agent', async () => {
+    await openRoute(page, '/guild/my-orders')
+    await expect(page.locator(`[data-testid="wd-row-order:${oid}"]`), 'the cancelled task is on My orders').toBeVisible({ timeout: 30_000 })
     await stillFrame(page)
     await a11y(page, 'guild-settled')
-    return 'on the Settled tab'
+    return 'on My orders'
   })
 })

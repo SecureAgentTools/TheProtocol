@@ -79,6 +79,7 @@ class EnhancedTransferService(OriginalTransferService):
         funds_hold_mark: Optional[str] = None,    # V0682 82-FH: the drain's escalation mark; the base sets it in its own transaction
         transaction_type: Optional[str] = None,   # V0686 86-DS: the deposit's type; the base writes it with the row
         min_balance: Optional[Decimal] = None,    # V0689 89-HC: what the sender keeps; the base reads it under the row's lock
+        transaction_id: Optional[str] = None,     # V0690 90-HL: the caller's own id; the base writes the row with the move
     ) -> TEGTransaction:
         """
         Execute atomic token transfer with validation and event emission.
@@ -102,6 +103,7 @@ class EnhancedTransferService(OriginalTransferService):
             funds_hold_mark=funds_hold_mark,   # V0682 82-FH: forwarded for the same reason (treasury/receive passes it)
             transaction_type=transaction_type,   # V0686 86-DS: forwarded for the same reason (treasury/receive passes it)
             min_balance=min_balance,   # V0689 89-HC: forwarded for the same reason (fx/move out of the reserve passes it)
+            transaction_id=transaction_id,   # V0690 90-HL: forwarded for the same reason (the single route passes it)
         )
         
         # Emit event if transfer was successful

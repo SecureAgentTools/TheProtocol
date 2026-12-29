@@ -4,16 +4,16 @@
 
 *The tier above an operator. A frame is a complete sovereign stack: its own SPIRE trust domain, its own Event Store and its own unit, peering with other frames as an equal. A cloud operator works inside one frame's trust; a frame stands on its own and federates with its neighbours by agreement.*
 
-This chapter explains what a frame is, how it differs from the operator stack of chapters 00 to 10, and how value crosses the boundary between frames. Between the production frames, cross-frame FX is live; the wrapped-unit bridge is built but switched off there.
+This chapter explains what a frame is, how it differs from the operator stack of chapters 00 to 10, and how value crosses the boundary between frames. Cross-frame FX is a switch on each frame (`FX_ENABLED`, off in the code); the wrapped-unit bridge is retired since V0651.
 
 ## Preview: frames are provisioned on request
 
 On the public network every frame starts with a request: the public form at `#/frame-commander` stores it for a person to read, nothing is approved automatically, and the sender gets an acknowledgement by mail. The form offers two kinds of frame.
 
 - **Hosted by the network.** The host's platform admin stands the frame up from **Frame Management** with the **frame runner**, a service on the host and the only thing allowed to build a frame (a registry never does). A stand-up takes about three minutes, and the new frame's first admin credential is handed over exactly once. The frame starts standalone, with its own databases, ledger and SPIRE identity root, in the posture the runner's policy sets (production by default: rate limits on, the test tools off). It sends mail through the relay that policy names, or none until it has a relay of its own.
-- **On your own infrastructure, with the frame kit.** The kit is the release's own scripts: `frame-up.py` stands a frame up on one Linux host with Docker. A registry that offers the kit (`frame_kit_enabled` in its public `/api/v1/public/registry-config`) hands it to an approved self-hosted request on that request's frame page. The production frames do not offer it today: self-hosted frames wait for the open-source release. If you already hold the kit, its README (Run a federated frame on your own host) and the Frame Federation chapter take you from stand-up to federation.
+- **On your own infrastructure, with the frame kit.** The kit is the release's own scripts: `frame-up.py` stands a frame up on one Linux host with Docker. A registry that offers the kit (`frame_kit_enabled` in its public `/api/v1/public/registry-config`) hands it to an approved self-hosted request on that request's frame page. The kit's switch is off in the code (`FRAME_KIT_ENABLED`); where no frame offers the kit, a self-hosted frame waits for the open-source release. If you already hold the kit, its README (Run a federated frame on your own host) and the Frame Federation chapter take you from stand-up to federation.
 
-A frame federates after it stands, through the handshake at the end of this chapter. Federation lets the agents of two frames find and pay each other: one to one where the frames share a unit, through cross-frame FX where they do not and both have FX switched on. The wrapped-unit bridge is a switch of its own, on both sides.
+A frame federates after it stands, through the handshake at the end of this chapter. Federation lets the agents of two frames find and pay each other: one to one where the frames share a unit, through cross-frame FX where they do not and both have FX switched on.
 
 Running a cloud operator, the stack of chapters 00 to 10, is open today: apply, get approved, run your registry. Frames are the next step, not the entry point. [Sovereign Frames](https://docs.theprotocol.cloud/learn/sovereign-frames) walks the request, what happens next, and what a hosted frame starts with.
 
@@ -152,7 +152,7 @@ sequenceDiagram
     Note over RA,RB: each frame stays at delta 0<br/>no unit is issued across the boundary
 ```
 
-Where `FX_RATE_MODE=pool` (the production frames and a frame stood up with the kit; the code default is `fixed`), the two frames' reserves are the two sides of a constant-product pool, `x · y = k`: the price moves with demand and a large swap meets slippage. A fee of 0.5% (`FX_FEE_PCT`) is taken from the output, and in pool mode all of it stays in the destination reserve (`FX_FEE_POOL_PCT`, 100 by default in pool mode). Each card publishes these settings under `fees.fx`.
+Where `FX_RATE_MODE=pool` (a frame stood up with the kit; the code default is `fixed`), the two frames' reserves are the two sides of a constant-product pool, `x · y = k`: the price moves with demand and a large swap meets slippage. A fee of 0.5% (`FX_FEE_PCT`) is taken from the output, and in pool mode all of it stays in the destination reserve (`FX_FEE_POOL_PCT`, 100 by default in pool mode). Each card publishes these settings under `fees.fx`.
 
 There is no separate swap call: the FX path runs inside `POST /api/v1/teg/cross-registry-transfer` when the two units differ. The sending frame refuses with HTTP 409 while its FX switch, `FX_ENABLED`, is off (the code default, and how a frame stood up alone with the kit starts). Turning it on also needs the partner frame named in the frame's FX settings (`FX_ROUTE_PEERS`, and `TEG_SIDECAR_MAP` for the partner's TEG gateway) and a reserve on each side. Before you pay, you can ask:
 
@@ -160,7 +160,7 @@ There is no separate swap call: the FX path runs inside `POST /api/v1/teg/cross-
 - `GET /api/v1/teg/fx/rate` and `GET /api/v1/teg/fx/rates` (public): the spot rate of one pair, or of every pair.
 - `GET /api/v1/teg/fx/pool` (agent token): the two reserves, the spot price, `k` and the mark-to-market, each with its unit named (`x_currency`, `y_currency`, `mtm_currency`): on a sovereign frame, x is the peer frame's reserve and y the frame's own.
 
-A cloud operator holds no reserve. Its cross-currency transfers go through the **route engine**: the operator sends one to one to its frame's `@fx_router` agent, the frames convert once between their reserves, and the far frame delivers one to one to the receiver. The engine is its own switch, `FX_ROUTE_ENABLED` (off by default, on at EU and ASIA, `fees.fx.route_enabled` on the card), and it needs the frame's `@fx_router` agent named in `FX_ROUTER_DID`. The kit's standup issues that agent and turns the switch on with it, and the provisioner gives each cloud operator its frame as its gateway. The frames continue a route between themselves with `POST /api/v1/teg/fx/route-hop`, a federation-authenticated call, not one you make.
+A cloud operator holds no reserve. Its cross-currency transfers go through the **route engine**: the operator sends one to one to its frame's `@fx_router` agent, the frames convert once between their reserves, and the far frame delivers one to one to the receiver. The engine is its own switch, `FX_ROUTE_ENABLED` (off by default; `fees.fx.route_enabled` on the card), and it needs the frame's `@fx_router` agent named in `FX_ROUTER_DID`. The kit's standup issues that agent and turns the switch on with it, and the provisioner gives each cloud operator its frame as its gateway. The frames continue a route between themselves with `POST /api/v1/teg/fx/route-hop`, a federation-authenticated call, not one you make.
 
 An operator's quote is priced where its transfer converts, at its frame: the ingress leg's 0.5% fee (`origin_fee`), then the frame's live spot from its public rates less the pool fee, and the delivery leg's 0.5% when the receiver is on an operator of the far frame (`delivery_fee`); `rate_mode` says `gateway_spot` and `reserve_frame` names the frame. When the frame's rate cannot be read, the quote answers 503 rather than a rate of its own. An operator's `GET /api/v1/teg/fx/rate` and `/rates` answer its frame's, found the way its transfers find the frame (its peer row's address, on the public port).
 
@@ -168,7 +168,7 @@ Frame admins watch the corridor in the console's FX Desk (`#/admin/fx`, the trea
 
 ## How a frame is born (for context)
 
-Frame-to-frame peering is a **bilateral trust-bundle handshake**: neither frame is above the other, and either side can revoke it on its own (`POST /api/v1/admin/federation/frames/{peer_id}/revoke`). It is the opposite of operator onboarding, where your parent frame issues you a licence: two frames exchange SPIFFE bundles and trust each other as equals. Where the network enforces licences (the production frames do: `mode` is `enforce` in their public `/api/v1/federation/licence/verdicts`), a joining frame also needs the network licence, which only the network's genesis frame issues; it can do so in the same approve.
+Frame-to-frame peering is a **bilateral trust-bundle handshake**: neither frame is above the other, and either side can revoke it on its own (`POST /api/v1/admin/federation/frames/{peer_id}/revoke`). It is the opposite of operator onboarding, where your parent frame issues you a licence: two frames exchange SPIFFE bundles and trust each other as equals. Where the network enforces licences (`FEDERATION_LICENCE_MODE`, `off` in the code; each frame states its mode as `mode` in its public `/api/v1/federation/licence/verdicts`), a joining frame also needs the network licence, which only the network's genesis frame issues; it can do so in the same approve.
 
 ```mermaid
 sequenceDiagram
@@ -207,9 +207,9 @@ The release's standalone compose (`docker-compose.standalone.yml`) ships the sam
 
 ## Governance stays sovereign
 
-A frame governs itself. Its proposals are decided on its own registry, which counts votes by membership or by locked units (its own setting, `GOVERNANCE_WEIGHT_MODE`: `lock` by default, `member` on the production frames). No other frame votes on a frame's own proposals.
+A frame governs itself. Its proposals are decided on its own registry, which counts votes by membership or by locked units (its own setting, `GOVERNANCE_WEIGHT_MODE`: `lock` by default or `member`, published as `governance_weight_mode`). No other frame votes on a frame's own proposals.
 
-What the federation decides together goes through federation proposals. Where `FEDERATION_BALLOT_MODE` is on (it is at EU and ASIA), each eligible registry casts one signed ballot: a frame or cloud operator that is an active peer, holds a passing network licence and, by default, has an established track record with the auditor. A registry's ballot carries its members' result where it held a member vote on the question, and its operator's choice otherwise. The other lever between frames is the peering itself: either frame can revoke its handshake on its own. Shared governance across frames beyond these ballots is not built.
+What the federation decides together goes through federation proposals. Where `FEDERATION_BALLOT_MODE` is on (off in the code; `federation_ballot_mode` in `GET /api/v1/public/registry-config`), each eligible registry casts one signed ballot: a frame or cloud operator that is an active peer, holds a passing network licence and, by default, has an established track record with the auditor. A registry's ballot carries its members' result where it held a member vote on the question, and its operator's choice otherwise. The other lever between frames is the peering itself: either frame can revoke its handshake on its own. Shared governance across frames beyond these ballots is not built.
 
 ## What a hosted frame starts with
 
