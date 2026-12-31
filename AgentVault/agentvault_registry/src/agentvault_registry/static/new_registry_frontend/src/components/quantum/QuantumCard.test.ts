@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import fx from './__fixtures__/quantumWorkload.json'
 
 /**
@@ -26,7 +26,6 @@ function answer(status: number, body: unknown) {
   return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) })
 }
 
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   _resetQuantumReads()

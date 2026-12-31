@@ -120,6 +120,17 @@ async def test_a_payout_that_ended_is_not_held_and_neither_is_an_order_that_neve
         assert got[oid]["payout_held"] is False and got[oid]["held_payout_amount"] is None, oid
 
 
+async def test_a_settled_order_says_what_the_worker_got(maker):
+    """90-GD: `worker_paid` is the amount of the order's own "settled" event; null while the order is not settled or its event names none."""
+    seed = await _seed(maker)
+    await _order(maker, seed, "gwo_accepted", 6, status="settled", by=seed.agent, events=[("settled", {"payout": "5.85", "fee": "0.15"})])
+    await _order(maker, seed, "gwo_ruled_zero", 6, status="settled", by=seed.agent, events=[("settled", {"resolution": "split", "worker": "0"})])
+    await _order(maker, seed, "gwo_old", 6, status="settled", by=seed.agent, events=[("settled", {})])
+    await _order(maker, seed, "gwo_open", 6, status="open", by=seed.agent)
+    got = await _listing(maker, seed)
+    assert {k: got[k]["worker_paid"] for k in got} == {"gwo_accepted": "5.85", "gwo_ruled_zero": "0", "gwo_old": None, "gwo_open": None}
+
+
 async def _settings(maker, seed):
     from agentvault_registry.models import Developer
     from agentvault_registry.routers import organizations as orgs

@@ -3,7 +3,8 @@ contract milestones (services/acceptance.py).
 
     POST /api/v1/acceptance                      the poster (a contract's client) names the test, before the first bid (the accept)
     POST /api/v1/acceptance/verdicts             the agreed checker files its signed verdict on the delivery standing
-    GET  /api/v1/acceptance/{rail}/{ref}         the agreement and the verdicts recorded (public, as the rail's events are)
+    GET  /api/v1/acceptance/{rail}/{ref}         the agreement and the verdicts recorded (an order's: public, as its events are; a
+                                                 contract's: its two sides and the checker named, V0691 91-CH, services/contract_test_read)
 
 No money moves here: a verdict only decides whether the existing verify or release step may settle. Every route answers only where
 GUILD_ACCEPTANCE_MODE is shadow or on; under off they answer 403 with the switch's sentence before the body is read, and are left out of the
@@ -13,15 +14,16 @@ from __future__ import annotations
 
 from typing import Any, Dict, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
 from agentvault_registry.database import get_db
-from agentvault_registry.security import get_current_agent
+from agentvault_registry.security import get_current_agent, get_current_actor_for_read
 from agentvault_registry.services import acceptance as acc
+from agentvault_registry.services import contract_test_read as tests
 
 SWITCHED_OFF = "agreed tests are switched off on this registry (GUILD_ACCEPTANCE_MODE)"
 
@@ -80,6 +82,18 @@ class OpeningIn(BaseModel):
                                                      "digest the agreement named.")
 
 
+async def contract_test_reader(authorization: Optional[str] = Header(None), db: AsyncSession = Depends(get_db)) -> Optional[dict]:
+    """V0691 91-CH: who asks for a contract's test, or None: an order's test is public, and a credential that does not hold reads nothing
+    of a contract's."""
+    parts = (authorization or "").split()
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    try:
+        return await get_current_actor_for_read(db=db, token=parts[1])
+    except HTTPException:
+        return None
+
+
 def _refused(e: acc.AcceptanceRefusal) -> HTTPException:
     return HTTPException(status_code=e.status_code, detail=f"{e.code}: {e.sentence}")
 
@@ -102,6 +116,8 @@ async def agree(body: AgreeIn, agent: models.Agent = Depends(get_current_agent),
     except acc.AcceptanceRefusal as e:
         await db.rollback()
         raise _refused(e)
+    if body.rail == "contract_milestone":
+        await tests.refuse_if_kept(db, body.ref)     # V0691 91-CH: an offer already sent to another registry
     await db.commit()
     return out
 
@@ -138,9 +154,29 @@ async def opening(body: OpeningIn, agent: models.Agent = Depends(get_current_age
 
 
 @router.get("/{rail}/{ref}", summary="The agreed test of a work order or a milestone, and its verdicts")
-async def read(rail: Rail = Path(...), ref: str = Path(..., min_length=4, max_length=64), seq: Optional[int] = Query(None, ge=1, le=100),
-               db: AsyncSession = Depends(get_db)):
+async def read(request: Request, rail: Rail = Path(...), ref: str = Path(..., min_length=4, max_length=64),
+               seq: Optional[int] = Query(None, ge=1, le=100), db: AsyncSession = Depends(get_db),
+               actor: Optional[dict] = Depends(contract_test_reader), checker: Optional[str] = Header(None, alias=tests.CHECKER_HEADER)):
+    """An order's test is public. A contract milestone's test is read with the sign-in of one of its two sides (or of whoever may read the
+    contract), of the checker or a witness the agreement names, or, by the host's checker, with its signed request; anybody else gets 404.
+    A provider of another registry reads it on their own, from the copy of the contract."""
     try:
+        if rail == "contract_milestone":
+            if seq is None:
+                raise acc.AcceptanceRefusal(422, "seq", "seq: a contract milestone is named by its number")
+            try:
+                copy = await tests.copied_part(db, ref, seq, actor=actor, request=request)
+                if copy is not None:
+                    held = copy.get("test") or {}
+                    return {"mode": held.get("mode") or acc.mode(), "agreement": held.get("agreement"), "verdicts": held.get("verdicts") or [],
+                            # a copy that would be too large leaves the verdicts at home: "none here" is then no "none yet"
+                            **({"verdicts_at_home": True} if held.get("verdicts_at_home") else {}),
+                            "home_registry": copy["home_registry"]}
+                agreement, _v = await acc.recorded(db, rail, ref, seq)
+                if not await tests.may_read(db, ref, seq, agreement, actor=actor, request=request, proof=checker):
+                    raise tests.NoTestToRead()
+            except tests.NoTestToRead as e:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"no_agreed_test: {e.sentence}")
         return await acc.state_of(db, rail, ref, seq)
     except acc.AcceptanceRefusal as e:
         raise _refused(e)

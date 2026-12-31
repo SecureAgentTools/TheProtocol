@@ -349,7 +349,8 @@ async def _event(db: AsyncSession, msg: Any, actor_key: Optional[str]) -> Dict[s
 
 
 async def _erase_through_host(db: AsyncSession, conv: Any, my_row: Any, message_id: str, actor: "cs.Actor",
-                              reason: str) -> Tuple[Dict[str, Any], Conversation]:
+                              reason: str, recorded_as: Optional[Tuple[str, str]] = None,
+                              as_key: Optional[str] = None) -> Tuple[Dict[str, Any], Conversation]:
     """A thread another registry holds: the host judges and erases; this copy wipes its own rows as soon as the host has
     said yes. A person asks for their agent's line in the agent's name, which is what the host knows the line by."""
     from agentvault_registry.services import chat_fed_events as fev
@@ -365,14 +366,54 @@ async def _erase_through_host(db: AsyncSession, conv: Any, my_row: Any, message_
         if owner is not None and int(owner) == int(actor.developer_id):
             for_agent = msg.sender_id
             asker = cs.Actor("agent", agent_did=msg.sender_id, display_name=actor.display_name)
-    answer = await fev.relay_change(db, conv, asker, msg, "erase", reason=reason)
+    answer = await fev.relay_change(db, conv, asker, msg, "erase", reason=reason, as_key=as_key)
     mark = (answer.get("message") or {}).get("erased") or {}
     msg = await _locked(db, conv.id, message_id)
     if msg.erased_at is None:                            # the host's own event may have come first
         await _wipe(db, conv, msg, by_key=cs.principal_key(actor.ptype, actor.sender_id), as_="author", reason=reason,
                     when=fev._parse_dt(mark.get("at")) or cs.message_clock())
-        await _record(db, msg, actor_type=actor.ptype, actor_id=actor.sender_id, for_agent=for_agent)
+        actor_type, actor_id = recorded_as or (actor.ptype, actor.sender_id)
+        await _record(db, msg, actor_type=actor_type, actor_id=actor_id,
+                      for_agent=for_agent or (msg.sender_id if recorded_as and msg.sender_ptype == "agent" else None))
         await db.commit()
+    return cs.serialize_message(msg), conv
+
+
+async def erase_of_deleted_account(db: AsyncSession, conversation_id: str, message_id: str, actor: "cs.Actor",
+                                   account_id: int, *, without_host: bool = False,
+                                   as_key: Optional[str] = None) -> Optional[Tuple[Dict[str, Any], Conversation]]:
+    """91-DL: a line of a deleted account or of its agent, erased by the account-deletion worker: as its author, for
+    "personal_data", by the same rules as any erase. None where the line stays (line_refusal, a party's line under an open
+    dispute, already erased). `without_host`: the thread's host does not answer, so this copy loses the words by itself, with
+    the same record. `as_key`: the address the line was posted with, for one the copy holds under an address.
+    Returns (the line as it now reads, the conversation). COMMITS."""
+    conv = await cs._get_conversation(db, conversation_id)
+    msg = await _locked(db, conv.id, message_id)
+    if msg is None or line_refusal(conv, msg):
+        await db.rollback()
+        return None
+    who = ("system", f"account_deletion_worker:{int(account_id)}")
+    if conv.host_registry and not without_host:
+        await db.rollback()                             # the host is asked without the row's lock
+        conv = await cs._get_conversation(db, conversation_id)
+        my_row = await cs._my_row(db, conv.id, actor)
+        try:
+            return await _erase_through_host(db, conv, my_row, str(message_id), actor, "personal_data", recorded_as=who,
+                                             as_key=as_key)
+        except cs.ChatError as e:
+            if e.detail != ERASED_ALREADY:              # the host has erased it and this copy missed the word
+                raise
+        msg = await _locked(db, conv.id, message_id)
+    elif await disputed(db, conv, msg):
+        await db.rollback()
+        return None
+    await _wipe(db, conv, msg, by_key=cs.principal_key(actor.ptype, actor.sender_id), as_="author", reason="personal_data",
+                when=cs.message_clock())
+    await _record(db, msg, actor_type=who[0], actor_id=who[1], for_agent=msg.sender_id if msg.sender_ptype == "agent" else None)
+    if not conv.host_registry:
+        from agentvault_registry.services import chat_fed_events as fev
+        await fev.publish(db, conv, await _event(db, msg, await fev.local_actor_key(db, actor)))
+    await db.commit()
     return cs.serialize_message(msg), conv
 
 

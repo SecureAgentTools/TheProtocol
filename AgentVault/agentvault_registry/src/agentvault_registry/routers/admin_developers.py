@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from agentvault_registry import models, schemas, security
+from agentvault_registry.crud import developer as developer_crud
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
@@ -408,7 +409,7 @@ async def suspend_developer(
     # invalidates all their live access tokens (a suspended dev with a stolen or
     # cached token can no longer act until the token expires). Complements the
     # RA6 refresh gate (a suspended dev also can't mint new tokens).
-    dev.token_version = (dev.token_version or 0) + 1
+    await developer_crud.end_every_session(db, dev.id)
 
     # Phase 6 cascade: coordinated-suspend ALL agents owned by this developer.
     # Each per-agent step (registry status + mTLS revoke + TEG suspend) is best-effort;
@@ -942,6 +943,8 @@ async def delete_developer(
     dev.backup_codes = None
     dev.trusted_devices = None
     dev.password_reset_token = None
+    dev.password_reset_token_expires = None
+    dev.hashed_recovery_key = None      # V0691 90-KY: no key of a deleted account sets a password
     dev.email_verification_token = None
 
     # Revoke all API keys as a side-effect

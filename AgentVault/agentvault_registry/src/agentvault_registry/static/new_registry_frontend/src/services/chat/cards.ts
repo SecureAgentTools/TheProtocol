@@ -155,6 +155,8 @@ export type CardView =
       type: 'approval.request'; approvalId: string; title: string; unlocks: string | null
       reason: string | null; expiresAt: string | null; artifactSha256: string | null
       artifactLabel: string | null; productionImpact: boolean; requesterDid: string
+      /** 91-CA: what the act will do, as recorded (read with services/chat/actFacts); null when the card states none */
+      actFacts: unknown
       /** V0678 77-P4: a plan's card names its steps (P1's request_card): the decision covers them all, in this order */
       plan: { ordered: boolean; steps: Array<{ step: number; label: string; kind: string; production: boolean; artifact_sha256: string | null }> } | null
     }
@@ -201,6 +203,8 @@ export type CardView =
   | {
       type: 'content.change.live'; changeId: string; kind: string; title: string; state: string; applied: boolean
       line: { slug: string; title: string; releaseName: string; organizationName: string; paused: boolean }
+      /** V0691 91-OL2: the organization, so the card of a look change without a line leads to its page ('' from an older registry) */
+      organizationId: string
       checker: { state: 'none' | 'ok'; rules: string[] }
       ballot: { votes: number; deciders: number; ends: string | null; result: string | null; sentence: string | null }
     }
@@ -477,6 +481,7 @@ export function cardView(card: ChatCard | null | undefined, ctx: CardCtx = {}): 
         artifactSha256: d.artifact_sha256 ? String(d.artifact_sha256) : null,
         artifactLabel: d.artifact_label ? String(d.artifact_label) : null,
         productionImpact: !!d.production_impact, requesterDid: String(d.requester_did ?? ''),
+        actFacts: d.act_facts ?? null,
         plan: Array.isArray(d.steps) && d.steps.length
           ? { ordered: d.ordered !== false, steps: d.steps.filter((x: any) => x && typeof x === 'object').map((x: any) => ({
               step: Number(x.step) || 0, label: String(x.label ?? ''), kind: String(x.kind ?? 'step'), production: !!x.production,
@@ -555,7 +560,7 @@ export function cardView(card: ChatCard | null | undefined, ctx: CardCtx = {}): 
       return {
         type: 'content.change.live',
         changeId: String(d.change_id ?? refs.content_change_id ?? ''), kind: String(d.kind ?? ''), title: String(d.title ?? ''), state: String(d.state ?? 'balloting'),
-        applied: !!d.applied,
+        applied: !!d.applied, organizationId: typeof d.organization_id === 'string' ? d.organization_id : '',
         line: { slug: String(line.slug ?? ''), title: String(line.title ?? ''), releaseName: String(line.release_name ?? ''),
           organizationName: String(line.organization_name ?? ''), paused: !!line.paused },
         checker: { state: ch.state === 'ok' ? 'ok' : 'none', rules: Array.isArray(ch.rules) ? ch.rules.map((r: unknown) => String(r)).slice(0, 6) : [] },

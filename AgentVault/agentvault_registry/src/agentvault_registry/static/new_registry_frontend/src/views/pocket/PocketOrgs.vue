@@ -97,6 +97,16 @@
         <span v-if="openOrgTr && openOrgTr.verified_jobs > 0" data-testid="cd-po-tr">{{ openOrgTr.verified_jobs }} {{ t('chatdesk.tr.jobsWord', 'verified jobs') }}</span>
       </div>
 
+      <!-- V0691 91-OL: the organization's own look after its vote, as its entry in the list shows it, with the members' welcome under it -->
+      <section v-if="openLook.tagline || openLook.accentColor || openLook.about || openLook.workWithUs || openLook.welcome || openOrg.logo" class="po-look" data-testid="po-look">
+        <div class="po-look-head">
+          <OrgLookMark :logo="openOrg.logo || null" :color="openLook.accentColor" />
+          <p v-if="openLook.tagline" class="po-look-tag" data-testid="po-look-tagline">{{ openLook.tagline }}</p>
+        </div>
+        <OrgLookTexts :about="openLook.about" :work-with-us="openLook.workWithUs" />
+        <OrgWelcome :text="openLook.welcome" />
+      </section>
+
       <!-- 1 · WAITING ON YOU. First, because it is the only thing here with a
            deadline: a transfer offer self-retires when it expires. -->
       <section v-if="openOrg.pending_owner_is_me" class="po-sec po-sec--act" data-testid="po-ownership">
@@ -218,6 +228,10 @@ import { useAuthStore } from '@/stores/auth'
 import { organizationService, type Organization, type OrganizationMember } from '@/services/api/organizationService'
 import { chatApi } from '@/services/api/chat'
 import OrgPendingInvitations from '@/components/organizations/OrgPendingInvitations.vue'
+import OrgLookMark from '@/components/organizations/OrgLookMark.vue'
+import OrgLookTexts from '@/components/organizations/OrgLookTexts.vue'
+import OrgWelcome from '@/components/organizations/OrgWelcome.vue'
+import { readLook } from '@/services/orgLook'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -248,6 +262,7 @@ const approvals = ref(0)
 
 const openId = computed(() => String(route.query.org || ''))
 const openOrg = computed(() => orgs.value.find(o => o.id === openId.value) || null)
+const openLook = computed(() => readLook(openOrg.value as any))
 
 // §ORGSPEND — YOUR per-transaction treasury-draw limit in THIS org, or '' when none
 // binds you. Mirrors the server resolver (org_policy.procurement_cap): a per-member
@@ -503,4 +518,8 @@ onMounted(async () => { await loadAll(); if (openId.value && isMine(openId.value
 .po-empty-sub { font-size: 0.8rem; opacity: 0.8; margin-top: 6px; }
 .po-err { color: rgba(248,113,113,0.9); font-size: 0.85rem; padding: 12px 2px; }
 .po-foot { font-size: 0.74rem; line-height: 1.6; color: var(--nc-text-dim, #8b98a8); opacity: 0.75; margin: 22px 2px 0; }
+/* V0691 91-OL: the organization's own look */
+.po-look { margin: 0 0 14px; }
+.po-look-head { display: flex; gap: 10px; align-items: flex-start; }
+.po-look-tag { margin: 0; font-size: .86rem; color: #e2e8f0; overflow-wrap: anywhere; }
 </style>

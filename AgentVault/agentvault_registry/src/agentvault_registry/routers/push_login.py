@@ -15,8 +15,11 @@ Opt-in per developer (`push_login_enabled`, default false). Existing 2FA is unto
 additional route to the same door, never a replacement for the locks already on it.
 """
 import datetime as _dt
+import hashlib
 import logging
+import os
 import secrets
+import time
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -34,6 +37,69 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/auth/push-login", tags=["Push Login"])
 
 TTL_SECONDS = 120
+
+
+def _setting(name: str, default: int) -> int:
+    try:
+        n = int(os.getenv(name) or default)
+    except ValueError:
+        return default
+    return n if n > 0 else default
+
+
+_LAST_ASKED: "dict[int, tuple[str, float]]" = {}     # without Redis: account -> (who the last push was about, until)
+
+
+async def _take_the_minute(developer_id: int, who: str, seconds: int) -> bool:
+    """True, and the minute is `who`'s, when nothing was sent in the last `seconds` or the last push was about them. Read off
+    what was SENT, never off the open questions: a question nobody was asked about is open too."""
+    try:
+        from agentvault_registry.background_tasks.leader import get_redis
+        r = await get_redis()
+        if r is not None:
+            key = f"chat:rl:pushlogin-last:{developer_id}"
+            if not await r.set(key, who, nx=True, ex=seconds):
+                if await r.get(key) not in (None, who):
+                    return False
+                await r.set(key, who, ex=seconds)
+            return True
+    except Exception as e:  # noqa: BLE001: kept in this worker instead, never waved through
+        logger.warning("[PUSHLOGIN] the last push is kept in this worker: %s", type(e).__name__)
+    held, until = _LAST_ASKED.get(developer_id, ("", 0.0))
+    now = time.monotonic()
+    if until > now and held != who:
+        return False
+    _LAST_ASKED[developer_id] = (who, now + seconds)
+    return True
+
+
+async def _ask_the_phone(developer_id: int, who: str) -> "tuple[bool, Optional[str]]":
+    """(push now, why not). 90-SM: a password alone cannot raise one question after another on a phone. "hour": it has been
+    asked five times in this hour. "minute": it was asked about somebody else less than a minute ago, and that question keeps
+    its place."""
+    from agentvault_registry.services import chat_service as cs      # the counter in Redis, or in this worker without it
+    hour = f"pushlogin:{developer_id}"
+    if not await cs._rate_gate(hour, _setting("PUSH_LOGIN_PUSHES_PER_HOUR", 5), 3600):
+        return False, "hour"
+    if await _take_the_minute(developer_id, who, _setting("PUSH_LOGIN_PUSH_GAP_SECONDS", 60)):
+        return True, None
+    await cs._rate_peek_release(hour)                                # nothing was sent: it does not count
+    return False, "minute"
+
+
+async def forget_pushes(developer_id: int) -> None:
+    """A new password starts both counts again, so the person who has just taken their account back is not still shut out."""
+    from agentvault_registry.services import chat_service as cs
+    keys = [f"chat:rl:pushlogin:{developer_id}", f"chat:rl:pushlogin-last:{developer_id}"]
+    _LAST_ASKED.pop(developer_id, None)
+    cs._LOCAL_RL.pop(keys[0], None)
+    try:
+        from agentvault_registry.background_tasks.leader import get_redis
+        r = await get_redis()
+        if r is not None:
+            await r.delete(*keys)
+    except Exception as e:  # noqa: BLE001: the password is set either way; the counts run out by themselves
+        logger.warning("[PUSHLOGIN] the counts of developer %s were not cleared: %s", developer_id, type(e).__name__)
 
 
 def _now():
@@ -74,17 +140,17 @@ async def create_approval_for_login(db: AsyncSession, dev, request: Request,
     ip = (request.client.host if request and request.client else "") or ""
     ua = ((request.headers.get("user-agent") if request else "") or "")[:255]
 
-    # One live request PER REQUESTER. Retrying from the same browser must collapse into a single
-    # live approval (otherwise a tapped notification opens a dead one), but expiring every pending
-    # row for the account was too broad: a second, unrelated sign-in killed the first device's
-    # approval three seconds after it was raised, and that device then waited forever on a request
-    # nothing could ever approve. Found by the E2E harness when the simulation — which logs in as
-    # this same account — silently stole the desktop's pending approval.
+    who = hashlib.sha256(f"{ip}\n{ua}".encode()).hexdigest()
+    push, limited = (False, None) if suppress_push else await _ask_the_phone(dev.id, who)
+
+    # 90-SM: the phone opens exactly the question its notification names, so only a question that goes to the phone takes
+    # every open one's place. Any other (this browser proves it itself, or the phone is not asked now) takes only its own
+    # requester's: an unrelated sign-in never ends the question the phone is showing.
+    own = "" if push else " AND COALESCE(requested_ip,'') = :ip AND COALESCE(requested_ua,'') = :ua"
     await db.execute(text(
         "UPDATE login_approvals SET status='expired', resolved_at=now() "
-        "WHERE developer_id = :d AND status = 'pending' "
-        "AND COALESCE(requested_ip,'') = :ip AND COALESCE(requested_ua,'') = :ua"),
-        {"d": dev.id, "ip": ip, "ua": ua})
+        "WHERE developer_id = :d AND status = 'pending'" + own),
+        {"d": dev.id, "ip": ip, "ua": ua} if own else {"d": dev.id})
     facts = {"purpose": "sign-in", "developer_id": dev.id, "ip": ip, "user_agent": ua[:80]}
     approval_id = liab.new_id("lgn")
     await db.execute(text("""
@@ -95,9 +161,9 @@ async def create_approval_for_login(db: AsyncSession, dev, request: Request,
            "ip": ip, "ua": ua, "exp": _now() + _dt.timedelta(seconds=TTL_SECONDS)})
     await db.commit()
 
-    if suppress_push:
-        # The requesting browser will raise its own biometric prompt; nothing to notify.
-        return {"approval_id": approval_id, "expires_in": TTL_SECONDS, "pushed": False}
+    if not push:
+        # The requesting browser raises its own biometric prompt, or the phone is not asked now (`limited` says why).
+        return {"approval_id": approval_id, "expires_in": TTL_SECONDS, "pushed": False, "limited": limited}
 
     try:
         # §NOTIFV2: security.login_approval is MANDATORY in the catalog — the resolver
@@ -112,7 +178,7 @@ async def create_approval_for_login(db: AsyncSession, dev, request: Request,
     except Exception:
         logger.warning("[PUSHLOGIN] notify failed for approval=%s", approval_id, exc_info=True)
 
-    return {"approval_id": approval_id, "expires_in": TTL_SECONDS, "pushed": True}
+    return {"approval_id": approval_id, "expires_in": TTL_SECONDS, "pushed": True, "limited": None}
 
 
 @router.post("/request", summary="Password verified: ask the phone to approve this sign-in")

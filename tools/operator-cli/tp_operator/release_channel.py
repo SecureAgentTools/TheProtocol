@@ -13,6 +13,8 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 RELEASE_PUBKEY_B64 = "uo4QBdIX1BlSn3Kq08My/ba0+ZLroVWWz/vqnJliVIQ="
+# Every key a document may be signed with. One today; a second key joins this list a release before it is used alone.
+RELEASE_PUBKEYS_B64 = (RELEASE_PUBKEY_B64,)
 SCHEMA = "theprotocol-release/1"
 DEFAULT_URL = "https://theprotocol.cloud/downloads/frame-kit/latest.json"
 KINDS = ("stable", "hotfix", "security")
@@ -33,25 +35,61 @@ def kid_of(pub: bytes) -> str:
     return hashlib.sha256(pub).hexdigest()[:16]
 
 
+def keys_that_count(pubkey_b64: Optional[str] = None) -> List[bytes]:
+    """Every key of the baked list, unless the caller names one, which then counts alone."""
+    keys = [base64.b64decode(v) for v in ([pubkey_b64] if pubkey_b64 else RELEASE_PUBKEYS_B64)]
+    if not keys or any(len(k) != 32 for k in keys):
+        raise ValueError("the release public key is not a 32-byte Ed25519 key")
+    return keys
+
+
+SIGNATURE_FIELDS = ("signature", "signature_next")
+
+
+def signed_bytes(doc: Dict[str, Any], field: str) -> bytes:
+    """What a signature field is made over: `signature_next` over the document without either field, `signature` over the
+    document with `signature_next` in it, so a reader that knows only `signature` goes on verifying."""
+    if field == "signature_next":
+        doc = {k: v for k, v in doc.items() if k != "signature_next"}
+    return canonical(doc)
+
+
+def check_signature(doc: Dict[str, Any], pubkey_b64: Optional[str] = None) -> Tuple[bool, str]:
+    """(ok, reason): `signature` or `signature_next` was made by a key that counts. The key is the one the field's `kid`
+    names; each is tried when it names none. Never raises."""
+    why = ""
+    try:
+        keys = keys_that_count(pubkey_b64)
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        for field in SIGNATURE_FIELDS:
+            sig = doc.get(field)
+            if not isinstance(sig, dict):
+                continue
+            if sig.get("alg") != "Ed25519":
+                why = why or f"unsupported signature algorithm {sig.get('alg')!r}"
+                continue
+            named = [k for k in keys if not sig.get("kid") or sig.get("kid") == kid_of(k)]
+            if not named:
+                why = why or "signed by a key this reader does not carry"
+                continue
+            for pub in named:
+                try:
+                    Ed25519PublicKey.from_public_bytes(pub).verify(base64.b64decode(str(sig.get("sig") or "")), signed_bytes(doc, field))
+                    return True, "ok"
+                except Exception as exc:  # noqa: BLE001 — every failure is one answer: not verified
+                    why = why or f"signature does not verify ({type(exc).__name__})"
+    except Exception as exc:  # noqa: BLE001
+        why = why or f"signature does not verify ({type(exc).__name__})"
+    return False, why or "unsigned"
+
+
 def verify(doc: Any, pubkey_b64: Optional[str] = None) -> Tuple[bool, str]:
     """(ok, reason). Never raises."""
     if not isinstance(doc, dict):
         return False, "not a JSON object"
-    sig = doc.get("signature")
-    if not isinstance(sig, dict):
-        return False, "unsigned"
-    if sig.get("alg") != "Ed25519":
-        return False, f"unsupported signature algorithm {sig.get('alg')!r}"
-    try:
-        pub = base64.b64decode(pubkey_b64 or RELEASE_PUBKEY_B64)
-        if len(pub) != 32:
-            return False, "the release public key is not a 32-byte Ed25519 key"
-        if sig.get("kid") and sig.get("kid") != kid_of(pub):
-            return False, "signed by a key this reader does not carry"
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-        Ed25519PublicKey.from_public_bytes(pub).verify(base64.b64decode(str(sig.get("sig") or "")), canonical(doc))
-    except Exception as exc:  # noqa: BLE001
-        return False, f"signature does not verify ({type(exc).__name__})"
+    ok, why = check_signature(doc, pubkey_b64)
+    if not ok:
+        return False, why
     if doc.get("schema") != SCHEMA:
         return False, f"unknown schema {doc.get('schema')!r}"
     rels = doc.get("releases")

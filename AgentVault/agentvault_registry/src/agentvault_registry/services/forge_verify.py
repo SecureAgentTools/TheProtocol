@@ -26,6 +26,8 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core import peer_reader
+
 from ..forge_flags import (forge_enabled, verifier_quorum_m, verifier_min_stake,
                            verifier_min_reputation, verifier_max_per_operator, verifier_require_sig)
 
@@ -192,7 +194,10 @@ async def run_quorum(
     ep_override = os.getenv("FORGE_VERIFIER_ENDPOINT_OVERRIDE", "").strip() or None
     require_sig = verifier_require_sig()
     votes: list[tuple[str, float, bool]] = []   # (verifier_did, fraction, signed)
-    async with httpx.AsyncClient() as client:
+    # V0691 90-SM C18: a verifier names its own address, so its verdict is read under a bound and an address inside is
+    # not dialled. The operator's own override may name one inside.
+    async with peer_reader.client("forge_verify", cls="D1", mode="guarded", timeout=_DISPATCH_TIMEOUT,
+                                  allow_private=bool(ep_override)) as client:
         for vdid in pool:
             ep = ep_override or await endpoint_of(db, vdid)
             if not ep:

@@ -4,25 +4,28 @@ import { mount, flushPromises } from '@vue/test-utils'
 /**
  * V0652 (ac) (order gwo_2ae43c7789db1e808ea1417f): the room's status board. Its text (markdown, sanitized), who last
  * edited it; Edit for the owner and the named (the whole text, against the revision read); an edit that lost to someone
- * else's says so, shows their version and keeps the draft; History; the owner names who keeps it; above the history it
- * is a strip that folds to its first line, the fold kept per person. BASE (V0651): the component does not exist.
+ * else's says so, shows their version and keeps the draft; History; the owner names who keeps it. 91-CO: outside the side
+ * panel it is an entry in the hosting line that opens it, never kept open. BASE (V0651): the component does not exist.
  */
-const m = vi.hoisted(() => ({ chat: {} as Record<string, ReturnType<typeof vi.fn>>, presence: vi.fn() }))
+const m = vi.hoisted(() => ({ chat: {} as Record<string, ReturnType<typeof vi.fn>>, presence: vi.fn(), members: vi.fn() }))
 vi.mock('@/services/api/chat', () => ({ chatApi: new Proxy({}, { get: (_t, k: string) => (m.chat[k] ??= vi.fn()) }) }))
-vi.mock('@/services/api/organizationService', () => ({ organizationService: { getOrgPresence: m.presence } }))
+vi.mock('@/services/api/organizationService', () => ({ organizationService: { getOrgPresence: m.presence, listMembers: m.members } }))
 
 import ChatBoard from './ChatBoard.vue'
 
 const board = (over: Record<string, unknown> = {}) => ({ text: '**Release:** V0651 at 05:00Z\n- open: (ac), (q)', rev: 2,
   updated_at: '2026-11-01T01:00:00Z', updated_by: { ptype: 'developer', id: '6', name: 'maintainer' }, can_edit: false, ...over })
+const orgPeople = [
+  { developer_id: 6, developer_name: 'maintainer', role: 'owner', is_active: true },
+  { developer_id: 7, developer_name: 'a member', role: 'member', is_active: true }]
 const base = { token: 'dev-tok', conversationId: 'room1', orgId: 'org1', viewerKey: 'dev:6' }
 const opts = (props: Record<string, unknown>): any => ({ props: { ...base, ...props }, global: { stubs: { Icon: true } }, attachTo: document.body })
 
 describe('the status board', () => {
-  beforeEach(() => { m.chat = {}; m.presence.mockReset(); localStorage.clear() })
+  beforeEach(() => { m.chat = {}; m.presence.mockReset(); m.members.mockReset(); localStorage.clear() })
   afterEach(() => { document.body.innerHTML = '' })
 
-  it('V0657 (h): in the side panel (capped) a long board scrolls inside itself; the strip and an uncapped board do not', async () => {
+  it('V0657 (h): in the side panel (capped) a long board scrolls inside itself; an uncapped board does not', async () => {
     const w = mount(ChatBoard, opts({ board: board({ text: 'line\n\n'.repeat(80) }), capped: true }))
     expect(w.find('[data-testid="ost-board"]').classes()).toContain('cbd--capped')
     expect(w.find('[data-testid="ost-board-history"]').exists()).toBe(true)          // its buttons stay outside the scroll
@@ -79,9 +82,7 @@ describe('the status board', () => {
 
   it('the owner names who keeps it: the members and the agents, the owner never among them', async () => {
     m.presence.mockResolvedValue({ agents: [{ did: 'did:x:LEAD', name: 'session-lead' }] })
-    m.chat.roomMembers = vi.fn().mockResolvedValue({ members: [
-      { ptype: 'developer', developer_id: 6, name: 'maintainer', org_role: 'owner' },
-      { ptype: 'developer', developer_id: 7, name: 'a member', org_role: 'member' }] })
+    m.members.mockResolvedValue(orgPeople)
     m.chat.putBoardEditors = vi.fn().mockResolvedValue(board({ can_edit: true, editors: [{ key: 'agt:did:x:lead', name: 'session-lead' }] }))
     const w = mount(ChatBoard, opts({ board: board({ can_edit: true, editors: [] }) }))
     await w.find('[data-testid="ost-board-editors"]').trigger('click')
@@ -92,18 +93,68 @@ describe('the status board', () => {
     await w.find('[data-testid="ost-board-editors-save"]').trigger('click')
     await flushPromises()
     expect(m.chat.putBoardEditors).toHaveBeenCalledWith('dev-tok', 'room1', ['agt:did:x:lead'])
+    expect(m.members).toHaveBeenCalledWith('org1')
   })
 
-  it('above the history it starts folded to its first line; opened, it stays open for that person', async () => {
-    const w = mount(ChatBoard, opts({ board: board(), strip: true }))
-    const toggle = w.find('[data-testid="ost-board-toggle"]')
-    expect(toggle.attributes('aria-expanded')).toBe('false')
-    expect(toggle.text()).toContain('Release: V0651 at 05:00Z')                  // the first line, as plain text
-    await toggle.trigger('click')
-    expect(w.find('[data-testid="ost-board-toggle"]').attributes('aria-expanded')).toBe('true')
-    w.unmount()
-    const again = mount(ChatBoard, opts({ board: board(), strip: true }))
-    expect(again.find('[data-testid="ost-board-toggle"]').attributes('aria-expanded')).toBe('true')
+  /** V0691: a room that takes members from other registries has no member sheet: it answers 409. */
+  const refusedSheet = () => vi.fn().mockRejectedValue(Object.assign(new Error('member sheets exist only for org rooms'), { status: 409 }))
+  async function openKeepers(editors: { key: string; name: string }[] = []) {
+    m.chat.roomMembers = refusedSheet()
+    m.chat.putBoardEditors = vi.fn().mockResolvedValue(board({ can_edit: true, editors }))
+    const w = mount(ChatBoard, opts({ board: board({ can_edit: true, editors }) }))
+    await w.find('[data-testid="ost-board-editors"]').trigger('click')
+    await flushPromises()
+    return w
+  }
+  const has = (w: any, id: string) => w.find(`[data-testid="${id}"]`).exists()
+  const saveButton = (w: any) => w.find('[data-testid="ost-board-editors-save"]')
+
+  it("V0691: in a room with members from elsewhere the organization's people are offered, and can be saved", async () => {
+    m.presence.mockResolvedValue({ agents: [{ did: 'did:x:LEAD', name: 'session-lead' }] })
+    m.members.mockResolvedValue(orgPeople)
+    const w = await openKeepers()
+    expect(has(w, 'ost-board-cand-dev:7')).toBe(true)
+    expect(has(w, 'ost-board-cand-dev:6')).toBe(false)                           // the owner keeps it anyway
+    expect(has(w, 'ost-board-cand-agt:did:x:lead')).toBe(true)
+    expect(w.findAll('[data-read-failed]')).toHaveLength(0)
+    expect(m.chat.roomMembers).not.toHaveBeenCalled()
+    await w.find('[data-testid="ost-board-cand-dev:7"] input').setValue(true)
+    await saveButton(w).trigger('click')
+    await flushPromises()
+    expect(m.chat.putBoardEditors).toHaveBeenCalledWith('dev-tok', 'room1', ['dev:7'])
+  })
+
+  it('V0691: the members cannot be read: the agents show, only the members are named as missing, and a keeper stays kept', async () => {
+    m.presence.mockResolvedValue({ agents: [{ did: 'did:x:LEAD', name: 'session-lead' }] })
+    m.members.mockRejectedValue(new Error('no'))
+    const w = await openKeepers([{ key: 'dev:7', name: 'a member' }])
+    expect(has(w, 'ost-board-cand-agt:did:x:lead')).toBe(true)
+    expect(has(w, 'ost-board-members-failed')).toBe(true)
+    expect(has(w, 'ost-board-agents-failed')).toBe(false)
+    await w.find('[data-testid="ost-board-cand-agt:did:x:lead"] input').setValue(true)
+    await saveButton(w).trigger('click')
+    await flushPromises()
+    expect(m.chat.putBoardEditors).toHaveBeenCalledWith('dev-tok', 'room1', ['dev:7', 'agt:did:x:lead'])
+  })
+
+  it('V0691: the agents cannot be read: the members show and only the agents are named as missing', async () => {
+    m.presence.mockRejectedValue(new Error('no'))
+    m.members.mockResolvedValue(orgPeople)
+    const w = await openKeepers()
+    expect(has(w, 'ost-board-cand-dev:7')).toBe(true)
+    expect(has(w, 'ost-board-agents-failed')).toBe(true)
+    expect(has(w, 'ost-board-members-failed')).toBe(false)
+    expect(saveButton(w).attributes('disabled')).toBeUndefined()
+  })
+
+  it('V0691: neither can be read: both are named, nothing says "nobody", and nothing can be saved', async () => {
+    m.presence.mockRejectedValue(new Error('no'))
+    m.members.mockRejectedValue(new Error('no'))
+    const w = await openKeepers()
+    expect(has(w, 'ost-board-members-failed')).toBe(true)
+    expect(has(w, 'ost-board-agents-failed')).toBe(true)
+    expect(w.find('[data-testid="ost-board-editors-sheet"]').text()).not.toContain('Nobody else')
+    expect(saveButton(w).attributes('disabled')).toBeDefined()
   })
 
   it('an empty board asks an editor to start it, and tells a member there is none', () => {
@@ -111,5 +162,23 @@ describe('the status board', () => {
     expect(ed.find('[data-testid="ost-board-empty"]').text()).toContain('write what the room should see first')
     const mem = mount(ChatBoard, opts({ board: board({ text: '', rev: 0, updated_by: null }) }))
     expect(mem.find('[data-testid="ost-board-empty"]').text()).toBe('Nothing on the board yet.')
+  })
+
+  it('91-CO: as an entry it is one word, named by the first line; its sheet closes before the editor opens', async () => {
+    const w = mount(ChatBoard, opts({ board: board({ can_edit: true }), entry: 'sheet' }))
+    const entry = w.get('[data-testid="ost-board-open"]')
+    expect(entry.text()).toBe('Status board')
+    expect(entry.attributes('aria-label')).toBe('Status board: Release: V0651 at 05:00Z')
+    expect(entry.attributes('title')).toBe('Release: V0651 at 05:00Z')
+    const host = w.get('[data-testid="ost-board-host"]').element as HTMLElement
+    expect(host.style.display).toBe('none')
+    await entry.trigger('click')
+    expect(host.style.display).not.toBe('none')
+    await w.get('[data-testid="ost-board-edit"]').trigger('click')
+    expect(host.style.display).toBe('none')                                       // never two sheets
+    expect(w.find('[data-testid="ost-board-editor"]').exists()).toBe(true)
+    w.unmount()
+    const again = mount(ChatBoard, opts({ board: board(), entry: 'pop' }))
+    expect((again.get('[data-testid="ost-board-host"]').element as HTMLElement).style.display).toBe('none')   // nothing stays open
   })
 })

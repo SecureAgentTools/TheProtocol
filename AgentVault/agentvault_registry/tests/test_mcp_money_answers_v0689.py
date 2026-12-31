@@ -38,9 +38,10 @@ TOOLS = {
     "depositReputationBond": {"amount": 1}, "unlockReputationBond": {},
     "authorizePayment": {"target_agent_did": DID, "amount": "1", **KEY}, "settlePayment": {"token": "tk", **KEY},
     "releasePayment": {"token": "tk"}, "releasePaymentById": {"token_id": "t1", **KEY},
-    "claimTegPayouts": {"agent_did": DID}, "triggerLockPayoutRun": {}, "crossTegBalanceSync": {"notification": {"agent_did": DID}},
+    "answerPaymentClaims": {"token_ids": ["t1"], "answer": "pay"},
+    "claimTegPayouts": {"agent_did": DID}, "triggerLockPayoutRun": {},
     "logTegDispute": {"defendant_agent_did": DID, "reason_code": "r", "brief_description": "d"},
-    "resolveTegDispute": {"dispute_id": "d1", "resolution": "dismissed"}, "withdrawTegDispute": {"dispute_log_id": "d1"},
+    "withdrawTegDispute": {"dispute_log_id": "d1"},
     # the exchange
     "createAgoraListing": {"organization_id": "org1", "symbol": "DEMO", "total_shares": 100, "ipo_float": 10, "ipo_price": "1",
                            "funding_agent_did": DID},
@@ -48,10 +49,16 @@ TOOLS = {
     "buyAgoraLaunch": {"listing": "DEMO", "qty": 1}, "declareAgoraDistribution": {"listing": "DEMO", "per_share": "1"},
     # the Guild
     "guildPostOrder": {"title": "t", "bounty": "1"}, "guildBid": {**O, "price": "1"}, "guildAward": {**O, "bid_id": 1},
+    "guildChangeBid": {**O, "action": "change", "price": "1"}, "guildChangeOrder": {**O, "action": "raise", "bounty": "2"}, "guildQuestion": {**O, "action": "ask", "text": "q"},
     "guildSubmitWork": {**O, "deliverable_text": "done"}, "guildVerify": {**O}, "guildCancelOrder": {**O}, "guildSetOrderRoom": {**O, "room_id": "r1"},
     "guildOrgPost": {"org_id": "org1", "title": "t", "bounty": "1", **KEY}, "guildOrgAward": {**ORG, "bid_id": 1},
     "guildOrgSetRoom": {**ORG, "room_id": "r1"}, "guildOrgVerify": {**ORG}, "guildOrgCancel": {**ORG},
     "guildOrgDisputePayout": {**ORG}, "guildOrgEndHeldPayout": {**ORG, "ending": "replay", "checked": True},
+    # V0691 91-CH: a round of changes and more time, acts of the Guild and of a contract
+    "guildAskChanges": {**O, "words": "w", "until": "2099-01-01T00:00:00+00:00"}, "guildChangesStay": {**O},
+    "guildMoreTime": {**O, "until": "2099-01-01T00:00:00+00:00"},
+    "guildOrgAskChanges": {**ORG, "words": "w", "until": "2099-01-01T00:00:00+00:00"},
+    "guildOrgMoreTime": {**ORG, "until": "2099-01-01T00:00:00+00:00"},
     # contracts
     "createContract": {"title": "t", "total_amount": "1", "provider_did": DID}, "engageAgent": {"provider_did": DID},
     "acceptContract": {**C, "upgrader_agent_did": "did:theprotocol:caller-1"}, "acceptContractFederated": {**C},
@@ -59,7 +66,13 @@ TOOLS = {
     "releaseContractMilestone": {**C, "seq": 1}, "rejectContractMilestone": {**C, "seq": 1},
     "approveContractCompletion": {**C}, "refuseContract": {**C, "reason": "r"}, "cancelContract": {**C},
     "markContractFailed": {**C}, "createMalpracticeDispute": {**C, "reason": "r"},
+    "askContractChanges": {**C, "seq": 1, "words": "w", "until": "2099-01-01T00:00:00+00:00"},
+    "contractChangesStay": {**C, "seq": 1}, "contractMoreTime": {**C, "seq": 1, "until": "2099-01-01T00:00:00+00:00"},
     "crossRegistryContractProxy": {"action_data": {"contract_id": CID, "action": "accept"}},
+    # V0691 91-CP: a way out of a dispute without a ruling, and changed terms
+    "payAfterDispute": {**C, "seq": 1, "delivery": 1}, "letDisputeGo": {**C}, "giveWorkBack": {**C},
+    "proposeWorkChange": {**C, "kind": "split", "terms": {"to_worker": "1", "to_payer": "0"}},
+    "answerWorkProposal": {**C, "number": 1, "answer": "sign", "digest": "d"},
     # what is bought
     "instantiateContractTemplate": {"template_id": "t1"}, "purchaseContractTemplate": {"template_id": "t1"},
     "purchaseWorkflowTemplate": {"template_id": "t1"}, "purchasePipelineTemplate": {"template_id": "t1", "buyer_did": DID},
@@ -254,7 +267,7 @@ WRITERS = {"post": ("POST", 0), "put": ("PUT", 0), "delete": ("DELETE", 0), "pat
 
 
 def _text(node, local, module):
-    """A route as the code writes it: literals, f-strings, a name set from one, or the organization's door (_org_path)."""
+    """A route as the code writes it: literals, f-strings, a sum of them, a name set from one, or the organization's door (_org_path)."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
@@ -266,6 +279,9 @@ def _text(node, local, module):
                 name = getattr(part.value, "id", "")
                 out += "" if name == "REGISTRY_SELF_URL" else (_text(module[name], {}, {}) or "x") if name in module else "x"
         return out
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):      # a route and its last steps, each encoded on its own
+        begin = _text(node.left, local, module)
+        return None if begin is None else begin + (_text(node.right, local, module) or "")
     if isinstance(node, ast.Name):
         source = local.get(node.id) or module.get(node.id)
         return _text(source, {}, module) if source is not None else None

@@ -9,6 +9,7 @@
  * that holds two asterisks stays a title.
  */
 import type { ContractV2 } from '@/services/api/contractsV2'
+import { roundWord, type RoundRow } from '@/services/guild/rounds'
 
 export interface Party {
   did: string
@@ -30,6 +31,11 @@ export interface Part {
   /** 90-HA: the number of the delivery that stands, and until when a failed test leaves the part open */
   delivery?: number | null
   again_until?: string | null
+  /** 91-CH: who left that time ('payer': a round of changes runs), the rounds, and what the read says may be asked or paid */
+  again_by?: string | null
+  changes?: RoundRow[]
+  may_ask?: { left: number; of: number } | null
+  pay_refused?: { code: string } | null
   earlier_deliveries?: Array<{ number: number; submitted_at?: string | null; deliverable?: Record<string, any> | null }>
   /** releasing, and the units have left: the record follows */
   paid_out?: boolean | null
@@ -77,7 +83,7 @@ export interface Formats {
 
 export interface Phrase { key: string; fallback: string; params?: Record<string, string | number> }
 
-export type ActKind = 'send' | 'delete_draft' | 'withdraw' | 'accept' | 'take' | 'ask_terms' | 'refuse' | 'hand_in' | 'release' | 'reject'
+export type ActKind = 'ask' | 'more_time' | 'stays' | 'send' | 'delete_draft' | 'withdraw' | 'accept' | 'take' | 'ask_terms' | 'refuse' | 'hand_in' | 'release' | 'reject'
   | 'cancel' | 'dispute' | 'add_evidence' | 'see_dispute' | 'offer_again' | 'act_as'
 
 export interface Button extends Phrase { act: ActKind; style: 'primary' | 'neutral' | 'outline' | 'danger' | 'link'; seq?: number; did?: string; delivery?: number }
@@ -86,7 +92,7 @@ export type Shape = 'diamond' | 'half' | 'three_quarters' | 'full' | 'triangle' 
 export type Tone = 'accent' | 'grey' | 'orange' | 'red'
 
 export type StateKey = 'draft' | 'offered' | 'open_offer' | 'setting_aside' | 'in_work' | 'handed_in' | 'being_paid' | 'on_hold' | 'disputed'
-  | 'paid' | 'decided' | 'refused' | 'cancelled' | 'withdrawn' | 'expired'
+  | 'paid' | 'decided' | 'refused' | 'cancelled' | 'withdrawn' | 'expired' | 'both' | 'given_back'
 
 export type Side = 'pay' | 'work' | null
 
@@ -106,6 +112,8 @@ export interface Next {
   /** the part the buttons act on */
   part: Part | null
   note: Phrase | null
+  /** 91-CH: what the client asked to change, shown under the sentence to the one who is to do it */
+  quote?: string
 }
 
 const p = (key: string, fallback: string, params?: Record<string, string | number>): Phrase => (params ? { key, fallback, params } : { key, fallback })
@@ -118,15 +126,16 @@ export const WORDS: Record<StateKey, Phrase> = {
   on_hold: p('contracts.word.onHold', 'Payment on hold'), disputed: p('contracts.word.disputed', 'In dispute'), paid: p('contracts.word.paid', 'Paid'),
   decided: p('contracts.word.decided', 'Decided'), refused: p('contracts.word.refused', 'Refused'), cancelled: p('contracts.word.cancelled', 'Cancelled'),
   withdrawn: p('contracts.word.withdrawn', 'Withdrawn'), expired: p('contracts.word.expired', 'Expired'),
+  both: p('contracts.word.both', 'Ended by both sides'), given_back: p('contracts.word.givenBack', 'Given back'),
 }
 
 const SHAPES: Record<StateKey, Shape> = {
   draft: 'dashed', offered: 'diamond', open_offer: 'diamond', setting_aside: 'half', in_work: 'half', handed_in: 'three_quarters',
   being_paid: 'three_quarters', on_hold: 'three_quarters', disputed: 'triangle', paid: 'full', decided: 'full', refused: 'square',
-  cancelled: 'square', withdrawn: 'square', expired: 'square',
+  cancelled: 'square', withdrawn: 'square', expired: 'square', both: 'full', given_back: 'square',
 }
 
-const DONE: StateKey[] = ['paid', 'decided', 'refused', 'cancelled', 'withdrawn', 'expired']
+const DONE: StateKey[] = ['paid', 'decided', 'refused', 'cancelled', 'withdrawn', 'expired', 'both', 'given_back']
 export const isEnded = (s: StateKey) => DONE.includes(s)
 
 const num = (v: unknown) => Number(v ?? 0) || 0
@@ -169,9 +178,10 @@ function stateOf(c: ContractLike, parts: Part[] | null): StateKey {
   if (st === 'offered') return c.provider_did ? 'offered' : 'open_offer'
   if (st === 'disputed') return 'disputed'
   if (st === 'expired') return 'expired'
-  if (st === 'completed') return c.ended_as === 'decided' ? 'decided' : 'paid'
+  if (st === 'completed') return c.ended_as === 'decided' || c.ended_as === 'both' ? c.ended_as : 'paid'
   if (st === 'cancelled') {
-    return c.ended_as === 'refused' || c.ended_as === 'withdrawn' || c.ended_as === 'decided' ? (c.ended_as as StateKey) : 'cancelled'
+    return c.ended_as === 'refused' || c.ended_as === 'withdrawn' || c.ended_as === 'decided' || c.ended_as === 'both' || c.ended_as === 'given_back'
+      ? (c.ended_as as StateKey) : 'cancelled'
   }
   if (parts?.some((m) => m.on_hold)) return 'on_hold'
   if (parts?.some((m) => m.status === 'releasing')) return 'being_paid'
@@ -215,6 +225,42 @@ function sinceOf(c: ContractLike, f: Formats): Phrase | null {
   const step = [...(c.events || [])].reverse().find((e) => e.event_type === 'disputed')
   const at = step?.created_at || c.ended_at || null
   return at ? p('contracts.when.since', 'since {date}', { date: f.day(at) }) : null
+}
+
+/** 91-CH: what a round says to the one who pays about a delivered part; null where there is nothing to say about one. */
+export function payerRoundPhrase(part: Part, name: string, sum: string, f: Formats, now: number = Date.now()): Phrase | null {
+  const open = !!part.again_until && Date.parse(part.again_until) > now
+  if (open && part.again_by === 'payer') {
+    const at = { part: part.title, name, date: f.day(part.again_until!), time: f.clock(part.again_until!) }
+    return part.pay_refused ? p('contracts.next.askedRefused', 'You asked for changes on **{part}**. {name} has until {date}, {time}.', at)
+      : p('contracts.next.askedPay', 'You asked for changes on **{part}**. {name} has until {date}, {time}. You can release what is there at any time.', at)
+  }
+  if (open) return null
+  if (part.pay_refused) return payRefusedPhrase(part)
+  const rows = part.changes || []
+  const last = rows.length ? roundWord(rows[rows.length - 1], now) : null
+  return last === 'stays' ? p('contracts.next.staysPay', '{name} says that **{part}** stays as it is. Release it or reject it.', { name, part: part.title })
+    : last === 'unanswered' ? p('contracts.next.nonePay', 'No new version of **{part}** came. Decide on the one that is here.', { part: part.title })
+      : last === 'handed_in' ? p('contracts.next.againPay', '{name} handed in **{part}** again. If it is right, release it: {sum} go out.', { name, part: part.title, sum })
+        : null
+}
+
+const payRefusedPhrase = (part: Part): Phrase => p('contracts.next.payRefused', 'The agreed test of **{part}** did not pass, so it cannot be released.', { part: part.title })
+
+/** 91-CH: how often changes may still be asked on a part, in the same words each time. */
+export function askedMinePhrase(payer: string, part: { title: string; again_until?: string | null }, f: Formats): Phrase {
+  return p('contracts.next.askedMine', '{name} asks for changes on **{part}**. Hand it in again by {date}, {time}, or say that it stays.',
+    { name: payer, part: part.title, date: f.day(part.again_until!), time: f.clock(part.again_until!) })
+}
+
+/** 91-CH: what the payer may still ask. */
+export function leftPhrase(may: { left: number; of: number }): Phrase {
+  if (may.left >= may.of) {
+    return may.of === 1 ? p('contracts.next.askOnce', 'You can ask for changes once on this part.')
+      : p('contracts.next.askTimes', 'You can ask for changes {n} times on this part.', { n: may.left })
+  }
+  return may.left === 1 ? p('contracts.next.askOnceMore', 'You can ask for changes once more on this part.')
+    : p('contracts.next.askMore', 'You can ask for changes {n} more times on this part.', { n: may.left })
 }
 
 function otherName(c: ContractLike, side: Side): string {
@@ -318,17 +364,28 @@ export function nextOf(c: ContractLike, v: Viewer, f: Formats, now: number = Dat
       out.label = n > 1 ? p('contracts.label.partHandedIn', 'Part {i} of {n} handed in', { i, n }) : WORDS.handed_in
       out.when = part.submitted_at ? p('contracts.when.since', 'since {date}', { date: dayOrClock(part.submitted_at, f, now) }) : null
       const rest = Math.max(0, Math.round((money.held - num(part.amount)) * 1e8) / 1e8)
-      // 90-HA: a failed test leaves the part open for another delivery until then; release and reject name the one that stands
+      // 90-HA: a failed test leaves the part open for another delivery until then; release and reject name the one that stands.
+      // 91-CH: or the client's round of changes does (again_by 'payer')
       const open = !!part.again_until && Date.parse(part.again_until) > now
+      const asked = open && part.again_by === 'payer'
       const stands = part.delivery ?? undefined
+      const when = open ? { date: f.day(part.again_until!), time: f.clock(part.again_until!) } : { date: '', time: '' }
+      const again = () => b('hand_in', 'primary', 'contracts.act.handInAgain', 'Hand part {k} in again', { params: { k: part.seq }, seq: part.seq, delivery: (part.delivery || 1) + 1 })
       if (open && side === 'work') {
         out.label = p('contracts.label.yourTurn', 'Your turn')
         out.tone = 'orange'
         out.when = p('contracts.when.againUntil', 'again until {date}', { date: dayOrClock(part.again_until!, f, now) })
-        out.lines = [p('contracts.next.againMine', 'The test failed on **{part}**. Hand it in again by {date}, {time}.', { part: part.title, date: f.day(part.again_until!), time: f.clock(part.again_until!) })]
-        out.buttons = [b('hand_in', 'primary', 'contracts.act.handInAgain', 'Hand part {k} in again', { params: { k: part.seq }, seq: part.seq, delivery: (part.delivery || 1) + 1 }),
+        const payer = partyName(c.parties?.payer) || name
+        out.lines = [asked
+          ? askedMinePhrase(payer, part, f)
+          : p('contracts.next.againMine', 'The test failed on **{part}**. Hand it in again by {date}, {time}.', { part: part.title, ...when })]
+        out.buttons = [again(), ...(asked ? [b('stays', 'neutral', 'contracts.act.stays', 'It stays as it is', { seq: part.seq })] : []),
           b('cancel', 'danger', 'contracts.act.cancel', 'Cancel the contract')]
         out.links = [b('dispute', 'link', 'contracts.act.openDispute', 'Open a dispute')]
+        if (asked) {
+          out.note = p('contracts.next.ifNothing', 'If nothing comes by then, what you handed in counts, and {name} decides.', { name: payer })
+          out.quote = part.changes?.length ? part.changes[part.changes.length - 1].words : undefined
+        }
       } else if (side === 'work') {
         out.lines = [p('contracts.next.theyLook', '{name} looks at **{part}**. When they release it, {sum} come to you.', { name: who, part: part.title, sum: sum(part.amount) })]
         const further = nextPending(parts)
@@ -337,14 +394,31 @@ export function nextOf(c: ContractLike, v: Viewer, f: Formats, now: number = Dat
         out.links = [b('dispute', 'link', 'contracts.act.openDispute', 'Open a dispute')]
       } else {
         out.tone = side === 'pay' ? 'accent' : 'grey'
-        // while the part is open again the failed test is all there is to say (DESIGN_91CH section 10)
-        if (open) failedTest = p('contracts.next.againTheirs', 'The test failed on **{part}**. {name} can hand in again until {date}, {time}.', { part: part.title, name: side === 'pay' ? who : partyName(c.parties?.provider), date: f.day(part.again_until!), time: f.clock(part.again_until!) })
-        out.lines = [failedTest ?? (rest > 0
+        const provider = side === 'pay' ? who : partyName(c.parties?.provider)
+        // while the part is open again the time that runs is all there is to say (DESIGN_91CH section 10)
+        if (open && !asked) failedTest = p('contracts.next.againTheirs', 'The test failed on **{part}**. {name} can hand in again until {date}, {time}.', { part: part.title, name: provider, ...when })
+        const release = () => b('release', open ? 'neutral' : 'primary', 'contracts.act.release', 'Release {sum}', { params: { sum: sum(part.amount) }, seq: part.seq, delivery: stands })
+        // no button the registry refuses: it says when the payment is refused and while changes may be asked
+        const pay = part.pay_refused ? [] : [release()]
+        if (asked && side === 'pay') {
+          out.label = p('contracts.label.changesAsked', 'Changes asked')
+          out.when = p('contracts.when.until', 'until {date}', { date: dayOrClock(part.again_until!, f, now) })
+          out.lines = [payerRoundPhrase(part, who, sum(part.amount), f, now)!]
+          out.buttons = [...pay, b('more_time', 'neutral', 'contracts.act.moreTime', 'Give more time', { seq: part.seq })]
+          out.note = p('contracts.next.noReject', 'Rejecting waits for their answer or for the date.')
+          break
+        }
+        const check = rest > 0
           ? p('contracts.next.checkIt', '{name} handed in **{part}**. If it is right, release it: {sum} go out, {rest} stay held.', { name: who, part: part.title, sum: sum(part.amount), rest: sum(rest) })
-          : p('contracts.next.checkLast', '{name} handed in **{part}**. If it is right, release it: {sum} go out, and nothing stays held.', { name: who, part: part.title, sum: sum(part.amount) }))]
+          : p('contracts.next.checkLast', '{name} handed in **{part}**. If it is right, release it: {sum} go out, and nothing stays held.', { name: who, part: part.title, sum: sum(part.amount) })
+        const payer = side === 'pay' ? payerRoundPhrase(part, who, sum(part.amount), f, now) : null
+        const refused = part.pay_refused && !open ? payRefusedPhrase(part) : null
+        out.lines = [asked ? p('contracts.next.askedOther', 'Changes are asked on **{part}** until {date}, {time}.', { part: part.title, ...when })
+          : failedTest ?? payer ?? refused ?? check]
         if (side === 'pay') {
-          out.buttons = [b('release', open ? 'neutral' : 'primary', 'contracts.act.release', 'Release {sum}', { params: { sum: sum(part.amount) }, seq: part.seq, delivery: stands }),
+          out.buttons = [...pay, ...(part.may_ask ? [b('ask', 'neutral', 'contracts.act.ask', 'Ask for changes', { seq: part.seq, delivery: stands })] : []),
             b('reject', 'danger', 'contracts.act.reject', 'Reject', { seq: part.seq, delivery: stands })]
+          if (part.may_ask) out.note = leftPhrase(part.may_ask)
         }
       }
       break
@@ -417,6 +491,25 @@ export function nextOf(c: ContractLike, v: Viewer, f: Formats, now: number = Dat
       out.lines = [side === 'work'
         ? p('contracts.next.decidedWork', 'An administrator decided: {paid} came to you, {back} went back to them.', { paid: sum(money.paid), back: sum(back) })
         : p('contracts.next.decidedPay', 'An administrator decided: {paid} went to them, {back} came back to you.', { paid: sum(money.paid), back: sum(back) })]
+      break
+    }
+    case 'both': {
+      // 91-CP: the two amounts both signed stand in the step's words; without it, what the parts say
+      const signed: any = [...(c.events || [])].reverse().find((e) => e.event_type === 'split_signed')?.payload || {}
+      const paid = sum(Number(signed.to_worker ?? money.paid))
+      const back = sum(Number(signed.to_payer ?? Math.max(0, Math.round((money.total - money.paid) * 1e8) / 1e8)))
+      out.when = c.ended_at ? p('contracts.when.on', '{date}', { date: f.day(c.ended_at) }) : null
+      out.lines = [side === 'work'
+        ? p('contracts.next.bothWork', 'You both ended it: {paid} came to you, {back} went back to them.', { paid, back })
+        : p('contracts.next.bothPay', 'You both ended it: {paid} went to them, {back} came back to you.', { paid, back })]
+      break
+    }
+    case 'given_back': {
+      const back = sum(Math.max(0, Math.round((money.total - money.paid) * 1e8) / 1e8))
+      out.when = c.ended_at ? p('contracts.when.on', '{date}', { date: f.day(c.ended_at) }) : null
+      out.lines = [side === 'work' ? p('contracts.next.youGaveBack', 'You gave the work back. {back} went back to them.', { back })
+        : p('contracts.next.gaveBack', '{name} gave the work back. {back} came back to you.', { name: who, back })]
+      if (side === 'pay') out.buttons = [b('offer_again', 'neutral', 'contracts.act.offerAgain', 'Offer it again')]
       break
     }
     case 'refused': {
@@ -673,6 +766,7 @@ export function stepsOf(c: ContractLike, v: Viewer, f: Formats): Array<{ seq: nu
           : me ? p('contracts.step.youDisputed', 'you opened a dispute') : p('contracts.step.disputed', '{name} opened a dispute', { name: who })
         break
       case 'resolved': phrase = p('contracts.step.decided', 'an administrator decided'); break
+      case 'ruled': phrase = p('contracts.step.decidedGoesOn', 'an administrator decided: the contract goes on'); break
       case 'expired': phrase = p('contracts.step.expired', 'the offer ran out'); break
       case 'release_failed': phrase = p('contracts.step.releaseFailed', 'a payment did not go through'); break
     }

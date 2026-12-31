@@ -872,7 +872,8 @@ async def test_under_a_new_treaty_a_withdrawn_bid_is_placed_again_with_its_new_t
     assert (row["status"], row["price"], row["pitch"], row["home_root"]) == ("open", D(7), "again", BTD)
     assert (was["payee_did_hint"], row["payee_did_hint"], row["on_behalf_of_org_id"]) == (None, g.FIRM, "org-there") and row["created_at"] > was["created_at"]
     assert "already has a live bid" in (await g.bid(w, oid, price=6, status=409))["detail"]
-    assert (await g.award(w, oid, bid))["status"] == "awarded"
+    assert "award version 2" in (await g.award(w, oid, bid, status=409))["detail"]     # 91-BD: placed again, it is another version
+    assert (await g.award(w, oid, bid, bid_version=2))["status"] == "awarded"
 
 
 async def test_an_award_that_ends_for_its_own_reason_gives_the_room_back(guild_world):
@@ -1387,3 +1388,20 @@ async def test_the_treaty_ends_on_delivered_work_and_the_price_is_what_goes_back
     await _we_sever(w)
     await g.sweep(w)
     assert (await g.end_held(w, oid, "returned"))["status"] == "cancelled" and g.units(w) == GIVEN_BACK
+
+
+async def test_a_split_both_sign_after_the_awards_room_ended_keeps_new_room_and_is_paid(guild_world):
+    """V0691 91-CH2: asked before the new room whether the worker's part can be paid, not against the room that is only asked for."""
+    from agentvault_registry.services import cross_root_reservations as crr
+    w = guild_world
+    oid = await g.delivered(w)
+    async with w.mk() as db:
+        await crr.give_up(db, "guild", oid, "it ran out")
+        await db.commit()
+    made = await g.there(w, "POST", f"/api/v1/federation/guild/orders/{oid}/proposals",
+                         {"kind": "split", "terms": {"to_worker": "6", "to_payer": "4"}, "worker_did": WORKER})
+    out = await g.here(w, "POST", f"/api/v1/guild/orders/{oid}/proposals/1/sign", {"digest": made["proposal"]["digest"]})
+    order = await g.order(w, oid)
+    # the worker's 6 less the fee of an accept, which stays in the treasury
+    assert out["status"] == "settled" and (order["resolved_worker_amt"], order["resolved_poster_amt"]) == (D("5.85"), D(4)), out
+    assert w.own.out_of(oid) == {POSTER: D(4)}, "the worker's part crossed from the new room"

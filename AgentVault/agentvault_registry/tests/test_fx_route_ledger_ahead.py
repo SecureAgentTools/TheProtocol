@@ -152,7 +152,7 @@ def test_the_read_is_cached_for_two_seconds_per_frame(monkeypatch):
 
 
 # ------------------------------------------------------------------------------ the reserve-frame origin, driven
-def _origin_reserve(monkeypatch, refusal):
+def _origin_reserve(monkeypatch, refusal, seen=None):
     async def _peer(db, reg):
         return SimpleNamespace(base_url="https://gd.example")
 
@@ -162,7 +162,7 @@ def _origin_reserve(monkeypatch, refusal):
     async def _refusal(gd, gd_peer):
         return refusal
 
-    swaps = []
+    swaps = [] if seen is None else seen
 
     async def _swap(**kw):
         swaps.append(kw)
@@ -193,6 +193,15 @@ def test_the_reserve_origin_refuses_before_it_converts(monkeypatch):
 def test_control_the_reserve_origin_converts_when_the_far_ledger_can_record(monkeypatch):
     with pytest.raises(RuntimeError, match="the swap ran"):
         _origin_reserve(monkeypatch, None)
+
+
+def test_the_reserve_origins_conversion_says_which_route_it_is_for(monkeypatch):
+    """91-SR: its row then counts as the route's (services/open_transfers.open_for_route), whatever its text says."""
+    seen = []
+    with pytest.raises(RuntimeError, match="the swap ran"):
+        _origin_reserve(monkeypatch, None, seen=seen)
+    [asked] = seen
+    assert asked["route"] and asked["xfer_req"].message == f"fxroute:{asked['route']}:fxcore"
 
 
 # ------------------------------------------------------------- the operator's origin, when its gateway returned the money

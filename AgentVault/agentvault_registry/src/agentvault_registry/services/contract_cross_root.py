@@ -512,6 +512,11 @@ async def split_waits(db: Any, c: Mapping[str, Any], share: Any) -> Optional[str
         parts = share_of_rooms(await open_rooms(db, c["id"]), share)
     except ValueError as exc:
         return f"The rooms kept for the provider's milestones cannot pay this part: {exc}."
+    return await rooms_wait(db, c, parts)
+
+
+async def rooms_wait(db: Any, c: Mapping[str, Any], parts: Sequence[Tuple[int, Any]]) -> Optional[str]:
+    """Why these payments, each [(seq, amount)] from the room of that milestone, can not be made now, or None."""
     for seq, part in parts:
         try:
             await _crr.payable(db, CONTRACTS, reference_of(c["id"], seq), payee_did=c.get("payee_did") or c["provider_did"], wallet_did=_escrow(),
@@ -765,6 +770,10 @@ async def reconcile(db: Any) -> Dict[str, int]:
         "LEFT JOIN contract_milestones m ON m.contract_id = c.id AND m.seq = CAST(split_part(r.reference, :sep, 2) AS INTEGER) "
         f"WHERE r.act = '{CONTRACTS}' AND r.state = '{_crr.OPEN}' AND r.reference ~ :rx "
         "AND (c.id IS NULL OR c.status IN ('completed', 'cancelled') OR m.status = 'cancelled') "
+        # V0691 91-CH2: a split that is claimed and not paid pays the provider's part out of these rooms, so they stay
+        "AND NOT EXISTS (SELECT 1 FROM contract_events e WHERE e.contract_id = c.id AND e.event_type = 'resolving' "
+        "AND e.payload ->> 'owed' = 'true' AND NOT EXISTS (SELECT 1 FROM contract_events d WHERE d.contract_id = c.id "
+        "AND d.event_type = 'resolved' AND d.id > e.id)) "
         f"LIMIT {SWEEP_ROWS}"), {"sep": ":m", "rx": ":m[0-9]+$"})).scalars().all()
     for reference in left_open:
         await _did("given_back", reference, give_up_room(db, reference))

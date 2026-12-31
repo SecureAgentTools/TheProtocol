@@ -20,6 +20,7 @@ vi.mock('@/stores/notifications', () => ({
 }))
 vi.mock('@/composables/useLedgerStream', () => ({ useLedgerStream: () => ({ setMineDids() {} }) }))
 vi.mock('@/stores/ui', () => ({ useUIStore: () => reactive({ showQuickAgentModal: false, openQuickAgentModal() {} }) }))
+vi.mock('@/stores/waiting', () => ({ useWaitingStore: () => ({ number: null, start: () => {}, stop: () => {}, acted: () => {} }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAuthenticated: true, activeAgent: null }) }))
 vi.mock('@/views/Tutorials/guided/tourStore', () => ({ useGuidedTourStore: () => ({ isActive: false, start() {} }) }))
 vi.mock('@/services/api/client', () => ({

@@ -116,6 +116,8 @@ import { usePocketAgent } from '@/composables/usePocketAgent'
 import { useAuthStore } from '@/stores/auth'
 import ActingContextNotice from '@/components/common/ActingContextNotice.vue'
 import apiClient from '@/services/api/client'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
+import { SendKey, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
 
 const { t, tp } = useI18n() as any
 
@@ -236,6 +238,8 @@ async function followSettlement(tokenId: string) {
   }
 }
 
+// V0691 cut3 point 7: one key per purchase (buyer, seller, words), kept until the registry has answered
+const buyKey = new SendKey(newIdempotencyKey, 'buy')
 async function doBuy() {
   if (busy.value) return
   busy.value = true
@@ -243,12 +247,17 @@ async function doBuy() {
   result.value = null
   receipt.value = null
   settleSeq++   // a purchase still being followed hands the receipt over
+  let asked = false
   try {
     if (!(await restoreActing())) { buyError.value = notActingReason(); return }
+    const text = prompt.value.trim()
+    const key = buyKey.for(`${(auth as any).activeAgent?.did || ''}|${props.did}|${text}`)
+    asked = true
     const { data } = await apiClient.post('/a2a-payment/buy', {
       target_agent_did: props.did,
-      text: prompt.value.trim(),
-    })
+      text,
+    }, { headers: { 'Idempotency-Key': key } })
+    buyKey.answered()
     receipt.value = data
     if (data.ok) {
       result.value = data.result
@@ -259,8 +268,9 @@ async function doBuy() {
       buyError.value = data.error || t('buy.failed', 'The agent did not deliver.')
     }
   } catch (e: any) {
-    buyError.value = e?.response?.data?.detail
-      || t('buy.failed', 'The agent did not deliver.')
+    buyError.value = asked && buyKey.failed(failedSendOutcome(e)) === 'unknown'
+      ? unknownOutcomeText(t('keptKey.unknown', 'Not known yet. Do not do it again another way. Pressing the button again asks once more with the same request, which never pays twice.'), e)
+      : e?.response?.data?.detail || t('buy.failed', 'The agent did not deliver.')
   } finally {
     busy.value = false
   }

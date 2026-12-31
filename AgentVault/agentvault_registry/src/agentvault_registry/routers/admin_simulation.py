@@ -19,9 +19,12 @@ from urllib.parse import urlparse
 import httpx
 from ..es_ssl_helper import get_httpx_verify
 from fastapi import APIRouter, Depends, HTTPException, Body, Request, Security
+from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, Field
 
 from agentvault_registry import security
+from agentvault_registry.database import get_db
+from agentvault_registry.services.federation_licence import local_trust_domain
 
 logger = logging.getLogger(__name__)
 
@@ -187,9 +190,8 @@ class SimStartRequest(BaseModel):
     instances: int = Field(1, ge=1, le=16)  # runtime also clamps to SIM_INSTANCE_CAP
     concurrency: int = Field(40, ge=1, le=1000)  # max parallel transfers per instance
     metrics_jsonl: Optional[str] = None  # if set, write per-cycle JSONL inside container
-    # Phase 10: backend for cross-registry fires — async (SF-4 reactor) | 2pc
-    # (synchronous 2-phase commit) | intra (force same-registry, mode→local-only)
-    # | mixed (randomize per cross fire across {async, 2pc}).
+    # Phase 10: backend for cross-registry fires. 91-QR: every payment between networks is sent in two phases; 'async' and
+    # 'mixed' stay accepted so that older callers do not break, and mean the same | intra (force same-registry, mode to local-only).
     backend_mode: SimBackendMode = "mixed"
     # rate_tps overrides cycle_interval: cycle_interval = pairs*instances/rate_tps
     # (e.g. rate_tps=1.0 → ~1 tx/s, for slow runs alongside canary).
@@ -1117,66 +1119,21 @@ async def mint_frame_c(request: Request):
 
 
 @router.get("/topology")
-async def get_federation_topology():
-    """Get BFS federation topology with edges for visualization."""
-    # Try Boris's federation-map first (has complete BFS graph with edges)
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            boris_resp = await client.get("http://boris-agent:8045/api/boris/federation-map")
-            if boris_resp.status_code == 200:
-                boris_data = boris_resp.json()
-                registries = []
-                frame_b_names = {"frame-b", "alpha-b", "beta-b", "gamma-b", "delta-b",
-                                 "epsilon-b", "zeta-b", "eta-b", "theta-b", "iota-b", "kappa-b"}
-                # Frame C (BVT) — mainframe + 4 ME ops. §framec-sim 2026-06-06.
-                frame_c_names = {"frame-c", "telaviv", "riyadh", "abudhabi", "doha"}
-                for reg in boris_data.get("registries", []):
-                    name = reg.get("name", "")
-                    reg_id = reg.get("id", name.replace(" ", "-").lower())
-                    frame = reg.get("frame_origin", "A")
-                    if frame == "A" and any(fb in reg_id.lower() for fb in frame_b_names):
-                        frame = "B"
-                    if any(fc in reg_id.lower() for fc in frame_c_names):
-                        frame = "C"
-                    registries.append({
-                        "id": reg_id,
-                        "name": name,
-                        "url": reg.get("url", ""),
-                        "frame": frame,
-                        "hop_depth": reg.get("hop_depth", 0),
-                        "agent_count": reg.get("agent_count", 0),
-                        "is_healthy": reg.get("is_healthy", True),
-                        "response_ms": reg.get("response_ms", 0),
-                        "boris_score": reg.get("boris_score", 0),
-                        "grade": reg.get("grade", ""),
-                    })
-                return {
-                    "registries": registries,
-                    "edges": boris_data.get("edges", []),
-                }
-    except Exception as e:
-        logger.warning("[SIM] Boris federation-map unavailable: %s", e)
-
-    # Fallback: trusted-registries without edges
-    registries = []
-    try:
-        async with httpx.AsyncClient(timeout=10, verify=get_httpx_verify()) as client:
-            resp = await client.get(f"{REGISTRY_A_URL}/api/v1/agents/locations/trusted-registries")
-            if resp.status_code == 200:
-                data = resp.json()
-                regs = data if isinstance(data, list) else data.get("registries", [])
-                for reg in regs:
-                    registries.append({
-                        "id": reg.get("name", "").replace(" ", "-").lower(),
-                        "name": reg.get("name", ""),
-                        "url": reg.get("url", ""),
-                        "frame": ("C" if any(fc in reg.get("name", "").lower() for fc in ("frame-c", "telaviv", "riyadh", "abudhabi", "doha")) else ("B" if "frame-b" in reg.get("name", "").lower() else "A")),
-                        "hop_depth": reg.get("hop", 0),
-                    })
-    except Exception as e:
-        logger.warning("[SIM] Topology fetch error: %s", e)
-
-    return {"registries": registries, "edges": []}
+async def get_federation_topology(db: AsyncSession = Depends(get_db)):
+    """The registries this one trusts, itself included, with a line from this one to each direct peer."""
+    # V0691 90-SM C4: the map came from an agent of the former network, which answered with other registries than the
+    # ones this registry knows, addresses and all. It is built from this registry's own trusted list and nothing else.
+    from .agent_locations import _compute_trusted_registries
+    here = local_trust_domain()
+    registries = [{"id": here, "name": here, "url": "", "hop_depth": 0}]
+    edges = []
+    for reg in await _compute_trusted_registries(db):
+        rid = reg.get("trust_domain") or reg.get("name") or reg.get("url") or ""
+        registries.append({"id": rid, "name": reg.get("name") or rid, "url": reg.get("public_url") or reg.get("url") or "",
+                           "hop_depth": reg.get("hop", 1)})
+        if reg.get("hop", 1) == 1:
+            edges.append({"source": here, "target": rid})
+    return {"registries": registries, "edges": edges}
 
 
 @router.get("/supply-audit")

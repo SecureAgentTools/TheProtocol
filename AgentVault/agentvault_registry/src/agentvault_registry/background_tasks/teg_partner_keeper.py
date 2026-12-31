@@ -29,7 +29,7 @@ import os
 from datetime import timezone
 from typing import Dict, Optional, Set, Tuple
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
 from .. import models
 from ..core.mtls_auth import _own_trust_domain
@@ -47,26 +47,16 @@ _told_all = False
 
 async def may_be_told(db, peer) -> bool:
     """Whether this peer may stand on the ledger's list of partners now. Raises when that cannot be read."""
-    from ..services.federation_licence import REFUSED_STATES, licence_mode
-    from ..services.federation_license_gate import quarantined_registry, resolve_peer_operator_did
+    from ..services.federation_license_gate import licence_withdrawn, quarantined_registry
     if peer.status != "ACTIVE" or peer.peer_type == "discovered" or not (peer.base_url or "").strip():
         return False
     if (os.getenv("OPERATOR_DID") or "").strip():
         own = _own_trust_domain()
         if not own or (peer.trust_domain or "").strip().lower() != own:
             return False
-    ended = REFUSED_STATES if licence_mode() == "enforce" else ("suspended", "revoked")
-    if peer.licence_state in ended:
-        return False
     if await quarantined_registry(db, peer.name):
         return False
-    dids = {d for d in (peer.operator_did, await resolve_peer_operator_did(db, peer)) if d}
-    licences = list((await db.execute(select(models.FederationLicense).where(
-        or_(models.FederationLicense.operator_did.in_(dids), models.FederationLicense.operator_name == peer.name)
-    ))).scalars().all())
-    gone = [lic.issued_at for lic in licences if lic.status in ("suspended", "revoked")]
-    standing = [lic.issued_at for lic in licences if lic.status == "active"]
-    return not gone or bool(standing and max(standing) > max(gone))
+    return await licence_withdrawn(db, peer) is None
 
 
 async def eligible_partners(sessions) -> Dict[str, str]:

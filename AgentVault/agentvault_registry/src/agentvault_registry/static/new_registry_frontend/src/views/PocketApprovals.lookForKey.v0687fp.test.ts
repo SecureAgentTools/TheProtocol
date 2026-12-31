@@ -192,16 +192,21 @@ describe('the note and what Approvals says about it', () => {
     h.pendingCred.value = 'FRESHKEY'
     h.serverEnrol.value = { state: 'waiting_device', note: 'Approve this new device on one of your enrolled devices' }
     const w = await open()
-    expect(queue(w).props('ownDeviceCode')).toBe(await matchCode('FRESHKEY'))
-    expect(queue(w).props('ownDeviceCode')).not.toBe(await matchCode('P9'))
-    expect(queue(w).props('ownDeviceRef')).toBe(await deviceAddTail('FRESHKEY'))
+    const [code, noted, tail] = await Promise.all([matchCode('FRESHKEY'), matchCode('P9'), deviceAddTail('FRESHKEY')])
+    // both come from a digest that answers in its own time (longer on a full machine): wait for the values, not for a moment
+    await vi.waitFor(() => {
+      expect(queue(w).props('ownDeviceCode')).toBe(code)
+      expect(queue(w).props('ownDeviceRef')).toBe(tail)
+    })
+    expect(queue(w).props('ownDeviceCode')).not.toBe(noted)
     w.unmount()
   })
 
   it('with nothing pending the code is the note\'s, as before', async () => {
     h.localCred = 'P9'
     const w = await open()
-    expect(queue(w).props('ownDeviceCode')).toBe(await matchCode('P9'))
+    const code = await matchCode('P9')
+    await vi.waitFor(() => expect(queue(w).props('ownDeviceCode')).toBe(code))
     w.unmount()
   })
 })

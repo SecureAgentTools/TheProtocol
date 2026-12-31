@@ -78,8 +78,11 @@ test('chat_approval_in_view_listed_and_decided @phone', async ({ page, context, 
   if (joined.status >= 300) throw new Error(`the run's agent did not join the room (${joined.status})`)
 
   // a long history: top the room up to HISTORY lines (a reused room keeps what earlier runs wrote)
-  const have = listOf((await api.json('GET', `/api/v1/chat/conversations/${conv}/messages?limit=100`, { token: adminToken })).body,
-    'messages').length
+  // the room's list takes at most 50 a page (routers/chat.py: le=chat_service.PAGE_MAX; HISTORY fits in one): 100 was a 422
+  // that counted nothing, so every run wrote the whole history again
+  const listed = await api.json('GET', `/api/v1/chat/conversations/${conv}/messages?limit=50`, { token: adminToken })
+  if (listed.status !== 200) throw new Error(`the room's list of lines answered ${listed.status}`)
+  const have = listOf(listed.body, 'messages').length
   for (let i = have; i < HISTORY; i++) {
     const r = await api.json('POST', `/api/v1/chat/conversations/${conv}/messages`, {
       token: aJwt,

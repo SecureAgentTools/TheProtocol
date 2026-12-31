@@ -18,7 +18,7 @@ import json
 import logging
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -26,7 +26,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
 from agentvault_registry.database import get_db
+from agentvault_registry.routers.acceptance import contract_test_reader
 from agentvault_registry.routers.quantum_agent_cards import require_quantum_workloads_served
+from agentvault_registry.services import contract_test_read as tests
 from agentvault_registry.security import get_current_agent
 from agentvault_registry.services import quantum_acceptance as qa
 from agentvault_registry.services import quantum_receipts as qr
@@ -176,6 +178,8 @@ async def agree(body: AgreeIn, agent: models.Agent = Depends(get_current_agent),
     if seq is not None:
         payload["milestone"] = seq
     await _record(db, body.rail, body.ref, qa.AGREED_EVENT, agent.did, payload)
+    if body.rail == "contract_milestone":
+        await tests.refuse_if_kept(db, body.ref)     # V0691 91-CH: an offer already sent to another registry
     await db.commit()
     logger.info("[QUANTUM] %s %s%s: acceptance test %s agreed by %s (%s)", body.rail, body.ref,
                 f" m{seq}" if seq else "", payload["template"], agent.did, digest)
@@ -184,13 +188,29 @@ async def agree(body: AgreeIn, agent: models.Agent = Depends(get_current_agent),
 
 
 @router.get("/acceptance/{rail}/{ref}", summary="The acceptance test of a work order or a milestone, and its verdict")
-async def read_acceptance(rail: Rail = Path(...), ref: str = Path(..., min_length=4, max_length=64),
-                          seq: Optional[int] = Query(None, ge=1, le=100), db: AsyncSession = Depends(get_db)):
+async def read_acceptance(request: Request, rail: Rail = Path(...), ref: str = Path(..., min_length=4, max_length=64),
+                          seq: Optional[int] = Query(None, ge=1, le=100), db: AsyncSession = Depends(get_db),
+                          actor: Optional[dict] = Depends(contract_test_reader)):
     """The agreement (so a verifier, and a buyer checking offline, holds the exact bytes the run was bound to) and the
-    verdict recorded under it: hashes and the verdict, never circuits, counts or results. Public, as an order's events
-    are."""
+    verdict recorded under it: hashes and the verdict, never circuits, counts or results. An order's is public, as its events
+    are. A contract milestone's (V0691 91-CH) is read with the sign-in of one of its two sides (or of whoever may read the
+    contract), of the verifier or a participant the agreement names; anybody else gets 404. A provider of another registry reads
+    it on their own, from the copy of the contract."""
     seq = _seq_for(rail, seq)
-    agreement, verdict = await qa.recorded(db, rail, ref, seq)
+    if rail == "contract_milestone":
+        try:
+            copy = await tests.copied_part(db, ref, seq, actor=actor, request=request)
+            if copy is not None:
+                held = copy.get("quantum_test") or {}
+                agreement, verdict = held.get("agreement"), held.get("verdict")
+            else:
+                agreement, verdict = await qa.recorded(db, rail, ref, seq)
+                if not await tests.may_read(db, ref, seq, agreement, actor=actor, request=request, proof=None):
+                    raise tests.NoTestToRead()
+        except tests.NoTestToRead as e:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"no_quantum_acceptance: {e.sentence}")
+    else:
+        agreement, verdict = await qa.recorded(db, rail, ref, seq)
     if agreement is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=(
             f"no_quantum_acceptance: {ref}{f' milestone {seq}' if seq else ''} has no acceptance test on this registry"))

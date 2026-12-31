@@ -28,6 +28,8 @@ def test_a_sandbox_looking_host_name_starts_nothing(monkeypatch):
 
     async def _no_runs(limit=0):
         return []
+    monkeypatch.setenv("API_TEST_EXECUTION_ENABLED", "true")     # V0691 91-ET: runs start only where this switch is on
+    monkeypatch.delenv("FRAME_POSTURE", raising=False)
     monkeypatch.setattr(mt, "API_TEST_TARGET_URL", "http://sbx-alpha-registry.invalid:8150")
     monkeypatch.setenv("MCP_TESTER_TEST_GENESIS", "sandbox-a.invalid")
     monkeypatch.setattr(mt, "_execute_sweep_background", _sweep)

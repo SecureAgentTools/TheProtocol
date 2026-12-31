@@ -103,6 +103,41 @@
         <p class="aap-note">{{ t('agentAccess.spend.stakingNote', 'Locking units is recoverable and is never counted as spend.') }}</p>
       </section>
 
+      <!-- V0691 91-GL: the higher limits it can reach, beside the lower ones, and where it stands (DESIGN_91GL section 8) -->
+      <section v-if="showHigher" class="aap-sec" data-testid="aap-higher">
+        <header class="aap-h">{{ t('agentAccess.higher.title') }}</header>
+        <p class="aap-higher-about">{{ t('agentAccess.higher.about', { n: higherYes }) }}</p>
+        <p v-if="canEdit && !askSet" class="aap-note aap-higher-needs" data-testid="aap-higher-needs-ask">{{ t('agentAccess.higher.needsAsk') }}</p>
+        <div class="aap-grid2">
+          <label class="aap-field">
+            <span>{{ t('agentAccess.higher.maxTx') }}</span>
+            <input class="aap-in" type="number" min="0" step="any" :disabled="!canEdit || !askSet" data-testid="aap-higher-tx"
+                   v-model.number="higher.max_per_tx" :placeholder="t('agentAccess.higher.notSet')" />
+          </label>
+          <label class="aap-field">
+            <span>{{ t('agentAccess.higher.maxDay') }}</span>
+            <input class="aap-in" type="number" min="0" step="any" :disabled="!canEdit || !askSet" data-testid="aap-higher-day"
+                   v-model.number="higher.max_per_day" :placeholder="t('agentAccess.higher.notSet')" />
+          </label>
+          <label class="aap-field">
+            <span>{{ t('agentAccess.higher.askAbove') }}</span>
+            <input class="aap-in" type="number" min="0" step="any" :disabled="!canEdit || !askSet" data-testid="aap-higher-ask"
+                   v-model.number="higher.require_approval_above" :placeholder="t('agentAccess.higher.notSet')" />
+          </label>
+          <label class="aap-field">
+            <span>{{ t('agentAccess.higher.yesNeeded') }} <em>{{ t('agentAccess.higher.yesHint') }}</em></span>
+            <input class="aap-in" type="number" min="3" max="100" step="1" :disabled="!canEdit || !askSet" data-testid="aap-higher-yes"
+                   v-model.number="higher.after_yes" :placeholder="t('agentAccess.higher.notSet')" />
+          </label>
+        </div>
+        <p v-if="higherState" class="aap-higher-state" :class="{ 'aap-higher-state--up': limits?.raised }" data-testid="aap-higher-state">{{ higherState }}</p>
+        <button v-if="canEdit && spend.after_test" type="button" class="aap-btn aap-higher-away" data-testid="aap-higher-away" :disabled="saving"
+                @click="takeHigherAway">{{ t('agentAccess.higher.takeAway') }}</button>
+      </section>
+      <!-- 91-PD: services that may collect what this agent promised them (hidden where collecting is off and nothing stands) -->
+      <CollectPermits v-if="canEdit && (collectOn || collectPermits.length)" :agent-did="agentDid" :permits="collectPermits"
+                      :can-edit="canEdit" :on="collectOn" :object-minutes="collectMinutes" @update="collectPermits = $event" />
+
       <!-- EFFECTIVE PERMISSIONS -->
       <section class="aap-sec">
         <header class="aap-h">{{ t('agentAccess.perms.title', 'Effective permissions') }} <span class="aap-muted">({{ effective.length }})</span></header>
@@ -427,7 +462,9 @@
 <script setup lang="ts">
 import { appLocale } from '@/services/appLocale'
 import { ref, reactive, computed, onMounted, watch } from 'vue'
-import { agentAuthzApi, type SpendPolicy, type AgentDenial } from '@/services/api/agentAuthz'
+import type { AfterTest, HigherLimits } from '@/services/api/agentAuthz'
+import { agentAuthzApi, type SpendPolicy, type AgentDenial, type CollectPermit } from '@/services/api/agentAuthz'
+import CollectPermits from '@/components/agent/CollectPermits.vue'
 import { agentDelegationApi, type DelegationGrant, type CapabilityToken, type XRegDelegation, type XRegRevokeDelivery } from '@/services/api/agentDelegation'
 import { useAuthStore } from '@/stores/auth'
 import { agentCredentialsStore } from '@/services/agentCredentialsStore'
@@ -439,7 +476,7 @@ import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { permissionLabel, permissionTitle } from '@/services/permissionLabel'
 import { roleLabel, roleTitle } from '@/services/agent/roleLabel'
 
-const { t, tp } = useI18n()
+const { t, tp, formatDate } = useI18n()
 const { localCurrency } = useCurrency()
 
 const props = withDefaults(defineProps<{
@@ -518,6 +555,9 @@ function roleExpiryShort(r: string): string {
 }
 const assignableRoles = ref<string[]>([])
 const delegateEnabled = ref(false)
+const collectPermits = ref<CollectPermit[]>([])      // 91-PD
+const collectOn = ref(false)
+const collectMinutes = ref(1440)
 type SpendForm = SpendPolicy & { rate_per_hour?: number | null; geo_allow?: string[] | null }
 // §COCKPITDESK (2026-10-15): the form starts from "no limits" for every agent read. It was merged with the answer's
 // policy, so an agent without one kept the previous agent's limits on screen (the panel is reused when the page's agent
@@ -525,9 +565,73 @@ type SpendForm = SpendPolicy & { rate_per_hour?: number | null; geo_allow?: stri
 const SPEND_NONE: SpendForm = {
   max_per_tx: null, max_per_day: null, allowed_currencies: null,
   counterparty_mode: 'any', counterparty_allow: null, require_approval_above: null,
-  rate_per_hour: null, geo_allow: null,
+  rate_per_hour: null, geo_allow: null, after_test: null,
 }
 const spend = reactive<SpendForm>({ ...SPEND_NONE })
+// V0691 91-GL: the policy as the registry last answered it (the button that takes the higher numbers away sends this one)
+const readPolicy = ref<SpendForm | null>(null)
+// V0691 91-GL: the higher numbers as the form edits them; Save builds after_test from them (none written: null, which takes them away)
+const HIGHER_NONE = { max_per_tx: null as number | null, max_per_day: null as number | null,
+  require_approval_above: null as number | null, after_yes: null as number | null }
+const higher = reactive({ ...HIGHER_NONE })
+const limits = ref<HigherLimits | null>(null)
+const limitTestsOn = ref(false)
+function readHigher(a: { spend_policy: SpendPolicy | null; higher_limits?: HigherLimits | null; limit_tests?: string }) {
+  Object.assign(higher, HIGHER_NONE, a.spend_policy?.after_test || {})
+  limits.value = a.higher_limits ?? null
+  limitTestsOn.value = a.limit_tests === 'on'
+}
+function higherOut(): AfterTest | null {
+  const out = { max_per_tx: amountOrNone(higher.max_per_tx), max_per_day: amountOrNone(higher.max_per_day),
+    require_approval_above: amountOrNone(higher.require_approval_above) }
+  if (out.max_per_tx === null && out.max_per_day === null && out.require_approval_above === null) return null
+  return { ...out, after_yes: Math.round(amountOrNone(higher.after_yes) ?? 10) }
+}
+const higherYes = computed(() => Math.round(amountOrNone(higher.after_yes) ?? 10))
+const askSet = computed(() => amountOrNone(spend.require_approval_above) !== null)
+// shown where this registry lets an agent earn them, and wherever an owner wrote some (so they can be seen and taken away)
+const showHigher = computed(() => limitTestsOn.value || !!spend.after_test)
+function higherReason(why: string | null): string | null {
+  const reasons: Record<string, string> = {
+    no: t('agentAccess.higher.reason.no'), failed: t('agentAccess.higher.reason.failed'), stale: t('agentAccess.higher.reason.stale'),
+    measure: t('agentAccess.higher.reason.measure'), stopped: t('agentAccess.higher.reason.stopped'),
+    fingerprint: t('agentAccess.higher.reason.fingerprint'), changed: t('agentAccess.higher.reason.changed'),
+    off: t('agentAccess.higher.reason.off'),
+  }
+  return why && why in reasons ? reasons[why] : null
+}
+const higherState = computed(() => {
+  const l = limits.value
+  if (!l) return ''
+  const day = (iso: string) => formatDate(iso, 'short')
+  if (l.raised) {
+    const now = l.since ? t('agentAccess.higher.since', { date: day(l.since) }) : t('agentAccess.higher.hold')
+    return l.next_test_by ? `${now} ${t('agentAccess.higher.nextBy', { date: day(l.next_test_by) })}` : now
+  }
+  const reason = higherReason(l.why)
+  if (reason) return l.since ? t('agentAccess.higher.downSince', { date: day(l.since), reason }) : t('agentAccess.higher.down', { reason })
+  return t('agentAccess.higher.notYet', { yes: l.yes ?? 0, of: l.yes_of ?? higherYes.value, tests: l.tests ?? 0, testsOf: l.tests_of ?? 3 })
+})
+// V0691 91-GL: the button takes the higher numbers away and nothing else. It sends the policy as it was last read, with none, and
+// leaves the roles out (the registry keeps them as they stand, with their expiry); what the owner typed and has not saved stays.
+async function takeHigherAway() {
+  const p = readPolicy.value
+  if (!p) return
+  saving.value = true; savedOk.value = false; refusal.value = null
+  try {
+    const res = await agentAuthzApi.set(props.agentDid, { spend_policy: policyOut({ ...SPEND_NONE, ...p }, null) })
+    readPolicy.value = res.spend_policy ? { ...res.spend_policy } : null
+    spend.after_test = res.spend_policy?.after_test ?? null
+    Object.assign(higher, HIGHER_NONE)
+    limits.value = res.higher_limits ?? null
+    effective.value = res.effective_permissions
+    roleGrants.value = res.role_grants || []
+  } catch (e: any) {
+    refuse('save', e, 'Save failed')
+  } finally {
+    saving.value = false
+  }
+}
 // B4/B5 — geo_allow edits as a comma string, stored as a list (empty = unconstrained)
 const geoAllowText = computed({
   get: () => (spend.geo_allow || []).join(', '),
@@ -901,7 +1005,12 @@ async function load() {
     effective.value = authz.effective_permissions
     roleGrants.value = authz.role_grants || []
     delegateEnabled.value = !!authz.delegate_enabled
+    collectPermits.value = authz.collect_permits || []
+    collectOn.value = !!authz.collect_on
+    collectMinutes.value = authz.collect_object_minutes || 1440
     Object.assign(spend, SPEND_NONE, authz.spend_policy || {})
+    readPolicy.value = authz.spend_policy ? { ...authz.spend_policy } : null
+    readHigher(authz)
   } catch (e: any) {
     if (seq !== loadSeq || did !== props.agentDid) return
     error.value = e?.response?.data?.detail || e?.message || t('agentAccess.loadErr', 'Failed to load access')
@@ -1010,6 +1119,26 @@ function amountOrNone(v: unknown): number | null {
   return Number.isFinite(n) ? n : null
 }
 
+// ⚠ _apply_spend UPSERTS every column — an omitted field here WIPES it on save.
+// B5 fixed exactly that for the B4 axes and STILL missed allowed_currencies for a
+// few hours (caught in the pre-compaction gap audit). This body mirrors
+// SpendPolicyIn field-for-field; when adding a policy column, add it HERE too.
+// §FESUITE (2026-10-10): a number field the person emptied holds "" (v-model.number keeps what it cannot parse),
+// which the server refuses as "not a valid number": a cap, once set, could not be taken off here. Empty is none.
+function policyOut(p: SpendForm, afterTest: AfterTest | null): SpendForm {
+  return {
+    max_per_tx: amountOrNone(p.max_per_tx), max_per_day: amountOrNone(p.max_per_day),
+    allowed_currencies: p.allowed_currencies?.length ? p.allowed_currencies : null,
+    counterparty_mode: p.counterparty_mode,
+    // 89-LH: a list the chosen mode does not read is not sent: the registry refuses one
+    counterparty_allow: p.counterparty_mode === 'allowlist' ? p.counterparty_allow : null,
+    require_approval_above: amountOrNone(p.require_approval_above),
+    rate_per_hour: amountOrNone(p.rate_per_hour),
+    geo_allow: p.geo_allow ?? null,
+    after_test: afterTest,
+  }
+}
+
 async function save() {
   saving.value = true; savedOk.value = false; refusal.value = null
   try {
@@ -1017,28 +1146,17 @@ async function save() {
       roles: roles.value.filter(r => r !== 'legacy-full'),
       // B2 — datetime-local is timezone-naive; serialize via Date so the wire carries UTC
       roles_expires_at: rolesExpireLocal.value ? new Date(rolesExpireLocal.value).toISOString() : null,
-      // ⚠ _apply_spend UPSERTS every column — an omitted field here WIPES it on save.
-      // B5 fixed exactly that for the B4 axes and STILL missed allowed_currencies for a
-      // few hours (caught in the pre-compaction gap audit). This body mirrors
-      // SpendPolicyIn field-for-field; when adding a policy column, add it HERE too.
-      // §FESUITE (2026-10-10): a number field the person emptied holds "" (v-model.number keeps what it cannot parse),
-      // which the server refuses as "not a valid number": a cap, once set, could not be taken off here. Empty is none.
-      spend_policy: {
-        max_per_tx: amountOrNone(spend.max_per_tx), max_per_day: amountOrNone(spend.max_per_day),
-        allowed_currencies: spend.allowed_currencies?.length ? spend.allowed_currencies : null,
-        counterparty_mode: spend.counterparty_mode,
-        // 89-LH: a list the chosen mode does not read is not sent: the registry refuses one
-        counterparty_allow: spend.counterparty_mode === 'allowlist' ? spend.counterparty_allow : null,
-        require_approval_above: amountOrNone(spend.require_approval_above),
-        rate_per_hour: amountOrNone(spend.rate_per_hour),
-        geo_allow: spend.geo_allow ?? null,
-      },
+      // the policy as policyOut builds it (every column of SpendPolicyIn: one left out is wiped)
+      // V0691 91-GL: the higher numbers as the form holds them (as read, unless changed); left out, the registry would take them away
+      spend_policy: policyOut(spend, higherOut()),
     }
     const res = await agentAuthzApi.set(props.agentDid, body)
     roles.value = [...res.roles]
     effective.value = res.effective_permissions
     roleGrants.value = res.role_grants || []
     Object.assign(spend, SPEND_NONE, res.spend_policy || {})
+    readPolicy.value = res.spend_policy ? { ...res.spend_policy } : null
+    readHigher(res)
     savedOk.value = true
   } catch (e: any) {
     refuse('save', e, 'Save failed')
@@ -1092,6 +1210,12 @@ onMounted(load)
 .aap-in { padding: .4rem .55rem; border-radius: 7px; background: rgba(2,6,23,.6); border: 1px solid #334155; color: #e2e8f0; }
 .aap-in:disabled { opacity: .6; }
 .aap-note { margin: .6rem 0 0; font-size: .76rem; color: #8b97ab; }
+.aap-higher-about { margin: 0 0 .7rem; font-size: .84rem; line-height: 1.45; color: var(--text-primary, #cbd5e1); max-width: 62ch; }
+.aap-higher-state { margin: .8rem 0 0; padding: .45rem .7rem; border-radius: 8px; font-size: .84rem; background: rgba(148,163,184,.08);
+  border: 1px solid #334155; color: #cbd5e1; }
+.aap-higher-state--up { border-color: rgba(52,211,153,.45); background: rgba(16,185,129,.08); color: #a7f3d0; }
+.aap-higher-away { margin-top: .8rem; }
+.aap-higher-needs { margin: 0 0 .7rem; }
 .aap-perms { display: flex; flex-wrap: wrap; gap: .3rem; }
 .aap-perm { padding: .15rem .5rem; border-radius: 6px; background: rgba(30,41,59,.6); border: 1px solid #334155; color: #cbd5e1; font-size: .74rem; font-family: ui-monospace, monospace; }
 .aap-chip-exp { margin-left: .35rem; font-size: .62rem; color: #fbbf24; opacity: .85; }

@@ -1046,8 +1046,10 @@ async def lifecycle_pipeline_full_crud(rpc: RpcCall, parse: ParseResult,
     via getMyCicdPipelines (find row by id).
 
     90-MZ: a second developer of the run's own (a throwaway, no member of the sentinel's organization) asks updatePipeline
-    and deletePipeline on the pipeline right before the runner does: each refused 401/403 with the CI/CD door's words, and
-    the pipeline reads as it was (refusal rows "<tool> on another developer's agent"); relayAction on the sentinel too.
+    and deletePipeline on the pipeline: each refused 401/403 with the CI/CD door's words, and the pipeline reads as it was
+    (refusal rows "<tool> on another developer's agent"); relayAction on the sentinel too. 90-MV: relayAction and
+    deletePipeline are asked while the pipeline is still on (the list shows active pipelines only), updatePipeline right
+    before the runner switches it off.
     """
     t = _ef.Throwaways(rpc, parse, bag, "pipeline")
     try:
@@ -1086,6 +1088,26 @@ async def _pipeline_crud(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: D
     pid = (r or {}).get("pipeline_id") or (r or {}).get("id")
     if not pid:
         return
+
+    # 90-MV: another developer asks relayAction and deletePipeline while the pipeline is still on. getMyCicdPipelines
+    # (GET /agents/{did}/pipelines) lists active pipelines only, so after the switch-off below the run's pipeline would
+    # read as gone and the deletePipeline refusal row as "changed". The owner's own delete stays last (delete_judged).
+    # relayAction behind the same gate (routers/agent_cicd._owned_relay_url): a relay tool the route offers, so only the
+    # owner check stands between another developer and the relay. The sentinel runs no relay (earned_agent_public's
+    # NOT_DRIVEN), so a call that went through could start nothing: what is judged is the refusal and its words.
+    relay = {"agent_did": bag.sentinel_did, "action_payload": {"tool": "relay_start", "arguments": {}}}
+
+    async def no_relay_to_start() -> Optional[bool]:
+        return True
+    await _ef.by_another(rpc, parse, outcomes, "theprotocol_relayAction", relay, other, MAY_NOT, _CICD_DOOR,
+                         no_relay_to_start)
+    gone = {"agent_did": bag.sentinel_did, "pipeline_id": str(pid)}
+
+    async def still_listed() -> Optional[bool]:
+        row = await pipeline_now()
+        return None if row is None else bool(row)
+    delete_judged = await _ef.by_another(rpc, parse, outcomes, "theprotocol_deletePipeline", gone, other, MAY_NOT,
+                                         _CICD_DOOR, still_listed)
 
     # updatePipeline — flip is_active to False. NOTE: wrapper requires
     # both `agent_did` AND `pipeline_id`. Test bug 2026-05-25: omitting
@@ -1169,23 +1191,8 @@ async def _pipeline_crud(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: D
 
     # deletePipeline
     # the pipeline was created for the sentinel; without its agent_did the dispatcher refused this call, so the run's
-    # pipeline was never deleted (§MCPSWEEP 2026-09-27)
-    # relayAction behind the same gate (routers/agent_cicd._owned_relay_url): a relay tool the route offers, so only the
-    # owner check stands between another developer and the relay. The sentinel runs no relay (earned_agent_public's
-    # NOT_DRIVEN), so a call that went through could start nothing: what is judged is the refusal and its words.
-    relay = {"agent_did": bag.sentinel_did, "action_payload": {"tool": "relay_start", "arguments": {}}}
-
-    async def no_relay_to_start() -> Optional[bool]:
-        return True
-    await _ef.by_another(rpc, parse, outcomes, "theprotocol_relayAction", relay, other, MAY_NOT, _CICD_DOOR,
-                         no_relay_to_start)
-    gone = {"agent_did": bag.sentinel_did, "pipeline_id": str(pid)}
-
-    async def still_listed() -> Optional[bool]:
-        row = await pipeline_now()
-        return None if row is None else bool(row)
-    if await _ef.by_another(rpc, parse, outcomes, "theprotocol_deletePipeline", gone, other, MAY_NOT, _CICD_DOOR,
-                            still_listed):
+    # pipeline was never deleted (§MCPSWEEP 2026-09-27). Another developer's delete was asked before the switch-off.
+    if delete_judged:
         await _exec_step(rpc, parse, "theprotocol_deletePipeline", "3", gone, dev_jwt, outcomes, expect_status="any")
     else:
         await rpc("theprotocol_deletePipeline", gone, jwt=dev_jwt, timeout=20)
@@ -3694,7 +3701,6 @@ async def lifecycle_federation_safe_paths(rpc: RpcCall, parse: ParseResult,
     expected to 4xx. Pure path coverage.
     """
     dev_jwt = bag.developer_jwt
-    sentinel_jwt = bag.sentinel_jwt
 
     # federationVoteProposal: earned_agent_public.lifecycle_earned_by_design (§MCPTEST30, V0636: where registries
     # decide by ballot or votes count by membership the route refuses every agent's vote, said on its own row with the
@@ -3717,29 +3723,6 @@ async def lifecycle_federation_safe_paths(rpc: RpcCall, parse: ParseResult,
     await _ef.refusal_step(rpc, parse, "theprotocol_federationProposeRaise", "3", {"proposal_id": 999999999},
                            dev_jwt, outcomes, "a local proposal that does not exist", codes=(404,),
                            text="local proposal not found")
-    await _ef.refusal_step(rpc, parse, "theprotocol_federationSyncRequest", "2",
-                           {"agent_jwt": sentinel_jwt,
-                            "request_data": {"phase5": True}},
-                           dev_jwt, outcomes, 'a caller with no federation identity',
-                           codes=(401,), text='Federation authentication required')
-    await _exec_step(rpc, parse, "theprotocol_federationSlashRequest", "3",
-                      {"settlement_id": "phase5-bad-sid",
-                       "dispute_id": 999999,
-                       "ruling": "GUILTY",
-                       "amount": 1,
-                       "complainant_did": bag.sentinel_did,
-                       "defendant_did": bag.sentinel_did,
-                       "origin_registry_url": "https://phase5.invalid",
-                       "callback_url": "https://phase5.invalid/cb"},
-                      dev_jwt, outcomes, expect_status="any")
-    # §MCPSWEEP 2026-09-27: a TIER-3 tool (the dispatcher consumes `agent_jwt` only for tier 2 and handed it to this
-    # one as an argument: -32602). The route takes a federation identity, so a developer bearer is refused 401 before
-    # the handler; a peer would get 404 for an unknown settlement before any claim or mint.
-    await _exec_step(rpc, parse, "theprotocol_federationSlashConfirmation", "3",
-                      {"settlement_id": "phase5-bad-sid",
-                       "status": "completed",
-                       "amount": 0},
-                      dev_jwt, outcomes, expect_status="error_4xx")
     # (a refusal row since §MCPTEST30 V0636: earned_ad_federation earns the tool's own row on a peer of the run's own)
     await _ef.refusal_step(rpc, parse, "theprotocol_deleteFederationPeerSelf", "3",
                            {"peer_id": "phase5-no-such-peer"},
@@ -4084,7 +4067,7 @@ async def lifecycle_contract_submit_paths(rpc: RpcCall, parse: ParseResult,
 
 async def lifecycle_dispute_paths(rpc: RpcCall, parse: ParseResult,
                                      bag: Any, outcomes: Dict[str, dict]) -> None:
-    """submitDispute / resolveTegDispute / getDisputeById / getTegDisputeDetail
+    """submitDispute / getDisputeById / getTegDisputeDetail
     / getTegTransactionDetail using sentinel + setup dispute_id."""
     dev_jwt = bag.developer_jwt
     sentinel_jwt = bag.sentinel_jwt
@@ -4103,11 +4086,6 @@ async def lifecycle_dispute_paths(rpc: RpcCall, parse: ParseResult,
                             "attestation_ids": ["00000000-0000-4000-8000-000000000000"]},   # V0685 85-MD: the route takes the list, then refuses the defendant
                            dev_jwt, outcomes, 'a defendant no registry knows',
                            codes=(404,), text='not know')
-    # resolveTegDispute: Tier 2 since §MCPTEST30 V0538 (an agent route; as T3 every call was a 401). V0545: the route
-    # refuses every caller (the TEG takes the registry's identity as its admin), so the step expects the refusal, and it
-    # names a dispute nobody filed, never the run's own: under "any" this row read the TEG's 422 as healthy.
-    # §MCPTEST30 (V0636): resolveTegDispute's row is written by earned_agent_public.lifecycle_earned_disputes (NOT
-    # MEASURED, by design), which keeps its refusal as a refusal row (agentvault2-66)
     # getDisputeById: read as its owner in earned_ad_agents (a dispute between two agents of the run's own); here, an id
     # that is no integer keeps its refusal as a `refusal: ` row, never the tool's (agentvault2-aa)
     await _ef.refusal_step(rpc, parse, "theprotocol_getDisputeById", "3", {"dispute_id": "phase5-no-such-dispute"},
@@ -4198,10 +4176,9 @@ async def lifecycle_misc_safe(rpc: RpcCall, parse: ParseResult,
     semantic), getBatchAgentBalances, getLockPayoutRecords,
     getPublicShowcaseCall, getFiatPurchaseSession, getDeveloperWebhookDeliveriesAlt,
     getFederationRegistryHealthProfile, restoreFromUpload, authSetNewPassword,
-    submitOnboardRegister, regenerateBackupCodes (with bad password),
+    regenerateBackupCodes (with bad password),
     removeOrganizationMember, finalizeFrameInvitation."""
     dev_jwt = bag.developer_jwt
-    sentinel_jwt = bag.sentinel_jwt
     org_id = bag.flow_values.get("organization_id")
 
     # relayAction: NOT MEASURED on its own row, its refusal a refusal row (earned_agent_public.NOT_DRIVEN, §MCPTEST30
@@ -4265,12 +4242,6 @@ async def lifecycle_misc_safe(rpc: RpcCall, parse: ParseResult,
                             "new_password": "Phase5BadPwd-2026!"},
                            bag.developer_jwt, outcomes, 'a token that is not a password-set token',
                            codes=(401,), text='Invalid or expired')
-    # submitOnboardRegister with bad data
-    await _ef.refusal_step(rpc, parse, "theprotocol_submitOnboardRegister", "2",
-                           {"agent_jwt": sentinel_jwt,
-                            "registration_data": {"phase5": True}},
-                           dev_jwt, outcomes, 'any call (the route is 410 GONE; the wrapper sends no Bootstrap-Token, so the schema refuses first)',
-                           codes=(410, 422))
     # regenerateBackupCodes with bad password (expects 4xx; no state mutation)
     await _exec_step(rpc, parse, "theprotocol_regenerateBackupCodes", "3",
                       {"password": "phase5-deliberately-wrong", "current_code": "000000"},
@@ -4391,15 +4362,6 @@ async def lifecycle_safe_invalid_input_paths(rpc: RpcCall, parse: ParseResult,
                            {"peer_data": {"registry_url": "https://phase5-not-a-real-peer.invalid"}},
                            dev_jwt, outcomes, "peer data without the fields the route requires", codes=(422,),
                            text="required")
-
-    # Cross-TEG balance sync — a peer-registry callback, with the required `notification` it never sent (§MCPSWEEP
-    # 2026-09-27) and NO agent in it. The route takes a peer-registry identity, so an agent bearer is refused before the
-    # handler, and a notification without agent_did is a 400 before any read even for a peer. NEVER put a local agent_did
-    # in it: the route would rewrite that agent's balance cache and can emit a counted transfer.
-    await _ef.refusal_step(rpc, parse, "theprotocol_crossTegBalanceSync", "2",
-                           {"agent_jwt": sentinel_jwt, "notification": {"phase5": True}},
-                           dev_jwt, outcomes, 'a caller with no federation identity',
-                           codes=(401,), text='Federation authentication required')
 
     # Apply reputation signal — the declared arguments (§MCPSWEEP 2026-09-27: it sent target_agent_did/signal_type/
     # magnitude, refused by the dispatcher before the tool ran) on a transaction that does not exist, so what is measured
@@ -5924,11 +5886,14 @@ BUNDLE_HIDDEN = "Bundle not found"                        # routers/bundles.py r
 
 def _not_for_who(c: int, inner: Any, who: Any, words: str = "") -> Optional[str]:
     """90-MZ: why a refusal says nothing about who asked, or None: earned_ad_writes_own.not_for_who, the one rule."""
-    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import not_for_who  # noqa: PLC0415 (90-MZ: cycle)
-    return not_for_who(c, _said(inner), who, words)
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import (  # noqa: PLC0415 (90-MZ: cycle)
+        not_for_who, whole_answer)
+    return not_for_who(c, _said(inner), who, words, whole_answer(inner))      # 90-MV: the words in the whole answer
 
 
 _WEBHOOK_TESTS = ("testWebhook (another developer's)", "testDeveloperWebhookAlt (another developer's)")
+# The kinds the two test doors record (routers/webhooks.test_webhook, routers/developers.test_developer_webhook).
+_WEBHOOK_TEST_EVENTS = frozenset({"webhook.test", "test.ping"})
 
 
 async def _own_webhook_tests(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str, Any], wid: Any, owner_jwt: str,
@@ -5939,14 +5904,20 @@ async def _own_webhook_tests(rpc: RpcCall, parse: ParseResult, outcomes: Dict[st
     from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT_OR_HIDDEN  # noqa: PLC0415 (90-MZ: cycle)
 
     async def deliveries() -> Optional[int]:
-        okd, bodyd, coded = await rpc("theprotocol_getWebhookDeliveries", {"webhook_id": wid}, jwt=owner_jwt, timeout=20)
+        """The webhook's TEST deliveries only. It listens to agent.created, and the run's own agents may fire it
+        between the two reads (TESTER_NIGHT_20261229.md): such a delivery is not the other developer's doing.
+        None when a row does not name its kind."""
+        okd, bodyd, coded = await rpc("theprotocol_getWebhookDeliveries", {"webhook_id": wid, "limit": 100},
+                                      jwt=owner_jwt, timeout=20)
         inner = parse(bodyd)
         if not _answered(okd, inner, coded):
             return None
         rows = inner if isinstance(inner, list) else (next(
             (v for k in ("deliveries", "items", "results") if isinstance(v := inner.get(k), list)), None)
             if isinstance(inner, dict) else None)
-        return len(rows) if isinstance(rows, list) else None
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and "event_type" in r for r in rows):
+            return None
+        return sum(1 for r in rows if r["event_type"] in _WEBHOOK_TEST_EVENTS)
     for check, tool in zip(_WEBHOOK_TESTS, ("theprotocol_testWebhook", "theprotocol_testDeveloperWebhookAlt")):
         t1 = time.time()
         before = await deliveries()
@@ -7298,6 +7269,52 @@ def _hold_to_words(outcomes: Dict[str, dict], tool: str, inner: Any, words: Tupl
                               f"{' or '.join(words)}: {text[:200]}")
 
 
+COMMONS_OWN = "a ballot for its own developer's submission"
+
+
+async def _own_submission_ballot(rpc: RpcCall, parse: ParseResult, outcomes: Dict[str, dict], sid: int, xid: int,
+                                 sentinel_jwt: str, dev_jwt: str) -> Any:
+    """91-MT: the runner's sentinel gives points to its own developer's submission: refused 422 with own_submission
+    (OWN_SUBMISSION, held only with that word), and the season's ballots_cast then reads as before. A refusal not_a_member
+    means the runner's developer is no member here: the rule was not reached. Returns the refusal's answer."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import OWN_SUBMISSION  # noqa: PLC0415 (90-MZ: cycle)
+    tool = "theprotocol_castCommonsBallot"
+    name = _ef.refusal_row(tool, COMMONS_OWN)
+
+    async def cast() -> Optional[int]:
+        ok, body, _c = await rpc("theprotocol_getCommonsSeason", {"season_id": sid}, jwt=dev_jwt, timeout=30)
+        got = parse(body) if ok else {}
+        n = got.get("ballots_cast") if isinstance(got, dict) else None
+        return n if isinstance(n, int) and not isinstance(n, bool) else None
+    before = await cast()
+    own: Dict[str, dict] = {}
+    _, inner = await _exec_step(rpc, parse, tool, "2", {"agent_jwt": sentinel_jwt, "season_id": sid,
+                                                        "allocations": {str(xid): 10}}, dev_jwt, own, expect_status="error_4xx")
+    if tool not in own:
+        return inner
+    text = _switches.answer_text(inner)
+    if "not_a_member" in text and "own_submission" not in text:
+        outcomes[name] = _not_measured(name, "2", "NOT MEASURED: the runner's developer is no member here (not_a_member), "
+                                                  "so the rule on its own submission was not reached")
+        outcomes[name]["tool_name"] = name
+        return inner
+    row = {**own[tool], "tool_name": name}
+    after = await cast()
+    if row.get("healthy"):
+        why = _not_for_who(int(row.get("status_code") or 0), inner, OWN_SUBMISSION, "own_submission")
+        if why:
+            row.update(healthy=False, fail_reason=f"castCommonsBallot {why}")
+        elif before is None or after is None:
+            row = {**_not_measured(name, "2", "NOT MEASURED: castCommonsBallot was refused own_submission, and the season's "
+                                              f"ballots_cast could not be read before and after ({before!r}, {after!r})"),
+                   "tool_name": name}
+        elif after != before:
+            row.update(healthy=False, fail_reason=f"BUG-FIND: castCommonsBallot: the season's ballots_cast went from {before} "
+                                                  f"to {after} after a refused ballot for its own developer's submission")
+    outcomes[name] = row
+    return inner
+
+
 # §MCPTEST30 (V0552): the ballot's success path, a probe family of its own. A member's points count only for ANOTHER
 # developer's work, so a second developer of this run (a throwaway) submits through an agent of its own, the runner's
 # sentinel gives it 10 points, and the close must tally that ballot. Measured only where the runner's developer is a
@@ -7860,15 +7877,7 @@ async def lifecycle_commons_season(rpc: RpcCall, parse: ParseResult, bag: Any, o
                          verify_against="theprotocol_submitCommonsWork", verify_against_check=_mine)
         # §MCPTEST30 (V0636): the own-submission ballot is a refusal row; the tool's own row is the member's ballot for
         # another developer's work (_commons_member_vote), which this row used to stand in for
-        _own: Dict[str, dict] = {}
-        _, inner = await _exec_step(rpc, parse, "theprotocol_castCommonsBallot", "2",
-                                    {"agent_jwt": sentinel_jwt, "season_id": sid, "allocations": {str(xid): 10}},
-                                    dev_jwt, _own, expect_status="error_4xx")
-        _hold_to_words(_own, "theprotocol_castCommonsBallot", inner, ("own_submission", "not_a_member"),
-                       "a ballot for its own developer's submission")
-        if "theprotocol_castCommonsBallot" in _own:
-            _own_name = _ef.refusal_row("theprotocol_castCommonsBallot", "a ballot for its own developer's submission")
-            outcomes[_own_name] = {**_own["theprotocol_castCommonsBallot"], "tool_name": _own_name}
+        inner = await _own_submission_ballot(rpc, parse, outcomes, sid, xid, sentinel_jwt, dev_jwt)      # 91-MT
         # V0552: the ballot's success path, on a second developer's submission (recorded under "commons: ")
         member = await _commons_member_vote(rpc, parse, bag, outcomes, sid, tag, inner,
                                             min_voters=_season_min_voters(season))
@@ -8061,7 +8070,8 @@ LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "circuit_reads",             "runner": lifecycle_circuit_reads},
     # §MCPTEST30 (V0612): attestations v2 on a throwaway prover, every rule of §ZKV2 through the tools
     {"name": "zk_v2_attestations",        "runner": lifecycle_zk_v2_attestations},
-    {"name": "misc_safe", "makes": True,                 "runner": lifecycle_misc_safe},
+    # 90-TL (V0691): no "makes" since submitOnboardRegister (410 GONE, the one maker the search found here) left the list
+    {"name": "misc_safe",                 "runner": lifecycle_misc_safe},
     # §FEDPROOF 2026-09-13 — the settlement row moved into the tester (his rule: traces live here)
     {"name": "transfer_settlement", "makes": True,       "runner": lifecycle_transfer_settlement},
     # §TWOAGENT 2026-09-23 (V0437) — a knock answered three ways, a block, an unblock and a leave, locally

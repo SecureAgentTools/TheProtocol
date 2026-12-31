@@ -315,6 +315,8 @@ async def check_spend_policy(
     repeat: bool = False,
     receiver_later: bool = False,
     windows: list | None = None,
+    per_payment=None,
+    own: bool = False,
 ) -> tuple[bool, str | None]:
     """Spend admission. Returns ``(allowed, reason)``. No policy row = uncapped. ``counterparty_did`` None says that the
     receiver is not named yet, ``same_registry`` None that it may sit on another registry.
@@ -328,17 +330,20 @@ async def check_spend_policy(
     the gate can count the payment that passes (count_in_windows). ``repeat`` says that this very payment passed the gate before and may have moved: the day's sum
     (which may hold it) and the hour's window are not asked again. ``receiver_later``: the receiver is chosen after this
     commitment (a Guild order's winner, an open offer's accepter), so what the policy says about it is asked then
-    (receiver_reason), not now.
+    (receiver_reason), not now. ``per_payment`` (91-BD): what the limit per payment and the approval threshold judge where it
+    is more than ``amount``, which the day counts (a raise: the order's new total). ``own`` (V0691 91-GL): the agent pays for itself, so
+    the higher numbers it earned hold where they do.
     """
     from decimal import Decimal, InvalidOperation
-    r = await policy_row(db, agent_did)
+    r = await policy_row(db, agent_did, own=own)
     if not r:
         return True, None
     try:
         amt = Decimal(str(amount)) if amount is not None else None
     except (InvalidOperation, ValueError, TypeError):
         amt = None
-    if r.max_per_tx is not None and amt is not None and amt > r.max_per_tx:
+    per = amt if per_payment is None else Decimal(str(per_payment))
+    if r.max_per_tx is not None and per is not None and per > r.max_per_tx:
         return False, f"per_tx_cap_exceeded:max={r.max_per_tx}"
     # the day: what the agent committed itself to in the last 24 hours, one row per payment that passed the gate (89-LH; the gate
     # counts it under the policy row's lock, services/spend_taken.take_day)
@@ -368,7 +373,7 @@ async def check_spend_policy(
             raise RuntimeError("the spend rate window cannot be read")
         if over:
             return False, f"rate_per_hour_exceeded:max={rph}"
-    if r.require_approval_above is not None and amt is not None and amt > r.require_approval_above:
+    if r.require_approval_above is not None and per is not None and per > r.require_approval_above:
         # A deny here; under enforce the gate (security.py, B3) parks it as an ask for the
         # owner (Settings → Approvals) and lets the approved retry through once. The reason
         # says what happens next, for the denial rows an owner reads (§FESUITE 2026-10-10: it
@@ -381,13 +386,12 @@ async def check_spend_policy(
     return True, None
 
 
-async def policy_row(db: AsyncSession, agent_did: str):
-    """The agent's spend policy as the gate reads it, or None where it has none."""
-    return (await db.execute(text(
-        "SELECT max_per_tx, max_per_day, allowed_currencies, counterparty_mode, "
-        "counterparty_allow, require_approval_above, rate_per_hour, geo_allow "
-        "FROM agent_spend_policies WHERE agent_did = :d"
-    ), {"d": agent_did})).first()
+async def policy_row(db: AsyncSession, agent_did: str, *, own: bool = False):
+    """The agent's spend policy as the gate reads it, or None where it has none. ``own`` (V0691 91-GL): the agent pays for itself, so the
+    higher numbers it earned stand in place of the lower ones where they hold (services/limit_tests.limits_in_force); a helper paying
+    from this wallet reads the lower ones."""
+    from agentvault_registry.services.limit_tests import policy_in_force
+    return await policy_in_force(db, agent_did, own)
 
 
 def receiver_rule(mode, allow, receiver_did: str | None, same_registry: bool | None) -> str | None:

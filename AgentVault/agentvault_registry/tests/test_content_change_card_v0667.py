@@ -18,6 +18,7 @@ def test_the_card_carries_the_kind_the_state_the_line_the_checker_and_the_ballot
     assert (d["change_id"], d["kind"], d["state"], d["title"], d["applied"]) == ("ct_abc", "console_text", "balloting", "A tagline", False)
     assert d["line"] == {"slug": "lyceum", "title": "Lyceum's line", "release_name": "V0666_lyceum", "organization_name": "Lyceum", "paused": False}
     assert d["checker"] == {"state": "ok", "rules": ["schema", "secrets"]} and d["ballot"]["votes"] == 1 and d["ballot"]["deciders"] == 3
+    assert d["organization_id"] == "org-1", "91-OL2: the card of a look change without a line leads to its organization's page"
     flat = str(card)
     assert "SECRET-LOOKING TEXT" not in flat and "my_vote" not in flat and "can_vote" not in flat and "FOR" not in flat.replace("FORMAT", "")
 

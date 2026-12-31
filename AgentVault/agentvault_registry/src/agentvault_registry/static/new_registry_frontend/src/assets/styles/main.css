@@ -339,6 +339,13 @@ textarea::placeholder {
   opacity: 1;
   color: #9ca3af;
 }
+/* V0691: the console's fields are dark. Without this the browser draws the calendar button of a date or time field in
+   its light scheme, dark on dark. */
+input[type='date'],
+input[type='time'],
+input[type='datetime-local'] {
+  color-scheme: dark;
+}
 button:not(:disabled),
 [role='button']:not(:disabled) {
   cursor: pointer;

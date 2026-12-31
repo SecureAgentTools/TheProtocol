@@ -65,7 +65,7 @@ class _World:
         return {"response": rows}, None
 
     async def rest(self, rig, method, endpoint, *, label="sandbox-A-admin", body=None, jwt=None, params=None):
-        assert (method, endpoint, params) == ("GET", "/api/v1/admin/fx/dead-letters", {"status": "all", "limit": 200})
+        assert (method, endpoint, params) == ("GET", R._LETTERS_PATH, {"status": "all", "limit": 200})
         self.letter_reads.append(label)
         rows = self.letters[label]
         if rows is None:
@@ -185,3 +185,17 @@ def test_the_windows_go_to_the_newest_routes_first_and_the_rest_is_counted(world
     res = _run()
     assert res.passed is False and res.state["refunded_without_a_reversal"] == [_rid(11)], res.state
     assert (res.state["route_windows_read"], res.state["judged"], res.state["routes_not_judged"]) == (8, 8, 4)
+
+
+def test_the_dead_letters_are_read_from_a_route_the_registry_has():
+    """90-MV: the flow's read of the dead letters is a GET route of the registry's TEG router (mounted under /api/v1), with
+    the status and limit it asks within the route's own query."""
+    from agentvault_registry.routers import teg_integration as ti
+    gets = {r.path: r for r in ti.router.routes if "GET" in getattr(r, "methods", ())}
+    assert R._LETTERS_PATH.startswith("/api/v1/"), R._LETTERS_PATH
+    route = gets.get(R._LETTERS_PATH[len("/api/v1"):])
+    assert route is not None, (R._LETTERS_PATH, sorted(p for p in gets if "dead" in p))
+    query = {q.alias or q.name: q for q in route.dependant.query_params}
+    assert {"status", "limit"} <= set(query), sorted(query)
+    bound = next((m.le for m in query["limit"].field_info.metadata if getattr(m, "le", None) is not None), None)
+    assert bound is not None and R._LETTER_PAGE <= bound, (R._LETTER_PAGE, bound)

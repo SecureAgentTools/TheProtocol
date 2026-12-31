@@ -48,14 +48,17 @@ DEFAULT_VETO_HOURS = 24          # session-lead, room seq 3407: 24 h after PASSE
 # never open to a vote in this phase: secrets and keys, and the files that decide what code runs or what it depends on
 _FORBIDDEN = re.compile(
     r"(^|/)\.env|\.pem$|\.key$|\.p12$|\.crt$|secret|credential|password|(^|/)keys?/|"
-    r"(^|/)package(-lock)?\.json$|(^|/)\.npmrc$|(^|/)Dockerfile|(^|/)vite\.config|(^|/)tsconfig[^/]*\.json$",
+    r"(^|/)package(-lock)?\.json$|(^|/)\.npmrc$|(^|/)Dockerfile|(^|/)vite\.config|(^|/)tsconfig[^/]*\.json$|"
+    r"(^|/)(pyproject\.toml|poetry\.lock|alembic\.ini)$|(^|/)(requirements|constraints)[^/]*\.txt$|"
+    r"(^|/)docker-compose[^/]*\.ya?ml$|(^|/)alembic(/|$)|(^|/)\.forgejo(/|$)",
     re.IGNORECASE)
 # THE POLICY BACKSTOP (V0666 OPA phase 2 step 1, close R1; DESIGN_2026-11-15_OPA_BACKSTOP.md sections 3 and 10): never open
 # to a vote or a distribution line, by name and whatever CODE_CHANGE_OPEN_PATHS says (the narrow default open set is a
 # default, not a gate). OPA's policies; the code that asks OPA and keeps its answer; the simulator whose replay is a policy
 # change's proof; this rail's own guard with the gate's files (catch B: otherwise a governed change could edit its own
 # guard or list itself as an exception); and layer C's independent verifier, its rules and its tests (V0666 step 2: a verifier a
-# change could edit is not a third party). They change only on the platform maintainer's approval card.
+# change could edit is not a third party); and (V0691 90-SM) the code that decides a vote and who may cast it. They change
+# only on the platform maintainer's approval card.
 _BACKSTOP = re.compile(
     r"(^|/)identity-fabric/|\.rego$|"
     r"(^|/)agentvault_registry/(opa_shadow|opa_client|security)\.py$|"
@@ -64,7 +67,11 @@ _BACKSTOP = re.compile(
     r"(^|/)agentvault_registry/services/(code_changes|code_change_checker|code_distributions)\.py$|"
     r"(^|/)agentvault_registry/verifier/|"
     r"(^|/)tests/(test_opa_decision_gate_v0666|test_opa_backstop_paths_v0666)\.py$|(^|/)tests/opa_gate/|"
-    r"(^|/)tests/(test_opa_verifier\w*|_opa_verifier_facts)\.py$")
+    r"(^|/)tests/(test_opa_verifier\w*|_opa_verifier_facts)\.py$|"
+    r"(^|/)agentvault_registry/routers/(governance|content_changes)\.py$|(^|/)agentvault_registry/crud/crud_governance\.py$|"
+    r"(^|/)agentvault_registry/background_tasks/auto_tally\.py$|"
+    r"(^|/)agentvault_registry/services/(proposals|governance_\w+|org_policy|content_changes|related_party|membership|"
+    r"vetoken_calculator|frame_policy|federation_ballot|code_authority)\.py$")
 _BACKSTOP_WHY = ("the policy backstop: OPA's policies, the code that asks them and this rail's own guard change only on the "
                  "platform maintainer's approval card, never by a vote")
 # a change here needs a second reviewer and the policy_change thresholds (D3): auth, admin, money, federation trust
@@ -149,6 +156,17 @@ def check_paths(repository: str, paths: Sequence[Any]) -> PathCheck:
         if not any(p == pre.rstrip("/") or p.startswith(pre if pre.endswith("/") else pre + "/") for pre in prefixes):
             return PathCheck(False, f"{p} is not open in this phase (open: {', '.join(prefixes)})")
     return PathCheck(True, None, any(is_sensitive(p) for p in paths), list(paths))
+
+
+def closed_now(repository: str, row: Dict[str, Any]) -> Optional[str]:
+    """V0691 90-SM: None when every file the accepted check saw touched is open today, else why not: the open set and the
+    closed lists can both have changed since the vote."""
+    record = (row.get("acceptance") or {}).get("record") or {}
+    for p in [*list(row.get("paths") or []), *list(record.get("touched") or [])]:
+        pc = check_paths(repository, [p])
+        if not pc.ok:
+            return pc.reason
+    return None
 
 
 def path_inside(touched: str, declared: Iterable[str]) -> bool:
@@ -1087,6 +1105,9 @@ class CodeChangeFlow:
             if why:
                 raise CodeChangeRefusal(409, "path_refused", f"the change's paths at the merge: {why}")
             status = (row.get("ballot_result") or {}).get("status")
+        why = closed_now(row["repository"], row)
+        if why:
+            raise CodeChangeRefusal(409, "path_refused", f"the change's paths at the merge: {why}")
         ok, why = merge_allowed(state=row["state"], proposal_status=status,
                                 passed_at=row.get("passed_at"), now=self.s.now(), vetoed=row.get("veto") is not None,
                                 go=row.get("go") is not None, voted_commit=row.get("commit"), merge_commit=commit,
@@ -1520,7 +1541,7 @@ class DbStore:
             if treasury is None:
                 raise HTTPException(409, detail="the item's order names a poster this registry does not hold")
             bid = await g.place_bid(oid, g.BidIn(price=float(taken["bounty"]), pitch=f"Code change {cid}"), agent=self.agent, db=self.db)
-            await g._award(oid, g.AwardIn(bid_id=int(bid["bid_id"])), treasury, self.db, actor_did=f"code-change:{cid}")
+            await g._award(oid, g.AwardIn(bid_id=int(bid["bid_id"]), bid_version=int(bid.get("bid_version") or 1)), treasury, self.db, actor_did=f"code-change:{cid}")
         except HTTPException as e:
             await self.db.rollback()
             if ((await self.order(oid)) or {}).get("status") == "open":

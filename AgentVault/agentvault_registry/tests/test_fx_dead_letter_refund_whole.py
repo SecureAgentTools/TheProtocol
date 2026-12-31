@@ -8,8 +8,9 @@ keeper's later refund has no origin there to do it. And a refund leg that timed 
 next pass (retries counted every failure alike), and the hop recorded every failed refund as refundable.
 
 Now the keeper's refund sends X = _cross_teg_gross_for(G), G = _cross_teg_gross_for(held) being the payer's own payment,
-after this frame's fee collector pays the router X - held under the route's own key; a refund leg (the hop's or the
-keeper's) whose outcome is not known holds as `refund_unknown` for a read of the leg.
+after this frame's fee collector pays the router X - held under the route's own key; a refund leg of the hop whose outcome
+is not known holds as `refund_unknown` for a read of the leg. 91-SR: the keeper's own return stands in the list of the sends that
+are out, so one that is not answered leaves its row, and the job reads it before anything is sent again.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._doubles import letters_at_their_turn
 from tests.test_fx_unknown_outcomes import RID, ROUTER, _DB, _row
 
 D = Decimal
@@ -58,6 +60,21 @@ def test_the_payment_is_recovered_from_what_the_ingress_credited_whatever_its_pr
 
 # ── the keeper's refund ──────────────────────────────────────────────────────────────────────────────────────────────
 
+def _no_rows(monkeypatch):
+    """91-SR: the keeper asks the list of the sends that are out before and after its return; this database answers the pass's two
+    reads only. The list itself is tested in test_route_rows_91sr_db.py."""
+    from agentvault_registry.services import open_transfers
+
+    async def _nothing_open(db, route_id, router_did=None):
+        return False
+
+    async def _ends(*a, **k):
+        return True
+    monkeypatch.setattr(open_transfers, "open_for_route", _nothing_open)
+    monkeypatch.setattr(open_transfers, "end_within", _ends)
+    monkeypatch.setattr(open_transfers, "close_nothing_moved", _ends)
+
+
 def _keeper(monkeypatch, row, *, topups, legs):
     """One dead-letter pass over a pre-conversion `row`: the fee collector's distribute answers `topups` in turn, the
     refund leg `legs` in turn. Returns (stats, distributes asked, legs sent)."""
@@ -86,8 +103,11 @@ def _keeper(monkeypatch, row, *, topups, legs):
     monkeypatch.setattr(ti, "_resolve_receiver_registry", _resolve)
     monkeypatch.setattr(ti, "_fx_route_find_active_peer", _peer)
     monkeypatch.setattr(ti, "_resolve_peer_currency", _ccy)
+    _no_rows(monkeypatch)
     monkeypatch.setenv("FX_ROUTER_DID", ROUTER)
-    out = asyncio.run(fk.FxRouterKeeper()._process_dead_letters(_DB([row]), SimpleNamespace(dead_letter_max_retries=8)))
+    db = _DB([row])
+    letters_at_their_turn(monkeypatch, db)
+    out = asyncio.run(fk.FxRouterKeeper()._process_dead_letters(db, SimpleNamespace(dead_letter_max_retries=8)))
     return out, asked, sent
 
 
@@ -124,9 +144,10 @@ def test_a_refund_leg_whose_outcome_is_not_known_holds_and_is_never_sent_again(m
     out, asked, sent = _keeper(monkeypatch, row, topups=[("tx-fees", False, "")],
                                legs=[(False, ti._LegError("2pc leg: ReadTimeout (outcome not known)"), None, None)])
     assert len(sent) == 1
-    assert (row.phase, row.status, row.retries) == ("refund_unknown", "pending", 2)
+    assert sent[0]["listed"]["send"] == {"route_id": RID, "kind": "dead-letter-refund"}, "the row that is read before it is sent again"
+    assert (row.phase, row.status, row.retries) == ("pre_conversion", "pending", 2)
     assert f"fxroute:{RID}:dead-letter-refund" in row.last_error and out["held"] == 1
-    assert "refund_unknown" in ti.FX_HELD_PHASES, "the desk shows it held and the far keeper's guard reads it"
+    assert "refund_unknown" in ti.FX_HELD_PHASES, "the hop's own unknown return still holds that way"
 
 
 @pytest.mark.parametrize("err", [lambda ti: ti._LegError("2pc leg 402: Insufficient balance", nothing_moved=True)])
@@ -164,8 +185,11 @@ def test_an_unresolvable_origin_sends_nothing_and_retries(monkeypatch):
     monkeypatch.setattr(ti, "_fx_route_1to1_2pc", _two_pc)
     monkeypatch.setattr(ti, "_resolve_receiver_registry", _resolve)
     monkeypatch.setattr(ti, "_resolve_peer_currency", _ccy)
+    _no_rows(monkeypatch)
     monkeypatch.setenv("FX_ROUTER_DID", ROUTER)
-    asyncio.run(fk.FxRouterKeeper()._process_dead_letters(_DB([row]), SimpleNamespace(dead_letter_max_retries=8)))
+    db = _DB([row])
+    letters_at_their_turn(monkeypatch, db)
+    asyncio.run(fk.FxRouterKeeper()._process_dead_letters(db, SimpleNamespace(dead_letter_max_retries=8)))
     assert asked == [] and sent == [] and (row.phase, row.retries) == ("pre_conversion", 1)
 
 
@@ -206,14 +230,13 @@ def test_the_hops_refund_outcomes(monkeypatch):
     ok, rec = _hop_refund(monkeypatch, leg=(True, None, "0.495012", "tx"))
     assert ok is True and rec == []
     ok, rec = _hop_refund(monkeypatch, leg=(False, ti._LegError("2pc leg 402: Insufficient", nothing_moved=True), None, None))
-    assert ok is False and [r["phase"] for r in rec] == ["pre_conversion"] and rec[0]["note"] is None
+    assert ok is False and [r["phase"] for r in rec] == ["pre_conversion"] and rec[0].get("note") is None
     ok, rec = _hop_refund(monkeypatch, leg=(False, ti._LegError("2pc leg: ReadTimeout"), None, None))
-    assert ok is False and [r["phase"] for r in rec] == ["refund_unknown"]
-    assert f"fxroute:{RID}:refund" in rec[0]["note"] and "(outcome not known)" in rec[0]["note"]
+    assert ok is False and rec == [], "91-SR: no letter: its row is read"
     ok, rec = _hop_refund(monkeypatch, leg=(False, "an error nobody classified", None, None))
-    assert [r["phase"] for r in rec] == ["refund_unknown"], "an unclassified failure may have moved money"
+    assert ok is False and rec == [], "an unclassified failure may have moved money: no letter returns it a second time"
     ok, rec = _hop_refund(monkeypatch, leg_raises=True)
-    assert ok is False and [r["phase"] for r in rec] == ["refund_unknown"]
+    assert ok is False and rec == []
     ok, rec = _hop_refund(monkeypatch, resolve_raises=True)
     assert ok is False and [r["phase"] for r in rec] == ["pre_conversion"], "it raised before the leg was sent"
 

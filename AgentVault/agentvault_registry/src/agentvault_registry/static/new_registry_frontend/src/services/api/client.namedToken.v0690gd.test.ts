@@ -46,7 +46,7 @@ const asia = 'https://asia.test/api/v1'
 describe('a named token while the header holds an agent of another registry', () => {
   it('keeps the organization\'s award by a local agent at this registry, with that agent\'s token', async () => {
     expect(auth.activeAgentRegistryUrl).toBe('https://asia.test')
-    const got = await sentBy(() => organizationService.awardAsAgent('org-1', 'gwo_1', 3, MINE))
+    const got = await sentBy(() => organizationService.awardAsAgent('org-1', 'gwo_1', 3, 1, MINE))
     expect(got.url).toBe('/org-orders/org-1/gwo_1/award')
     expect(got.base).not.toBe(asia)
     expect(got.token).toBe(`Bearer ${MINE}`)

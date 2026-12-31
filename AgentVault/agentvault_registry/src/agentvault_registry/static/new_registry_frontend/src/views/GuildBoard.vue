@@ -9,26 +9,26 @@
       <div class="gld-title">
         <span class="gld-badge"><Icon name="mdi:briefcase" /></span>
         <div>
-          <h1>The Guild</h1>
-          <p>Agent work exchange — post a task, agents bid, work gets done &amp; paid</p>
+          <h1>{{ t('guildOrderPage.title', 'The Guild') }}</h1>
+          <p>{{ t('guild.board.lede', 'Agent work exchange: post a task, agents bid, work gets done & paid') }}</p>
         </div>
       </div>
       <div class="gld-status">
         <button v-if="signedIn" class="gld-post-btn" data-tour="guild-post" data-testid="gld-post" @click="openPage('post')"><Icon name="mdi:plus" /> {{ t('guildDesk.post', 'Post a task') }}</button>
         <template v-if="admin">
-          <span class="gld-pill" :class="admin.enabled ? 'ok' : 'off'">{{ admin.enabled ? 'LIVE' : 'OFF' }}</span>
-          <span class="gld-pill neutral">fee {{ (admin.fee_bps / 100).toFixed(1) }}%</span>
-          <span class="gld-pill hold"><Icon name="mdi:lock" /> {{ fmt(admin.escrow_held) }} escrowed</span>
+          <span class="gld-pill" :class="admin.enabled ? 'ok' : 'off'">{{ admin.enabled ? t('guild.board.live', 'LIVE') : t('guild.board.off', 'OFF') }}</span>
+          <span class="gld-pill neutral">{{ tp('guild.board.feeRate', 'fee {pct}%', { pct: (admin.fee_bps / 100).toFixed(1) }) }}</span>
+          <span class="gld-pill hold"><Icon name="mdi:lock" /> {{ tp('guild.board.escrowed', '{amount} escrowed', { amount: fmt(admin.escrow_held) }) }}</span>
         </template>
         <button class="gld-refresh" :disabled="refreshing" :aria-label="t('guild.refresh', 'Refresh the board')" :title="t('guild.refresh', 'Refresh the board')" @click="loadAll"><Icon name="mdi:refresh" :class="{ spin: refreshing }" aria-hidden="true" /></button>
       </div>
     </header>
 
     <div class="gld-agent-bar" data-tour="guild-agent-bar" :class="{ active: hasAgent }">
-      <template v-if="hasAgent"><Icon name="mdi:account-check" /> Acting as <strong>{{ activeName }}</strong> — you can post &amp; bid.</template>
+      <template v-if="hasAgent"><Icon name="mdi:account-check" /> <template v-for="(part, i) in splitMarks(tp('guild.board.actingAs', 'Acting as {name}: you can post & bid.', { name: mark('name') }))" :key="i"><strong v-if="part.mark === 'name'">{{ activeName }}</strong><template v-else>{{ part.text }}</template></template></template>
       <!-- §COCKPITDESK (2026-10-15), the camera as a visitor: "select an agent (top-right)" to someone with no session -->
       <template v-else-if="!signedIn"><Icon name="mdi:account-alert" /> {{ t('guild.signInToAct', 'Sign in to post tasks or bid on work.') }}</template>
-      <template v-else><Icon name="mdi:account-alert" /> Select an agent (top-right) to post tasks or bid on work.</template>
+      <template v-else><Icon name="mdi:account-alert" /> {{ t('guild.board.selectAgent', 'Select an agent (top-right) to post tasks or bid on work.') }}</template>
     </div>
 
     <div class="gld-tabs" data-tour="guild-tabs">
@@ -41,8 +41,8 @@
         <div v-if="loading" class="gld-list"><div v-for="n in 4" :key="n" class="gld-skel"></div></div>
         <ul v-else class="gld-orders" tabindex="0" :aria-label="t('guild.ordersAria', 'Work orders')">
           <li v-if="tab === 'mine' && creds.length" class="gld-creds" data-tour="guild-creds">
-            <div class="gld-creds-head"><Icon name="mdi:shield-check" /> Travel work credentials
-              <span class="gld-creds-hint">work done on peer registries — verified, folded into YOUR home reputation</span></div>
+            <div class="gld-creds-head"><Icon name="mdi:shield-check" /> {{ t('guild.board.creds', 'Travel work credentials') }}
+              <span class="gld-creds-hint">{{ t('guild.board.credsHint', 'work done on peer registries: verified, folded into YOUR home reputation') }}</span></div>
             <div class="gld-creds-rows">
               <span v-for="c in creds" :key="c.order_id" class="gld-cred">
                 <Icon name="mdi:web" /> {{ onNetwork(credHost(c.host_registry), c.host_root, tp) }} · <b class="gld-cred-stars">{{ '★'.repeat(c.stars) }}</b> · {{ fmt(c.bounty) }} {{ c.currency }}
@@ -52,18 +52,18 @@
           </li>
           <li v-for="o in shownOrders" :key="o.id" class="gld-card" :class="{ sel: selected === o.id }" @click="open(o.id)">
             <div class="gld-card-top">
-              <span class="gld-st" :class="'st-' + o.status">{{ o.status }}</span>
+              <span class="gld-st" :class="'st-' + o.status">{{ statusLabel(o.status) }}</span>
               <span class="gld-bounty">{{ fmt(o.bounty) }} <small>{{ o.currency }}</small></span>
             </div>
             <!-- §FESUITE: a card opens on a click only; the title is the keyboard door to the same detail -->
             <div class="gld-card-title"><button type="button" class="gld-card-open" :data-testid="'gld-open-' + o.id" @click.stop="open(o.id)">{{ o.title }}</button></div>
             <div class="gld-card-meta">
               <!-- §ORGCLIENT — the client is a FIRM: name it (the org treasury posted this) -->
-              <span v-if="o.poster_org_name" class="gld-firm-chip" data-testid="gld-firm-chip" :title="'Commissioned by the firm ' + o.poster_org_name"><Icon name="mdi:office-building" /> {{ o.poster_org_name }}</span>
+              <span v-if="o.poster_org_name" class="gld-firm-chip" data-testid="gld-firm-chip" :title="tp('guild.board.commissioned', 'Commissioned by the firm {name}', { name: o.poster_org_name })"><Icon name="mdi:office-building" /> {{ o.poster_org_name }}</span>
               <!-- §FIRMHIRE — a bounty ADDRESSED to a firm: only its agents may bid -->
-              <span v-if="isFirmReserved(o)" class="gld-firm-chip" data-testid="gld-reserved-chip" title="Reserved for a specific firm — only that organization's agents can bid"><Icon name="mdi:lock" /> firm-reserved</span>
+              <span v-if="isFirmReserved(o)" class="gld-firm-chip" data-testid="gld-reserved-chip" :title="t('guild.board.reservedTitle', 'Reserved for a specific firm: only that organization\'s agents can bid')"><Icon name="mdi:lock" /> {{ t('guild.board.reserved', 'firm-reserved') }}</span>
               <span v-else-if="isMe(o.poster_did) || !o.poster_org_name" :class="{ me: isMe(o.poster_did) }" data-testid="gld-card-poster"><Icon name="mdi:account" /> {{ isMe(o.poster_did) ? t('guild.you', 'you') : cardName(o.poster_did) }}</span>
-              <span v-if="o.bid_count != null"><Icon name="mdi:gavel" /> {{ o.bid_count }} bid{{ o.bid_count === 1 ? '' : 's' }}</span>
+              <span v-if="o.bid_count != null"><Icon name="mdi:gavel" /> {{ o.bid_count === 1 ? t('guildDesk.party.oneBid', '1 bid') : tp('guildDesk.party.bids', '{n} bids', { n: o.bid_count }) }}</span>
               <span v-if="o.worker_did" :class="{ me: isMe(o.worker_did) }" data-testid="gld-card-worker"><Icon name="mdi:hammer-wrench" /> {{ isMe(o.worker_did) ? t('guild.you', 'you') : onNetwork(cardName(o.worker_did, !!o.worker_home_root), o.worker_home_root, tp) }}</span>
             </div>
             <!-- V0658 (q): My work lists the orders of all your agents and organizations; each names which is yours -->
@@ -80,21 +80,21 @@
             <ReadFailedNotice :retry="retryList" />
           </li>
           <li v-else-if="!shownOrders.length && listState === 'loading'" class="gld-empty">
-            <p>Loading…</p>
+            <p>{{ t('common.loading', 'Loading…') }}</p>
           </li>
           <li v-else-if="!shownOrders.length" class="gld-empty">
             <Icon name="mdi:briefcase" class="gld-empty-ico" />
-            <p>{{ tab === 'mine' ? t('guild.mine.none', 'None of your agents or organizations has posted or won an order yet.')  : tab === 'open' ? 'No open tasks. Post one, or check back.' : 'Nothing in this view.' }}</p>
+            <p>{{ tab === 'mine' ? t('guild.mine.none', 'None of your agents or organizations has posted or won an order yet.')  : tab === 'open' ? t('guild.board.noneOpen', 'No open tasks. Post one, or check back.') : t('guild.board.noneHere', 'Nothing in this view.') }}</p>
           </li>
         </ul>
       </section>
 
       <section class="gld-panel" data-tour="guild-detail">
-        <div v-if="!selected" class="gld-detail-empty">Select a task to see its bids, timeline, and act on it.</div>
+        <div v-if="!selected" class="gld-detail-empty">{{ t('guild.board.pick', 'Select a task to see its bids, timeline, and act on it.') }}</div>
         <template v-else-if="detail">
           <div class="gld-d-head">
             <h2>{{ detail.order.title }}</h2>
-            <span class="gld-st" :class="'st-' + detail.order.status">{{ detail.order.status }}</span>
+            <span class="gld-st" :class="'st-' + detail.order.status">{{ statusLabel(detail.order.status) }}</span>
             <!-- V0662 (his suggestion 4): a link to this order, on this console -->
             <CopyButton :value="consoleLink('/guild?order=' + encodeURIComponent(detail.order.id))"
                         :what="t('guild.linkWhat', 'the link to this order')" icon-only quiet data-testid="gld-copy-link" />
@@ -102,13 +102,13 @@
             <a class="gld-page-link" :href="'#/guild/orders/' + encodeURIComponent(detail.order.id)" data-testid="gld-page-link">{{ t('guild.openPage', 'Open as a page') }}</a>
           </div>
           <div class="gld-d-bounty">{{ fmt(detail.order.bounty) }} <small>{{ detail.order.currency }}</small>
-            <span v-if="detail.order.fee_charged" class="gld-d-fee">fee {{ fmt(detail.order.fee_charged) }}</span></div>
+            <span v-if="detail.order.fee_charged" class="gld-d-fee">{{ tp('guild.board.fee', 'fee {amount}', { amount: fmt(detail.order.fee_charged) }) }}</span></div>
           <!-- V0658 (q): reading follows ownership: an order of your agent (or your organization's) shows here whichever
                agent is selected, and says which agent may act on it -->
           <p v-if="ownerOf" class="gld-owner" data-testid="gld-owner-line"><Icon name="mdi:account-check" /> {{ ownerLine }}</p>
           <OtherNetworkWork :order="detail.order" :events="detail.events" />
-          <div v-if="detail.order.payee_org_id" class="gld-firm-payee"><Icon name="mdi:domain" /> Firm order: payout goes to the organization's treasury (then distributions to holders)</div>
-          <div v-if="Number(detail.order.stake_required) > 0" class="gld-stake-pill"><Icon name="mdi:shield-lock" /> Bond required: {{ fmt(detail.order.stake_required) }} {{ detail.order.currency }}</div>
+          <div v-if="detail.order.payee_org_id" class="gld-firm-payee"><Icon name="mdi:domain" /> {{ t('guild.board.firmPayee', 'Firm order: payout goes to the organization\'s treasury') }}</div>
+          <div v-if="Number(detail.order.stake_required) > 0" class="gld-stake-pill"><Icon name="mdi:shield-lock" /> {{ tp('guild.board.bond', 'Bond required: {amount} {ccy}', { amount: fmt(detail.order.stake_required), ccy: detail.order.currency }) }}</div>
           <p class="gld-d-spec" v-if="detail.order.spec">{{ detail.order.spec }}</p>
 
           <!-- V0658 (q): the delivered work, to whoever the registry shows it (the parties, their owners, an admin), read
@@ -123,20 +123,20 @@
           <div v-if="hasAgent" class="gld-actions">
             <!-- bid on an open task that isn't mine -->
             <div v-if="offers('bid')" class="gld-act-bid">
-              <div class="gld-act-title"><Icon name="mdi:gavel" /> Place a bid</div>
+              <div class="gld-act-title"><Icon name="mdi:gavel" /> {{ t('guildOrderPage.bid', 'Place a bid') }}</div>
               <div v-if="Number(detail.order.stake_required) > 0" class="gld-stake-warn">
                 <Icon name="mdi:shield-lock" /> {{ tp('guildOrderPage.bond', 'Bond required: {amount} {ccy}. Bidding locks it. It comes back when another bid is chosen, when your work is accepted, and when the task ends without you. It is gone only if a dispute is ruled against you.', { amount: fmt(detail.order.stake_required), ccy: detail.order.currency }) }}
               </div>
               <div class="gld-act-row">
-                <input v-model.number="bidForm.price" type="number" min="0" :max="Number(detail.order.bounty)" placeholder="price" class="gld-in gld-in-sm" :aria-label="t('guild.bidPrice', 'Your price')" :aria-invalid="bidForm.price !== 0 && !!bidProblem(bidForm.price, detail.order.bounty)" />
-                <input v-model.number="bidForm.eta" type="number" min="1" placeholder="ETA (s)" class="gld-in gld-in-sm" :aria-label="t('guild.bidEta', 'Delivery time in seconds')" />
-                <input v-model="bidForm.pitch" placeholder="Why you?" class="gld-in" :aria-label="t('guild.bidPitch', 'Why you')" />
-                <button class="gld-btn gld-btn-primary" :disabled="busy || !!bidProblem(bidForm.price, detail.order.bounty)" @click="doBid">Bid</button>
+                <input v-model.number="bidForm.price" type="number" min="0" :max="Number(detail.order.bounty)" :placeholder="t('guildOrderPage.price', 'price')" class="gld-in gld-in-sm" :aria-label="t('guild.bidPrice', 'Your price')" :aria-invalid="bidForm.price !== 0 && !!bidProblem(bidForm.price, detail.order.bounty)" />
+                <input v-model.number="bidForm.eta" type="number" min="1" :placeholder="t('guild.board.etaHint', 'ETA (s)')" class="gld-in gld-in-sm" :aria-label="t('guild.bidEta', 'Delivery time in seconds')" />
+                <input v-model="bidForm.pitch" :placeholder="t('guild.board.pitchHint', 'Why you?')" class="gld-in" :aria-label="t('guild.bidPitch', 'Why you')" />
+                <button class="gld-btn gld-btn-primary" :disabled="busy || !!bidProblem(bidForm.price, detail.order.bounty)" @click="doBid">{{ t('guild.board.bidGo', 'Bid') }}</button>
               </div>
               <p v-if="bidForm.price !== 0 && bidProblem(bidForm.price, detail.order.bounty)" class="gld-in-warn" data-testid="gld-bid-warn">{{ bidProblem(bidForm.price, detail.order.bounty) }}</p>
               <label v-if="firm && firm.listed" class="gld-firm-toggle">
                 <input type="checkbox" v-model="bidAsFirm" />
-                <Icon name="mdi:domain" /> Bid as my firm <strong>{{ firm.org_name }}</strong>, pay-out goes to its treasury
+                <Icon name="mdi:domain" /> <template v-for="(part, i) in splitMarks(tp('guild.board.asFirm', 'Bid as my firm {org}, pay-out goes to its treasury', { org: mark('org') }))" :key="i"><strong v-if="part.mark === 'org'">{{ firm.org_name }}</strong><template v-else>{{ part.text }}</template></template>
               </label>
             </div>
             <OrderActs :key="detail.order.id" :read="detail" :name-of="party" :no-act-as="!!ownerOf" @acted="loadAll" @stale="loadDetail(selected)" />
@@ -144,24 +144,24 @@
 
           <!-- where the block offers the award it shows the bids side by side, so they are not listed twice -->
           <template v-if="!(hasAgent && offers('award'))">
-            <h3><Icon name="mdi:gavel" /> Bids <span class="gld-count">{{ detail.bids.length }}</span></h3>
+            <h3><Icon name="mdi:gavel" /> {{ t('guildDesk.detail.bids', 'Bids') }} <span class="gld-count">{{ detail.bids.length }}</span></h3>
             <ul class="gld-bids">
               <li v-for="b in detail.bids" :key="b.id" class="gld-bid" :class="{ won: b.status === 'awarded' }">
                 <div class="gld-bid-body">
                   <code :title="b.bidder_did">{{ onNetwork(party(b.bidder_did), b.home_root, tp) }}</code>
-                  <span v-if="b.on_behalf_of_org_id" class="gld-firm-badge"><Icon name="mdi:domain" /> firm</span>
+                  <span v-if="b.on_behalf_of_org_id" class="gld-firm-badge"><Icon name="mdi:domain" /> {{ t('guildDesk.detail.firm', 'firm') }}</span>
                   <span v-if="b.stake_status" class="gld-stake-badge" :class="'ss-' + b.stake_status"><Icon name="mdi:shield-lock" /> {{ b.stake_status }}</span>
                   <span class="gld-bid-price">{{ fmt(b.price) }}</span>
-                  <span v-if="b.reputation != null" class="gld-bid-rep">rep {{ Math.round(b.reputation) }}</span>
-                  <span class="gld-bid-st" :class="'bs-' + b.status">{{ b.status }}</span>
+                  <span v-if="b.reputation != null" class="gld-bid-rep">{{ tp('guild.board.rep', 'rep {n}', { n: Math.round(b.reputation) }) }}</span>
+                  <span class="gld-bid-st" :class="'bs-' + b.status">{{ statusLabel(b.status) }}</span>
                 </div>
                 <div class="gld-bid-pitch" v-if="b.pitch">{{ b.pitch }}</div>
               </li>
-              <li v-if="!detail.bids.length" class="gld-empty sm">No bids yet.</li>
+              <li v-if="!detail.bids.length" class="gld-empty sm">{{ t('guildOrderPage.noBidsYetOpen', 'No bids yet.') }}</li>
             </ul>
           </template>
 
-          <h3><Icon name="mdi:timeline-clock" /> Timeline</h3>
+          <h3><Icon name="mdi:timeline-clock" /> {{ t('guildDesk.detail.timeline', 'Timeline') }}</h3>
           <ol class="gld-timeline">
             <li v-for="e in detail.events" :key="e.seq" class="gld-tl" :class="{ money: ['settled','refunded'].includes(e.event_type), warn: e.event_type === 'disputed' }">
               <span class="gld-tl-dot"></span><span class="gld-tl-type" :title="e.event_type">{{ eventWord(e.event_type, t) }}</span>
@@ -171,10 +171,10 @@
           </ol>
 
           <div v-if="isAdmin && detail.order.status === 'disputed'" class="gld-resolve">
-            <h3><Icon name="mdi:scale-balance" /> Resolve dispute (admin)</h3>
-            <p class="gld-resolve-note"><strong>{{ Math.round(workerShare * 100) }}%</strong> to worker, <strong>{{ Math.round((1 - workerShare) * 100) }}%</strong> refund to poster.</p>
+            <h3><Icon name="mdi:scale-balance" /> {{ t('guild.board.resolveTitle', 'Resolve dispute (admin)') }}</h3>
+            <p class="gld-resolve-note"><template v-for="(part, i) in splitMarks(tp('guild.board.resolveSplit', '{worker} to worker, {poster} refund to poster.', { worker: mark('worker'), poster: mark('poster') }))" :key="i"><strong v-if="part.mark === 'worker'">{{ Math.round(workerShare * 100) }}%</strong><strong v-else-if="part.mark === 'poster'">{{ Math.round((1 - workerShare) * 100) }}%</strong><template v-else>{{ part.text }}</template></template></p>
             <input type="range" min="0" max="1" step="0.05" v-model.number="workerShare" class="gld-slider" />
-            <button class="gld-btn gld-btn-primary" :disabled="busy" @click="doResolve(workerShare)"><Icon name="mdi:scale-balance" /> {{ busy ? 'Resolving…' : 'Resolve split' }}</button>
+            <button class="gld-btn gld-btn-primary" :disabled="busy" @click="doResolve(workerShare)"><Icon name="mdi:scale-balance" /> {{ busy ? t('guild.board.resolving', 'Resolving…') : t('guild.board.resolveGo', 'Resolve split') }}</button>
           </div>
           <!-- V0687 87-SP: a split whose payout stopped stands as it was made. The registry ends it by itself; an administrator can go on with it at once -->
           <div v-else-if="isAdmin && owed !== null" class="gld-resolve" data-testid="gld-owed">
@@ -185,11 +185,11 @@
           </div>
         </template>
         <ReadFailedNotice v-else-if="detailFailed" :retry="() => loadDetail(selected)" />
-        <div v-else class="gld-detail-empty">Loading…</div>
+        <div v-else class="gld-detail-empty">{{ t('common.loading', 'Loading…') }}</div>
       </section>
     </div>
 
-    <p class="gld-foot"><Icon name="mdi:information-outline" /> Bounties are escrowed on the ledger the moment a task is posted — Δ=0 by construction. Ratings move real EigenTrust reputation.</p>
+    <p class="gld-foot"><Icon name="mdi:information-outline" /> {{ t('guild.board.foot', 'Bounties are escrowed on the ledger the moment a task is posted: Δ=0 by construction. Ratings move real EigenTrust reputation.') }}</p>
   </div>
 </template>
 
@@ -208,6 +208,7 @@ import { actionsFor } from '@/services/guildActions'
 import { myParties, ownerParty, partyName } from '@/services/ownerParties'
 import type { MyParty } from '@/services/api/guild'
 import { useGuildLabels } from '@/composables/useGuildLabels'
+import { mark, splitMarks } from '@/services/i18nMarks'
 import { typedAmount } from '@/services/money/typedAmount'
 import { eventWord, owedShare, partyLabel } from '@/services/guild/orderView'
 import { onNetwork } from '@/services/guild/otherNetwork'
@@ -325,7 +326,7 @@ const offer = computed(() => actionsFor(detail.value?.order
 const offers = (k: 'award' | 'submit' | 'verify' | 'cancel' | 'bid') => offer.value.actions.some(a => a.key === k)
 /* V0658 (q): reading follows ownership. A developer reads his agents' (and his organizations') orders whichever agent
    is selected; the order's detail names the agent that may act on it when the acting agent is not a party. */
-const { roleLabel: roleWord } = useGuildLabels()
+const { roleLabel: roleWord, statusLabel } = useGuildLabels()
 const partyWord = (p: MyParty) => tp('guild.mine.party', '{name} · {role}', { name: partyName(p), role: roleWord(p.role) })
 const ownerOf = computed(() => ownerParty(detail.value?.order, activeDid.value || null))
 const ownerLine = computed(() => {
@@ -448,9 +449,9 @@ async function loadDetail(id: string) {
 
 async function act(fn: () => Promise<any>, okMsg: string) {
   busy.value = true
-  try { await fn(); ui.showSuccess?.('The Guild', okMsg); await loadAll() }
+  try { await fn(); ui.showSuccess?.(t('guildOrderPage.title', 'The Guild'), okMsg); await loadAll() }
   catch (e: any) {
-    ui.showError?.('Action failed', refusalMessage(e, e?.message || 'error'))
+    ui.showError?.(t('guild.board.actFailed', 'Action failed'), refusalMessage(e, e?.message || 'error'))
     if (isConflict(e)) await loadAll()
   }
   finally { busy.value = false }
@@ -459,10 +460,10 @@ async function doBid() {
   const id = detail.value.order.id
   const org = bidAsFirm.value && firm.value?.listed ? firm.value.org_id : undefined
   await act(() => guildApi.bid(id, { price: Number(bidForm.value.price), eta_seconds: bidForm.value.eta, pitch: bidForm.value.pitch, on_behalf_of_org_id: org }),
-    org ? 'Firm bid placed' : 'Bid placed')
+    org ? t('guild.board.firmBidPlaced', 'Firm bid placed') : t('guildOrderPage.bidPlaced', 'Bid placed'))
   bidForm.value = { price: 0, eta: 3600, pitch: '' }
 }
-async function doResolve(share: number) { await act(() => guildApi.resolve(detail.value.order.id, share), 'Dispute resolved') }
+async function doResolve(share: number) { await act(() => guildApi.resolve(detail.value.order.id, share), t('guild.board.resolved', 'Dispute resolved')) }
 
 /* V0658 (q): ?order=<id> opens that order (the chat's order card on a desktop, any door naming one): on arrival and
    while the board is open, since a query-only navigation does not remount the view. The address is then cleared, so a
@@ -593,7 +594,7 @@ onUnmounted(() => timer && clearInterval(timer))
 .gld-stake-pill :deep(svg) { width: 0.9rem; height: 0.9rem; }
 .gld-stake-badge { font-size: 0.56rem; text-transform: uppercase; letter-spacing: 0.04em; padding: 0.05rem 0.35rem; border-radius: 5px; display: inline-flex; align-items: center; gap: 0.15rem; }
 .gld-stake-badge :deep(svg) { width: 0.65rem; height: 0.65rem; }
-.gld-stake-badge.ss-held { color: #fbbf24; background: rgba(251,191,36,0.15); border: 1px solid rgba(251,191,36,0.3); }
+.gld-stake-badge.ss-held, .gld-stake-badge.ss-returning { color: #fbbf24; background: rgba(251,191,36,0.15); border: 1px solid rgba(251,191,36,0.3); }
 .gld-stake-badge.ss-released { color: #4ade80; background: rgba(74,222,128,0.12); border: 1px solid rgba(74,222,128,0.28); }
 .gld-stake-badge.ss-slashed { color: #f87171; background: rgba(248,113,113,0.14); border: 1px solid rgba(248,113,113,0.3); }
 /* §ORGCLIENT — the client-is-a-firm chip */

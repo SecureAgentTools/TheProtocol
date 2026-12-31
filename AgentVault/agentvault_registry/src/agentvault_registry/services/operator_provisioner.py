@@ -557,6 +557,8 @@ def generate_agent_conf(operator_name: str, output_dir: str) -> None:
     """
     Generate a SPIRE agent.conf template for the operator bundle.
     Uses x509pop attestor with the generated attestation cert.
+    91-PA: with rebootstrap_mode "auto" an agent whose own copy of the authorities has ended reads trust-bundle.crt again
+    and signs in from it. Never beside insecure_bootstrap (a network's own agent file): SPIRE refuses to start with both.
     """
     logger.info(f"[provision:{operator_name}] Generating agent.conf")
 
@@ -574,6 +576,7 @@ def generate_agent_conf(operator_name: str, output_dir: str) -> None:
   socket_path = "/opt/spire/sockets/agent.sock"
   trust_bundle_path = "/opt/spire/conf/trust-bundle.crt"
   trust_domain = "{_td}"
+  rebootstrap_mode = "auto"
 }}
 
 plugins {{

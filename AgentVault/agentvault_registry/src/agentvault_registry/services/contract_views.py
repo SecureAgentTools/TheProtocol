@@ -70,9 +70,12 @@ def checked_block(alias: str) -> str:
 
 _REPLICA_COLUMNS = ("r.cid, r.home_registry, r.client_did, r.provider_did, r.title, r.currency, r.total_amount, r.status, r.stale,"
                     " r.created_at, r.updated_at, r.payload->'released_milestones' AS released_milestones")
-_PART_KEYS = ("seq", "title", "amount", "status", "due_at", "submitted_at", "released_at", "on_hold", "pr_url", "delivery", "again_until")
+_PART_KEYS = ("seq", "title", "amount", "status", "due_at", "submitted_at", "released_at", "on_hold", "pr_url", "delivery", "again_until",
+              "again_by")
 # what a step of the record says of itself to the other side: its words, its part and its sums. Ledger references and the like stay at home
-_STEP_KEYS = ("reason", "seq", "phase", "refused", "provider_pct", "provider_amt", "client_amt", "refunded", "amount", "deadline", "delivery")
+_STEP_KEYS = ("reason", "seq", "phase", "refused", "provider_pct", "provider_amt", "client_amt", "refunded", "amount", "deadline", "delivery",
+              "number", "by", "to_worker", "to_payer", "given_back",       # V0691 91-CH2: the ways out and a split
+              "kind", "until", "proposal")                                  # 91-CH3: what was proposed, and a signed date
 _STEPS = 30
 
 # how long before its date a part asks its provider to hand it in
@@ -116,13 +119,18 @@ def overdue(c: Mapping[str, Any], now: Optional[dt.datetime] = None) -> bool:
 
 
 def ended_as(st: str, record: Sequence[Mapping[str, Any]]) -> Optional[str]:
-    """How an ended contract ended: paid, decided (a ruling or an administrator's split), cancelled, withdrawn (by the client, before
-    an accept), refused, expired; None while it has not ended, or when the record does not say. `record` holds its events."""
+    """How an ended contract ended: paid, decided (a ruling or an administrator's split), both (a split both signed), given_back,
+    cancelled, withdrawn (by the client, before an accept), refused, expired; None while it has not ended, or when the record does not
+    say. `record` holds its events."""
     if st == "expired":
         return "expired"
     if st not in ENDED:
         return None
     kinds = {e["event_type"] for e in record}
+    if "split_signed" in kinds:       # V0691 91-CH2: both sides signed how it is divided
+        return "both"
+    if any(e["event_type"] == "cancelled" and (e.get("given_back") or (_obj(e.get("payload")) or {}).get("given_back")) for e in record):
+        return "given_back"
     if kinds & {"resolving", "resolved"}:
         return "decided"
     if "refused" in kinds:
@@ -130,7 +138,9 @@ def ended_as(st: str, record: Sequence[Mapping[str, Any]]) -> Optional[str]:
     if st == "completed":
         return "paid"
     if st == "cancelled":
-        return "withdrawn" if any(e["event_type"] == "cancelled" and e["phase"] == "offer" for e in record) else "cancelled"
+        # a row of the record names the phase, a step as a read shows it keeps it in its payload
+        return "withdrawn" if any(e["event_type"] == "cancelled" and (e.get("phase") or (_obj(e.get("payload")) or {}).get("phase")) == "offer"
+                                  for e in record) else "cancelled"
     return None
 
 
@@ -140,7 +150,7 @@ async def parts_of(db: Any, ids: Sequence[str]) -> Dict[str, List[Dict[str, Any]
         return out
     rows = (await db.execute(text(
         f"SELECT m.contract_id, m.seq, m.title, m.amount, m.status, m.due_at, m.submitted_at, m.released_at, {ON_HOLD} AS on_hold, "
-        "m.delivery_no AS delivery, m.again_until, "      # 90-HA
+        "m.delivery_no AS delivery, m.again_until, m.again_by, "      # 90-HA, 91-CH
         "m.deliverable->>'pr_url' AS pr_url "
         "FROM contract_milestones m WHERE m.contract_id = ANY(:ids) ORDER BY m.contract_id, m.seq"), {"ids": list(ids)})).mappings().all()
     for r in rows:
@@ -154,8 +164,9 @@ async def _records_of(db: Any, ids: Sequence[str]) -> Dict[str, List[Mapping[str
     if not ids:
         return out
     rows = (await db.execute(text(
-        "SELECT contract_id, event_type, payload ->> 'phase' AS phase FROM contract_events WHERE contract_id = ANY(:ids) "
-        "AND event_type IN ('refused', 'cancelled', 'resolving', 'resolved')"), {"ids": list(ids)})).mappings().all()
+        "SELECT contract_id, event_type, payload ->> 'phase' AS phase, payload ->> 'given_back' AS given_back FROM contract_events "
+        "WHERE contract_id = ANY(:ids) AND event_type IN ('refused', 'cancelled', 'resolving', 'resolved', 'split_signed')"),
+        {"ids": list(ids)})).mappings().all()
     for r in rows:
         out[r["contract_id"]].append(r)
     return out
@@ -186,13 +197,23 @@ def _object(v: Any) -> Optional[dict]:
 
 
 def _fitted(view: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Within AGREED_MAX_BYTES: first the older steps of the record go, then the deliveries stay at home (their link goes), then the terms;
-    None when even that is too much."""
+    """Within AGREED_MAX_BYTES: first what answered proposals listed goes, then the older steps of the record, then the deliveries stay at
+    home (their link goes), then the terms; None when even that is too much."""
     def size() -> int:
         return len(json.dumps(view))
     if size() <= AGREED_MAX_BYTES:
         return view
+    for one in view.get("proposals") or []:     # V0691 91-CH3: what an answered proposal listed is history; the open one is what gets signed
+        terms = one.get("terms")
+        if one.get("answer") is not None and isinstance(terms, dict) and "parts" in terms:
+            one["terms"] = {**{k: v for k, v in terms.items() if k not in ("parts", "from")}, "parts_at_home": True}
+    if size() <= AGREED_MAX_BYTES:
+        return view
     view["events"] = view["events"][-5:]
+    if size() <= AGREED_MAX_BYTES:
+        return view
+    from . import contract_test_read as tests
+    tests.without_verdicts(view["parts"])      # V0691 91-CH: before the deliveries, which a provider reads more often
     if size() <= AGREED_MAX_BYTES:
         return view
     for p in view["parts"]:
@@ -202,6 +223,9 @@ def _fitted(view: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         view["terms"], view["terms_at_home"] = None, True
         for p in view["parts"]:
             p["terms"] = None
+    if size() > AGREED_MAX_BYTES:       # V0691 91-CH: the words of the rounds last: the provider elsewhere reads them here only
+        for p in view["parts"]:
+            p.pop("changes", None)
     return view if size() <= AGREED_MAX_BYTES else None
 
 
@@ -213,10 +237,17 @@ async def agreed_of(db: Any, cid: str) -> Optional[Dict[str, Any]]:
     c = dict(c)
     parts = [dict(p) for p in (await db.execute(text(
         f"SELECT m.seq, m.title, m.terms, m.amount, m.status, m.deliverable, m.due_at, m.submitted_at, m.released_at, {ON_HOLD} AS on_hold, "
-        "m.delivery_no, m.again_until "
+        "m.delivery_no, m.again_until, m.again_by, m.round_no "
         "FROM contract_milestones m WHERE m.contract_id = :c ORDER BY m.seq"), {"c": cid})).mappings().all()]
+    from . import work_steps     # V0691 91-CH: the rounds of changes travel with the part, words included
+    rounds = await work_steps.rounds(db, work_steps.PART, cid)
     money = await money_of(db, cid)
     record = (await _records_of(db, [cid]))[cid]
+    # V0691 91-CH: each part carries its agreed test, which its provider elsewhere reads here; nothing of it travels for a draft
+    from . import contract_test_read as tests
+    never_sent = c["status"] == "draft" or (c["status"] == "cancelled" and (await db.execute(
+        text("SELECT 1 FROM contracts c WHERE c.id = :c AND " + DELETED_DRAFT), {"c": cid})).first() is not None)
+    with_tests = not never_sent and await tests.on_any_part(db, cid)
     steps = []
     for e in (await db.execute(text("SELECT seq, event_type, actor_did, payload, created_at FROM contract_events WHERE contract_id = :c "
                                     "ORDER BY seq DESC LIMIT :n"), {"c": cid, "n": _STEPS})).mappings().all():
@@ -230,19 +261,27 @@ async def agreed_of(db: Any, cid: str) -> Optional[Dict[str, Any]]:
     out_parts = []
     for p in parts:
         delivery = _obj(p["deliverable"])
-        out_parts.append({"seq": int(p["seq"]), "title": p["title"], "terms": _object(p["terms"]), "amount": _plain(p["amount"]), "status": p["status"],
+        test = await tests.for_the_copy(db, cid, int(p["seq"])) if with_tests else {}
+        out_parts.append({**test, "seq": int(p["seq"]), "title": p["title"], "terms": _object(p["terms"]), "amount": _plain(p["amount"]), "status": p["status"],
                           "deliverable": delivery, "due_at": _iso(p["due_at"]), "submitted_at": _iso(p["submitted_at"]),
                           "released_at": _iso(p["released_at"]), "on_hold": bool(p["on_hold"]),
                           # 90-HA: the number of the delivery that stands and until when another is taken; a copy without them is of an
                           # earlier release's home, which takes none
                           **({"delivery": int(p["delivery_no"] or 1), "again_until": _iso(p["again_until"])
                               if hand_again.is_open(p["again_until"]) else None} if p["submitted_at"] is not None else {}),
+                          **({"again_by": p["again_by"]} if p["again_by"] and hand_again.is_open(p["again_until"]) else {}),
+                          **({"round_no": int(p["round_no"]), "changes": [r for r in rounds if r["part"] == int(p["seq"])]}
+                             if p["round_no"] else {}),
                           "pr_url": delivery.get("pr_url") if isinstance(delivery, dict) else None})
-    return _fitted({"contract_type": c.get("contract_type"), "terms": _object(c.get("terms")), "deadline": _iso(c.get("deadline")),
+    from . import contract_ways, work_ways     # V0691 91-CH2: what waits for a signature and what each side can do
+    ways = await contract_ways.read(db, c, steps=work_ways.FROM_HOME)
+    return _fitted({**ways, "contract_type": c.get("contract_type"), "terms": _object(c.get("terms")), "deadline": _iso(c.get("deadline")),
                     "offer_expires_at": _iso(c.get("offer_expires_at")), "paid": money["paid"], "held": money["held"],
                     "turn": turn(c, parts), "ended_as": ended_as(st, record),
                     "ended_at": _iso(c.get("completed_at") or c.get("cancelled_at") or c.get("updated_at")) if st in ENDED else None,
-                    "parts": out_parts, "events": steps[::-1]})
+                    "parts": out_parts, "events": steps[::-1],
+                    # V0691 91-CH: says that a part without a test has none, so the other registry can tell it from a copy that carries no test
+                    **({"carries_tests": True} if not never_sent else {})})
 
 
 # The one form a block from another registry may have. The lists cast its sums, dates and numbers in SQL, so one value of another form would
@@ -311,7 +350,8 @@ def _part(p: Any) -> bool:
     return (isinstance(p, dict) and _number(p.get("seq")) and isinstance(p.get("status"), str) and p.get("amount") is not None
             and _money(p.get("amount")) and all(_date(p.get(k)) for k in ("due_at", "submitted_at", "released_at", "again_until"))
             and (p.get("delivery") is None or _number(p.get("delivery")))
-            and _words(p.get("title")) and _words(p.get("pr_url")) and _map(p.get("terms")))
+            and _words(p.get("title")) and _words(p.get("pr_url")) and _map(p.get("terms"))
+            and _map(p.get("test")) and _map(p.get("quantum_test")))
 
 
 def _step(e: Any) -> bool:
@@ -329,6 +369,8 @@ def well_formed(view: Any) -> bool:
     return (_map(view.get("terms")) and all(_money(view.get(k)) for k in ("paid", "held"))
             and all(_date(view.get(k)) for k in ("deadline", "offer_expires_at", "ended_at"))
             and all(_words(view.get(k)) for k in ("contract_type", "turn", "ended_as"))
+            and _map(view.get("ways")) and isinstance(view.get("proposals", []), list)
+            and all(isinstance(p, dict) for p in view.get("proposals", []))
             and all(_part(p) for p in parts) and all(_step(e) for e in steps))
 
 
@@ -338,7 +380,8 @@ def detail_of_replica(view: Any) -> Dict[str, Any]:
     view = _obj(view)
     if not isinstance(view, dict) or not isinstance(view.get("parts"), list):
         return {}
-    return {"milestones": view["parts"], "events": view.get("events") or []}
+    return {"milestones": view["parts"], "events": view.get("events") or [],
+            **{k: view[k] for k in ("proposals", "ways") if k in view}}      # V0691 91-CH2
 
 
 def of_replica(d: Mapping[str, Any], view: Any, now: Optional[dt.datetime] = None) -> Dict[str, Any]:

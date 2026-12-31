@@ -30,6 +30,7 @@ from agentvault_registry import models
 from agentvault_registry.background_tasks import leader
 from agentvault_registry.routers import guild as G
 from tests._sqlite_db import sqlite_db
+from tests._doubles import no_open_transfers
 
 sqlite3.register_adapter(Decimal, str)
 REAL_POST_ORDER = G._post_order          # the Guild's own post, before the rig stubs it (the escrow's refusals are read through it)
@@ -94,6 +95,7 @@ def _agent(did=COMMISSIONER, org=ORG):
 @pytest.fixture
 def rig(monkeypatch):
     """The workflow engine over SQLite, the door's real commission_post, and every outside effect of the door recorded or stubbed."""
+    no_open_transfers(monkeypatch)      # 91-SI: no database behind the deposit's row, which the door takes before it asks
     from agentvault_registry.routers import organizations
     from agentvault_registry.routers import org_commission as oc
     from agentvault_registry.services import admin_audit, escrow, org_treasury, organization_service, workflow_live_card
@@ -315,6 +317,7 @@ async def test_a_refusal_from_the_escrows_answer_parks_the_step_and_keeps_its_id
     monkeypatch.setattr(G, "_post_order", REAL_POST_ORDER)
     monkeypatch.setattr(G, "_is_org_treasury", _treasury)
     monkeypatch.setattr(jurisdiction, "check_jurisdiction", _nothing)
+    no_open_transfers(monkeypatch)      # 91-SI: no database behind the deposit's row
     monkeypatch.setattr(G.guild_escrow, "escrow_deposit", _deposit)
     v = await _make(rig)
     out = await rig.W.advance(rig.db, _agent(), v["id"])
@@ -758,3 +761,48 @@ async def test_wf2_the_wake_runs_only_while_organizations_workflows_are_on(monke
     W.wake_for_order(None)
     await asyncio.gather(*list(W._WAKES))
     assert ran == ["gwo_on"]
+
+
+async def test_91mt_a_colleague_with_the_grant_neither_posts_again_nor_skips_the_commissioners_step(rig):
+    """91-MT: on an organization's run only its commissioner acts on a step that waits for an act
+    (services/workflows._acting_on): a colleague holding the same grant is refused for who it is (403, ONLY_COMMISSIONER), and
+    the step's row, the run and the posts read as before; the commissioner's own post-again then goes through, so the step
+    was one an act could move."""
+    W = rig.W
+    v = await _make(rig)
+    await W.advance(rig.db, _agent(), v["id"])                                 # the commissioner starts it: build is posted
+    await rig.db.execute(text("UPDATE guild_work_orders SET status='cancelled' WHERE id='gwo_wf1'"))
+    await rig.db.commit()                                                      # build's order ended: it waits for an act
+    step0, posted0 = await _step(rig, v["id"], "build"), len(rig.posted)
+    run0 = dict((await rig.db.execute(text("SELECT status, commissioner_did FROM agent_workflows WHERE id=:w"),
+                                      {"w": v["id"]})).mappings().first())
+    for act in (W.post_again, W.skip):
+        with pytest.raises(HTTPException) as e:
+            await act(rig.db, _agent(COLLEAGUE), v["id"], "build")
+        assert e.value.status_code == 403 and e.value.detail == W.ONLY_COMMISSIONER.format(who=COMMISSIONER), (act, e.value.detail)
+        assert await _step(rig, v["id"], "build") == step0 and len(rig.posted) == posted0, act
+        assert dict((await rig.db.execute(text("SELECT status, commissioner_did FROM agent_workflows WHERE id=:w"),
+                                          {"w": v["id"]})).mappings().first()) == run0, act
+    out = await W.post_again(rig.db, _agent(), v["id"], "build")
+    assert out["acted"] == {"step": "build", "act": "post_again"} and len(rig.posted) == posted0 + 1
+
+
+async def test_91mt_a_room_the_commissioner_does_not_take_part_in_makes_no_workflow(rig, monkeypatch):
+    """91-MT: createWorkflow's room right, at the create (services/workflows._may_make_org_workflow): the Guild's room check
+    refuses an organization's agent a room it does not take part in, 422 with room_id's words, and no workflow is written.
+    The control: the same body naming a room it takes part in is made."""
+    said = "the poster's agent does not take part in this room"
+
+    async def _not_in(db, room, agent):
+        return said if room == ROOM else None
+    monkeypatch.setattr(G, "_room_refusal", _not_in)
+
+    async def count():
+        return (await rig.db.execute(text("SELECT count(*) FROM agent_workflows"))).scalar()
+    before = await count()
+    with pytest.raises(HTTPException) as e:
+        await _make(rig, room_id=ROOM)
+    assert e.value.status_code == 422 and e.value.detail == f"room_id: {said}"
+    assert await count() == before
+    v = await _make(rig, room_id="22222222-2222-3333-4444-555555555555")
+    assert v["id"] and await count() == before + 1

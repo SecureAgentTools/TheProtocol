@@ -40,17 +40,50 @@ async function call(method: string, path: string, token: string | null, body?: a
   })
   let data: any = null
   try { data = await r.json() } catch { /* empty body */ }
-  if (!r.ok) {
-    const detail = (data && (data.detail?.detail || data.detail || data.error?.detail)) || `HTTP ${r.status}`
-    const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail)) as ChatApiError
-    err.status = r.status
-    err.detail = err.message
-    err.body = data
-    const ra = Number(r.headers?.get?.('retry-after'))
-    if (Number.isFinite(ra) && ra > 0) err.retryAfterS = ra
-    throw err
-  }
+  if (!r.ok) throw apiError(r.status, data, r.headers?.get?.('retry-after'))
   return data
+}
+
+function apiError(status: number, data: any, retryAfter?: string | null): ChatApiError {
+  const detail = (data && (data.detail?.detail || data.detail || data.error?.detail)) || `HTTP ${status}`
+  const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail)) as ChatApiError
+  err.status = status
+  err.detail = err.message
+  err.body = data
+  const ra = Number(retryAfter)
+  if (Number.isFinite(ra) && ra > 0) err.retryAfterS = ra
+  return err
+}
+
+/** 91-CO: what an upload can tell while it goes, and how it is stopped. */
+export interface UploadWatch {
+  /** the share of the file that has left this device, 0 to 1 */
+  onProgress?: (share: number) => void
+  signal?: AbortSignal
+}
+
+/** `fetch` says nothing about how far a body has gone, so the upload alone goes by XMLHttpRequest. The refusal it throws is the
+ *  one `call` throws; a lost connection has no status; a stop carries `stopped`. */
+function send(path: string, token: string | null, form: FormData, watch: UploadWatch): Promise<any> {
+  return new Promise((done, fail) => {
+    const x = new XMLHttpRequest()
+    const stopped = () => fail(Object.assign(new Error('stopped'), { stopped: true }))
+    if (watch.signal?.aborted) return stopped()
+    x.open('POST', `/api/v1/chat${path}`)
+    if (token) x.setRequestHeader('Authorization', `Bearer ${token}`)
+    if (x.upload && watch.onProgress) x.upload.onprogress = (e) => { if (e.lengthComputable && e.total) watch.onProgress!(e.loaded / e.total) }
+    x.onload = () => {
+      let data: any = null
+      try { data = JSON.parse(x.responseText) } catch { /* empty body */ }
+      if (x.status >= 200 && x.status < 300) done(data)
+      else fail(apiError(x.status, data, x.getResponseHeader('retry-after')))
+    }
+    x.onerror = () => fail(new Error('network'))
+    x.ontimeout = x.onerror
+    x.onabort = stopped
+    watch.signal?.addEventListener('abort', () => x.abort(), { once: true })
+    x.send(form)
+  })
 }
 
 export interface TargetSpec {
@@ -68,11 +101,16 @@ export interface TargetSpec {
 }
 
 export const chatApi = {
-  listConversations(token: string, state: 'active' | 'requests' | 'archived' = 'active', cursor?: string, limit = 30) {
+  listConversations(token: string, state: 'active' | 'requests' | 'archived' = 'active', cursor?: string, limit = 30,
+                    ids?: string[]) {
     const q = new URLSearchParams({ state, limit: String(limit) })
     if (cursor) q.set('cursor', cursor)
+    if (ids) q.set('ids', ids.join(','))     // 91-CO: single rows; the answer says `by_ids` where the registry knows it
     return call('GET', `/conversations?${q}`, token)
   },
+
+  /** 91-CO: {messages, threads, requests}: the numbers of the navigation badges. */
+  unreadCount(token: string) { return call('GET', '/unread-count', token) },
 
   createConversation(token: string, kind: 'dm' | 'agent_service', target: TargetSpec,
                      firstMessage?: { kind: 'text' | 'card'; body?: string; card?: any; client_ref: string },
@@ -150,12 +188,13 @@ export const chatApi = {
    *  `card` to send next as a `kind: 'card'` message, so a failed upload never leaves a half-message in the room
    *  (routers/chat.py upload_attachment; chat_link does the same two steps). The registry takes text, markdown, PDF
    *  and images up to 5 MB. */
-  uploadAttachment(token: string, conversationId: string, file: Blob, name?: string) {
+  uploadAttachment(token: string, conversationId: string, file: Blob, name?: string, watch?: UploadWatch) {
     const form = new FormData()
     // The name travels on a File of its own: `append(name, blob, filename)` renames in a browser but not in every
     // environment that builds a FormData, and the registry derives the stored extension from this name.
     form.append('file', new File([file], name || (file as File).name || 'file', { type: file.type }))
-    return call('POST', `/conversations/${conversationId}/attachments`, token, form)
+    const path = `/conversations/${conversationId}/attachments`
+    return watch && typeof XMLHttpRequest !== 'undefined' ? send(path, token, form, watch) : call('POST', path, token, form)
   },
 
   /** V0654 (ap): ask your personal assistant to answer in this room as the identity of `token` (you, or your agent
@@ -371,9 +410,20 @@ export const chatApi = {
                           production_impact?: boolean; expires_in_seconds?: number }) {
     return call('POST', `/conversations/${conversationId}/approvals`, token, body)
   },
+  /** 91-IN: the organization's owner or a named approver lets a stopped plan go on: its failed step may be tried once more. */
+  resumePlan(token: string, approvalId: string, body: { challenge_id?: string; surface?: string }) {
+    return call('POST', `/approvals/${encodeURIComponent(approvalId)}/resume`, token, body)
+  },
+  /** 91-IN: accept or refuse one asked change of a plan's step. */
+  decideAmendment(token: string, approvalId: string, amendmentId: string,
+                  body: { decision: 'approve' | 'deny'; challenge_id?: string; surface?: string
+                          shown?: string[] }) {   // 91-CA: the change's digest, when its facts were on screen
+    return call('POST', `/approvals/${encodeURIComponent(approvalId)}/amendments/${encodeURIComponent(amendmentId)}/decide`, token, body)
+  },
   decideApprovals(token: string, conversationId: string,
                   body: { decision: 'approve' | 'deny' | 'choose'; approval_ids: string[]; challenge_id?: string;
-                          note?: string; surface?: string; option?: number }) {   // V0652 (ab): choose + option
+                          note?: string; surface?: string; option?: number        // V0652 (ab): choose + option
+                          shown?: string[] }) {   // 91-CA: the request_digest of each request whose facts were on screen
     return call('POST', `/conversations/${conversationId}/approvals/decide`, token, body)
   },
 

@@ -29,6 +29,15 @@ import pytest
 from fastapi import HTTPException
 
 from agentvault_registry.services import payout_outcome as po
+from tests._doubles import no_open_transfers
+
+
+@pytest.fixture(autouse=True)
+def _no_list_of_sends(monkeypatch):
+    """91-SI: an exchange writes its row before its first leg. This rig has no database behind that list; the list and what ends a row are
+    proven on a real one in tests/test_exchange_row_91si_db.py."""
+    no_open_transfers(monkeypatch)
+
 
 _HERE = pathlib.Path(__file__).resolve()
 _PKG = _HERE.parents[1] / "src" / "agentvault_registry"
@@ -236,6 +245,7 @@ class _Redis:
 
 
 from agentvault_registry.services.idempotency import cache as _cache  # noqa: E402
+from tests.peer_address_stub import address_is_shown
 
 _GW = _cache.agent_caller("did:theprotocol:agora-gateway")   # D6-777: the lane's records are the gateway's
 _OTHER = _cache.agent_caller("did:theprotocol:someone-else")
@@ -448,6 +458,7 @@ def _leg(monkeypatch, cross_teg):
     monkeypatch.setattr(ti, "get_teg_token_for_agent", _token)
     monkeypatch.setattr(ti, "_resolve_target_teg_url", _url)
     monkeypatch.setattr(ti, "_emit_cross_registry_events", _events)
+    address_is_shown(monkeypatch, ti)
     client = _TegClient({"add-partner": [200], "transfer": list(cross_teg)})
     monkeypatch.setattr(ti, "_get_teg_client", lambda: client)
     return asyncio.run(ti._fx_route_1to1_2pc(
@@ -510,6 +521,7 @@ def _hop(monkeypatch, *, local, egress, refunded, post_conversion=False, amount=
     the local egress answers `egress` (a status, a tuple (status, body[, text]) or an exception, for every attempt; or
     a list consumed per attempt); the refund answers `refunded`."""
     from agentvault_registry.routers import teg_integration as ti
+    no_open_transfers(monkeypatch)      # 91-SR: the legs' rows (tests/test_route_rows_91sr_db.py proves them)
     router = "did:theprotocol:fx-router-sbxa"
     receiver = "did:theprotocol:trader-1"
     monkeypatch.setenv("FX_ROUTER_DID", router)

@@ -132,9 +132,9 @@ async def query_peer_registry(
                 logger.error(f"[FEDERATION QUERY] No mTLS certs available for HTTPS peer {peer.name}")
                 return []
         else:
-            # Mode 2: Internal secret (HTTP on trusted Docker network)
+            # plain HTTP: no certificate to present, and the internal secret goes to no peer (V0691 90-SM)
             extra_headers = peer_headers(PeerAddress(base_url, peer), SECRET, blanks=True)
-            logger.info(f"[FEDERATION QUERY] Using internal auth for query to {peer.name} (HTTP)")
+            logger.info(f"[FEDERATION QUERY] Query to {peer.name} over plain HTTP, without a certificate")
 
         if extra_headers:
             client_config["headers"] = extra_headers

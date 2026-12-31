@@ -261,4 +261,4 @@ def test_the_real_survey_runs_sealed_and_agrees_with_the_build_gate():
     assert {k["tool"] for k in v["known"]} == set(known), v["known"]
     assert v["tools"] >= 700 and len(v["surveyed"]) == v["tools"], (v["tools"], len(v["surveyed"]))
     gate = _gate_module()
-    assert {k["tool"] for k in v["peer_route"]} == set(gate.PEER_ROUTE_BASELINE), v["peer_route"]
+    assert {k["tool"] for k in v["peer_route"]} == set(gate.PEER_ROUTE_ALLOWED), v["peer_route"]

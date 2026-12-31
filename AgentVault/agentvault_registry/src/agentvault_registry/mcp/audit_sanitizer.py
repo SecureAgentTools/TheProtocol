@@ -56,6 +56,10 @@ _SENSITIVE_SUBSTRINGS = frozenset({
     "licence_key",
 })
 
+# V0691 90-SM number 13: names hidden only when they are the whole name, and only in what a call was given: `code` alone is
+# a one-time code or an invitation code there, and an error's machine code in an answer, which stays readable.
+_ARGUMENT_NAMES = frozenset({"code"})
+
 # Whitelist for keys that LOOK like they'd match SENSITIVE_SUBSTRINGS but are
 # operationally fine to log (so they don't get redacted). Currently small —
 # add entries only when a false-positive really matters.
@@ -77,6 +81,7 @@ _SECRET_SHAPES = (
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),  # a JWT
     re.compile(r"\b(?:avreg|apt|dpt|att|whsec|sk|rk)_[A-Za-z0-9_-]{16,}"),  # prefixed keys and tokens
     re.compile(r"otpauth://\S+"),
+    re.compile(r"\bavrec-[0-9a-f]{8}-[0-9a-f]{8}-[0-9a-f]{8}\b"),  # 90-KY: an account's recovery key
     re.compile(r"roomlink(?:=|%3[Dd])[A-Za-z0-9_-]{16,}"),  # V0690 90-RT: a room's link seats whoever holds it
 )
 # a secret-named JSON key in text that could not be parsed (too large, or cut by a truncation): its value
@@ -138,7 +143,7 @@ def _truncate_str(value: str) -> str:
     return value[:MAX_STR_LEN] + f"...<truncated:{len(value) - MAX_STR_LEN} more>"
 
 
-def _sanitize_value(value: Any, key: str = "") -> Any:
+def _sanitize_value(value: Any, key: str = "", exact: frozenset = frozenset()) -> Any:
     """Recursive sanitization. Public surface: sanitize_args / sanitize_result.
 
     The `key` argument carries the parent dict key for context — used to apply
@@ -146,7 +151,7 @@ def _sanitize_value(value: Any, key: str = "") -> Any:
     key is "".
     """
     # Sensitive keys are redacted regardless of the value's type.
-    if key and _is_sensitive_key(key):
+    if key and (_is_sensitive_key(key) or key.lower() in exact):
         return _redact(value)
 
     # Dict: recurse per key/value
@@ -154,7 +159,7 @@ def _sanitize_value(value: Any, key: str = "") -> Any:
         out: Dict[str, Any] = {}
         for k, v in value.items():
             try:
-                out[str(k)] = _sanitize_value(v, key=str(k))
+                out[str(k)] = _sanitize_value(v, key=str(k), exact=exact)
             except Exception:  # noqa: BLE001 — sanitizer never raises
                 out[str(k)] = "<sanitize-error>"
         return out
@@ -166,7 +171,7 @@ def _sanitize_value(value: Any, key: str = "") -> Any:
         out_list: List[Any] = []
         for item in capped:
             try:
-                out_list.append(_sanitize_value(item, key=""))
+                out_list.append(_sanitize_value(item, key="", exact=exact))
             except Exception:  # noqa: BLE001
                 out_list.append("<sanitize-error>")
         if len(items) > MAX_LIST_ITEMS:
@@ -180,7 +185,7 @@ def _sanitize_value(value: Any, key: str = "") -> Any:
     if isinstance(value, str):
         parsed = _json_container(value)
         if parsed is not None:
-            value = json.dumps(_sanitize_value(parsed, key=""), ensure_ascii=False, separators=(",", ":"),
+            value = json.dumps(_sanitize_value(parsed, key="", exact=exact), ensure_ascii=False, separators=(",", ":"),
                                default=str)
         full_len = len(value)
         screened = _redact_shapes(value[:_SCREEN_WINDOW])
@@ -204,7 +209,7 @@ def _sanitize_value(value: Any, key: str = "") -> Any:
 def sanitize_args(args: Any) -> Any:
     """Sanitize the `arguments` payload of an MCP tool call."""
     try:
-        return _sanitize_value(args, key="")
+        return _sanitize_value(args, key="", exact=_ARGUMENT_NAMES)
     except Exception:  # noqa: BLE001
         return {"_sanitize_failed": True}
 
@@ -231,6 +236,14 @@ def redact_text_shapes(value: str) -> str:
         return "<sanitize-failed>"
 
 
+def _served(details: Any) -> Any:
+    """A stored `details` screened again, its call's arguments by the arguments' rule (a row written before kept `code`)."""
+    out = _sanitize_value(details, key="")
+    if isinstance(details, dict) and isinstance(out, dict) and "args" in details:
+        out["args"] = sanitize_args(details["args"])
+    return out
+
+
 def sanitize_stored_details(details: Any) -> Any:
     """A stored MCP audit `details` (the dict, or the column's JSON text) as a read path may SERVE it.
 
@@ -244,8 +257,8 @@ def sanitize_stored_details(details: Any) -> Any:
             parsed = _json_container(details)
             if parsed is None:
                 return _redact_shapes(details)
-            return json.dumps(_sanitize_value(parsed, key=""), ensure_ascii=False, default=str)
-        return _sanitize_value(details, key="")
+            return json.dumps(_served(parsed), ensure_ascii=False, default=str)
+        return _served(details)
     except Exception:  # noqa: BLE001 — never raises; a read must not fail on its sanitizer
         return "<sanitize-failed>" if isinstance(details, str) else {"_sanitize_failed": True}
 

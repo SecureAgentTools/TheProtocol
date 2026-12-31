@@ -23,7 +23,7 @@ class _Peers:
     """What each host answers, by the host's name: (status, body), a text body, or an exception to raise."""
 
     def __init__(self):
-        self.says, self.asked = {}, []
+        self.says, self.asked, self.params = {}, [], []
 
     def client(self, site, **_kw):
         peers = self
@@ -35,7 +35,8 @@ class _Peers:
             async def __aexit__(self, *a):
                 return False
 
-            async def get(self, url, headers=None):
+            async def get(self, url, headers=None, params=None):
+                peers.params.append(params)
                 return peers.answer(url)
 
             async def post(self, url, json=None, headers=None):
@@ -125,6 +126,7 @@ async def test_one_task_of_another_registry_comes_with_its_text(peers):
     assert not {"room_id", "cross_root"} & set(order)
     assert (got["host_registry"], got["host_name"]) == (NORTH["base_url"], "North Registry")
     assert peers.asked == [f"{NORTH['base_url']}/api/v1/federation/guild/orders/{OID}"]
+    assert peers.params == [{"quote": "true"}], "90-GD: the one-task read asks for the exchange a payment would go through"
 
 
 async def test_a_registry_that_sends_no_text_shows_that_it_sent_none(peers):
@@ -177,7 +179,7 @@ async def _bid(peers_, said):
 @pytest.mark.parametrize("status,body,detail", [
     (409, {"detail": "This task is not open"}, "This task is not open"),
     (403, {"detail": {"message": "Not the worker", "code": "x"}}, "Not the worker"),
-    (502, "bad gateway", "bad gateway"),
+    (502, "bad gateway", "bad gateway. We keep asking."),     # 91-BD: it may have taken the bid; the home asks
     (422, {"detail": [{"msg": "price"}]}, '[{"msg": "price"}]')])
 async def test_a_refusal_comes_in_the_hosts_words(peers, status, body, detail):
     got = await _bid(peers, (status, body))
@@ -188,8 +190,7 @@ async def test_a_refusal_comes_in_the_hosts_words(peers, status, body, detail):
 @pytest.mark.parametrize("lost,detail,may_have_it", [
     (httpx.ConnectError("refused"), "Failed to reach host registry: refused", False),
     (httpx.ConnectTimeout("late"), "Failed to reach host registry: late", False),
-    (httpx.ReadTimeout("late"), "No answer from the host registry: it is not known whether it took this. Read the task again before "
-                                "you send it a second time.", True)])
+    (httpx.ReadTimeout("late"), "No answer from the host registry: we do not know yet whether your bid arrived. We keep asking.", True)])
 async def test_a_lost_answer_is_not_told_as_unreached(peers, lost, detail, may_have_it):
     got = await _bid(peers, lost)
     assert got.status_code == 503

@@ -1,5 +1,5 @@
 <template>
-  <div v-if="authStore.isDeveloper || authStore.isAdmin" class="relative" ref="triggerRef">
+  <div v-if="authStore.isDeveloper || authStore.isAdmin" class="relative as-root" ref="triggerRef">
     <!-- Agent Switcher Button -->
     <button
       @click="toggleDropdown"
@@ -813,10 +813,13 @@ onUnmounted(() => {
 @media (max-width: 639.98px) {
   /* 180 px was sized before the header carried the frame's currency chip and the bell: on a 412 px phone the header ran
      ~30 px past the screen and the account avatar was cut off (the camera, 2026-10-13); the name ellipsizes */
-  .as-trigger { max-width: 116px; gap: 6px; padding: 6px 8px; }
+  .as-trigger { max-width: min(116px, 100%); min-width: 0; gap: 6px; padding: 6px 8px; }
   .as-agent-name { min-width: 0; }
+  /* the one part of the header that gives way: what else stands in it is a button that has to stay whole (V0691, when the
+     waiting button joined it and pushed the account avatar off 390 and 393 px) */
+  .as-root { flex-shrink: 10000; min-width: 58px; }   /* first to give way, down to its avatar and chevron */
 }
-@media (max-width: 380px) {
+@media (max-width: 399.98px) {
   /* a small phone: the agent's avatar and the chevron say which agent acts; its name is in the open list */
   .as-agent-name { display: none; }
 }

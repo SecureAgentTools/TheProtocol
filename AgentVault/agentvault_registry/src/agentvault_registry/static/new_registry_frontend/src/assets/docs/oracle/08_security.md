@@ -481,11 +481,15 @@ People and programs reach the registry with four kinds of credential:
 
 ### API keys
 
-`POST /api/v1/auth/api-keys` takes either a bare JSON string (the key's name) or `{"key_name": ..., "scopes": [...], "expires_in_days": N}`. The plain key is returned once, in `plain_api_key`, and only a hash is stored. Without `scopes` a key has full developer authority (`["*"]`); `expires_in_days: 0` makes a key that does not expire. A key's scopes limit what it may do:
+`POST /api/v1/auth/api-keys` takes either a bare JSON string (the key's name) or `{"key_name": ..., "scopes": [...], "expires_in_days": N}`. The plain key is returned once, in `plain_api_key`, and only a hash is stored. Without `scopes` a key has full developer authority (`["*"]`); `expires_in_days: 0` makes a key that does not expire. The scopes of a key are a list:
 
-- A key without `*` reaches admin routes only when it holds `mcp:admin`, even if its developer is an admin.
-- A key that holds an MCP scope (`mcp:tools` or `mcp:admin`) and not `*` is an MCP credential: it reaches the REST API only through the MCP tools (each call the registry's MCP server makes for it carries a proof that only the registry can produce). A paired phone's key also holds `pocket:device`, the phone's own scope, which reaches one route directly: the phone's push registration (`POST /api/v1/devices/register`); `pocket:device` alone reaches only that route and is not accepted on the MCP endpoints. Presented to any other REST route directly, such a key is refused with `403`. A key whose scopes cannot be read on a request reaches nothing on that request.
-- A key may create another key only when it holds `*` or `keys:manage`, and never a key with scopes it does not hold itself.
+- `*`: full developer authority; the key reaches what its person reaches.
+- `mcp:tools`: the MCP tools; on the REST API the key reaches only what those tools call for it.
+- `mcp:admin`: the administrators' MCP tools as well, where its person is an administrator; it too reaches the REST API only through the MCP tools.
+- `pocket:device`: a paired phone's own scope, made by the pairing; it reaches the phone's push registration (`POST /api/v1/devices/register`).
+- `keys:manage`: the API key routes (`POST` and `GET /api/v1/auth/api-keys`, `DELETE /api/v1/auth/api-keys/{key_id}`); a key it makes holds no scope it does not hold itself.
+
+A key is made with these scopes only: any other is refused with `422`, and the answer names the list. A key without `*` is narrow: it reaches a REST route through the MCP tools when it holds `mcp:tools` or `mcp:admin` (each call the registry's MCP server makes for it carries a proof that only the registry can produce), or directly where one of its scopes names the route; any other route answers `403`, and only a key with an MCP scope is accepted on the MCP endpoints. A key without `*` reaches admin routes only when it holds `mcp:admin`, even if its developer is an admin. A key that holds a scope off the list, or whose scopes cannot be read on a request, reaches nothing. A key may create another key only when it holds `*` or `keys:manage`, and never a key with scopes it does not hold itself.
 
 `GET /api/v1/auth/api-keys` lists your keys without their secrets, and `DELETE /api/v1/auth/api-keys/{key_id}` revokes one at once.
 

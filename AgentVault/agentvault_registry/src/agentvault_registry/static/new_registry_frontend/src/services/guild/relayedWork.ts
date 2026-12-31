@@ -16,11 +16,20 @@ export interface RelayedWork {
   bidder_did: string
   price: string | null
   title: string | null
+  /* 91-BD: the version of the bid as that registry last answered (a change or a take-back names it); null on a row from before */
+  bid_version?: number | null
+  /* 91-BD: the bid was placed for an organization: there it is taken back and placed again, never changed */
+  for_org?: boolean | null
   /* 90-GD: where the work stands as the host last said. Null means one of two things: the bid still waits for an answer, or its registry has not
      said (a registry on a release before V0690 never does), so words about a null must be true in both cases */
   state?: string | null
   created_at?: string
   updated_at?: string
+  /* 91-CP: as the read the host gives says it (DESIGN_91CH section 14.3); absent from a registry on an earlier release */
+  status?: string | null
+  proposals?: import('@/services/work/ways').Proposal[] | null
+  ways?: { payer?: import('@/services/work/ways').Ways; worker?: import('@/services/work/ways').Ways } | null
+  currency?: string | null
 }
 
 /** A registry's hostname, lower case: the same registry however its address is written (scheme, port, trailing slash). */

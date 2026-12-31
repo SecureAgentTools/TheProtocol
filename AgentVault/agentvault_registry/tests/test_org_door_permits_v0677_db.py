@@ -40,7 +40,7 @@ NOW = dt.datetime.now(dt.timezone.utc)
 
 
 @pytest.fixture
-async def maker():
+async def maker(monkeypatch):
     from agentvault_registry.models import Base
     engine = create_async_engine(URL)
     async with engine.begin() as conn:
@@ -52,7 +52,9 @@ async def maker():
         await conn.execute(text("ALTER TABLE guild_bids ADD COLUMN IF NOT EXISTS payee_did_hint VARCHAR(120)"))
         await conn.execute(text("CREATE TABLE IF NOT EXISTS agent_workflow_steps (id BIGSERIAL PRIMARY KEY, "
                                 "workflow_id VARCHAR(40) NOT NULL, step_key VARCHAR(40) NOT NULL, order_id VARCHAR(40))"))
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", sessions)      # 91-SI: what runs in a session of its own
+    yield sessions
     await engine.dispose()
 
 
@@ -104,7 +106,7 @@ def door(monkeypatch):
 
     async def _moved(db, refs):                  # the ledger's rows: a post with an order id asks before it sends its bounty (90-GW)
         refs = list(refs)
-        if not all(r.endswith(":hold") for r in refs):
+        if not all(r.endswith((":hold", ":hold_back")) for r in refs):
             return await real_moved(db, refs)
         return {f"guildref:{o}:hold": Decimal(a) for _, a, o in d.deposits if f"guildref:{o}:hold" in refs}
     monkeypatch.setattr(escrow_rail, "moved_under", _moved)
@@ -749,3 +751,45 @@ async def test_h2_a_hand_posts_through_the_mcp_tool_under_its_permit_and_the_per
         assert len(door.deposits) == 1
     finally:
         set_mcp_capability_token(None)
+
+
+# ─────────────────────────────── 91-BD: an open order's raise and later date ───────────────────────────────
+
+async def _post_dated(door, maker, seed, bounty, key, *, token):
+    async with maker() as db:
+        return await door.oc.post_org_order(
+            door.oc.OrgAgentOrderCreate(title="t", bounty=str(bounty), deadline_seconds=86400), org_id=seed.org, idempotency_key=key,
+            request=_req(token), agent=_agent(seed.hand, None), db=db)
+
+
+async def _extend(door, maker, seed, oid, days, *, token):
+    from agentvault_registry.services import work_steps
+    async with maker() as db:
+        until = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
+        return await door.oc.extend_org_order(body=work_steps.ExtendIn(until=until), request=_req(token),
+                                              org_id=seed.org, oid=oid, agent=_agent(seed.hand, None), db=db)
+
+
+async def test_a_later_date_under_a_permit_is_one_of_its_acts_of_the_day(maker, door):
+    seed = await _seed(maker)
+    permit = await _issue(door, maker, seed, ["post"], day_count=2)
+    oid = (await _post_dated(door, maker, seed, 1, "k-x", token=permit["token"]))["order_id"]     # the first act
+    await _extend(door, maker, seed, oid, 5, token=permit["token"])                               # the second
+    why = await _refused(_extend(door, maker, seed, oid, 8, token=permit["token"]))
+    assert "allows 2 door acts a day: 2 were done under it in the last 24 h" in why
+    async with maker() as s:
+        rows = [tuple(r) for r in (await s.execute(text("SELECT door_right, order_id FROM org_door_permit_uses ORDER BY id"))).all()]
+    assert rows == [("post", oid), ("extend", oid)], rows
+
+
+async def test_an_organizations_order_is_raised_at_its_own_door(maker, door):
+    from agentvault_registry.services import work_steps
+    seed = await _seed(maker)
+    oid = (await _post(door, maker, seed, 1, "k-r"))["order_id"]
+    async with maker() as db:
+        out = await door.oc.raise_org_order(body=work_steps.RaiseIn(bounty=3), request=_req(None), org_id=seed.org, oid=oid,
+                                            agent=_agent(seed.lead, seed.org), db=db)
+    assert (out["bounty"], out["added"]) == (3.0, 2.0), out
+    payer, amount, order = door.deposits[-1]
+    assert (payer, Decimal(amount), order) == (seed.treasury, Decimal(2), oid), door.deposits
+    assert await _scalar(maker, "SELECT bounty FROM guild_work_orders WHERE id = :o", o=oid) == Decimal(3)

@@ -13,7 +13,7 @@ Key design principles:
 from decimal import Decimal
 import hashlib
 import secrets
-from typing import Optional, List
+from typing import Dict, Optional, List
 from uuid import uuid4
 from datetime import datetime, timezone
 import logging
@@ -27,7 +27,8 @@ from .models import (
     TEGAttestationLog, AuditorFlagLog, TEGDisputeLog,
     AVTPTransactionSummaryLog, SystemConfig, TEGPolicy,
     DisputeStatus, FlagSeverity, FlagStatus, BootstrapToken,
-    Stake, Delegation, StakingRewardDistribution
+    Stake, Delegation, StakingRewardDistribution,
+    CrossTEGTransfer, TransactionType
 )
 from .row_locks import lock_profile, lock_profiles, locking
 from .home_frame_resolver import (
@@ -595,16 +596,31 @@ class TransactionCRUD:
             extra.append(TEGTransaction.timestamp <= end_date)
 
         need = limit + offset  # each side must surface enough rows to cover the merged window
+        # V0691 91-AR: the number is the second key, on both sides and outside: rows of one instant keep one order, so that
+        # pages by offset give none twice and leave none out
+        newest = (desc(TEGTransaction.timestamp), desc(TEGTransaction.transaction_id))
         sent_q = db.query(TEGTransaction).filter(
             TEGTransaction.sender_agent_id == agent_id, *extra
-        ).order_by(desc(TEGTransaction.timestamp)).limit(need)
+        ).order_by(*newest).limit(need)
         recv_q = db.query(TEGTransaction).filter(
             TEGTransaction.receiver_agent_id == agent_id, *extra
-        ).order_by(desc(TEGTransaction.timestamp)).limit(need)
+        ).order_by(*newest).limit(need)
 
-        return sent_q.union(recv_q).order_by(
-            desc(TEGTransaction.timestamp)
-        ).limit(limit).offset(offset).all()
+        return sent_q.union(recv_q).order_by(*newest).limit(limit).offset(offset).all()
+
+    @staticmethod
+    def arrivals(db: Session, rows: List[TEGTransaction]) -> Dict[str, Dict[str, Optional[str]]]:
+        """V0691 91-AR: who paid, for the arrivals from another registry among `rows` (type cross_teg_receive, the account its
+        own sender): transaction_id -> what the record of the payment holds (role target). One query for the page. A row whose
+        record is not there has no entry."""
+        ids = [t.transaction_id for t in rows
+               if t.transaction_type == TransactionType.CROSS_TEG_RECEIVE.value and t.sender_agent_id == t.receiver_agent_id]
+        if not ids:
+            return {}
+        found = db.query(CrossTEGTransfer).filter(CrossTEGTransfer.transfer_id.in_(ids), CrossTEGTransfer.role == "target").all()
+        return {r.transfer_id: {"payer": None if r.source_agent_id in (None, "", "unknown") else r.source_agent_id,
+                                "source_identity": r.source_identity, "source_teg_id": r.source_teg_id, "note": r.memo}
+                for r in found}
     
     @staticmethod
     def count_agent_transactions(

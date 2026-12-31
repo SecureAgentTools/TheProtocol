@@ -195,7 +195,7 @@ def test_a_400_the_teg_gave_after_its_transfer_committed_is_reported_slashed(mon
     # /treasury/receive answers 400 "Treasury receive failed" for an error after the transfer committed, and caches the
     # completed answer under the key: the second ask gets it
     out, settlement, posted, _ = _slash(monkeypatch, [
-        _Resp(400, {"error_code": "SYS_INTERNAL_ERROR", "message": "Treasury receive failed"}),
+        _Resp(400, {"detail": "Treasury receive failed"}),
         _Resp(200, {"new_source_balance": "40"})])
     assert posted["keys"] == ["dispute-slash-set-1", "dispute-slash-set-1"]
     assert out["status"] == "slashed" and settlement.status == "SLASHED" and settlement.slashed_amount == 10

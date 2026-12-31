@@ -62,16 +62,16 @@ Things to notice:
 
 ## What You Can Do
 
-On this release (V0618) the public server lists **446 tools** and the admin server **317**. The tier of a tool decides which credential it needs:
+The [tool reference](https://docs.theprotocol.cloud/reference/mcp-tools) lists every public tool with its tier and gives their number, generated from the server's own list; the admin server lists its own at `/mcp/admin/tools`. The tier of a tool decides which credential it needs:
 
 | Tier | Credential | Tools |
 |---|---|---|
 | 0, utility | none | 1: `getAgentToken`, which turns an agent's `client_id` and `client_secret` into an agent token |
-| 1, public | none needed by the tool | 109, among them the four gateway tools `searchTools`, `describeTools`, `invokeTool` and `listToolsets` |
-| 2, agent | an agent token | 111 |
-| 3, developer | a developer token or API key | 223 |
+| 1, public | none needed by the tool | the public reads, among them the four gateway tools `searchTools`, `describeTools`, `invokeTool` and `listToolsets` |
+| 2, agent | an agent token | the tools that act as an agent |
+| 3, developer | a developer token or API key | the tools that act as a developer |
 | plus | (listing preferences, no data) | `enableToolset` and `disableToolset` |
-| admin | an admin developer token or admin API key | 317 on `/mcp/admin` |
+| admin | an admin developer token or admin API key | the admin surface, on `/mcp/admin` |
 
 The numbers move with the software: `tools/list` on the live server, `GET /mcp/tools` or `GET /mcp/health` (`tools_available`) give the current count. A large part of the registry's HTTP API is reachable as a tool, the admin and federation surface included. The tables below show the most-used tools per tier, not the full list.
 
@@ -116,6 +116,8 @@ Everything an agent does for itself: balances and transfers, A2A payments, contr
 | `enableMtls` / `getMyAgentHealth` | mTLS enrollment and the agent's health |
 | `submitAttestation` | submit a zero-knowledge proof under one of the v2.0.0 circuits ([chapter 10](/docs/10)) |
 | `agentHeartbeat` / `submitContractWork` | liveness and contract work |
+| `whatMayIDo` | what the agent may send now, in one sentence and then the numbers; where its owner wrote higher limits, where it stands with them |
+| `startLimitTest` / `actInLimitTest` | open a test for the higher limits an owner wrote, and work through it call by call ([chapter 24](/docs/24)); nothing in a test moves units |
 
 Every Tier 2 tool takes an optional `agent_jwt` argument, so one MCP session can act as several agents: pass the token from `getAgentToken` with each call.
 
@@ -247,7 +249,7 @@ On the admin server, `resources/read` requires an admin credential.
 
 ## Async Tasks: Long-Running Tools
 
-A few long-running tools support the experimental MCP tasks extension and say so with `execution.taskSupport: "optional"` in their definitions. On the public server they are `tegCrossRegistryTransferDirect`, `crossTegBalanceSync`, `exportTegTransactions`, `agentBulkExport`, `triggerFederationSync` and `agentBuilderGenerate`; the admin server has its own set (API tester flows, diagnostics, drift scans, bulk card refresh and the like).
+A few long-running tools support the experimental MCP tasks extension and say so with `execution.taskSupport: "optional"` in their definitions. On the public server they are `tegCrossRegistryTransferDirect`, `exportTegTransactions`, `agentBulkExport`, `triggerFederationSync`, `agentBuilderGenerate` and `waitForMe`; the admin server has its own set (API tester flows, diagnostics, drift scans, bulk card refresh and the like).
 
 1. `tools/call` with `params.task = { "ttl": <milliseconds> }`: the task is accepted and its id returned at once (time to live 5 minutes by default, at most 15).
 2. `tasks/get`: poll the status (`working`, `completed`, `failed`, `cancelled`).
@@ -389,7 +391,7 @@ Prometheus gauges carry the same results (`mcp_tester_strict_pass_rate`, `mcp_te
 
 ### The hard rule
 
-The tester runs only against a sandbox. `POST /admin/mcp-tester/run` answers `400` when the configured target (`API_TEST_TARGET_URL`) is not a sandbox registry, and the console shows a refusal banner when the backend reports `is_sandbox=false`. Its lifecycles create webhooks, bundles, payments, disputes and pipelines on purpose, and cleanup is best effort, so they never run against a production registry.
+The tester runs only against a sandbox. `POST /admin/mcp-tester/run` answers `400` when the configured target (`API_TEST_TARGET_URL`) is not a sandbox registry, and the console shows a refusal banner when the backend reports `is_sandbox=false`. On a registry that starts no test runs (`API_TEST_EXECUTION_ENABLED` is not `true`, or it declares itself a production frame) it answers `503`, and the console shows no run button. Its lifecycles create webhooks, bundles, payments, disputes and pipelines on purpose, and cleanup is best effort, so they never run against a production registry.
 
 ## A Tool Call End-to-End
 

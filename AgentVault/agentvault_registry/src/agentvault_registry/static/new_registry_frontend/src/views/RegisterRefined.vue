@@ -67,28 +67,7 @@
           </button>
 
           <!-- Recovery Keys -->
-          <div v-if="recoveryKeys.length > 0" class="nc-recovery-block">
-            <div class="nc-recovery-header">
-              <NeuralIcon name="shield" :size="14" />
-              <span>{{ t('registerView.recoveryKeysHeader', 'RECOVERY KEYS — SAVE THESE NOW') }}</span>
-            </div>
-            <p class="nc-recovery-warn">{{ t('registerView.recoveryKeysWarn', 'These are shown ONCE and cannot be recovered. Store them offline.') }}</p>
-            <div class="nc-recovery-keys">
-              <div v-for="(key, i) in recoveryKeys" :key="i" class="nc-recovery-key">
-                <span class="nc-recovery-index">{{ i + 1 }}</span>
-                <span class="nc-recovery-value">{{ key }}</span>
-              </div>
-            </div>
-            <!-- RR1 (audit 2026-05-07): copy + download — was: highlight-and-copy by hand -->
-            <div class="nc-recovery-actions">
-              <button type="button" class="nc-recovery-btn" @click="copyRecoveryKeys">
-                {{ recoveryCopied ? '✓ ' + t('registerView.copied', 'COPIED') : '⧉ ' + t('registerView.copyAll', 'COPY ALL') }}
-              </button>
-              <button type="button" class="nc-recovery-btn" @click="downloadRecoveryKeys">
-                ⬇ {{ t('registerView.downloadTxt', 'DOWNLOAD .TXT') }}
-              </button>
-            </div>
-          </div>
+          <RecoveryKeys v-if="recoveryKeys.length > 0" :keys="recoveryKeys" :email="registeredEmail" />
 
           <!-- Footer -->
           <div v-if="!accountReady" class="nc-auth-footer">
@@ -313,6 +292,7 @@ import { useI18n } from '@/composables/useI18n'
 import NeuralIcon from '@/components/ui/NeuralIcon.vue'
 import NeuralCard from '@/components/ui/NeuralCard.vue'
 import AuthShell from '@/components/auth/AuthShell.vue'
+import RecoveryKeys from '@/components/auth/RecoveryKeys.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -498,48 +478,6 @@ function validateForm() {
   validateTerms()
 
   return !Object.values(errors.value).some(error => error !== '')
-}
-
-// RR1 (audit 2026-05-07): copy + download helpers for the "shown once"
-// recovery keys. Replaces the previous manual highlight-and-copy UX.
-const recoveryCopied = ref(false)
-async function copyRecoveryKeys() {
-  const text = recoveryKeys.value
-    .map((k, i) => `${i + 1}. ${k}`)
-    .join('\n')
-  try {
-    await navigator.clipboard.writeText(text)
-    recoveryCopied.value = true
-    setTimeout(() => { recoveryCopied.value = false }, 2500)
-  } catch {
-    // Clipboard API blocked in some contexts — fall back to a textarea trick.
-    const ta = document.createElement('textarea')
-    ta.value = text
-    document.body.appendChild(ta)
-    ta.select()
-    try { document.execCommand('copy') } catch { /* nothing else to do */ }
-    document.body.removeChild(ta)
-    recoveryCopied.value = true
-    setTimeout(() => { recoveryCopied.value = false }, 2500)
-  }
-}
-function downloadRecoveryKeys() {
-  const text =
-    `THEPROTOCOL — Recovery Keys for ${registeredEmail.value}\n` +
-    `Generated: ${new Date().toISOString()}\n` +
-    `These keys can recover your account if you lose access. Store offline.\n\n` +
-    recoveryKeys.value.map((k, i) => `${i + 1}. ${k}`).join('\n') +
-    `\n`
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  const safeEmail = (registeredEmail.value || 'theprotocol').replace(/[^a-z0-9._-]/gi, '_')
-  a.download = `${safeEmail}-recovery-keys.txt`
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
 }
 
 async function handleRegister() {

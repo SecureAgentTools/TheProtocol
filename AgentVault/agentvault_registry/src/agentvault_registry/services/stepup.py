@@ -76,9 +76,10 @@ STEP_UP_ACTIONS = DEVICE_ONLY_ACTIONS | frozenset({
 # `ceiling_new`). A mandate confirmation's caller may not set any of them: its prompt never shows a step-up's lines (a
 # decision, requests, a vote, a code to type) or carries what a rail's approval acts on. V0683 83-DZ: with them the hand
 # acting for an agent, a line only the liability gate's own question carries (services.liability.gate_facts). With them
-# the slash a funds hold's escalation lets through (`slash_ref`, `slash_amount`), which that approval acts on.
+# the slash a funds hold's escalation lets through (`slash_ref`, `slash_amount`), which that approval acts on. With them what a chat
+# decision's single acts will do (`acts`, 91-CA).
 STEP_UP_FACT_KEYS = frozenset({
-    "act", "acting_hand_did", "action", "account", "agent_name", "allocation_digest", "also_suspend", "amendment", "approval_ids",
+    "act", "acting_hand_did", "action", "acts", "account", "agent_name", "allocation_digest", "also_suspend", "amendment", "approval_ids",
     "artifact_sha256", "asked_at", "ceiling_hours", "ceiling_new", "ceiling_old", "ceiling_scope", "choice", "code",
     "consequence", "conversation_id", "count", "decision", "device", "devices", "due_at", "held_amount", "hold_id",
     "kind", "lasts_hours", "max_amount", "plan_steps", "production_impact", "proposal_id", "proposal_title",

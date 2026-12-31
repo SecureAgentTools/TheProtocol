@@ -12,7 +12,7 @@ sender's home registry. JWTs are cached in-memory for 30 min.
 
 Transfer endpoints:
   - backend='intra': POST {sender_registry_url}/api/v1/teg/transfer
-  - backend='async'|'2pc': POST {sender_registry_url}/api/v1/teg/cross-registry-transfer?backend=...
+  - backend='2pc' (a path stored as 'async' too): POST {sender_registry_url}/api/v1/teg/cross-registry-transfer?backend=2pc
 
 Correlation ID: every fire passes `message="canary-<test_id>"` so downstream
 events carry the prefix and the validator can filter by it.
@@ -44,6 +44,7 @@ from sqlalchemy import select, update as sa_update
 from .. import models
 from ..core import peer_reader
 from ..database import get_db_context
+from ..services import canary_secret
 from .leader import try_acquire_leadership, get_redis
 from . import vitals as _vitals
 
@@ -124,7 +125,8 @@ def _load_canary_mtls_map() -> Dict[str, str]:
                     f"[CanaryRunner] CANARY_MTLS_MAP_FILE names {_CANARY_MTLS_MAP_FILE} and no such file exists. "
                     "This node was deliberately configured to use an mTLS map, so every canary sender falling "
                     "back to bearer is a MISCONFIGURATION, not the documented default. Write the map at standup "
-                    "(it is data about one network) or unset CANARY_MTLS_MAP_FILE to accept the bearer fallback.")
+                    "(it is data about one network), or name a file that holds only a \"_comment\" to accept the "
+                    "bearer fallback: without the variable the default mainnet map loads.")
             else:
                 logger.warning(f"[CanaryRunner] mTLS map file not found ({_CANARY_MTLS_MAP_FILE}); every sender unmapped -> bearer")
             return {}
@@ -199,8 +201,8 @@ def _mtls_url_for(registry_url: str, suffix: str) -> Optional[str]:
         return None
     return f"{base}{suffix}"
 
-# In-memory JWT cache: agent_did → (jwt, expires_at)
-_jwt_cache: Dict[str, Tuple[str, datetime.datetime]] = {}
+# In-memory JWT cache: agent_did → (jwt, expires_at, the stored secret it was minted from: a new one ends the token)
+_jwt_cache: Dict[str, Tuple[str, datetime.datetime, str]] = {}
 
 # In-memory last-fire timestamp per path_id (rebuilt on leader-takeover from Redis)
 _last_fire: Dict[int, datetime.datetime] = {}
@@ -214,14 +216,14 @@ async def _get_agent_jwt(canary: models.CanaryAgent) -> str:
     """Get a (cached) agent JWT minted from the sender's home registry."""
     cached = _jwt_cache.get(canary.agent_did)
     now = await _now_utc()
-    if cached and cached[1] > now + datetime.timedelta(minutes=5):
+    if cached and cached[1] > now + datetime.timedelta(minutes=5) and cached[2] == canary.client_secret:
         return cached[0]
 
     async with peer_reader.client("canary_agent_token", cls="A1", mode="operator", timeout=CANARY_RUNNER_HTTP_TIMEOUT_SEC) as client:
         r = await client.post(
             f"{canary.registry_url}/api/v1/auth/agent/token",
             headers={"Content-Type": "application/x-www-form-urlencoded"},
-            content=f"username={canary.client_id}&password={canary.client_secret}",
+            content=f"username={canary.client_id}&password={canary_secret.opened(canary.client_secret)}",
         )
     if r.status_code != 200:
         raise RuntimeError(
@@ -231,7 +233,7 @@ async def _get_agent_jwt(canary: models.CanaryAgent) -> str:
     data = r.json()
     jwt = data["access_token"]
     # Cache for 30 min (agent JWTs last longer; we re-mint defensively)
-    _jwt_cache[canary.agent_did] = (jwt, now + datetime.timedelta(minutes=30))
+    _jwt_cache[canary.agent_did] = (jwt, now + datetime.timedelta(minutes=30), canary.client_secret)
     return jwt
 
 
@@ -337,7 +339,8 @@ async def _fire_transfer(
             "message": correlation_id,
         }
     else:
-        suffix = f"/api/v1/teg/cross-registry-transfer?backend={path.backend}"
+        # 91-QR: a path stored as 'async' names the older one-way path, which is gone: it is sent like any other, in two phases
+        suffix = "/api/v1/teg/cross-registry-transfer?backend=2pc"
         body = {
             "receiver_did": receiver.agent_did,
             "amount": str(path.amount),
@@ -364,7 +367,7 @@ async def _fire_transfer(
         # can fire intra OR cross-frame uniformly. Backend chooses body shape:
         #   intra        → /api/v1/teg/transfer + receiver_agent_id
         #   smartsend    → /api/v1/teg/send + receiver_did (f060 — registry derives the route)
-        #   async / 2pc  → /api/v1/teg/cross-registry-transfer?backend=X + receiver_did
+        #   2pc (a path stored as 'async' too) → /api/v1/teg/cross-registry-transfer?backend=2pc + receiver_did
         if path.backend == "intra":
             endpoint_path = "/api/v1/teg/transfer"
             fire_body: dict = {
@@ -380,7 +383,7 @@ async def _fire_transfer(
                 "message": correlation_id,
             }
         else:
-            endpoint_path = f"/api/v1/teg/cross-registry-transfer?backend={path.backend}"
+            endpoint_path = "/api/v1/teg/cross-registry-transfer?backend=2pc"      # 91-QR: the one way
             fire_body = {
                 "receiver_did": receiver.agent_did,
                 "amount": str(path.amount),

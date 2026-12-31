@@ -30,6 +30,7 @@ from agentvault_registry import database, models  # noqa: E402
 from agentvault_registry.background_tasks import reactor_base, reactor_helpers, teg_partner_keeper as keeper  # noqa: E402
 from agentvault_registry.background_tasks.reactor_peer_deactivated import PeerRegistryDeactivatedReactor  # noqa: E402
 from agentvault_registry.background_tasks.reactor_registry_quarantined import RegistryQuarantinedReactor  # noqa: E402
+from agentvault_registry.crud.crud_peer_registry import _partner_key  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OWN = "teg-this-registry"
@@ -204,8 +205,20 @@ async def test_a_ledger_that_cannot_be_asked_is_told_nothing_yet(w):
     assert await keeper.tell(w.sessions, everyone=True) is None and w.ledger.calls == []
 
 
-async def quarantined_elsewhere(name):
-    """Another registry's quarantine of `name` reaching this one: the real handler, on a peer's event."""
+async def of_the_senders_network(name):
+    """`name` is an operator of the sending network's own: only then does its word about it count (90-SM). A network's own row
+    another network's word never takes off (test_partner_removal_90sm_db)."""
+    async with database.AsyncSessionLocal() as db:
+        for row in (await db.execute(select(models.PeerRegistry))).scalars().all():
+            if _partner_key(row.name) == _partner_key(name):
+                row.peer_type, row.trust_domain = "cloud_operator", "other"
+        await db.commit()
+
+
+async def quarantined_elsewhere(name, *, ready=False):
+    """Its own network's quarantine of `name` reaching this registry: the real handler, on a peer's event."""
+    if not ready:
+        await of_the_senders_network(name)
     reactor_base.EventStoreReactor.reset_registry()
     await RegistryQuarantinedReactor().handle_event({"teg_id": f"teg-{name}", "peer_name": name, "_foreign_frame_id": "other"})
 
@@ -255,7 +268,9 @@ async def test_an_operator_tells_its_ledger_its_own_trust_domain_only(w, monkeyp
 
 
 async def deactivated(name, *, elsewhere):
-    """A deactivation of `name` reaching this registry: the real handler, on its own event or a peer's."""
+    """A deactivation of `name` reaching this registry: the real handler, on its own event or its network's."""
+    if elsewhere:
+        await of_the_senders_network(name)
     reactor_base.EventStoreReactor.reset_registry()
     data = {"teg_id": f"teg-{name}", "peer_name": name, **({"_foreign_frame_id": "other"} if elsewhere else {})}
     await PeerRegistryDeactivatedReactor().handle_event(data)
@@ -334,16 +349,17 @@ async def test_who_is_taken_off_while_being_told_is_asked_again_if_that_call_is_
 async def test_a_note_that_cannot_be_written_raises_and_is_written_later(w, monkeypatch):
     await w.peer("asia", peer_type="frame")
     assert await keeper.tell(w.sessions, everyone=True) == 1
-    real, away = database.AsyncSessionLocal, []
+    await of_the_senders_network("asia")
+    real, opened = database.AsyncSessionLocal, []
 
-    def unreachable_once():
-        if not away:
-            away.append(1)
+    def unreachable_for_the_note():
+        opened.append(1)
+        if len(opened) == 2:                        # the first reads whose row it is (90-SM), the second writes the note
             raise OSError("the database is away")
         return real()
-    monkeypatch.setattr(database, "AsyncSessionLocal", unreachable_once)
+    monkeypatch.setattr(database, "AsyncSessionLocal", unreachable_for_the_note)
     with pytest.raises(RuntimeError):
-        await quarantined_elsewhere("asia")
+        await quarantined_elsewhere("asia", ready=True)
     assert w.ledger.held == {}, "the ledger was asked all the same"
     await asyncio.gather(*reactor_helpers._late_notes)
     assert await keeper.tell(w.sessions, everyone=False) == 0 and w.ledger.held == {}

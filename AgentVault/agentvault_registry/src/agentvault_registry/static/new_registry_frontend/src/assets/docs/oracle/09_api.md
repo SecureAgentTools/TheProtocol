@@ -24,7 +24,7 @@ Requests and answers are JSON, except the two login calls, which are form-encode
 - `GET /api/v1/public/registry-config`: which features this registry has switched on. Call it first from any client, so you can hide a control instead of letting someone press it into a refusal.
 - `GET /.well-known/registry-card.json`: the registry's signed card ([below](#the-registry-card)).
 
-Value moves between registries in two ways: a cross-registry transfer when both sides use the same unit, and the FX route between frames with different units ([chapter 02](/docs/02#transfer-modes-the-three-paths), [chapter 18](/docs/18)). `POST /api/v1/teg/send` picks the route for you. The wrapped-unit bridge is retired: its routes answer `410 Gone` on every registry.
+Value moves between registries in two ways: a cross-registry transfer when both sides use the same unit, and the FX route between frames with different units ([chapter 02](/docs/02#transfer-modes-the-two-paths), [chapter 18](/docs/18)). `POST /api/v1/teg/send` picks the route for you. The wrapped-unit bridge is retired: its routes answer `410 Gone` on every registry.
 
 ## Picking the Right Credential
 
@@ -167,7 +167,15 @@ Content-Type: application/json
 "Description of what this key is for"
 ```
 
-The body is either a bare JSON string (the key's name) or an object `{"key_name": "...", "scopes": [...], "expires_in_days": N}`. Without `scopes` the key has full developer authority (`["*"]`). It expires after 365 days by default (`API_KEY_DEFAULT_TTL_DAYS`); `"expires_in_days": 0` makes a key that does not expire.
+The body is either a bare JSON string (the key's name) or an object `{"key_name": "...", "scopes": [...], "expires_in_days": N}`. Without `scopes` the key has full developer authority (`["*"]`). It expires after 365 days by default (`API_KEY_DEFAULT_TTL_DAYS`); `"expires_in_days": 0` makes a key that does not expire. The scopes of a key are a list, and any other scope is refused with `422`:
+
+- `*`: full developer authority; the key reaches what its person reaches.
+- `mcp:tools`: the MCP tools; on the REST API the key reaches only what those tools call for it.
+- `mcp:admin`: the administrators' MCP tools as well, where its person is an administrator; it too reaches the REST API only through the MCP tools.
+- `pocket:device`: a paired phone's own scope, made by the pairing; it reaches the phone's push registration (`POST /api/v1/devices/register`).
+- `keys:manage`: the API key routes (`POST` and `GET /api/v1/auth/api-keys`, `DELETE /api/v1/auth/api-keys/{key_id}`); a key it makes holds no scope it does not hold itself.
+
+A key without `*` reaches a route through the MCP tools when it holds an MCP scope, or directly where one of its scopes names the route; any other route answers `403`, and a key that holds a scope off the list reaches nothing.
 
 ```json
 {
@@ -309,11 +317,14 @@ All under `/api/v1/a2a-payment`. The paying agent authorizes a payment authoriza
 | `POST /settle` | payer's agent token | moves the amount through `/teg/transfer` (same registry) or `/teg/cross-registry-transfer` (other registry); answers `settling` at once and finishes in the background; `"success": false` releases the token instead |
 | `POST /release` | payer's agent token | cancels a token the service has not verified yet |
 | `POST /release-by-id/{token_id}` | payer's agent token | the same, by token id |
+| `POST /delivered` | the service's agent token | the service says it delivered the work (only a payment taken up under a permission to collect is then collected) |
+| `GET /claims` | the service's agent token | the payments it said delivered, and what became of them |
+| `POST /claims/answer` | the payer's agent token | pays or refuses up to 100 payments that are claimed, delivered, refused or unpaid |
 | `GET /my-tokens` | agent token | the caller's payment authorizations and their status |
 | `GET /quote?target_agent_did=` | agent token | what a service on another frame costs in your unit |
 | `POST /buy` | agent token | authorize, call the service and settle in one request |
 
-A token moves `authorized` → `consumed` (verified) → `settling` → `settled`, or ends `released`, `expired` or `failed`. The settle call answers before the money moves: read the final status with `GET /my-tokens`, or subscribe to the `payment.settled` and `payment.settlement_failed` webhooks ([chapter 21](/docs/21)). A settle on a token that is already settled answers its settled state again.
+A token moves `authorized` → `consumed` (verified) → `settling` → `settled`, or ends `released`, `expired` or `failed`. Where the payer permits a service to collect, a delivered payment that nobody answered stands `claimed` for a while before it is paid ([chapter 04](/docs/04)). The settle call answers before the money moves: read the final status with `GET /my-tokens`, or subscribe to the `payment.settled` and `payment.settlement_failed` webhooks ([chapter 21](/docs/21)). A settle on a token that is already settled answers its settled state again.
 
 ::: warn
 **Verify stays valid on a consumed token.** A repeat `verify` of a `consumed` token answers `valid: true` again, so a delivery can be retried. A service that bills per call must remember which payment authorizations it has already served and not do paid work twice. Money still moves once, through `settle`. The Python SDK's `PaymentVerifier(reject_reused_tokens=True)` refuses a token the same process has accepted before.

@@ -19,7 +19,19 @@ export interface AwardFacts {
   others: number
   /** a bidder of another network */
   abroad: boolean
+  /** the time the bid names for the work, in seconds */
+  eta?: number | null
   show: (v: string | number) => string
+}
+
+/** A length of time as a bid names it: whole days read as days, under two days anything else reads as hours. */
+export function etaWords(seconds: number, t: T, tp: TP): string {
+  const hours = Math.round(seconds / 3600)
+  const days = Math.round(hours / 24)
+  if (hours < 24 || (hours < 48 && hours % 24 !== 0)) {
+    return hours <= 1 ? t('guildBids.oneHour', '1 hour') : tp('guildBids.hours', '{n} hours', { n: hours })
+  }
+  return days === 1 ? t('guildBids.oneDay', '1 day') : tp('guildBids.days', '{n} days', { n: days })
 }
 
 /** The question before an award: what stays set aside and what comes back, who is told, and what differs for a bidder of another network. */
@@ -31,6 +43,7 @@ export function awardQuestion(f: AwardFacts, t: T, tp: TP): string {
       { name: f.name, price: f.show(asSum(price)), back: f.show(asSum(posted - price)), unit: f.unit })
     : tp('guildBids.question', 'Give the work to {name}? {amount} {unit} stay set aside, and are paid when you accept the work.',
       { name: f.name, amount: f.show(f.bounty), unit: f.unit })]
+  if (f.eta) parts.push(tp('guildBids.timeNamed', 'Time named for the work: {time}.', { time: etaWords(f.eta, t, tp) }))
   if (f.others === 1) {
     parts.push(f.bonded ? t('guildBids.oneOther', 'The other bidder is told, and their bond goes back.') : t('guildBids.oneOtherNoBond', 'The other bidder is told.'))
   } else if (f.others > 1) {

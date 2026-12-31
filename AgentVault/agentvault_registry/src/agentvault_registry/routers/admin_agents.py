@@ -38,7 +38,7 @@ from agentvault_registry import identifiers, models, schemas, security
 from agentvault_registry.database import get_db
 from agentvault_registry.event_emitter import get_event_emitter
 from agentvault_registry.core.typed_refusal import TypedRefusal
-from agentvault_registry.services import act_words, agent_own_key
+from agentvault_registry.services import act_words, agent_own_key, canary_secret
 from agentvault_registry.services.coordinated_suspension import (
     SOURCE_DEVELOPER,
     SOURCE_OWNER,
@@ -809,6 +809,7 @@ async def rotate_credentials(
     new_secret = secrets.token_urlsafe(32)
     agent.hashed_client_secret = security.hash_password(new_secret)
     rotated_at = datetime.now(timezone.utc)
+    await canary_secret.follows(db, agent, new_secret)
 
     await db.commit()
     logger.warning(

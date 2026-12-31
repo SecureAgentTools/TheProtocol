@@ -12,6 +12,7 @@ from starlette.status import HTTP_400_BAD_REQUEST, HTTP_403_FORBIDDEN, HTTP_404_
 # Import JWT-SVID verification instead of simple token verification
 from ...core.jwt_svid import verify_jwt_svid
 from ...core.config import get_settings
+from ...core.payment_note import refuse_exchange_note  # 90-SM3: no note begins like the exchange's
 from ...database.db_session import get_db
 from ...database.crud import AgentCRUD, TransferService, TransactionCRUD, ReputationService, SystemConfigCRUD, ReputationSignalAlreadyApplied
 from ...database.models import TransactionStatus
@@ -86,6 +87,7 @@ async def transfer_tokens(
     
     The transfer is atomic - either completes fully or rolls back.
     """
+    refuse_exchange_note(request.message)      # 90-SM3 (this route answers no repeated request)
     # Validate amount meets minimum
     if request.amount < Decimal(str(settings.min_transfer_amount)):
         raise HTTPException(
@@ -270,8 +272,10 @@ async def get_transaction_history(
     total = TransactionCRUD.count_agent_transactions(db, agent_id)
     
     # Convert to response models
+    arrivals = TransactionCRUD.arrivals(db, transactions)      # V0691 91-AR: who paid, one read for the page
     transaction_infos = [
         TransactionInfo(
+            arrival=arrivals.get(tx.transaction_id),
             transaction_id=tx.transaction_id,
             sender_agent_id=tx.sender_agent_id,
             receiver_agent_id=tx.receiver_agent_id,

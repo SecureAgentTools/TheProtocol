@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import and_, select, func, text
+from sqlalchemy import and_, or_, select, func, text
 from sqlalchemy.orm import joinedload
 
 from .. import models, schemas
@@ -227,7 +227,7 @@ async def list_active_peer_registries(
     chain children are discovered transitively by crawling its direct peers.
 
     Filter logic:
-      - peer_type='discovered' → never published (purely BFS-derived)
+      - peer_type='discovered' → published only when an administrator set the row (90-SM B3), else never
       - peer_type='frame' / 'direct_peer' / 'cloud_operator' WITH parent=null
         → published (truly direct relationships)
       - peer_type='cloud_operator' WITH parent != null → not published
@@ -241,9 +241,12 @@ async def list_active_peer_registries(
 def _published_peer_conditions() -> tuple:
     """The peers the public /federation/peers/ listing publishes (see list_active_peer_registries), for the list and its
     count alike."""
+    from ..core.peer_credentials import admin_set
     return (
         models.PeerRegistry.status == "ACTIVE",
-        models.PeerRegistry.peer_type.in_(("frame", "direct_peer", "cloud_operator")),
+        or_(models.PeerRegistry.peer_type.in_(("frame", "direct_peer", "cloud_operator")),
+            # 90-SM B3: an administrator's row can carry the type "discovered"; a crawl's row of that type stays out
+            and_(models.PeerRegistry.peer_type == "discovered", admin_set(models.PeerRegistry))),
         models.PeerRegistry.parent_registry_id.is_(None),
     )
 

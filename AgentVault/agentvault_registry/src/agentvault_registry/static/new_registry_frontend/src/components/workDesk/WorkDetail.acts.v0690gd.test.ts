@@ -45,7 +45,7 @@ describe("an order's acts in the side pane", () => {
     expect(h.guild.award).not.toHaveBeenCalled()
     expect(tid(w, 'bss-ask').text()).toContain('2 ECU come back to you now')
     await tid(w, 'bss-give').trigger('click'); await flushPromises()
-    expect(h.guild.award).toHaveBeenCalledWith('gwo_1', 7)
+    expect(h.guild.award).toHaveBeenCalledWith('gwo_1', 7, 1)
     expect(h.guild.detail).toHaveBeenCalledTimes(2)
     expect(w.emitted('acted')).toHaveLength(1)
     expect(tid(w, 'bss-choose-7').exists()).toBe(false)

@@ -235,7 +235,10 @@ async def _sweep(w):
 
 async def _stale(w, token_id):
     """As if the settlement had begun two minutes ago (a token that was never verified has only the time it was made)."""
-    ago = {} if (await _token(w, token_id)).consumed_at is None else {"consumed_at": _now() - dt.timedelta(seconds=120)}
+    token = await _token(w, token_id)
+    ago = {} if token.consumed_at is None else {"consumed_at": _now() - dt.timedelta(seconds=120)}
+    if token.settling_at is not None:     # V0691 91-PC: the sweep counts a send from its own start
+        ago["settling_at"] = _now() - dt.timedelta(seconds=120)
     await _write(w, T, T.id == token_id, created_at=_now() - dt.timedelta(seconds=200), **ago)
 
 
@@ -978,7 +981,27 @@ async def test_one_settlement_uses_its_own_reservation_and_leaves_the_others(wor
     assert [m["reservation_id"] for m in w.theirs.moved("fx_swap_credit")] == [rows[1].id]
 
 
-async def test_the_settlements_own_key_on_a_send_to_another_account_uses_no_kept_room(world):
+async def _own_send_under(w, monkeypatch, other, amount, key):
+    """The payer's own send under the settlement's key, as it passes where the door does not refuse it (V0691 91-PC: a key of a settlement
+    is taken only with the registry's mark): what stands behind that refusal."""
+    from agentvault_registry.services import regulated_transfers
+    with monkeypatch.context() as m:
+        m.setattr(regulated_transfers, "check_settlement_key", lambda *_a: None)
+        return await _ask(w, "/api/v1/teg/send", {"receiver_did": other, "amount": amount}, **{"Idempotency-Key": key})
+
+
+async def test_the_settlements_own_key_is_refused_to_a_send_of_the_payers_own(world):
+    w = world
+    other = f"did:theprotocol:{BFTD}:other-account"
+    w.theirs.accounts[other] = Decimal("0")
+    token, tid = await _given(w)
+    key = a2a._settlement_key(tid, (await _token(w, tid)).token_hash)
+    out = await _ask(w, "/api/v1/teg/send", {"receiver_did": other, "amount": "20"}, **{"Idempotency-Key": key})
+    assert out.status_code == 422 and "belongs to the settlement of a payment" in out.text, out.text
+    assert _units(w) == NOTHING_MOVED and w.theirs.accounts[other] == Decimal("0") and w.theirs.open_rows() == [(await _row(w, tid)).id]
+
+
+async def test_the_settlements_own_key_on_a_send_to_another_account_uses_no_kept_room(world, monkeypatch):
     """The payer holds the plain token, so it can build the key its settlement will use. A send of its own under it names no promise: it has the
     free room only, to whomever it goes, and the reservation stays."""
     w = world
@@ -987,22 +1010,22 @@ async def test_the_settlements_own_key_on_a_send_to_another_account_uses_no_kept
     token, tid = await _given(w)
     assert w.theirs.room()["room"] == "47.75"
     key = a2a._settlement_key(tid, (await _token(w, tid)).token_hash)
-    out = await _ask(w, "/api/v1/teg/send", {"receiver_did": other, "amount": "100"}, **{"Idempotency-Key": key})
+    out = await _own_send_under(w, monkeypatch, other, "100", key)
     assert out.status_code == 409 and "the cap on this TEG's FX reserve" in out.text, out.text
     assert _units(w) == NOTHING_MOVED and w.theirs.accounts[other] == Decimal("0") and w.theirs.open_rows() == [(await _row(w, tid)).id]
-    sent = await _ask(w, "/api/v1/teg/send", {"receiver_did": other, "amount": "20"}, **{"Idempotency-Key": key})
+    sent = await _own_send_under(w, monkeypatch, other, "20", key)
     assert sent.status_code == 200 and w.theirs.accounts[other] == Decimal("9.95"), sent.text
     assert w.theirs.open_rows() == [(await _row(w, tid)).id] and (await _token(w, tid)).status == "authorized"
 
 
-async def test_an_answer_kept_for_another_send_is_never_the_payment(world, kept_answers):
+async def test_an_answer_kept_for_another_send_is_never_the_payment(world, kept_answers, monkeypatch):
     """The payer used its settlement's key for a send of its own first: the settle is refused and moves nothing, the token and its room stay."""
     w = world
     other = f"did:theprotocol:{BFTD}:other-account"
     w.theirs.accounts[other] = Decimal("0")
     token, tid = await _given(w)
     key = a2a._settlement_key(tid, (await _token(w, tid)).token_hash)
-    sent = await _ask(w, "/api/v1/teg/send", {"receiver_did": other, "amount": "10"}, **{"Idempotency-Key": key})
+    sent = await _own_send_under(w, monkeypatch, other, "10", key)
     assert sent.status_code == 200 and w.theirs.accounts[other] == Decimal("4.975"), sent.text
     assert (await _verify(w, token))["valid"]
     units = _units(w)
@@ -1168,7 +1191,7 @@ async def test_a_payout_whose_process_stopped_on_that_ledger_is_in_flight_for_tw
     assert (await _token(w, tid)).status == "failed" and _units(w) == NOTHING_MOVED
 
 
-async def test_a_payout_that_arrived_is_not_closed_and_settles_at_once(world, monkeypatch):
+async def test_a_payout_that_arrived_is_closed_as_made_and_settles_at_once(world, monkeypatch):
     from agentvault_registry.services.fx_held_close import CloseRefused
     w = world
     _token_, tid = await _unknown(w, carried_out=True)
@@ -1179,9 +1202,7 @@ async def test_a_payout_that_arrived_is_not_closed_and_settles_at_once(world, mo
     assert (no.value.status, no.value.code) == (503, "unknown") and "in flight" in no.value.sentence
     assert (await _letter(w)).status == "pending" and (await _row(w, tid)).state == "open"
     w.theirs.rows[rid].state = "paid"
-    with pytest.raises(CloseRefused) as no:
-        await _close(w, monkeypatch)
-    assert (no.value.status, no.value.code) == (409, "moved")
+    assert (await _close(w, monkeypatch))["outcome"] == "made"
     await _sweep(w)
     assert (await _token(w, tid)).status == "settled" and (await _letter(w)).status == "delivered" and _units(w) == CREDIT_LOST
 
@@ -1557,7 +1578,6 @@ async def test_a_settlement_whose_process_stopped_after_the_credit_is_settled_by
 async def test_a_letter_whose_reservation_reads_paid_is_resolved_whenever_it_was_written(world, monkeypatch, resolved_by):
     """The row may read paid first: that ledger said so while the swap still asked for its answer, or the swap itself after the sweep had recorded
     it. Nothing else would end the letter then."""
-    from agentvault_registry.services.fx_held_close import CloseRefused
     w = world
     token, tid = await _unknown(w, carried_out=True)
     row, D = await _row(w, tid), models.FxRouteDeadLetter
@@ -1569,9 +1589,7 @@ async def test_a_letter_whose_reservation_reads_paid_is_resolved_whenever_it_was
     if resolved_by == "the sweep":
         await _sweep(w)
     else:
-        with pytest.raises(CloseRefused) as no:
-            await _close(w, monkeypatch, D.route_id == row.swap_id)
-        assert (no.value.status, no.value.code) == (409, "moved")
+        assert (await _close(w, monkeypatch, D.route_id == row.swap_id))["outcome"] == "made"
     letter, other = await _letter(w, D.route_id == row.swap_id), await _letter(w, D.route_id == "another-swap")
     assert (letter.status, letter.resolved_at is not None) == ("delivered", True)
     assert other.status == "pending", "a swap of no reservation is not touched"

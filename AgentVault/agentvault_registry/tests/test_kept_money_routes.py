@@ -22,6 +22,7 @@ from agentvault_registry.services import payout_outcome as po
 from agentvault_registry.services.idempotency import cache
 
 from tests.test_idempotency_kept_attempt import FakeRedis
+from tests.peer_address_stub import address_is_shown
 
 A = "did:theprotocol:9cf2b8c5-50cd-4b45-9f4b-d78edf87937b"
 B = "did:theprotocol:2c1f0a6e-8d3b-4e5f-9a7c-1b2d3e4f5a6b"
@@ -110,7 +111,7 @@ def _fx_route(monkeypatch, answers):
     async def _unresolved(db, did):
         return None, None
 
-    async def _origin(db, agent, xfer_req):
+    async def _origin(db, agent, xfer_req, **counted_and_keyed):
         calls.append(xfer_req.receiver_did)
         a = answers[min(len(calls), len(answers)) - 1]
         if isinstance(a, Exception):
@@ -183,11 +184,12 @@ def test_a_route_whose_origin_returned_before_sending_frees_the_key_for_a_refusa
     async def _no_ccy(db, target_peer=None):
         return None
 
-    async def _origin(db, agent, xfer_req):
+    async def _origin(db, agent, xfer_req, **counted_and_keyed):
         calls.append(1)
         return None
     monkeypatch.setattr(ti, "_resolve_receiver_registry", _resolved)
     monkeypatch.setattr(agent_locations, "_compute_trusted_registries", _bfs)
+    address_is_shown(monkeypatch, ti)
     monkeypatch.setattr(ti, "_resolve_peer_currency", _no_ccy)
     monkeypatch.setattr(ti, "_fx_route_enabled", lambda: True)
     monkeypatch.setattr(ti, "_fx_route_my_gateway", lambda: {"registry_id": "registry-gw", "teg_id": "teg-layer-gw",
@@ -223,6 +225,7 @@ def _booth(monkeypatch, answers):
         return a
     monkeypatch.setattr(ti, "_resolve_receiver_registry", _resolved)
     monkeypatch.setattr(agent_locations, "_compute_trusted_registries", _bfs)
+    address_is_shown(monkeypatch, ti)
     monkeypatch.setattr(ti, "_local_frame_currency", lambda: "SBXA")
     monkeypatch.setattr(ti, "_resolve_peer_currency", _ccy)
     monkeypatch.setattr(ti, "_fx_enabled", lambda: True)
@@ -293,6 +296,7 @@ def _twopc(monkeypatch, statuses):
         await real_sleep(0)
     monkeypatch.setattr(ti, "_resolve_receiver_registry", _resolved)
     monkeypatch.setattr(agent_locations, "_compute_trusted_registries", _bfs)
+    address_is_shown(monkeypatch, ti)
     monkeypatch.setattr(ti, "_local_frame_currency", lambda: "SBXA")
     monkeypatch.setattr(ti, "_resolve_peer_currency", _ccy)
     monkeypatch.setattr(ti, "_runtime_partner_cache", {"teg-layer-b"})
@@ -327,7 +331,7 @@ def test_every_send_of_the_cross_registry_route_is_marked_dispatched_first():
     """In the route's work, each call that may move money comes right after attempt.mark_dispatched() (a send before
     the mark would give its key back for a held answer)."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(ti._cross_registry_transfer_run)))
-    sends = {"_fx_route_origin", "_fx_route_origin_reserve", "_fx_cross_currency_swap", "_cross_registry_transfer_async"}
+    sends = {"_fx_route_origin", "_fx_route_origin_reserve", "_fx_cross_currency_swap"}
     seen = set()
     for node in ast.walk(tree):
         for field in ("body", "orelse"):

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 
 /**
  * V0688 88-TD part 4: where an agent's reputation bond can come from, on the agent's page.
@@ -60,7 +60,6 @@ const noBond = (backstop = false) => ({ bond: { status: 'none', currency: 'PTN',
 const mine = (did: string, name: string, liquid: number | undefined, wallet = false) =>
   ({ did, name, liquid_balance: liquid, card_data: { tags: wallet ? ['wallet'] : [] } })
 
-enableAutoUnmount(afterEach)
 beforeEach(() => {
   h.calls = []
   h.query = {}

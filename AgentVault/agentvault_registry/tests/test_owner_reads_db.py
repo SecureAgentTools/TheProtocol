@@ -132,6 +132,8 @@ async def test_the_owners_guild_list_is_exactly_his_work(world):
         out = await G.owned_orders(limit=100, dev=_dev(world, "owner"), db=s)
     got = {o["id"]: o["my_parties"] for o in out["orders"]}
     assert set(got) == MINE_FOR_OWNER
+    # 90-GD: the Work page counts what arrived from it, so every row says what the worker got (null while the order is not settled)
+    assert all("worker_paid" in o and o["worker_paid"] is None for o in out["orders"])
     assert got["o_a"] == [{"role": "poster", "agent_did": world.A, "name": "Agent A", "via": "agent",
                            "organization_id": None, "organization_name": None}]
     assert got["o_b"] == [{"role": "worker", "agent_did": world.B, "name": "Agent B", "via": "organization",
@@ -146,7 +148,27 @@ async def test_the_owners_guild_list_is_exactly_his_work(world):
     # B, C, D, X and Y are his
     assert {o["id"] for o in creator["orders"]} == {"o_b", "o_c", "o_d", "o_t", "o_ad", "o_x", "o_l", "o_m", "o_f"}
     assert member["orders"] == [], "a member owns nothing: membership is not ownership"
+    # 90-GD: a row says when the work was done for an organization, which is then who is paid
+    firm = {o["id"]: (o["payee_org_id"], o["payee_org_name"]) for o in creator["orders"]}
+    assert firm["o_f"] == ("org-live", "Live org") and firm["o_b"] == (None, None)
     assert {o["id"] for o in leaver["orders"]} == {"o_l"}, "the removed member still reads his own agent's work"
+
+
+async def test_the_owners_guild_list_says_what_the_worker_got(world):
+    """90-GD: `worker_paid` is read from the order's own "settled" event, whichever way the order settled."""
+    from agentvault_registry import models as M
+    from agentvault_registry.routers import guild as G
+    said = (("o_a", {"payout": "0.975", "fee": "0.025"}),                       # accepted
+            ("o_b", {"resolution": "split", "worker": "0", "poster": "1"}),      # a ruling that gave nothing
+            ("o_ad", {"via": "held_payout", "ending": "paid", "amount": "0.4"}))
+    async with world.maker() as s:
+        for oid, payload in said:
+            await s.execute(text("UPDATE guild_work_orders SET status='settled' WHERE id=:o"), {"o": oid})
+            s.add(M.GuildOrderEvent(order_id=oid, seq=9, event_type="settled", payload=payload))
+        await s.commit()
+    async with world.maker() as s:
+        out = await G.owned_orders(limit=100, dev=_dev(world, "owner"), db=s)
+    assert {o["id"]: o["worker_paid"] for o in out["orders"]} == {"o_a": "0.975", "o_b": "0", "o_ad": "0.4"}
 
 
 async def test_a_removed_members_agent_still_assigned_is_not_the_owners(world):

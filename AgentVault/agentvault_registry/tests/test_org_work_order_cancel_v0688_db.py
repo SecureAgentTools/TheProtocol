@@ -35,7 +35,7 @@ START = Decimal(100)
 
 
 @pytest.fixture
-async def maker():
+async def maker(monkeypatch):
     if not URL:
         pytest.skip("needs a REAL Postgres it may wipe: set ORGS_TEST_DB. Skipped, never silently passed.")
     from agentvault_registry.models import Base
@@ -46,7 +46,9 @@ async def maker():
         await conn.run_sync(Base.metadata.create_all)
         await conn.execute(text("ALTER TABLE guild_work_orders ADD COLUMN IF NOT EXISTS resolved_worker_amt NUMERIC(30,10)"))
         await conn.execute(text("ALTER TABLE guild_work_orders ADD COLUMN IF NOT EXISTS resolved_poster_amt NUMERIC(30,10)"))
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", sessions)      # 91-SI: what runs in a session of its own
+    yield sessions
     await engine.dispose()
 
 
@@ -119,7 +121,7 @@ def rail(monkeypatch):
 
     async def _moved(db, refs):                  # the ledger's rows: a post with an order id asks before it sends its bounty (90-GW)
         refs = list(refs)
-        if not all(r.endswith(":hold") for r in refs):
+        if not all(r.endswith((":hold", ":hold_back")) for r in refs):      # 91-SI: a post also asks for its give-back's name
             return await real_moved(db, refs)
         return {f"guildref:{o}:hold": a for leg, o, a in ledger.legs if leg == "hold" and f"guildref:{o}:hold" in refs}
     monkeypatch.setattr(escrow_rail, "moved_under", _moved)

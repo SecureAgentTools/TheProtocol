@@ -296,7 +296,6 @@ def test_a_row_that_does_not_say_is_taken_as_an_administrators():
 def keys(monkeypatch):
     monkeypatch.setenv("FEDERATION_LICENSE_KEY", "licence-key-1")
     monkeypatch.setenv("FEDERATION_INTERNAL_SECRET", "internal-secret-1")
-    monkeypatch.setattr(pc, "_own_spiffe_id", lambda: "spiffe://own/registry")
 
 
 @pytest.mark.parametrize("peer_type, contact", CRAWLED)
@@ -310,8 +309,7 @@ def test_a_row_a_crawl_wrote_is_called_with_the_certificate_alone(keys, peer_typ
 @pytest.mark.parametrize("peer_type, contact", SET[:3] + SET[6:8])
 def test_a_row_an_administrator_set_still_gets_the_headers(keys, peer_type, contact):
     headers = pc.peer_headers(pc.PeerAddress("https://n.example.com", _row("n", peer_type, contact=contact)), pc.BOTH)
-    assert headers == {"X-Federation-License": "licence-key-1", "X-Federation-Secret": "internal-secret-1",
-                       "X-Federation-SPIFFE-ID": "spiffe://own/registry"}
+    assert headers == {"X-Federation-License": "licence-key-1"}
 
 
 def test_the_headers_of_a_row_found_by_host_follow_the_row_found(keys):

@@ -8,6 +8,7 @@ import { safeLogo } from '@/services/orgMark'
 import { agentsWork, agentsWorkIsNone, type AgentsWork } from '@/services/firmCounts'
 import { safeExternalUrl } from '@/utils/safeUrl'
 import type { DirectoryOrganization } from '@/services/api/directory'
+import { readLook, type OrgLook } from '@/services/orgLook'
 
 export interface FirmCard {
   key: string
@@ -37,6 +38,15 @@ export interface FirmCard {
   /** whether its records are public: null where not known (a remote firm: the index does not say) */
   openBooks: boolean | null
   engage: { available: boolean; did: string | null; reason: string | null } | null
+  /** V0691 91-OL: the organization's own look (its tagline, colour and two public texts), read through the console's rules; absent when it has none, so
+   *  the entry looks as before */
+  look?: OrgLook
+}
+
+/** V0691 91-OL: `{ look }` when the answer states any part of a look the console may draw, else nothing */
+function lookOf(o: unknown): { look?: OrgLook } {
+  const l = readLook(o)
+  return l.tagline || l.accentColor || l.about || l.workWithUs ? { look: { ...l, welcome: null } } : {}
 }
 
 export interface ThisRegistry { name?: string | null; origin?: string | null }
@@ -53,6 +63,7 @@ export function firmFromDirectory(o: DirectoryOrganization): FirmCard {
     members: num(o.memberCount), agents: num(o.agentCount), settled: num(o.settledWork), commissioned: null,
     // V0674 74-X5: what the firm's HOME states of its record by its agents and of its open books, through the index. Not stated is null (never zero, never closed).
     byAgents: agentsWork(o.memberWork), stars: null, openBooks: typeof o.openBooks === 'boolean' ? o.openBooks : null, engage: null,
+    ...lookOf(o),
   }
 }
 
@@ -78,7 +89,8 @@ export function firmFromLocal(f: any, mine: ThisRegistry | null): FirmCard {
 
 /** one entry of this registry's GET /organizations/public/listed (the directory beside the open books): the listed shape, not the Firms strip's */
 export function firmFromListed(o: { id: string; slug?: string | null; name: string; description?: string | null; website?: string | null; logo?: string | null;
-  page?: string | null; member_count?: number; agent_count?: number; settled_work?: number; member_work?: unknown }, mine: ThisRegistry | null): FirmCard {
+  page?: string | null; member_count?: number; agent_count?: number; settled_work?: number; member_work?: unknown; tagline?: string | null;
+  accent_color?: string | null; about?: string | null; work_with_us?: string | null }, mine: ThisRegistry | null): FirmCard {
   return {
     key: `l:${o.id}`, id: o.id, name: o.name, slug: o.slug ?? null, description: o.description || null, remote: false, homeName: null, homeOrigin: mine?.origin || null,
     // V0674 74-FL: the registry states a local firm's hosted logo as an ABSOLUTE address on its own origin; this registry's own origin is the home
@@ -86,6 +98,7 @@ export function firmFromListed(o: { id: string; slug?: string | null; name: stri
     logo: safeLogo({ logo: typeof o.logo === 'string' ? o.logo : null, home: mine?.origin ? { name: mine.name ?? null, origin: mine.origin } : null }), website: web(o.website), pageUrl: web(o.page),
     members: num(o.member_count), agents: num(o.agent_count), settled: num(o.settled_work), commissioned: null, byAgents: agentsWork(o.member_work),
     stars: null, openBooks: null, engage: null,
+    ...lookOf(o),
   }
 }
 

@@ -25,6 +25,8 @@ import os
 import pathlib
 from types import SimpleNamespace
 
+from tests._doubles import letters_at_their_turn
+
 _HERE = pathlib.Path(__file__).resolve()
 _PKG = pathlib.Path(os.environ["OPDIST_SRC"]) if os.environ.get("OPDIST_SRC") else (
     _HERE.parents[1] / "src" / "agentvault_registry")
@@ -48,13 +50,23 @@ def _params(fn):
 
 
 def _delegate_payloads(fn):
-    """The dict literal handed to each `_fx_route_delegate(url, {...})` inside `fn`, as {key: value-node}."""
+    """The dict literal handed to each `_fx_route_delegate(url, {...})` inside `fn`, as {key: value-node}. A `**name` in it is followed to
+    the literal that `fn` assigns to that name (91-SR: the body is written on the route's row before the conversion)."""
+    named = {t.id: a.value for a in ast.walk(fn) if isinstance(a, ast.Assign) and isinstance(a.value, ast.Dict)
+             for t in a.targets if isinstance(t, ast.Name)}
     out = []
     for c in ast.walk(fn):
         if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "_fx_route_delegate" and len(c.args) >= 2 \
                 and isinstance(c.args[1], ast.Dict):
             d = c.args[1]
-            out.append({k.value: v for k, v in zip(d.keys, d.values) if isinstance(k, ast.Constant)})
+            payload = {}
+            for k, v in zip(d.keys, d.values):
+                if k is None:
+                    spread = named[v.id]
+                    payload.update({sk.value: sv for sk, sv in zip(spread.keys, spread.values) if isinstance(sk, ast.Constant)})
+                elif isinstance(k, ast.Constant):
+                    payload[k.value] = v
+            out.append(payload)
     return out
 
 
@@ -113,7 +125,9 @@ def test_every_delegate_after_a_conversion_says_so_and_the_ingress_delegate_does
 
 def test_the_gateway_records_the_parking_for_the_far_frames_keeper():
     engine = _node(_tree(TEG), "_fx_route_hop_execute_inner")
-    records = [c for c in ast.walk(engine) if isinstance(c, ast.Call)
+    assert [c for c in ast.walk(engine) if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "_fx_route_hop_parked"], \
+        "the engine no longer parks a route whose delegated delivery is refused"
+    records = [c for c in ast.walk(_node(_tree(TEG), "_fx_route_hop_parked")) if isinstance(c, ast.Call)
                and getattr(c.func, "id", "") == "_record_fx_dead_letter"]
     ok = [c for c in records
           if any(k.arg == "phase" and isinstance(k.value, ast.Constant) and k.value.value == "post_conversion_remote"
@@ -149,6 +163,21 @@ class _DB:
         pass
 
 
+def _no_rows(monkeypatch):
+    """91-SR: the keeper asks the list of the sends that are out before and after its return; this database answers the pass's two
+    reads only. The list itself is tested in test_route_rows_91sr_db.py."""
+    from agentvault_registry.services import open_transfers
+
+    async def _nothing_open(db, route_id, router_did=None):
+        return False
+
+    async def _ends(*a, **k):
+        return True
+    monkeypatch.setattr(open_transfers, "open_for_route", _nothing_open)
+    monkeypatch.setattr(open_transfers, "end_within", _ends)
+    monkeypatch.setattr(open_transfers, "close_nothing_moved", _ends)
+
+
 def _drive_keeper(monkeypatch, origin_ccy, row_ccy="SBXB"):
     from agentvault_registry.background_tasks import fx_router_keeper as fk
     from agentvault_registry.routers import teg_integration as ti
@@ -175,13 +204,15 @@ def _drive_keeper(monkeypatch, origin_ccy, row_ccy="SBXB"):
     monkeypatch.setattr(ti, "_resolve_peer_currency", _ccy)
     monkeypatch.setattr(ti, "_fx_route_1to1_2pc", _two_pc)
     monkeypatch.setattr(ti, "_resolve_receiver_registry", _resolve)
+    _no_rows(monkeypatch)
     monkeypatch.setenv("FX_ROUTER_DID", "did:theprotocol:router")
-    row = SimpleNamespace(route_id="bf35446d-3e08-44cc-b1a7-bc397e7e7a3e", origin_did="did:theprotocol:origin",
+    row = SimpleNamespace(id="letter-1", route_id="bf35446d-3e08-44cc-b1a7-bc397e7e7a3e", origin_did="did:theprotocol:origin",
                           origin_teg_id="teg-sbxalphaop", origin_registry_id="registry-sbxalphaop",
                           amount="1.988142", currency=row_ccy, status="pending", retries=0, last_error=None,
                           resolution_tx=None, resolved_at=None, phase="pre_conversion")
     db = _DB(row, SimpleNamespace(did="did:theprotocol:router"))
     keeper = fk.FxRouterKeeper()
+    letters_at_their_turn(monkeypatch, db)
     out = asyncio.run(keeper._process_dead_letters(db, SimpleNamespace(dead_letter_max_retries=8)))
     return out, row, calls
 
@@ -197,3 +228,20 @@ def test_control_a_same_currency_refund_is_still_attempted(monkeypatch):
     out, row, calls = _drive_keeper(monkeypatch, origin_ccy="SBXB")
     assert len(calls) == 1, "the guard must not stop a refund the origin's home can take"
     assert row.status == "pending" and row.retries == 1, "a refused same-currency refund retries as before"
+
+
+def test_a_route_that_is_held_is_not_written_down_as_refunded():
+    """V0691 90-SM C1: the event's name says what became of the sum. "dead_letter" is held after the conversion,
+    "refunded" came back."""
+    from agentvault_registry.core.event_catalog import REGISTRY_EMITS
+    named = {"dead_letter": "FxRouteDeadLettered", "refunded": "FxRouteRefunded"}
+    seen = []
+    for call in (n for n in ast.walk(_tree(TEG)) if isinstance(n, ast.Call)):
+        if getattr(call.func, "id", "") != "_emit_fx_route_event" or not isinstance(call.args[0], ast.Constant):
+            continue
+        state = next((k.value.value for k in call.keywords if k.arg == "status" and isinstance(k.value, ast.Constant)), None)
+        if state in named:
+            seen.append(state)
+            assert call.args[0].value == named[state], (call.lineno, state, call.args[0].value)
+    assert "dead_letter" in seen and "refunded" in seen
+    assert set(named.values()) <= REGISTRY_EMITS

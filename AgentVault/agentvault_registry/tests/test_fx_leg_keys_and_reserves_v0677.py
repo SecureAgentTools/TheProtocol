@@ -25,6 +25,15 @@ import pytest
 from fastapi import HTTPException
 
 from agentvault_registry.routers import teg_integration as ti
+from tests._doubles import no_open_transfers
+
+
+@pytest.fixture(autouse=True)
+def _no_list_of_sends(monkeypatch):
+    """91-SI: an exchange writes its row before its first leg. This rig has no database behind that list; the list and what ends a row are
+    proven on a real one in tests/test_exchange_row_91si_db.py."""
+    no_open_transfers(monkeypatch)
+
 
 SWAP = "3f2b8c1d-6e4a-4b7f-9c2d-1a0e5f7b9c3d"
 SRC_TD, DST_TD = "eu.theprotocol.cloud", "asia.theprotocol.cloud"

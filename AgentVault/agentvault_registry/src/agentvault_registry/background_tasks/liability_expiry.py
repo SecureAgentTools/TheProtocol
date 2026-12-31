@@ -88,15 +88,26 @@ async def _sweep_login_approvals(db) -> int:
     return res.rowcount or 0
 
 
+async def _sweep_limit_tests(db) -> int:
+    """V0691 91-GL: the limit tests whose hour is over are closed, and every change of an agent's higher limits is written once and
+    recorded (services/limit_tests). Commits itself."""
+    from agentvault_registry.services import limit_tests
+    ended = await limit_tests.end_timed_out(db, BATCH)
+    await db.commit()
+    changes = await limit_tests.tell_changes(db)
+    return ended + len(changes)
+
+
 async def _sweep_once():
     try:
         async with async_session_factory() as db:
             challenges = await _sweep_challenges(db)
             approvals = await _sweep_login_approvals(db)
             await db.commit()
-            if challenges or approvals:
-                logger.info("[LIAB-SWEEP] expired %d confirmation(s), %d sign-in approval(s)",
-                            challenges, approvals)
+            tests = await _sweep_limit_tests(db)
+            if challenges or approvals or tests:
+                logger.info("[LIAB-SWEEP] expired %d confirmation(s), %d sign-in approval(s); %d limit test change(s)",
+                            challenges, approvals, tests)
             else:
                 logger.debug("[LIAB-SWEEP] nothing to expire")
     except Exception:

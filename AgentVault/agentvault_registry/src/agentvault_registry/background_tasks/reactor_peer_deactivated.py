@@ -22,6 +22,7 @@ and RegistryQuarantined reactors (Phase 2).
 import logging
 from typing import Optional
 
+from ..services.partner_removal import counts_here
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import remove_partner_on_teg
 
@@ -37,7 +38,7 @@ class PeerRegistryDeactivatedReactor(EventStoreReactor):
     event_type = "PeerRegistryDeactivated"
     leader_key = "reactor_peer_deactivated"
     name = "PeerRegistryDeactivated"
-    reads_foreign = True  # 87-ES2: a peer that deactivated this frame is removed as a partner on this frame's TEG (by TEG id)
+    reads_foreign = True  # 87-ES2; which peer's copy counts: services/partner_removal (90-SM)
 
     async def handle_event(self, event_data: dict) -> None:
         teg_id = event_data.get("teg_id")
@@ -50,6 +51,8 @@ class PeerRegistryDeactivatedReactor(EventStoreReactor):
             )
             return
 
+        if not await counts_here(event_data, reactor=self.name):
+            return
         result = await _remove_partner_on_teg(teg_id, source_label=self.name)
         if result is None:
             return  # network error already logged

@@ -420,7 +420,7 @@ async def topology_overview(
     has_cross_td_peers = any(
         (p.trust_domain or "").lower()
         and (p.trust_domain or "").lower() != _local_td_lower
-        and (p.peer_type or "") in ("frame", "direct_peer")
+        and (p.peer_type or "") in ("frame", "direct_peer", "partner")
         for p in peer_rows
     )
     # Retain has_frame_peers symbol for downstream conditionals
@@ -458,7 +458,7 @@ async def topology_overview(
                     for p in peer_rows
                     if (p.trust_domain or "")
                     and (p.trust_domain or "").lower() != _local_td
-                    and (p.peer_type or "") in ("frame", "direct_peer")
+                    and (p.peer_type or "") in ("frame", "direct_peer", "partner")
                 ]
                 if frame_tds:
                     fresh_results = await asyncio.gather(
@@ -585,11 +585,11 @@ async def topology_overview(
         extras = _peer_admin_extras(r, lic, app, drift_flags)
         row = {**base, **extras}
         # §pass55: attach bundle_freshness to ANY peer with non-local trust_domain
-        # (frame or direct_peer). On Frame B, Registry-A is a direct_peer with
+        # (frame or direct_peer; V0691 91-PA: and a partner network's row, whose card and drawer say how its copy stands). On Frame B, Registry-A is a direct_peer with
         # trust_domain=agentvault.com — bilateral with Frame A's frame-typed
         # row for Frame-B but classified differently. The pill should render
         # on both ends. See sessionlogs2026/SESSION_LOG_2026-05-20_PASS55*.
-        if pt in ("frame", "direct_peer"):
+        if pt in ("frame", "direct_peer", "partner"):
             td = (r.trust_domain or "").lower()
             if td and td in bundle_freshness_by_td:
                 row["bundle_freshness"] = bundle_freshness_by_td.get(td)

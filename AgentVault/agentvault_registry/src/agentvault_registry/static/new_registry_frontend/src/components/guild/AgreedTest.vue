@@ -4,7 +4,7 @@
   <div v-if="summary" class="agt" :class="{ 'agt--compact': compact }" data-testid="agreed-test" :data-kind="summary.kind" :data-state="summary.state">
     <p class="agt-line">
       <span class="agt-label">{{ t('agreedTest.label', 'Agreed test') }}:</span>
-      <span class="agt-kind" data-testid="agreed-test-kind">{{ compact ? kindShort(summary.kind, t) : kindWord(summary.kind, t) }}</span>
+      <span class="agt-kind" data-testid="agreed-test-kind">{{ compact && !fullKind ? kindShort(summary.kind, t) : kindWord(summary.kind, t) }}</span>
       <span class="agt-state" :class="'agt-st-' + summary.state" data-testid="agreed-test-state">{{ stateWord(summary.state, t) }}</span>
     </p>
     <template v-if="!compact">
@@ -22,8 +22,10 @@
       <p v-if="summary.commit" class="agt-meta" data-testid="agreed-test-commit" :data-linked="summary.commit.linked ? '1' : '0'">
         {{ summary.commit.linked ? t('agreedTest.commitLinked', 'The delivery names its commit, so the checker can find it.')
           : (summary.commit.problem || t('agreedTest.commitNone', 'The delivery names no commit yet.')) }}</p>
-      <p v-if="summary.reason" class="agt-reason" data-testid="agreed-test-reason">{{ summary.reason }}</p>
-      <p v-if="summary.at" class="agt-meta" data-testid="agreed-test-at">{{ tp('agreedTest.signedAt', 'Signed {at}', { at: fmtDateTime(summary.at) }) }}</p>
+      <p v-if="summary.reason" class="agt-reason" data-testid="agreed-test-reason">{{ reasonWords(summary.reason, t, tp) }}</p>
+      <!-- 90-GD: the registry's own check is nobody's signature -->
+      <p v-if="summary.at" class="agt-meta" data-testid="agreed-test-at">{{ summary.checker === 'registry'
+        ? tp('agreedTest.checkedAt', 'Checked {at}', { at: fmtDateTime(summary.at) }) : tp('agreedTest.signedAt', 'Signed {at}', { at: fmtDateTime(summary.at) }) }}</p>
       <p v-if="summary.shadow" class="agt-meta" data-testid="agreed-test-shadow">
         {{ t('agreedTest.shadow', 'Agreed tests are in shadow on this registry: recorded and shown, nothing is refused yet, and the payout does not wait on the verdict.') }}</p>
     </template>
@@ -34,7 +36,7 @@
 import { computed } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { fmtDateTime } from '@/services/cockpit/num'
-import { controlWord, fromCopy, fromRead, kindShort, kindWord, stateSentence, stateWord, type AcceptanceRead } from '@/services/guild/acceptanceView'
+import { controlWord, fromCopy, fromRead, kindShort, kindWord, reasonWords, stateSentence, stateWord, type AcceptanceRead } from '@/services/guild/acceptanceView'
 
 const props = defineProps<{
   /** The registry's read of the order's test (the order page). */
@@ -44,6 +46,8 @@ const props = defineProps<{
   state?: string | null
   status?: string | null
   compact?: boolean
+  /** compact, with the kind in the order page's words */
+  fullKind?: boolean
 }>()
 const { t, tp } = useI18n()
 const summary = computed(() => (props.read !== undefined ? fromRead(props.read) : fromCopy(props.kind, props.state, props.status)))

@@ -19,7 +19,6 @@ Behind CODE_DISTRIBUTIONS_ENABLED, as the lines are; written and served on the g
 """
 from __future__ import annotations
 
-import base64
 import datetime as dt
 import hashlib
 import re
@@ -65,22 +64,15 @@ def td_of_spiffe(spiffe_id: Any) -> str:
 
 
 def verify_index(doc: Any, pubkey_b64: Optional[str] = None) -> Tuple[bool, str]:
-    """(ok, reason): the release key's Ed25519 signature over the public channel's canonical form (core.release_channel, the key it
-    carries or RELEASE_CHANNEL_PUBKEY_B64), then the schema. The rule of session-release's dist_publish.verify_index. Never raises."""
+    """(ok, reason): a release key's Ed25519 signature over the public channel's canonical form (core.release_channel.check_signature:
+    the keys it carries, or RELEASE_CHANNEL_PUBKEY_B64), then the schema. The rule of session-release's dist_publish.verify_index.
+    Never raises."""
     from ..core import release_channel as rc
     if not isinstance(doc, dict):
         return False, "not a JSON object"
-    sig = doc.get("signature")
-    if not isinstance(sig, dict) or sig.get("alg") != "Ed25519":
-        return False, "unsigned or not Ed25519"
-    try:
-        pub = rc.pubkey_bytes(pubkey_b64)
-        if sig.get("kid") and sig.get("kid") != rc.kid_of(pub):
-            return False, "signed by a key this reader does not carry"
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-        Ed25519PublicKey.from_public_bytes(pub).verify(base64.b64decode(str(sig.get("sig") or "")), rc.canonical(doc))
-    except Exception as exc:  # noqa: BLE001 — every failure is one answer: not verified
-        return False, f"signature does not verify ({type(exc).__name__})"
+    ok, why = rc.check_signature(doc, pubkey_b64)
+    if not ok:
+        return False, why
     if doc.get("schema") != SCHEMA:
         return False, f"unknown schema {doc.get('schema')!r}"
     return True, "ok"

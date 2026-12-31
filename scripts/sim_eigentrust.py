@@ -2915,21 +2915,11 @@ async def run(args):
                                     json={"receiver_agent_id": r.did, "amount": str(amount), "message": "sim-raw"},
                                     headers={"Authorization": f"Bearer {jwt}"})
                             else:
-                                # Phase 10 (2026-05-04): backend selection per-fire.
-                                # mixed → random across {async, 2pc}; intra forced
-                                # to local-only upstream so won't hit this branch.
-                                if _is_fx(s, r):
-                                    # Cross-CURRENCY leg → MUST use the async FX rail
-                                    # (cross-registry-transfer?backend=async auto-detects
-                                    # the currency mismatch and swaps via reserves). 2pc
-                                    # has no FX path. §framec-sim.
-                                    backend = "async"
-                                elif args.backend_mode == "mixed":
-                                    backend = random.choice(["async", "2pc"])
-                                elif args.backend_mode in ("async", "2pc"):
-                                    backend = args.backend_mode
-                                else:
-                                    backend = "async"  # safe default for unknown modes
+                                # Phase 10 (2026-05-04): intra is forced to local-only upstream and does
+                                # not come through this branch.
+                                # 91-QR: every payment between networks is sent in two phases, and the route
+                                # finds an exchange by itself. --backend-mode stays accepted for older callers
+                                backend = "2pc"
                                 resp = await c.post(
                                     f"http://localhost:{s.port}/api/v1/teg/cross-registry-transfer?backend={backend}",
                                     json={"receiver_did": r.did, "amount": str(amount), "message": f"sim-raw-{backend}"},
@@ -3307,14 +3297,13 @@ def main():
     p.add_argument("--metrics-jsonl", type=str, default=None,
                    help="If set, append one JSON line per cycle with full metrics to this path")
     # Phase 10 (2026-05-04): explicit cross-TEG backend selection. Cross-registry
-    # calls get ?backend=<x> appended; intra calls (/teg/transfer) are unaffected
-    # since intra/local has no cross-frame backend choice. mixed=randomize per
-    # cross fire across {async, 2pc}; intra forces local-only path mode upstream.
+    # calls get ?backend=2pc appended; intra calls (/teg/transfer) are unaffected
+    # since intra/local has no cross-frame backend choice. 91-QR: async and mixed
+    # mean 2pc now; intra forces local-only path mode upstream.
     p.add_argument("--backend-mode", choices=["async", "2pc", "intra", "mixed"],
                    default="mixed",
-                   help="Cross-TEG backend: async=SF-4 reactor, 2pc=synchronous 2-phase, "
-                        "intra=local-only pairs (path mode forced upstream), "
-                        "mixed=random per cross fire across {async, 2pc}.")
+                   help="Cross-TEG sends go in two phases (2pc); async and mixed stay accepted "
+                        "and mean the same. intra=local-only pairs (path mode forced upstream).")
     # ── Dynamic auto-regulation (AIMD controller, 2026-06-06) ──────────────────
     # Hold a settle-time SLO by adjusting in-flight concurrency in a closed loop:
     # additive-increase under target, multiplicative-decrease + cooldown on breach

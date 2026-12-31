@@ -49,7 +49,7 @@ def _alembic(fn: str, rev: str) -> None:
 
 
 @pytest.fixture
-async def mk():
+async def mk(monkeypatch):
     """The schema the migrations build, once for this file (every test seeds its own organization)."""
     engine = create_async_engine(URL)
     if not _BUILT:
@@ -58,7 +58,9 @@ async def mk():
             await conn.execute(text("CREATE SCHEMA public"))
         _alembic("upgrade", "head")
         _BUILT["head"] = True
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", sessions)      # 91-SI: what runs in a session of its own
+    yield sessions
     await engine.dispose()
 
 
@@ -136,7 +138,7 @@ def door(monkeypatch):
 
     async def _moved(db, refs):                  # the ledger's rows: a post with an order id asks before it sends its bounty (90-GW)
         refs = list(refs)
-        if not all(r.endswith(":hold") for r in refs):
+        if not all(r.endswith((":hold", ":hold_back")) for r in refs):
             return await real_moved(db, refs)
         return {f"guildref:{o}:hold": Decimal(a) for _, a, o in d.deposits if f"guildref:{o}:hold" in refs}
     monkeypatch.setattr(escrow_rail, "moved_under", _moved)

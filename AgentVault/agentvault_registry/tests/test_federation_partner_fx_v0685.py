@@ -43,6 +43,15 @@ from agentvault_registry.routers import teg_integration as ti
 from agentvault_registry.services import federation_licence as fl
 from agentvault_registry.services import federation_license_gate as flg
 from agentvault_registry.services import fx_held_close as fhc
+from tests._doubles import no_open_transfers
+
+
+@pytest.fixture(autouse=True)
+def _no_list_of_sends(monkeypatch):
+    """91-SI: an exchange writes its row before its first leg. This rig has no database behind that list; the list and what ends a row are
+    proven on a real one in tests/test_exchange_row_91si_db.py."""
+    no_open_transfers(monkeypatch)
+
 
 OWN_TD = "eu.example.org"
 PARTNER_TD = "pframe.example.net"
@@ -408,7 +417,7 @@ def booth(monkeypatch, own):
     async def _nobody(db, registry_id):
         return None
 
-    async def _base(teg_id, registry_id):
+    async def _base(teg_id, registry_id, **_):
         seen.dest.append((teg_id, registry_id))
         return seen.dest_base
 
@@ -562,6 +571,7 @@ class _Client:
 
 
 def test_an_empty_key_sends_no_authorization_header(monkeypatch):
+    monkeypatch.setenv("TEG_API_BASE_URL", LOCAL_TEG)
     client = _Client()
     monkeypatch.setattr(ti, "_get_teg_client", lambda: client)
     move = dict(from_did="@fx_reserve", to_did=RX, amount="1", reason="fx_swap_credit", idem_key="k-1")
@@ -572,6 +582,31 @@ def test_an_empty_key_sends_no_authorization_header(monkeypatch):
     headers = [c[2] for c in client.calls]
     assert headers[:2] == [{}, {}], headers
     assert headers[2:] == [{"Authorization": f"Bearer {ADMIN_KEY}"}] * 2, headers
+
+
+@pytest.mark.parametrize("address", [PARTNER_TEG, "https://teg-b.example.net:8443", LOCAL_TEG + "0", "http://local-teg.example.net:8080"],
+                         ids=["a-partners", "another-of-our-root", "longer-port", "longer-host"])
+def test_another_ledger_is_asked_without_this_ledgers_key(monkeypatch, address):
+    """V0691 90-SM: this ledger's admin key goes to this registry's own ledger alone, and a call without it has an end."""
+    monkeypatch.setenv("TEG_API_BASE_URL", LOCAL_TEG + "/")
+    client, limits, real = _Client(), [], ti._answered_whole
+
+    async def limited(call, whole):
+        limits.append(whole)
+        return await real(call, whole)
+
+    monkeypatch.setattr(ti, "_get_teg_client", lambda: client)
+    monkeypatch.setattr(ti, "_answered_whole", limited)
+    move = dict(from_did="@fx_reserve", to_did=RX, amount="1", reason="fx_swap_credit", idem_key="k-1")
+    _run(ti._fx_teg_move(address, ADMIN_KEY, **move))
+    _run(ti._fx_read_reserve(address, ADMIN_KEY))
+    assert [c[2] for c in client.calls] == [{}, {}], client.calls
+    assert limits == [25.0, 15.0]
+    client.calls, limits[:] = [], []
+    _run(ti._fx_teg_move(LOCAL_TEG, ADMIN_KEY, **move))
+    _run(ti._fx_read_reserve(LOCAL_TEG, ADMIN_KEY))
+    assert [c[2] for c in client.calls] == [{"Authorization": f"Bearer {ADMIN_KEY}"}] * 2, client.calls
+    assert limits == [None, None]
 
 
 def test_the_fx_event_carries_the_stamp_only_when_given(monkeypatch):
@@ -746,7 +781,7 @@ def rates(monkeypatch, own):
     monkeypatch.setitem(ti._FX_RATES_CACHE, "data", None)
     monkeypatch.setattr(ti, "_local_frame_currency", lambda: "ECU")
 
-    async def _base(teg_id, registry_id):
+    async def _base(teg_id, registry_id, **_):
         seen.asked.append((teg_id, registry_id))
         return f"https://{teg_id}.example:8443"
 
@@ -971,7 +1006,7 @@ def legs(monkeypatch):
     async def _store(key, around):
         return {"answer": "recorded", "events": ["e1"]}
 
-    async def _base(teg_id, registry_id):
+    async def _base(teg_id, registry_id, **_):
         seen.dest.append(teg_id)
         return PARTNER_TEG
     monkeypatch.setenv("TEG_API_BASE_URL", LOCAL_TEG)

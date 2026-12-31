@@ -5,8 +5,9 @@
  * Post a task: the two sides stand (what you write, and what others will see with what happens to your units), the preview follows the
  * form, and the button names the sum it sets aside. What was typed is still there when the page is left and opened again. The task is posted
  * once, at the desktop width, with the suite's fixture tag typed into its skills (support/guildFixture.ts), so the board leaves it out.
- * Two agents of another person bid over the API, each bonded by the treasury's backstop where the registry asks a bond (it moves no units);
- * where the registry asks one and backstops none, the bids are not measured and say why, since a bond a run deposits outlives the run.
+ * Two agents of another person bid over the API, each bonded where the registry asks a bond: by the treasury's backstop where it offers one
+ * (it moves no units), else out of the bidders' own grant, as 11 and 21 do (91-CW: support/workWalks.ts bondToBid); where neither works the
+ * bids are not measured and say why.
  * The poster reads the bids side by side: each bid's price, time and words, the best price and the first time said in words, and a press on
  * a column that sorts by it. Choose opens one question that names the price (its sentence changes with 90-GP: only the price is checked), and
  * Back closes it. The poster takes the task back, and the whole bounty comes back; "Post it again" on that ended task opens the form filled.
@@ -18,7 +19,7 @@
  * Nothing is awarded here (21-guild walks an award to its payment). Sandbox dust: two throwaway people, three agents, one cancelled task.
  */
 import type { BrowserContext, Page } from '@playwright/test'
-import { test, expect, type Api } from '../support/fixtures'
+import { test, expect } from '../support/fixtures'
 import { agentBalance, seedSession } from '../support/accounts'
 import { partyWith, seedVault, stillFrame, waitActing, type Party } from '../support/commerce'
 import { uniqueName } from '../support/env'
@@ -28,10 +29,15 @@ import { expectReachable } from '../support/hygiene'
 import { layoutReading } from '../support/layout'
 import { NotMeasuredHere } from '../support/steps'
 import { routeLocalBuild } from '../support/target'
-import { openRoute, routerPath } from '../support/ui'
+import { openRoute } from '../support/ui'
+import { bondToBid } from '../support/workWalks'
 
 const BOUNTY = 3
-const WIDTHS: Array<[string, number, number]> = [['wide', 1280, 900], ['phone', 390, 1600]]
+// 90-MV: at 1,440 px the desk (the window less the side bar) is wide enough for the two sides, at 390 px it is not, so both sides
+// of the post page's rule are met
+const WIDTHS: Array<[string, number, number]> = [['wide', 1440, 900], ['phone', 390, 1600]]
+/** The post page's rule (PostTask.vue, @container on .gp): from this desk width what others see stands beside the form. */
+const SIDE_BY_SIDE = 1040
 const HARD = new Set(['text-over-text', 'text-cut', 'text-spills', 'off-screen'])
 
 /** What a person would see wrong in the part of the page that is this walk's: a page that scrolls sideways, and text that runs out. */
@@ -47,22 +53,6 @@ async function widthContext(context: BrowserContext, w: number, h: number, party
   await seedSession(c, party.dev.token)
   await seedVault(c, party, acting)
   return { c, page: await c.newPage() }
-}
-
-/** The registry's bond rule, and a bond from the treasury's backstop for each bidder where it asks one: '' when they may bid, else why not. */
-async function bidderBonds(api: Api, bidders: Party): Promise<string> {
-  const cfg = await api.json('GET', '/api/v1/reputation-bond/config', {})
-  if (cfg.status !== 200) return `the registry's bond rule could not be read (HTTP ${cfg.status})`
-  if (String(cfg.body?.mode || 'off') !== 'enforce') return ''
-  if (!cfg.body?.treasury_backstop) {
-    return `this registry asks a bond of ${cfg.body?.amount} ${cfg.body?.currency} and backstops none from its treasury; a bond a run deposits ` +
-      `stays locked past the run (its maturity rule and ${cfg.body?.release_cooldown_days} days after it), so the run deposits none`
-  }
-  for (const a of bidders.agents) {
-    const r = await api.json('POST', `/api/v1/developers/me/agents/${encodeURIComponent(a.did)}/reputation-bond/backstop`, { token: bidders.dev.token, body: {} })
-    if (r.status !== 200 || !['locked', 'matured'].includes(String(r.body?.status))) return `the treasury's backstop left a bidder without a bond (HTTP ${r.status})`
-  }
-  return ''
 }
 
 let leftOpen: (() => Promise<string>) | null = null
@@ -91,7 +81,7 @@ test('guild_post_network_bids_side_by_side', async ({ context, steps, api, a11y 
   await steps.run('setup', 'ui:developer', async () => {
     await expect.poll(() => agentBalance(api, P.token), { timeout: 45_000, message: 'the poster holds its grant' }).toBeGreaterThan(BOUNTY)
     before = await agentBalance(api, P.token)
-    noBids = await bidderBonds(api, bidders)
+    noBids = await bondToBid(api, bidders)
     return `poster holds ${before}; ${noBids ? `bids: ${noBids}` : 'both bidders may bid'}`
   })
 
@@ -99,7 +89,7 @@ test('guild_post_network_bids_side_by_side', async ({ context, steps, api, a11y 
   for (const [label, w, h] of WIDTHS) pages[label] = await widthContext(context, w, h, poster, P.did)
 
   try {
-    for (const [label, w] of WIDTHS) {
+    for (const [label] of WIDTHS) {
       const { page } = pages[label]
       const phone = label === 'phone'
       await steps.check(`post-page-${label}`, 'ui:agent', async () => {
@@ -113,12 +103,19 @@ test('guild_post_network_bids_side_by_side', async ({ context, steps, api, a11y 
         const form = await page.locator('[data-testid="gp-submit"]').boundingBox()
         const side = await page.locator('[data-testid="gp-side"]').boundingBox()
         expect(form && side, 'both sides are drawn').toBeTruthy()
-        if (w >= 1040) expect(side!.x, 'from 1,040 px what others see stands beside the form').toBeGreaterThan(form!.x + form!.width - 1)
-        else expect(side!.y, 'below 1,040 px it stands below the button').toBeGreaterThan(form!.y)
+        // 90-MV: the rule is the desk's own width (the container's content box), not the window's: 1,280 px less the side bar is
+        // under 1,040, and there the preview stands below, as drawn
+        const desk = await page.locator('[data-testid="gp-root"]').evaluate((el) => {
+          const cs = getComputedStyle(el)
+          return el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+        })
+        const beside = desk >= SIDE_BY_SIDE
+        if (beside) expect(side!.x, `on a desk of ${desk} px (from 1,040) what others see stands beside the form`).toBeGreaterThan(form!.x + form!.width - 1)
+        else expect(side!.y, `on a desk of ${desk} px (under 1,040) it stands below the button`).toBeGreaterThan(form!.y)
         await stillFrame(page)
         expect(await runsOut(page, 'gp', phone), 'nothing runs out of the post page').toEqual([])
         if (!phone) await a11y(page, 'guild-post-page')
-        return `${label}: two sides, the preview and the button follow the form`
+        return `${label}: desk ${desk} px, what others see ${beside ? 'beside' : 'below'} the form; the preview and the button follow it`
       })
 
       await steps.check(`post-keeps-what-was-typed-${label}`, 'ui:agent', async () => {

@@ -179,11 +179,63 @@ async def lifecycle_earn_slash_order(rpc: Any, parse: Any, bag: Any, outcomes: D
 
 
 # ── A1: guildSetOrderRoom on an order of the run's own ──────────────────────────────────────────────────────────────
+# 91-MT group 2: who may not name the order's room: the peer, who sits in the room but did not post the order, and the poster
+# itself in a thread it does not take part in (routers/guild._name_order_room)
+NOT_THE_POSTER = "Only the poster can name the order's room"
+NOT_ITS_ROOM = "the poster cannot announce in this room"
+BY_THE_PEER = "by an agent of the room that did not post the order"
+NOT_ITS_THREAD = "in a thread the poster does not take part in"
+ROOM_WHO = (BY_THE_PEER, NOT_ITS_THREAD)
+
+
+async def _room_who(rpc: Any, parse: Any, bag: Any, t: Any, outcomes: Dict[str, dict], P: Dict[str, Any],
+                    Q: Dict[str, Any], oid: str, room: str) -> Optional[str]:
+    """91-MT group 2: the peer Q names the poster's order into the room both sit in (403: only the poster), and the poster
+    names it into a thread between Q and a third agent of the run's, which it does not take part in (422 room_id); after
+    each, guildGetOrder reads the order's room as it was right before. Returns whom a door let through (the poster's own naming is then not
+    judged), else None."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, NOT_IN_THE_ROOM  # noqa: PLC0415
+    R = await t.agent(_admin_dev(bag), "third")
+    other_room = ""
+    if R.get("agent_jwt"):
+        ok, body, _c = await rpc("theprotocol_sendChatMessage", {
+            "body": "MCP tester: a thread the poster is not in", "target_agent_did": Q["did"],
+            "client_ref": f"mcp-order-room-other-{uuid.uuid4().hex[:12]}", "agent_jwt": R["agent_jwt"]},
+            jwt=bag.developer_jwt, timeout=30)
+        other_room = str(_d(parse(body) if isinstance(body, dict) else {}).get("conversation_id") or "") if ok else ""
+
+    async def room_now() -> Optional[str]:
+        """The order's room as guildGetOrder reads it ('' for none); None when the order could not be read."""
+        okg, gb, _c = await rpc("theprotocol_guildGetOrder", {"order_id": oid}, jwt=bag.developer_jwt, timeout=20)
+        order = _d(_d(parse(gb) if isinstance(gb, dict) else {}).get("order")) if okg else {}
+        return None if not order.get("id") else str(order.get("announce_conversation_id") or "")
+
+    def as_it_was(before: Optional[str]):
+        async def stands() -> Optional[bool]:
+            now = await room_now()
+            return None if before is None or now is None else now == before
+        return stands
+    through = None
+    if not await ef.by_another(rpc, parse, outcomes, ROOM, {"order_id": oid, "room_id": room, "agent_jwt": Q["agent_jwt"]},
+                               {"access_token": Q["agent_jwt"]}, MAY_NOT, NOT_THE_POSTER, as_it_was(await room_now()),
+                               tier="2", what=BY_THE_PEER):
+        through = BY_THE_PEER
+    poster = {"access_token": P["agent_jwt"]} if other_room else {
+        "why": f"no thread between the peer and a third agent of the run's ({R.get('why') or 'its first line was refused'})"}
+    if not await ef.by_another(rpc, parse, outcomes, ROOM, {"order_id": oid, "room_id": other_room or "none",
+                                                            "agent_jwt": P["agent_jwt"]},
+                               poster, NOT_IN_THE_ROOM, NOT_ITS_ROOM, as_it_was(await room_now()), tier="2",
+                               what=NOT_ITS_THREAD):
+        through = through or NOT_ITS_THREAD
+    return through
+
 
 async def lifecycle_earn_guild_order_room(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
     """guildSetOrderRoom on an order the run posted without a room (the module docstring)."""
     staged, why = await _sandbox(rpc, parse, bag)
     if not staged:
+        for what in ROOM_WHO:
+            ef.ensure_asked(outcomes, (ROOM,), what, why=f"no order is posted off a stated sandbox: {why}", tier="2")
         return ef.unmeasured(outcomes, ROOM, "2", f"an order is posted (its bounty escrowed) only where the target "
                                                   f"itself states 'sandbox': {why}")
     t = ef.Throwaways(rpc, parse, bag, "order-room")
@@ -214,8 +266,13 @@ async def lifecycle_earn_guild_order_room(rpc: Any, parse: Any, bag: Any, outcom
         room = str(_d(parse(body) if isinstance(body, dict) else {}).get("conversation_id") or "") if ok else ""
         if not room:
             return ef.unmeasured(outcomes, ROOM, "2", f"the poster could not open a conversation to name (HTTP {code})")
-        ok, r = await ef.step(rpc, parse, ROOM, "2", {"order_id": oid, "room_id": room, "agent_jwt": P["agent_jwt"]},
-                              bag.developer_jwt, outcomes)
+        through = await _room_who(rpc, parse, bag, t, outcomes, P, Q, oid, room)
+        ok = False
+        if through:
+            ef.not_reached(outcomes, ROOM, through)
+        else:
+            ok, r = await ef.step(rpc, parse, ROOM, "2", {"order_id": oid, "room_id": room, "agent_jwt": P["agent_jwt"]},
+                                  bag.developer_jwt, outcomes)
         if ok:
             okg, gb, _c = await rpc("theprotocol_guildGetOrder", {"order_id": oid}, jwt=bag.developer_jwt, timeout=20)
             order = _d(_d(parse(gb) if isinstance(gb, dict) else {}).get("order")) if okg else {}
@@ -239,6 +296,9 @@ async def lifecycle_earn_guild_order_room(rpc: Any, parse: Any, bag: Any, outcom
     finally:
         if oid:
             await close_guild_orders(rpc, parse, [oid], P.get("agent_jwt") or "", "", bag.developer_jwt)
+        for what in ROOM_WHO:
+            ef.ensure_asked(outcomes, (ROOM,), what, why="the flow ended before an order and its room stood (its row says why)",
+                            tier="2")
         await t.close()
 
 

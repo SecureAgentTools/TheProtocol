@@ -263,6 +263,18 @@ export const useOrganizationStore = defineStore('organizations', () => {
   /**
    * Update current organization
    */
+  /** V0691 91-OL2: one organization read again (its look and logo are the server's after a change of its look was decided),
+   *  put in the list and as the current one; the counts the page worked out stay */
+  async function refreshOrganization(orgId: string) {
+    const fresh = await organizationService.getOrganization(orgId)
+    const kept = (o: Organization | null | undefined): Organization =>
+      ({ ...fresh, member_count: o?.member_count ?? fresh.member_count, team_count: o?.team_count ?? fresh.team_count })
+    const i = organizations.value.findIndex(o => o.id === orgId)
+    if (i !== -1) organizations.value[i] = kept(organizations.value[i])
+    if (currentOrganization.value?.id === orgId) currentOrganization.value = kept(currentOrganization.value)
+    return fresh
+  }
+
   async function updateOrganization(data: UpdateOrganizationRequest) {
     if (!currentOrganization.value) {
       throw new Error('No organization selected')
@@ -778,6 +790,7 @@ export const useOrganizationStore = defineStore('organizations', () => {
     selectOrganization,
     createOrganization,
     updateOrganization,
+    refreshOrganization,
     deleteOrganization,
     
     // Team Actions

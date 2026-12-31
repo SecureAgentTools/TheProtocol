@@ -12,6 +12,13 @@ from agentvault_registry.api_tests.contracts import earned_ad_writes_own as own
 from agentvault_registry.api_tests.contracts.earned_fixtures import call_verdict, effect_name, rest_verdict
 
 SECRETS = ("key-material", "token-material", "secret-of-", "thread-words")
+GRANT = "4f1c2b7e-9a3d-4e5f-8b6a-0c1d2e3f4a5b"         # 90-MV: 36 characters, and the envelope's endpoint holds it
+
+
+def _envelope(grant_id, detail):
+    """90-MV: the administrator's read refused, as adminRequest wraps it: the route's words stand past character 160."""
+    return {"status_code": 403, "endpoint": f"/api/v1/admin/support/review/{grant_id}/messages", "method": "GET",
+            "response": {"detail": detail}, "ok": False}
 
 
 class Target:
@@ -26,8 +33,10 @@ class Target:
                 return False, {"error": "no"}, "403"
             if not live and self.lie == "review_500":
                 return False, {"error": "x returned HTTP 500: Internal Server Error"}, "500"
+            if not live and self.lie == "review_refused_other_words":
+                return False, _envelope(args["grant_id"], "Admin access required"), "403"
             if not live and self.lie != "review_stays":
-                return False, {"error": "HTTP 403: this review grant was revoked (granter)"}, "403"
+                return False, _envelope(args["grant_id"], "this review grant was revoked (by the granter)"), "403"
             words = "" if self.lie == "review_empty" else self.thread
             return True, {"messages": [{"body": words + " thread-words"}]}, "200"
         if tool.endswith("supportCloseTicket"):
@@ -136,12 +145,12 @@ class Target:
         return {"id": 5}
 
     def grantSupportReview(self, args, jwt):
-        self.grants["g1"] = True
-        return {"grant_id": "g1"}
+        self.grants[GRANT] = True
+        return {"grant_id": GRANT}
 
     def revokeSupportReview(self, args, jwt):
         if self.lie != "review_stays":
-            self.grants["g1"] = False
+            self.grants[GRANT] = False
         return {"revoked": True}
 
     # mutual TLS
@@ -212,7 +221,7 @@ def test_an_honest_target_is_green_on_all_six(monkeypatch):
     ("token_stays", {mine.TOKEN}), ("token_dead", {mine.TOKEN}), ("any_secret", {mine.TOKEN}),
     ("assign_does_nothing", {mine.ASSIGN}), ("unassign_does_nothing", {mine.ASSIGN}), ("org_open_to_all", {mine.ASSIGN}),
     ("stranger_assigns", {mine.ASSIGN}), ("members_refused_for_state", {mine.ASSIGN}),
-    ("review_stays", {mine.SUPPORT}), ("review_empty", {mine.SUPPORT}),
+    ("review_stays", {mine.SUPPORT}), ("review_empty", {mine.SUPPORT}), ("review_refused_other_words", {mine.SUPPORT}),
     ("mtls_stays", {mine.MTLS}), ("mtls_row_stays", {mine.MTLS}), ("second_disable_ok", {mine.MTLS}),
 ])
 def test_each_right_that_does_not_end_or_is_not_given_is_red(lie, tools, monkeypatch):
@@ -374,3 +383,17 @@ def test_a_rest_answer_is_refused_only_by_the_routes_own_4xx():
     assert [rest_verdict(st, {"detail": "no"}) for st in (200, 201, 401, 403, 404, 422, 500, 503, 0)] \
         == ["done", "done", "refused", "refused", "refused", "unknown", "unknown", "unknown", "unknown"]
     assert rest_verdict(404, {"detail": "Not Found"}) == "unknown"
+
+
+def test_90mv_the_revoked_reviews_refusal_is_read_whole_not_cut_at_160(monkeypatch):
+    """90-MV: the refusal after the revocation is the administrator's envelope; "revoked" stands at about character 174 of it,
+    past the 160 that said() keeps. Read in the cut, the honest door was red; read whole, it holds, and a 403 without the
+    word is still red."""
+    import json
+    assert json.dumps(_envelope(GRANT, "this review grant was revoked (by the granter)"), default=str).index("revoked") > 160
+    outcomes = run(Target(), monkeypatch)
+    row = outcomes[effect_name(mine.SUPPORT)]
+    assert row.get("healthy") is True and not row.get("fail_reason"), row
+    outcomes = run(Target("review_refused_other_words"), monkeypatch)
+    row = outcomes[effect_name(mine.SUPPORT)]
+    assert row.get("healthy") is False and "refused, but not for who asked (HTTP 403" in str(row.get("fail_reason")), row

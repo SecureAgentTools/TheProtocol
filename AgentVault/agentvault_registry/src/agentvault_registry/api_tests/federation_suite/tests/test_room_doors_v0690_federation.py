@@ -13,6 +13,8 @@ room_doors_links_and_search  a link seats one person, once; a used, an unknown a
                              seats a person of the other registry; the search shows only the rooms their owner lists, and no
                              line of them; a line is changed by its writer only, a reaction counts once a person and comes
                              off, in a room only its owner (or a moderator) pins, and a line taken back leaves its tombstone.
+                             The owner's own developer key (91-MT group 6) neither acts in the room, nor makes a link, nor
+                             changes the owner's line: the room tool says so in its own words, and each reads as before.
 room_doors_owners            a new owner says yes first, and the offered one is told once; a room of an organization is not
                              offered to somebody who may not name that organization, and is to an admin of it (the flow's
                              organization is removed at the end, a refusal a red leg); somebody who only waits is not made
@@ -77,6 +79,8 @@ AGENT_TOLD = "chat.request.received"
 
 # ── the doors: one place, the route now ─────────────────────────────────────────────────────────────────────────────
 
+# a thread's lines and the list of threads are read at most 50 at a time (routers/chat.py, le=PAGE_MAX and le=LIST_MAX): a read
+# over the bound is the route's 422, and every leg reading it read nothing (90-MV, the pair of V0690)
 _ROUTES = {
     "open": ("POST", "/api/v1/chat/rooms"),
     "room": ("GET", "/api/v1/chat/rooms/{c}"),
@@ -85,14 +89,15 @@ _ROUTES = {
     "join_by_address": ("POST", "/api/v1/chat/rooms/join"),
     "make_link": ("POST", "/api/v1/chat/rooms/{c}/links"),
     "withdraw_link": ("DELETE", "/api/v1/chat/rooms/{c}/links/{link}"),
+    "links": ("GET", "/api/v1/chat/rooms/{c}/links"),
     "press_link": ("POST", "/api/v1/chat/room-links/join"),
     "listed": ("GET", "/api/v1/chat/listed-rooms?q={q}"),
     "accept": ("POST", "/api/v1/chat/conversations/{c}/accept"),
     "decline": ("POST", "/api/v1/chat/conversations/{c}/decline"),
     "leave": ("POST", "/api/v1/chat/conversations/{c}/leave"),
     "say": ("POST", "/api/v1/chat/conversations/{c}/messages"),
-    "lines": ("GET", "/api/v1/chat/conversations/{c}/messages?limit=100"),
-    "threads": ("GET", "/api/v1/chat/conversations?state={state}&limit=100"),
+    "lines": ("GET", "/api/v1/chat/conversations/{c}/messages?limit=50"),
+    "threads": ("GET", "/api/v1/chat/conversations?state={state}&limit=50"),
     "policy": ("PUT", "/api/v1/chat/contact-policy/me"),
     "block": ("POST", "/api/v1/chat/blocks"),
     "bell": ("GET", "/api/v1/notifications/feed?limit=100"),
@@ -109,7 +114,7 @@ _ROUTES = {
 }
 _ADDRESS: Dict[str, str] = {}     # a room's address by its conversation_id, from its opening: joinChatRoom joins by address
 _TOOL_SAID = re.compile(r"returned HTTP (\d{3}):\s?(.*)\Z", re.S)
-TOOL_DOORS = frozenset({"open", "join", "join_by_address", "press_link", "listed", "act", "make_link", "withdraw_link",
+TOOL_DOORS = frozenset({"open", "join", "join_by_address", "press_link", "listed", "act", "make_link", "withdraw_link", "links",
                         "edit", "take_back", "react", "unreact", "pin", "unpin", "erase"})
 
 
@@ -158,6 +163,8 @@ async def _tool_door(rig, label: str, door: str, body: Dict[str, Any], part: Dic
         return await _tool(rig, label, "chatRoomLinks", {"action": "make", "conversation_id": c}, 201)
     if door == "withdraw_link":
         return await _tool(rig, label, "chatRoomLinks", {"action": "take_back", "conversation_id": c, "link_id": part.get("link")})
+    if door == "links":
+        return await _tool(rig, label, "chatRoomLinks", {"action": "list", "conversation_id": c})
     assert door in ("edit", "take_back", "react", "unreact", "pin", "unpin", "erase"), door
     return await _tool(rig, label, "changeChatMessage", {"conversation_id": c, "message_id": m, "action": door,
                                                          "body": body.get("body"), "word": part.get("w"),
@@ -317,6 +324,30 @@ def _reacted(line: Optional[Dict[str, Any]], word: str) -> Optional[int]:
 
 def _title(what: str) -> str:
     return f"{_TAG} {what} {uuid.uuid4().hex[:8]}"
+
+
+async def _keyed(rig, label: str, key: str) -> str:
+    """91-MT group 6: the label whose calls carry `key` as the bearer (rig.keyed)."""
+    return rig.keyed(label, key)
+
+
+async def _owner_key(rig, owner: Dict[str, Any]) -> Tuple[Optional[str], Optional[Any], str]:
+    """91-MT group 6: a developer key the owner makes for itself: (the label that calls with it, its id, why there is none).
+    The key itself goes into no leg: a refused creation names only its words."""
+    made, refused = await _call(rig, owner["label"], "createApiKey", {"key_name": _title("key")[:60]})
+    made = made if isinstance(made, dict) else {}
+    info = made.get("api_key_info") if isinstance(made.get("api_key_info"), dict) else {}
+    key = "" if refused else str(made.get("plain_api_key") or "")
+    if not key:
+        return None, info.get("id"), f"no developer key of the owner's own: {refused or 'the answer holds none'}"[:200]
+    return await _keyed(rig, owner["label"], key), info.get("id"), ""
+
+
+async def _open_links(rig, owner: Dict[str, Any], conv: str) -> Optional[List[str]]:
+    """The room's open links as its owner reads them (chatRoomLinks list): their ids; None when unread."""
+    st, page = await _door(rig, owner["label"], "links", c=conv)
+    found = page.get("links") if st == 200 and isinstance(page, dict) else None
+    return sorted(str(x.get("link_id")) for x in found if isinstance(x, dict)) if isinstance(found, list) else None
 
 
 async def _retire(rig, people: List[Tuple[str, str]], left: List[str]) -> None:
@@ -493,10 +524,25 @@ LINK_LEGS = [
     "the_search_shows_only_listed_rooms", "the_search_shows_no_line",
     "a_line_is_changed_by_its_writer_only", "a_reaction_counts_once_a_person_and_comes_off", "in_a_room_its_owner_pins",
     "a_line_taken_back_leaves_its_tombstone",
+] + [
+    # 91-MT group 2: who may not, in a room: a person outside it, a plain member, a person without an invitation
+    "a_person_outside_the_room_neither_acts_nor_links_in_it", "a_plain_member_neither_acts_nor_links_nor_takes_a_link_back",
+    "a_person_without_an_invitation_does_not_join_an_invited_room",
 ]
+KEY_LEGS = ["the_owners_key_does_not_act_in_its_room", "the_owners_key_makes_no_link", "the_owners_key_does_not_change_its_line"]
+LINK_LEGS += KEY_LEGS
 NOT_WRITER = "only whoever wrote a message changes it"
+# 91-MT group 6: a room's acts, making a link and changing a line are done signed in (the routes' get_current_actor_for_read);
+# the room tool answers the route's refusal of a developer key in its own words (mcp/tools_agent.KEY_CANNOT, 90-RT), before
+# any status reaches the caller, which _tool reads as status 0
+KEY_CANNOT = "An API key cannot do it"
+KEY_SAYS = frozenset({0})
 ROOM_PINS = "in a room its owner and moderators pin"
 TAKEN_BACK = "this message was taken back"
+# 91-MT group 2: services/chat_rooms.room_action, services/chat_room_links._inviter, services/chat_rooms (join)
+NOT_OPERATOR = "room operations need the room's owner or a moderator"
+NOT_INVITER = "in this room only the owner and moderators invite"
+BY_INVITATION = "this room is by invitation: ask one of its members for an invite"
 
 
 @federation_test(
@@ -515,6 +561,7 @@ async def test_room_doors_links_and_search(rig: FederationTestRig) -> AssertionR
         await _frames(rig)
         people: List[Tuple[str, str]] = []
         left: List[str] = []
+        key_ids: List[Any] = []
         try:
             owner = {"label": own[_A], **(await _person_of(rig, own[_A]))}
             far = {"label": own[_B], **(await _person_of(rig, own[_B]))}
@@ -574,7 +621,10 @@ async def test_room_doors_links_and_search(rig: FederationTestRig) -> AssertionR
             st_2, said2 = (await _door(rig, far["label"], "say", {"body": f"{_TAG} a line of the far member {w2}",
                                                                    "client_ref": uuid.uuid4().hex[:16]}, c=copy)
                            if copy else (0, {"detail": "no copy: the far member was not seated"}))
-            seq2 = said2.get("host_seq") if isinstance(said2, dict) else None
+            # the route answers {"message": <the relay's receipt>, "my_state": ...} (routers/chat.py post_message): the host's
+            # number stands in the receipt, one level down (90-KL, the pair of V0690)
+            receipt = said2.get("message") if isinstance(said2, dict) else None
+            seq2 = receipt.get("host_seq") if isinstance(receipt, dict) else None
             mid2 = next((str(x.get("id")) for x in await _thread(rig, owner, conv) or []
                          if seq2 is not None and x.get("seq") == seq2), None)
             st_a1, _r1 = await _line(rig, p, conv, f"{_TAG} an answer {a1}", reply_to=mid1)
@@ -618,9 +668,69 @@ async def test_room_doors_links_and_search(rig: FederationTestRig) -> AssertionR
                        and all(set(r) <= LISTING_KEYS for r in rooms if isinstance(r, dict))
                        and st_w2 == 200 and words == [], {"say": st_s, "keys": [sorted(r) for r in rooms[:1]], "by_word": words})
 
+            # 91-MT group 6: the owner's own developer key, in the owner's own listed room: it does not unlist the room, make
+            # a link or change the owner's line; each refusal in the tool's words, each thing read as before
+            keyed, kid, why = await _owner_key(rig, owner)
+            if kid is not None:
+                key_ids.append(kid)
+            if not keyed:
+                for leg in KEY_LEGS:
+                    legs.check(leg, False, {"key": why})
+            else:
+                st_ka, by_key = await _door(rig, keyed, "act", {"action": "listed", "value": "off"}, c=conv)
+                st_q3, still_found = await _door(rig, p2["label"], "listed", q=prefix)
+                still = still_found.get("rooms") if isinstance(still_found, dict) else still_found
+                still_ids = [r.get("conversation_id") for r in still if isinstance(r, dict)] if isinstance(still, list) else None
+                legs.check("the_owners_key_does_not_act_in_its_room",
+                           _refused_with(st_ka, by_key, KEY_SAYS, KEY_CANNOT) and st_q3 == 200
+                           and conv in (still_ids or []),
+                           {"by_key": [st_ka, _said(by_key)], "search_after": [st_q3, still_ids]})
+                links_before = await _open_links(rig, owner, conv)
+                st_kl, link_by_key = await _door(rig, keyed, "make_link", {}, c=conv)
+                links_after = await _open_links(rig, owner, conv)
+                legs.check("the_owners_key_makes_no_link",
+                           _refused_with(st_kl, link_by_key, KEY_SAYS, KEY_CANNOT) and links_before is not None
+                           and links_after == links_before,
+                           {"by_key": [st_kl, _said(link_by_key)], "open_links": [len(links_before or []),
+                                                                                 None if links_after is None else len(links_after)]})
+                mine = f"{_TAG} a line the owner's key tries {uuid.uuid4().hex[:6]}"
+                st_km, kmid = await _line(rig, owner, conv, mine)
+                st_ke, edit_by_key = await _door(rig, keyed, "edit", {"body": f"{_TAG} changed by a key"}, c=conv,
+                                                 m=kmid or "none")
+                kept_line = await _read_line(rig, owner, conv, kmid)
+                legs.check("the_owners_key_does_not_change_its_line",
+                           st_km == 201 and bool(kmid) and _refused_with(st_ke, edit_by_key, KEY_SAYS, KEY_CANNOT)
+                           and (kept_line or {}).get("body") == mine and not (kept_line or {}).get("edited_at"),
+                           {"line": st_km, "by_key": [st_ke, _said(edit_by_key)],
+                            "read_after": {k: (kept_line or {}).get(k) for k in ("edited_at", "deleted")},
+                            "kept": (kept_line or {}).get("body") == mine})
+
+            # 91-MT group 2: p2, outside the listed room, neither unlists it nor makes a link in it; read right after: the
+            # search finds the room as it did before, and its open links are as they were
+            async def listed_ids(q: str) -> Optional[List[Any]]:
+                st_f, got = await _door(rig, p2["label"], "listed", q=q)
+                rs = got.get("rooms") if isinstance(got, dict) else got
+                return [r.get("conversation_id") for r in rs if isinstance(r, dict)] if st_f == 200 and isinstance(rs, list) \
+                    else None
+            was_listed = await listed_ids(prefix)
+            st_xa, out_act = await _door(rig, p2["label"], "act", {"action": "listed", "value": "off"}, c=conv)
+            now_listed = await listed_ids(prefix)
+            links_was = await _open_links(rig, owner, conv)
+            st_xl, out_link = await _door(rig, p2["label"], "make_link", {}, c=conv)
+            links_now = await _open_links(rig, owner, conv)
+            legs.check("a_person_outside_the_room_neither_acts_nor_links_in_it",
+                       _refused_with(st_xa, out_act, MAY_NOT, NOT_OPERATOR) and was_listed is not None
+                       and now_listed is not None and (conv in now_listed) == (conv in was_listed)
+                       and _refused_with(st_xl, out_link, MAY_NOT, NOT_INVITER) and links_was is not None
+                       and links_now == links_was,
+                       {"act": [st_xa, _said(out_act)], "listed": [conv in (was_listed or []), conv in (now_listed or [])],
+                        "make_link": [st_xl, _said(out_link)],
+                        "open_links": [None if links_was is None else len(links_was), None if links_now is None else len(links_now)]})
+
             # a line of the owner's in a room of its own that p2 joined, changed through changeChatMessage: by its writer
             # only, read back as the other one reads it
-            lines_room = await _open(rig, owner, "anyone", _title("lines"))
+            lines_title = _title("lines")
+            lines_room = await _open(rig, owner, "anyone", lines_title)
             lconv = str((lines_room or {}).get("conversation_id") or "none")
             st_in, _ = await _door(rig, p2["label"], "join", c=lconv)
             first, edited = f"{_TAG} a line to change {uuid.uuid4().hex[:6]}", f"{_TAG} the line changed {uuid.uuid4().hex[:6]}"
@@ -670,7 +780,47 @@ async def test_room_doors_links_and_search(rig: FederationTestRig) -> AssertionR
                        and _refused_with(st_again, again, 409, TAKEN_BACK),
                        {"by_another": [st_pt, _said(by_p2)], "by_its_writer": st_ot,
                         "read_after": {k: (gone or {}).get(k) for k in ("deleted", "body")}, "edit_after": [st_again, _said(again)]})
+
+            # 91-MT group 2: p2, a plain member of the lines room, neither lists it, nor makes a link in it, nor takes the
+            # owner's link back; read right after: the search finds the room as before, and its open links are the owner's
+            st_ol, owners_link = await _door(rig, owner["label"], "make_link", {}, c=lconv)
+            olid = str((owners_link or {}).get("link_id") or "") if isinstance(owners_link, dict) else ""
+            unlisted = await listed_ids(lines_title)
+            st_ma, by_member_act = await _door(rig, p2["label"], "act", {"action": "listed", "value": "on"}, c=lconv)
+            still_unlisted = await listed_ids(lines_title)
+            open_was = await _open_links(rig, owner, lconv)
+            st_ml, by_member_link = await _door(rig, p2["label"], "make_link", {}, c=lconv)
+            st_mw, by_member_back = await _door(rig, p2["label"], "withdraw_link", c=lconv, link=olid or "none")
+            open_now = await _open_links(rig, owner, lconv)
+            st_ow, _ = await _door(rig, owner["label"], "withdraw_link", c=lconv, link=olid or "none")
+            legs.check("a_plain_member_neither_acts_nor_links_nor_takes_a_link_back",
+                       st_in == 200 and st_ol == 201 and bool(olid)
+                       and _refused_with(st_ma, by_member_act, MAY_NOT, NOT_OPERATOR) and unlisted is not None
+                       and still_unlisted is not None and (lconv in still_unlisted) == (lconv in unlisted)
+                       and _refused_with(st_ml, by_member_link, MAY_NOT, NOT_INVITER)
+                       and _refused_with(st_mw, by_member_back, MAY_NOT, NOT_INVITER)
+                       and open_was is not None and olid in open_was and open_now == open_was,
+                       {"owners_link": st_ol, "act": [st_ma, _said(by_member_act)],
+                        "listed": [lconv in (unlisted or []), lconv in (still_unlisted or [])],
+                        "make_link": [st_ml, _said(by_member_link)], "take_back": [st_mw, _said(by_member_back)],
+                        "open_links": [None if open_was is None else len(open_was), None if open_now is None else len(open_now)],
+                        "owner_takes_it_back": st_ow})
+
+            # 91-MT group 2: p2 joins a room that is by invitation, with none: refused, and the owner's seats hold no seat
+            invited_room = await _open(rig, owner, "invited", _title("invited"))
+            iconv = str((invited_room or {}).get("conversation_id") or "none")
+            st_ij, by_uninvited = await _door(rig, p2["label"], "join", c=iconv)
+            iseats = await _seats(rig, owner, iconv)
+            legs.check("a_person_without_an_invitation_does_not_join_an_invited_room",
+                       invited_room is not None and _refused_with(st_ij, by_uninvited, MAY_NOT, BY_INVITATION)
+                       and iseats is not None and p2["key"] not in iseats,
+                       {"room": iconv, "join": [st_ij, _said(by_uninvited)],
+                        "seats": None if iseats is None else sorted(iseats)})
         finally:
+            for kid in key_ids:                         # 91-MT group 6: the owner's key, revoked by the owner
+                _gone, refused = await _call(rig, own[_A], "revokeApiKey", {"key_id": kid})
+                if refused:
+                    left.append(f"the owner's key {kid}: {refused[:80]}")
             await _retire(rig, people, left)
             if left:
                 legs.evidence["people_left"] = left
@@ -686,7 +836,8 @@ OWNER_LEGS = [
     "a_room_of_an_organization_passes_only_to_one_who_may_name_it", "the_flows_organization_is_removed",
     "a_waiting_member_is_not_made_a_moderator",
     "a_plain_member_is_not_unmoderated", "a_join_leaves_the_owners_unread_alone", "the_owner_who_left_cannot_be_invited",
-    "while_the_owner_is_away_others_come_in_and_each_arrival_is_written", "the_owner_comes_back_as_the_owner_by_joining",
+    "an_accepted_invitation_writes_its_line", "while_the_owner_is_away_others_come_in",
+    "the_owner_comes_back_as_the_owner_by_joining",
     "the_owner_comes_back_as_the_owner_by_a_link",
 ]
 
@@ -701,7 +852,10 @@ OWNER_LEGS = [
 )
 async def test_room_doors_owners(rig: FederationTestRig) -> AssertionResult:
     """A hand-over said yes to, a room of an organization, the moderator acts' refusals, and an owner who leaves and comes back
-    as the owner."""
+    as the owner. While the owner is away, an invited person accepts and a person of the other registry joins, one after the
+    other, so each arrival line is told by its order. The leg an_accepted_invitation_writes_its_line is red on V0690 and
+    green from V0691: there POST /chat/conversations/{c}/accept (chat_service.set_state) seats the invited person without
+    the room's line and leaves its role "invited", where a join, a link and the other registry's accept write the line."""
     async def body(legs: _Legs, made, hooks, own) -> None:
         await _frames(rig)
         people: List[Tuple[str, str]] = []
@@ -801,20 +955,36 @@ async def test_room_doors_owners(rig: FederationTestRig) -> AssertionResult:
                        st_mod == 200 and st_lv == 200 and _refused_with(st_ri, reinvite, 409, OWNS_THE_ROOM),
                        {"moderator": st_mod, "leave": st_lv, "invite": [st_ri, _said(reinvite)]})
 
+            # 90-MV, after the pair of V0690: the accept first, read on its own; the far join after it (the docstring)
             st_na, _ = await _door(rig, n["label"], "accept", c=conv)
+
+            async def accept_written():
+                got = await _arrivals(rig, m, conv)
+                return got if got is not None and len(got) >= seen + 1 else None
+            after_accept = await _until(accept_written, SEEN_S, every=2.0)
+            if after_accept is None:
+                after_accept = await _arrivals(rig, m, conv)
+            n_seat = (await _seats(rig, m, conv) or {}).get(n["key"]) or {}
+            legs.check("an_accepted_invitation_writes_its_line",
+                       st_na == 200 and after_accept is not None and len(after_accept) == seen + 1
+                       and n_seat.get("state") == "active" and n_seat.get("role") == "member",
+                       {"accept": st_na, "accept_lines": None if after_accept is None else len(after_accept) - seen,
+                        "seat": [n_seat.get("role"), n_seat.get("state")]})
+
+            base = None if after_accept is None else len(after_accept)
             st_fa, far_in = await _door(rig, far["label"], "join_by_address", {"address": room.get("address")})
 
-            async def both_written():
-                lines = await _arrivals(rig, m, conv)
-                return lines if lines is not None and len(lines) >= seen + 2 else None
-            lines = await _until(both_written, SEEN_S, every=2.0)
+            async def far_written():
+                got = await _arrivals(rig, m, conv)
+                return got if got is not None and base is not None and len(got) >= base + 1 else None
+            lines = await _until(far_written, SEEN_S, every=2.0)
             seats = await _seats(rig, m, conv) or {}
             remote_in = [k for k, s in seats.items() if s.get("remote") and s.get("state") == "active"]
-            legs.check("while_the_owner_is_away_others_come_in_and_each_arrival_is_written",
+            legs.check("while_the_owner_is_away_others_come_in",
                        st_na == 200 and st_fa == 200 and (seats.get(n["key"]) or {}).get("state") == "active"
                        and len(remote_in) == 1 and lines is not None,
                        {"accept_here": st_na, "join_from_the_other_registry": st_fa, "answer": far_in, "remote": remote_in,
-                        "arrival_lines": None if lines is None else len(lines) - seen})
+                        "far_join_lines": None if lines is None or base is None else len(lines) - base})
 
             st_back, _ = await _door(rig, owner["label"], "join", c=conv)
             legs.check("the_owner_comes_back_as_the_owner_by_joining",

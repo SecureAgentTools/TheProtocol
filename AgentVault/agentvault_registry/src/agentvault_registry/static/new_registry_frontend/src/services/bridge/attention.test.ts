@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { coerceContracts, offersAwaiting, milestonesAwaiting, openDisputeCount } from './attention'
+import { coerceContracts, offersAwaiting, milestonesAwaiting } from './attention'
 
 const ME = 'did:theprotocol:me'
 const THEM = 'did:theprotocol:them'
@@ -19,7 +19,6 @@ describe('attention derivation', () => {
       expect(() => coerceContracts(junk)).not.toThrow()
       expect(() => offersAwaiting(junk, ME)).not.toThrow()
       expect(() => milestonesAwaiting(junk, ME)).not.toThrow()
-      expect(() => openDisputeCount(junk)).not.toThrow()
     }
     expect(coerceContracts('nope')).toEqual([])
   })
@@ -52,44 +51,10 @@ describe('attention derivation', () => {
     expect(offersAwaiting(rows, null)).toEqual([])
     expect(milestonesAwaiting(rows, null)).toEqual([])
   })
-
-  it('disputes: open counts, resolved and dismissed do not (the server has no other state, V0658 (f))', () => {
-    expect(openDisputeCount([
-      { status: 'open' }, { status: 'open' }, { status: 'resolved' }, { status: 'dismissed' },
-    ])).toBe(2)
-  })
 })
 
 // ── §BRIDGE R15.1 — the command-queue derivations ───────────────────────────
-import { votesAwaiting, guildAwaiting, offersExpiring, claimableRewards,
-         attestationsExpiring, humanLeft } from './attention'
-
-const NOW = Date.parse('2026-08-20T12:00:00Z')
-const inH = (h: number) => new Date(NOW + h * 3600_000).toISOString()
-
-describe('votesAwaiting', () => {
-  const props = [
-    { id: 'p1', title: 'open, not voted',  status: 'active', votingEnd: inH(10) },
-    { id: 'p2', title: 'already voted',    status: 'active', votingEnd: inH(10) },
-    { id: 'p3', title: 'already closed',   status: 'active', votingEnd: inH(-1) },
-    { id: 'p4', title: 'already decided',  status: 'passed', votingEnd: inH(10) },
-  ]
-  it('surfaces only the vote that is genuinely blocked on you', () => {
-    const got = votesAwaiting(props, { votes: [{ proposalId: 'p2' }] }, NOW)
-    expect(got.map(v => v.id)).toEqual(['p1'])
-    expect(got[0].closesInMs).toBe(10 * 3600_000)
-  })
-  it('accepts the several shapes a vote list arrives in', () => {
-    for (const mine of [[{ proposal_id: 'p1' }], { votes: [{ proposal: { id: 'p1' } }] }]) {
-      expect(votesAwaiting(props, mine, NOW).some(v => v.id === 'p1')).toBe(false)
-    }
-  })
-  it('a proposal with no end date is still a request, not a silent drop', () => {
-    expect(votesAwaiting([{ id: 'x', status: 'voting' }], [], NOW)).toEqual([
-      { id: 'x', title: '', closesInMs: null },
-    ])
-  })
-})
+import { guildAwaiting, humanLeft } from './attention'
 
 describe('guildAwaiting', () => {
   const ME = 'did:theprotocol:me', OTHER = 'did:theprotocol:other'
@@ -102,58 +67,22 @@ describe('guildAwaiting', () => {
       { id: 'g5', title: 'not mine',     status: 'submitted', poster_did: OTHER },
     ],
   }
-  it('separates the three states that are blocked on a human', () => {
+  it('separates the two states that wait for the person', () => {
     const g = guildAwaiting(orders, ME)
     expect(g.bidsToAward.map(x => x.id)).toEqual(['g1'])   // g2 has no bids: nothing to decide
-    expect(g.awardedToYou.map(x => x.id)).toEqual(['g3'])
+    expect(Object.keys(g), "work awarded to your agent is the agent's to do, not a decision").toEqual(['bidsToAward', 'toVerify'])
     expect(g.toVerify.map(x => x.id)).toEqual(['g4'])      // g5 is someone else's
   })
   it('without an acting agent it claims nothing', () => {
     const g = guildAwaiting(orders, null)
-    expect(g.bidsToAward.concat(g.awardedToYou as any, g.toVerify as any)).toEqual([])
+    expect(g.bidsToAward.concat(g.toVerify as any)).toEqual([])
   })
 })
 
-describe('offersExpiring', () => {
-  const ME = 'did:theprotocol:me'
-  it('only offers YOU sent, only inside the window, never already-lapsed', () => {
-    const cs = { items: [
-      { id: 'c1', title: 'soon',    status: 'offered', client_did: ME, offer_expires_at: inH(5) },
-      { id: 'c2', title: 'distant', status: 'offered', client_did: ME, offer_expires_at: inH(200) },
-      { id: 'c3', title: 'lapsed',  status: 'offered', client_did: ME, offer_expires_at: inH(-2) },
-      { id: 'c4', title: 'no date', status: 'offered', client_did: ME },
-    ] }
-    expect(offersExpiring(cs, ME, NOW).map(o => o.id)).toEqual(['c1'])
-  })
-})
-
-describe('claimableRewards', () => {
-  it('reads scientific notation, which is how balances arrive here', () => {
-    expect(claimableRewards({ availableRewards: '1E+3' })).toBe(1000)
-  })
-  it('zero and junk are not a request', () => {
-    for (const v of [{ availableRewards: '0' }, {}, null, { availableRewards: 'x' }]) {
-      expect(claimableRewards(v)).toBe(0)
-    }
-  })
-})
-
-describe('attestationsExpiring', () => {
-  it('lapsing soon counts; already lapsed does not (the decision is past)', () => {
-    const recs = [{ id: 'a1', expires_at: inH(24) }, { id: 'a2', expires_at: inH(-1) },
-                  { id: 'a3', valid_until: inH(24 * 30) }]
-    expect(attestationsExpiring(recs, NOW).map(a => a.id)).toEqual(['a1'])
-  })
-})
-
-describe('R15 derivations never throw', () => {
-  it('survives every junk shape, because a throw here blanks the bridge', () => {
+describe('the derivations never throw', () => {
+  it('survives every junk shape', () => {
     for (const j of [null, undefined, 0, '', 'no', 42, {}, { items: 'x' }, [null], { orders: 3 }]) {
-      expect(() => votesAwaiting(j, j, NOW)).not.toThrow()
       expect(() => guildAwaiting(j, 'did:x')).not.toThrow()
-      expect(() => offersExpiring(j, 'did:x', NOW)).not.toThrow()
-      expect(() => claimableRewards(j)).not.toThrow()
-      expect(() => attestationsExpiring(j, NOW)).not.toThrow()
     }
   })
 })
@@ -206,13 +135,13 @@ describe('foreignRegistryGroups', () => {
 })
 
 describe('foreignNeedsCount', () => {
-  it('uses the same derivations as the local queue', () => {
+  it('counts the offer, the handed-in part and the bids; not the work the agent has to do', () => {
     const ME = 'did:me'
     const contracts = { items: [
       { id: 'c1', status: 'offered', provider_did: ME },
       { id: 'c2', client_did: ME, milestones: [{ seq: 1, status: 'submitted' }] },
     ] }
-    const guild = { orders: [{ id: 'g', status: 'open', poster_did: ME, bid_count: 2 }] }
+    const guild = { orders: [{ id: 'g', status: 'open', poster_did: ME, bid_count: 2 }, { id: 'w', status: 'awarded', worker_did: ME }] }
     expect(foreignNeedsCount(contracts, guild, ME)).toBe(3)
   })
   it('is zero without an agent, never everything', () => {

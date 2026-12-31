@@ -16,6 +16,7 @@ import { useUIStore } from '@/stores/ui'
 import { tourKeyAction, isEditableTarget } from './tourKeys'
 import { useAuthStore } from '@/stores/auth'
 import { useI18n } from '@/composables/useI18n'
+import { orderIsOpen } from '@/composables/useOrderOpen'
 import { walletSentence } from '@/services/walletAgent'
 import { useCurrency } from '@/composables/useCurrency'
 import { withUnit } from './tourUnit'
@@ -46,6 +47,7 @@ watch(() => route.query.tour, (t) => {
   if (typeof t === 'string' && t && !tour.isActive) tour.start(t)
 }, { immediate: true })
 
+// 90-GD: an open order's buttons are never under the pill on a phone (the style below)
 // Contextual launcher — a dismissible pill suggesting the tour for the current area.
 const dismissed = ref<string[]>((() => { try { return JSON.parse(localStorage.getItem('gt_dismissed') || '[]') } catch { return [] } })())
 const suggestedId = computed(() => {
@@ -310,7 +312,7 @@ function onCta() {
 
   <!-- Contextual launcher pill (off-tour, on tour-relevant routes) -->
   <Teleport to="body">
-    <div v-if="!tour.isActive && suggested" class="gt-pill" :style="{ '--tc': suggested.accent }">
+    <div v-if="!tour.isActive && suggested" class="gt-pill" :class="{ 'gt-pill--order-open': orderIsOpen }" :style="{ '--tc': suggested.accent }">
       <button class="gt-pill-go" @click="tour.start(suggested.id)"><Icon :name="suggested.icon" /> {{ tp('guidedTour.pill.take', 'Take the {title} tour', { title: withUnit(suggested.title, localCurrency) }) }}</button>
       <button class="gt-pill-x" @click="dismissSuggested" :aria-label="t('guidedTour.pill.dismiss', 'Dismiss')">✕</button>
     </div>
@@ -413,6 +415,7 @@ function onCta() {
   .gt-btn { padding: 9px 13px; font-size: 12.5px; }
   .gt-skip { padding: 8px 4px; }
   .gt-pill { bottom: 12px; right: 12px; max-width: calc(100vw - 24px); }
+  .gt-pill--order-open { display: none; }
   .gt-pill-go { font-size: 12px; padding: 9px 12px; }
 }
 </style>

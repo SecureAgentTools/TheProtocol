@@ -85,13 +85,8 @@ def _expected_seen(state: dict) -> tuple[bool, list[str]]:
     For backend='intra' (sender+receiver on SAME registry — not currently used
     in production canary matrix): expect tokens_xfer + fee_collected.
 
-    For backend='async' (cross-registry, async path): require cf_initiated +
-    cf_settled. TokensTransferred and TransactionFeeCollected are recorded as
-    informational when they happen to correlate (e.g., registry-a is its own
-    TEG host) but their transaction_ids differ from the cross-registry
-    transfer_id so reverse-index miss is expected.
-
-    For backend='2pc' (cross-registry, two-phase commit path): the synchronous
+    For backend='2pc' (cross-registry, two-phase commit path; a path stored as
+    'async' or 'smartsend' is sent the same way): the synchronous
     2pc dispatcher emits TokensTransferred + TransactionFeeCollected (via
     `_emit_cross_registry_events`) — no CrossFrameTransferInitiated/Settled.
     Treat 2pc the same as 'intra' from a validator-event perspective.
@@ -120,7 +115,7 @@ def _expected_seen(state: dict) -> tuple[bool, list[str]]:
         required = ["tokens_xfer_seen_iso"]
         missing = [f for f in required if not state.get(f)]
         return (len(missing) == 0, missing)
-    if backend == "2pc":
+    if backend in ("2pc", "async", "smartsend"):      # 91-QR: every payment between networks is sent in two phases
         # 2pc emits TokensTransferred (memo `cross_registry:canary-<test_id>`)
         # locally on the SENDER's frame ES; for cross-frame 2pc the dispatcher
         # ADDITIONALLY emits CrossFrameTransferSettled (Phase 7.5, 2026-05-04)
@@ -134,9 +129,8 @@ def _expected_seen(state: dict) -> tuple[bool, list[str]]:
         if state.get("cf_settled_local_seen_iso") or state.get("cf_settled_remote_seen_iso"):
             return (True, [])
         return (False, ["tokens_xfer_seen_iso OR cf_settled_(local|remote)_seen_iso"])
-    # Cross-registry async: only Initiated + Settled are required.
-    # Settled may arrive as cf_settled_local (sender frame emits) OR
-    # cf_settled_remote (receiver frame emits + SF-4 replicates).
+    # Anything else (an fx path before its own stamp): Initiated + Settled are required. Settled may arrive as
+    # cf_settled_local (sender frame emits) OR cf_settled_remote (receiver frame emits + SF-4 replicates).
     missing = []
     if not state.get("cf_initiated_seen_iso"):
         missing.append("cf_initiated_seen_iso")

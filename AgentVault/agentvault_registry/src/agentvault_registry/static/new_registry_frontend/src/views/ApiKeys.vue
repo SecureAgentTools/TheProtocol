@@ -12,11 +12,16 @@ import type { ApiKey } from '@/services/api/developer'
 import { messageOf } from '@/utils/httpError'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { useLogger } from '@/composables/useLogger'
+import { useAuthStore } from '@/stores/auth'
+import { NONE_CHOSEN, chosenScopes, offeredScopes } from '@/services/apiKeyScopes'
 
 const log = useLogger('ApiKeys')
 
 const { t } = useI18n()
 const uiStore = useUIStore()
+const authStore = useAuthStore()
+// 90-SM3: the scopes are choices from the registry's list (services/apiKeyScopes)
+const scopeChoices = computed(() => offeredScopes(!!authStore.isAdmin))
 
 // State
 const isLoading = ref(true)
@@ -35,7 +40,7 @@ const newKeyForm = reactive({
   description: '',
   // §FEPARITY-1 — AL-4 narrowing (previously FE-unreachable)
   scopeMode: 'full' as 'full' | 'scoped',
-  scopesText: '',
+  scopes: [] as string[],
   expiresDays: null as number | null,
 })
 
@@ -127,11 +132,13 @@ const createApiKey = async () => {
     return
   }
 
+  const scopes = newKeyForm.scopeMode === 'scoped' ? chosenScopes(newKeyForm.scopes, !!authStore.isAdmin) : undefined
+  if (scopes === null) {
+    uiStore.showNotification({ type: 'warning', title: 'Scopes required', message: t(NONE_CHOSEN.key, NONE_CHOSEN.text) })
+    return
+  }
   isCreating.value = true
   try {
-    const scopes = newKeyForm.scopeMode === 'scoped'
-      ? newKeyForm.scopesText.split(',').map(s => s.trim()).filter(Boolean)
-      : undefined
     const response = await developerApi.createApiKey(newKeyForm.description.trim(), {
       scopes,
       expires_in_days: newKeyForm.expiresDays ?? undefined,   // 0 passes through = non-expiring
@@ -152,7 +159,7 @@ const createApiKey = async () => {
     // Reset form
     newKeyForm.description = ''
     newKeyForm.scopeMode = 'full'
-    newKeyForm.scopesText = ''
+    newKeyForm.scopes = []
     newKeyForm.expiresDays = null
     showCreateModal.value = false
     
@@ -549,19 +556,13 @@ onMounted(() => {
                 Scoped
               </label>
             </div>
-            <div v-if="newKeyForm.scopeMode === 'scoped'" class="mt-2">
-              <input
-                v-model="newKeyForm.scopesText"
-                type="text"
-                placeholder="comma-separated, e.g. read:public, keys:manage"
-                class="nc-input"
-                data-tour="key-scopes"
-              />
-              <p class="mt-1 text-sm nc-text-muted">
-                A scoped key cannot create further keys unless it carries
-                <code class="nc-bg-void px-1 rounded-sm">keys:manage</code>. Scope enforcement
-                widens progressively — narrow keys are the safe default for external systems.
-              </p>
+            <div v-if="newKeyForm.scopeMode === 'scoped'" class="mt-2 space-y-2" data-tour="key-scopes" data-testid="key-scopes">
+              <label v-for="c in scopeChoices" :key="c.scope" class="flex items-start gap-2 text-sm cursor-pointer">
+                <input v-model="newKeyForm.scopes" type="checkbox" :value="c.scope" :disabled="isCreating" class="mt-1"
+                       :data-testid="`key-scope-${c.scope}`" />
+                <span><code class="nc-bg-void px-1 rounded-sm">{{ c.scope }}</code>
+                  <span class="nc-text-muted"> {{ t(c.key, c.opens) }}</span></span>
+              </label>
             </div>
           </div>
 

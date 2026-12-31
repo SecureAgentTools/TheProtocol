@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 
 /**
  * V0688 87-HK: the access tab of an agent's page shows its owner the key the agent made itself (components/agent/AgentOwnKey). Nobody
@@ -41,7 +41,6 @@ const OWN = { alg: 'ES256', key_id: '7d1a3f0c9b2e4a55', public_key: 'A9ee3xZO9V1
   held_at: '2026-12-01T07:00:00Z', signed_in_at: '2026-12-01T07:01:00Z', last_signed_in_at: '2026-12-20T08:59:00Z',
   first_certificate_at: '2026-12-01T08:00:00Z', last_certificate_at: '2026-12-20T09:00:00Z', certificate_until: '2026-12-20T10:00:00Z' }
 
-enableAutoUnmount(afterEach)
 beforeEach(() => {
   h.query = {}
   h.read.mockReset().mockResolvedValue({ own_key: OWN, client_secret_off_at: null })

@@ -1,15 +1,13 @@
-"""V0683 83-FE: a held sender's cross-registry transfer answers 423 and says that nothing moved, on both rails.
+"""V0683 83-FE: a held sender's cross-registry transfer answers 423 and says that nothing moved.
 
 The TEG answers 423 only when the paying account's funds are held, before anything moved (core/funds_hold: its route
 check, or its ledger check, which rolls the debit back). The cross-registry route read that 423 as an outage: the
-two-phase rail fell to its last branch ("Cross-registry transfer service unavailable", 503) and the async rail to "TEG
-lock-async failure" (503). A payment that waits for the hold then failed instead of waiting: the A2A settle to a payee
+two-phase rail fell to its last branch ("Cross-registry transfer service unavailable", 503). A payment that waits for the hold then failed instead of waiting: the A2A settle to a payee
 on another registry reads only a 423 as "put the token back" (routers/a2a_payment._settle_via_transfer), and the 503
 was kept under the Idempotency-Key, so the same key answered it again after the hold ended.
 
-Drives the real rails (_cross_registry_transfer_run with backend 2pc, and _cross_registry_transfer_async) with the TEG
-answered by a script. Doubles: the database session, the receiver's home, the peer checks, the TEG token. RED on
-4fc4669c5: the two-phase and the async rail answer 503.
+Drives the real rail (_cross_registry_transfer_run with backend 2pc) with the TEG answered by a script. Doubles: the
+database session, the receiver's home, the peer checks, the TEG token. RED on 4fc4669c5: it answers 503.
 """
 from __future__ import annotations
 
@@ -24,6 +22,7 @@ from fastapi import HTTPException
 from agentvault_registry.routers import a2a_payment as a2a
 from agentvault_registry.routers import teg_integration as ti
 from agentvault_registry.services import payout_outcome as po
+from tests.peer_address_stub import address_is_shown
 
 SENDER = types.SimpleNamespace(id=7, did="did:theprotocol:sbx-a.example:held-sender", status="active",
                                mtls_enabled=False, spiffe_id=None)
@@ -139,6 +138,7 @@ def rail(monkeypatch):
     monkeypatch.setattr(spiffe_canonical, "resolve_target_trust_domain", _td)
     monkeypatch.setattr(ti, "get_teg_token_for_agent", _token)
     monkeypatch.setattr(ti, "_resolve_target_teg_url", _teg_url)
+    address_is_shown(monkeypatch, ti)
     monkeypatch.setattr(asyncio, "sleep", _none)              # the two-phase rail's backoff between attempts
     monkeypatch.setenv("PARTNER_TEGS", json.dumps([{"teg_id": "teg-sbx-b"}]))
     monkeypatch.setenv("SPIRE_TRUST_DOMAIN", "sbx-a.example")
@@ -184,40 +184,6 @@ def test_control_the_two_phase_rails_outage_answer_says_that_it_is_not_known(rai
     assert out.detail.startswith(f"Cross-registry transfer service unavailable {po.OUTCOME_UNKNOWN}:"), out.detail
     assert "transfer_id=" in out.detail and po.NO_FUNDS_MOVED not in out.detail, out.detail
     assert po.error_moved_nothing(out.status_code, out.detail) is False
-
-
-def _async_rail(monkeypatch, script):
-    from agentvault_registry.services import spiffe_canonical
-
-    async def _td(db, **k):
-        return "sbx-b.example"
-
-    monkeypatch.setattr(spiffe_canonical, "resolve_target_trust_domain", _td)
-    teg = _Teg(script)
-    monkeypatch.setattr(ti.httpx, "AsyncClient", teg)
-    req = ti.CrossRegistryTransferRequest(receiver_did=RECEIVER, amount="1.5")
-    try:
-        out = asyncio.run(ti._cross_registry_transfer_async(
-            xfer_req=req, current_agent=SENDER, sender_did=SENDER.did, target_teg_id="teg-sbx-b",
-            target_registry_id="registry-sbx-b", target_peer=None, db=_Db()))
-    except HTTPException as exc:
-        out = exc
-    return out, teg
-
-
-def test_the_async_rail_answers_a_held_sender_423_and_that_nothing_moved(monkeypatch):
-    out, teg = _async_rail(monkeypatch, [(423, HELD)])
-    assert isinstance(out, HTTPException), out
-    assert out.status_code == 423, (out.status_code, out.detail)
-    assert "fh_test1" in out.detail and po.NO_FUNDS_MOVED in out.detail, out.detail
-    assert po.error_moved_nothing(out.status_code, out.detail) is True
-    assert teg.posts == ["/cross-teg/lock-async"]
-
-
-def test_control_the_async_rails_failure_answer_is_unchanged(monkeypatch):
-    out, _ = _async_rail(monkeypatch, [(500, DOWN)])
-    assert isinstance(out, HTTPException) and out.status_code == 503, out
-    assert out.detail == "TEG lock-async failure"
 
 
 def test_control_a_local_transfer_keeps_its_held_answer():

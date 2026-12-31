@@ -66,6 +66,7 @@ _JSON_MAX = 262144
 _SESSION = frozenset({"jwt:bearer", "field:access_token", "field:refresh_token"})
 _AGENT_CREDS = frozenset({"field:client_secret", "field:new_client_secret"})
 _PULL = frozenset({"token:dpt", "field:pull_token"})
+_RECOVERY = frozenset({"field:recovery_keys", "token:avrec"})
 ISSUERS: Dict[str, frozenset] = {
     # sessions
     "theprotocol_getAgentToken": _SESSION,
@@ -73,13 +74,14 @@ ISSUERS: Dict[str, frozenset] = {
     "theprotocol_authRefresh": _SESSION,
     "theprotocol_authValidate2FA": _SESSION,
     "theprotocol_authRecover2FA": _SESSION,
-    "theprotocol_authRecoverAccount": _SESSION | {"field:recovery_keys"},
-    "theprotocol_authSetNewPassword": _SESSION,
-    "theprotocol_authResetPassword": _SESSION,
+    "theprotocol_authRecoverAccount": _SESSION | _RECOVERY,
+    "theprotocol_authSetNewPassword": _SESSION | _RECOVERY,
+    "theprotocol_authResetPassword": _SESSION | _RECOVERY,
     "theprotocol_oauthTokenExchange": _SESSION,
     "theprotocol_getAdminTestTokens": _SESSION | {"field:developer_token"},
     # account recovery material, shown once
-    "theprotocol_authRegister": frozenset({"field:recovery_keys"}),
+    "theprotocol_authRegister": _RECOVERY,
+    "theprotocol_changePassword": _RECOVERY,
     "theprotocol_regenerateBackupCodes": frozenset({"field:backup_codes"}),
     "theprotocol_setup2FA": frozenset({"otpauth_uri", "field:secret", "field:secret_raw", "field:totp_secret",
                                        "field:backup_codes"}),   # the backup codes are issued with the secret, once
@@ -214,6 +216,9 @@ def _shape_kind(match: str) -> str:
         return f"jwt:{jwt_class(match)}"
     if match.startswith("otpauth://"):
         return "otpauth_uri"
+    for fixed in ("avrec", "roomlink"):      # no underscore after the prefix: the cut below would keep the secret in the name
+        if match.startswith(fixed):
+            return "token:" + fixed
     return "token:" + match.split("_", 1)[0].lower()
 
 

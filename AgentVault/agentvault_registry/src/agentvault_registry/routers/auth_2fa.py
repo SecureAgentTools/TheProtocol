@@ -351,12 +351,13 @@ async def validate_two_factor(
     """
     try:
         # Verify partial token
-        developer_id = TwoFactorAuthService.verify_partial_token(request.partial_token)
-        if not developer_id:
+        claims = TwoFactorAuthService.verify_partial_token(request.partial_token)
+        if not claims:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired partial token"
             )
+        developer_id, begun_at = claims
         
         # Get developer
         stmt = select(Developer).where(Developer.id == developer_id)
@@ -367,6 +368,12 @@ async def validate_two_factor(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid request"
+            )
+        # V0691 90-KY: a password set or a sign-out since the password step ends the sign-in that began with it
+        if begun_at != int(developer.token_version or 0):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired partial token"
             )
         
         # Check rate limiting
@@ -465,12 +472,13 @@ async def recover_with_backup_code(
     """
     try:
         # Verify partial token
-        developer_id = TwoFactorAuthService.verify_partial_token(request.partial_token)
-        if not developer_id:
+        claims = TwoFactorAuthService.verify_partial_token(request.partial_token)
+        if not claims:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired partial token"
             )
+        developer_id, begun_at = claims
         
         # Get developer
         stmt = select(Developer).where(Developer.id == developer_id)
@@ -481,6 +489,12 @@ async def recover_with_backup_code(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid request"
+            )
+        # V0691 90-KY: a password set or a sign-out since the password step ends the sign-in that began with it
+        if begun_at != int(developer.token_version or 0):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired partial token"
             )
         
         # Check rate limiting

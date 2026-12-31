@@ -278,7 +278,7 @@ async def write_child_policy(db: AsyncSession, child_did: str, allow: List[str],
                 counterparty_mode = 'allowlist',
                 counterparty_allow = EXCLUDED.counterparty_allow,
                 updated_at = now()
-    """), {"d": child_did, "tx": cfg["max_per_tx"], "day": cfg["max_per_day"],
+    """), {"d": child_did, "tx": Decimal(str(cfg["max_per_tx"])), "day": Decimal(str(cfg["max_per_day"])),   # as written, not as floats
            "rate": cfg["rate_per_hour"], "allow": list(allow) + await _known_gateways(db)})
     await db.commit()
 

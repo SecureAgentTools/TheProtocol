@@ -141,6 +141,7 @@
           </section>
 
           <section v-else-if="activeTab === 'trust'" class="pdd-pane">
+            <PeerIdentityBlock v-if="!isLocal" :key="peer.id" :peer="peer" :peers-by-id="peersById" @changed="emit('changed')" />
             <h3 class="pdd-section-h">Cryptographic trust</h3>
             <dl class="pdd-kv">
               <dt>Card ETag</dt>
@@ -216,12 +217,12 @@
           <!-- ── Lifecycle ── -->
           <section v-else-if="activeTab === 'lifecycle'" class="pdd-pane">
             <!-- Drift hints (peers only — local doesn't have peer-level drift) -->
-            <div v-if="!isLocal && peer.has_drift" class="pdd-drift-pane" role="region" aria-label="Drift flags">
+            <div v-if="!isLocal && driftShown.length" class="pdd-drift-pane" role="region" aria-label="Drift flags">
               <Icon name="mdi:alert-circle" :size="16" aria-hidden="true" />
               <div class="pdd-drift-pane-body">
-                <div class="pdd-drift-pane-title">{{ (peer.drift_flags || []).length }} drift flag(s) detected</div>
+                <div class="pdd-drift-pane-title">{{ driftShown.length }} drift flag(s) detected</div>
                 <div class="pdd-drift-list">
-                  <article v-for="flag in (peer.drift_flags || [])" :key="flag" class="pdd-drift-row">
+                  <article v-for="flag in driftShown" :key="flag" class="pdd-drift-row">
                     <Icon name="mdi:alert-triangle" :size="12" aria-hidden="true" />
                     <span class="pdd-drift-row-lbl">{{ DRIFT_LABELS[flag] || flag }}</span>
                     <code class="pdd-drift-row-flag">{{ flag }}</code>
@@ -340,12 +341,10 @@
                   <span v-if="peer.cloud_provisioned_at">provisioned {{ timeAgo(peer.cloud_provisioned_at) }}</span>
                 </div>
               </div>
-              <div class="pdd-lc-layer" v-if="peer.peer_type === 'frame'">
+              <div class="pdd-lc-layer" v-if="isNetworkRow(peer.peer_type)" data-testid="pdd-lc-identity">
                 <header>
                   <span class="pdd-lc-tag">SPIRE TRUST BUNDLE</span>
-                  <span class="pdd-lc-status" :class="peer.bfs_reachable ? 'pdd-pill--ok' : 'pdd-pill--bad'">
-                    {{ peer.bfs_reachable ? 'fresh' : 'stale' }}
-                  </span>
+                  <span v-if="identityPill" class="pdd-lc-status" :class="identityPill.tone">{{ identityPill.words }}</span>
                 </header>
                 <div class="pdd-lc-body">
                   <code v-if="peer.trust_domain">spiffe://{{ peer.trust_domain }}</code>
@@ -458,7 +457,7 @@ interface Props {
   localName?: string
 }
 const props = defineProps<Props>()
-const emit = defineEmits<{ (e: 'close'): void }>()
+const emit = defineEmits<{ (e: 'close'): void, (e: 'changed'): void }>()
 
 // §pass62.6 — derive tree-walk depth + chain path when peersById is provided.
 // Imports `deriveDisplayHop` / `deriveChainPath` from the shared composable so
@@ -469,7 +468,9 @@ import { formatPeerFee, peerFee, type PeerFeeKind } from '@/services/registryCar
 import { registryCardView, type RegistrySourceEnvelope } from '@/services/api/registryCardView'
 import { eventWord } from '@/services/api/eventWords'
 import RegistryCardView from '@/components/registry/RegistryCardView.vue'
-const { t } = useI18n()
+import PeerIdentityBlock from '@/components/federation/PeerIdentityBlock.vue'
+import { IDENTITY_DRIFT_FLAGS, cardWords, copyOf, isNetworkRow, toneOf } from '@/services/federation/partnerIdentity'
+const { t, tp } = useI18n()
 function effectiveHop(): number | string {
   if (!props.peer) return '—'
   if (isLocal.value) return '0 (self)'
@@ -494,6 +495,15 @@ const tabs: { key: TabKey, label: string, icon: string }[] = [
 ]
 
 const activeTab = ref<TabKey>('overview')
+
+// V0691 91-PA: how the identity copy of a network's row stands, in the words and colour its card uses
+const identityPill = computed(() => {
+  const copy = copyOf(props.peer?.bundle_freshness, props.peer?.drift_flags || [])
+  const words = cardWords(copy, tp, appLocale())
+  const tone = { bad: 'pdd-pill--bad', warn: 'pdd-pill--warn', plain: 'pdd-pill--muted', ok: 'pdd-pill--ok' }[toneOf(copy.state)]
+  return words ? { words, tone } : null
+})
+const driftShown = computed<string[]>(() => (props.peer?.drift_flags || []).filter((f: string) => !IDENTITY_DRIFT_FLAGS.includes(f)))
 
 // V0677 77-KC: the peer's whole signed card, through the one view every surface uses, fetched when the tab opens
 const peerCard = ref<RegistrySourceEnvelope | null>(null)
@@ -661,9 +671,6 @@ const DRIFT_LABELS: Record<string, string> = {
   license_revoked_operator_active: 'License revoked — operator still active',
   operator_revoked_license_active: 'Operator revoked — license still active',
   peer_inactive_license_active: 'Peer unreachable — direct peering INACTIVE and no chain connection',
-  frame_bundle_stale: 'Frame trust bundle stale — SPIRE federation relationship or bundle missing',
-  frame_bundle_refresh_overdue: 'Frame trust bundle refresh OVERDUE: the copy is older than its authority\'s life allows',
-  frame_bundle_refresh_critical: 'Frame trust bundle refresh CRITICAL: the copy is much older than that, or little of the authority\'s life is left',
   peer_url_misconfigured: 'Peer URL misconfigured — base_url likely missing the :8443 mTLS federation port',
   operator_network_topology: 'Operator Docker network drift — missing identity_network attachment',
 }

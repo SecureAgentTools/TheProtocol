@@ -38,7 +38,15 @@ router = APIRouter(prefix="/api/v1/federation", tags=["contract-federation"])
 # this frame and acts here directly, so no client act is relayable (`milestone.accept` was in this set: a peer could
 # have relayed the client's approval of a delivery, which releases money). `offer.decline` and `dispute.file` have no
 # provider-side transition to apply yet, so they are refused rather than audited as if they had happened.
-RELAYABLE = {"offer.accept", "offer.refuse", "milestone.submit", "contract.cancel", "contract.dispute"}
+def _number_of(payload: dict) -> int:
+    n = payload.get("number")
+    if type(n) is not int or not 0 < n <= 100000:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="A proposal is named by its number")
+    return n
+
+
+RELAYABLE = {"offer.accept", "offer.refuse", "milestone.submit", "contract.cancel", "contract.dispute", "contract.let_go", "changes.stays",
+             "contract.propose", "contract.sign", "contract.decline", "contract.take_back"}
 # the most terms and parts one answer of contracts-for-peer carries, over all its contracts, and the most the whole answer takes: the asking
 # registry reads it with the limit for a small document (core/peer_reader, class D1: 1 MB, in V0688 too) and drops a longer one whole
 LIST_AGREED_MAX_BYTES = 512 * 1024
@@ -70,7 +78,10 @@ async def contract_courier(peer_spiffe: str = Depends(require_peer_registry_iden
     older registry has no such route (404) and a registry with cross-frame contracts off holds no replicas, so both
     read as "cannot carry it", which keeps the offer from being stranded.
     """
-    return {"relay": xf.enabled(), "mode": xf.mode(), "actions": sorted(RELAYABLE)}
+    from agentvault_registry.services.contract_test_read import COURIER_STEP
+    from agentvault_registry.services.work_steps import COURIER_STEP as ROUNDS_STEP     # V0691 91-CH: orders are asked too
+    from agentvault_registry.services.work_ways import FROM_HOME as WAYS_STEPS        # V0691 91-CH2
+    return {"relay": xf.enabled(), "mode": xf.mode(), "actions": sorted(RELAYABLE), "steps": [COURIER_STEP, ROUNDS_STEP, *WAYS_STEPS]}
 
 
 @router.get("/contract-digest", summary="Authoritative digest for a contract (peer registries only)")
@@ -202,9 +213,9 @@ async def _open_part(db: AsyncSession, cid: str, seq: Any) -> Dict[str, Any]:
     """{"hand_in_again": ...} while a failed test leaves this part open, else {}."""
     if type(seq) is not int:
         return {}
-    row = (await db.execute(text("SELECT status, again_until, delivery_no FROM contract_milestones WHERE contract_id = :c AND seq = :s"),
+    row = (await db.execute(text("SELECT status, again_until, again_by, delivery_no FROM contract_milestones WHERE contract_id = :c AND seq = :s"),
                             {"c": cid, "s": seq})).mappings().first()
-    still = hand_again.offer(row["again_until"], row["delivery_no"]) if row and row["status"] == "submitted" else None
+    still = hand_again.offer(row["again_until"], row["delivery_no"], row["again_by"]) if row and row["status"] == "submitted" else None
     return {"hand_in_again": still} if still else {}
 
 
@@ -360,6 +371,19 @@ async def contract_command(
             if not reason:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="A dispute carries its reason")
             result = await ctr.dispute_as(db, body.cid, body.actor_did, reason)
+        elif body.action == "contract.let_go":      # V0691 91-CH2: the provider lets its own dispute go
+            result = await ctr.let_go_as(db, body.cid, body.actor_did, relayed=True)
+        elif body.action == "contract.propose":     # V0691 91-CH2: the provider's split, and its answers to the client's
+            result = await ctr.propose_as(db, body.cid, body.actor_did, ctr.ProposeIn(**{k: p.get(k) for k in ("kind", "terms", "words")}),
+                                          relayed=True)
+        elif body.action == "contract.sign":
+            result = await ctr.sign_as(db, body.cid, _number_of(p), str(p.get("digest") or ""), body.actor_did)
+        elif body.action in ("contract.decline", "contract.take_back"):
+            result = await ctr.answer_proposal_as(db, body.cid, _number_of(p), body.actor_did,
+                                                  said="declined" if body.action == "contract.decline" else "taken_back",
+                                                  words=str(p.get("words") or "").strip()[:500] or None)
+        elif body.action == "changes.stays":        # V0691 91-CH: the provider's answer to a round
+            result = await ctr.stays_as(db, body.cid, int(p.get("seq") or 0), body.actor_did)
         else:  # contract.cancel
             why = (body.payload or {}).get("reason")
             said = {"reason": why.strip()[:500]} if isinstance(why, str) and why.strip() else {}
@@ -387,6 +411,13 @@ async def contract_command(
                                  {"c": body.cid, "a": body.actor_did})).first():
                 return {"ok": True, "cid": body.cid, "action": body.action, "applied": False,
                         "reason": "already_applied", "status": "disputed", "idempotency_key": key}
+        if e.status_code == status.HTTP_409_CONFLICT and body.action == "contract.let_go":
+            # the same for a let-go that applied and whose answer was lost: the contract's step says who let it go
+            if (await db.execute(text("SELECT 1 FROM contract_events e JOIN contracts c ON c.id = e.contract_id AND c.status <> 'disputed' "
+                                      "WHERE e.contract_id = :c AND e.event_type = 'let_go' AND e.actor_did = :a"),
+                                 {"c": body.cid, "a": body.actor_did})).first():
+                return {"ok": True, "cid": body.cid, "action": body.action, "applied": False,
+                        "reason": "already_applied", "idempotency_key": key}
         raise
     if body.action == "milestone.submit" and isinstance(result, dict) and result.get("repeat"):
         # 90-HA: nothing was taken, so the key is not spent: a copy without the delivery's content sends its first delivery again

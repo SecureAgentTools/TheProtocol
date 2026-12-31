@@ -1856,22 +1856,12 @@
     "total",
     "webhooks"
   ],
-  "theprotocol_listFederationAgentCards": [
-    "agent_cards",
-    "body",
-    "total"
-  ],
   "theprotocol_listFederationPeers": [
     "peers",
     "total"
   ],
   "theprotocol_listFederationRegistries": [
     "registries",
-    "total"
-  ],
-  "theprotocol_listFederationRegistryCards": [
-    "body",
-    "registry_cards",
     "total"
   ],
   "theprotocol_listIronhandIdentities": [
@@ -1903,11 +1893,6 @@
   ],
   "theprotocol_listOrganizationTeams": [
     "teams",
-    "total"
-  ],
-  "theprotocol_listPublicOperatorApplications": [
-    "applications",
-    "body",
     "total"
   ],
   "theprotocol_listQuarantinedRegistries": [

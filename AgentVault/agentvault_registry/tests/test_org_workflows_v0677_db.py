@@ -65,7 +65,7 @@ async def _shape(engine):
 
 
 @pytest.fixture
-async def mk():
+async def mk(monkeypatch):
     """The schema the migrations build, once for this file (every test seeds its own organization), and a session maker over it."""
     engine = create_async_engine(URL)
     if not _BUILT:
@@ -82,7 +82,9 @@ async def mk():
         _alembic("upgrade", mod.revision)
         _BUILT["again"] = await _shape(engine)
         _alembic("upgrade", "head")                    # the tests run on the whole schema
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", sessions)      # 91-SI: what runs in a session of its own
+    yield sessions
     await engine.dispose()
 
 
@@ -988,8 +990,11 @@ class _Ledger:
         if self.unreached:
             self.unreached -= 1
             raise httpx.ConnectError("the ledger was not reached")
-        if self.refuse:
-            raise guild.guild_escrow.GuildEscrowError(self.refuse, "escrow deposit failed: insufficient balance")
+        if self.refuse:      # as the escrow raises it: 91-SI: whether the refusal also speaks about an earlier try under the key
+            from agentvault_registry.services.payout_outcome import refused_again
+            said = "Insufficient agent balance for treasury receive"
+            raise guild.guild_escrow.GuildEscrowError(self.refuse, f"escrow deposit failed: {said}",
+                                                      again=refused_again(self.refuse, said))
         if oid not in self.keys:
             self.keys.add(oid)
             self.rows.append((did, Decimal(str(amount)), oid))
@@ -1072,7 +1077,7 @@ async def test_the_ledgers_refusal_frees_the_step(mk, door, monkeypatch, never_r
             await _advance(door, mk, seed, wid, who="own")
         assert e.value.status_code == 502
         assert await _claim(mk, wid) is not None
-    ledger.refuse = 402
+    ledger.refuse = 400                 # the ledger's own refusal for the balance, said after it has looked the key up
     with pytest.raises(HTTPException) as e:
         await _advance(door, mk, seed, wid, who="own")
     assert e.value.status_code == 402 and await _claim(mk, wid) is None and ledger.rows == []

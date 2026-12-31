@@ -233,7 +233,7 @@ def test_staking_multiplier_matured_times_highest_tier_capped(rb, monkeypatch):
 @pytest.mark.parametrize("rel,site,n", [
     ("routers/agent_cards.py", "listing", 1),
     ("routers/agent_cards.py", "pricing", 1),
-    ("routers/guild.py", "guild_bid", 2),
+    ("routers/guild.py", "guild_bid", 5),      # 91-BD: placing and changing a bid, asking a question, here and from another registry
     ("routers/contracts_v2.py", "contract_accept", 1),
     ("routers/contracts.py", "contract_accept", 1),   # the legacy accept (§REPBOND, 2026-10-24)
     ("routers/a2a_payment.py", "a2a_payee", 2),

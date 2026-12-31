@@ -8,7 +8,8 @@
         </div>
 
         <div class="ca-modal-body">
-          <p class="ca-modal-message" v-html="message"></p>
+          <!-- eslint-disable-next-line vue/no-v-html -- sanitized: safeMessage (DOMPurify, emphasis tags only) -->
+          <p class="ca-modal-message" v-html="safeMessage"></p>
 
           <p v-if="warning" class="ca-banner ca-banner--warn">
             <strong>{{ warningTitle }}</strong> {{ warning }}
@@ -55,11 +56,12 @@ import { useEscapeClose } from '@/composables/useEscapeClose'
 import Icon from '@/components/Icon.vue'
 import { ref, computed, watch, nextTick, toRef } from 'vue'
 import { useFocusTrap } from '@/composables/useFocusTrap'
+import DOMPurify from 'dompurify'
 
 const props = withDefaults(defineProps<{
   show: boolean
   title: string
-  message: string                      // HTML allowed via v-html — caller responsibility to sanitize
+  message: string                      // may carry emphasis (MESSAGE_TAGS); everything else is taken out
   /** Tone — controls accent color of confirm button + modal border. */
   tone?: 'primary' | 'warn' | 'danger'
   /** Confirm button label. */
@@ -102,6 +104,14 @@ const emit = defineEmits<{
   /** Fires when user clicks confirm. Receives the reason if reasonRequired/reasonOptional. */
   (e: 'confirm', reason: string): void
 }>()
+
+// The dialog shows names as text: of the message's markup only the emphasis its callers use is shown (orders_v0691/
+// CUT6_V0691.md point 1). Text a caller escaped already stays as it is. The leading newline, taken off again, is
+// services/chat/messageText.ts's: the unit tests' DOM drops the first element of an input that starts with a tag.
+const MESSAGE_TAGS = ['strong', 'b', 'em', 'i', 'code', 'br']
+const safeMessage = computed(() => String(DOMPurify.sanitize('\n' + props.message, {
+  ALLOWED_TAGS: MESSAGE_TAGS, ALLOWED_ATTR: ['class'], ALLOW_DATA_ATTR: true, ALLOW_ARIA_ATTR: false,
+})).replace(/^\n/, ''))
 
 const reason = ref('')
 const validationError = ref('')

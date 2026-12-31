@@ -70,6 +70,9 @@ _OTHER = "sandbox-B-admin"              # a dead letter may stand on the other r
 _DEAD_STATUS = "dead_letter"
 _DEAD_NAME = "FxRouteDeadLettered"      # the name the server side is to use for such a route
 _LETTER_PAGE = 200                      # the most one read of the dead-letter list gives, newest first
+# the registry's own list of them (routers/teg_integration.py, prefix /teg); the registry has no /admin/fx route, so a read
+# there answered 404 and the list read nothing (90-MV, the sweep after the pair of V0690)
+_LETTERS_PATH = "/api/v1/teg/fx/dead-letters"
 # Every leg of a route stamps its transfer `fxroute:<uuid>:<leg>`. TWO legs put
 # money back, and they are NOT interchangeable:
 #   `refund`             the gateway's own compensation, at the time of the
@@ -144,7 +147,7 @@ async def _transfer_window(rig, since: datetime) -> Optional[Tuple[List[Dict[str
 async def _letters(rig, label: str) -> Optional[Tuple[set, Optional[datetime]]]:
     """(route ids with a dead letter on this registry, the time before which the page can no longer show one). The time is
     None when the page held every letter. None as a whole: the list could not be read (never "no letters")."""
-    status, body = await _rest(rig, "GET", "/api/v1/admin/fx/dead-letters", label=label,
+    status, body = await _rest(rig, "GET", _LETTERS_PATH, label=label,
                                params={"status": "all", "limit": _LETTER_PAGE})
     if status != 200 or not isinstance(body, dict) or not isinstance(body.get("rows"), list):
         return None

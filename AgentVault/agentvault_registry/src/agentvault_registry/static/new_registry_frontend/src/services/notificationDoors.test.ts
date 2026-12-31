@@ -53,6 +53,10 @@ describe('doorForNotification', () => {
     expect(doorForNotification({ type_key: 'security.agent_key_taken', click: '/ui/#/agent/did:theprotocol:x?tab=access' }))
       .toEqual({ path: '/pocket/agents' })
   })
+  it('an agent whose higher limits rose or fell is on Agents, not on Approvals (91-GL)', () => {
+    for (const type_key of ['security.agent_limits_raised', 'security.agent_limits_lowered'])
+      expect(doorForNotification({ type_key, click: '/ui/#/agent/did:theprotocol:x?tab=access' }), type_key).toEqual({ path: '/pocket/agents' })
+  })
   it('agent lifecycle and authority land on Agents', () => {
     for (const t of ['agent.slashed', 'capability.revoked', 'delegation.breaker_tripped']) {
       expect(doorForNotification({ type_key: t })).toEqual({ path: '/pocket/agents' })

@@ -41,7 +41,6 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, Dict, List, Optional, Set
-from urllib.parse import quote
 
 import aiohttp
 import httpx
@@ -131,6 +130,32 @@ _registered_leader_keys: Set[str] = set()
 
 # Registry of all live reactor instances — used by /admin/reactor/status and tests.
 _live_instances: List["EventStoreReactor"] = []
+
+STORE_KEY_HEADER = "X-Internal-Key"      # the name the event store's other routes take it under
+
+
+def store_ws_headers(who: str = "Reactor") -> Dict[str, str]:
+    """What tells the event store who opens its socket, as a header (V0691 90-KY, DESIGN_90KY point 4). A signed token (EVENTSTORE_WS_AUTH_MODE=jwt-svid, audience
+    EVENTSTORE_JWT_AUDIENCE, checked by the store against this registry's /api/v1/spire/jwks) or else the shared key; empty
+    when there is neither. Minted at each call: a token lives five minutes."""
+    token = ""
+    if os.getenv("EVENTSTORE_WS_AUTH_MODE", "shared-secret").lower() == "jwt-svid":
+        try:
+            from agentvault_registry.identity.svid_client import svid_client
+            audience = os.getenv("EVENTSTORE_JWT_AUDIENCE", "spiffe://sandbox-a.test/eventstore")
+            token = svid_client.get_jwt_svid(audience=audience) or ""
+            if token:
+                logger.info(f"[{who}] minted JWT-SVID for audience={audience} (token len={len(token)})")
+            else:
+                logger.warning(f"[{who}] EVENTSTORE_WS_AUTH_MODE=jwt-svid but mint returned None; falling back to shared-secret")
+        except Exception as e:
+            logger.warning(f"[{who}] JWT-SVID mint failed: {e}; falling back")
+    token = token or (os.getenv("EVENT_STORE_INTERNAL_API_KEY")
+                      or os.getenv("EVENT_STORE_API_KEY")
+                      or os.getenv("INTERNAL_API_KEY")
+                      or "")
+    return {STORE_KEY_HEADER: token} if token else {}
+
 
 # Per-reactor in-memory dedup ring cap. EventStore replays the last 15 events on
 # every reconnect; 256 entries gives ~17× safety margin and bounds memory at
@@ -931,63 +956,25 @@ class EventStoreReactor(abc.ABC):
 
     @staticmethod
     def _ws_url() -> str:
-        """Build the WS URL, including the auth token query param.
-
-        Phase 12.1 (2026-04-28): when `EVENTSTORE_WS_AUTH_MODE=jwt-svid`,
-        mint a JWT-SVID via the local SPIRE workload API and pass it as the
-        token. ES validates against the registry's /api/v1/spire/jwks endpoint.
-        Falls back to the legacy shared-secret path on mint failure (mock SVID,
-        missing pyspiffe, workload API unreachable).
-
-        Default mode is `shared-secret` (Phase 10 #5 stepping stone) so existing
-        clients keep working without env churn. Audience is configurable via
-        `EVENTSTORE_JWT_AUDIENCE`, defaulting to a SPIFFE-style ID.
-        """
+        """The address of the store's event socket. No key in it: that goes in a header (store_ws_headers)."""
         es_url = os.getenv("EVENT_STORE_URL", "http://event-store:8200")
-        base = (
+        return (
             es_url.rstrip("/")
             .replace("http://", "ws://")
             .replace("https://", "wss://")
             + "/ws/events"
         )
 
-        token = ""
-        mode = os.getenv("EVENTSTORE_WS_AUTH_MODE", "shared-secret").lower()
-        if mode == "jwt-svid":
-            try:
-                from agentvault_registry.identity.svid_client import svid_client
-                audience = os.getenv(
-                    "EVENTSTORE_JWT_AUDIENCE",
-                    "spiffe://sandbox-a.test/eventstore",
-                )
-                jwt_token = svid_client.get_jwt_svid(audience=audience)
-                if jwt_token:
-                    token = jwt_token
-                    logger.info(
-                        f"[Reactor] minted JWT-SVID for audience={audience} "
-                        f"(token len={len(token)})"
-                    )
-                else:
-                    logger.warning(
-                        "[Reactor] EVENTSTORE_WS_AUTH_MODE=jwt-svid but mint "
-                        "returned None — falling back to shared-secret"
-                    )
-            except Exception as e:
-                logger.warning(f"[Reactor] JWT-SVID mint failed: {e} — falling back")
-
-        if not token:
-            # shared-secret path (default + JWT mint failure fallback)
-            token = (
-                os.getenv("EVENT_STORE_INTERNAL_API_KEY")
-                or os.getenv("EVENT_STORE_API_KEY")
-                or os.getenv("INTERNAL_API_KEY")
-                or ""
-            )
-
-        if token:
-            from urllib.parse import quote
-            return f"{base}?token={quote(token, safe='')}"
-        return base
+    def _say_if_unknown_to_the_store(self, first: str, sent: Dict[str, str]) -> None:
+        """The store's first message says whether it knew the caller (V0691 90-KY). A key it does not know shows nowhere else:
+        the socket stays open as a public one, without the personal ids."""
+        try:
+            credentialed = json.loads(first).get("credentialed")
+        except (ValueError, AttributeError):
+            return
+        if sent and credentialed is False:
+            logger.error(f"[Reactor:{self._label}] the event store does not know this registry's key or token: it sends events "
+                         "with the personal ids withheld")
 
     async def _ws_loop(self) -> None:
         await asyncio.sleep(self.initial_delay_seconds)
@@ -1014,15 +1001,12 @@ class EventStoreReactor(abc.ABC):
                         reactor=self.leader_key, registry=_registry_label()
                     ).set(1)
 
-                # Phase A (2026-04-28): build the URL freshly on each connect
-                # attempt so JWT-SVID tokens (5-min TTL) are minted right before
-                # use. Shared-secret path is unaffected (same value each time).
+                # Phase A (2026-04-28): the token is minted freshly on each connect
+                # attempt so a JWT-SVID (5-min TTL) is new when it is used.
                 ws_url = self._ws_url()
+                ws_headers = store_ws_headers(f"Reactor:{self._label}")
 
-                # §SOVKIT V0369 (agentvault2-85, 2026-09-14): ws_url carries `?token=<the store's internal key or a
-                # JWT-SVID>`; this line logged it whole into the container log (60-120 lines a day per registry,
-                # the live store key, readable in Dozzle). The query secrets are masked with the ONE masker the
-                # access log uses (core/access_log_mask), never a second regex.
+                # §SOVKIT V0369: the line is masked with the ONE masker the access log uses, should an address ever carry a secret.
                 logger.info(f"[Reactor:{self._label}] Connecting to {mask_query_secrets(ws_url)}")
                 # SSL context: prod (public hostname) → system CAs;
                 # sandbox (internal hostname) → SPIRE bundle from /certs.
@@ -1031,7 +1015,7 @@ class EventStoreReactor(abc.ABC):
                 _connector = aiohttp.TCPConnector(ssl=_ssl_ctx) if _ssl_ctx else None
                 async with aiohttp.ClientSession(connector=_connector) as session:
                     async with session.ws_connect(
-                        ws_url, heartbeat=self.ws_heartbeat_seconds
+                        ws_url, headers=ws_headers, heartbeat=self.ws_heartbeat_seconds
                     ) as ws:
                         await self._record_ws_connected()
                         # Successful reconnect clears any stale last_error so
@@ -1058,6 +1042,7 @@ class EventStoreReactor(abc.ABC):
                                     f"{', '.join(f'events:{n}' for n in self._event_names)}")
 
                         last_renew = asyncio.get_event_loop().time()
+                        greeted = False
 
                         while self._running:
                             try:
@@ -1074,6 +1059,9 @@ class EventStoreReactor(abc.ABC):
                                 continue
 
                             if msg.type == aiohttp.WSMsgType.TEXT:
+                                if not greeted:
+                                    greeted = True
+                                    self._say_if_unknown_to_the_store(msg.data, ws_headers)
                                 await self._on_event(msg.data)
                             elif msg.type in (aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSED):
                                 logger.warning(
@@ -1288,7 +1276,7 @@ class EventStoreReactor(abc.ABC):
         # §reactor-cqrs dispatch_mode: 'serial' awaits inline (strict ordering + WS
         # back-pressure); 'concurrent' (default) fires a bounded task (today's behavior).
         if self._dispatch_mode == "serial":
-            await _dispatch()
+            await asyncio.shield(asyncio.ensure_future(_dispatch()))     # a stop cuts the loop, not the handler it is with
         else:
             asyncio.create_task(_dispatch())
 

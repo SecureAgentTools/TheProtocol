@@ -149,7 +149,7 @@ async def test_a_failed_verdict_leaves_the_order_with_its_worker_until_the_work_
     o = await _order(w, "gwo_h1")
     assert (o["status"], o["delivery_no"]) == ("submitted", 1) and o["again_until"] == o["deadline"]
     seen = await _detail(w, "gwo_h1")
-    assert seen["hand_in_again"] == {"until": o["deadline"].isoformat(), "number": 2}
+    assert seen["hand_in_again"] == {"until": o["deadline"].isoformat(), "number": 2, "by": "test"}
 
 
 async def test_a_worker_on_another_registry_reads_the_open_delivery_in_the_hosts_answer(w):
@@ -165,7 +165,8 @@ async def test_a_worker_on_another_registry_reads_the_open_delivery_in_the_hosts
     await _fail(w, "gwo_h1")
     offer = {"until": (await _order(w, "gwo_h1"))["deadline"].isoformat(), "number": 2}
     said = await told()
-    assert said.get("hand_in_again") == offer and gcr.their_order(said).get("hand_in_again") == offer
+    # a worker elsewhere takes no round of changes, so its copy keeps the two values it knows
+    assert said.get("hand_in_again") == {**offer, "by": "test"} and gcr.their_order(said).get("hand_in_again") == offer
 
 
 async def test_a_passed_verdict_leaves_nothing_open(w):

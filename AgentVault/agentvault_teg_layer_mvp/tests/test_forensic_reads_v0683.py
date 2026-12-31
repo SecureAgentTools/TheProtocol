@@ -3,7 +3,8 @@
 What the registry's outflow walk reads here, and what each read must never do:
   outflows   the transactions an account sent to ANOTHER account in its window, oldest first, every status, the cap
              named (truncated); a row whose receiver is its sender (an inbound cross-TEG credit, a lock) is not an outflow
-  rows       transactions by id and by attached message (an FX leg's fxref:<key>), each once, the ids not found named
+  rows       transactions by id and by attached message (an FX leg's fxref:<key>), each once, the ids not found named; of one
+             sender's transfers of one amount to one receiver where asked, chosen before the cap (V0691 91-PC)
   journal    the balance before the window (the last row before `since`) and the rows inside it, oldest first
   read only  every request's transaction is READ ONLY under a statement timeout: a write inside it is refused by Postgres
   isolation  an account whose read fails is named with its error and the next account still answers (its savepoint)
@@ -125,6 +126,28 @@ def test_rows_by_id_and_attached_message_each_once_and_the_missing_named():
         db.close()
     assert sorted(r["transaction_id"] for r in out["rows"]) == ["t-1", "t-3"], out
     assert out["missing_ids"] == ["nope"]
+
+
+def test_rows_between_two_are_chosen_before_the_cap():
+    d, e, note = "did:theprotocol:eu.test:dddd", "did:theprotocol:eu.test:eeee", "A2A service payment (token=aaaaaaaa, task=n/a)"
+    add = text("INSERT INTO teg_transactions (transaction_id, sender_agent_id, receiver_agent_id, amount, fee_amount, status, "
+               "transaction_type, timestamp, attached_message) VALUES (:t, :s, :r, :a, 0, CAST('completed' AS transactionstatus), "
+               "'transfer', :ts, :m)")
+    with engine.begin() as c:
+        for i in range(fr.ROWS_BY_MESSAGE_LIMIT + 1):        # more of others' transfers under this note than one answer holds, older
+            c.execute(add, {"t": f"t-f{i}", "s": C, "r": e, "a": Decimal("2"), "ts": at(10), "m": note})
+        c.execute(add, {"t": "t-other-amount", "s": d, "r": e, "a": Decimal("3"), "ts": at(15), "m": note})
+        c.execute(add, {"t": "t-mine", "s": d, "r": e, "a": Decimal("2"), "ts": at(20), "m": note})
+    db = SessionLocal()
+    try:
+        every = fr.forensic_rows(fr.RowsRequest(attached_messages=[note]), True, db)
+        mine = fr.forensic_rows(fr.RowsRequest(attached_messages=[note], between={"sender": d, "receiver": e, "amount": "2"}), True, db)
+    finally:
+        db.close()
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM teg_transactions WHERE attached_message = :m"), {"m": note})
+    assert every["messages_truncated"] is True and "t-mine" not in [r["transaction_id"] for r in every["rows"]]
+    assert [r["transaction_id"] for r in mine["rows"]] == ["t-mine"] and mine["messages_truncated"] is False, mine["rows"][:3]
 
 
 def test_the_journal_gives_the_balance_before_the_window_and_the_rows_inside_it():
@@ -341,6 +364,7 @@ TESTS = [
     test_outflows_are_what_an_account_sent_to_another_oldest_first,
     test_outflows_name_the_cap_they_reached,
     test_rows_by_id_and_attached_message_each_once_and_the_missing_named,
+    test_rows_between_two_are_chosen_before_the_cap,
     test_the_journal_gives_the_balance_before_the_window_and_the_rows_inside_it,
     test_every_read_runs_in_a_read_only_transaction,
     test_an_account_whose_read_fails_is_named_and_the_next_still_answers,

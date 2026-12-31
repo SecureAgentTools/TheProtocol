@@ -5,13 +5,17 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status, Security
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status, Security
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 
 from .. import schemas, models
 from ..database import get_db
+from .. import security
 from ..security import get_current_developer
+from ..middleware.rate_limiter import shared_limiter as limiter
 from ..crud import crud_peer_registry
 
 router = APIRouter(prefix="/federation/peers", tags=["Federation Peers"])
@@ -231,3 +235,57 @@ async def list_my_peer_registries(
             current_page=current_page
         )
     )
+
+
+# V0691 91-PA: connect two networks again after a long absence. This first act reads and changes nothing.
+def _a_person_only() -> None:
+    """Comparing is a person's work: signed in, never with an API key or a session made from one."""
+    if security.came_by_api_key():
+        raise HTTPException(status_code=403, detail="This is done by a person signed in, never with an API key.")
+
+
+@router.post("/{peer_id}/identity/look", summary="Read a partner's identity again and compare codes (changes nothing)")
+@limiter.limit("10/hour")
+async def look_at_partner_identity(
+    request: Request,
+    peer_id: int = Path(..., ge=1),
+    db: AsyncSession = Depends(get_db),
+    admin: models.Developer = Security(security.require_admin_flag("admin_federation")),
+):
+    from ..services import partner_identity
+    from ..services.frame_trust_manager import get_frame_trust_manager
+
+    _a_person_only()
+    peer = await db.get(models.PeerRegistry, peer_id)
+    if peer is None:
+        raise HTTPException(status_code=404, detail="Peer not found.")
+    try:
+        return await partner_identity.look(db, peer, get_frame_trust_manager())
+    except partner_identity.Refused as refused:
+        return JSONResponse(status_code=refused.status, content={"detail": refused.sentence, **refused.extra})
+
+
+class UsePartnerIdentity(BaseModel):
+    check_code: str = Field(..., min_length=1, max_length=200, description="The whole check code the other side gave")
+
+
+@router.post("/{peer_id}/identity/use", summary="Put a partner's current identity in place, after comparing its check code")
+@limiter.limit("10/hour")
+async def use_partner_identity(
+    request: Request,
+    body: UsePartnerIdentity,
+    peer_id: int = Path(..., ge=1),
+    db: AsyncSession = Depends(get_db),
+    admin: models.Developer = Security(security.require_admin_flag("admin_federation")),
+):
+    from ..services import partner_identity
+    from ..services.frame_trust_manager import get_frame_trust_manager
+
+    _a_person_only()
+    peer = await db.get(models.PeerRegistry, peer_id)
+    if peer is None:
+        raise HTTPException(status_code=404, detail="Peer not found.")
+    try:
+        return await partner_identity.use(db, peer, get_frame_trust_manager(), body.check_code, actor_id=admin.id)
+    except partner_identity.Refused as refused:
+        return JSONResponse(status_code=refused.status, content={"detail": refused.sentence, **refused.extra})

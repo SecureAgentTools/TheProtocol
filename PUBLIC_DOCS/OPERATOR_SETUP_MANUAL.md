@@ -179,7 +179,7 @@ value), `TEG_ADMIN_API_KEY`, `TEG_AVTP_SYSTEM_API_KEY`, `TEG_TOKEN_SIGNING_KEY`,
 | `MAIL_SERVER`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM` | Verification mails and password resets. The generated `smtp.example.com` / `CHANGE_ME` send nothing. A registry that sends no mail declares `MAIL_DISABLED=true` instead. |
 | `BASE_URL` | Your public `https://` address. A `BASE_URL` without `localhost` switches the registry's **production checks** on, and it then refuses to boot unless `ALLOWED_ORIGINS` is a JSON list without `*` (your address in the list the generator wrote, for example `["https://registry.example.org"]`; a bare URL fails to parse), mail is configured (SMTP, a parent relay or `MAIL_DISABLED=true`), `API_KEY_SECRET` contains none of `test`, `example`, `demo`, `sample` and, on a standalone registry (which the compose marks as its own frame), `FEDERATION_HEALTH_CHECK_SECRET` is set (the generator writes one). |
 | `PUBLIC_UI_URL` | Only when the web console is served at another address than `BASE_URL`: the links the registry mails point there. |
-| `REGISTRY_SIGNING_KEY_PASSPHRASE` *(recommended)* | Encrypts the registry's card-signing key at rest (HKDF, then AES-GCM). Unset, the key is stored in plaintext in the database, with a warning in the log. |
+| `REGISTRY_SIGNING_KEY_PASSPHRASE` *(recommended)* | Encrypts the registry's card-signing key at rest (HKDF, then AES-GCM), and the client secrets its test agents get. Unset, the key is stored in plaintext in the database, with a warning in the log. |
 
 **Off by default, turn on deliberately:** the card payment rail (`FIAT_ONRAMP_ENABLED`, with its provider keys),
 the monitoring overlay (`docker-compose.monitoring.yml`), and the AGORA and cross-frame FX switches.

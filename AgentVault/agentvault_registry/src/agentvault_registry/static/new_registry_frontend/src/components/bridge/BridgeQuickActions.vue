@@ -352,6 +352,8 @@ function close(): void {
 // §FESUITE (2026-10-05): the quick send keeps one Idempotency-Key per request (recipient, amount, reason): a send that got
 // no answer, or a 5xx, may have gone through and is said so; pressing again asks once more with the same key, never twice
 const sendKey = new SendKey(newIdempotencyKey, 'bridge')
+// V0691 cut3 point 7: the same for funding from the treasury
+const fundKey = new SendKey(newIdempotencyKey, 'bridge-fund')
 
 async function onConfirm(p: { amount: string; reason: string }): Promise<void> {
   const key = openAction.value
@@ -363,7 +365,8 @@ async function onConfirm(p: { amount: string; reason: string }): Promise<void> {
         target_agent_did: String(payDid.value),
         amount: p.amount,
         reason: p.reason || 'bridge quick action',
-      })
+      }, fundKey.for(`${payDid.value}|${p.amount}|${p.reason || ''}`))
+      fundKey.answered()
       const ref0 = r?.transaction_id || r?.data?.transaction_id || r?.id || ''
       say(true, t('bridge.qa.funded', 'Funded') + ` ${p.amount} ${props.currency} → ${targetLabel.value}${ref0 ? ` · ${String(ref0).slice(0, 12)}` : ''}`)
     } else if (key === 'send') {
@@ -402,9 +405,12 @@ async function onConfirm(p: { amount: string; reason: string }): Promise<void> {
     }
     openAction.value = null
   } catch (e: any) {
-    if (key === 'send' && sendKey.failed(failedSendOutcome(e)) === 'unknown') {
+    const kept = key === 'send' ? sendKey : key === 'fund' ? fundKey : null
+    if (kept && kept.failed(failedSendOutcome(e)) === 'unknown') {
       // the value may have moved: the key stays, so pressing send again cannot pay twice
-      say(false, unknownOutcomeText(t('bridge.qa.unknownOutcome', 'Not known yet. Do not send it again another way. Pressing send again asks once more with the same request, which never pays twice.'), e))
+      say(false, unknownOutcomeText(key === 'send'
+        ? t('bridge.qa.unknownOutcome', 'Not known yet. Do not send it again another way. Pressing send again asks once more with the same request, which never pays twice.')
+        : t('keptKey.unknown', 'Not known yet. Do not do it again another way. Pressing the button again asks once more with the same request, which never pays twice.'), e))
       return
     }
     // §LEDGERGATE: the ledger's own sentence (nothing moved), never the raw detail with its code word

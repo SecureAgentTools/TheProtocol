@@ -16,6 +16,7 @@ import pytest
 
 from agentvault_registry.mcp import audit, audit_words, auth_bridge, server
 from agentvault_registry.mcp import tools_agent as ta
+from agentvault_registry.services import chat_service as cs
 
 from agentvault_registry.api_tests.federation_suite.tests import test_chat_g1_federation as g1
 from agentvault_registry.api_tests.federation_suite.tests import test_room_doors_v0690_federation as doors
@@ -26,6 +27,21 @@ ORIGIN = {A: "https://sbx-a.example", B: "https://sbx-b.example"}
 
 def no(code, detail):
     return code, {"detail": detail}
+
+
+# 90-MV: the two chat lists read by the flows take the bound of the product's own routes (routers/chat.py, Query(le=...)); a read
+# over it is FastAPI's 422, so a flow asking more than the route gives reads nothing here, as the pair of V0690 met it
+BOUNDS = ((re.compile(r"/api/v1/chat/conversations"), cs.LIST_MAX),
+          (re.compile(r"/api/v1/chat/conversations/[0-9a-f-]{36}/messages"), cs.PAGE_MAX))
+
+
+def over_the_bound(method, path):
+    base, _, query = path.partition("?")
+    asked = re.search(r"(?:^|&)limit=(\d+)", query)
+    bound = next((b for rx, b in BOUNDS if rx.fullmatch(base)), None)
+    if method != "GET" or bound is None or not asked or int(asked.group(1)) <= bound:
+        return None
+    return 422, {"detail": [{"type": "less_than_equal", "loc": ["query", "limit"], "msg": f"Input should be less than or equal to {bound}"}]}
 
 
 class World:
@@ -48,6 +64,7 @@ class World:
         self.masked = None        # the person whose next room read the lie "owner_back_as_member" answers wrongly
         self.far_copies = {}      # 90-MV point 4: copy id on B -> {"room", "person"}, made when a far person presses a link
         self.record = []          # the tools' record: {"frame", "actor_id", "tool", "details"} (mcp/audit, 90-ER's word rule)
+        self.keys = {}            # 91-MT group 6: key id -> {"label", "revoked"}
 
     def next(self):
         self.n += 1
@@ -74,7 +91,34 @@ class World:
         self.people[label]["bell"].append({"type_key": "chat.request", "title": title})
 
     # ── the doors ───────────────────────────────────────────────────
+    # 91-MT group 6: what a developer key may not do, by door, as the chat router's get_current_actor_for_read keeps it
+    KEY_DOORS = (("act", "POST", re.compile(r"/api/v1/chat/rooms/[0-9a-f-]{36}/act")),
+                 ("link", "POST", re.compile(r"/api/v1/chat/rooms/[0-9a-f-]{36}/links")),
+                 ("link", "DELETE", re.compile(r"/api/v1/chat/rooms/[0-9a-f-]{36}/links/\w+")),
+                 ("edit", "PUT", re.compile(r"/api/v1/chat/conversations/[0-9a-f-]{36}/messages/\w+(/.*)?")),
+                 ("edit", "DELETE", re.compile(r"/api/v1/chat/conversations/[0-9a-f-]{36}/messages/\w+(/.*)?")))
+
+    async def with_own_key(self, rig, label, method, path, body):
+        """A person's call with its own developer key: a read as the person; a signed-in-only door refused with the router's
+        401, unless the lie for that door (key_<door>_<lets_through|other_words|refused_but_done>) says otherwise."""
+        door = next((d for d, m, rx in self.KEY_DOORS if m == method and rx.fullmatch(path.split("?")[0])), None)
+        if door is None:
+            return await self.api(rig, label, method, path, body)
+        kind = self.lie[len(f"key_{door}_"):] if self.lie.startswith(f"key_{door}_") else ""
+        if kind == "lets_through":
+            return await self.api(rig, label, method, path, body)
+        if kind == "other_words":
+            return no(403, "only the room's owner does that")
+        if kind == "refused_but_done":
+            await self.api(rig, label, method, path, body)
+        return no(401, "Could not validate credentials")
+
     async def api(self, rig, label, method, path, body=None):
+        over = over_the_bound(method, path)
+        if over:
+            return over
+        if label.endswith("#key"):
+            return await self.with_own_key(rig, label[:-len("#key")], method, path, body or {})
         who = self.people[label]
         body = body or {}
         if who["frame"] == B:
@@ -184,18 +228,33 @@ class World:
         if verb == "join":
             return self.join(r, me, seat)
         if verb == "links" and method == "POST":
-            sec = secrets.token_urlsafe(24)
-            self.links[sec] = {"room": conv, "id": f"l{self.next()}", "used": False, "withdrawn": False}
-            return 201, {"link_id": self.links[sec]["id"], "secret": sec, "host_registry": ORIGIN[A]}
+            def made():
+                sec = secrets.token_urlsafe(24)
+                self.links[sec] = {"room": conv, "id": f"l{self.next()}", "used": False, "withdrawn": False}
+                return 201, {"link_id": self.links[sec]["id"], "secret": sec, "host_registry": ORIGIN[A]}
+            if not self.operates(seat):                 # 91-MT group 2: the room's inviters only
+                return self.who_gate("link", self.who_of(seat), doors.NOT_INVITER, made)
+            return made()
+        if verb == "links" and method == "GET":
+            if not seat or seat["role"] not in ("owner", "moderator"):
+                return no(403, "only the room's operators see its links")
+            return 200, {"links": [{"link_id": v["id"], "mine": True} for v in self.links.values()
+                                   if v["room"] == conv and not v["used"] and not v["withdrawn"]]}
         if verb == "links" and method == "DELETE":
             link = next(v for v in self.links.values() if v["id"] == extra)
-            link["withdrawn"] = True
-            return 200, {"ok": True}
+
+            def taken_back():
+                link["withdrawn"] = True
+                return 200, {"ok": True}
+            if not self.operates(seat):                 # 91-MT group 2: the room's inviters only
+                return self.who_gate("back", self.who_of(seat), doors.NOT_INVITER, taken_back)
+            return taken_back()
         if verb == "decline":
             seat.update(state="left")
             return 200, {"conversation_id": conv, "my_state": "left"}
-        if verb == "accept":
-            return self.arrive(r, me, "active", role=seat["role"] if seat["role"] != "invited" else "member")
+        if verb == "accept":                            # V0691: the accept writes the room's line and seats a member
+            role = seat["role"] if seat["role"] != "invited" or self.lie == "accept_keeps_role_invited" else "member"
+            return self.arrive(r, me, "active", role=role, line=self.lie != "accept_writes_no_line")
         if verb == "leave":
             seat["state"] = "left"
             return 200, {"ok": True}
@@ -377,8 +436,9 @@ class World:
                     "before": []}
             line["copy"] = {"body": line["body"], "erased": None}
             r["lines"].append(line)
-        return 201, {"relayed": True, "host_registry": ORIGIN[A], "conversation_id": copy, "host_seq": seq,
-                     "duplicate": False, "client_ref": body.get("client_ref")}
+        receipt = {"relayed": True, "host_registry": ORIGIN[A], "conversation_id": copy, "host_seq": seq,
+                   "duplicate": False, "client_ref": body.get("client_ref")}
+        return 201, {"message": receipt, "my_state": "active"}      # post_message wraps what it sent, a relay's receipt too
 
     def org_room(self, label, me, org_id):
         """chat_service.open_org_room (its owner turns its chat on) and list_org_rooms (each room's last preview)."""
@@ -400,11 +460,12 @@ class World:
     def owner_away(self, r):
         return any(s["role"] == "owner" and s["state"] == "left" for s in r["seats"].values())
 
-    def arrive(self, r, key, state, role="member"):
-        if self.lie == "owner_away_blocks_joins" and self.owner_away(r):
+    def arrive(self, r, key, state, role="member", line=True):
+        far = "@" in key                                # a person of the other registry (its key names its home)
+        if self.lie == "owner_away_blocks_joins" and self.owner_away(r) and far:
             return no(409, "you have left this conversation")
         r["seats"][key] = {"role": role, "state": state}
-        if not (self.lie == "away_arrival_unwritten" and self.owner_away(r)):
+        if line and not (self.lie == "away_arrival_unwritten" and self.owner_away(r) and far):
             r["lines"].append({"kind": "system", "body": "room.join"})
         if self.lie == "join_marks_read":
             for k, s in r["seats"].items():
@@ -412,7 +473,29 @@ class World:
                     r["unread"][k] = 0
         return 200, {"state": state}
 
+    def who_gate(self, kind, who, words, do):
+        """91-MT group 2: the door for one who may not (`who`: outside or member): the route's refusal, or `do()`'s answer
+        where a planted lie `who_<kind>_<who>_<way>` lets the call through; refused_but_done does it and refuses."""
+        lie = f"who_{kind}_{who}_"
+        if self.lie == lie + "lets_through":
+            return do()
+        if self.lie == lie + "refused_but_done":
+            do()
+        if self.lie == lie + "other_words":
+            return no(403, "this registry is busy, try again later")
+        return no(403, words)
+
+    @staticmethod
+    def operates(seat):
+        return bool(seat) and seat["role"] in ("owner", "moderator") and seat["state"] == "active"
+
+    @staticmethod
+    def who_of(seat):
+        return "member" if seat and seat["state"] == "active" else "outside"
+
     def join(self, r, me, seat):
+        if r["rule"] == "invited" and not seat:      # 91-MT group 2: by invitation only
+            return self.who_gate("join", "outside", doors.BY_INVITATION, lambda: self.arrive(r, me, "active"))
         if r["rule"] == "request" and not seat:
             r["seats"][me] = {"role": "member", "state": "pending"}
             r["lines"].append({"kind": "system", "body": "room.ask"})
@@ -445,6 +528,12 @@ class World:
 
     def act(self, r, conv, me, seat, body):
         action, target = body.get("action"), body.get("member")
+        if action == "listed" and not self.operates(seat):      # 91-MT group 2: an operator's act
+
+            def listed():
+                r["listed"] = body["value"] == "on"
+                return 200, {"ok": True}
+            return self.who_gate("act", self.who_of(seat), doors.NOT_OPERATOR, listed)
         if action == "invite":
             return self.invite(r, conv, me, target)
         if action == "moderator":
@@ -640,7 +729,8 @@ def stage(world, monkeypatch):
         name, answer = f"theprotocol_{tool}", {"content": [{"type": "text", "text": text}], "isError": text.startswith("Error: ")}
         if audit_words.carries_words(name, args) and world.lie != "record_keeps_words":
             args, answer = audit_words.arguments_without_words(args), audit_words.answer_without_words(answer)
-        world.record.append({"frame": world.people[label]["frame"], "actor_id": str(world.people[label]["id"]), "tool": name,
+        who = world.people[label.split("#", 1)[0]]      # 91-MT group 6: a call with the person's own key is the person's
+        world.record.append({"frame": who["frame"], "actor_id": str(who["id"]), "tool": name,
                              "details": json.dumps({"tool": name, "args": audit.sanitize_args(args),
                                                     "result_summary": audit._summarize_result(answer)}, default=str)})
 
@@ -666,15 +756,27 @@ def stage(world, monkeypatch):
             if world.lie == "crash_after_org" and " away " in str(args.get("title")):
                 raise RuntimeError("the flow fell over")      # after the organization was made: its end must still remove it
             world.tools.append(tool)
-            token = f"jwt-{label}"
+            person = label.split("#", 1)[0]
+            token = f"avreg_offline-{person}" if label.endswith("#key") else f"jwt-{label}"
             token_of[token] = label
-            auth = auth_bridge.MCPAuthContext(auth_type="developer", developer_id=world.people[label]["id"], raw_token=token)
+            auth = auth_bridge.MCPAuthContext(auth_type="developer", developer_id=world.people[person]["id"], raw_token=token)
             result = await ROOM_TOOLS[tool](auth, **args)
             text = server._format_tool_result(result)          # what the MCP server sends, and the rig's client reads back
             recorded(label, tool, args, text)
             if text.startswith("Error: "):
                 return {"_text": text}, text
             return json.loads(text), None
+        if tool == "createApiKey":                       # 91-MT group 6: the owner's own key
+            assert "#" not in label and args["key_name"].startswith(doors._TAG), (label, args)
+            if world.lie == "no_key":
+                return {"_text": "Error: createApiKey returned HTTP 503: down"}, "Error: createApiKey returned HTTP 503: down"
+            kid = world.next()
+            world.keys[kid] = {"label": label, "revoked": False}
+            return {"plain_api_key": f"avreg_offline-{label}", "api_key_info": {"id": kid, "key_name": args["key_name"]}}, None
+        if tool == "revokeApiKey":
+            assert world.keys[args["key_id"]]["label"] == label, (label, args)
+            world.keys[args["key_id"]]["revoked"] = True
+            return {"message": "revoked"}, None
         if tool == "createOrganization":
             oid = str(uuid.uuid4())
             world.orgs[oid] = {"owner": label, "open": True, "name": args["name"], "admins": set()}
@@ -682,6 +784,11 @@ def stage(world, monkeypatch):
         assert tool == "getMyDeveloperProfile", tool
         return {"id": world.people[label]["id"], "email": world.people[label]["email"]}, None
     monkeypatch.setattr(doors, "_call", call)
+
+    async def keyed(rig, label, key):
+        assert key == f"avreg_offline-{label}", "the label calls with the key the owner made"
+        return f"{label}#key"
+    monkeypatch.setattr(doors, "_keyed", keyed)
 
     async def agent(rig, label, tag, made):
         did = f"did:theprotocol:sbx-a:{uuid.uuid4().hex[:8]}"
@@ -793,8 +900,10 @@ LIES = {
     "plain_unmoderated": "a_plain_member_is_not_unmoderated",
     "join_marks_read": "a_join_leaves_the_owners_unread_alone",
     "owner_reinvited": "the_owner_who_left_cannot_be_invited",
-    "owner_away_blocks_joins": "while_the_owner_is_away_others_come_in_and_each_arrival_is_written",
-    "away_arrival_unwritten": "while_the_owner_is_away_others_come_in_and_each_arrival_is_written",
+    "owner_away_blocks_joins": "while_the_owner_is_away_others_come_in",
+    "away_arrival_unwritten": "while_the_owner_is_away_others_come_in",
+    "accept_writes_no_line": "an_accepted_invitation_writes_its_line",          # V0690's own way (the flow's docstring)
+    "accept_keeps_role_invited": "an_accepted_invitation_writes_its_line",
     "owner_back_as_member": "the_owner_comes_back_as_the_owner_by_joining",
     "owner_back_by_link_as_member": "the_owner_comes_back_as_the_owner_by_a_link",
     "other_edits": "a_line_is_changed_by_its_writer_only",
@@ -823,7 +932,39 @@ LIES = {
     "preview_keeps_words": "the_last_line_of_an_organizations_room_leaves_its_list",
     "record_keeps_words": "the_tools_record_keeps_no_word",
     "record_empty": "the_tools_record_keeps_no_word",
+    # 91-MT group 6: the owner's own key, each door three ways: let through, refused for another reason, refused but done
+    "key_act_lets_through": "the_owners_key_does_not_act_in_its_room",
+    "key_act_other_words": "the_owners_key_does_not_act_in_its_room",
+    "key_act_refused_but_done": "the_owners_key_does_not_act_in_its_room",
+    "key_link_lets_through": "the_owners_key_makes_no_link",
+    "key_link_other_words": "the_owners_key_makes_no_link",
+    "key_link_refused_but_done": "the_owners_key_makes_no_link",
+    "key_edit_lets_through": "the_owners_key_does_not_change_its_line",
+    "key_edit_other_words": "the_owners_key_does_not_change_its_line",
+    "key_edit_refused_but_done": "the_owners_key_does_not_change_its_line",
+    # 91-MT group 2: who may not in a room, each door three ways
+    **{f"who_{kind}_outside_{way}": "a_person_outside_the_room_neither_acts_nor_links_in_it"
+       for kind in ("act", "link") for way in ("lets_through", "other_words", "refused_but_done")},
+    **{f"who_{kind}_member_{way}": "a_plain_member_neither_acts_nor_links_nor_takes_a_link_back"
+       for kind in ("act", "link", "back") for way in ("lets_through", "other_words", "refused_but_done")},
+    **{f"who_join_outside_{way}": "a_person_without_an_invitation_does_not_join_an_invited_room"
+       for way in ("lets_through", "other_words", "refused_but_done")},
 }
+
+
+def test_91mt_the_owners_key_is_revoked_and_never_reaches_the_evidence(monkeypatch):
+    world = World()
+    legs = run_flow(world, monkeypatch, "links")
+    assert [k for k in world.keys.values()] == [{"label": k["label"], "revoked": True} for k in world.keys.values()]
+    assert len(world.keys) == 1, world.keys
+    assert "avreg_" not in repr(legs.evidence), "the key goes into no leg"
+
+
+def test_91mt_without_a_key_of_the_owners_own_the_key_legs_are_red_and_say_why(monkeypatch):
+    legs = run_flow(World(lie="no_key"), monkeypatch, "links")
+    for leg in doors.LINK_LEGS[-3:]:
+        assert legs.got[leg] is False and "no developer key of the owner's own" in str(legs.evidence[leg]), leg
+    assert {k for k, v in legs.got.items() if v is False} == set(doors.LINK_LEGS[-3:])
 
 
 def test_the_organization_is_removed_also_when_the_flow_breaks_after_making_it(monkeypatch):
@@ -849,6 +990,8 @@ def test_every_leg_has_a_lie_of_its_own():
 
 # a leg that needs another's outcome: with no far seat there is no copy to read a reply on (90-KL)
 NEEDS = {"far_link_refused": {"a_reply_on_the_copy_quotes_its_line"}}
+# a leg that reads what another's wrong step left: the waiting member made a moderator accepts as one, not as a member (90-MV)
+LEFT_BY = {"waiting_made_moderator": ("an_accepted_invitation_writes_its_line", ["moderator", "active"])}
 
 
 @pytest.mark.parametrize("lie", sorted(LIES))
@@ -856,8 +999,12 @@ def test_each_way_of_being_wrong_turns_its_own_leg_red(monkeypatch, lie):
     leg = LIES[lie]
     legs = run_flow(World(lie=lie), monkeypatch, flow_of(leg))
     assert legs.got.get(leg) is False, (lie, legs.got)
-    others = {k: v for k, v in legs.got.items() if k != leg and v is False and k not in NEEDS.get(lie, set())}
+    left = LEFT_BY.get(lie)
+    others = {k: v for k, v in legs.got.items() if k != leg and v is False and k not in NEEDS.get(lie, set())
+              and not (left and k == left[0])}
     assert others == {}, (lie, others)
+    if left:
+        assert legs.evidence[left[0]]["seat"] == left[1], (lie, legs.evidence.get(left[0]))
     for needing in NEEDS.get(lie, set()):
         assert "not seated" in json.dumps(legs.evidence.get(needing), default=str), (lie, needing, legs.evidence.get(needing))
 

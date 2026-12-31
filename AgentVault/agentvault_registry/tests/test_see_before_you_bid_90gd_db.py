@@ -216,7 +216,7 @@ async def test_the_bids_on_other_registries_say_where_the_work_stands(world, led
     async with world() as s:
         await s.execute(text("CREATE TABLE IF NOT EXISTS guild_remote_work (id SERIAL PRIMARY KEY, order_id VARCHAR(40), host_key VARCHAR(255), "
                              "host_registry TEXT, host_name TEXT, partner BOOLEAN NOT NULL DEFAULT FALSE, bidder_did VARCHAR(255), price NUMERIC(30,10), "
-                             "title VARCHAR(200), state VARCHAR(20), state_seq INTEGER, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
+                             "title VARCHAR(200), bid_version INTEGER, for_org BOOLEAN, state VARCHAR(20), state_seq INTEGER, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
                              "updated_at TIMESTAMPTZ NOT NULL DEFAULT now())"))
         for oid, state in (("gwo_waits", None), ("gwo_won", "awarded")):
             await s.execute(text("INSERT INTO guild_remote_work (order_id, host_key, host_registry, bidder_did, title, state) "

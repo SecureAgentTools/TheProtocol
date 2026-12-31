@@ -448,14 +448,24 @@ else:  # pragma: no cover - only under a test's stand-in
     from httpx._client import AsyncClient as AsyncClientBase
 
 
+# V0691 90-SM C18: what an answer may be where the caller names nothing. A guarded call goes where somebody else says,
+# so what comes back is read under core/peer_reader's bound: gzip and deflate unpacked under the size, every other coding
+# refused, the whole time counted. The total is never below the per-phase timeout the caller sets.
+ANSWER_MAX_BYTES = 1024 * 1024
+ANSWER_TOTAL_SECONDS = 30.0
+
+
 class GuardedClient(AsyncClientBase):
-    """An httpx.AsyncClient whose every request goes through GuardedTransport(site). It takes the client's keyword
-    arguments (timeout, headers, auth, base_url, ...) and verify, cert, trust_env and limits for its connections. It
-    never follows a redirect by itself: fetch(..., max_redirects=n) follows up to n, each hop checked."""
+    """An httpx.AsyncClient whose every request goes through GuardedTransport(site), and whose every answer is bounded
+    (peer_reader.BoundedTransport over the guard). It takes the client's keyword arguments (timeout, headers, auth,
+    base_url, ...) and verify, cert, trust_env and limits for its connections; a caller that reads more than
+    ANSWER_MAX_BYTES or for longer than ANSWER_TOTAL_SECONDS says so (max_bytes=, total_seconds=). It never follows a
+    redirect by itself: fetch(..., max_redirects=n) follows up to n, each hop checked."""
 
     def __init__(self, site: str, *, inner: Optional[httpx.AsyncBaseTransport] = None, verify: Any = True,
                  cert: Any = None, trust_env: bool = True, limits: httpx.Limits = _DEFAULT_LIMITS,
-                 allow_private: bool = False, own_ports: bool = False, **kwargs: Any) -> None:
+                 allow_private: bool = False, own_ports: bool = False, max_bytes: Optional[int] = None,
+                 total_seconds: Optional[float] = None, **kwargs: Any) -> None:
         for name in ("transport", "mounts", "proxy", "proxies", "app"):
             if name in kwargs:
                 raise TypeError(f"a guarded client takes no {name}=: every request goes through its guarded transport")
@@ -463,8 +473,13 @@ class GuardedClient(AsyncClientBase):
             raise TypeError("a guarded client speaks HTTP/1.1: one connection per request, never shared between names")
         if kwargs.pop("follow_redirects", False) or "max_redirects" in kwargs:
             raise ValueError(_NO_AUTOMATIC_REDIRECTS)
-        transport = GuardedTransport(site, inner=inner, verify=verify, cert=cert, trust_env=trust_env, limits=limits,
-                                     allow_private=allow_private, own_ports=own_ports)
+        from . import peer_reader                  # late: peer_reader builds its guarded mode from this module
+        transport = peer_reader.BoundedTransport(
+            site, mode="guarded", max_bytes=ANSWER_MAX_BYTES if max_bytes is None else max_bytes,
+            total_seconds=max(ANSWER_TOTAL_SECONDS if total_seconds is None else total_seconds,
+                              peer_reader._phase_seconds(kwargs.get("timeout"))),
+            inner=inner, verify=verify, cert=cert, trust_env=trust_env, limits=limits, allow_private=allow_private,
+            own_ports=own_ports)
         self.site = transport.site
         super().__init__(transport=transport, follow_redirects=False, **kwargs)
 

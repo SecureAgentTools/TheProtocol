@@ -130,6 +130,14 @@ ACT_ROUTES: Dict[str, Tuple[Tuple[str, str], ...]] = {
         ("GET", _ORDER),
         ("POST", _ORDER + "/bid"),
         ("POST", _ORDER + "/submit"),
+        ("POST", _ORDER + "/changes/stays"),                    # V0691 91-CH: the worker's answer to a round
+        ("POST", _ORDER + "/give-back"),                        # V0691 91-CH2: the worker gives the work back
+        ("POST", _ORDER + "/dispute/let-go"),                   # V0691 91-CH2: the worker lets a dispute go
+        ("POST", _ORDER + "/proposals"),                        # V0691 91-CH2: the worker proposes a split, signs, declines, takes back
+        ("POST", _ORDER + r"/proposals/[1-9][0-9]{0,5}/sign"),
+        ("POST", _ORDER + r"/proposals/[1-9][0-9]{0,5}/decline"),
+        ("POST", _ORDER + r"/proposals/[1-9][0-9]{0,5}/take-back"),
+        ("GET", r"/api/v1/federation/contract-courier"),        # and whether the worker's registry takes a round at all
         ("GET", r"/api/v1/federation/guild/credential-pubkey"),
         ("POST", r"/api/v1/federation/guild/work-credential"),
         ("POST", r"/api/v1/federation/guild/notice"),

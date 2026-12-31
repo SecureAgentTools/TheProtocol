@@ -14,6 +14,28 @@ export interface PlanStep {
   state: PlanStepState
   used?: { at: string | null; by_agent_did: string | null; act: string | null; act_sha256: string | null }
   failed?: { at: string | null; note: string | null }
+  /** 91-IN: the changes asked of this step (services/chat_approvals.amendment_block); absent where they were not read */
+  amendments?: PlanAmendment[]
+  /** 91-CA: what this step's act will do (services/chat_approvals.step_act_facts); read with services/chat/actFacts */
+  act_facts?: unknown
+}
+
+/** One asked change of a waiting step: the act it opens now, the act it would open, and why. */
+export interface PlanAmendment {
+  id: string
+  step: number
+  status: string
+  old: { label: string; artifact_sha256: string; act_facts?: unknown }
+  new: { label: string; artifact_sha256: string; act_facts?: unknown }
+  /** 91-CA: the change's own digest, named when its facts were on screen */
+  facts_digest?: string
+  reason: string | null
+  expires_at: string | null
+}
+
+/** The change of this step that waits for a decision, or null (a decided, withdrawn or expired one waits for nobody). */
+export function waitingChange(step: PlanStep): PlanAmendment | null {
+  return (step.amendments || []).find((a) => a.status === 'pending') || null
 }
 
 export interface PlanBlock {
@@ -26,7 +48,7 @@ export interface PlanBlock {
   steps: PlanStep[]
 }
 
-export interface ChallengePlanStep { approval_id: string; step: number; label: string; kind?: string; production?: boolean; sha256_tail: string }
+export interface ChallengePlanStep { approval_id: string; step: number; label: string; kind?: string; production?: boolean; sha256_tail: string; act_facts?: unknown }
 
 export const HASH_TAIL = 12     // the phone's challenge names a step by the last 12 characters of its hash (challenge_facts)
 

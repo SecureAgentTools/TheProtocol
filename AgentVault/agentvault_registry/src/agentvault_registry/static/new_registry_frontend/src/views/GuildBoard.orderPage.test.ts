@@ -37,7 +37,7 @@ vi.mock('@/services/api/guild', () => ({
 vi.mock('@/utils/copyText', () => ({ copyText: (...a: any[]) => h.copy(...a) }))
 // V0679 79-GP: the board's two other reads, answered here (the firms its person administers; the registry's config)
 vi.mock('@/services/api/organizationService', () => ({ organizationService: { listOrganizations: vi.fn(async () => []) } }))
-vi.mock('@/composables/useRegistryConfig', () => ({ loadRegistryConfig: vi.fn(async () => ({})) }))
+vi.mock('@/composables/useRegistryConfig', () => ({ loadRegistryConfig: vi.fn(async () => ({})), useRegistryConfig: () => ({ config: { value: {} } }) }))
 
 import GuildBoard from './GuildBoard.vue'
 

@@ -59,6 +59,13 @@ describe('OpenTransfersPanel', () => {
     expect(p.findAll('button')).toHaveLength(0)
   })
 
+  it('offers no return for an exchange between two units, which the registry ends by itself', async () => {
+    h.get.mockResolvedValue({ data: { count: 2, rows: [row({ rail: 'fx', said: 'unknown' }), row({ transfer_id: 't-2', rail: 'fx', said: 'disagree' })] } })
+    const p = await panel()
+    expect(p.find('[data-testid="otp-row-t-1"]').text()).toContain(en.openTransfers.saidNotKnown)
+    expect(p.findAll('button')).toHaveLength(0)
+  })
+
   it('says that the list could not be read, and reads it again on a press', async () => {
     h.get.mockRejectedValueOnce(new Error('503')).mockResolvedValue({ data: { count: 1, rows: [row()] } })
     const p = await panel()

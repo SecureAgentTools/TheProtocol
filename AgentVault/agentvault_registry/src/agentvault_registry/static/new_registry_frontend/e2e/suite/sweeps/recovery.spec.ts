@@ -37,6 +37,7 @@ import { currentRoute, hashTo, openRoute, settle } from '../support/ui'
 import { entryDropVerdict, entryPathsFromHtml } from '../support/coldVerdict'
 import { installNarrowFailer, type NarrowFailer } from '../support/narrowFailer'
 import { returnArrival, returnDecision, returnNotMeasuredReason } from '../support/returnStep'
+import { LOADING_SAID } from '../support/loadingSaid'
 import { EXPECTED_REFUSALS, NOT_DRIVEN, OWNED_ELSEWHERE, appRoutes, audienceOf, emptyClaims, landsOnNotDriven, offClaims, publicConfig, type Audience } from '../support/pages'
 
 /** How long the cold page is watched while every answer fails (the client retries a 5xx once, 2 s later). */
@@ -190,14 +191,8 @@ async function visibleText(page: Page): Promise<string[]> {
   return [...new Set(texts.map((t) => t.replace(/\d+([.,]\d+)*/g, '#')).filter((t) => t.split(' ').length >= 3))]
 }
 
-/** A page still saying it is loading has not answered yet. settle() ends on half a second of quiet network, and a page
- *  whose reads run one after another can pause that long between them: /ourchat read "Loading…" after settle() on its
- *  fresh load AND after recovery, and "No threads yet" 6 s later (2026-10-09, V0588), so the sweep named the true empty
- *  state "kept" whenever the two reads fell differently. Both reads wait until no loading words show (bounded), so a
- *  page is compared with itself once loaded. */
-// 2026-10-10: and a live feed that is still connecting (the MCP tester's "Waiting for the store to answer." and its
-// "CONNECTING…" pill: its stream answers about 2 s after the person is back, measured; the sweep read it before that)
-const LOADING_SAID = String.raw`^(loading|reading)\b[^.!?]{0,40}(…|\.\.\.)?$|^waiting for the [^.!?]{0,40}\.?$|^connecting(…|\.\.\.)$`
+/** A page still saying it is loading has not answered yet: both reads wait (bounded) until no loading words show
+ *  (support/loadingSaid.ts, with the cases behind each), so a page is compared with itself once loaded. */
 const LOADED_MS = 8000
 async function untilLoaded(page: Page): Promise<void> {
   const t0 = Date.now()

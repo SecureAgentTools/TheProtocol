@@ -67,6 +67,10 @@ def _wire(monkeypatch, modname):
     if hasattr(mod, "_last_notif_at"):
         monkeypatch.setattr(mod, "_last_notif_at", time.monotonic())  # inside the toast throttle: no WS call
     monkeypatch.setattr(mod, "is_notification_stale", lambda d: (False, 0), raising=False)
+
+    async def _the_senders_own(*a, **k):      # V0691 90-SM: whose word a copy is, is another file's question
+        return True
+    monkeypatch.setattr(mod, "copied_word_counts", _the_senders_own, raising=False)
     for name in ("get_developer_email_for_agent", "send_reactor_email"):
         monkeypatch.setattr(mod, name, _none, raising=False)
     wsmod = importlib.import_module("agentvault_registry.routers.websocket")

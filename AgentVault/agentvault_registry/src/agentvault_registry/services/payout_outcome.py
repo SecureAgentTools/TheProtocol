@@ -42,6 +42,7 @@ from typing import Any, Optional, Tuple
 import httpx
 
 from agentvault_registry.core.typed_refusal import AGENT_SUSPENDED
+from agentvault_registry.services.ledger_unavailable import ledger_refusal
 
 PAID, RETRY, WAIT, SENDER_REFUSED, HOLD = "paid", "retry", "wait", "sender_refused", "hold"
 
@@ -101,10 +102,58 @@ _SCOPES = ("teg.cross-registry-transfer", "teg.transfer")
 RETRY_PREFIX = "r|"
 
 
+def ledger_sentence(response: Any) -> str:
+    """What a refusal of the ledger says. Its handler writes the sentence in `detail` (V0691 90-SM, measured: it writes no
+    `message`); `message` is read where an answer has one. An object says its `message`. "" where it says nothing."""
+    try:
+        body = response.json()
+    except Exception:  # noqa: BLE001  an answer that is no JSON says nothing
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    said = body.get("message") or body.get("detail")
+    if isinstance(said, dict):
+        said = said.get("message")
+    return said if isinstance(said, str) else ""
+
+
 def never_sent(error: BaseException) -> bool:
     """True when the connection was never made, so the request reached nothing (the rails mark such a refusal with
     NO_FUNDS_MOVED). A read timeout or a dropped answer is False: the far side may be running it right now."""
     return isinstance(error, _NEVER_SENT)
+
+
+class QueueError(ValueError):
+    """The one request a payment queue sends for many payments gave no word about this one."""
+    outcome = ""                # the word a queue's reply carries beside its text
+
+
+class QueueNeverSent(QueueError):
+    outcome = "never_sent"
+
+
+class QueueNotKnown(QueueError):
+    outcome = "not_known"
+
+
+QUEUE_ERRORS = {c.outcome: c for c in (QueueNeverSent, QueueNotKnown)}
+QUEUE_NO_RESULT = "No result returned from TEG for this transfer"
+
+
+def queue_send_error(error: BaseException) -> QueueError:
+    """The batch's request raised."""
+    if never_sent(error):
+        return QueueNeverSent(f"TEG bulk request was never sent ({type(error).__name__})")
+    return QueueNotKnown(f"TEG bulk request got no answer ({type(error).__name__})")
+
+
+def queue_status_error(response: Any) -> ValueError:
+    """The batch's answer is not a 200. A 4xx refuses the whole batch (but for a 408 and a 409, as on every other way: not known),
+    and so does the ledger gate, read by its marker."""
+    words = f"TEG bulk endpoint returned {response.status_code}: {_text(response)[:200]}"
+    if refused_first(response.status_code) or ledger_refusal(response) is not None:
+        return ValueError(words)
+    return QueueNotKnown(words)
 
 
 @dataclass(frozen=True)

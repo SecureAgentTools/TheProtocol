@@ -211,14 +211,13 @@ class ExchangeMover:
         # §LEDGERGATE (V0598): the TEG's ledger gate refused the move (nothing moved): passed on as it came (503, the
         # sentence, Retry-After), never as a 502 "exchange mover 503: ..."
         from .ledger_unavailable import ledger_refusal
-        from .payout_outcome import refused_again, refused_first
+        from .payout_outcome import ledger_sentence, refused_again, refused_first
         _refusal = ledger_refusal(resp)
         if _refusal is not None:
             raise MoverError(503, _refusal.detail, headers=_refusal.headers, refused=_refusal.detail, nothing_under_key=True)
-        said = None
+        said = ledger_sentence(resp)
         try:
-            body = resp.json()
-            detail, said = body.get("detail", resp.text[:200]), body.get("message")
+            detail = resp.json().get("detail", resp.text[:200])
         except Exception:
             detail = resp.text[:200]
         raise MoverError(
@@ -1149,6 +1148,29 @@ async def get_org_treasury(db: AsyncSession, org_id: str, developer: "Developer"
     }
 
 
+async def _organization_limits(db: AsyncSession, org_id: str, developer: "Developer", dest_did: str, amt: Decimal) -> None:
+    """90-SM: money that leaves an organization through a listing's treasury asks what every draw of the organization asks, before
+    anything moves. The spend ceiling, under AGENT_RBAC_MODE as at every spend. Then the member's draw rules (their procurement
+    limit, and the compliance pack's hold, which asks the owner and takes the retry under the same Idempotency-Key)."""
+    from agentvault_registry.agent_authz import agent_rbac_mode
+    from agentvault_registry.services.org_policy import org_spend_ceiling
+    from agentvault_registry.services.org_treasury import ProcurementCapExceeded, _procurement_cap_or_raise
+    mode = agent_rbac_mode()
+    if mode != "off":
+        row = (await db.execute(text("SELECT settings FROM organizations WHERE id = :o"), {"o": str(org_id)})).first()
+        ceiling = org_spend_ceiling(row[0] if row else None)
+        if ceiling is not None and amt > Decimal(str(ceiling)):
+            logger.warning("[AGENT-RBAC] mode=%s developer=%s decision=ORG-CEILING-DENY amount=%s ceiling=%s (listing treasury)",
+                           mode, developer.id, amt, ceiling)
+            if mode == "enforce":
+                raise ExchangeError(403, f"the organization's spend ceiling is {Decimal(str(ceiling)).normalize():f}: this move is "
+                                         f"{amt.normalize():f}. An owner can raise org_spend_ceiling_avt in Settings.")
+    try:
+        await _procurement_cap_or_raise(db, org_id, developer.id, amt, ref=dest_did)
+    except ProcurementCapExceeded as exc:
+        raise ExchangeError(403, str(exc))
+
+
 async def treasury_move(
     db: AsyncSession,
     org_id: str,
@@ -1196,6 +1218,9 @@ async def treasury_move(
             409,
             f"insufficient treasury: balance {bal}, requested {amt}, reserve floor {reserve_floor}",
         )
+    if action == "transfer":
+        # 90-SM: a sweep stays in the organization (a sibling listing's treasury); a transfer leaves it and asks its limits
+        await _organization_limits(db, org_id, developer, dest_did, amt)
     # Keyless treasury → the only server-authorized mover is the escrow-only exref mover,
     # so hop through @exchange_escrow in two Δ-neutral legs (escrow nets 0). Deterministic
     # base (HTTP Idempotency-Key when present) makes each TEG leg replay-safe on retry: a

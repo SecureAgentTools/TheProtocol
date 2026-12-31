@@ -98,6 +98,8 @@ class _Db:
         sql, p = " ".join(str(stmt).split()), params or {}
         if sql.startswith("SELECT * FROM guild_work_orders"):
             return _Res([self.order] if self.order and self.order["id"] == p["r"] else [])
+        if sql.startswith("SELECT counterparty_home_registry FROM contracts"):     # 91-CH: a provider here, nothing to ask
+            return _Res(scalar=None)
         if sql.startswith("SELECT * FROM contracts WHERE"):
             return _Res([self.contract] if self.contract and self.contract["id"] == p["r"] else [])
         if sql.startswith("SELECT * FROM contract_milestones"):
@@ -311,7 +313,7 @@ def test_the_verify_and_release_steps_ask_the_gate_before_they_claim_the_money()
     claim = next(n for n in ast.walk(guild) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_claim_payment")
     assert "SET status='settling'" in ast.unparse(claim)
     c2 = ast.parse((_SRC / "routers" / "contracts_v2.py").read_text())
-    release = next(n for n in ast.walk(c2) if isinstance(n, ast.AsyncFunctionDef) and n.name == "release_milestone")
+    release = next(n for n in ast.walk(c2) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_release_part")     # the release route's, and pay after all's
     assert _calls_before(release, "settlement_gate(db, 'contract_milestone', cid, seq)", "SET status='releasing'")
     reject = next(n for n in ast.walk(c2) if isinstance(n, ast.AsyncFunctionDef) and n.name == "reject_milestone")
     assert "settlement_gate" not in ast.unparse(reject)
@@ -445,10 +447,10 @@ def test_a_verdict_from_outside_or_before_delivery_is_refused(mode, keys, who, s
 def test_the_read_returns_the_agreement_and_the_verdict(mode, keys):
     from agentvault_registry.routers import quantum_acceptance as R
     mode("on")
-    out = _run(R.read_acceptance(rail="guild_work_order", ref=OID, seq=None, db=_agreed_order(keys)))
+    out = _run(R.read_acceptance(request=None, rail="guild_work_order", ref=OID, seq=None, db=_agreed_order(keys), actor=None))
     assert out["agreement"] == _bound(FACTOR) and out["verdict"] is None
     with pytest.raises(HTTPException) as e:
-        _run(R.read_acceptance(rail="guild_work_order", ref=OID, seq=None, db=_Db()))
+        _run(R.read_acceptance(request=None, rail="guild_work_order", ref=OID, seq=None, db=_Db(), actor=None))
     assert e.value.status_code == 404 and e.value.detail.startswith("no_quantum_acceptance")
 
 

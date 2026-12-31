@@ -80,6 +80,7 @@ import Icon from '@/components/Icon.vue'
 import { apiClient } from '@/services/api/client'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { useI18n } from '@/composables/useI18n'
+import { useSheetNotice } from '@/composables/useNoticeFloor'
 
 const props = defineProps<{
   open: boolean
@@ -191,6 +192,8 @@ watch(() => props.open, (o) => {
 }, { immediate: true })
 /* held agent changed while open (hold on another row) — reload for the new target */
 watch(() => props.agent?.did, () => { if (props.open) void load() })
+
+useSheetNotice(() => props.open)
 </script>
 
 <style scoped>

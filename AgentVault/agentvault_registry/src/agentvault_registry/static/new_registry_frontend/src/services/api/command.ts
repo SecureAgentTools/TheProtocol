@@ -128,11 +128,11 @@ export async function crossTegFund(p: { target_registry: string; amount: string;
 }
 
 /** Fund an agent homed on THIS registry from THIS registry's treasury (canonical FLOW 4). */
-export async function fundAgentLocal(p: { target_agent_did: string; amount: string; reason?: string }) {
+export async function fundAgentLocal(p: { target_agent_did: string; amount: string; reason?: string }, idempotencyKey?: string) {
   const r = await apiClient.post(
     '/teg/treasury/fund-agent',
     { target_agent_did: p.target_agent_did, amount: p.amount, reason: p.reason || 'gcc_fund' },
-    { headers: { 'Idempotency-Key': idem() } },
+    { headers: { 'Idempotency-Key': idempotencyKey || idem() } },
   )
   return r.data
 }
@@ -140,11 +140,11 @@ export async function fundAgentLocal(p: { target_agent_did: string; amount: stri
 // ── Model B — speak-as-the-target via the same-origin relay (GCC Phase 2) ────
 /** Fund an agent on a REMOTE registry from THAT registry's treasury, executed
  *  with the target's own admin JWT relayed via /admin/peer/{key}. */
-export async function fundAgentRemote(key: string, adminToken: string, p: { target_agent_did: string; amount: string; reason?: string }) {
+export async function fundAgentRemote(key: string, adminToken: string, p: { target_agent_did: string; amount: string; reason?: string }, idempotencyKey?: string) {
   return peerPost(key, 'teg/treasury/fund-agent',
     adminToken,
     { target_agent_did: p.target_agent_did, amount: p.amount, reason: p.reason || 'gcc_fund' },
-    { 'Idempotency-Key': idem() })
+    { 'Idempotency-Key': idempotencyKey || idem() })
 }
 
 /** Trigger a projection snapshot on a remote registry (its own admin JWT). */
@@ -154,11 +154,11 @@ export async function projectionSnapshotRemote(key: string, adminToken: string) 
 
 /** Model-L: agent→agent transfer on a registry, executed with the SENDER
  *  agent's own JWT (minted from the scoped roster), relayed same-origin. */
-export async function transferAgentRemote(key: string, agentToken: string, p: { receiver_agent_id: string; amount: string; message?: string }) {
+export async function transferAgentRemote(key: string, agentToken: string, p: { receiver_agent_id: string; amount: string; message?: string }, idempotencyKey?: string) {
   return peerPost(key, 'teg/transfer',
     agentToken,
     { receiver_agent_id: p.receiver_agent_id, amount: p.amount, message: p.message || 'gcc transfer' },
-    { 'Idempotency-Key': idem() })
+    { 'Idempotency-Key': idempotencyKey || idem() })
 }
 
 // ── Treasury balance (situational awareness — what's in this registry's treasury) ─

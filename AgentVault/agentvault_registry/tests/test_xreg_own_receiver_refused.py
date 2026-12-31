@@ -76,7 +76,7 @@ def reached(monkeypatch):
     reached."""
     out = []
 
-    async def fx_route_origin(db, purse_agent, xfer_req):
+    async def fx_route_origin(db, purse_agent, xfer_req, **counted_and_keyed):
         out.append(("fx_route", xfer_req.receiver_did))
         raise HTTPException(status_code=418, detail="sentinel: the transfer went into the FX route")
 

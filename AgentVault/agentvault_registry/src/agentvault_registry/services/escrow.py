@@ -75,7 +75,9 @@ async def escrow_deposit(source_did: str, amount: Decimal, ref: str, *,
         if _refusal is not None:
             raise EscrowError(503, _refusal.detail, headers=_refusal.headers)
         detail = _detail(resp)
-        raise EscrowError(resp.status_code, f"escrow deposit failed: {detail}", payer_stopped=_payer_is_stopped(resp))
+        from agentvault_registry.services.payout_outcome import refused_again
+        raise EscrowError(resp.status_code, f"escrow deposit failed: {detail}", payer_stopped=_payer_is_stopped(resp),
+                          again=refused_again(resp.status_code, _said(resp)))
     return resp.json()
 
 
@@ -98,7 +100,14 @@ async def escrow_payout(db, target_did: str, amount: Decimal, ref: str, *,
 
 
 async def moved_under(db, refs: Iterable[str]) -> Dict[str, Decimal]:
-    """What the ledger's own rows say moved under these references, whatever their age: {reference: amount}. A reference it
+    """What the ledger's own rows say moved under these references, whatever their age: {reference: amount}, the rows of
+    `rows_under` summed. A reference it holds nothing under is absent."""
+    return {ref: sum((Decimal(str(row["amount"])) for row in rows), Decimal(0))
+            for ref, rows in (await rows_under(db, refs)).items()}
+
+
+async def rows_under(db, refs: Iterable[str]) -> Dict[str, list]:
+    """The ledger's completed rows under these references, whatever their age: {reference: [row, ...]}. A reference it
     holds nothing under is absent. The TEG forgets an Idempotency-Key after 24 hours and the reference stays on the row, so a
     leg that an earlier attempt may have sent is asked for here before it is sent.
 
@@ -119,15 +128,15 @@ async def moved_under(db, refs: Iterable[str]) -> Dict[str, Decimal]:
     if said["messages_truncated"]:
         raise ReadFailed("TEG rows: more rows carry these references than one answer holds")
     payers = {settings.TEG_SYSTEM_TREASURY_DID, said["fee_collector"]}
-    moved: Dict[str, Decimal] = {}
+    found: Dict[str, list] = {}
     for row in rows:
         mark, kind = str(row.get("attached_message") or ""), str(row.get("type") or "")
         if mark not in marks or str(row.get("status") or "").lower() != "completed":
             continue
         payout = row.get("sender") in payers or kind.startswith("reward_fund_")
         if payout if "|via:" in mark else kind.startswith("treasury_"):
-            moved[marks[mark]] = moved.get(marks[mark], Decimal(0)) + Decimal(str(row["amount"]))
-    return moved
+            found.setdefault(marks[mark], []).append(row)
+    return found
 
 
 class OtherAmount(Exception):
@@ -181,19 +190,27 @@ def _detail(resp) -> str:
         return resp.text[:200]
 
 
-def _payer_is_stopped(resp) -> bool:
-    """The ledger's refusal of a suspended account: 403 with a message that starts "agent_suspended:". Its detail names why."""
-    if resp.status_code != 403:
-        return False
+def _said(resp) -> str:
+    """The ledger's own sentence, or nothing: its errors carry it as `detail`, and as `message` where one of its own writes it."""
     try:
-        return str(resp.json().get("message", "")).startswith(f"{AGENT_SUSPENDED}:")
-    except Exception:  # noqa: BLE001 - a body that says nothing is no such refusal
-        return False
+        body = resp.json()
+        said = body.get("message") or body.get("detail")
+        return said if isinstance(said, str) else ""
+    except Exception:  # noqa: BLE001 - a body that says nothing
+        return ""
+
+
+def _payer_is_stopped(resp) -> bool:
+    """The ledger's refusal of a suspended account: 403 with a sentence that starts "agent_suspended:"."""
+    from .payout_outcome import ledger_sentence
+    return resp.status_code == 403 and ledger_sentence(resp).startswith(f"{AGENT_SUSPENDED}:")
 
 
 class EscrowError(Exception):
-    def __init__(self, status_code: int, message: str, headers=None, payer_stopped: bool = False):
+    def __init__(self, status_code: int, message: str, headers=None, payer_stopped: bool = False, again: bool = False):
         self.payer_stopped = payer_stopped   # 89-LH: the paying account is stopped: the reason is not for the other side
+        # 91-SI: of a deposit: whether this answer, given to a repeat, proves that no send under the key took anything
+        self.again = again
         self.status_code = status_code
         self.message = message
         self.headers = headers   # §LEDGERGATE (V0598): the TEG's Retry-After when its ledger refused

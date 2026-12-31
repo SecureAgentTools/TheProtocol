@@ -340,7 +340,7 @@ class Throwaways:
         owner_jwt = dev.get("access_token")
         if not owner_jwt or dev.get("why"):
             return {"why": dev.get("why") or "no developer to own the agent"}
-        name = f"mcp-earn-{self.tag}{'-' + label if label else ''}-{int(time.time())}"
+        name = f"mcp-fixture-{self.tag}{'-' + label if label else ''}-{int(time.time())}"
         ok, body, code = await self.rpc("theprotocol_createAgent", {
             "name": name[:100],
             "description": f"The MCP tester's throwaway agent ({self.tag}): made for one lifecycle, deleted after it."},

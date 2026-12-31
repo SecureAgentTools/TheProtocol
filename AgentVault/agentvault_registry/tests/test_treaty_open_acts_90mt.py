@@ -41,8 +41,8 @@ class World:
     async def sleep(self, s: float) -> None:
         self.slept += s
 
-    async def bond(self, side: "Side", did: str) -> None:
-        self.bonded.append(did)
+    async def bond(self, side: "Side", who: Actor) -> None:
+        self.bonded.append(who.did)
 
     def home_of(self, did: str) -> str:
         return did.split(":")[1]
@@ -338,3 +338,84 @@ def test_after_the_end_of_the_treaty_no_open_row_runs(monkeypatch):
     tr, called = _runner(monkeypatch, {"guild": "on", "contracts": "on"}, [rp.Verdict("x", "row", rp.PASSED)])
     res = asyncio.run(tr.run_treaty_suite(checks=False, fixtures_on=False, phase="ended"))
     assert called["open"] == 0 and not any("/open/" in r["name"] for r in res["results"])
+
+
+# -- the payee bonds itself (90-MT point 3, after the treaty run of V0690: the admin's bonding of an agent of the run's own account met 404)
+class BondSide:
+    """One registry as bond_itself meets it: the bond posture, the treasury's grant, the agent's own deposit."""
+    def __init__(self, cfg=None, *, cfg_status: int = 200, deposit=None, deposit_refused: Optional[str] = None, fund_fails: bool = False):
+        self.key, self.cfg, self.cfg_status = "B", cfg, cfg_status
+        self.deposit, self.deposit_refused, self.fund_fails = deposit, deposit_refused, fund_fails
+        self.funded: List[tuple] = []
+        self.calls: List[tuple] = []
+
+    async def rest(self, method, path, **kw) -> Answer:
+        assert (method, path) == ("GET", "/api/v1/reputation-bond/config") and not kw
+        return Answer(self.cfg_status, str(self.cfg), self.cfg)
+
+    async def fund(self, who: Actor, amount: str) -> None:
+        if self.fund_fails:
+            raise RuntimeError("fund-agent on B answered 503: the treasury is resting")
+        self.funded.append((who.did, amount))
+
+    async def tool(self, name, args, **kw):
+        self.calls.append((name, dict(args), kw))
+        return self.deposit, self.deposit_refused
+
+
+PAYEE = Actor("B", "did:B:7", "jwt-did:B:7", "open-guild-payee")
+
+
+def bond(side: BondSide):
+    return asyncio.run(O.bond_itself(side, PAYEE))
+
+
+def test_the_open_rows_bond_their_payee_by_itself():
+    import inspect
+    assert inspect.signature(O.run_open).parameters["bond"].default is O.bond_itself
+
+
+def test_an_enforcing_registry_funds_the_bond_and_the_agent_deposits_it_with_its_own_sign_in():
+    side = BondSide({"mode": "enforce", "amount": "250"}, deposit={"status": "locked", "amount": "250"})
+    assert bond(side) == "locked"
+    assert side.funded == [("did:B:7", "252.500000")], "the bond and one hundredth more, to the payee"
+    assert side.calls == [("depositReputationBond", {"agent_jwt": "jwt-did:B:7", "amount": 250}, {})], \
+        "the agent's own deposit, on the agent surface (no admin, no other account's label)"
+
+
+def test_a_bond_with_a_fraction_is_deposited_in_whole_units_rounded_up():
+    side = BondSide({"mode": "enforce", "amount": "12.5"}, deposit={"status": "matured"})
+    assert bond(side) == "matured"
+    assert side.funded == [("did:B:7", "13.130000")] and side.calls[0][1]["amount"] == 13
+
+
+@pytest.mark.parametrize("mode", ["off", "warn", None])
+def test_a_registry_that_asks_no_bond_bonds_nothing(mode):
+    side = BondSide({"mode": mode, "amount": "250"} if mode else {"amount": "250"})
+    assert bond(side) == f"skipped:mode={mode or 'off'}"
+    assert side.funded == [] and side.calls == []
+
+
+@pytest.mark.parametrize("side, words", [
+    (BondSide(None, cfg_status=503), "could not be read on B: HTTP 503"),
+    (BondSide({"mode": "enforce", "amount": None}), "names no amount"),
+    (BondSide({"mode": "enforce", "amount": "NaN"}), "names no amount"),
+    (BondSide({"mode": "enforce", "amount": "250"}, deposit={"status": "pending"}), "left status='pending'"),
+    (BondSide({"mode": "enforce", "amount": "250"}, deposit={"_text": "HTTP 404: No agent"}, deposit_refused="HTTP 404: No agent did:B:7"),
+     "HTTP 404: No agent did:B:7"),
+    (BondSide({"mode": "enforce", "amount": "250"}, fund_fails=True), "the treasury is resting"),
+], ids=["posture_unread", "no_amount", "amount_not_a_number", "bond_not_locked", "deposit_refused", "grant_refused"])
+def test_a_bond_that_does_not_lock_raises_with_its_words(side, words):
+    with pytest.raises(RuntimeError) as e:
+        bond(side)
+    assert words in str(e.value), str(e.value)
+
+
+def test_a_payee_that_could_not_bond_leaves_the_rows_not_measured_with_the_cause():
+    async def refuses(side, who):
+        raise RuntimeError(f"the bond deposit of {who.did} on {side.key} left status=None: HTTP 404: No agent")
+    ctx = Ctx(Side(World(), "A"), Side(World(), "B"))
+    ctx.modes = {"contracts": "on", "guild": "on", "a2a": "off", "audit_grants": "off"}
+    out = asyncio.run(O.run_open(ctx, sleep=World().sleep, bond=refuses, settle=30.0))
+    assert out and all(v.outcome == rp.NOT_MEASURED and "could not prepare the two agents" in v.reason
+                       and "HTTP 404: No agent" in v.reason for v in out)

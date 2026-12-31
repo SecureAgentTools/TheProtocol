@@ -34,6 +34,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 import redis.asyncio as aioredis
 from ..es_ssl_helper import get_httpx_verify, spire_trust_loaded, svid_stamp
+from agentvault_registry import stopping
+from agentvault_registry.services.payout_outcome import (
+    QUEUE_ERRORS, QUEUE_NO_RESULT, QueueError, QueueNotKnown, queue_send_error, queue_status_error,
+)
 
 from agentvault_registry.background_tasks.leader import (
     WORKER_ID,
@@ -69,6 +73,7 @@ STREAM_MAXLEN = _env_int("TEG_STREAM_MAXLEN", 5000)
 STREAM_SETTLE_TIMEOUT_S = _env_float("TEG_STREAM_SETTLE_TIMEOUT_S", 30.0)
 STREAM_DEDUP_TTL_S = _env_int("TEG_STREAM_DEDUP_TTL_S", 60)
 STREAM_LEADER_RETRY_S = _env_float("TEG_STREAM_LEADER_RETRY_S", 5.0)
+STREAM_STOP_GRACE_S = 4.0      # how long stop() leaves a batch with the ledger alone (the ending's payments have 5 s)
 STREAM_RENEW_THRESHOLD_S = _env_float("TEG_STREAM_RENEW_THRESHOLD_S", 14.0)
 # Linger: if first XREADGROUP returns fewer than MIN_BATCH entries, sleep
 # LINGER_MS and re-read (non-blocking) to accumulate more before POSTing.
@@ -95,6 +100,13 @@ def _stream_key() -> str:
 
 def _result_channel(reply_to: str) -> str:
     return f"tp:txres:{_registry_slug()}:{reply_to}"
+
+
+def _failure_reply(req_id: str, err: Exception) -> dict:
+    reply = {"req_id": req_id, "ok": False, "error": str(err)}
+    if isinstance(err, QueueError):
+        reply["outcome"] = err.outcome
+    return reply
 
 
 def _dedup_key(req_id: str) -> str:
@@ -240,6 +252,10 @@ class TEGStreamProxy:
         teg_token: str,  # interface parity; unused (admin key used)
         transaction_id: Optional[str] = None,
     ) -> dict:
+        if stopping.is_stopping():
+            # The stop signal is here: the flusher sends what is queued and nothing new is queued behind it. Not
+            # enqueued, so the caller takes its own path.
+            raise StreamUnavailableError("this registry is stopping")
         r = await get_redis()
         if r is None or not self._started:
             _m.inc_submit("redis_unavailable")
@@ -377,7 +393,8 @@ class TEGStreamSubscriber:
             if payload.get("ok"):
                 fut.set_result(payload.get("result", {}))
             else:
-                fut.set_exception(ValueError(payload.get("error", "Transfer failed via stream")))
+                kind = QUEUE_ERRORS.get(payload.get("outcome"), ValueError)
+                fut.set_exception(kind(payload.get("error", "Transfer failed via stream")))
             _m.inc_pubsub_resolved("resolved")
         except Exception as e:
             logger.debug("[TEGStreamSubscriber] handle_message error: %s", e)
@@ -392,20 +409,26 @@ class TEGStreamFlusher:
     def __init__(self) -> None:
         self._task: Optional[asyncio.Task] = None
         self._running = False
+        self._leading = False
 
     async def start(self) -> None:
         self._running = True
         self._task = asyncio.create_task(self._outer_loop())
         logger.info("[TEGStreamFlusher] Started (leader-elected)")
 
-    async def stop(self) -> None:
+    async def stop(self, grace_s: float = STREAM_STOP_GRACE_S) -> None:
+        """Ends without cutting a batch that is with the ledger (DESIGN_90TA): its money may have moved already, its
+        replies and events follow the ledger's answer, and its dedup keys keep a second try away. The batch under way
+        ends, what is queued is sent, and only what still runs after `grace_s` is cut."""
         self._running = False
         if self._task:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+            if not self._leading:
+                self._task.cancel()          # asleep between two tries for the lead: nothing is open here
+            done, _late = await asyncio.wait({self._task}, timeout=grace_s)
+            if not done:
+                logger.warning("[TEGStreamFlusher] the batch under way did not end within %.1f s and is cut", grace_s)
+                self._task.cancel()
+                await asyncio.wait({self._task}, timeout=0.5)
         try:
             await release_leadership(LEADER_LOCK)
         except Exception:
@@ -419,7 +442,11 @@ class TEGStreamFlusher:
         while self._running:
             try:
                 if await try_acquire_leadership(LEADER_LOCK):
-                    await self._inner_loop()
+                    self._leading = True
+                    try:
+                        await self._inner_loop()
+                    finally:
+                        self._leading = False
                 else:
                     await asyncio.sleep(STREAM_LEADER_RETRY_S)
             except asyncio.CancelledError:
@@ -501,8 +528,7 @@ class TEGStreamFlusher:
                         CONSUMER_NAME,
                         {stream_key: ">"},
                         count=STREAM_BATCH_CAP - len(entries),
-                        block=0,  # immediate, don't wait again
-                    )
+                    )                        # no `block`: answers at once (BLOCK 0 would wait without end)
                     for _stream_name, msgs in resp2 or []:
                         for entry_id, fields in msgs:
                             entries.append((entry_id, fields))
@@ -511,6 +537,23 @@ class TEGStreamFlusher:
 
             if entries:
                 await self._process_batch(entries, r)
+
+        await self._send_what_is_queued()
+
+    async def _send_what_is_queued(self) -> None:
+        """At the stop: what is in the queue is sent now. A read shorter than a full batch means the queue was empty at
+        that moment; what arrives after it (another worker that is not stopping) is the next leader's."""
+        r = await get_redis()
+        if r is None:
+            return
+        stream_key = _stream_key()
+        while True:
+            resp = await r.xreadgroup(CONSUMER_GROUP, CONSUMER_NAME, {stream_key: ">"}, count=STREAM_BATCH_CAP)
+            entries = [(entry_id, fields) for _name, msgs in resp or [] for entry_id, fields in msgs]
+            if entries:
+                await self._process_batch(entries, r)
+            if len(entries) < STREAM_BATCH_CAP:
+                return
 
     async def _drain_pel(self) -> None:
         r = await get_redis()
@@ -598,8 +641,8 @@ class TEGStreamFlusher:
                 timeout=30.0,
             )
         except Exception as exc:
-            logger.error("[TEGStreamFlusher] TEG bulk POST exception: %s", exc)
-            await self._publish_failure_for_all(to_process, str(exc), r)
+            logger.error("[TEGStreamFlusher] TEG bulk POST exception: %s: %s", type(exc).__name__, exc)
+            await self._publish_failure_for_all(to_process, queue_send_error(exc), r)
             await self._xack_all(stream_key, [eid for eid, _ in to_process], r)
             _m.inc_flush("exception")
             _m.observe_flush_size(len(to_process))
@@ -607,7 +650,7 @@ class TEGStreamFlusher:
             return
 
         if response.status_code != 200:
-            err = f"TEG bulk returned {response.status_code}: {response.text[:200]}"
+            err = queue_status_error(response)
             logger.error("[TEGStreamFlusher] %s", err)
             await self._publish_failure_for_all(to_process, err, r)
             await self._xack_all(stream_key, [eid for eid, _ in to_process], r)
@@ -620,27 +663,31 @@ class TEGStreamFlusher:
             data = response.json()
         except Exception as exc:
             logger.error("[TEGStreamFlusher] TEG bulk JSON decode failed: %s", exc)
-            await self._publish_failure_for_all(to_process, "Bad TEG response", r)
+            await self._publish_failure_for_all(to_process, QueueNotKnown(QUEUE_NO_RESULT), r)
             await self._xack_all(stream_key, [eid for eid, _ in to_process], r)
             _m.inc_flush("exception")
             _m.observe_flush_size(len(to_process))
             _m.observe_flush_duration(time.monotonic() - t0)
             return
 
-        results = data.get("results", []) or []
+        results = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(results, list):
+            results = []
 
         for i, (entry_id, f) in enumerate(to_process):
             req_id = f.get("req_id", "")
             reply_to = f.get("reply_to", "")
-            if i < len(results):
-                result = results[i]
+            result = results[i] if i < len(results) else None
+            if isinstance(result, dict):
                 if result.get("status") == "completed":
+                    # The events are scheduled first: a caller who has its answer closes its open row, and after that
+                    # nothing writes them any more (a cut between the two would lose them for good).
+                    self._emit_events_safe(f, result)
                     await self._publish(
                         _result_channel(reply_to),
                         {"req_id": req_id, "ok": True, "result": result},
                         r,
                     )
-                    self._emit_events_safe(f, result)
                 else:
                     err = result.get("error") or "Transfer failed in bulk"
                     await self._publish(
@@ -650,10 +697,7 @@ class TEGStreamFlusher:
                     )
             else:
                 await self._publish(
-                    _result_channel(reply_to),
-                    {"req_id": req_id, "ok": False, "error": "No result returned from TEG"},
-                    r,
-                )
+                    _result_channel(reply_to), _failure_reply(req_id, QueueNotKnown(QUEUE_NO_RESULT)), r)
 
         await self._xack_all(stream_key, [eid for eid, _ in to_process], r)
 
@@ -673,14 +717,11 @@ class TEGStreamFlusher:
             logger.debug("[TEGStreamFlusher] publish error on %s: %s", channel, e)
 
     async def _publish_failure_for_all(
-        self, entries: List[Tuple[Any, Dict[str, str]]], err: str, r: aioredis.Redis,
+        self, entries: List[Tuple[Any, Dict[str, str]]], err: Exception, r: aioredis.Redis,
     ) -> None:
         for _eid, f in entries:
             await self._publish(
-                _result_channel(f.get("reply_to", "")),
-                {"req_id": f.get("req_id", ""), "ok": False, "error": err},
-                r,
-            )
+                _result_channel(f.get("reply_to", "")), _failure_reply(f.get("req_id", ""), err), r)
 
     async def _xack_all(
         self, stream_key: str, ids: List[Any], r: aioredis.Redis,

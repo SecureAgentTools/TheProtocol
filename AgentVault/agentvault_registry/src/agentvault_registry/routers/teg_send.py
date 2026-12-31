@@ -2,13 +2,12 @@
 TEG Smart Send — `POST /api/v1/teg/send` (f060, 2026-06-12)
 
 ONE agent-facing endpoint for moving value to ANY receiver. Auto-detects the
-route (local | 2pc | async | fx) from the federated agent-card cache — the same
+route (local | 2pc | fx) from the federated agent-card cache, the same
 derivation the IRONHAND probe panel proved fleet-wide (V0028/V0029) — then fires
 the EXISTING canonical endpoint with the caller's own JWT:
 
     local  → /api/v1/teg/transfer
     2pc    → /api/v1/teg/cross-registry-transfer?backend=2pc   (sync completed)
-    async  → /api/v1/teg/cross-registry-transfer?backend=async (locked → settled)
     fx     → /api/v1/teg/cross-registry-transfer               (WS-C router → FX booth /
                                                                  Model-C gateway delegation)
 
@@ -64,7 +63,8 @@ class SmartSendRequest(BaseModel):
     amount: str = Field(..., description="Amount in the SENDER frame's currency (decimal string)")
     message: str = Field("", max_length=500, description="Optional transfer memo")
     backend: Optional[str] = Field(
-        None, description="Optional same-currency remote backend hint: 2pc (default, sync) | async (locked→settled). Ignored for local and cross-currency routes."
+        None, description="Leave out. A payment between networks with one unit is always sent in two phases ('2pc'); 'async' named "
+                          "an older one-way path that is gone and is refused."
     )
     dry_run: bool = Field(False, description="Preview the route decision without moving anything")
     # V0686 86-TX: this registry's own settlements only (TransferCommitment), so the published schema does not offer it
@@ -186,15 +186,13 @@ def _map_status(method: str, data: dict, http_status: int) -> str:
         return inner
     if method in ("local", "2pc"):
         return "completed"
-    if method == "async":
-        return "initiated"
     return "settled" if http_status in (200, 201) else "unknown"
 
 
 @router.post(
     "/send",
     response_model=SmartSendResponse,
-    summary="Smart transfer: auto-routes local, cross-registry (2PC or async) or cross-frame FX",
+    summary="Smart transfer: auto-routes local, cross-registry (two-phase commit) or cross-frame FX",
 )
 async def smart_send(
     req: SmartSendRequest,
@@ -209,6 +207,10 @@ async def smart_send(
 ):
     if req.receiver_did == current_agent.did:
         raise HTTPException(status_code=400, detail="receiver_did is the sender — self-transfer refused")
+    if (req.backend or "").strip().lower() == "async":      # 91-QR: refused here too, so that a preview says it as well
+        from ..services.payout_outcome import NO_FUNDS_MOVED
+        from ..services.smart_transfer import OLDER_PATH_GONE
+        raise HTTPException(status_code=422, detail=f"{OLDER_PATH_GONE} {NO_FUNDS_MOVED}")
 
     dec = await derive_route(
         db, sender_did=current_agent.did, receiver_did=req.receiver_did,

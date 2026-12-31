@@ -143,8 +143,8 @@ def _json(resp: Any) -> Dict[str, Any]:
 
 def _sentence(resp: Any, limit: int = 420) -> str:
     """What the other ledger said, without its route's name in front and without the part that says nothing was reserved."""
-    body = _json(resp)
-    said = body.get("message") or body.get("detail") or getattr(resp, "text", "") or "no reason given"
+    from .payout_outcome import ledger_sentence
+    said = ledger_sentence(resp) or _json(resp).get("detail") or getattr(resp, "text", "") or "no reason given"
     said = _clean(said, 2000)
     for head in ("fx/reservation: ", "fx/reservations: "):
         said = said.removeprefix(head)
@@ -612,7 +612,7 @@ async def _close_held_swaps() -> Dict[str, int]:
     pass, as an administrator asks it (services/fx_held_close.close_held: each leg is read on its TEG and in this frame's store, twice, the credit on
     the ledger of that network by its reservation, and nothing is closed on a read that could not be made). A swap whose legs all say nothing moved
     is closed with nothing owed; one whose lock moved and whose credit did not is handed to the keeper, which sends its own refund leg; one whose
-    credit moved is the delivery's, and that ledger's answer ends its row as paid (_apply). Every other answer leaves the letter held, and it is read
+    credit moved is closed as delivered, with its record (91-SI), and that ledger's answer ends its row as paid (_apply). Every other answer leaves the letter held, and it is read
     again later. Only swaps into a frame of a partner root, and only once they are CLOSE_HELD_AFTER_SECONDS old. Nothing here moves a unit on its own:
     the close writes the letter, and the keeper and the acts' reconciliation do the rest, as after an administrator's close. Never raises."""
     import time
@@ -637,7 +637,7 @@ async def _close_held_swaps() -> Dict[str, int]:
             async with _session() as db:
                 said = await held.close_held(db, letter, actor="the pass of the ledgers",
                                              reason="read again by the pass, leg by leg under the swap's own keys, on the ledgers' own evidence")
-            out["closed" if said["outcome"] == "nothing_owed" else "handed"] += 1
+            out["handed" if said["outcome"] == "refundable" else "closed"] += 1
         except held.CloseRefused as refused:
             out["waits"] += 1
             logger.info("[cross-root] held swap %s stays held: %s", letter, str(refused.sentence)[:300])
@@ -645,7 +645,7 @@ async def _close_held_swaps() -> Dict[str, int]:
             out["waits"] += 1
             logger.warning("[cross-root] held swap %s could not be read: %s: %s", letter, type(exc).__name__, str(exc)[:160])
     if out["closed"] or out["handed"]:
-        logger.warning("[cross-root] held swaps read again: %d closed with nothing owed, %d handed to the keeper, %d still held", out["closed"], out["handed"], out["waits"])
+        logger.warning("[cross-root] held swaps read again: %d closed, %d handed to the keeper, %d still held", out["closed"], out["handed"], out["waits"])
     return out
 
 
@@ -1134,8 +1134,15 @@ async def _delivered(db: Any, *frames: str) -> None:
     from ..models import FxRouteDeadLetter as D
     R = model()
     paid = select(R.swap_id).where(R.state == ENDED, R.reason == PAID, R.swap_id.is_not(None), *([R.partner_frame.in_(frames)] if frames else []))
-    await db.execute(_held_letters(D.route_id.in_(paid)).values(
-        status="delivered", resolved_at=utc_now(), last_error="paid: the receiving ledger confirmed the credit"))
+    ended = (await db.execute(_held_letters(D.route_id.in_(paid)).values(
+        status="delivered", resolved_at=utc_now(), last_error="paid: the receiving ledger confirmed the credit")
+        .returning(D.route_id, D.origin_did, D.receiver_did, D.amount, D.close_evidence))).all()
+    for letter in ended:      # 91-SI: the exchange was made: its record, once, under the exchange's own key
+        terms = (letter.close_evidence or {}).get("terms")
+        if terms:
+            from ..routers.teg_integration import _emit_fx_settled
+            _emit_fx_settled(letter.route_id, letter.origin_did, letter.receiver_did,
+                             format(Decimal(str(letter.amount)).normalize(), "f"), terms)
 
 
 async def credit_of_swap(swap_id: str) -> Optional[Dict[str, Any]]:

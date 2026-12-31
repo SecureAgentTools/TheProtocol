@@ -60,7 +60,7 @@ An organization's grant can read its **release lines** (`release_lines`). Each l
 python -m theprotocol.registry.distribution_report report.json jwks.json
 ```
 
-It prints `VALID: distribution.release.report <line> (N change(s)), signed by the registry's published key`, and `NOT VALID` with the field when a single value inside the report was changed.
+It prints `VALID: distribution.release.report <line> (N change(s)), signed by the registry's published key`, and `NOT VALID` with the field when a single value inside the report was changed. The periodic report of an organization's compliance pack (`compliance.pack.report`, [chapter 40](/docs/40)) is checked with the same command, by an SDK release that knows that kind.
 
 ## 6. When it ends
 

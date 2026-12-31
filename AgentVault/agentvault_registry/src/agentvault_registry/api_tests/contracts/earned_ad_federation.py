@@ -7,7 +7,7 @@ state its tools change, each step read back:
 
   peer A   createFederationPeer (PENDING_APPROVAL), updateFederationPeer (the description), approvePeerRegistry
            (ACTIVE; getFederationPeerByID, the public read, now answers), getFederationRegistryHealthProfile,
-           pollPeerComplianceNow, updatePeerSlashConfig (read back by getPeerSlashConfig),
+           pollPeerComplianceNow, updatePeerSlashConfig (read back by getPeerSlashConfig, then off again and read back),
            deactivatePeerRegistry (INACTIVE), reactivatePeerRegistry (ACTIVE: its TEG partner registered, and removed
            again by the deactivation that follows, since agentvault2-5b's 2026-10-18 fix), deleteFederationPeerSelf by
            its owner last (INACTIVE again, for good: a deactivated peer is never deleted, the card fan-out would add
@@ -24,9 +24,9 @@ frame's operators, and the frame's roll drivers refuse while a registry is quara
 (irreversible from the API), revokeFrame (it ends a federated frame's trust), approveFrameInvitation,
 finalizeRetryFrameInvitation and finalizeFrameInvitation (an approval federates the frame's SPIRE server with the
 inviter's trust domain), completeAdmission (an admission exists only through federationRequestAdmission, which the
-tester never invokes), resyncFrameEventStore (a federated frame's ledger only), and the peer-to-peer routes
-(federationSlashRequest, federationSlashConfirmation, federationCliAudit, getFederationSyncStatusDev: they take a
-peer registry's federation identity, never an administrator's).
+tester never invokes) and resyncFrameEventStore (a federated frame's ledger only). (90-TL, V0691: the tools of the
+peer-to-peer routes, federationSlashRequest, federationSlashConfirmation, federationCliAudit and
+getFederationSyncStatusDev, left the list.)
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from agentvault_registry.api_tests.contracts.earned_fixtures import (
-    Throwaways, effect, effect_name, effect_unmeasured, lc, refusal_step, said, step,
+    Throwaways, by_another, effect, effect_name, effect_unmeasured, ensure_asked, lc, not_reached, refusal_step, said, step,
 )
 
 logger = logging.getLogger(__name__)
@@ -193,10 +193,46 @@ async def _registrations_show(rpc: Any, parse: Any, outcomes: Dict[str, dict], j
                verify_against_check=lambda a: _registered(a, pid, {"description": new_desc}))
 
 
+# 91-MT group 4: a second developer of the run's own on the owner's pending peer (routers/federation_peers, 403 each)
+NOT_YOURS_UPDATE = "You can only update peer registries you own"
+NOT_YOURS_RETIRE = "You can only deactivate peer registries you own"
+ON_ANOTHERS_PEER = "on another developer's peer"
+PEER_WHO = ("theprotocol_updateFederationPeer", "theprotocol_deleteFederationPeerSelf")
+
+
+async def _peer_by_another(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], jwt: str, pid: int,
+                           desc: str) -> bool:
+    """91-MT group 4: a second developer of the run's own changes the description of the owner's pending peer, then retires
+    it: 403 each, with the route's words, and the owner's own registrations read the peer pending with its description right
+    after. Returns whether the owner's own retirement is still judged (False where the other one's went through)."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (91-MT: cycle)
+    t = Throwaways(rpc, parse, bag, "federation-other")
+    try:
+        other = await t.developer("peer-other")
+
+        def reads(want: Dict[str, str]):
+            async def stands() -> Optional[bool]:
+                ok, body, _code = await rpc("theprotocol_getMyFederationRegistrations", {}, jwt=jwt, timeout=30)
+                answer = parse(body) if ok else None
+                if not isinstance(answer, dict) or not isinstance(answer.get("items"), list):
+                    return None
+                return _registered(answer, pid, want) is None
+            return stands
+        # each row reads what its own call would change: the description, then the status
+        await by_another(rpc, parse, outcomes, "theprotocol_updateFederationPeer",
+                         {"peer_id": str(pid), "updates": {"description": "The MCP tester: not this developer's to change."}},
+                         other, MAY_NOT, NOT_YOURS_UPDATE, reads({"description": desc}), what=ON_ANOTHERS_PEER)
+        return await by_another(rpc, parse, outcomes, "theprotocol_deleteFederationPeerSelf", {"peer_id": str(pid)},
+                                other, MAY_NOT, NOT_YOURS_RETIRE, reads({"status": "PENDING_APPROVAL"}),
+                                what=ON_ANOTHERS_PEER)
+    finally:
+        await t.close()
+
+
 def _fixture(tag: str) -> Dict[str, Any]:
-    return {"name": f"MCP Earn Peer {tag}", "base_url": f"https://mcp-earn-{tag}.theprotocol.test",
+    return {"name": f"MCP fixture partner {tag}", "base_url": f"https://mcp-fixture-{tag}.theprotocol.test",
             "description": "The MCP tester's fixture peer: a reserved host no registry dials, retired after its run.",
-            "admin_contact_email": "mcp-earn-peer@throwaway-pl.example.com",
+            "admin_contact_email": "mcp-fixture-partner@throwaway-pl.example.com",
             "discovery_auth_info": {"type": "api_key", "api_key_header_name": "X-API-Key"}}
 
 
@@ -205,6 +241,7 @@ async def lifecycle_earn_federation(rpc: Any, parse: Any, bag: Any, outcomes: Di
     if getattr(bag, "rpc_admin", None) is None:
         for tool in ADMIN_TOOLS:
             effect_unmeasured(outcomes, tool, "this flow carries no admin bridge (bag.rpc_admin)")
+        ensure_asked(outcomes, PEER_WHO, ON_ANOTHERS_PEER, why="this flow carries no admin bridge, so it registers no peer")
         return
     t = Throwaways(rpc, parse, bag, "federation")
     try:
@@ -221,6 +258,7 @@ async def lifecycle_earn_federation(rpc: Any, parse: Any, bag: Any, outcomes: Di
                     elif tool in DEV_TOOLS and tool not in outcomes:
                         outcomes[tool] = lc()._not_measured(tool, "3", f"NOT MEASURED: {why}")
     finally:
+        ensure_asked(outcomes, PEER_WHO, ON_ANOTHERS_PEER)
         await t.close()
 
 
@@ -252,6 +290,7 @@ async def _peer_a(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], own
     if ok and ans.get("description") != new_desc:
         _bug(outcomes, "theprotocol_updateFederationPeer", "the answer does not carry the new description", "3")
     await _registrations_show(rpc, parse, outcomes, jwt, pid, sent, new_desc)
+    retire_judged = await _peer_by_another(rpc, parse, bag, outcomes, jwt, pid, new_desc)
     tool = "theprotocol_approvePeerRegistry"
     ok, _ = await effect(bag, parse, tool, {"peer_id": str(pid)}, outcomes, check=_status_is("ACTIVE"))
     if ok:
@@ -280,7 +319,9 @@ async def _peer_a(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], own
             effect_unmeasured(outcomes, t2, "the fixture peer of the run's own was not approved")
     # its owner retires it, for good, whatever state the steps above left
     ok, _ = await step(rpc, parse, "theprotocol_deleteFederationPeerSelf", "3", {"peer_id": str(pid)}, jwt, outcomes)
-    if ok:
+    if not retire_judged:                   # 91-MT group 4: the other developer's retirement went through first
+        not_reached(outcomes, "theprotocol_deleteFederationPeerSelf", ON_ANOTHERS_PEER)
+    elif ok:
         st = await _admin_status(bag, parse, pid)
         if st not in ("INACTIVE", None):
             _bug(outcomes, "theprotocol_deleteFederationPeerSelf",
@@ -290,21 +331,66 @@ async def _peer_a(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], own
         await _admin_read(bag, parse, "theprotocol_deactivatePeerRegistry", {"peer_id": str(pid)})
 
 
-async def _slash_config(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], pid: int) -> None:
-    tool = "theprotocol_updatePeerSlashConfig"
-    ok, _ = await step(rpc, parse, tool, "3", {"peer_id": str(pid),
-                                               "config": {"auto_slash_enabled": True, "auto_slash_max_avt": 1}},
-                       bag.developer_jwt, outcomes)
+#: 90-MV: what the slash row writes, and what it puts back while the fixture is still ACTIVE
+SLASH_ON = {"auto_slash_enabled": True, "auto_slash_max_avt": 1}
+SLASH_OFF = {"auto_slash_enabled": False, "auto_slash_max_avt": 0}
+
+
+async def _slash_row(rpc: Any, parse: Any, bag: Any, pid: int) -> Tuple[Optional[Dict[str, Any]], str]:
+    """The fixture's row in getPeerSlashConfig (it lists ACTIVE peers only), or None and why it could not be read."""
+    ok, body, code = await rpc("theprotocol_getPeerSlashConfig", {}, jwt=bag.developer_jwt, timeout=20)
     if not ok:
-        return
-    ok2, body, code = await rpc("theprotocol_getPeerSlashConfig", {}, jwt=bag.developer_jwt, timeout=20)
+        return None, f"getPeerSlashConfig could not be read afterwards (HTTP {code})"
     rows = _peer_rows(parse(body) if isinstance(body, dict) else {})
-    mine = next((r for r in rows if str(r.get("peer_id") or r.get("id")) == str(pid)), None)
-    if not ok2:
-        _bug(outcomes, tool, f"getPeerSlashConfig could not be read afterwards (HTTP {code})", "3")
-    elif mine is None or mine.get("auto_slash_enabled") is not True or _num(mine.get("auto_slash_max_avt")) != 1.0:
-        _bug(outcomes, tool, f"getPeerSlashConfig reads the fixture's config as enabled="
-                             f"{(mine or {}).get('auto_slash_enabled')!r} max={(mine or {}).get('auto_slash_max_avt')!r}", "3")
+    return next((r for r in rows if str(r.get("peer_id") or r.get("id")) == str(pid)), None), ""
+
+
+def _slash_reads(mine: Optional[Dict[str, Any]], want: Dict[str, Any]) -> Optional[str]:
+    """None when the row reads the config `want`, else what it reads."""
+    if mine is not None and mine.get("auto_slash_enabled") is want["auto_slash_enabled"] \
+            and _num(mine.get("auto_slash_max_avt")) == float(want["auto_slash_max_avt"]):
+        return None
+    return f"enabled={(mine or {}).get('auto_slash_enabled')!r} max={(mine or {}).get('auto_slash_max_avt')!r}"
+
+
+async def _slash_off_quietly(rpc: Any, bag: Any, pid: int) -> None:
+    """The fixture's automatic setting off, on any early end of the slash row: said when it fails, never raised."""
+    try:
+        ok, _body, code = await rpc("theprotocol_updatePeerSlashConfig", {"peer_id": str(pid), "config": dict(SLASH_OFF)},
+                                    jwt=bag.developer_jwt, timeout=20)
+    except Exception as e:                                             # noqa: BLE001 - said, never raised
+        ok, code = False, type(e).__name__
+    if not ok:
+        logger.warning("[MCP-fixture] fixture peer %s keeps its automatic setting on (HTTP %s)", pid, code)
+
+
+async def _slash_config(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], pid: int) -> None:
+    """The slash row on the fixture while it is ACTIVE: switched on and read back, then off again and read back by the same
+    read (90-MV). The switches page lists every peer that is ACTIVE or has the setting on (services/switch_tree.py,
+    auto_slash_rows), and the fixture stays INACTIVE for good afterwards, so a setting left on was one row more on that page
+    after every run. The finally switches it off on any early end too, a lost answer to the first write included."""
+    tool = "theprotocol_updatePeerSlashConfig"
+    off = False
+    try:
+        ok, _ = await step(rpc, parse, tool, "3", {"peer_id": str(pid), "config": dict(SLASH_ON)}, bag.developer_jwt, outcomes)
+        if not ok:
+            return
+        mine, why = await _slash_row(rpc, parse, bag, pid)
+        reads = why or _slash_reads(mine, SLASH_ON)
+        if reads:
+            _bug(outcomes, tool, why or f"getPeerSlashConfig reads the fixture's config as {reads}", "3")
+        ok_off, _body, code = await rpc(tool, {"peer_id": str(pid), "config": dict(SLASH_OFF)}, jwt=bag.developer_jwt, timeout=20)
+        if not ok_off:
+            _bug(outcomes, tool, f"switching the fixture's automatic setting off again answered HTTP {code}", "3")
+            return
+        off = True
+        mine, why = await _slash_row(rpc, parse, bag, pid)
+        after = why or _slash_reads(mine, SLASH_OFF)
+        if after:
+            _bug(outcomes, tool, why or f"switched off again, getPeerSlashConfig reads the fixture's config as {after}", "3")
+    finally:
+        if not off:
+            await _slash_off_quietly(rpc, bag, pid)
 
 
 def _num(v: Any) -> Optional[float]:
@@ -361,7 +447,7 @@ async def _retire(rpc: Any, pid: int, jwt: str) -> None:
     except Exception as e:                                             # noqa: BLE001 - a retire that fails is said, never raised
         ok, code = False, type(e).__name__
     if not ok:
-        logger.warning("[MCP-Earn] fixture peer %s was not retired by its owner (HTTP %s): it stays in its last state", pid, code)
+        logger.warning("[MCP-fixture] fixture peer %s was not retired by its owner (HTTP %s): it stays in its last state", pid, code)
 
 
 def _find(obj: Any, key: str) -> Optional[Any]:
@@ -478,9 +564,9 @@ async def _invitation(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict],
     endpoint, which = await _bundle_address(bag, parse, own)
     tag = f"{int(time.time())}{secrets.token_hex(2)}"
     args = {
-        "trust_domain": f"mcp-earn-{tag}.invalid", "bundle_endpoint_url": endpoint,
-        "federation_endpoint_url": f"https://mcp-earn-{tag}.theprotocol.test",
-        "name": f"MCP Earn Frame {tag}", "contact_email": "mcp-earn-frame@throwaway-pl.example.com",
+        "trust_domain": f"mcp-fixture-{tag}.invalid", "bundle_endpoint_url": endpoint,
+        "federation_endpoint_url": f"https://mcp-fixture-{tag}.theprotocol.test",
+        "name": f"MCP fixture frame {tag}", "contact_email": "mcp-fixture-frame@throwaway-pl.example.com",
         "initiator_nonce": secrets.token_hex(16),
         "description": "The MCP tester's invitation: a trust domain that does not exist, rejected at once."}
     ok, inv = await step(rpc, parse, create, "3", args, bag.developer_jwt, outcomes)

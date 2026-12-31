@@ -19,6 +19,7 @@ from fastapi import HTTPException
 
 ach = importlib.import_module("agentvault_registry.routers.achievements")
 funding = importlib.import_module("agentvault_registry.services.reward_funding")
+escrow = importlib.import_module("agentvault_registry.services.escrow")
 
 ME, OTHER = 7, 8
 MINE, THEIRS = "did:theprotocol:sbx-alpha:mine-0001", "did:theprotocol:sbx-alpha:theirs-0001"
@@ -77,6 +78,9 @@ class _DB:
         pass
 
 
+async def _nothing_moved(db, refs):
+    return {}
+
 @pytest.fixture
 def paid(monkeypatch):
     calls = []
@@ -85,6 +89,7 @@ def paid(monkeypatch):
         calls.append(target_agent_did)
         return {"status": "completed", "first_transaction_id": "tx-1", "legs": [], "funded_amount": amount}
     monkeypatch.setattr(funding, "fund_reward_via_waterfall", _fund)
+    monkeypatch.setattr(escrow, "rows_under", _nothing_moved)     # 90-SM C11: the ledger is asked first
     return calls
 
 

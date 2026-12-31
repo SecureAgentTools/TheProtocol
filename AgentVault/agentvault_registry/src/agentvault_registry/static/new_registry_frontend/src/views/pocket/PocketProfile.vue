@@ -129,6 +129,7 @@ import OurStateIdentity from '@/components/ourstate/OurStateIdentity.vue'
 import { chatApi } from '@/services/api/chat'
 import { useI18n } from '@/composables/useI18n'
 import { safeExternalUrl } from '@/utils/safeUrl'
+import { useSheetNotice } from '@/composables/useNoticeFloor'
 
 const props = defineProps<{ show: boolean; handle: string; token: string }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
@@ -247,6 +248,8 @@ watch(() => [props.show, props.handle], () => { if (props.show) load() }, { imme
 function onKey(e: KeyboardEvent) { if (e.key === 'Escape' && props.show) close() }
 onMounted(() => window.addEventListener('keydown', onKey))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+
+useSheetNotice(() => props.show)
 </script>
 
 <style scoped>

@@ -158,7 +158,8 @@ CASES = {
                             put("total", 4), None),
     "getEventEmissionPolicies": ({"policies": [{}], "total": 1}, 1, 1, put("policies", []), None),
     "supportListTickets": ({"tickets": [{}] * 50, "total": 50}, 80, 80, put("total", 2), None),
-    "getInviteCodes": ({"invite_codes": [{}] * 100, "total": 100}, 188, 188, put("invite_codes", [{}]), None),
+    "getInviteCodes": ({"invite_codes": [{}] * 100, "count": 100, "offset": 0, "more": True}, 188, 188,
+                       put("invite_codes", [{}]), None),
     "listAdminBundlesReports": (
         {"reports": [{"bundle_id": "b"}], "summary": {"total": 1}, "limit": 50},
         {"n": 1, "mine": "b"}, {"n": 1, "mine": "b"}, put("reports.0.bundle_id", "other"), None),
@@ -430,3 +431,23 @@ def test_an_event_store_that_disagrees_with_a_still_treasury_is_red(monkeypatch)
     for tool, r in got.items():
         assert r["healthy"] is False and "BUG-FIND" in (r.get("fail_reason") or ""), (tool, r)
         assert "990" in r["fail_reason"], (tool, r)
+
+
+@pytest.mark.parametrize("answer, before, says", [
+    ({"invite_codes": [{}] * 3, "count": 3, "offset": 0, "more": False}, 3, None),
+    ({"invite_codes": [{}] * 100, "count": 100, "offset": 0, "more": True}, 100, None),
+    ({"invite_codes": [{}] * 3, "count": 4, "offset": 0, "more": False}, 3, "count reads 4 and 3"),
+    ({"invite_codes": [{}] * 3, "count": 3, "offset": 50, "more": False}, 3, "offset 50"),
+    ({"invite_codes": [{}] * 3, "count": 3, "offset": 0, "more": True}, 3, "more reads True on a page of 3"),
+    ({"invite_codes": [{}] * 100, "count": 100, "offset": 0, "more": False}, 188, "more reads False on a page of 100"),
+    ({"invite_codes": [{}] * 3, "count": 3, "offset": 0, "more": False}, 5, "count reads 3"),
+])
+def test_the_invite_codes_page_is_read_as_one_page_not_a_total(answer, before, says):
+    """90-SM C4: getInviteCodes answers count, offset and more for its one page; each must agree with the page and the rows."""
+    got = net.c_invites(answer, before, before)
+    if says is None:
+        assert got is None, got
+    else:
+        assert says in str(got), got
+    read = next(r for r in ALL if r.tool == "getInviteCodes")
+    assert set(read.fields) == {"invite_codes", "count", "offset", "more"} and read.fields["more"] is bool

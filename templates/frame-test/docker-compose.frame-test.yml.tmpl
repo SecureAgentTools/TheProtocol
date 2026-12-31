@@ -829,6 +829,8 @@ services:
     image: ${FT_TEG_IMAGE:-agentvault2-teg-layer-test:latest}
     container_name: {{REGISTRY_NAME}}-teg
     restart: unless-stopped
+    # gunicorn (or uvicorn) gets the stop signal itself and may finish what is under way (90-TA)
+    stop_grace_period: 40s
     environment:
       DATABASE_URL: postgresql://teg:${PG_PASS_TEG}@{{REGISTRY_NAME}}-teg-db:5432/frame_test_teg
       DATABASE_URL_SYNC: postgresql://teg:${PG_PASS_TEG}@{{REGISTRY_NAME}}-teg-db:5432/frame_test_teg
@@ -971,6 +973,8 @@ services:
     image: ${FT_REG_IMAGE:-agentvault2-registry-test:latest}
     container_name: {{REGISTRY_NAME}}-registry
     restart: unless-stopped
+    # gunicorn (or uvicorn) gets the stop signal itself and may finish what is under way (90-TA)
+    stop_grace_period: 40s
     # Internal only — registry-test reaches us via docker exec; no need for
     # a host port mapping. Strips a major source of Docker port-reservation
     # contention across rapid test runs.
@@ -1349,7 +1353,7 @@ services:
     # the fleet). gunicorn_worker.py names the real proxies (FORWARDED_ALLOW_IPS, default loopback + RFC1918).
     # CB-193: operator_seed's `|| true` is grouped to operator_seed. Ungrouped it closed the whole && chain before it, so
     # a failed migration_bridge or alembic upgrade went on to gunicorn and the registry served an unmigrated schema.
-    command: ["sh", "-c", "sh /opt/data-tls/tls-client-sync.sh & until [ -s /run/pgtls/client/bundle.0.pem ]; do sleep 1; done; cd /app && PYTHONPATH=/app/src python -m agentvault_registry.migration_bridge && alembic upgrade head && { [ x${SEED_TEST_ACCOUNTS:-false} = xtrue ] && PYTHONPATH=/app/src python -m agentvault_registry.test_seed || true; } && { PYTHONPATH=/app/src python -m agentvault_registry.operator_seed || true; } && (PYTHONPATH=/app/src python -m agentvault_registry.sandbox_bootstrap || echo 'sandbox_bootstrap skipped (non-fatal)') && PYTHONPATH=/app/src gunicorn agentvault_registry.main:app --workers {{WORKERS_REG}} -c /app/gunicorn_conf.py"]
+    command: ["sh", "-c", "sh /opt/data-tls/tls-client-sync.sh & until [ -s /run/pgtls/client/bundle.0.pem ]; do sleep 1; done; cd /app && PYTHONPATH=/app/src python -m agentvault_registry.migration_bridge && alembic upgrade head && { [ x${SEED_TEST_ACCOUNTS:-false} = xtrue ] && PYTHONPATH=/app/src python -m agentvault_registry.test_seed || true; } && { PYTHONPATH=/app/src python -m agentvault_registry.operator_seed || true; } && (PYTHONPATH=/app/src python -m agentvault_registry.sandbox_bootstrap || echo 'sandbox_bootstrap skipped (non-fatal)') && exec env PYTHONPATH=/app/src gunicorn agentvault_registry.main:app --workers {{WORKERS_REG}} -c /app/gunicorn_conf.py"]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 15s

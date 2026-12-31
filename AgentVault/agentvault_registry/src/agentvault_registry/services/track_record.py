@@ -295,8 +295,11 @@ async def track_record_summaries(db: AsyncSession, dids: List[str], mode: Option
                count(*)                                     AS disputes,
                count(*) FILTER (WHERE status = 'refunded')  AS lost,
                count(*) FILTER (WHERE status = 'disputed')  AS open
-        FROM guild_work_orders
+        FROM guild_work_orders o
         WHERE dispute_id IS NOT NULL AND worker_did IN :dids AND worker_did <> ''
+          -- V0691 91-CH2: a dispute the two sides ended themselves does not stay on the worker: only open and ruled ones count
+          AND NOT EXISTS (SELECT 1 FROM disputes d WHERE CAST(d.id AS TEXT) = o.dispute_id
+                          AND d.outcome -> 'money' ->> 'kind' IN ('pay_after_all', 'let_go', 'given_back', 'signed_split'))
         GROUP BY worker_did
     """).bindparams(*exp), p)).mappings().all()
 

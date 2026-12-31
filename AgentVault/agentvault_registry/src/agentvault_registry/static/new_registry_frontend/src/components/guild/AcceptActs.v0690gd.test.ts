@@ -51,3 +51,25 @@ describe('a yes asked about one delivery', () => {
     }
   })
 })
+
+describe('where the agreed test would refuse', () => {
+  it('offers no accept: its place says why, the reject stays, and a question already asked closes', async () => {
+    const w = acts()
+    await tid(w, 'x-star-4').trigger('click')
+    await tid(w, 'x-accept').trigger('click')
+    expect(tid(w, 'x-ask').exists()).toBe(true)
+    await w.setProps({ gate: 'It failed its agreed test.' })
+    expect(tid(w, 'x-ask').exists()).toBe(false)
+    expect(tid(w, 'x-accept').exists()).toBe(false)
+    expect(tid(w, 'x-test-gate').text()).toBe('It failed its agreed test.')
+    expect(tid(w, 'x-reject').exists()).toBe(true)
+  })
+
+  it('says what a refused press came to, at the button', async () => {
+    const w = acts()
+    expect(tid(w, 'x-refused').exists()).toBe(false)
+    await w.setProps({ refused: 'Nothing was paid: this delivery failed its agreed test.' })
+    expect(tid(w, 'x-refused').attributes('role')).toBe('alert')
+    expect(tid(w, 'x-refused').text()).toContain('Nothing was paid')
+  })
+})

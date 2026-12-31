@@ -131,6 +131,7 @@ watch(() => props.open, (o) => { if (o) void loadPaRules() }, { immediate: true 
  * The mapping is pure + unit-tested (services/notificationDoors). */
 import { useRouter } from 'vue-router'
 import { doorForNotification, type NotifDoorInput } from '@/services/notificationDoors'
+import { useSheetNotice } from '@/composables/useNoticeFloor'
 const router = useRouter()
 interface FeedEntry { id: number; type_key: string; category?: string | null; severity?: string | null; title: string; body?: string | null; click?: string | null; created_at?: string | null; read: boolean }
 const feed = ref<FeedEntry[]>([])
@@ -199,6 +200,8 @@ async function markRead(n: any) {
 
 watch(() => props.open, (o) => { if (o) { load(); void loadFeed() } }, { immediate: true })
 defineExpose({ load })
+
+useSheetNotice(() => props.open && !props.inline)
 </script>
 
 <style scoped>

@@ -162,6 +162,81 @@ async def test_a_used_up_day_says_when_something_comes_back(paying, balances):
     assert "today's limit is used up; 12 AVT comes back at " in out["summary"], out["summary"]
 
 
+async def test_a_rest_under_the_ledgers_step_reads_as_nothing_left(paying, balances):
+    maker, redis = paying
+    await _policy(maker, max_per_day=12)
+    await _admitted(maker, BUYER, Decimal("11.999999999999999822"), hours_ago=2)   # 1.78e-16 of the day is left: no payment can be that
+    out = await _check(maker, redis, 0, "day", "per_day_cap_exceeded")
+    assert out["day"]["left"] == 0.0, out["day"]
+    assert "today's limit is used up; " in out["summary"], out["summary"]
+
+
+async def test_a_permits_budget_rest_reads_as_nothing_left(gate, balances):
+    maker, redis = gate
+    await _role(maker, AUTHOR, "trader")
+    await _permit(maker, 1, TOKEN, AUTHOR, BUYER, caveats='{"permissions": ["teg.transfer"]}', budget=10,
+                  spent=Decimal("9.999999999999999822"))
+    out = await _answer(maker, token=TOKEN)
+    assert (out["can_send_now"], out["limited_by"]) == (0.0, "permit_budget"), out["summary"]
+    assert out["permits"][0]["budget_left"] == 0.0
+    assert "the permit's budget is used up" in out["summary"], out["summary"]
+
+
+# V0691: a limit or a budget is stored as the number written (bound as a float, 0.3 stood just under 0.3 and refused it)
+
+async def _owner_sets(maker, did, **limits):
+    """The owner's own route."""
+    from agentvault_registry.routers import agent_authz_api as authz
+    async with maker() as s:
+        owner = await s.get(models.Developer, 1)
+        await authz.put_agent_authz(did, authz.AuthzUpdate(spend_policy=authz.SpendPolicyIn(**limits)), current=owner, db=s)
+
+
+async def _agent_row(s, did):
+    return (await s.execute(select(models.Agent).where(models.Agent.did == did))).scalar_one()
+
+
+async def test_the_owners_limits_are_the_numbers_written(paying, balances):
+    maker, redis = paying
+    await _owner_sets(maker, BUYER, max_per_tx=0.3, max_per_day=2.2, require_approval_above=0.7)
+    async with maker() as s:
+        row = (await s.execute(text("SELECT max_per_tx, max_per_day, require_approval_above FROM agent_spend_policies "
+                                    "WHERE agent_did = :d"), {"d": BUYER})).first()
+    assert tuple(row) == (Decimal("0.3"), Decimal("2.2"), Decimal("0.7")), tuple(row)
+    assert await _gate_says(maker, redis, Decimal("0.3")) is None
+    assert "per_tx_cap_exceeded" in await _gate_says(maker, redis, Decimal("0.3000000001"))
+
+
+async def test_a_day_of_a_decimal_limit_takes_exactly_it_and_reads_used_up(paying, balances):
+    maker, redis = paying
+    await _owner_sets(maker, BUYER, max_per_day=0.3)
+    assert await _gate_says(maker, redis, Decimal("0.3")) is None
+    await _owner_sets(maker, BUYER, max_per_day=2.2)
+    await _admitted(maker, BUYER, Decimal("2.2"))
+    out = await _answer(maker)
+    assert (out["day"]["limit"], out["day"]["left"], out["can_send_now"]) == (2.2, 0.0, 0.0), out["summary"]
+
+
+async def test_a_permit_issued_with_a_decimal_budget_pays_exactly_it(gate, balances):
+    from agentvault_registry.routers import agent_delegation_api as api
+    from tests import _audit_log_table
+    maker, _redis = gate
+    async with maker() as s:
+        await _audit_log_table.make(await s.connection())   # the two routes keep their words in the audit log
+        await s.commit()
+    await _role(maker, AUTHOR, "trader")
+    async with maker() as s:
+        body = api.IssueIn(holder_agent_did=BUYER, caveats=api.CaveatsIn(permissions=["teg.transfer"]), budget_total=0.3)
+        made = await api.issue_capability(body, issuer=await _agent_row(s, AUTHOR), db=s)
+    async with maker() as s:
+        paid = await api.consume_capability(api.ConsumeIn(token=made["token"], amount=0.3), holder=await _agent_row(s, BUYER), db=s)
+    assert (paid["status"], paid["budget_remaining"]) == ("exhausted", 0.0), paid
+    assert (await _answer(maker))["permits"] == [], "a used-up permit is no longer listed"
+    async with maker() as s:
+        mine = await api.my_capabilities(agent=await _agent_row(s, BUYER), db=s)
+    assert [(t["status"], t["budget_remaining"]) for t in mine["tokens"]] == [("exhausted", 0.0)]
+
+
 async def test_the_amount_that_asks_a_person(paying, balances):
     maker, redis = paying
     await _policy(maker, require_approval_above=5)

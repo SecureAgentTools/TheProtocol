@@ -64,7 +64,7 @@ async def test_a_change_proposed_into_its_organizations_room_seats_nobody(world)
     did, room = await _proposer_and_room(w)
     assert await _seats(w, room) == []
     r = await w.call("POST", "/api/v1/content-changes",
-                     {**PROP, "kind": "console_text", "target": "landing.tagline", "content": {"text": "Quiet releases."},
+                     {**PROP, "kind": "console_text", "target": "about", "content": {"text": "Quiet releases."},
                       "room_id": room}, as_="member")
     assert r.status_code in (200, 201), r.text
     async with w.maker() as s:
@@ -84,7 +84,7 @@ async def test_a_muted_seat_still_refuses_the_proposal_a_control(world):
         await s.commit()
     before = await _seats(w, room)
     r = await w.call("POST", "/api/v1/content-changes",
-                     {**PROP, "kind": "console_text", "target": "landing.tagline", "content": {"text": "Quiet releases."},
+                     {**PROP, "kind": "console_text", "target": "about", "content": {"text": "Quiet releases."},
                       "room_id": room}, as_="member")
     assert r.status_code == 422 and "may not post in this room now" in r.text, r.text
     assert await _seats(w, room) == before

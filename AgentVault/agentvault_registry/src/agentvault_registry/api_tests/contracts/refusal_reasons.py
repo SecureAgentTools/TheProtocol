@@ -125,8 +125,6 @@ BY_DESIGN_REFUSAL: Dict[str, str] = {
     'theprotocol_federationPolicyUpdateRequest':
         "a policy update rewrites the stored policy of a federated peer registry, so a run updates only a peer row of "
         "its own, on the nightly and proof pairs (earned_ad_ephemeral)",
-    'theprotocol_federationCliAudit':
-        "the remote CLI's audit events need a federation licence header, which no MCP caller carries",
     'theprotocol_adminGrafanaQuery':
         "no Grafana credentials on a sandbox registry (GRAFANA_ADMIN_PASS unset), and no way to a Grafana: a frame's "
         "listens on a unix socket only its edge mounts (a V0664 kit item wires it to the registry)",

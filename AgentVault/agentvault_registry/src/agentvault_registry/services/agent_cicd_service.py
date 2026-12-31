@@ -469,6 +469,11 @@ class AgentCICDService:
         
         # Create version record
         version_id = str(uuid.uuid4())
+        notes = version_data.get('release_notes')           # V0691 91-WQ: `changelog` is the text where these are not given
+        configuration = {'artifacts': version_data.get('artifacts', {}), 'metadata': version_data.get('metadata', {})}
+        if version_data.get('config_snapshot') is not None:
+            # the caller's own words, kept beside the artifacts; the column a rollback reads holds the card alone
+            configuration['config_snapshot'] = version_data['config_snapshot']
         await db.execute(
             text("""
                 INSERT INTO agent_versions
@@ -482,11 +487,8 @@ class AgentCICDService:
                 'id': version_id,
                 'agent_did': agent_did,
                 'version': version_data['version'],
-                'changelog': version_data.get('release_notes', ''),  # Map release_notes to changelog
-                'configuration': json.dumps({  # Combine artifacts and other config
-                    'artifacts': version_data.get('artifacts', {}),
-                    'metadata': version_data.get('metadata', {})
-                }),
+                'changelog': notes if notes is not None else (version_data.get('changelog') or ''),
+                'configuration': json.dumps(configuration),
                 'config_snapshot': json.dumps(config_snapshot) if config_snapshot else None,
                 'is_stable': version_data.get('is_stable', True)
             }

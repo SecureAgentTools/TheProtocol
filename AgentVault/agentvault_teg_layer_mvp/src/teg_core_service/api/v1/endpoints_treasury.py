@@ -43,6 +43,7 @@ from ...database.db_session import get_db
 from ...database.row_locks import lock_profile, locking, releases_locks
 from ...database.crud import AgentCRUD, TransferService, SystemConfigCRUD
 from ...database.models import AgentTEGProfile, TEGTransaction, TransactionStatus
+from ... import event_emitter as emission
 from ...event_emitter import EventEmitter
 
 logger = get_logger(__name__)
@@ -54,6 +55,12 @@ _treasury_event_emitter = EventEmitter(
     internal_api_key=getattr(settings, 'event_store_api_key', ''),
     source_service="teg"
 )
+
+
+def _refused_in_words(error: ValueError, short: str, other: str) -> str:
+    """V0691 90-SM: the sentence for a move refused under the row lock: for too little balance the words of the check
+    before the lock, for anything else `other`."""
+    return short if str(error) == "Insufficient balance" else other
 
 
 # --- Money-idempotency backstop (2026-07-24, theme-1 hardening) ---------------
@@ -214,7 +221,9 @@ async def _emit_treasury_transfer_event(
             from_agent=sender_id, to_agent=receiver_id,
             amount=amount, transaction_id=transaction_id, memo=memo
         )
-        if success:
+        if success and not emission._teg_policy_cache.get("TokensTransferred", False):   # a refresh replaces the dict
+            logger.info(f"[TreasuryEventEmit] TokensTransferred of {transaction_id} left to the registry (emission policy)")
+        elif success:
             logger.info(f"[TreasuryEventEmit] TokensTransferred emitted: {transaction_id}")
         else:
             logger.error(f"[TreasuryEventEmit] FAILED to emit TokensTransferred: {transaction_id}")
@@ -496,7 +505,7 @@ async def treasury_transfer(
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,
                 error_code=ErrorCode.SYS_INTERNAL_ERROR,
-                message="Treasury transfer failed",
+                message=_refused_in_words(e, "Insufficient treasury balance", "Treasury transfer failed"),
                 detail=str(e)
             )
         except Exception as e:
@@ -674,7 +683,7 @@ async def treasury_receive(
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,
                 error_code=ErrorCode.SYS_INTERNAL_ERROR,
-                message="Treasury receive failed",
+                message=_refused_in_words(e, "Insufficient agent balance for treasury receive", "Treasury receive failed"),
                 detail=str(e)
             )
         except Exception as e:
@@ -1001,7 +1010,7 @@ async def fee_collector_distribute(
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,
                 error_code=ErrorCode.SYS_INTERNAL_ERROR,
-                message="fee_collector distribute failed",
+                message=_refused_in_words(e, "Insufficient fee_collector balance", "fee_collector distribute failed"),
                 detail=str(e),
             )
         except Exception as e:
@@ -1430,8 +1439,12 @@ async def reward_fund(
                         f"could not be sourced from {waterfall}."
                     ),
                 }
-                # partial legs already committed → cache so a replay never re-pays
-                _idem_complete(db, idempotency_key, {"_kind": "exhausted", **_content})
+                # partial legs already committed → cache so a replay never re-pays. V0691 90-SM: nothing at all was paid
+                # → the key is freed, so the same payment asked again after the sources were filled is made
+                if funded > 0:
+                    _idem_complete(db, idempotency_key, {"_kind": "exhausted", **_content})
+                else:
+                    _idem_fail(db, idempotency_key, {"status_code": HTTP_400_BAD_REQUEST, "detail": _content["detail"]})
                 return JSONResponse(status_code=HTTP_400_BAD_REQUEST, content=_content)
 
             _resp = RewardFundResponse(
@@ -2231,26 +2244,26 @@ class FxMoveRead(BaseModel):
 _FX_KEY_MAX = 128
 
 
-@router.get("/fx/move/{idempotency_key}", response_model=FxMoveRead)
-async def fx_move_read(
-    idempotency_key: str,
-    is_admin: Annotated[bool, Security(verify_admin_token)],
-    db: Session = Depends(get_db),
-):
-    """V0678 78-HS: what this TEG holds under ONE fx/move leg's idempotency key (its transactions under fxref:<key>), and
-    nothing else: one SELECT, no write, no balance read, no event. A registry closing a held swap dead letter reads each
-    of its legs here (the replay of POST /fx/move under a key is no read: on a leg that never ran it runs the leg).
-    Admin-gated as the TEG's admin reads are (the registry's own identity over mTLS)."""
-    key = (idempotency_key or "").strip()
+class FxMoveOutcomeRequest(BaseModel):
+    idempotency_key: str
+
+
+def _fx_key(raw: str) -> str:
+    key = (raw or "").strip()
     if not key or len(key) > _FX_KEY_MAX:
         raise TEGException(status_code=HTTP_422_UNPROCESSABLE_ENTITY, error_code=ErrorCode.VALIDATION_INVALID_INPUT,
                            message=f"an fx/move key is 1 to {_FX_KEY_MAX} characters")
-    rows = (
-        db.query(TEGTransaction)
-        .filter(TEGTransaction.attached_message == f"fxref:{key}")
-        .order_by(TEGTransaction.timestamp.asc())
-        .all()
-    )
+    return key
+
+
+def _fx_leg_rows(db: Session, key: str) -> list:
+    return (db.query(TEGTransaction)
+            .filter(TEGTransaction.attached_message == f"fxref:{key}")
+            .order_by(TEGTransaction.timestamp.asc())
+            .all())
+
+
+def _fx_leg_said(key: str, rows: list) -> FxMoveRead:
     aliases = {_FX_RESERVE_DID: "@fx_reserve"}
 
     def _named(did: Optional[str]) -> str:
@@ -2265,6 +2278,60 @@ async def fx_move_read(
     return FxMoveRead(idempotency_key=key, executions=executions,
                       moved=any(e.status == "completed" for e in executions),
                       in_flight=any(e.status == "pending" for e in executions))
+
+
+def _made_by(db: Session, key: str) -> Optional[str]:
+    """The trust domain fx_peer_moves names for the move under `key`; 503 when that record cannot be read."""
+    try:
+        return fx_peers.recorded_by(db, key)
+    except Exception as exc:  # noqa: BLE001  fail closed
+        db.rollback()
+        logger.error(f"[TEG-FX-PEER] the record of key {key[:40]} could not be read: {type(exc).__name__}")
+        raise TEGException(status_code=503, error_code=ErrorCode.SYS_DATABASE_ERROR,
+                           message="fx/move: the frame that made the move under this key could not be read. Try again shortly.")
+
+
+@router.post("/fx/move/outcome", response_model=FxMoveRead)
+async def fx_move_outcome(
+    request: FxMoveOutcomeRequest,
+    is_admin: Annotated[bool, Security(verify_admin_token)],
+    db: Session = Depends(get_db),
+    http_request: Request = None,
+):
+    """91-SI: what became of the fx/move leg under a key, answered to whoever asked for that leg. A frame whose exchange was cut
+    between its lock and its credit reads the credit here, on the other frame's TEG, before it returns anything.
+
+    Another frame (a peer TEG_FX_PEERS names, or a partner root's frame) hears only about its own move (fx_peer_moves); a key
+    that holds somebody else's is refused, and a key that holds nothing answers that nothing is under it. This frame's own callers
+    may ask about any key. A leg whose process stopped while it was pending is written down first, as POST /fx/move under the key
+    does (core/move_replay.write_down_stale says why that moves nothing), so "in flight" does not stand for ever.
+    Nothing moves here."""
+    key = _fx_key(request.idempotency_key)
+    peer = fx_peers.peer_of(http_request)
+    asking = _partner_caller_domain(http_request) or (peer[0] if peer else None)
+    rows = _fx_leg_rows(db, key)
+    if asking and rows and _made_by(db, key) != asking:
+        logger.warning(f"[TEG-FX-PEER] REFUSED fx/move/outcome for {asking}: key {key[:40]} names another frame's move")
+        raise TEGException(status_code=403, error_code=ErrorCode.AUTH_INSUFFICIENT_PERMISSIONS,
+                           message="fx/move: the move under this key is not this frame's")
+    if any(r.status == TransactionStatus.PENDING for r in rows) and write_down_stale(db, [f"fxref:{key}"]):
+        db.commit()
+        rows = _fx_leg_rows(db, key)
+    return _fx_leg_said(key, rows)
+
+
+@router.get("/fx/move/{idempotency_key}", response_model=FxMoveRead)
+async def fx_move_read(
+    idempotency_key: str,
+    is_admin: Annotated[bool, Security(verify_admin_token)],
+    db: Session = Depends(get_db),
+):
+    """V0678 78-HS: what this TEG holds under ONE fx/move leg's idempotency key (its transactions under fxref:<key>), and
+    nothing else: one SELECT, no write, no balance read, no event. A registry closing a held swap dead letter reads each
+    of its legs here (the replay of POST /fx/move under a key is no read: on a leg that never ran it runs the leg).
+    Admin-gated as the TEG's admin reads are (the registry's own identity over mTLS)."""
+    key = _fx_key(idempotency_key)
+    return _fx_leg_said(key, _fx_leg_rows(db, key))
 
 
 @router.post("/fx/move", response_model=FxMoveResponse)

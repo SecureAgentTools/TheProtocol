@@ -213,11 +213,14 @@ PAGES: Dict[str, Page] = {
 
 class PeerAnswerRefused(httpx.RequestError):
     """The bounded reader refused an answer. `site` is the calling site's name, `reason` one of REASONS. The text
-    names no address and carries nothing the peer wrote."""
+    names no address and carries nothing the peer wrote. `status` is the answer's status where one had come
+    (too_large, encoded): the answer is not read, but it was given (V0691 90-SM C18)."""
 
-    def __init__(self, site: str, reason: str, *, request: Optional[httpx.Request] = None, detail: str = "") -> None:
+    def __init__(self, site: str, reason: str, *, request: Optional[httpx.Request] = None, detail: str = "",
+                 status: Optional[int] = None) -> None:
         self.site = site
         self.reason = reason
+        self.status = status
         text = f"peer answer refused: site={site} reason={reason}"
         super().__init__(f"{text} {detail}".strip(), request=request)
 
@@ -228,7 +231,12 @@ class PeerAnswerTooSlow(PeerAnswerRefused, httpx.ReadTimeout):
     did before the call had a total time."""
 
 
-def _refuse(site: str, reason: str, request: Optional[httpx.Request] = None, detail: str = "") -> PeerAnswerRefused:
+# What stands where a caller keeps the answer's text and the reader refused it after the status had come (V0691 90-SM)
+ANSWER_NOT_READ = "The answer's text was not read: it is over the size limit, or in a coding that is not read."
+
+
+def _refuse(site: str, reason: str, request: Optional[httpx.Request] = None, detail: str = "",
+            status: Optional[int] = None) -> PeerAnswerRefused:
     """Count and log one refusal; return the exception for the caller to raise."""
     if PEER_ANSWER_REFUSED_TOTAL is not None:
         try:
@@ -236,7 +244,8 @@ def _refuse(site: str, reason: str, request: Optional[httpx.Request] = None, det
         except Exception:  # never let bookkeeping change the decision
             pass
     logger.warning("[peer-reader] refused an answer: site=%s reason=%s", site, reason)
-    return (PeerAnswerTooSlow if reason == "too_slow" else PeerAnswerRefused)(site, reason, request=request, detail=detail)
+    kind = PeerAnswerTooSlow if reason == "too_slow" else PeerAnswerRefused
+    return kind(site, reason, request=request, detail=detail, status=status)
 
 
 # --- limits ---------------------------------------------------------------------------------------------------
@@ -361,7 +370,8 @@ class _BoundStream(httpx.AsyncByteStream):
     """The answer's body as the caller reads it: counted against the cap, against the call's deadline, inflated."""
 
     def __init__(self, inner: httpx.AsyncByteStream, *, site: str, request: httpx.Request, cap: int, deadline: float,
-                 coding: Optional[str]) -> None:
+                 coding: Optional[str], status: Optional[int] = None) -> None:
+        self._status = status
         self._inner = inner
         self._site = site
         self._request = request
@@ -386,20 +396,20 @@ class _BoundStream(httpx.AsyncByteStream):
             if self._inflater is None:
                 total += len(raw)
                 if total > self._cap:
-                    raise _refuse(self._site, "too_large", self._request)
+                    raise _refuse(self._site, "too_large", self._request, status=self._status)
                 if raw:
                     yield raw
                 continue
             pieces = self._inflater.feed(raw, self._cap - total)
             if pieces is None:
-                raise _refuse(self._site, "too_large", self._request)
+                raise _refuse(self._site, "too_large", self._request, status=self._status)
             for piece in pieces:
                 total += len(piece)
                 yield piece
         if self._inflater is not None:
             tail = self._inflater.finish(self._cap - total)
             if tail is None:
-                raise _refuse(self._site, "too_large", self._request)
+                raise _refuse(self._site, "too_large", self._request, status=self._status)
             if tail:
                 yield tail
 
@@ -482,7 +492,8 @@ class BoundedTransport(httpx.AsyncBaseTransport):
 
     def __init__(self, site: str, *, mode: str, max_bytes: int, total_seconds: float,
                  inner: Optional[httpx.AsyncBaseTransport] = None, verify: Any = True, cert: Any = None,
-                 trust_env: bool = True, limits: httpx.Limits = _DEFAULT_LIMITS, allow_private: bool = False) -> None:
+                 trust_env: bool = True, limits: httpx.Limits = _DEFAULT_LIMITS, allow_private: bool = False,
+                 own_ports: bool = False) -> None:
         if mode not in MODES:
             raise ValueError(f"a peer read is in mode {MODES}, not {mode!r}")
         self.site = outbound_guard._site_name(site)
@@ -492,7 +503,7 @@ class BoundedTransport(httpx.AsyncBaseTransport):
         if mode == "guarded":
             self._base: httpx.AsyncBaseTransport = outbound_guard.GuardedTransport(
                 self.site, inner=inner, verify=verify, cert=cert, trust_env=trust_env, limits=limits,
-                allow_private=allow_private)
+                allow_private=allow_private, own_ports=own_ports)
         elif mode == "row":
             ctx = client_cert_verify(verify, cert)
             operator = inner if inner is not None else httpx.AsyncHTTPTransport(
@@ -523,18 +534,18 @@ class BoundedTransport(httpx.AsyncBaseTransport):
             inflate = "deflate"
         else:
             await response.aclose()
-            raise _refuse(self.site, "encoded", request)
-        if inflate is None:
+            raise _refuse(self.site, "encoded", request, status=response.status_code)
+        if inflate is None and request.method != "HEAD":          # a HEAD's Content-Length names a body it does not carry
             length = response.headers.get("content-length", "")
             if length.isdigit() and int(length) > self.max_bytes:
                 await response.aclose()
-                raise _refuse(self.site, "too_large", request)
+                raise _refuse(self.site, "too_large", request, status=response.status_code)
         headers = httpx.Headers([(k, v) for k, v in response.headers.multi_items()
                                  if not (inflate and k.lower() == "content-encoding")])
         return httpx.Response(
             response.status_code, headers=headers, extensions=response.extensions,
             stream=_BoundStream(response.stream, site=self.site, request=request, cap=self.max_bytes,
-                                deadline=deadline, coding=inflate))
+                                deadline=deadline, coding=inflate, status=response.status_code))
 
     async def aclose(self) -> None:
         if self._owns:

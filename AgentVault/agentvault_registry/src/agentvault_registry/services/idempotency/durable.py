@@ -200,7 +200,7 @@ async def release(scope: str, key: str, owner: str) -> None:
 
 # 90-HS: the record of one send: the kept error that names it, or the claim of a request that stopped with it out
 _OF_THE_SEND = (
-    " WHERE scope = :scope AND idem_key = :key AND ((state = 'error' AND payload->'repeat'->>'transfer_id' = :tid) "
+    " WHERE scope = :scope AND idem_key = :key AND ((state = 'error' AND (payload->'repeat'->>'transfer_id' = :tid OR payload->>'row' = :tid)) "
     "    OR (state = 'claimed' AND body_hash = :bh AND created_at < now() - make_interval(secs => :stale)))")
 _SENT_ANSWER = text("UPDATE idempotency_kept SET state = 'answer', owner = NULL, payload = CAST(:payload AS jsonb), expires_at = :exp"
                     + _OF_THE_SEND)

@@ -213,6 +213,7 @@
   "delete_oauth_federation_trust": "tester",
   "delete_spire_orphan": "tester",
   "get_developer_token": "tester",
+  "look_at_peer_identity": "tester",
   "patch_developer_quota": "tester",
   "preview_admin_email": "tester",
   "retract_broadcast": "tester",
@@ -331,7 +332,6 @@
  "routers/admin_simulation.py": {
   "_build_url_map": "admin_probe",
   "_fetch_agent_balance": "admin_probe",
-  "get_federation_topology": "admin_probe",
   "get_supply_audit": "own_service",
   "mint_frame_b": "own_service",
   "mint_frame_c": "own_service"
@@ -347,9 +347,6 @@
  "routers/agent_card_pullsync_admin.py": {
   "_build_status": "own_service",
   "events_endpoint": "own_service"
- },
- "routers/agent_cicd.py": {
-  "_relay_call": "agent_endpoint"
  },
  "routers/agent_health_admin.py": {
   "_build_status": "own_service"
@@ -499,7 +496,6 @@
   "seam_endpoint": "own_service"
  },
  "routers/teg_integration.py": {
-  "_cross_registry_transfer_async": "own_service",
   "_cross_registry_transfer_run": "own_service",
   "_fund_agent_from_treasury_internal": "own_service",
   "_fx_route_local_egress": "own_service",
@@ -631,9 +627,6 @@
  },
  "services/forensic_readers.py": {
   "FrameReaders.edges": "own_service"
- },
- "services/forge_verify.py": {
-  "run_quorum": "agent_endpoint"
  },
  "services/frame_data_plane_sync.py": {
   "_get": "own_service",

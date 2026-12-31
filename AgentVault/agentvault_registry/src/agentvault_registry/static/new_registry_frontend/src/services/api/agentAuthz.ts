@@ -9,6 +9,34 @@ export interface SpendPolicy {
   counterparty_mode: string
   counterparty_allow: string[] | null
   require_approval_above: number | null
+  /** V0691 91-GL: the higher numbers the agent can earn, as the owner wrote them (null: none). A save sends them back as read. */
+  after_test?: AfterTest | null
+}
+
+export interface AfterTest {
+  max_per_tx: number | null
+  max_per_day: number | null
+  require_approval_above: number | null
+  after_yes: number
+}
+
+/** V0691 91-GL: where the agent stands with the higher limits it can reach (null: its owner wrote none). */
+export interface HigherLimits {
+  raised: boolean
+  why: string | null            // no, failed, stale, measure, stopped, fingerprint, changed, off; yes or tests: not yet
+  reason: string | null
+  yes: number | null
+  yes_of: number | null
+  largest_yes: number | null
+  tests: number | null
+  tests_of: number
+  next_test_by: string | null
+  since: string | null
+  max_per_tx: number | null
+  max_per_day: number | null
+  require_approval_above: number | null
+  helper?: boolean              // the agent pays from another wallet now, where they never hold
+  words: string
 }
 
 export interface AgentAuthzDelegation {
@@ -25,6 +53,8 @@ export interface AgentAuthz {
   roles: string[]
   effective_permissions: string[]
   spend_policy: SpendPolicy | null
+  higher_limits?: HigherLimits | null
+  limit_tests?: 'on' | 'off'
   delegate_enabled?: boolean
   /** Track A2 provenance — authority delegated TO this agent, per principal.
    *  Bites only when the agent presents a matching act-token (never merged into
@@ -32,6 +62,18 @@ export interface AgentAuthz {
   delegations?: AgentAuthzDelegation[]
   /** B2 — per-role grant detail incl. the optional time-box. */
   role_grants?: { role: string; expires_at: string | null }[]
+  /** 91-PD: the services that may collect what this agent promised them, and how collecting stands on this registry. */
+  collect_permits?: CollectPermit[]
+  collect_on?: boolean
+  collect_object_minutes?: number
+}
+
+export interface CollectPermit {
+  service_did: string
+  service_name?: string | null
+  units_per_day: string
+  since: string
+  taken_in_24h: string
 }
 
 export interface AgentDenial {
@@ -70,6 +112,22 @@ class AgentAuthzApi {
   /** Served role→permission catalog (single source of truth). */
   async catalog(): Promise<AuthzCatalog> {
     const { data } = await apiClient.get('/agents/authz/catalog')
+    return data
+  }
+
+  /** 91-PD: let a service collect from this agent, at most so much for the work it takes up in one day (owner/admin). */
+  async putCollect(did: string, service: string, unitsPerDay: string): Promise<{ collect_permits: CollectPermit[] }> {
+    const { data } = await apiClient.put(`/agents/${encodeURIComponent(did)}/authz/collect/${encodeURIComponent(service)}`,
+      { units_per_day: unitsPerDay })
+    return data
+  }
+
+  /** 91-PD: take the permission back; with `refuseOpen`, what it is collecting now is not paid either. */
+  async endCollect(did: string, service: string, refuseOpen: boolean): Promise<{
+    collect_permits: CollectPermit[]; refused: number; being_sent: number
+  }> {
+    const { data } = await apiClient.delete(`/agents/${encodeURIComponent(did)}/authz/collect/${encodeURIComponent(service)}`,
+      { params: { refuse_open: refuseOpen } })
     return data
   }
 
@@ -138,6 +196,12 @@ class AgentAuthzApi {
     return data
   }
 
+  /** 91-IN: one parked spend as the sheet that decides it shows it (its maker, the organization's owner, an administrator). */
+  async spendRequest(id: string): Promise<SpendRequest> {
+    const { data } = await apiClient.get(`/agents/authz/spend-approvals/${encodeURIComponent(id)}`)
+    return data
+  }
+
   /** Approve ONE parked spend — usable once, 15-minute fuse. */
   async approveSpend(id: string): Promise<{ id: string; status: string; usable_for_minutes: number }> {
     const { data } = await apiClient.post(`/agents/authz/spend-approvals/${encodeURIComponent(id)}/approve`)
@@ -151,6 +215,25 @@ class AgentAuthzApi {
   }
 }
 
+export interface SpendRequest {
+  id: string
+  status: 'pending' | 'approved' | 'denied' | 'expired' | 'consumed'
+  amount: string
+  currency: string | null
+  /** what is asked, in words, where the amount alone would mislead (a raise moves less than the total) */
+  about?: string | null
+  created_at: string
+  expires_at: string
+  agent: { did: string; name: string | null }
+  to: { did: string; name: string | null } | null
+  organization: { id: string; name: string } | null
+  you_are: 'maker' | 'organization_owner' | 'administrator'
+  may_allow: boolean
+  why_not: string | null
+  decided: { as: string; at: string } | null
+  usable_for_minutes: number
+}
+
 export interface SpendApproval {
   id: string
   agent_did: string
@@ -160,6 +243,7 @@ export interface SpendApproval {
   counterparty_did: string | null
   status: 'pending' | 'approved' | 'denied' | 'expired' | 'consumed'
   reason: string | null
+  about?: string | null
   created_at: string
   expires_at: string
   resolved_at: string | null

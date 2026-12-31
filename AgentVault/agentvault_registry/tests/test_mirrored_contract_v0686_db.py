@@ -534,7 +534,8 @@ async def test_a_dismissal_of_a_record_about_a_contract_with_its_own_escrow_is_a
     await _standing(mk, start=50)
     async with mk() as db:
         out = await _rule(db, record, "DISMISSED")
-    assert out["compensation"]["contract"]["provider_pct"] is not None and money.total() == FULL
+    # V0691 91-CH2: a dismissal lets the contract go on: the rejected part is paid as an accept pays it
+    assert out["compensation"]["contract"]["goes_on"] is True and money.total() == FULL
     assert await _standing(mk) == [47, 47], "the dismissal's own rule (services/dispute_rules)"
 
 

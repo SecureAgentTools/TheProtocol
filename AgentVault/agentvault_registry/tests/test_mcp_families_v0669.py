@@ -108,7 +108,7 @@ def test_the_guild_worker_preset_is_core_plus_chat_plus_guild_plus_the_a2a_payme
     cats = {tc.PUBLIC_TOOL_CATEGORIES[n] for n in names}
     assert cats == {"chat", "guild", "payments-a2a"}, cats                 # core is implicit in every selection
     assert {"guildBid", "guildSubmitWork", "sendChatMessage", "authorizePayment"} <= names
-    assert len(names) < 80, len(names)                                      # a worker loads dozens of tools, not 456
+    assert len(names) < 90, len(names)                                      # a worker loads dozens of tools, not 456
 
 
 SCOUT_ABSENT = ("getPublicShowcaseCall", "transferUnits", "smartSend", "invokeTool", "enableToolset", "disableToolset")

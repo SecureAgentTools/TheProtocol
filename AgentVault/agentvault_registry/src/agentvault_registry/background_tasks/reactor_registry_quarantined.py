@@ -24,6 +24,7 @@ names its TEG to the local TEG and the partner stays removed.
 import logging
 from typing import Optional
 
+from ..services.partner_removal import counts_here
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import remove_partner_on_teg
 
@@ -34,7 +35,7 @@ class RegistryQuarantinedReactor(EventStoreReactor):
     event_type = "RegistryQuarantined"
     leader_key = "reactor_registry_quarantined"
     name = "RegistryQuarantined"
-    reads_foreign = True  # 87-ES2: a quarantined peer is removed as a partner on this frame's TEG (by TEG id)
+    reads_foreign = True  # 87-ES2; which peer's copy counts: services/partner_removal (90-SM)
 
     async def handle_event(self, event_data: dict) -> None:
         teg_id = event_data.get("teg_id")
@@ -48,6 +49,8 @@ class RegistryQuarantinedReactor(EventStoreReactor):
             )
             return
 
+        if not await counts_here(event_data, reactor=self.name):
+            return
         result = await remove_partner_on_teg(teg_id, source_label=self.name)
         if result is None:
             return  # network error already logged

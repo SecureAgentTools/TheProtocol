@@ -10,6 +10,7 @@ Public (anyone may verify a licence without trusting the frame that shows it):
                                                      own, a frame the copy it verified), for a partner root's frames
 Federation (mTLS, this frame's own operators):
   GET  /api/v1/federation/licence/mine               an operator's own licence + its frame's network licence
+  GET  /api/v1/federation/licence/refused            the registries this frame refuses, for its own operators
 Admin (admin_federation):
   POST /api/v1/admin/federation/licence/key          this frame's licence-signing public key (minted on first call)
   POST /api/v1/admin/federation/licence/genesis      the genesis ceremony (only where FEDERATION_GENESIS_TRUST_DOMAIN
@@ -56,6 +57,7 @@ from agentvault_registry.core.federation_auth import require_peer_registry_ident
 from agentvault_registry.core.mainframe_gate import require_mainframe_only
 from agentvault_registry.database import get_db
 from agentvault_registry.services import federation_licence as fl
+from agentvault_registry.services import parent_refusals
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +184,18 @@ async def operator_asks_for_its_licence(
         raise HTTPException(status_code=403, detail=str(exc))
     await db.commit()
     return answer
+
+
+@router.get("/api/v1/federation/licence/refused", dependencies=[Depends(require_mainframe_only)])
+async def operator_asks_what_is_refused(
+    spiffe_id: str = Depends(require_peer_registry_identity),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """V0691 90-SM: which registries this frame refuses (quarantine, blacklist, an ended licence), for its own operators:
+    before money moves with a sibling an operator asks here (services/parent_refusals)."""
+    if not fl._operator_slug_from_spiffe(spiffe_id, fl.local_trust_domain()):
+        raise HTTPException(status_code=403, detail="only this frame's own operators read this list here")
+    return {"refused": await parent_refusals.refused_here(db)}
 
 
 # ---------------------------------------------------------------------------------------------------------------------

@@ -78,9 +78,16 @@ updateOrganizationTeam updatePayoutRelock updatePeerSlashConfig updatePipeline u
 updateWebhook uploadRegistryCardIcon verify2FA withdrawCodeChange withdrawOrganizationInvitation withdrawTegDispute
 """.split())
 
-# acting tools that no check holds yet: each leaves here with its row. Empty since 90-MW, which gave the six that came with V0689
-# after the list of 26 December (89-SO: the two sign-outs everywhere; 89-CS: four contract tools) their rows (V0690_MW below)
-WAITING = frozenset()
+# acting tools that no check holds yet: each leaves here with its row. The six that came with V0689 after the list of 26 December
+# (89-SO, 89-CS) left with 90-MW (V0690_MW below); V0691 91-CH's eight (a round of changes and more time) left with 91-WR
+# (V0691_ROUNDS below), 91-IN's two plan tools with their live rows (V0691_PLANS below), 91-BD's three (a changed bid, a
+# changed order, questions) with 91-OR (V0691_OPEN below). 91-GL's two wait (a limit test: they move nothing,
+# tests/test_limit_tests_91gl_db.py holds them through the routes meanwhile); so do 91-PD's two acts, whose rows come with
+# the tester's walks
+WAITING = frozenset("""
+startLimitTest actInLimitTest
+answerPaymentClaims sayPaymentDelivered
+""".split())
 
 # V0690 90-RT's acting room tools, held since 90-MV point 1 by the room-door flows of the federation suite, which open every door
 # through them and read back what each changed (tests/test_room_doors_fed_90mv.py proves the flows against a stand-in)
@@ -93,6 +100,30 @@ adminSignOutAgentEverywhere signOutAgentEverywhere cancelContract createContract
 """.split())
 KNOWN = KNOWN | V0690_MW
 
+# V0691 91-WR: the eight of a round of changes, held by earned_ad_work_rounds, each act read back through another tool and each
+# door asked by somebody without the right first (tests/test_mcp_work_rounds_91wr.py)
+V0691_ROUNDS = frozenset("""
+askContractChanges contractChangesStay contractMoreTime guildAskChanges guildChangesStay guildMoreTime guildOrgAskChanges
+guildOrgMoreTime
+""".split())
+KNOWN = KNOWN | V0691_ROUNDS
+
+# 91-MT: 91-IN's two plan tools, held by earned_ad_chat_plans, each called once by the one it is for after others were refused,
+# and read back (tests/test_mcp_earned_chat_plans.py proves the flow against a stand-in)
+V0691_PLANS = frozenset("changeChatApproval decideChatPlan".split())
+KNOWN = KNOWN | V0691_PLANS
+
+
+# V0691 91-OR: the three of an open order, held by earned_ad_open_order, each act read back through guildGetOrder and the books,
+# and each door asked by somebody without the right first (tests/test_mcp_open_order_91or.py)
+V0691_OPEN = frozenset("guildChangeBid guildChangeOrder guildQuestion".split())
+KNOWN = KNOWN | V0691_OPEN
+
+
+def test_the_plan_tools_in_known_are_the_ones_their_flow_calls():
+    from agentvault_registry.api_tests.contracts import earned_ad_chat_plans as plans
+    assert {t.removeprefix("theprotocol_") for t in (plans.CHANGE, plans.PLAN)} == V0691_PLANS
+
 
 def test_the_room_tools_in_known_are_called_by_the_flows_that_hold_them():
     from agentvault_registry.api_tests.federation_suite.tests import test_room_doors_v0690_federation as doors
@@ -104,6 +135,16 @@ def test_the_room_tools_in_known_are_called_by_the_flows_that_hold_them():
 def test_the_tools_90mw_holds_are_the_ones_its_module_measures():
     from agentvault_registry.api_tests.contracts import earned_ad_v0690_mw as mw
     assert {t.removeprefix("theprotocol_") for t in mw.TOOLS} == V0690_MW
+
+
+def test_the_tools_91wr_holds_are_the_ones_its_module_measures():
+    from agentvault_registry.api_tests.contracts import earned_ad_work_rounds as wr
+    assert {t.removeprefix("theprotocol_") for t in wr.TOOLS} == V0691_ROUNDS
+
+
+def test_the_tools_91or_holds_are_the_ones_its_module_measures():
+    from agentvault_registry.api_tests.contracts import earned_ad_open_order as oo
+    assert {t.removeprefix("theprotocol_") for t in oo.TOOLS} == V0691_OPEN
 
 
 def catalogue():
@@ -143,7 +184,9 @@ def test_rows_lines_and_known_do_not_overlap():
     assert len(names) == len(set(names))
     assert not set(names) & set(A.LINES) and not set(names) & KNOWN and not set(A.LINES) & KNOWN
     assert not WAITING & (set(names) | set(A.LINES) | KNOWN), "a tool that has its row leaves WAITING"
-    assert len(names) + len(A.LINES) == 143, "the list of 26 December, all of it"
+    # 143 on 26 December; 90-TL (V0691) took twelve off with their tools (79 to 69 rows, 64 to 62 lines: submitOnboardRegister
+    # and cloudOperatorSelfRestart)
+    assert len(names) + len(A.LINES) == 131, "the list of 26 December, all of it but the tools that left the list"
 
 
 def test_a_row_says_who_acts_and_why_it_is_not_measured_here():
@@ -167,10 +210,10 @@ def test_every_built_row_has_its_flow_its_statement_and_what_it_must_say():
 
 def test_the_orders_first_tools_stand_where_the_order_puts_them():
     units = ("claimTegPayouts claimLockPayouts triggerLockPayoutRun tegTreasuryIssue guildOrgDisputePayout "
-             "guildOrgEndHeldPayout resolveTegDispute approveDisputeSettlement rejectDisputeSettlement "
+             "guildOrgEndHeldPayout approveDisputeSettlement rejectDisputeSettlement "
              "closeDisputeSettlement").split()
     assert all(A.ROWS[n].group == "units" for n in units)
-    assert all(A.ROWS[n].group == "rights" for n in ("blockFederationAgent", "unblockFederationAgent", "revokeFrame"))
+    assert all(A.ROWS[n].group == "rights" for n in ("revokeFrame", "federationVetoProposal"))   # 90-TL: two left the list
     # the two rotations are held on the pair torn down after its run: the note names the difference to the list
     assert A.LINES["rotateRegistrySigningKey"] == A.LINES["rotateOperatorPullToken"] == "elsewhere"
     # and the approval of a funding request is held by the funding lifecycle, and its payment by batch 8

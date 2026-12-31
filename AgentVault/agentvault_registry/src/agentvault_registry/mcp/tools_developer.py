@@ -242,9 +242,13 @@ async def submit_dispute(
     evidence: Optional[Dict[str, Any]] = None,
     amount_claimed: Optional[str] = None,
     attestation_ids: Optional[List[str]] = None,
+    payment_token_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     File a dispute against another agent, as the calling agent. Routes through /disputes/.
+
+    V0691 91-PD: `payment_token_id` names the A2A payment the dispute is about: one to the caller that the defendant
+    refused, or that was not paid, within the last 30 days. It takes no amount_claimed; the payment says the amount.
 
     V0685 85-MD: `attestation_ids` (at most 20, the route's own bound) names the defendant's verified attestations the
     complainant cites as exculpatory evidence; the route stores them on the dispute. They are passed to the route as
@@ -274,6 +278,8 @@ async def submit_dispute(
         body["amount_claimed"] = str(amount_claimed).strip()
     if attestation_ids is not None:
         body["attestation_ids"] = attestation_ids
+    if payment_token_id:
+        body["payment_token_id"] = payment_token_id
 
     try:
         async with mcp_http_client(timeout=HTTPX_TIMEOUT_MUTATE) as client:
@@ -510,6 +516,11 @@ async def create_api_key(
     except Exception as e:
         logger.error(f"createApiKey error: {e}", exc_info=True)
         return {"error": format_tool_exception(e)}
+
+
+async def get_what_waits(auth: MCPAuthContext) -> Dict[str, Any]:
+    """91-IN: everything that waits for this person's decision, in one read (GET /waiting)."""
+    return await _dev_request(auth, "GET", "/api/v1/waiting")
 
 
 async def get_my_organizations(auth: MCPAuthContext) -> Dict[str, Any]:
@@ -1242,7 +1253,7 @@ async def cancel_account_deletion(auth: MCPAuthContext) -> Dict[str, Any]:
 
 
 async def claim_pending_achievements(auth: MCPAuthContext, agent_did: str) -> Dict[str, Any]:
-    """Pay your pending achievement payouts to agent_did (the route does not check the agent is yours)."""
+    """Pay your pending achievement payouts to agent_did, one of your own agents (the route refuses any other, 403)."""
     if not agent_did:
         return {"error": "agent_did is required"}
     return await _dev_request(auth, "POST", "/api/v1/achievements/claim-pending", json_body={"agent_did": agent_did})
@@ -1766,11 +1777,6 @@ async def trigger_federation_sync(auth: MCPAuthContext) -> Dict[str, Any]:
     return await _dev_request(auth, "POST", "/api/v1/federation/sync/trigger")
 
 
-async def get_federation_sync_status_dev(auth: MCPAuthContext) -> Dict[str, Any]:
-    """Get federation sync status (dev view — different from admin variant)."""
-    return await _dev_request(auth, "GET", "/api/v1/federation/sync-status")
-
-
 async def rotate_federation_license_self(
     auth: MCPAuthContext, federation_license_key: str, reason: str, idempotency_key: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -1839,11 +1845,12 @@ async def disable_2fa_self(auth: MCPAuthContext, password: str, code: Optional[s
     return await _dev_request(auth, "POST", "/api/v1/auth/2fa/disable", json_body={"password": password, "code": code})
 
 
-async def change_password(auth: MCPAuthContext, current_password: str, new_password: str) -> Dict[str, Any]:
+async def change_password(auth: MCPAuthContext, current_password: str, new_password: str, recovery_keys: bool = True) -> Dict[str, Any]:
     """DESTRUCTIVE: change your account password. Requires current password as confirmation."""
     if not current_password or not new_password:
         return {"error": "current_password and new_password are required"}
-    return await _dev_request(auth, "POST", "/api/v1/auth/change-password", json_body={"current_password": current_password, "new_password": new_password})
+    return await _dev_request(auth, "POST", "/api/v1/auth/change-password",
+                              json_body={"current_password": current_password, "new_password": new_password, "recovery_keys": recovery_keys})
 
 
 # Bundle CRUD (5)
@@ -1866,7 +1873,7 @@ async def rate_bundle(auth: MCPAuthContext, bundle_id: str, rating: int, comment
 
 
 async def report_bundle(auth: MCPAuthContext, bundle_id: str, reason: str, details: Optional[str] = None) -> Dict[str, Any]:
-    """Report a bundle for review (admin moderation queue). reason is enum (spam/malware/copyright/other)."""
+    """Report a bundle you may read to the moderation queue. reason: one of the route's REPORT_REASON_CODES (90-TL)."""
     if not bundle_id or not reason:
         return {"error": "bundle_id and reason are required"}
     body: Dict[str, Any] = {"reason_code": reason}
@@ -1955,38 +1962,6 @@ async def get_teg_policy(auth: MCPAuthContext, policy_id: str) -> Dict[str, Any]
     if not policy_id:
         return {"error": "policy_id is required"}
     return await _dev_request(auth, "GET", f"/api/v1/teg/policies/{seg(policy_id)}")
-
-
-async def resolve_teg_dispute(
-    auth: MCPAuthContext,
-    dispute_id: str,
-    resolution: str,
-    resolution_details: Optional[str] = None,
-    penalty_amount: Optional[float] = None,
-) -> Dict[str, Any]:
-    """Resolve a TEG dispute: REFUSED for every caller since V0545 (403 "Not authorized to resolve disputes").
-    The TEG's resolutions are RESOLVED_FAVOR_INITIATOR / RESOLVED_FAVOR_RESPONDENT / RESOLVED_NO_ACTION / REJECTED (the
-    UPHELD/DISMISSED/SETTLED this tool advertised were never the TEG's). Agent JWT.
-
-    §MCPTEST30 (V0545): the TEG accepts the REGISTRY's mTLS identity as its admin, so this route's own gate was the only
-    one, and it was `disputes.file`, which every agent holds from its `client` birth role. Only a transport slip stood in
-    between (the route sent `resolution` in a JSON body, the TEG reads it from the query: every call met the TEG's 422).
-    The route now refuses before it forwards; who may resolve a TEG dispute through the registry is a separate decision.
-
-    §MCPTEST30 (V0538): POST /teg/disputes/{id}/resolve authenticates an AGENT (require_agent_permission) and this tool
-    sent the developer's token, so every call answered 401 "Could not validate agent credentials", the answer its
-    contract pinned. Tier 2 now. ⚠ Beyond the tool: the TEG resolves a dispute only for its admin key and reads the
-    resolution from the query, while the route forwards the agent's own TEG token in a JSON body, so no caller resolves
-    one through the registry yet (named for him, not changed here)."""
-    if not dispute_id or not resolution:
-        return {"error": "dispute_id and resolution are required"}
-    body: Dict[str, Any] = {"resolution": resolution}
-    if resolution_details: body["resolution_details"] = resolution_details
-    # the route reads the penalty as a decimal string; a number was refused (422)
-    if penalty_amount is not None: body["penalty_amount"] = str(penalty_amount)
-    from agentvault_registry.mcp.tools_agent import _agent_post
-    return await _agent_post(auth, f"/api/v1/teg/disputes/{seg(dispute_id)}/resolve", json_body=body,
-                             op_name="resolveTegDispute", refusal_reason=True)
 
 
 async def get_teg_dispute_detail(auth: MCPAuthContext, dispute_log_id: str) -> Dict[str, Any]:
@@ -2185,28 +2160,6 @@ async def create_federation_peer(auth: MCPAuthContext, peer_data: Dict[str, Any]
     if not isinstance(peer_data, dict):
         return {"error": "peer_data must be an object"}
     return await _dev_request(auth, "POST", "/api/v1/federation/peers/", json_body=peer_data)
-
-
-async def federation_slash_request(auth: MCPAuthContext, settlement_id: str, dispute_id: int, ruling: str, amount: int, complainant_did: str, defendant_did: str, origin_registry_url: str, callback_url: str) -> Dict[str, Any]:
-    """DESTRUCTIVE (peer-to-peer): receive a slash request from a peer registry. Typically called by another registry, not directly."""
-    if not all([settlement_id, dispute_id, ruling, amount, complainant_did, defendant_did, origin_registry_url, callback_url]):
-        return {"error": "all 8 fields required for slash-request"}
-    return await _dev_request(
-        auth, "POST", "/api/v1/federation/disputes/slash-request",
-        json_body={"settlement_id": settlement_id, "dispute_id": int(dispute_id), "ruling": ruling,
-                   "amount": int(amount), "complainant_did": complainant_did, "defendant_did": defendant_did,
-                   "origin_registry_url": origin_registry_url, "callback_url": callback_url},
-    )
-
-
-async def federation_slash_confirmation(auth: MCPAuthContext, settlement_id: str, status: str, amount: int, slash_event_id: Optional[str] = None, slash_tx_id: Optional[str] = None, error_message: Optional[str] = None) -> Dict[str, Any]:
-    """Submit slash confirmation back to originating peer (after executing a peer's slash request locally). Federation peer-to-peer."""
-    if not settlement_id or not status or amount is None:
-        return {"error": "settlement_id, status, amount are required"}
-    body: Dict[str, Any] = {"settlement_id": settlement_id, "status": status, "amount": int(amount)}
-    for k, v in [("slash_event_id", slash_event_id), ("slash_tx_id", slash_tx_id), ("error_message", error_message)]:
-        if v: body[k] = v
-    return await _dev_request(auth, "POST", "/api/v1/federation/disputes/slash-confirmation", json_body=body)
 
 
 # ===========================================================================
@@ -3021,8 +2974,9 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "name": "theprotocol_submitDispute",
         "description": ((
             "File a dispute against an agent in the name of the calling agent (the agent the JWT names); the result "
-            "names that agent as the complainant. An administrator reviews the dispute and rules. Requires agent JWT "
-            "authentication."
+            "names that agent as the complainant. An administrator reviews the dispute and rules. A refused or unpaid A2A "
+            "payment to you is disputed with its payment_token_id: a ruling for you then pays exactly that payment. Requires agent "
+            "JWT authentication."
         )),
         "inputSchema": {
             "type": "object",
@@ -3032,7 +2986,8 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                 "description": {"type": "string", "description": "Optional: the grievance in your words. The dispute itself has no description field, so it is recorded as the dispute's first evidence"},
                 "evidence": {"type": "object", "description": "Optional additional evidence data, recorded with the description", "default": {}},
                 "amount_claimed": {"type": ["string", "number"], "description": "Optional: the amount you claim, in the frame's units (a numeric string such as '12.5', or a number). A ruling in your favour may move it from the defendant's wallet, and the offence's slash is computed from it. Only this moves money: an amount named in the description or the evidence moves nothing"},
-                "attestation_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "description": "Optional: the IDs (UUID strings, at most 20) of the defendant's verified attestations you cite as exculpatory evidence. They are stored on the dispute; the route decides what it accepts"}
+                "attestation_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "description": "Optional: the IDs (UUID strings, at most 20) of the defendant's verified attestations you cite as exculpatory evidence. They are stored on the dispute; the route decides what it accepts"},
+                "payment_token_id": {"type": "string", "maxLength": 36, "description": "Optional: the A2A payment the dispute is about (its token_id), one to you that the defendant refused or did not pay within the last 30 days. It takes no amount_claimed"}
             },
             "required": ["defendant_did"]
         }
@@ -3083,6 +3038,15 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
             },
             "required": ["key_name"]
         }
+    },
+    {
+        "name": "theprotocol_getWhatWaits",
+        "description": "Everything that waits for your decision, in one read: approval cards, stopped plans and changes to them, spend "
+                       "requests, confirmations, bids to award, work handed in, contract parts and offers, join requests, disputes, parked "
+                       "workflow steps and, for a treasury administrator, the funding queue; then open ballots, your agents' own work and what "
+                       "lapses. It decides nothing: each row says which page or tool opens it. `number` counts the decisions; `not_read` names "
+                       "what could not be read. A person's session or API key; an agent asks getChatInbox.",
+        "inputSchema": {"type": "object", "properties": {}}
     },
     {
         "name": "theprotocol_getMyOrganizations",
@@ -3526,7 +3490,7 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "theprotocol_claimPendingAchievements",
-        "description": "Pay all your pending achievement payouts, in the frame's units, to the agent you name (agent_did). The payouts go to that agent as given: name one of your own agents.",
+        "description": "Pay all your pending achievement payouts, in the frame's units, to one of your own agents (agent_did; any other is refused, 403). What could not be paid yet is listed in `waiting` with its reason.",
         "inputSchema": {
             "type": "object",
             "properties": {"agent_did": {"type": "string"}},
@@ -3630,7 +3594,7 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "theprotocol_getPayoutRelockForAgent",
-        "description": "Get the auto-compound setting of an agent by DID (any agent DID; the developer-tier variant of getMyPayoutRelock). Returns {enabled}.",
+        "description": "Get the auto-compound setting of one of your agents by DID (a treasury administrator: of any agent); the developer-tier variant of getMyPayoutRelock. Returns {enabled}.",
         "inputSchema": {
             "type": "object",
             "properties": {"agent_did": {"type": "string"}},
@@ -3760,17 +3724,16 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_listFederationPeers", "description": "List federation peers from your dev's perspective.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getMyFederationRegistrations", "description": "List the federation peer registrations created by your dev account.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_triggerFederationSync", "description": "Trigger an on-demand federation sync cycle.", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "theprotocol_getFederationSyncStatusDev", "description": "Federation sync status (dev view).", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_rotateFederationLicenseSelf", "description": "DESTRUCTIVE: rotate the federation license you present (forces all peers to re-handshake). Use only when it is compromised. Pass the same idempotency_key to replay a rotation whose answer was lost.", "inputSchema": {"type": "object", "properties": {"federation_license_key": {"type": "string"}, "reason": {"type": "string", "enum": ["leak_suspected", "post_incident", "scheduled_rotation"]}, "idempotency_key": {"type": "string"}}, "required": ["federation_license_key", "reason"]}},
     {"name": "theprotocol_logoutSession", "description": "DESTRUCTIVE: log out current session (revokes JWT).", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getAuthProfile", "description": "Full auth profile for current user (id, email, is_admin, granular flags).", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_setup2FA", "description": "Initialize 2FA (TOTP) setup. Requires your password. Call verify2FA next to complete.", "inputSchema": {"type": "object", "properties": {"password": {"type": "string"}}, "required": ["password"]}},
     {"name": "theprotocol_verify2FA", "description": "Complete 2FA setup with TOTP code.", "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}},
     {"name": "theprotocol_disable2FASelf", "description": "DESTRUCTIVE: disable your own 2FA. Requires your password and a current code: a 6-digit authenticator code or an unused backup code (XXXX-XXXX).", "inputSchema": {"type": "object", "properties": {"password": {"type": "string"}, "code": {"type": "string", "pattern": "^(?:[0-9]{6}|[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4})$"}}, "required": ["password", "code"]}},
-    {"name": "theprotocol_changePassword", "description": "DESTRUCTIVE: change account password.", "inputSchema": {"type": "object", "properties": {"current_password": {"type": "string"}, "new_password": {"type": "string"}}, "required": ["current_password", "new_password"]}},
+    {"name": "theprotocol_changePassword", "description": "DESTRUCTIVE: change account password. Ends every session and every earlier recovery key and answers three new recovery keys, shown once (recovery_keys false: none).", "inputSchema": {"type": "object", "properties": {"current_password": {"type": "string"}, "new_password": {"type": "string"}, "recovery_keys": {"type": "boolean", "default": True}}, "required": ["current_password", "new_password"]}},
     {"name": "theprotocol_getBundleManifest", "description": "Get a bundle's manifest.", "inputSchema": {"type": "object", "properties": {"bundle_id": {"type": "string"}}, "required": ["bundle_id"]}},
     {"name": "theprotocol_rateBundle", "description": "Rate a bundle (1-5 stars) with optional comment.", "inputSchema": {"type": "object", "properties": {"bundle_id": {"type": "string"}, "rating": {"type": "integer", "minimum": 1, "maximum": 5}, "comment": {"type": "string"}}, "required": ["bundle_id", "rating"]}},
-    {"name": "theprotocol_reportBundle", "description": "Report a bundle (admin moderation queue). reason enum (spam/malware/copyright/other).", "inputSchema": {"type": "object", "properties": {"bundle_id": {"type": "string"}, "reason": {"type": "string"}, "details": {"type": "string"}}, "required": ["bundle_id", "reason"]}},
+    {"name": "theprotocol_reportBundle", "description": "Report a bundle you may read to the moderation queue. reason is one of broken, copyright, impersonation, malicious, offensive, other or spam; the route refuses any other (400).", "inputSchema": {"type": "object", "properties": {"bundle_id": {"type": "string"}, "reason": {"type": "string", "enum": ["broken", "copyright", "impersonation", "malicious", "offensive", "other", "spam"]}, "details": {"type": "string"}}, "required": ["bundle_id", "reason"]}},
     {"name": "theprotocol_forkBundle", "description": "Fork a bundle (own copy).", "inputSchema": {"type": "object", "properties": {"bundle_id": {"type": "string"}, "new_name": {"type": "string"}}, "required": ["bundle_id"]}},
     {"name": "theprotocol_deleteBundle", "description": "DESTRUCTIVE: delete one of your bundles. Owner-only.", "inputSchema": {"type": "object", "properties": {"bundle_id": {"type": "string"}}, "required": ["bundle_id"]}},
     # ─── §pass70 Sprint 13 (Tier 3 — 12 new: TEG mutations + federation peer mutations + frame inv) ──
@@ -3781,7 +3744,6 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_updateTegPolicy", "description": "DESTRUCTIVE: update a TEG policy.", "inputSchema": {"type": "object", "properties": {"policy_id": {"type": "string"}, "updates": {"type": "object"}}, "required": ["policy_id", "updates"]}},
     {"name": "theprotocol_deleteTegPolicy", "description": "DESTRUCTIVE: delete a TEG policy.", "inputSchema": {"type": "object", "properties": {"policy_id": {"type": "string"}}, "required": ["policy_id"]}},
     {"name": "theprotocol_getTegPolicy", "description": "Get one TEG policy by id.", "inputSchema": {"type": "object", "properties": {"policy_id": {"type": "string"}}, "required": ["policy_id"]}},
-    {"name": "theprotocol_resolveTegDispute", "description": "Resolve a TEG dispute: the registry refuses it for every caller (403; who may resolve a TEG dispute through the registry is undecided). TEG resolutions: RESOLVED_FAVOR_INITIATOR / RESOLVED_FAVOR_RESPONDENT / RESOLVED_NO_ACTION / REJECTED. Agent JWT.", "inputSchema": {"type": "object", "properties": {"dispute_id": {"type": "string"}, "resolution": {"type": "string"}, "resolution_details": {"type": "string"}, "penalty_amount": {"type": "number"}, "agent_jwt": {"type": "string"}}, "required": ["dispute_id", "resolution"]}},
     {"name": "theprotocol_getTegDisputeDetail", "description": "TEG dispute full record by id.", "inputSchema": {"type": "object", "properties": {"dispute_log_id": {"type": "string"}}, "required": ["dispute_log_id"]}},
     {"name": "theprotocol_getAgentReputation", "description": "EigenTrust reputation for any agent by TEG agent_id.", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}}, "required": ["agent_id"]}},
     {"name": "theprotocol_createFrameInvitation", "description": "DESTRUCTIVE: initiate cross-frame federation handshake. Sovereign-mainframe-only.", "inputSchema": {"type": "object", "properties": {"trust_domain": {"type": "string"}, "bundle_endpoint_url": {"type": "string"}, "federation_endpoint_url": {"type": "string"}, "name": {"type": "string"}, "contact_email": {"type": "string"}, "initiator_nonce": {"type": "string"}, "event_store_url": {"type": "string"}, "description": {"type": "string"}}, "required": ["trust_domain","bundle_endpoint_url","federation_endpoint_url","name","contact_email","initiator_nonce"]}},
@@ -3802,8 +3764,6 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_updateFederationPeer", "description": "DESTRUCTIVE: update federation peer registration.", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}, "updates": {"type": "object", "properties": {"description": {"type": "string"}, "admin_contact_email": {"type": "string", "description": "Not for a row the registry's own discovery wrote (409: confirm it), not together with confirm (422), never bfs-discovered@theprotocol.cloud or admin@local."}, "discovery_auth_info": {"type": "object"}, "confirm": {"type": "boolean", "description": "true: confirm a peer row a crawl wrote (a federation administrator; one who does not own the row sends nothing else). The row becomes the administrator's, with the administrator's own contact address, and the act is kept in the audit log."}}}}, "required": ["peer_id", "updates"]}},
     {"name": "theprotocol_deleteFederationPeerSelf", "description": "DESTRUCTIVE: delete a federation peer registration (own peer).", "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}}, "required": ["peer_id"]}},
     {"name": "theprotocol_createFederationPeer", "description": "DESTRUCTIVE: create federation peer registration (initiates handshake).", "inputSchema": {"type": "object", "properties": {"peer_data": {"type": "object"}}, "required": ["peer_data"]}},
-    {"name": "theprotocol_federationSlashRequest", "description": "DESTRUCTIVE (peer-to-peer): receive a slash request from a peer.", "inputSchema": {"type": "object", "properties": {"settlement_id": {"type": "string"}, "dispute_id": {"type": "integer"}, "ruling": {"type": "string"}, "amount": {"type": "integer"}, "complainant_did": {"type": "string"}, "defendant_did": {"type": "string"}, "origin_registry_url": {"type": "string"}, "callback_url": {"type": "string"}}, "required": ["settlement_id","dispute_id","ruling","amount","complainant_did","defendant_did","origin_registry_url","callback_url"]}},
-    {"name": "theprotocol_federationSlashConfirmation", "description": "Submit slash confirmation back to originating peer (federation peer-to-peer).", "inputSchema": {"type": "object", "properties": {"settlement_id": {"type": "string"}, "status": {"type": "string"}, "amount": {"type": "integer"}, "slash_event_id": {"type": "string"}, "slash_tx_id": {"type": "string"}, "error_message": {"type": "string"}}, "required": ["settlement_id", "status", "amount"]}},
     # ─── §pass70 Sprint 15 (Tier 3 — 12 new: flare mgmt + attestation admin previews) ──
     {"name": "theprotocol_setFlareCornerVariant", "description": "Set corner-badge variant on one of your agents.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "variant": {"type": "string"}}, "required": ["agent_did", "variant"]}},
     {"name": "theprotocol_setFlareOverlay", "description": "Set broken-machine overlay variant on one of your agents.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "overlay": {"type": "string"}}, "required": ["agent_did", "overlay"]}},
@@ -3947,7 +3907,8 @@ DEVELOPER_TOOL_SCHEMAS.extend([
          "required": ["org_id"]}},
     {"name": "theprotocol_listOrgSpendApprovals",
      "description": ("The spend approvals of an organization's agents, read only. For its administrator, with a person's "
-                     "sign-in; deciding stays with the agent's own owner."),
+                     "sign-in. The person who made the agent decides a request; where the network has set it, the organization's "
+                     "owner may decide too once it has waited, but never allow a payment to their own side."),
      "inputSchema": {"type": "object", "properties": {
          "org_id": _ORG,
          "status": {"type": "string", "description": "pending, approved, denied, consumed or expired"},

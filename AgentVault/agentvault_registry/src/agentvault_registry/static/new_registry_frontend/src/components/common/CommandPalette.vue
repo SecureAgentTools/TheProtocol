@@ -29,6 +29,7 @@ import { useUIStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
 import { usePermissions } from '@/composables/usePermissions'
 import { feeCollectorAdminService } from '@/services/api/feeCollectorAdmin'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
 import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
 import { useLogger } from '@/composables/useLogger'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
@@ -69,6 +70,7 @@ interface PendingSlash {
   targetDid: string      // for mint + distribute
   reason: string         // mint: admin_grant by default; distribute: required positional
   preview: string        // human-readable summary for the modal body
+  key?: string           // distribute: one per opened confirmation, sent with every press of it
 }
 const pendingSlash = ref<PendingSlash | null>(null)
 const slashBusy = ref(false)
@@ -380,6 +382,7 @@ function requestMint(amount: string, targetDid: string, reason: string) {
 function requestDistribute(amount: string, targetDid: string, reason: string) {
   pendingSlash.value = {
     kind: 'distribute',
+    key: newIdempotencyKey(),
     amount,
     targetDid,
     reason,
@@ -413,7 +416,7 @@ async function executeSlash() {
         target_agent_did: ps.targetDid,
         amount: ps.amount,
         reason: ps.reason,
-      })
+      }, ps.key as string)
       ui.showSuccess?.(
         'Distribute complete',
         `${ps.amount} ${localCurrency.value} → ${shortDid(ps.targetDid)} · fee_collector now ${result.new_fee_collector_balance}`,

@@ -17,6 +17,9 @@ vi.mock('@/services/api/contentChanges', async () => ({
 }))
 
 import Panel from './ContentChangesPanel.vue'
+import { formatDate } from '@/i18n'
+
+const D = (d: string) => formatDate(`${d}T12:00:00Z`)
 
 const stubs = { RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } }
 const tid = (w: any, id: string) => w.find(`[data-testid="${id}"]`)
@@ -25,6 +28,33 @@ const ROW = (over: any = {}) => ({ id: 'ct_1', kind: 'console_text', target: 'la
 const mountIt = async (props: any = {}) => { const w = mount(Panel, { props: { lineSlug: 'lyceum', me: 7, agentDid: 'did:a:me', canPropose: true, paused: false, ...props }, global: { stubs } }); await flushPromises(); return w }
 
 beforeEach(() => { h.items = []; h.listFails = false; h.vote.mockReset(); h.undo.mockReset(); h.withdraw.mockReset(); h.record.mockReset(); h.download.mockReset() })
+
+describe('V0691 91-OL: a look change says where it is shown, and what the registry took back', () => {
+  it('an applied look change names its places and the day since; one the registry took back its day and reason; the deciders\' own undo is no take-back', async () => {
+    h.items = [
+      ROW({ id: 'ct_a', kind: 'branding', target: 'branding', state: 'applied', shown: { places: ['page', 'list', 'pocket'], since: '2026-12-27T10:00:00+00:00', until: null } }),
+      ROW({ id: 'ct_b', kind: 'console_text', target: 'about', state: 'undone', undone: { admin: true, at: '2026-12-28T09:00:00+00:00', reason: 'Misleading claim', parts: ['text'] },
+        parts: ['text'], taken_back: { parts: ['text'], takes: [{ at: '2026-12-28T09:00:00+00:00', reason: 'Misleading claim', parts: ['text'] }] },
+        shown: { places: ['list', 'pocket'], since: '2026-12-27T10:00:00+00:00', until: '2026-12-28T09:00:00+00:00' } }),
+      ROW({ id: 'ct_e', kind: 'branding', target: 'branding', state: 'apply_failed', apply_error: 'The registry took the tagline back on 2026-12-28. Reason: Misleading claim.',
+        refused_by: { at: '2026-12-28', reason: 'Misleading claim', part: 'tagline' } }),
+      ROW({ id: 'ct_f', kind: 'kit', target: 't', state: 'apply_failed', apply_error: 'the template is gone' }),
+      ROW({ id: 'ct_d', kind: 'branding', target: 'branding', state: 'applied', parts: ['tagline', 'accent_color'],
+        taken_back: { parts: ['tagline'], takes: [{ at: '2026-12-28T09:00:00+00:00', reason: 'Misleading claim', parts: ['tagline'] }] } }),
+      ROW({ id: 'ct_c', kind: 'console_text', target: 'welcome', state: 'undone', undone: { at: '2026-12-28T09:00:00+00:00', reason: 'We changed our minds' } }),
+    ]
+    const w = await mountIt()
+    expect(tid(w, 'cnt-ct_a').find('[data-testid="cnt-shown"]').text()).toBe(`Shown on the organization’s page, the list of organizations, Pocket since ${D('2026-12-27')}.`)
+    expect(tid(w, 'cnt-ct_a').find('[data-testid="cnt-taken-back"]').exists()).toBe(false)
+    expect(tid(w, 'cnt-ct_b').find('[data-testid="cnt-shown"]').text()).toBe(`Shown on the list of organizations, Pocket from ${D('2026-12-27')} to ${D('2026-12-28')}.`)
+    expect(tid(w, 'cnt-ct_b').find('[data-testid="cnt-taken-back"]').text()).toBe(`The registry took this back on ${D('2026-12-28')}. Reason: Misleading claim`)
+    expect(tid(w, 'cnt-ct_d').find('[data-testid="cnt-taken-back"]').text()).toBe(`The registry took the tagline back on ${D('2026-12-28')}. Reason: Misleading claim`)
+    expect(tid(w, 'cnt-ct_e').find('.cnt-refusal').text()).toBe(`The registry took the tagline back on ${D('2026-12-28')}. Reason: Misleading claim`)
+    expect(tid(w, 'cnt-ct_f').find('.cnt-refusal').text()).toBe('the template is gone')
+    expect(tid(w, 'cnt-ct_c').find('[data-testid="cnt-taken-back"]').exists()).toBe(false)
+    expect(tid(w, 'cnt-ct_c').find('[data-testid="cnt-shown"]').exists()).toBe(false)
+  })
+})
 
 describe('the content changes panel', () => {
   it('says there is none yet, and offers the proposal to a member', async () => {

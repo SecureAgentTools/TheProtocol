@@ -232,6 +232,19 @@ async def test_disputing_a_contract_held_elsewhere_is_carried_to_its_home_with_t
     assert sent["body"]["payload"] == {"reason": "no answer to my delivery"}
 
 
+async def test_a_second_dispute_of_the_same_contract_is_its_own_act_at_the_home(w):
+    """V0691 91-CH2: a contract can leave a dispute and go into another, so the courier's key carries the copy's number."""
+    await _replica(w, "ctr_far4", status="in_progress")
+    w.there.says["/api/v1/federation/contract-command"] = {"ok": True, "cid": "ctr_far4", "action": "contract.dispute", "applied": True,
+                                                          "status": "disputed", "ddr_dispute_id": 41}
+    keys = []
+    for seq in (4, 9):
+        await _sql(w, "UPDATE contract_replicas SET seq = :s WHERE cid = 'ctr_far4'", s=seq)
+        await _dispute(w, "ctr_far4", agent=NEIGHBOUR, reason="no answer")
+        keys.append(w.there.asked_for("/api/v1/federation/contract-command")[-1]["body"]["idempotency_key"])
+    assert keys == ["xfr-ctr_far4-contract.dispute-4", "xfr-ctr_far4-contract.dispute-9"], keys
+
+
 async def test_a_rejection_says_the_state_after_it_in_its_webhook(w):
     cid = await _running(w)
     await g.here(w, "POST", f"/api/v1/contracts/v2/{cid}/milestones/1/submit", {"deliverable": {"text": "done"}}, agent=NEIGHBOUR)
@@ -244,6 +257,33 @@ async def test_only_the_provider_named_on_a_copy_carries_a_dispute_from_here(w):
     await _replica(w, "ctr_far4", status="in_progress")
     await _dispute(w, "ctr_far4", agent=STRANGER, status=403)
     assert not w.there.asked_for("/api/v1/federation/contract-command")
+
+
+COPY_SAYS = ("Only the provider named on this contract can act on it from here; the client acts on the registry that holds it "
+             "(Partner Frame).")
+
+
+async def test_only_the_provider_named_on_a_copy_accepts_or_delivers_from_here(w):
+    """91-MT group 1: acceptContractFederated, submitContractWorkFederated and crossRegistryContractProxy post to these routes. On a
+    copy an agent that is not its provider is refused here with the copy's own words, nothing is asked of the home, and the copy's
+    row and every balance read as before. The named provider's delivery on the same copy is carried: the control that this probe of
+    the home sees a request when one is sent."""
+    await _replica(w, "ctr_far6", status="offered")
+    await _replica(w, "ctr_far7", status="in_progress")
+    copies = {cid: await _row(w, "contract_replicas", "cid", cid) for cid in ("ctr_far6", "ctr_far7")}
+    money = _money(w)
+    accepted = await g.here(w, "POST", "/api/v1/contracts/v2/ctr_far6/accept", agent=STRANGER, status=403)
+    delivered_ = await g.here(w, "POST", "/api/v1/contracts/v2/ctr_far7/milestones/1/submit", {"deliverable": {"text": "done"}},
+                              agent=STRANGER, status=403)
+    assert (accepted["detail"], delivered_["detail"]) == (COPY_SAYS, COPY_SAYS)
+    assert not w.there.asked_for("/api/v1/federation/contract-command"), "a stranger's act is never carried to the home"
+    assert {cid: await _row(w, "contract_replicas", "cid", cid) for cid in copies} == copies
+    assert _money(w) == money
+    w.there.says["/api/v1/federation/contract-command"] = {"ok": True, "cid": "ctr_far7", "action": "milestone.submit", "applied": True,
+                                                          "status": "in_progress"}
+    await g.here(w, "POST", "/api/v1/contracts/v2/ctr_far7/milestones/1/submit", {"deliverable": {"text": "done"}}, agent=NEIGHBOUR)
+    (sent,) = w.there.asked_for("/api/v1/federation/contract-command")
+    assert (sent["body"]["action"], sent["body"]["actor_did"], sent["body"]["cid"]) == ("milestone.submit", NEIGHBOUR, "ctr_far7")
 
 
 async def test_a_home_that_cannot_take_a_dispute_yet_is_said_in_words(w):

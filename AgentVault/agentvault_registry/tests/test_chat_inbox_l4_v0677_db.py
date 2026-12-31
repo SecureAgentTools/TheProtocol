@@ -25,6 +25,11 @@ from agentvault_registry.services import chat_inbox as ci  # noqa: E402
 from agentvault_registry.services import chat_service as cs  # noqa: E402
 
 NOW = dt.datetime.now(dt.timezone.utc)
+
+# 91-MT: a deadline is read at its use, so a run longer than its offset cannot outlive it (NOW stays the one instant of the past rows)
+def _now():
+    return dt.datetime.now(dt.timezone.utc)
+
 AGENT = "did:theprotocol:eu.test:runner-agent"
 DEV = cs.Actor("developer", developer_id=1, display_name="Ingrid")
 AG = cs.Actor("agent", agent_did=AGENT, display_name="runner")
@@ -114,7 +119,7 @@ async def _approval(s, aid, *, agent=None, dev=None, status="approved", consumed
     from agentvault_registry import models
     s.add(models.ChatApproval(id=aid, conversation_id="room-a", client_ref=f"c-{aid}", title=f"Act {aid}", facts={"a": aid},
                               facts_digest="0" * 64, status=status, requester_agent_did=agent, requester_developer_id=dev,
-                              expires_at=NOW + dt.timedelta(seconds=expires_in),
+                              expires_at=_now() + dt.timedelta(seconds=expires_in),
                               decided_at=NOW if status != "pending" else None,
                               consumed_at=NOW if consumed else None))
 

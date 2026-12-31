@@ -43,6 +43,11 @@ CRED = "cred-0123456789abcdef"
 SELF = "https://eu.example.invalid"
 NOW = dt.datetime.now(dt.timezone.utc)
 
+# 91-MT: a deadline is read at its use, so a run longer than its offset cannot outlive it (NOW stays the one instant of the past rows)
+def _now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
 
 class _Res:
     def __init__(self, *, rows=None, mappings=None, scalar=None):
@@ -84,7 +89,7 @@ class _Db:
                            "target_id": DELEGATE, "outcome": outcome, "timestamp": NOW,
                            "details": json.dumps({"credential_id": cred, "delegate_registry": registry,
                                                   "permissions": ["teg.transfer"], "caveats": {},
-                                                  "expires_at": (NOW + dt.timedelta(hours=hours)).isoformat()})})
+                                                  "expires_at": (_now() + dt.timedelta(hours=hours)).isoformat()})})
 
     async def get(self, model, pk):
         return self.owed.get(pk)
@@ -480,7 +485,7 @@ def test_the_worker_runs_with_the_registry_and_the_migration_is_next():
     import pathlib
     from agentvault_registry import main
     m = inspect.getsource(main)
-    assert "await get_xreg_revoke_retry().start()" in m and "await get_xreg_revoke_retry().stop()" in m
+    assert "await get_xreg_revoke_retry().start()" in m and "lambda: get_xreg_revoke_retry().stop()" in m
     versions = pathlib.Path(__file__).resolve().parent.parent / "alembic" / "versions"
     text = (versions / "0194_delivery_xreg_revoke.py").read_text()
     assert 'revision = "0194_delivery_xreg_revoke"' in text

@@ -11,8 +11,9 @@ const { t } = useI18n()
 // bar. inject() with a null default: a mount with no router (a test, a page notice stack) simply has no Pocket.
 const route = inject(routeLocationKey, null)
 const inPocket = computed(() => route?.meta?.shell === 'pocket')
-// A thread has a composer above the tab bar: the thread publishes where its top is, and the stack keeps clear of it (useNoticeFloor).
-const stackStyle = computed(() => (inPocket.value && noticeFloor.value > 0 ? { '--nsys-floor': `${noticeFloor.value}px` } : undefined))
+// A thread has a composer at the bottom: the thread publishes where its top is, and the stack keeps clear of it (useNoticeFloor),
+// in Pocket and on the desk alike (91-CO: the desk's notes stand at the bottom right, where the Send button is).
+const stackStyle = computed(() => (noticeFloor.value > 0 ? { '--nsys-floor': `${noticeFloor.value}px` } : undefined))
 
 // Types
 export interface Notification {
@@ -58,15 +59,16 @@ function addNotification(notification: Omit<Notification, 'id'>) {
   }
   while (notifications.value.length >= MAX_VISIBLE) {
     const oldest = notifications.value.findIndex((n) => !n.persistent)
-    if (oldest < 0) break
-    notifications.value.splice(oldest, 1)
+    notifications.value.splice(Math.max(0, oldest), 1)     // all of them stay until closed: the oldest makes room
   }
   const id = `notification-${Date.now()}-${notificationCounter.value++}`
   const newNotification: Notification = {
     id,
     duration: 5000,
     persistent: false,
-    ...notification
+    ...notification,
+    // 91-CO: an error stays until it is closed; everything else goes on its own after its time
+    ...(notification.type === 'error' ? { persistent: true } : {}),
   }
   
   notifications.value.push(newNotification)
@@ -94,11 +96,10 @@ function clearAll() {
   notifications.value = []
 }
 
-// Notification type configs
+// Notification type configs. The box's ground is not here: see .nsys-note in the style.
 const typeConfig = {
   success: {
     icon: '✓',
-    bgColor: 'bg-green-50 dark:bg-green-900/20',
     borderColor: 'border-green-200 dark:border-green-800',
     iconBgColor: 'bg-green-100 dark:bg-green-900/40',
     iconColor: 'text-green-600 dark:text-green-400',
@@ -107,7 +108,6 @@ const typeConfig = {
   },
   error: {
     icon: '✕',
-    bgColor: 'bg-red-50 dark:bg-red-900/20',
     borderColor: 'border-red-200 dark:border-red-800',
     iconBgColor: 'bg-red-100 dark:bg-red-900/40',
     iconColor: 'text-red-600 dark:text-red-400',
@@ -116,7 +116,6 @@ const typeConfig = {
   },
   warning: {
     icon: '!',
-    bgColor: 'bg-yellow-50 dark:bg-yellow-900/20',
     borderColor: 'border-yellow-200 dark:border-yellow-800',
     iconBgColor: 'bg-yellow-100 dark:bg-yellow-900/40',
     iconColor: 'text-yellow-600 dark:text-yellow-400',
@@ -125,7 +124,6 @@ const typeConfig = {
   },
   info: {
     icon: 'i',
-    bgColor: 'bg-blue-50 dark:bg-blue-900/20',
     borderColor: 'border-blue-200 dark:border-blue-800',
     iconBgColor: 'bg-blue-100 dark:bg-blue-900/40',
     iconColor: 'text-blue-600 dark:text-blue-400',
@@ -155,7 +153,7 @@ defineExpose({
   <!-- §LEDGERGATE (V0601): the stack is drawn above every page, panel and dialog (.nsys-stack below). At z-50 the beta
        banner (9999) lay over a notice's title on every page that shows it, and every overlay above 50 hid a notice
        raised from inside it; found by journal 51's photo drill, where "Ledger busy" sat under the banner. -->
-  <div class="nsys-stack fixed top-4 right-4 pointer-events-none" :class="{ 'nsys-stack--pocket': inPocket, 'nsys-stack--sheet': inPocket && sheetOpen }" :style="stackStyle" data-testid="nsys-stack">
+  <div class="nsys-stack fixed right-4 pointer-events-none" :class="{ 'nsys-stack--desk': !inPocket, 'nsys-stack--pocket': inPocket, 'nsys-stack--sheet': inPocket && sheetOpen }" :style="stackStyle" data-testid="nsys-stack">
     <!-- A live region that exists before any toast does, so a screen reader announces each one as it arrives
          (an error is role="alert" and is announced at once). -->
     <TransitionGroup
@@ -175,8 +173,8 @@ defineExpose({
       >
         <div
           :class="[
-            'max-w-sm w-full shadow-lg rounded-lg border',
-            typeConfig[notification.type].bgColor,
+            'nsys-note max-w-sm w-full shadow-lg rounded-lg border',
+            `nsys-note--${notification.type}`,
             typeConfig[notification.type].borderColor
           ]"
         >
@@ -254,9 +252,19 @@ defineExpose({
 </template>
 
 <style scoped>
+/* 91-CO: a note lies over the thread and an error stays until it is closed, so its ground is opaque and nothing reads
+   through it: a pale colour in light, in dark the page's raised colour with the kind's tint on it. Its own rules and no
+   bg- class: the theme redraws several of those see-through. */
+.nsys-note--success { background-color: #f0fdf4; --nsys-tint: rgba(0, 255, 136, 0.08); }
+.nsys-note--error { background-color: #fef2f2; --nsys-tint: rgba(255, 51, 102, 0.08); }
+.nsys-note--warning { background-color: #fefce8; --nsys-tint: rgba(255, 149, 0, 0.08); }
+.nsys-note--info { background-color: #eff6ff; --nsys-tint: rgba(var(--nc-primary-rgb, 0, 210, 210), 0.08); }
+.dark .nsys-note { background-color: var(--nc-elevated, #181f2e); background-image: linear-gradient(var(--nsys-tint), var(--nsys-tint)); }
 /* above the beta banner (App.vue, 9999), every modal overlay (up to 99999) and the guided tour (99990), like Frame
    Management's own page notices (100050); below the skip link (100100) and the stale-code bar, which outrank a notice */
 .nsys-stack { z-index: 100050; }
+/* 91-CO: on the desk the notes stand at the bottom right, above the box where a thread has one */
+.nsys-stack--desk { bottom: max(1rem, calc(var(--nsys-floor, 0px) + .5rem)); max-height: calc(100vh - var(--nsys-floor, 0px) - 2rem); }
 /* 84-PS B11: Pocket's notes sit above its tab bar (about 4.2rem tall plus the safe area), the width of the screen less a margin, never over the header;
    in a thread, above the composer too (--nsys-floor: the composer's top, measured from the bottom of the screen, published by the thread) */
 .nsys-stack--pocket { top: auto; right: 12px; bottom: max(calc(4.75rem + env(safe-area-inset-bottom, 0px)), calc(var(--nsys-floor, 0px) + 0.5rem)); left: 12px; }

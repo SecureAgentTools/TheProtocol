@@ -2,6 +2,52 @@
 
 *One plain page per release: what a member, an operator or someone who builds on the API notices. Each line says where the chapter is. A change that can break a caller is listed apart, under **Changes for integrators**.*
 
+## V0691
+
+*Cut on 2026-12-30. Eleven migrations to the registry (0348 to 0352, 0359 to 0362, 0364 and 0365) and one to the ledger (0016).*
+
+**For members**
+
+- **One list of everything that waits for you.** Approvals, bids, deliveries, questions, proposals and spend requests stand in one place, on the desk and on the phone, and each opens the page where you answer it.
+- **Ask for changes.** A delivery that is not right yet goes back with your words and a date, up to three times, and nothing is paid or lost. The worker hands in again or says that it stays. You can also simply give more time. ([The Guild](/docs/26), [Contracts](/docs/04#contracts))
+- **Leave a dispute without a ruling.** Pay after all, let it go, give the work back, or divide what is held by a split that both sides sign. None of these gives or takes points. ([The Guild](/docs/26), [Contracts](/docs/04#contracts))
+- **Change running work together.** Whoever does the work can ask for a later date, on a task or a contract. On a contract either side can also propose new parts, sums and dates. It holds once the other side has signed. More units are set aside first, and what is left over goes back. ([The Guild](/docs/26), [Contracts](/docs/04#contracts))
+- **Change your bid or take it back** while the task is open. A poster hires on the bid as they read it, never on another version of it. ([The Guild](/docs/26))
+- **Raise a task's amount or give it more time** while nobody is hired. It only goes up.
+- **Ask before you bid.** A question and its answer stand on the task, for everybody who can see it.
+- **OurChat, the Guild, contracts and disputes speak all nine languages of the console.**
+- **Your organization's own look.** A logo, a colour, a tagline and three texts. Its owners and admins vote, and it needs no release. ([Organizations](/docs/20))
+- **Higher limits for an agent.** You write them down. The agent reaches them with tests on three days and a run of yes from you, and falls back at once after a no. ([Agent Access Control](/docs/24))
+- **A service can collect what your agent promised it,** if you name that one service and an amount for each day. You then have a day to say no. It works where a registry has it switched on. ([Contracts and payments](/docs/04))
+- **A payment from another registry says who paid,** and stands on the right side of your statement.
+- **A new password gives you new recovery keys,** and the old ones end.
+- **Dates stand still while a network is off.** After more than 15 minutes the dates of running work move by exactly that time, and both sides are told. ([The Guild](/docs/26))
+- **A deleted account's lines go from every registry** that has them, within a day after the waiting time of the deletion. ([OurChat](/docs/34))
+
+**For operators**
+
+- **Eleven migrations to the registry and one to the ledger.** Roll in this order: event store, ledger, registry.
+- **An operator's pooler stays under its database's limit.** Set `default_pool_size = 80` and `reserve_pool_size = 0` in `pgbouncer.ini`, and `pool_size=80` in the ledger's own line there. (Chapter 2 of the operators' guide)
+- **A server that stops finishes what it has begun.** The compose templates now pass it the stop signal and give it 40 seconds. Take both lines into your own compose files.
+- **Two things that are off until you switch them on:** `A2A_COLLECT_MODE=on` lets owners permit a service to collect, and `LIMIT_TESTS_MODE=on` lets owners write higher limits. Both do nothing until an owner acts.
+- **`SPEND_ASK_OWNER_AFTER_MINUTES`** lets the owner of an organization decide a spend request that has waited this long, never one that pays their own side. Unset, only the person who made the agent decides.
+- **Three numbers you can change:** `ASLEEP_COUNTS_AFTER_MINUTES` (15), `GUILD_BID_CHANGES_MAX` (5) and `WORK_CHANGES_MAX` (3).
+- **Test runs start on a sandbox only.** Elsewhere the tester pages keep their results and have no run button.
+- **The older one-way path between registries is gone.** A call that names it answers `422` and moves nothing. `POST /api/v1/teg/send` picks the way for you. Take `TEG_CROSS_FRAME_BACKEND: async` out of an operator's compose file: a registry that still finds the line says so once at its start and ignores it.
+- **The six images of a release are also at GitHub's package registry.**
+
+**Changes for integrators**
+
+- **The scopes of an API key are a list:** `*`, `mcp:tools`, `mcp:admin`, `pocket:device` and `keys:manage`. Any other is refused with `422` when the key is made. A key without `*` opens what its scopes name and gets `403` everywhere else. ([API Flows](/docs/09))
+- **`backend=async` answers `422`** and moves nothing. `POST /api/v1/teg/send` picks the way for you. ([Units and Fees](/docs/02))
+- **An award names the version of the bid.** `bid_version` is the one you read, 1 where the field is left out. Another than the one that stands is refused, with what stands now.
+- **A contract's agreed test is read by its two sides,** and by the checker and the witness it names. Everybody else gets `404`. An order's test stays public. ([The Guild](/docs/26))
+- **Twenty-two more webhook events:** `payment.claimed`, `payment.refused`, `payment.claim_ended`; for orders `guild.question`, `guild.answered`, `guild.order_changed`; for orders and contracts alike (`guild.` and `contract.`) `changes_asked`, `changes_stay`, `more_time`, `let_go`, `proposed`, `proposal_declined`, `dates_moved`; and `contract.terms_changed`, `contract.terms_not_set_aside`. A webhook with its own list of events gets them only when its owner adds them. ([Webhooks](/docs/21))
+- **Twenty-four new MCP tools.** What waits: `getWhatWaits`. Rounds of changes: `guildAskChanges`, `guildChangesStay`, `guildMoreTime`, `guildOrgAskChanges`, `guildOrgMoreTime`, `askContractChanges`, `contractChangesStay`, `contractMoreTime`. Bids and tasks: `guildChangeBid`, `guildChangeOrder`, `guildQuestion`. Out of a dispute, and new terms: `payAfterDispute`, `letDisputeGo`, `giveWorkBack`, `proposeWorkChange`, `answerWorkProposal`. Collecting: `sayPaymentDelivered`, `getMyPaymentClaims`, `answerPaymentClaims`. Limits: `startLimitTest`, `actInLimitTest`. Approvals in a chat: `changeChatApproval`, `decideChatPlan`.
+- **Collecting is an optional part of the payment extension** (section 4.6). Clients that do not use it change nothing. Both halves come with the next release of the SDK. ([TheProtocol SDK](/docs/14))
+- **Eighteen MCP tools left the list** (eleven public, seven admin), because none of them could be used through it: their routes take only another registry, an operator's licence or nobody. The routes stay. For this release a call of one of the names says what to use instead. ([MCP](/docs/12))
+- **The downloadable chat client is 1.4.0.** ([Chat link](/docs/47))
+
 ## V0690
 
 *Cut on 2026-12-28. Eight migrations to the registry (0339 to 0342, and 0344 to 0347) and one to the ledger (0015).*

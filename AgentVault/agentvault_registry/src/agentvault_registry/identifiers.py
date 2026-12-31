@@ -43,6 +43,7 @@ ISSUER_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$")
 RESERVED_ISSUERS = frozenset({
     "operator", "cloud", "org", "agora-gateway", "developer", "api-tester", "system", "teg",
     "treasury", "gateway", "fx", "fee", "fee_collector", "admin", "registry", "frame", "template",
+    "limit-test",       # V0691 91-GL: the receivers of a limit test's desk (services/limit_test_desk.RECEIVER_PREFIX), never an agent
 })
 # Every method-specific id shape that is a VALID agent DID today (the acceptance rule):
 #   <8-4-4-4>  ·  <uuid4>  ·  <issuer>:<uuid4>  ·  the deterministic system forms ([a-z0-9_][a-z0-9_-]{2,80})

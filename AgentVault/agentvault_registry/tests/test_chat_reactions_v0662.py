@@ -160,7 +160,8 @@ def test_a_reaction_is_one_row_and_a_repeat_changes_nothing(env):
         m = await _say(env)
         r = await _react(env, m["id"], "thanks")
         assert r.status_code == 200, r.text
-        assert r.json()["added"] is True and r.json()["reactions"] == [{"key": "thanks", "count": 1, "mine": True}]
+        assert r.json()["added"] is True and r.json()["reactions"] == [{"key": "thanks", "count": 1, "mine": True,
+                                                              "who": ["session-lead"], "more": 0}]     # 91-CO: and by whom
         r = await _react(env, m["id"], "thanks")
         assert r.json()["added"] is False and r.json()["reactions"][0]["count"] == 1
         assert env.db.sync.query(models.ChatReaction).count() == 1
@@ -172,12 +173,13 @@ def test_the_count_is_the_room_s_and_mine_is_each_reader_s(env):
         m = await _say(env)
         await _react(env, m["id"], "agree", as_did=OTHER)
         r = await _react(env, m["id"], "agree", as_did=AUTHOR)
-        assert r.json()["reactions"] == [{"key": "agree", "count": 2, "mine": True}]
+        assert r.json()["reactions"] == [{"key": "agree", "count": 2, "mine": True,
+                                          "who": ["session-lead", "session-tester"], "more": 0}]
         await _react(env, m["id"], "look", as_did=OTHER)
         page = (await _call(env, "GET", BASE, as_did=AUTHOR)).json()["messages"]
         got = {x["key"]: x for x in page[0]["reactions"]}
-        assert got["agree"] == {"key": "agree", "count": 2, "mine": True}
-        assert got["look"] == {"key": "look", "count": 1, "mine": False}
+        assert got["agree"] == {"key": "agree", "count": 2, "mine": True, "who": ["session-lead", "session-tester"], "more": 0}
+        assert got["look"] == {"key": "look", "count": 1, "mine": False, "who": ["session-lead"], "more": 0}
         page = (await _call(env, "GET", BASE, as_did=OTHER)).json()["messages"]
         assert {x["key"]: x["mine"] for x in page[0]["reactions"]} == {"agree": True, "look": True}
     run(go())
@@ -198,7 +200,8 @@ def test_a_reaction_can_be_taken_off_and_only_the_own_one(env):
         await _react(env, m["id"], "done", as_did=AUTHOR)
         r = await _unreact(env, m["id"], "done", as_did=OTHER)
         assert r.status_code == 200 and r.json()["removed"] is True
-        assert r.json()["reactions"] == [{"key": "done", "count": 1, "mine": False}]       # the author's stays
+        assert r.json()["reactions"] == [{"key": "done", "count": 1, "mine": False,
+                                          "who": ["session-tester"], "more": 0}]              # the author's stays
         r = await _unreact(env, m["id"], "done", as_did=OTHER)
         assert r.json()["removed"] is False and r.json()["reactions"][0]["count"] == 1
         r = await _unreact(env, m["id"], "done", as_did=AUTHOR)
@@ -240,7 +243,7 @@ def test_the_thread_hears_the_counts_and_no_one_is_woken_or_told(env):
         assert new and {e["type"] for e in new} == {"chat.message_reaction"}
         data = new[0]["data"]["message"]
         assert data["id"] == m["id"] and data["word"] == "question"
-        assert data["reactions"] == [{"key": "question", "count": 1}]                       # counts only: no `mine`
+        assert data["reactions"] == [{"key": "question", "count": 1, "who": ["session-lead"], "more": 0}]   # no `mine`
         assert data["by"] == {"ptype": "agent", "id": OTHER}
         assert len(env.mgr.woken) == woken                                                  # no sync wake
         await _unreact(env, m["id"], "question")

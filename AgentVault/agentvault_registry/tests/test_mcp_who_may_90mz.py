@@ -155,7 +155,8 @@ def test_a_row_must_name_a_function_that_names_the_tool(tmp_path):
 
 # ---- a row holds its refusal to a named set of statuses (90-MZ: the walk by hand, made a test)
 
-WHO_SETS = frozenset({"MAY_NOT", "MAY_NOT_OR_HIDDEN", "NOT_THE_SIGNER", "NOT_THE_INVITEE"})     # earned_ad_writes_own
+WHO_SETS = frozenset({"MAY_NOT", "MAY_NOT_OR_HIDDEN", "NOT_THE_SIGNER", "NOT_THE_INVITEE",      # earned_ad_writes_own
+                      "OWN_SUBMISSION", "NOT_IN_THE_ROOM"})
 
 
 def _names_a_set(fn) -> bool:
@@ -278,16 +279,18 @@ _HOLDER_ROW = re.compile(r"\b([a-z][a-z0-9_]*)\.(_?[a-z][A-Za-z0-9_]*)\b")
 _HELD = re.compile(r"\bholds (that|it)\b")
 
 
+def missing_test_files(text: str) -> list:
+    """91-MT: every tests/<file>.py a text names exists (a NOT_JUDGED reason's holder, or the holder a row of ROWS names for
+    the case it does not ask live)."""
+    return [f"no file tests/{name}" for name in _HOLDER_TEST.findall(text) if not (HERE / name).is_file()]
+
+
 def holder_problems(reason: str) -> list:
     """What a NOT_JUDGED reason names as its holder and does not exist: tests/<file>.py, or <module>.<function> of a module
     among the rows (other dotted words, such as a route's file name, are not holders). A reason that says "holds that" or
     "holds it" names at least one holder that exists ("its agent holds the permission" is another sense)."""
-    problems, found = [], 0
-    for name in _HOLDER_TEST.findall(reason):
-        if (HERE / name).is_file():
-            found += 1
-        else:
-            problems.append(f"no file tests/{name}")
+    problems = missing_test_files(reason)
+    found = len(_HOLDER_TEST.findall(reason)) - len(problems)
     for module, fn in _HOLDER_ROW.findall(reason):
         path = next((d / f"{module}.py" for d in ROW_DIRS if (d / f"{module}.py").is_file()), None)
         if path is None:
@@ -303,7 +306,16 @@ def holder_problems(reason: str) -> list:
 
 def test_a_reason_held_elsewhere_names_a_holder_that_exists():
     bad = {tool: p for tool, reason in WM.NOT_JUDGED.items() if (p := holder_problems(reason))}
+    bad.update({f"ROWS {tool}": p for tool, text in WM.ROWS.items() if (p := missing_test_files(text))})
     assert not bad, bad
+
+
+@pytest.mark.parametrize("text,ok", [
+    ("earned_refusal_slice2.py: _other_acts: ...; an organization's run: tests/test_org_workflows_v0677.py", True),
+    ("earned_refusal_slice2.py: _other_acts: ...; an organization's run: tests/test_org_workflows_v0676.py", False),
+])
+def test_a_row_names_only_test_files_that_exist(text, ok):
+    assert (missing_test_files(text) == []) is ok, missing_test_files(text)
 
 
 @pytest.mark.parametrize("reason,ok", [
@@ -406,3 +418,54 @@ def test_the_list_is_the_census_both_ways(survey):
                      f"{', '.join(new)}")
     assert not gone, f"{len(gone)} writer(s) got their row: take them off {CENSUS.name}: {', '.join(gone)}"
     assert census == sorted(census)
+
+
+# ---- 91-MT group 6: the same person with a weaker credential, where the act is done signed in only
+
+# the doors' MCP tools by name (the order's note, group 6: 8 of the 40 doors), and the three room tools whose own words
+# answer a key at the routes' signed-in-only dependency (mcp/tools_agent._chat_request, signed_in_only)
+WEAKER_NAMED = {"decideChatApproval", "placeFundsHold", "renewFundsHold", "releaseFundsHold", "escalateFundsHold",
+                "grantSupportReview", "revokeSupportReview", "updateOrganization"}
+WEAKER_KEY_WORDED = {"actInChatRoom", "chatRoomLinks", "changeChatMessage"}
+_NO_ROW = re.compile(r"\Ano (live )?row: ")
+
+
+def weaker_problems(text: str) -> list:
+    """A WEAKER entry names a row that exists (<module>.<function> among the rows), or says it has none and why; every
+    holder it names exists."""
+    problems = holder_problems(text)
+    rows = [(m, f) for m, f in _HOLDER_ROW.findall(text) if any((d / f"{m}.py").is_file() for d in ROW_DIRS)]
+    if not rows and not _NO_ROW.match(text):
+        problems.append("names no row and does not say why it has none")
+    return problems
+
+
+def test_91mt_every_tool_at_a_weaker_credentials_door_has_a_row_or_a_reason():
+    from agentvault_registry.mcp import server, server_admin
+    assert WM.WEAKER_DOORS == 40
+    assert set(WM.WEAKER) == WEAKER_NAMED | WEAKER_KEY_WORDED, set(WM.WEAKER) ^ (WEAKER_NAMED | WEAKER_KEY_WORDED)
+    known = set(server.TOOL_DISPATCH) | set(server_admin.ADMIN_TOOL_DISPATCH)
+    assert not [t for t in WM.WEAKER if f"theprotocol_{t}" not in known]
+    bad = {tool: p for tool, text in WM.WEAKER.items() if (p := weaker_problems(text))}
+    assert not bad, bad
+
+
+@pytest.mark.parametrize("text,ok", [
+    ("earned_ad_chat_tools._sent_with: the run's own key decides; it reads pending", True),
+    ("earned_ad_chat_tools._sent_whit: the run's own key decides; it reads pending", False),
+    ("no row: the MCP layer refuses an agent's token first", True),
+    ("no live row: tests/test_funds_hold_v0683_db.py holds it", True),
+    ("no live row: tests/test_funds_hold_v0699_db.py holds it", False),
+    ("the key is refused somewhere", False),
+])
+def test_91mt_the_weaker_check_tells_a_row_or_a_reason_from_neither(text, ok):
+    assert (weaker_problems(text) == []) is ok, weaker_problems(text)
+
+
+def test_91mt_the_room_key_legs_hold_the_words_the_tools_say():
+    from agentvault_registry.api_tests.federation_suite.tests import test_room_doors_v0690_federation as doors
+    from agentvault_registry.mcp import tools_agent as ta
+    assert doors.KEY_CANNOT and doors.KEY_CANNOT in ta.KEY_CANNOT
+    src = Path(ta.__file__).read_text(encoding="utf-8")
+    for op in sorted(WEAKER_KEY_WORDED):
+        assert re.search(rf'op_name="{op}", signed_in_only=True', src), f"{op} no longer words a key's refusal itself"

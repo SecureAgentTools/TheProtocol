@@ -59,6 +59,30 @@ PARTNER_BRANCHES: Dict[Route, Tuple[Tuple[str, ...], str]] = {
     ("POST", "/api/v1/federation/guild/orders/{oid}/submit"): (
         ("services.guild_cross_root:speaks_for",),
         "the worker is of the caller's own trust domain and is the worker the order was awarded to"),
+    ("POST", "/api/v1/federation/guild/orders/{oid}/changes/stays"): (
+        ("services.guild_cross_root:speaks_for",),
+        "the worker is of the caller's own trust domain and is the worker the order was awarded to"),
+    ("POST", "/api/v1/federation/guild/orders/{oid}/give-back"): (
+        ("services.guild_cross_root:speaks_for",),
+        "the worker is of the caller's own trust domain and is the worker the order was awarded to"),
+    ("POST", "/api/v1/federation/guild/orders/{oid}/dispute/let-go"): (
+        ("services.guild_cross_root:speaks_for",),
+        "the worker is of the caller's own trust domain and is the worker the order was awarded to"),
+    ("GET", "/api/v1/federation/guild/orders/{oid}"): (
+        ("services.guild_cross_root:speaks_for",),
+        "what only the two sides read is added for an awarded worker of the caller's own trust domain alone"),
+    ("POST", "/api/v1/federation/guild/orders/{oid}/proposals"): (
+        ("services.guild_cross_root:speaks_for",),
+        "the worker is of the caller's own trust domain and is the worker the order was awarded to"),
+    ("POST", "/api/v1/federation/guild/orders/{oid}/proposals/{n}/sign"): (
+        ("services.guild_cross_root:speaks_for",),
+        "the worker is of the caller's own trust domain and is the worker the order was awarded to"),
+    ("POST", "/api/v1/federation/guild/orders/{oid}/proposals/{n}/decline"): (
+        ("services.guild_cross_root:speaks_for",),
+        "the worker is of the caller's own trust domain and is the worker the order was awarded to"),
+    ("POST", "/api/v1/federation/guild/orders/{oid}/proposals/{n}/take-back"): (
+        ("services.guild_cross_root:speaks_for",),
+        "the worker is of the caller's own trust domain and is the worker the order was awarded to"),
     ("POST", "/api/v1/federation/guild/work-credential"): (
         ("services.guild_cross_root:speaks_for",),
         "the poster is of the caller's own trust domain, and the host's address is the one this registry holds for the caller, never the request's"),
@@ -86,6 +110,8 @@ EXEMPT: Dict[Route, str] = {
         "this registry's own policy state, answered by the caller's own frame check (is_parent_frame_caller)",
     ('GET', '/api/v1/federation/licence/mine'):
         'an operator reads its own licence state; the identity is the only input',
+    ('GET', '/api/v1/federation/licence/refused'):
+        'an operator reads which registries its network refuses; names no agent',
     ('GET', '/api/v1/federation/fx/ledger'):
         "reads whether this frame's ledger can record a movement now; names no agent",
     ('GET', '/api/v1/teg/fx/ledger'):
@@ -96,8 +122,6 @@ EXEMPT: Dict[Route, str] = {
         'reads the open ballots this registry hosts; names no agent',
     ('GET', '/api/v1/federation/guild/board'):
         'reads the open board (scoped by the partner rule of 87-TG); names no agent of the caller',
-    ('GET', '/api/v1/federation/guild/orders/{oid}'):
-        "reads one open order of this registry's Guild by its id; scoping is the Guild's own read rule",
     ('GET', '/api/v1/federation/guild/credential-pubkey'):
         "this registry's public key for work credentials; public by purpose",
     ('GET', '/api/v1/federation/contract-courier'):

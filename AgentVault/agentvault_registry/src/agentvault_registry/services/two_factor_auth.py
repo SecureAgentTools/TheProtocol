@@ -310,7 +310,7 @@ class TwoFactorAuthService:
     # emitted. Both now speak the same signed JWT and use the real secret (API_KEY_SECRET, the
     # same one security.py binds as SECRET_KEY — imported from config to avoid a circular import).
     @staticmethod
-    def generate_partial_token(developer_id: int, expires_in_minutes: int = 5) -> str:
+    def generate_partial_token(developer_id: int, expires_in_minutes: int = 5, *, token_version: Optional[int] = None) -> str:
         """
         Generate a signed partial authentication token for 2FA flow.
         Uses proper JWT with HMAC signature — not forgeable.
@@ -321,12 +321,14 @@ class TwoFactorAuthService:
         payload = {
             "sub": str(developer_id),
             "purpose": "partial_2fa",
-            "exp": int(time.time()) + (expires_in_minutes * 60)
+            "exp": int(time.time()) + (expires_in_minutes * 60),
+            # V0691 90-KY: the account's session number at the password step: a sign-in that began before a new password ends
+            **({} if token_version is None else {"tv": int(token_version)}),
         }
         return pyjwt.encode(payload, settings.API_KEY_SECRET, algorithm="HS256")
 
     @staticmethod
-    def verify_partial_token(token: str) -> Optional[int]:
+    def verify_partial_token(token: str) -> Optional[Tuple[int, int]]:
         """
         Verify and decode partial authentication token
 
@@ -334,7 +336,7 @@ class TwoFactorAuthService:
             token: Partial token to verify
 
         Returns:
-            Developer ID if valid, None otherwise
+            (developer ID, the session number it was issued at) if valid, None otherwise
         """
         try:
             import jwt as pyjwt
@@ -344,8 +346,8 @@ class TwoFactorAuthService:
             payload = pyjwt.decode(token, settings.API_KEY_SECRET, algorithms=["HS256"])
             if payload.get("purpose") != "partial_2fa":
                 return None
-            sub = payload.get("sub")
-            return int(sub) if sub is not None else None
+            sub, number = payload.get("sub"), payload.get("tv")
+            return (int(sub), int(number)) if sub is not None and number is not None else None
         except Exception:
             return None
 

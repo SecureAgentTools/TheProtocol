@@ -16,7 +16,7 @@ import { test, expect } from '../support/fixtures'
 import { NotMeasuredHere } from '../support/steps'
 import { createAgentApi, ledger, registerDeveloper, seedSession, type Developer } from '../support/accounts'
 import { PREFIX, uniqueName } from '../support/env'
-import { openRoute, settle } from '../support/ui'
+import { closeNotices, openRoute, settle } from '../support/ui'
 import { sideScroll } from '../support/pages'
 import { expectReachable } from '../support/hygiene'
 import type { Api } from '../support/fixtures'
@@ -151,6 +151,9 @@ test('organization_dashboard_deep', async ({ page, context, steps, api, a11y, ca
       // ... and the console's own log of it (organizationService.updateOrganization logs every failure it rethrows)
       capture.allowConsole(/^Update organization error: AxiosError: Request failed with status code 422\b/,
         "the console's own log of the website refusal this step asks for")
+      // ... and the view's own (V0691: the store has raised the one notice, the view only logs what it caught)
+      capture.allowConsole(/^Failed to save organization settings: AxiosError: Request failed with status code 422\b/,
+        "the view's own log of the website refusal this step asks for")
       const body = page.locator('.tab-body').filter({ has: page.locator('.settings-section-title') })
       const webBox = body.locator('input.form-input[type="url"]').first()
       const before = String((await get(''))?.website ?? '')
@@ -161,6 +164,7 @@ test('organization_dashboard_deep', async ({ page, context, steps, api, a11y, ca
       if (after !== before) saved = { website: before }
       expect(after, 'the registry kept the website it had').toBe(before)
       await webBox.fill(before)
+      await closeNotices(page)   // the refusal's own notices stay (V0691) and lie over the tab row the next steps press
       return 'refused: the website is unchanged'
     })
 

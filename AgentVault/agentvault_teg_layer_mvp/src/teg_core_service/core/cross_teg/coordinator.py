@@ -24,6 +24,7 @@ from .messages import (
 )
 from ...database.models import CrossTEGTransfer, CrossTEGTransferStatus
 from . import partner_rule as _partner_rule
+from .client import unanswered
 from .protocol import CrossTEGTransferProtocol, TransferState
 from .coordination_store import (BOTH_COMMITTED, CREDITED, DECIDED, GIVEN_BACK, NEVER, RETURNED, CoordinationStore, DebitHeld,
                                  DebitShort)
@@ -256,7 +257,13 @@ class DistributedTransactionCoordinator:
             # Remote prepare (notify target TEG)
             remote_prepared = await self._prepare_remote(request)
             if not remote_prepared:
+                silent = bool((self.active_coordinations.get(coordination_id) or {}).get("remote_unanswered"))   # read before the abort clears it
                 await self._abort_coordination(coordination_id, "Remote prepare failed")
+                if silent:
+                    # 91-QR: the same clean abort, and the sentence says that nobody answered: a sender that waits tries again
+                    return self._create_failure_response(
+                        request, "Target TEG rejected transfer (no answer from the target ledger)", "REMOTE_PREPARE_FAILED"
+                    )
                 return self._create_failure_response(
                     request, "Target TEG rejected transfer", "REMOTE_PREPARE_FAILED"
                 )
@@ -412,6 +419,8 @@ class DistributedTransactionCoordinator:
 
         except Exception as e:
             logger.error(f"Remote prepare failed for TEG {request.target_teg_id}: {str(e)}")
+            if unanswered(e):
+                self.active_coordinations.get(request.transfer_id, {})["remote_unanswered"] = True
             return False
     
     async def _replayed(self, request) -> CrossTEGTransferResponse:
@@ -816,10 +825,6 @@ class DistributedTransactionCoordinator:
             )
         else:
             logger.debug(f"Status update for unknown/completed transfer {transfer_id}")
-    
-    async def get_coordination_status(self, coordination_id: str) -> Optional[Dict]:
-        """Get the current status of a coordination."""
-        return self.active_coordinations.get(coordination_id)
     
     async def sweep_expired_coordinations(
         self,

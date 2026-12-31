@@ -82,7 +82,7 @@ def _quote_with(monkeypatch, home):
     async def _ccy(_db, target_peer=None):
         return "SBXB"
 
-    async def _base(teg_id, registry_id):
+    async def _base(teg_id, registry_id, **_):
         return f"https://{teg_id}:8443"
 
     read = []

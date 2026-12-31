@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import fx from '../physical/__fixtures__/physicalProfile.json'
 
 /**
@@ -23,7 +23,6 @@ import { _resetExtensionReads } from '@/services/api/physical'
 
 const cfg = (rc as any).__cfg
 const get = apiClient.get as any
-enableAutoUnmount(afterEach)
 
 /** The fixture's read (one backend, rack-1), with the backends and the check a case needs. */
 function readWith(backends: number, problems: number | null) {

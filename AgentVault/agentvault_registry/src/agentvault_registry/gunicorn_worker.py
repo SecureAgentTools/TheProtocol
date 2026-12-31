@@ -44,15 +44,35 @@ address. Set it to `*` to restore the old (forgeable) behaviour.
 
 (uvicorn.workers.UvicornWorker is deprecated + gunicorn-coupled; we use the
 standalone `uvicorn-worker` package -> uvicorn_worker.UvicornWorker.)
+
+THE STOP (DESIGN_90TA, order gwo_ecb6e5f5e1f0452b315e3ac4). gunicorn tells a worker to stop with SIGTERM, and the
+handler on it is uvicorn's own Server.handle_exit (never the worker's), so the stop mark is set in the server's
+shutdown(): the one place every way out passes through. Then uvicorn waits for the requests under way. Without a
+limit, one endless request keeps it waiting until gunicorn kills the worker and the app's ending never runs; with
+timeout_graceful_shutdown it cancels what still runs after GRACEFUL_REQUEST_S and runs the ending. The ending has 8 s
+(ending.py), gunicorn allows 30 and the container's stop_grace_period 40.
 """
 import os
+import sys
 
+from gunicorn.arbiter import Arbiter
+from uvicorn import Server
 from uvicorn_worker import UvicornWorker
+
+from agentvault_registry import stopping
+
+GRACEFUL_REQUEST_S = 20
 
 # Loopback + RFC1918. Comma-separated; CIDR is supported by uvicorn's _TrustedHosts.
 DEFAULT_FORWARDED_ALLOW_IPS = "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
 
 FORWARDED_ALLOW_IPS = os.getenv("FORWARDED_ALLOW_IPS", "").strip() or DEFAULT_FORWARDED_ALLOW_IPS
+
+
+class RegistryServer(Server):
+    async def shutdown(self, sockets=None):
+        stopping.set_stopping()          # first: the endless streams end and the long waits answer before uvicorn waits
+        await super().shutdown(sockets=sockets)
 
 
 class RegistryWorker(UvicornWorker):
@@ -61,4 +81,14 @@ class RegistryWorker(UvicornWorker):
         "http": "auto",
         "proxy_headers": True,
         "forwarded_allow_ips": FORWARDED_ALLOW_IPS,
+        "timeout_graceful_shutdown": GRACEFUL_REQUEST_S,
     }
+
+    async def _serve(self) -> None:
+        # uvicorn_worker.UvicornWorker._serve with RegistryServer for Server: tests/test_clean_stop_90ta.py compares them
+        self.config.app = self.wsgi
+        server = RegistryServer(config=self.config)
+        self._install_sigquit_handler()
+        await server.serve(sockets=self.sockets)
+        if not server.started:
+            sys.exit(Arbiter.WORKER_BOOT_ERROR)

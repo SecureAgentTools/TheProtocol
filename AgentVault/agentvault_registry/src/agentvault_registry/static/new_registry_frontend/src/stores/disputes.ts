@@ -194,11 +194,11 @@ export const useDisputesStore = defineStore('disputes', {
 
     /** V0657 (a): the ruling (any of the three), the ruler's reason and, for a dispute about a Guild order, the worker's
      *  share of its escrow. The answer is re-read whole (names, the order's evidence, the outcome) when it can be. */
-    async updateRuling(disputeId: string, ruling: RulingValue, note: string, workerShare?: number | null) {
+    async updateRuling(disputeId: string, ruling: RulingValue, note: string, workerShare?: number | null, parts?: { goes_on?: boolean; until?: string }) {
       const uiStore = useUIStore()
       const resolution: 'resolved' | 'dismissed' = ruling === 'DISMISSED' ? 'dismissed' : 'resolved'
       try {
-        const result = await disputesApi.updateRuling(disputeId, ruling, note, workerShare)
+        const result = await disputesApi.updateRuling(disputeId, ruling, note, workerShare, ...(parts && Object.keys(parts).length ? [parts] : []))
         let dispute = result.dispute
         try { dispute = (await disputesApi.getDispute(disputeId)) || dispute } catch { /* the ruling's own answer stands */ }
         if (result.compensation) (dispute as any).compensation = result.compensation

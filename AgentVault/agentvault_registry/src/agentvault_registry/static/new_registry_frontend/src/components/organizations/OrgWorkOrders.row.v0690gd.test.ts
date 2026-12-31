@@ -66,7 +66,7 @@ describe('an open order of an organization', () => {
     await press(w, 'bss-choose-11')
     expect(h.org.awardOrgWorkOrder).toBeUndefined()
     await press(w, 'bss-give')
-    expect(h.org.awardOrgWorkOrder).toHaveBeenCalledWith('org-1', 'gwo_1', 11)
+    expect(h.org.awardOrgWorkOrder).toHaveBeenCalledWith('org-1', 'gwo_1', 11, 1)
     expect(h.org.agentSessionToken).not.toHaveBeenCalled()
   })
 
@@ -76,7 +76,7 @@ describe('an open order of an organization', () => {
     expect(id(w, 'bss-ask').text()).toContain('Harbor Clerk does it for Harbor House and pays it when you accept.')
     await press(w, 'bss-give')
     expect(h.org.agentSessionToken).toHaveBeenCalledWith(CLERK)
-    expect(h.org.awardAsAgent).toHaveBeenCalledWith('org-1', 'gwo_1', 12, 'clerk-tok')
+    expect(h.org.awardAsAgent).toHaveBeenCalledWith('org-1', 'gwo_1', 12, 1, 'clerk-tok')
     expect(h.org.awardOrgWorkOrder).toBeUndefined()
   })
 
@@ -196,5 +196,52 @@ describe('a delivery to an organization', () => {
     expect(id(w, 'owo-delivery').exists()).toBe(true)
     expect(id(w, 'owo-accept').exists()).toBe(false)
     expect(id(w, 'owo-reject').exists()).toBe(false)
+  })
+})
+
+describe('91-IN: an order a link named', () => {
+  async function listed(props: Record<string, any>, reads: any[][] = [[row('open')]]) {
+    let n = 0
+    h.org.listOrgWorkOrders = vi.fn(async () => ({ orders: reads[Math.min(n++, reads.length - 1)] }))
+    h.guild.detail = vi.fn().mockResolvedValue(read('open', {}, [localBid]))
+    const w = mount(OrgWorkOrders, { props: { orgId: 'org-1', canManage: true, ...props }, global: { stubs: { Icon: true, RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } } })
+    await flushPromises()
+    return w
+  }
+
+  it('is opened in its row and scrolled to, and the page is told it was taken', async () => {
+    const scrolled = vi.fn()
+    Element.prototype.scrollIntoView = scrolled
+    const w = await listed({ openOrder: 'gwo_1' })
+    expect(id(w, 'owo-spec').text()).toBe('Read the ledger and index it.')
+    expect(scrolled).toHaveBeenCalledTimes(1)
+    expect(w.emitted('order-opened')).toHaveLength(1)
+    expect(id(w, 'owo-not-listed').exists()).toBe(false)
+  })
+
+  it('is opened on a page that is already open, and again after its address was taken back', async () => {
+    const w = await listed({})
+    expect(id(w, 'owo-spec').exists()).toBe(false)
+    await w.setProps({ openOrder: 'gwo_1' }); await flushPromises()
+    expect(id(w, 'owo-spec').exists()).toBe(true)
+    await w.setProps({ openOrder: '' }); await press(w, 'owo-row-gwo_1')          // closed by hand
+    expect(id(w, 'owo-spec').exists()).toBe(false)
+    await w.setProps({ openOrder: 'gwo_1' }); await flushPromises()
+    expect(id(w, 'owo-spec').exists()).toBe(true)
+    expect(w.emitted('order-opened')).toHaveLength(2)
+  })
+
+  it('is read again with more rows when the first read does not hold it', async () => {
+    const w = await listed({ openOrder: 'gwo_1' }, [[], [row('open')]])
+    expect(h.org.listOrgWorkOrders.mock.calls.map((c: any[]) => c[1])).toEqual([undefined, 200])
+    expect(id(w, 'owo-spec').exists()).toBe(true)
+    expect(id(w, 'owo-not-listed').exists()).toBe(false)
+  })
+
+  it('that the organization does not have is said, with the door to its own page', async () => {
+    const w = await listed({ openOrder: 'gwo_9' })
+    expect(id(w, 'owo-not-listed').text()).toContain('not in this list')
+    expect(id(w, 'owo-not-listed').find('a').attributes('href')).toBe('/guild/orders/gwo_9')
+    expect(w.emitted('order-opened')).toHaveLength(1)
   })
 })

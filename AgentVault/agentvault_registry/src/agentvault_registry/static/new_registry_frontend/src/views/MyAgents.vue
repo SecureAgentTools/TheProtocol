@@ -485,6 +485,19 @@ function openFundingDoor() {
   showFundingModal.value = true
 }
 watch(() => route.query.fund, (v) => { if (String(v || '')) openFundingDoor() })
+
+// 91-PD: the payments door. A payment notice and the desk link here with ?payments=<the paying agent> (or =1, the acting one);
+// the address is taken, the page acts as that agent, and the payments panel opens.
+const paymentsOpen = ref(0)
+async function openPayments(who: string) {
+  router.replace({ name: 'my-agents', query: {} }).catch(() => {})
+  if (who.startsWith('did:') && authStore.activeAgent?.did !== who) {
+    await authStore.fetchAvailableAgents?.()
+    await authStore.switchAgent(who)
+  }
+  paymentsOpen.value++
+}
+watch(() => route.query.payments, (v) => { if (String(v || '')) void openPayments(String(v)) })
 const fundingAmount = ref<number>(1000)
 const fundingReason = ref('')
 const fundingSubmitting = ref(false)
@@ -970,6 +983,7 @@ onMounted(async () => {
   // here with ?fund=1, and this opens the SAME request modal the REQUEST button opens.
   // Consumed then scrubbed, like ?reset= above.
   if (String(route.query.fund || '')) openFundingDoor()
+  if (String(route.query.payments || '')) void openPayments(String(route.query.payments))
   try {
     await agentStore.fetchMyAgents(undefined, { limit: 500, topLevelOnly: hideSubAgents.value })
     if (hasActiveAgent.value) {
@@ -1801,6 +1815,7 @@ onMounted(async () => {
     <PaymentTokensPanel
       :agent-did="authStore.activeAgent?.did || null"
       :has-agent-token="hasActiveAgent"
+      :open-signal="paymentsOpen"
     />
 
     <!-- ── Cross-Frame Bridge panel UNMOUNTED (Commander, 2026-08-04): the

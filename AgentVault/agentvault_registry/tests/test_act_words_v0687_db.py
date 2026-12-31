@@ -792,6 +792,8 @@ def _reactor(name):
 async def _handle(w, name, event):
     """The reactor takes the event as the store hands it over, and w.hooks holds what left it for a person's webhooks."""
     module, cls = _reactor(name)
+    if hasattr(module, "AsyncSessionLocal"):     # a module imported before this world holds the registry's own maker
+        w.monkeypatch.setattr(module, "AsyncSessionLocal", w.maker)
     for helper in ("dispatch_webhook_event", "dispatch_webhook_for_agents"):
         async def out(event_type, event_data, to=None, *, source_label="", developer_id=None):
             w.hooks.append((event_type, event_data, developer_id if to is None else to))
@@ -879,7 +881,9 @@ async def test_an_event_that_names_a_row_which_is_not_its_own_gets_neither_words
     assert w.typed not in told and "@" not in told
     assert [name for name, _d, _to in w.hooks if name.startswith("developer.")] == [], "and no account is told by such an event"
     if hook.startswith("agent."):
-        assert hook in [name for name, _d, _to in w.hooks], "an agent's own program is told of the act, without words"
+        # V0691 90-SM: a network speaks for its own agents alone, so another network's copy about an agent registered here is no act here
+        told_of_it = hook in [name for name, _d, _to in w.hooks]
+        assert told_of_it == (whose != "another registry's"), "an agent's own program is told of the act, without words"
 
 
 async def test_administrators_read_why_an_agent_asks_for_funds(w):

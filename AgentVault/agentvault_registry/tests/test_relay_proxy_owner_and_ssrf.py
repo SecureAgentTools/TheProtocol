@@ -12,11 +12,14 @@ patched, and every refusal asserts that NO outbound call was made.
 import socket
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
+from agentvault_registry.core import peer_reader
 from agentvault_registry.routers import agent_cicd
 from agentvault_registry.services import service_purchase
+from tests import _peer_reader_fakes as fakes
 
 OWNER, STRANGER = SimpleNamespace(id=7), SimpleNamespace(id=8)
 DID = "did:theprotocol:sandbox-a.theprotocol.cloud:00000000-0000-4000-8000-000000000001"
@@ -26,29 +29,19 @@ class _Calls:
     def __init__(self, fail=False):
         self.posted, self.fail = [], fail
 
-    def client(self, *a, **k):
-        calls = self
-
-        class _C:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *exc):
-                return False
-
-            async def post(self, url, json=None):
-                calls.posted.append(url)
-                if calls.fail:
-                    raise ConnectionError("connect to 10.1.2.3:8000 refused")
-                return SimpleNamespace(status_code=200, json=lambda: {"result": {"content": [{"text": '{"healthy": true}'}]}})
-        return _C()
+    def address(self, request):
+        # V0691 90-SM: the call goes to the address that was checked, the name stays in the Host header
+        assert request.url.host == "93.184.216.34"
+        self.posted.append(f"{request.url.scheme}://{request.headers['host']}{request.url.path}")
+        if self.fail:
+            raise httpx.ConnectError("connect to 10.1.2.3:8000 refused", request=request)
+        return httpx.Response(200, json={"result": {"content": [{"text": '{"healthy": true}'}]}})
 
 
 @pytest.fixture
 def wire(monkeypatch):
-    import httpx
 
-    state = {"url": "https://relay.example.test/a2a", "calls": _Calls(), "public": True}
+    state = {"url": "https://relay.example.org/a2a", "calls": _Calls(), "public": True}
 
     async def permission(db, agent_did, developer_id):
         if developer_id != OWNER.id:
@@ -62,13 +55,13 @@ def wire(monkeypatch):
         return url
 
     def resolve(host, *a, **k):
-        ip = "93.184.216.34" if state["public"] and host == "relay.example.test" else "127.0.0.1"
+        ip = "93.184.216.34" if state["public"] and host == "relay.example.org" else "127.0.0.1"
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443))]
 
     monkeypatch.setattr(agent_cicd.agent_cicd_service, "_get_agent_with_permission", permission)
     monkeypatch.setattr(agent_cicd, "_get_relay_url", relay_url)
     monkeypatch.setattr(service_purchase.socket, "getaddrinfo", resolve)
-    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: state["calls"].client())
+    monkeypatch.setattr(peer_reader, "client", fakes.stand_in(lambda request: state["calls"].address(request)))
     return state
 
 
@@ -84,7 +77,7 @@ async def test_a_stranger_is_refused_before_any_call(wire):
 
 @pytest.mark.asyncio
 async def test_an_internal_or_plain_http_endpoint_is_never_dialled(wire):
-    for url, public in (("http://sbx-alpha-registry:8000/a2a", True), ("https://relay.example.test/a2a", False)):
+    for url, public in (("http://sbx-alpha-registry:8000/a2a", True), ("https://relay.example.org/a2a", False)):
         wire["url"], wire["public"] = url, public
         with pytest.raises(HTTPException) as ei:
             await agent_cicd.relay_status(agent_did=DID, developer=OWNER, db=None)
@@ -96,7 +89,7 @@ async def test_an_internal_or_plain_http_endpoint_is_never_dialled(wire):
 async def test_the_owner_reaches_a_public_relay(wire):
     assert await agent_cicd.relay_status(agent_did=DID, developer=OWNER, db=None) == {"healthy": True}
     assert await agent_cicd.relay_action(agent_did=DID, body={"tool": "relay_restart"}, developer=OWNER, db=None) == {"healthy": True}
-    assert wire["calls"].posted == ["https://relay.example.test/mcp/relay/rpc"] * 2
+    assert wire["calls"].posted == ["https://relay.example.org/mcp/relay/rpc"] * 2
 
 
 @pytest.mark.asyncio

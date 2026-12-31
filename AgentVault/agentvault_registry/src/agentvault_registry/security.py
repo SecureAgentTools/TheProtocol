@@ -184,6 +184,13 @@ def hash_recovery_key(recovery_key: str) -> str:
         logger.exception(f"Error hashing recovery key with bcrypt: {e}")
         raise # Re-raise to indicate failure
 
+def new_recovery_keys() -> Tuple[List[str], str]:
+    """Three new recovery keys and the one stored value of them (90-KY, DESIGN_90KY point 1). Hashing takes a moment: a route
+    calls it in a thread."""
+    keys = generate_recovery_keys()
+    return keys, hash_recovery_keys(keys)
+
+
 # §FESUITE: registration hands a person three recovery keys, and only the first one's hash was ever stored ("one
 # representative key"), so keys two and three could never recover the account and the first one, once used, left none.
 # `developers.hashed_recovery_key` now holds one hash PER KEY, newline-separated (a hash never contains a newline; a
@@ -668,15 +675,16 @@ async def _publish_presented_key(db: AsyncSession, plain_key: str, request: Opti
         raise _credential_store_unavailable(e) from e
     _PRESENTED_KEY_SCOPES.set(scopes)
     _PRESENTED_KEY_ID.set(kid)
+    # 90-SM3: the path the router matched (scope["path"], as middleware/request_facts.py reads it), not the URL's
+    path = (getattr(request, "scope", None) or {}).get("path") if request is not None else None
     why = mcp_key_route_refusal(
         scopes, plain_key,
         getattr(request, "method", None),
-        getattr(getattr(request, "url", None), "path", None),
+        path,
         request.headers.get(MCP_RELAY_HEADER) if request is not None else None,
     )
     if why:
-        logger.info(f"[MCPSCOPE] key {kid} refused on {getattr(request, 'method', '?')} "
-                    f"{getattr(getattr(request, 'url', None), 'path', '?')}: scopes={scopes}")
+        logger.info(f"[MCPSCOPE] key {kid} refused on {getattr(request, 'method', '?')} {path or '?'}: scopes={scopes}")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=why)
 
 
@@ -693,11 +701,51 @@ async def _publish_presented_key(db: AsyncSession, plain_key: str, request: Opti
 # account's notifications; 'mcp:tools' now reaches nothing directly, and 'pocket:device' alone is not an MCP credential
 # (key_reaches_mcp). Presented to a REST route directly, a narrow key reaches only the routes its scopes name for direct
 # use (KEY_DIRECT_ROUTES).
+#
+# 90-SM3 (DESIGN_90SM.md C19): the scopes of a key are one list, KEY_SCOPES. A key without '*' is narrow, whatever its
+# scopes are called: it reaches a route through MCP's relay with an MCP scope, or directly where one of its scopes names
+# the route. A key is made with these scopes only (key_scopes_refusal); a key that holds any other opens nothing, on the
+# REST API and on MCP, and its refusal names the scope.
 MCP_KEY_SCOPES = frozenset({"mcp:tools", "mcp:admin"})
 PHONE_KEY_SCOPE = "pocket:device"
-NARROW_KEY_SCOPES = MCP_KEY_SCOPES | {PHONE_KEY_SCOPE}
+KEYS_SCOPE = "keys:manage"
+KEY_SCOPES = ("*", "mcp:tools", "mcp:admin", PHONE_KEY_SCOPE, KEYS_SCOPE)
 MCP_RELAY_HEADER = "X-MCP-Relay"
-KEY_DIRECT_ROUTES = {PHONE_KEY_SCOPE: frozenset({("POST", "/api/v1/devices/register")})}
+# (method, path); a part written {name} stands for one part of the path, whatever it says
+KEY_DIRECT_ROUTES = {
+    PHONE_KEY_SCOPE: frozenset({("POST", "/api/v1/devices/register")}),
+    KEYS_SCOPE: frozenset({("POST", "/api/v1/auth/api-keys"), ("GET", "/api/v1/auth/api-keys"),
+                           ("DELETE", "/api/v1/auth/api-keys/{key_id}")}),
+}
+
+
+def unknown_key_scopes(scopes: Optional[List[str]]) -> List[str]:
+    """90-SM3: the scopes in `scopes` that are not on the list (KEY_SCOPES), in their order."""
+    return [str(s) for s in (scopes or []) if s not in KEY_SCOPES]
+
+
+KEY_NEEDS_A_SCOPE = "A key needs at least one scope. Leave the field out for full authority."
+
+
+def key_scopes_refusal(scopes: Optional[List[str]]) -> Optional[str]:
+    """90-SM3: why a key cannot be made with these scopes, or None. Every rail that makes a key with scopes asks it. An empty
+    list is refused: it would make a key that opens nothing; left out, a key has full authority."""
+    if scopes is not None and not scopes:
+        return KEY_NEEDS_A_SCOPE
+    unknown = unknown_key_scopes(scopes)
+    if not unknown:
+        return None
+    return (f"This registry does not know the scope {', '.join(unknown)}. The scopes of a key are a list: "
+            f"{', '.join(KEY_SCOPES)}.")
+
+
+def _names_route(named: Tuple[str, str], method: str, path: str) -> bool:
+    want_method, template = named
+    if method != want_method:
+        return False
+    want, got = template.split("/"), path.split("/")
+    return len(want) == len(got) and all(
+        w == g or (w.startswith("{") and w.endswith("}") and g != "") for w, g in zip(want, got))
 # A phone paired before SEC-10 holds ['mcp:tools'] alone, under the name the console gives every phone key; it keeps what
 # it had (its push registration) until it is paired again or the key expires (a phone key lives 90 days). A key's name
 # is fixed when it is minted, and an MCP credential cannot mint one, so no connector can take this name.
@@ -713,14 +761,15 @@ def effective_key_scopes(scopes: List[str], name: Optional[str]) -> List[str]:
 
 
 def key_reaches_mcp(scopes: List[str]) -> bool:
-    """SEC-10: may a key with these scopes be used on the MCP endpoints? A key with '*', or with no narrow scope, as
-    before; a narrow key only when it holds an MCP scope (a paired phone's 'pocket:device' alone is not an MCP
-    credential). A key whose scopes could not be read ([]) is left to the gates that read them again, as before (no
-    admin over MCP, and the REST API refuses it)."""
+    """SEC-10 + 90-SM3: may a key with these scopes be used on the MCP endpoints? A key with '*'; a narrow key only when
+    it holds an MCP scope and no scope off the list (a paired phone's 'pocket:device' alone, or 'keys:manage' alone, is not
+    an MCP credential). A key whose scopes could not be read ([]) is left to the gates that read them again, as before
+    (no admin over MCP, and the REST API refuses it)."""
     if not scopes or "*" in scopes:
         return True
-    held = NARROW_KEY_SCOPES.intersection(scopes)
-    return not held or bool(held & MCP_KEY_SCOPES)
+    if unknown_key_scopes(scopes):
+        return False
+    return bool(MCP_KEY_SCOPES.intersection(scopes))
 
 
 def mcp_relay_proof(token: str) -> str:
@@ -730,32 +779,40 @@ def mcp_relay_proof(token: str) -> str:
 
 def mcp_key_route_refusal(scopes: Optional[List[str]], token: str, method: Optional[str], path: Optional[str],
                           relay_proof: Optional[str]) -> Optional[str]:
-    """D6-514 + SEC-10: why the presented API key may not reach this route, or None when it may.
+    """D6-514 + SEC-10 + 90-SM3: why the presented API key may not reach this route, or None when it may.
 
-    None for a JWT (no scopes) and for a key with '*'. A key whose scopes could not be read ([], D6-715) reaches nothing.
-    A key holding a narrow scope (NARROW_KEY_SCOPES) reaches a route through MCP's relay (a valid relay proof) when it
-    holds an MCP scope, or when one of its scopes names the route for direct use (KEY_DIRECT_ROUTES: 'pocket:device', a
-    phone's push registration); a key with no narrow scope keeps its reach."""
+    None for a JWT (no scopes) and for a key with '*'. A key whose scopes could not be read ([], D6-715) reaches nothing,
+    nor does a key holding a scope off the list (KEY_SCOPES). Every other key is narrow: it reaches a route through MCP's
+    relay (a valid relay proof) when it holds an MCP scope, or when one of its scopes names the route for direct use
+    (KEY_DIRECT_ROUTES: 'pocket:device', a phone's push registration; 'keys:manage', the API key routes)."""
     if scopes is None or "*" in scopes:
         return None
     if not scopes:
         return "This API key's scopes could not be read, so it cannot be used on this request; try again."
-    held = NARROW_KEY_SCOPES.intersection(scopes)
-    if not held:
-        return None
+    unknown = unknown_key_scopes(scopes)
+    if unknown:
+        return (f"This API key holds a scope this registry does not know ({', '.join(unknown)}), so it opens nothing. "
+                f"Make a new key; the scopes of a key are a list: {', '.join(KEY_SCOPES)}.")
+    held = set(scopes)
     mcp = held & MCP_KEY_SCOPES
     if mcp and relay_proof and hmac.compare_digest(str(relay_proof), mcp_relay_proof(token)):
         return None
     route = ((method or "").upper(), (path or "").rstrip("/"))
-    if any(route in KEY_DIRECT_ROUTES.get(s, ()) for s in held):
+    if any(_names_route(named, *route) for s in held for named in KEY_DIRECT_ROUTES.get(s, ())):
         return None
-    phone = " and a paired phone's push registration" if PHONE_KEY_SCOPE in held else ""
+    also = [w for s, w in ((PHONE_KEY_SCOPE, "a paired phone's push registration"), (KEYS_SCOPE, "the API key routes"))
+            if s in held]
     if mcp:
         return (f"This API key is scoped to MCP ({', '.join(sorted(held))}): it reaches this registry's REST API through "
-                f"the MCP tools{phone} only. Call the MCP endpoint, or use a key with full authority ('*').")
-    return (f"This API key is a paired phone's ({PHONE_KEY_SCOPE}): it reaches this registry's REST API only to register "
-            "the phone's push device (POST /api/v1/devices/register). Use a key with full authority ('*') for anything "
-            "else.")
+                f"the MCP tools{''.join(' and ' + w for w in also)} only. Call the MCP endpoint, or use a key with full "
+                "authority ('*').")
+    if held == {PHONE_KEY_SCOPE}:
+        return (f"This API key is a paired phone's ({PHONE_KEY_SCOPE}): it reaches this registry's REST API only to "
+                "register the phone's push device (POST /api/v1/devices/register). Use a key with full authority ('*') "
+                "for anything else.")
+    routes = sorted(f"{m} {p}" for s in held for m, p in KEY_DIRECT_ROUTES.get(s, ()))
+    return (f"This API key is scoped ({', '.join(sorted(held))}): it reaches this registry's REST API only on "
+            f"{', '.join(routes)}. Use a key with full authority ('*') for anything else.")
 
 
 def scopes_grant_admin(scopes: List[str]) -> bool:
@@ -1573,8 +1630,9 @@ def require_agent_permission(permission: str):
                 # a consumed capability asking for an action outside its caveats is a misuse
                 # signal — feed the circuit breaker (best-effort; enforce-only inside).
                 try:
-                    from agentvault_registry.agent_delegation import note_capability_misuse
-                    await note_capability_misuse(db, cap["id"], "permission_outside_caveats", actor_did=agent_did)
+                    from agentvault_registry.agent_delegation import note_capability_misuse, was_given
+                    if not was_given(cap, permission):
+                        await note_capability_misuse(db, cap["id"], "permission_outside_caveats", actor_did=agent_did)
                 except Exception:  # noqa: BLE001
                     pass
             # B1 — durable denial row for the owner's feed (best-effort, never raises,
@@ -1627,8 +1685,9 @@ async def read_presented_permit(db: "AsyncSession", request: Optional[Request], 
             logger.warning("[IRONKEY-L4] capability resolve failed did=%s: %r", agent_did, exc)
             cap, why = None, "resolver_error"
     if cap is not None and permission not in cap["permissions"]:
-        from agentvault_registry.agent_delegation import note_capability_misuse
-        await note_capability_misuse(db, cap["id"], "permission_outside_caveats", actor_did=agent_did)
+        from agentvault_registry.agent_delegation import note_capability_misuse, was_given
+        if not was_given(cap, permission):
+            await note_capability_misuse(db, cap["id"], "permission_outside_caveats", actor_did=agent_did)
         cap, why = None, f"it does not carry {permission}"
     if cap is None:
         _permit_refused(dmode, agent_did, permission, why)
@@ -1673,6 +1732,8 @@ async def enforce_agent_spend(
     request: Optional[Request],
     pack_kind: str = "payment",
     approval_used: bool = False,
+    judged=None,
+    about: Optional[str] = None,
 ) -> Optional["Taken"]:
     """IRONKEY L2 — call PRE-escrow in a money endpoint body to apply the spend policy.
 
@@ -1691,22 +1752,32 @@ async def enforce_agent_spend(
     and gives it back (spend_taken.give_back) when it learns that nothing moved.
     `approval_used` (V0689 89-NT): a repeat of a send that passed this gate and may have moved. What the first send took
     stands, so nothing is taken or counted again and no approval is asked; the limits that count nothing are asked as before.
+    `judged` (V0691 91-BD, a raise): the amount that every limit per payment and the approval threshold judge, the order's new
+    total, where `amount` is what moves now and is counted in the day. None: they judge `amount`.
+    `about` (V0691 91-BD): the words a parked approval asks with, where the amount alone would mislead (spend_approvals.step_up).
 
     Respects ``AGENT_RBAC_MODE``: ``off`` → no-op; ``shadow`` → log a would-deny but
     proceed; ``enforce`` → raise 403 on violation. Δ-safe (fires before any mover/escrow;
     a denial has no ledger footprint). The day is what the agent committed itself to in the last 24 hours, one row per
     payment that passed (agent_spend_admitted).
     """
+    # V0691 91-GL: a receiver of a limit test's desk is no agent and never one (identifiers.RESERVED_ISSUERS): refused before anything
+    # else, whatever the modes say
+    from agentvault_registry.services.limit_test_desk import RECEIVER_PREFIX
+    if isinstance(counterparty_did, str) and counterparty_did.strip().lower().startswith(RECEIVER_PREFIX):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="This receiver belongs to a limit test: nothing is ever paid to it.")
     # V0673 73-P2: the organization's compliance pack holds a payment (pack_kind "contract": a contract's total) at or above its enforced
     # approval threshold until a consumed approval for exactly this act (services/pack_rules.hold_payment). Its own switch
     # (COMPLIANCE_PACKS_MODE), so it runs before the IRONKEY mode's off; deny-only, pre-escrow, every write on its own session.
     # V0673 73-P5b: the same call asks the organization's data_residency about the receiver's registry (`same_registry` True says the payment stays here).
     from agentvault_registry.services import pack_rules
-    await pack_rules.hold_payment(db, payer_did=agent_did, amount=amount, currency=currency, counterparty=counterparty_did, kind=pack_kind,
+    per = amount if judged is None else judged
+    await pack_rules.hold_payment(db, payer_did=agent_did, amount=per, currency=currency, counterparty=counterparty_did, kind=pack_kind,
                                  same_registry=same_registry)
     wallet_did = await _paying_wallet(db, agent_did, request)
     if wallet_did != agent_did:
-        await _wallet_pack_hold(db, agent_did, wallet_did, amount=amount, currency=currency, counterparty=counterparty_did,
+        await _wallet_pack_hold(db, agent_did, wallet_did, amount=per, currency=currency, counterparty=counterparty_did,
                                 kind=pack_kind, same_registry=same_registry)
     from agentvault_registry.agent_authz import agent_rbac_mode, check_spend_policy, count_in_windows, hour_bucket, uncount_windows
     from agentvault_registry.services import spend_taken
@@ -1722,7 +1793,8 @@ async def enforce_agent_spend(
     try:
         allowed, reason = await check_spend_policy(
             db, agent_did, amount, currency=currency, receiver_later=receiver_later,
-            counterparty_did=counterparty_did, same_registry=same_registry, repeat=approval_used, windows=windows,
+            counterparty_did=counterparty_did, same_registry=same_registry, repeat=approval_used, windows=windows, per_payment=per,
+            own=wallet_did == agent_did,    # V0691 91-GL: the higher numbers it earned hold only when it pays for itself
         )
     except Exception as exc:  # never 500 a money path over an authz read, and never pass one under enforce
         _authz_read_failed("spend policy", mode, agent_did, exc)  # raises under enforce
@@ -1765,7 +1837,7 @@ async def enforce_agent_spend(
         try:
             w_allowed, w_reason = await check_spend_policy(
                 db, wallet_did, amount, currency=currency, receiver_later=receiver_later,
-                counterparty_did=counterparty_did, same_registry=same_registry, repeat=approval_used, windows=windows,
+                counterparty_did=counterparty_did, same_registry=same_registry, repeat=approval_used, windows=windows, per_payment=per,
             )
         except Exception as exc:  # never 500 a money path over an authz read, and never pass one under enforce
             _authz_read_failed("spend policy", mode, wallet_did, exc)
@@ -1791,19 +1863,19 @@ async def enforce_agent_spend(
             continue
         from decimal import Decimal as _OD, InvalidOperation as _OIE
         try:
-            _over = _OD(str(amount)) > _OD(str(_org_ceiling))
+            _over = _OD(str(per)) > _OD(str(_org_ceiling))
         except (_OIE, TypeError, ValueError):
             _over = False
         if _over:
             logger.warning(
                 "[AGENT-RBAC] mode=%s did=%s decision=ORG-CEILING-DENY amount=%s ceiling=%s",
-                mode, payer, amount, _org_ceiling,
+                mode, payer, per, _org_ceiling,
             )
             try:  # B1 — durable denial row (best-effort)
                 from agentvault_registry.services.admin_audit import log_ironkey_action
                 await log_ironkey_action(
                     db, action="org_ceiling_deny", actor_type="agent", actor_id=payer,
-                    target_type="spend", target_id=str(amount),
+                    target_type="spend", target_id=str(per),
                     outcome="deny", severity="warning",
                     details={"mode": mode, "ceiling": float(_org_ceiling)},
                 )
@@ -1812,8 +1884,8 @@ async def enforce_agent_spend(
             if mode == "enforce":
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail=(f"Org spend ceiling exceeded: {amount} > {_org_ceiling}" if payer == agent_did
-                            else _wallet_says(f"its organization's spend ceiling ({_org_ceiling}) is below {amount}")),
+                    detail=(f"Org spend ceiling exceeded: {per} > {_org_ceiling}" if payer == agent_did
+                            else _wallet_says(f"its organization's spend ceiling ({_org_ceiling}) is below {per}")),
                 )
 
     # ── IRONKEY xreg delegation caveat enforcement (DEBUG-2026-07-18 finding#2 FULL) ──
@@ -1835,7 +1907,7 @@ async def enforce_agent_spend(
             mpt = cav.get("max_per_tx")
             if mpt is not None:
                 try:
-                    over_cap = _D(str(amount)) > _D(str(mpt))
+                    over_cap = _D(str(per)) > _D(str(mpt))
                 except (_IE, ValueError, TypeError):
                     over_cap = True  # §SECFIX-1: an issuer's bound that cannot be read binds; it passed everything before
             # §auditfix (2026-07-19): durable audit row for an ENFORCED caveat deny only.
@@ -1850,17 +1922,17 @@ async def enforce_agent_spend(
                         db, action="delegation_caveat_deny", actor_type="agent",
                         actor_id=agent_did, target_type="principal", target_id=act,
                         outcome="denied", severity="warning",
-                        details={"caveat": caveat, "amount": str(amount), **extra},
+                        details={"caveat": caveat, "amount": str(per), **extra},
                     )
                 except Exception:  # noqa: BLE001 — the deny itself already stands
                     logger.debug("[IRONKEY-XREG] caveat-deny audit row skipped", exc_info=True)
             if over_cap:
                 logger.warning("[IRONKEY-XREG] mode=%s did=%s SPEND-DENY caveat=max_per_tx amount=%s cap=%s act=%s",
-                               mode, agent_did, amount, mpt, act)
+                               mode, agent_did, per, mpt, act)
                 if mode == "enforce":
                     await _audit_caveat_deny("max_per_tx", {"max_per_tx": str(mpt)})
                     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                        detail=f"Delegation caveat violation: amount {amount} exceeds max_per_tx {mpt}")
+                        detail=f"Delegation caveat violation: amount {per} exceeds max_per_tx {mpt}")
             allowed = cav.get("allowed_currencies")
             if isinstance(allowed, list) and allowed and currency and currency not in allowed:
                 logger.warning("[IRONKEY-XREG] mode=%s did=%s SPEND-DENY caveat=currency cur=%s allowed=%s act=%s",
@@ -1943,11 +2015,11 @@ async def enforce_agent_spend(
             mpt = ccav.get("max_per_tx")
             if mpt is not None:
                 try:
-                    _over = _D(str(amount)) > _D(str(mpt))
+                    _over = _D(str(per)) > _D(str(mpt))
                 except (_IE, ValueError, TypeError):
                     _over = True  # §SECFIX-1: an issuer's bound that cannot be read binds; it passed everything before
                 if _over:
-                    await _cap_deny("max_per_tx", f"amount {amount} exceeds max_per_tx {mpt}",
+                    await _cap_deny("max_per_tx", f"amount {per} exceeds max_per_tx {mpt}",
                                     {"max_per_tx": str(mpt)})
             # §TWOAGENT (2026-09-23): counterparty_allow — WHO this token may pay. /agents/spawn writes it onto the
             # birth token and attenuation checks it is a subset of the parent's, but no money rail read it: a hand
@@ -2040,7 +2112,8 @@ async def enforce_agent_spend(
             if observed and await count_in_windows(observed, hour) is None:
                 counted += observed
             point = await db.begin_nested()
-            rows, why = await spend_taken.take_day(db, payers, amount, refuse=mode == "enforce")
+            rows, why = await spend_taken.take_day(db, payers, amount, refuse=mode == "enforce",
+                                                   own=agent_did if wallet_did == agent_did else None)   # V0691 91-GL
             if not why and debit is not None:
                 # Atomic budget/uses admission+debit, against this permit and every one above it (89-LH): False means a
                 # concurrent spend raced this one past a cap, or a permit of the chain ended
@@ -2087,15 +2160,15 @@ async def enforce_agent_spend(
         try:
             from agentvault_registry.services.spend_approvals import step_up
             verdict = await step_up(
-                agent_did=agent_did, amount=amount, currency=currency,
-                counterparty_did=counterparty_did, policy_reason=threshold, before_consume=_take,
+                agent_did=agent_did, amount=per, currency=currency,
+                counterparty_did=counterparty_did, policy_reason=threshold, before_consume=_take, about=about,
             )
         except Exception:  # noqa: BLE001; never 500 a money path over the queue
             verdict = None
         if verdict is None:
             await _deny(threshold)
         elif not verdict.allowed:
-            await _refuse_taken(verdict.reason) if verdict.refused_by_limit else await _deny(verdict.reason)
+            await _refuse_taken(verdict.reason) if verdict.refused_by_limit else await _deny(verdict.reason, verdict.said)
         else:
             logger.info("[AGENT-RBAC] mode=%s did=%s decision=SPEND-APPROVED-STEPUP amount=%s %s",
                         mode, agent_did, amount, verdict.reason)

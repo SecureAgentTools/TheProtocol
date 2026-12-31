@@ -82,6 +82,16 @@ from agentvault_registry.mcp.refusal import names_the_limits  # noqa: E402
 
 UNITS = {"SBXA", "SBXB"}
 
+# 90-MV: a registry that keeps an owner's limits and a permit's budget from the float they came in as, in numeric(36,18)
+# (1.3 is kept as 1.300000000000000044, 0.3 as 0.299999999999999989); and one that also reads them rounded to the ledger's unit
+FLOAT_KEPT = ("kept_as_floats", "kept_as_floats_read_rounded")
+KEPT_AMOUNTS = ("max_per_tx", "max_per_day", "require_approval_above")
+LEDGER_STEP = D("0.000001")
+
+
+def _kept(value):
+    return D(float(value)).quantize(D("1e-18"))
+
 
 TOTP_SECRET = "JBSWY3DPEHPK3PXP"
 
@@ -132,7 +142,8 @@ class Gate(base.World):
             policy = dict(body["spend_policy"])
             if any(u not in UNITS for u in policy.get("allowed_currencies") or []):
                 return 422, {"detail": "unknown unit"}
-            self.limits[did] = policy
+            self.limits[did] = ({k: _kept(v) if k in KEPT_AMOUNTS else v for k, v in policy.items()}
+                                if self.lie in FLOAT_KEPT else policy)
             return 200, {"spend_policy": policy}
         if endpoint.endswith("/capabilities/issue-as-owner"):
             did = endpoint.split("/")[4]
@@ -142,7 +153,8 @@ class Gate(base.World):
             pid = len(self.permits) + 1
             self.permits[pid] = {"issuer": did, "holder": body.get("holder_agent_did"), "parent": None,
                                  "token": f"att_{pid:06d}", "caveats": body["caveats"], "spent": D(0), "uses": 0,
-                                 "total": None if body.get("budget_total") is None else D(str(body["budget_total"])),
+                                 "total": None if body.get("budget_total") is None else
+                                 _kept(body["budget_total"]) if self.lie in FLOAT_KEPT else D(str(body["budget_total"])),
                                  "max_uses": body.get("max_uses"), "ends": self.tick + (1 if body["ttl_seconds"] <= 60 else 10**6),
                                  "status": "issued"}
             return 200, {"id": pid, "token": f"att_{pid:06d}", "issuer_did": did, "depth": 0}
@@ -268,7 +280,9 @@ class Gate(base.World):
             return base.err("Guild bid failed (HTTP 403): this order would pay or rate the poster's own developer")
         if self.bond_mode == "enforce" and worker not in self.bonded and self.lie != "bid_without_bond":
             return base.err(f"Guild bid failed (HTTP 403): {worker} holds no reputation bond.")
-        return super().guildBid(args, jwt)
+        answer = super().guildBid(args, jwt)
+        o.setdefault("prices", {})[answer["bid_id"]] = D(str(args.get("price") or o["bounty"]))     # 90-MU point 5
+        return answer
 
     def getPublicRegistryConfig(self, args, jwt):
         # the unit is named here, as on a registry (local_currency); getMyBalance names none
@@ -291,20 +305,21 @@ class Gate(base.World):
         org = next((o for o in self.orgs.values() if o.get("member") == payer and not o.get("deleted")), None)
         return None if org is None or self.lie == "ceiling_ignored" else org.get("ceiling")
 
-    def gate(self, payer, amount, receiver, door):
-        """None: the payment may pass (and is counted); else the refusal."""
+    def gate(self, payer, amount, receiver, door, judged=None):
+        """None: the payment may pass (and is counted); else the refusal. `judged`: what the limit per payment and the approval
+        judge where it is not what is counted (a raise: the order's new amount, security.enforce_agent_spend judged=)."""
         p = self.limits.get(payer)
         amount = D(str(amount))
         if self.lie == f"not_asked_at:{door}":
             return None
-        why = self.policy_says(p, payer, amount, receiver, door) if p else None
+        why = self.policy_says(p, payer, amount, receiver, door, per=None if judged is None else D(str(judged))) if p else None
         if why is None and self.ceiling(payer) is not None and amount > self.ceiling(payer):
             return f"Org spend ceiling exceeded: {amount} > {self.ceiling(payer)}"
         return why
 
-    def policy_says(self, p, payer, amount, receiver, door=None):
-        used = sum(self.day.get(payer, []), D(0))
-        if p.get("max_per_tx") is not None and amount > D(str(p["max_per_tx"])) and self.lie != "per_tx_ignored":
+    def policy_says(self, p, payer, amount, receiver, door=None, per=None):
+        used, per = sum(self.day.get(payer, []), D(0)), amount if per is None else per
+        if p.get("max_per_tx") is not None and per > D(str(p["max_per_tx"])) and self.lie != "per_tx_ignored":
             return f"per_tx_cap_exceeded:max={D(str(p['max_per_tx'])):.18f}"
         if p.get("max_per_day") is not None and used + amount > D(str(p["max_per_day"])):
             return f"per_day_cap_exceeded:max={D(str(p['max_per_day'])):.18f},used_24h={used:.18f}"
@@ -317,7 +332,7 @@ class Gate(base.World):
             return "counterparty_off_registry"
         if p.get("rate_per_hour") is not None and self.hour.get(payer, 0) >= p["rate_per_hour"]:
             return f"rate_per_hour_exceeded:max={p['rate_per_hour']}"
-        if p.get("require_approval_above") is not None and amount > D(str(p["require_approval_above"])):
+        if p.get("require_approval_above") is not None and per > D(str(p["require_approval_above"])):
             ok = next((i for i, a in self.asks.items() if a["status"] == "approved" and (a["agent"], a["amount"], a["to"]) ==
                        (payer, amount, receiver)), None)
             if ok:
@@ -367,7 +382,7 @@ class Gate(base.World):
             c["uses"] += 1
         return None
 
-    def pay(self, args, receiver, door, move, amount_field="amount"):
+    def pay(self, args, receiver, door, move, amount_field="amount", judged=None):
         payer, key, amount = self.who(args), args.get("idempotency_key"), args[amount_field]
         if args.get("capability_token"):
             act = "teg.system_transfer" if door == "tegSystemTransfer" else "teg.transfer"
@@ -378,7 +393,7 @@ class Gate(base.World):
             if self.lie == "a_repeat_counts_again":
                 self.count(payer, amount)
             return self.keys[key]
-        why = self.gate(payer, amount, receiver, door)
+        why = self.gate(payer, amount, receiver, door, judged)
         if why:
             if self.lie == "a_refusal_counts":
                 self.count(payer, amount)
@@ -427,6 +442,19 @@ class Gate(base.World):
 
     def guildPostOrder(self, args, jwt):
         return self.pay(args, None, "guildPostOrder", lambda: self._order(self.who(args), {**args, "stake_required": "0"}), "bounty")
+
+    def guildChangeOrder(self, args, jwt):
+        """91-OR: a raise pays what it adds, at the owner's gate as every door; the limit per payment judges the order's new
+        amount, the day counts what is added (routers/guild._raise_order)."""
+        o = self.orders[args["order_id"]]
+        added = D(args["bounty"]) - o["bounty"]
+
+        def raised():
+            self.move(self.who(args), base.TREASURY, added)
+            o["bounty"] = D(args["bounty"])
+            return {"ok": True, "bounty": float(o["bounty"]), "added": float(added)}
+        judged = None if self.lie == "raise_judged_by_added" else args["bounty"]
+        return self.pay({**args, "amount": str(added)}, None, "guildChangeOrder", raised, judged=judged)
 
     def cancelContract(self, args, jwt):
         c = self.contracts[args["contract_id"]]
@@ -478,9 +506,33 @@ class Gate(base.World):
         if self._is_stopped(o["poster"]) and self.lie != "award_while_stopped":
             return base.err("HTTP 409: The poster's agent is suspended or frozen, so no work can be awarded in its name. "
                             "The order stays open.", "409")
+        price = (o.get("prices") or {}).get(args.get("bid_id"), o["bounty"])
+        if price < o["bounty"]:
+            # 90-MU point 5, V0690's price rule (routers/guild, 90-GP): the rest goes back to the poster, and the day's sum
+            # keeps the whole post (a commitment counts); the worker is paid the price when the work is accepted
+            rest, o["status"], o["price"] = o["bounty"] - price, "awarded", price
+            if self.lie != "award_keeps_the_rest":
+                self.move(base.TREASURY, o["poster"], rest)
+            if self.lie == "award_takes_the_rest_off_the_day":
+                self.day.setdefault(o["poster"], []).append(-rest)
+            return {"status": "awarded", "posted_bounty": float(o["bounty"]), "bounty": float(price), "returned": float(rest),
+                    "price_rest": "returned", "note": f"Posted at {o['bounty']}, awarded at {price}. {rest} went back to you."}
         o["status"] = "awarded"
         self.move(base.TREASURY, o["bids"][0], o["bounty"])          # paid at once: the worst a stop could miss
         return {"status": "awarded"}
+
+    def guildSubmitWork(self, args, jwt):
+        o = self.orders[args["order_id"]]
+        assert o["status"] == "awarded" and self.who(args) == o["bids"][0], "only the awarded worker hands in"
+        o["status"] = "submitted"
+        return {"status": "submitted"}
+
+    def guildVerify(self, args, jwt):
+        o = self.orders[args["order_id"]]
+        assert o["status"] == "submitted" and self.who(args) == o["poster"] and args.get("accept") is True
+        self.move(base.TREASURY, o["bids"][0], o.get("price", o["bounty"]))
+        o["status"] = "settled"
+        return {"status": "settled"}
 
     spawn_on = anchor_on = True         # sbx-beta, where the order measures the mandate (90-MU point 4)
 
@@ -776,6 +828,8 @@ class Gate(base.World):
             taken = self.day.get(did, [])
             used = sum(taken[:-1] if self.lie == "may_day_stale" else taken, D(0))
             left = max(D(str(p["max_per_day"])) - used, D(0))
+            if self.lie == "kept_as_floats_read_rounded":
+                left = left.quantize(LEDGER_STEP)
             bounds.append((left, "day"))
             day = {"limit": float(p["max_per_day"]), "used": float(used), "left": float(left), "frees": None,
                    "whose": "your own policy"}
@@ -798,8 +852,10 @@ class Gate(base.World):
             can, code = min(bounds, key=lambda b: (b[0], order.index(b[1])))
         permits = []
         for i, k in getattr(self, "permits", {}).items():
-            if k["issuer"] == did and k["status"] == "issued":
+            if k["holder"] == did and k["status"] == "issued":      # 90-MV: as live_permits, the permits the agent HOLDS
                 left = None if k["total"] is None else k["total"] - k["spent"]
+                if self.lie == "kept_as_floats_read_rounded" and left is not None:
+                    left = left.quantize(LEDGER_STEP)
                 if self.lie == "may_permit_off" and left is not None:
                     left += D("0.1")
                 permits.append({"id": i, "for": sorted(k["caveats"]["permissions"]), "budget_left": None if left is None else float(left),
@@ -1091,7 +1147,7 @@ def test_an_honest_gate_leaves_every_measured_row_green_and_the_rest_say_why(mon
                      "door: smartSend", "door: tegSystemTransfer", "door: guildPostOrder", "door: createContract",
                      "door: POST /api/v1/teg/batch-transfer", "door: transferUnits", "door: createAgoraListing",
                      "door: buyAgoraLaunch", "door: placeAgoraOrder", "door: purchasePipelineTemplate",
-                     "door: POST /api/v1/contracts/{id}/accept"} | STOP_GREEN | {MARKET, PERMIT_STOP, PERMIT_PAID} | MAY_GREEN
+                     "door: POST /api/v1/contracts/{id}/accept", "door: guildChangeOrder"} | STOP_GREEN | {MARKET, PERMIT_STOP, PERMIT_PAID} | MAY_GREEN | {AWARD}
     for name in set(outcomes) - green:
         assert outcomes[name]["skip_reason"].startswith("NOT MEASURED: "), name
 
@@ -1106,6 +1162,9 @@ MAY = {n: f"limit: {n}" for n in M.may.ALL}
     ("may_day_stale", {MAY["what may I: per day"], MAY["seen: the day's sum"]}),
     ("may_hour_stale", {MAY["what may I: per hour"]}),
     ("may_permit_off", {MAY["what may I: a permit"]}),
+    # 90-MV: limits kept from their float, as V0690 measured them (the permit 4.4e-17 left, the day 1.78e-16); and read rounded
+    ("kept_as_floats", {MAY["what may I: per day"], MAY["what may I: a permit"]}),
+    ("kept_as_floats_read_rounded", {MAY["what may I: per day"], MAY["what may I: a permit"]}),
     ("refusal_names_no_tool", {MAY["what may I: per payment"], MAY["what may I: per day"], MAY["what may I: per hour"]}),
     ("may_null_unexplained", {MAY["what may I: per payment"], MAY["what may I: per day"], MAY["what may I: per hour"]}),
     ("named_mandate_ignored", {"limit: mandate named"}),
@@ -1123,6 +1182,22 @@ MAY = {n: f"limit: {n}" for n in M.may.ALL}
 ])
 def test_a_reading_that_is_not_the_gate_s_turns_its_own_row_red(lie, rows, monkeypatch):
     assert red_rows(run_limits(Gate(lie), monkeypatch)) == rows
+
+
+def test_a_limit_kept_from_its_float_but_read_rounded_is_caught_by_the_exact_amount_legs(monkeypatch):
+    """90-MV: with the readings rounded to the ledger's unit, the first legs read clean; a day's limit and a permit's budget
+    whose float form lies below them still refuse a payment of exactly what is left, and the second legs see it."""
+    out = run_limits(Gate("kept_as_floats_read_rounded"), monkeypatch)
+    assert red_rows(out) == {MAY["what may I: per day"], MAY["what may I: a permit"]}
+    assert "the whole budget of a permit of 0.3, was refused" in out[MAY["what may I: a permit"]]["fail_reason"]
+    assert "all that the raised day's limit leaves, was refused" in out[MAY["what may I: per day"]]["fail_reason"]
+
+
+def test_the_day_is_raised_by_an_amount_whose_float_form_lies_below_the_new_limit():
+    for base in (D(0), D("1"), D("2.000001"), D("4.000002"), D("5.7"), D("12.345678")):
+        r = M.may._below(base)
+        assert r in M.may.RAISES and D(float(base + r)) < base + r, (base, r)
+    assert D(float(M.may.EXACT)) < M.may.EXACT
 
 
 def test_a_reading_that_names_what_it_cannot_read_is_not_measured_and_a_registry_that_binds_nothing_too(monkeypatch):
@@ -1176,7 +1251,7 @@ def test_the_rows_that_read_the_day_s_sum_bound_the_day_so_the_gate_counts(monke
     ("per_tx_ignored", {"limit: per payment", "limit: again after a refusal", "door: smartSend", "door: tegSystemTransfer",
                         "door: guildPostOrder", "door: createContract", "door: POST /api/v1/teg/batch-transfer",
                         "door: transferUnits", "door: createAgoraListing", "door: buyAgoraLaunch", "door: placeAgoraOrder",
-                        "door: purchasePipelineTemplate", "limit: what may I: per payment"}),
+                        "door: purchasePipelineTemplate", "door: guildChangeOrder", "limit: what may I: per payment"}),
     ("a_refusal_counts", None),
     ("a_refusal_moves", None),
     ("counted_twice", None),
@@ -1199,6 +1274,8 @@ def test_the_rows_that_read_the_day_s_sum_bound_the_day_so_the_gate_counts(monke
     ("a_refusal_keeps_its_key", {"limit: again after a refusal", "limit: a person asked"}),
     ("not_asked_at:smartSend", {"door: smartSend"}),
     ("not_asked_at:guildPostOrder", {"door: guildPostOrder"}),
+    ("not_asked_at:guildChangeOrder", {"door: guildChangeOrder"}),
+    ("raise_judged_by_added", {"door: guildChangeOrder"}),       # 91-OR: a raise judged by what it adds, not the order's new amount
     ("not_asked_at:createContract", {"door: createContract"}),
     ("not_asked_at:tegSystemTransfer", {"door: tegSystemTransfer"}),
     ("not_asked_at:batch", {"door: POST /api/v1/teg/batch-transfer"}),
@@ -1804,3 +1881,80 @@ def test_every_tool_that_takes_a_key_names_its_twice_row_or_why_none():
         assert where.startswith(("row: ", "none: ")), tool
     named = {w.removeprefix("row: ").split(" (")[0] for w in M.keys.KEYED.values() if w.startswith("row: limit: ")}
     assert {f"limit: {n}" for n in M.keys.ROWS} <= named <= set(M.all_rows()), named
+
+
+# ── 90-MV: whatMayIDo lists the permits an agent holds ─────────────────────────────────────────────────────────────────
+def test_the_stand_in_lists_permits_as_the_server_selects_them_by_their_holder():
+    import agentvault_registry
+    src = (pathlib.Path(agentvault_registry.__file__).parent / "agent_delegation.py").read_text(encoding="utf-8")
+    body = src.split("async def live_permits(", 1)[1].split("\nasync def ", 1)[0]
+    assert "FROM agent_capability_tokens" in body                        # the probe reads the function it means
+    assert "holder_agent_did = :d" in body and "issuer_agent_did = :d" not in body
+
+
+# ── 90-MU point 5: an order awarded under its posted amount (V0690's price rule) ──────────────────────────────────
+
+AWARD = f"limit: {M.AWARD_ROW}"
+
+
+class OwedGate(Gate):
+    """The award could not send the rest: it says "owed", and the sweep sends it on the poster's `sent_on`-th balance read
+    after the award (never, with None)."""
+
+    def __init__(self, sent_on=None, **kw):
+        super().__init__(**kw)
+        self.sent_on, self.owed, self.reads = sent_on, None, 0
+
+    def guildAward(self, args, jwt):
+        o = self.orders[args["order_id"]]
+        price = (o.get("prices") or {}).get(args.get("bid_id"), o["bounty"])
+        if price >= o["bounty"]:
+            return super().guildAward(args, jwt)
+        o["status"], o["price"], self.owed = "awarded", price, (o["poster"], o["bounty"] - price)
+        return {"status": "awarded", "returned": float(o["bounty"] - price), "price_rest": "owed"}
+
+    def getMyBalance(self, args, jwt):
+        if self.owed and self.who(args) == self.owed[0]:
+            self.reads += 1
+            if self.sent_on is not None and self.reads >= self.sent_on:
+                self.move(base.TREASURY, *self.owed)
+                self.owed = None
+        return super().getMyBalance(args, jwt)
+
+
+def test_90mu5_an_award_under_the_posted_amount_keeps_the_day_s_sum_and_gives_the_rest_back(monkeypatch):
+    world = Gate()
+    outcomes = run_limits(world, monkeypatch)
+    assert outcomes[AWARD].get("healthy") and not outcomes[AWARD].get("skip_reason"), outcomes[AWARD]
+    order = next(o for o in world.orders.values() if o.get("price") == D("2.5"))
+    assert order["bounty"] == D("3") and order["status"] == "settled", "handed in and accepted: nothing stays held"
+
+
+@pytest.mark.parametrize("lie,said", [("award_keeps_the_rest", "not up by 0.5"),
+                                      ("award_takes_the_rest_off_the_day", "what goes back is taken off the day")])
+def test_90mu5_an_award_that_breaks_the_price_rule_turns_only_its_row_red(lie, said, monkeypatch):
+    outcomes = run_limits(Gate(lie), monkeypatch)
+    assert red_rows(outcomes) == {AWARD}, red_rows(outcomes)
+    assert said in outcomes[AWARD]["fail_reason"], outcomes[AWARD]["fail_reason"]
+
+
+def test_90mu5_a_rest_the_sweep_sends_later_is_waited_for_and_one_never_sent_is_not_measured(monkeypatch):
+    async def no_wait(_s):
+        return None
+    monkeypatch.setattr(M, "asyncio", SimpleNamespace(sleep=no_wait))
+    monkeypatch.setattr(M, "AWARD_WAIT_S", 5.0)
+    later = run_limits(OwedGate(sent_on=3), monkeypatch)
+    assert later[AWARD].get("healthy") and not later[AWARD].get("skip_reason"), later[AWARD]
+    monkeypatch.setattr(M, "AWARD_WAIT_S", 0.0)
+    never = run_limits(OwedGate(), monkeypatch)
+    assert "sweep had not sent it" in str(never[AWARD].get("skip_reason")), never[AWARD]
+
+
+def test_90mu5_the_check_itself_reads_each_claim():
+    c, p = D("10"), D("20")
+    ok = {"returned": 0.5}
+    assert M.award_problem(c, c + 3, c + 3, p, p + D("0.5"), ok) is None
+    assert "moved the day's sum by 2.5" in M.award_problem(c, c + D("2.5"), c + D("2.5"), p, p + D("0.5"), ok)
+    assert "taken off the day" in M.award_problem(c, c + 3, c + D("2.5"), p, p + D("0.5"), ok)
+    assert "says 1 went back" in M.award_problem(c, c + 3, c + 3, p, p + D("0.5"), {"returned": 1})
+    assert "not up by 0.5" in M.award_problem(c, c + 3, c + 3, p, p, ok)

@@ -125,13 +125,10 @@
       </button>
     </section>
 
-    <!-- V0687 87-FP2: the tab bar counts what waits on a decision anywhere; this page holds confirmations and permits.
+    <!-- 91-IN: what waits anywhere is one list; this page holds the confirmations and permits.
          V0688 87-FU: the line stands UNDER the Emergency control, never above it: in a long language, or on a narrow phone, it wraps to two
          lines, and above the button it pushed the button under the tab bar at first view -->
-    <p v-if="needsYouWaiting" class="pa-needs-door pa-needs-door-after" data-testid="pa-needs-door">
-      {{ tp('pocket.approvals.needsYouWaiting', 'Needs you counts {n} waiting in all.', { n: needsYouWaiting }) }}
-      <a href="#/pocket/needs-you" data-testid="pa-needs-door-link">{{ t('pocket.approvals.openNeedsYou', 'Open Needs you') }}</a>
-    </p>
+    <WaitingPointer :in-pocket="true" />
 
     <!-- nothing selected → guided empty state -->
     <div v-if="!selectedDid" class="pa-hero">
@@ -288,6 +285,7 @@ import { useThisDeviceApproval } from '@/composables/useThisDeviceApproval'
 import { signWithThisDevice, lookForThisDeviceKey, ThisDeviceKeyError } from '@/services/cockpit/thisDeviceKey'   // V0687 87-FP
 import { parseStepUp } from '@/services/membership/membership'
 import DecisionQueue from '@/components/cockpit/DecisionQueue.vue'
+import WaitingPointer from '@/components/waiting/WaitingPointer.vue'
 import { approversFor, deviceAddTail, deviceKeyState, enrolledRowFor, matchCode, waitingRemovals, type Approver, type DeviceKeyState, type RemovalGroup } from '@/services/cockpit/deviceKey'   // V0683 83-PC, 83-DW
 import WaitingRemovals from '@/components/cockpit/WaitingRemovals.vue'   // V0683 83-DW
 import type { RemovalAnswer } from '@/services/api/liability'
@@ -303,13 +301,6 @@ const signer = useDeviceSigner()
 const keySupported = signer.supported
 const liabilityLive = ref(false)        // false when the registry runs LIABILITY_MODE=off (404)
 const challengeCount = ref(0)   // reported by the shared queue, for the header count
-/** V0687 87-FP2: what the tab bar's badge on Needs you counts (the shell provides it). This page covers the confirmations and
- *  permits only; when the badge counts more than the queue here holds, the page says so and leads to Needs you. */
-const attnCount = inject<Ref<number | null> | null>('pocketAttnCount', null)
-const needsYouWaiting = computed(() => {
-  const n = Number(attnCount?.value ?? 0)
-  return Number.isFinite(n) && n > challengeCount.value ? n : 0
-})
 /* V0683 83-PC: where this device's key stands, from the registry's row for it (services/cockpit/deviceKey). The banner,
  * the buttons and the queue follow it: a key the browser holds and the registry has not recorded (or has revoked) signs
  * nothing until its enrolment is finished, and revoking reaches only this device's own row. */
@@ -1105,6 +1096,4 @@ onUnmounted(() => {
    Rules that outlive their template are the §ROOMVIEW class inverted: not a class
    with no rule, but a rule reachable by nothing, quietly claiming to be doing work. */
 .pa-confirm-msg { font-size:.8rem; opacity:.8; margin-top:.5rem; }
-.pa-needs-door { font-size:.85rem; margin:.5rem 0 0; display:flex; flex-wrap:wrap; gap:.25rem .6rem; align-items:center; }
-.pa-needs-door a { color: var(--nc-primary, #00d4ff); min-height:44px; display:inline-flex; align-items:center; }
 </style>

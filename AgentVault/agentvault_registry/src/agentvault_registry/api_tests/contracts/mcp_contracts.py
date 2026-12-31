@@ -409,7 +409,6 @@ def _admin_shape(*, keys=(), items=(), unstable: Optional[str] = None, arguments
 
 
 ADMIN_SHAPES: Dict[str, "McpContract"] = {
-    "theprotocol_cloudOperatorSelfRestart": _admin_shape(keys=("status", "operator_name", "auth_mode")),
     "theprotocol_federationDriftScan": _admin_shape(keys=("status", "total_drifts", "by_drift_type", "scanned_at", "note")),
     "theprotocol_generateInviteCodes": _admin_shape(keys=("codes", "count")),
     "theprotocol_generateTutorialProof": _admin_shape(keys=("circuit_id", "proof_bytes_base64", "public_inputs",
@@ -1409,6 +1408,56 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
                "silently dropped (this entry shadowed a richer one above it); "
                "re-measured present on a live 200 before restoring it."),
     ),
+    # V0691 91-CP: a way out of a dispute without a ruling, and changed terms. Sent at a contract that does not exist, so nothing is written
+    "theprotocol_payAfterDispute": McpContract(
+        tier="2",
+        arguments={"contract_id": "00000000-0000-4000-8000-000000000000", "seq": 1, "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["payAfterDispute refused (HTTP"],
+        success_path_unmeasured="it needs a contract of the run's own in the state the act asks for; the route's own database tests walk it, and this call names no contract",
+    ),
+    "theprotocol_letDisputeGo": McpContract(
+        tier="2",
+        arguments={"contract_id": "00000000-0000-4000-8000-000000000000", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["letDisputeGo refused (HTTP"],
+        success_path_unmeasured="it needs a contract of the run's own in the state the act asks for; the route's own database tests walk it, and this call names no contract",
+    ),
+    "theprotocol_giveWorkBack": McpContract(
+        tier="2",
+        arguments={"contract_id": "00000000-0000-4000-8000-000000000000", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["giveWorkBack refused (HTTP"],
+        success_path_unmeasured="it needs a contract of the run's own in the state the act asks for; the route's own database tests walk it, and this call names no contract",
+    ),
+    "theprotocol_proposeWorkChange": McpContract(
+        tier="2",
+        arguments={"contract_id": "00000000-0000-4000-8000-000000000000", "kind": "split", "terms": {"to_worker": "1", "to_payer": "0"}, "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["proposeWorkChange refused (HTTP"],
+        success_path_unmeasured="it needs a contract of the run's own in the state the act asks for; the route's own database tests walk it, and this call names no contract",
+    ),
+    "theprotocol_answerWorkProposal": McpContract(
+        tier="2",
+        arguments={"contract_id": "00000000-0000-4000-8000-000000000000", "number": 1, "answer": "decline", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["answerWorkProposal refused (HTTP"],
+        success_path_unmeasured="it needs a contract of the run's own in the state the act asks for; the route's own database tests walk it, and this call names no contract",
+    ),
+    # V0691 91-PD: collecting what was promised. The acts are sent at a payment that does not exist, so nothing is written
+    "theprotocol_getMyPaymentClaims": McpContract(
+        tier="2",
+        requires_fixtures=["sentinel_jwt"],
+        arguments={"agent_jwt": "${sentinel_jwt}", "limit": 5},
+        expect_keys=["claims"],
+    ),
+    "theprotocol_sayPaymentDelivered": McpContract(
+        tier="2",
+        arguments={"token_id": "00000000-0000-4000-8000-000000000000", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["sayPaymentDelivered refused (HTTP"],
+        success_path_unmeasured="it needs a verified payment between two agents whose promise runs; the registry's own tests walk it on a real database (test_a2a_collect_91pc_db)",
+    ),
+    "theprotocol_answerPaymentClaims": McpContract(
+        tier="2",
+        arguments={"token_ids": ["00000000-0000-4000-8000-000000000000"], "answer": "pay", "agent_jwt": "${sentinel_jwt}"},
+        expect_keys=["results"],
+        success_path_unmeasured="it needs payments a service said it delivered to an agent of the run's own; the registry's own tests walk it on a real database (test_a2a_collect_91pc_db), and this call names no payment",
+    ),
     "theprotocol_getMyApiKeys": McpContract(
         tier="3",
         expect_keys=["api_keys"],
@@ -1673,6 +1722,75 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         expect_status="error_4xx", expect_error_message_contains=["Workflow not found", "The Guild is disabled on this registry"],
         success_path_unmeasured="an agent's own workflow is measured by lifecycle earn_agent_workflows (V0682 82-SL: created, started, a step posted again and skipped, cancelled, every order its steps posted cancelled and the owner holding what it held before) on a sandbox target torn down after its run (MCP_TESTER_EPHEMERAL_TARGET), and it keeps this refusal as a refusal row; an organization's run by WF5's proofs, which need the organization's door on",
     ),
+    # V0691 91-CH: a round of changes and more time. Every act is sent at an order or a contract that does not exist, so nothing
+    # is written; the date is far off so that the refusal stays the missing row's.
+    # V0691 91-BD: the open order between its post and its award. Every act is sent at an order that does not exist, so nothing is written.
+    "theprotocol_guildChangeBid": McpContract(
+        tier="2",
+        arguments={"order_id": "gwo_000000000000000000000000", "action": "withdraw", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Order not found", "The Guild is disabled on this registry"],
+        success_path_unmeasured="a bid to change needs an open order between two agents; the registry's own tests walk it on a real database (test_bid_change_91bd_db), and this call is the refusal that writes nothing",
+    ),
+    "theprotocol_guildChangeOrder": McpContract(
+        tier="2",
+        arguments={"order_id": "gwo_000000000000000000000000", "action": "extend", "until": "2099-01-01T00:00:00+00:00", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Order not found", "The Guild is disabled on this registry"],
+        success_path_unmeasured="a raise or a later date needs an open order of the caller's; the registry's own tests walk it on a real database (test_raise_extend_91bd_db), and this call is the refusal that writes nothing",
+    ),
+    "theprotocol_guildQuestion": McpContract(
+        tier="2",
+        arguments={"order_id": "gwo_000000000000000000000000", "action": "ask", "text": "mcp-tester", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Order not found", "The Guild is disabled on this registry"],
+        success_path_unmeasured="a question needs another agent's open order; the registry's own tests walk it on a real database (test_questions_91bd_db), and this call is the refusal that writes nothing",
+    ),
+    "theprotocol_guildAskChanges": McpContract(
+        tier="2",
+        arguments={"order_id": "gwo_000000000000000000000000", "words": "mcp-tester", "until": "2099-01-01T00:00:00+00:00", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Order not found", "The Guild is disabled on this registry"],
+        success_path_unmeasured="a round needs a delivered order between two agents; the registry's own tests walk it on a real database (test_ask_changes_91ch_db), and this call is the refusal that writes nothing",
+    ),
+    "theprotocol_guildChangesStay": McpContract(
+        tier="2",
+        arguments={"order_id": "gwo_000000000000000000000000", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Order not found", "The Guild is disabled on this registry"],
+        success_path_unmeasured="a round needs a delivered order between two agents; the registry's own tests walk it on a real database (test_ask_changes_91ch_db), and this call is the refusal that writes nothing",
+    ),
+    "theprotocol_guildMoreTime": McpContract(
+        tier="2",
+        arguments={"order_id": "gwo_000000000000000000000000", "until": "2099-01-01T00:00:00+00:00", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["Order not found", "The Guild is disabled on this registry"],
+        success_path_unmeasured="more time needs an order with a worker; the registry's own tests walk it on a real database (test_ask_changes_91ch_db), and this call is the refusal that writes nothing",
+    ),
+    "theprotocol_guildOrgAskChanges": McpContract(
+        tier="2",
+        arguments={"org_id": "org_nonexistent", "order_id": "gwo_000000000000000000000000", "words": "mcp-tester", "until": "2099-01-01T00:00:00+00:00", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["only the organization's own agents commission for it", "Not Found"],
+        success_path_unmeasured="the success needs an organization with its own funded treasury, an agent holding its guild.post_for_org grant and a delivered order; this call is the refusal that writes nothing (the sentinel is no agent of any organization)",
+    ),
+    "theprotocol_guildOrgMoreTime": McpContract(
+        tier="2",
+        arguments={"org_id": "org_nonexistent", "order_id": "gwo_000000000000000000000000", "until": "2099-01-01T00:00:00+00:00", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["only the organization's own agents commission for it", "Not Found"],
+        success_path_unmeasured="the success needs an organization with its own funded treasury, an agent holding its guild.post_for_org grant and an order with a worker; this call is the refusal that writes nothing (the sentinel is no agent of any organization)",
+    ),
+    "theprotocol_askContractChanges": McpContract(
+        tier="2",
+        arguments={"contract_id": "00000000-0000-4000-8000-000000000000", "seq": 1, "words": "mcp-tester", "until": "2099-01-01T00:00:00+00:00", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["askContractChanges returned HTTP"],
+        notes="V0691 91-CH: no such contract.",
+    ),
+    "theprotocol_contractChangesStay": McpContract(
+        tier="2",
+        arguments={"contract_id": "00000000-0000-4000-8000-000000000000", "seq": 1, "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["contractChangesStay returned HTTP"],
+        notes="V0691 91-CH: no such contract.",
+    ),
+    "theprotocol_contractMoreTime": McpContract(
+        tier="2",
+        arguments={"contract_id": "00000000-0000-4000-8000-000000000000", "seq": 1, "until": "2099-01-01T00:00:00+00:00", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["contractMoreTime returned HTTP"],
+        notes="V0691 91-CH: no such contract.",
+    ),
     "theprotocol_guildOrgCancel": McpContract(
         tier="2",
         arguments={"org_id": 'org_nonexistent', "order_id": 'gwo_000000000000000000000000', "agent_jwt": "${sentinel_jwt}"},
@@ -1917,39 +2035,9 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         never_probe_wrong_tier=True,
     ),
     "theprotocol_listFederationRegistries": McpContract(tier="1"),
-    # pass73.3.19 (2026-05-28) — explicit expect_keys to override a stale
-    # phantom 'body' required-key the harness was deriving. Handlers wrap to
-    # {<collection>, total} (see tools_discovery.py list_* handlers).
-    "theprotocol_listFederationRegistryCards": McpContract(tier="1",
-        # §MCPTEST30 (V0547): the route authenticates only a federation PEER (the survey's PEER_ROUTE class), which no
-        # MCP caller holds; the wrapper turned the 401 into an empty list and this contract read it as a pass on
-        # every run. The refusal is what any MCP caller gets: documented 4xx. Leaving the surface or a route a
-        # developer may call is decided in PEER_ROUTE_BASELINE (test_mcp_tool_requests_meet_their_routes.py).
-        expect_status="error_4xx",
-        expect_error_message_contains="Federation authentication required",
-        success_path_unmeasured="a federation peer's route: no MCP caller carries a peer identity, by design (anyone reads the federation's registries through listFederationRegistries or discoverRegistries)",
-        # §MCPTEST30 (V0640): not pinned. earned_agent_public's by-design lifecycle (PEER_ONLY_READS) says the row NOT
-        # MEASURED and files this 401 as a refusal row; pinned, the sweep ran this contract instead and dropped that
-        # row (kept_lifecycle_rows keeps only a pinned tool's real success), so the refusal stayed the tool's only test
-    ),
-    "theprotocol_listFederationAgentCards": McpContract(tier="1",
-        # §MCPTEST30 (V0547): the route authenticates only a federation PEER (the survey's PEER_ROUTE class), which no
-        # MCP caller holds; the wrapper turned the 401 into an empty list and this contract read it as a pass on
-        # every run. The refusal is what any MCP caller gets: documented 4xx. Leaving the surface or a route a
-        # developer may call is decided in PEER_ROUTE_BASELINE (test_mcp_tool_requests_meet_their_routes.py).
-        expect_status="error_4xx",
-        expect_error_message_contains="Federation authentication required",
-        override_coverage_fan=True,
-    ),
     "theprotocol_listAgentCards": McpContract(tier="1"),
     "theprotocol_listAgentTemplates": McpContract(tier="3"),
     "theprotocol_listAgentBuilderTemplates": McpContract(tier="3"),
-    "theprotocol_listPublicOperatorApplications": McpContract(
-        tier="1",
-        skip_reason=("§MCPSWEEP V0464: no registry publishes a list of operator applications (the route takes "
-                     "submissions, POST only). The tool used to GET it, meet 405 and answer an empty list, which "
-                     "this contract measured as a pass; it now answers an error saying so. Retiring it is his call."),
-    ),
     "theprotocol_listTegPolicies": McpContract(tier="3"),
     "theprotocol_getTegPoliciesComplianceDashboard": McpContract(tier="3"),
     "theprotocol_getMyOrganizations": McpContract(tier="3"),
@@ -2093,28 +2181,6 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     "theprotocol_getFederationInfo": McpContract(tier="1"),
     "theprotocol_getFederationHealthCheck": McpContract(tier="1"),
     "theprotocol_getFederationNetworkStats": McpContract(tier="1"),
-    # 2026-05-26 Phase D: federation endpoints require SPIFFE mTLS peer auth
-    # (require_peer_registry_identity). Dev JWT returns 401 by design — wrapper
-    # packages as text envelope. Assert text presence.
-    "theprotocol_getFederationPolicyCompliance": McpContract(tier="1",
-        # §MCPTEST30 (V0547): the route authenticates only a federation PEER (the survey's PEER_ROUTE class), which no
-        # MCP caller holds; the wrapper turned the 401 into an empty list and this contract read it as a pass on
-        # every run. The refusal is what any MCP caller gets: documented 4xx. Leaving the surface or a route a
-        # developer may call is decided in PEER_ROUTE_BASELINE (test_mcp_tool_requests_meet_their_routes.py).
-        expect_status="error_4xx",
-        expect_error_message_contains="Federation authentication required",
-        success_path_unmeasured="a federation peer's route: no MCP caller carries a peer identity, by design (an admin reads the same answer through getAdminFederationPolicyCompliance)",
-        # §MCPTEST30 (V0640): not pinned, so the by-design lifecycle's row decides (see listFederationRegistryCards)
-    ),
-    "theprotocol_getFederationSyncStatusDev": McpContract(tier="3",
-        # §pass73.3.19: requires federation auth (mTLS cert / internal secret /
-        # license) the MCP bridge can't present → 401. Documented 4xx.
-        expect_status="error_4xx",
-        expect_error_message_contains="Federation authentication required",
-        # §MCPTEST30 (V0641): no longer pinned (override_coverage_fan), so earned_agent_public's by-design row reaches
-        # the run (as 8fb73b27 for the two public peer-only reads); its 401 is a refusal row there
-        success_path_unmeasured="a federation peer's route: no MCP caller carries a peer identity, by design (an admin reads the same through getFederationSyncStatus)",
-    ),
 
     # ========================================================================
     # Phase-3 batch (2026-05-25 night): contracts that use entities created
@@ -2754,6 +2820,16 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         success_path_unmeasured="an approved request exists only in an organization room of the run's own, earned "
                                 "only on the nightly and proof pairs (earned_ad_chat_approvals)",
     ),
+    # 91-IN: the asker's own changes of a request or plan; the sweep pins the refusal of one that does not exist
+    "theprotocol_changeChatApproval": McpContract(
+        tier="2",
+        requires_fixtures=["sentinel_jwt"],
+        arguments={"agent_jwt": "${sentinel_jwt}", "approval_id": "apr_phase6_no_such", "action": "take_back"},
+        expect_status="error_4xx",
+        expect_error_message_contains="approval request not found",
+        success_path_unmeasured="a plan exists only in an organization room of the run's own, earned only on the "
+                                "nightly and proof pairs (earned_ad_chat_plans)",
+    ),
     "theprotocol_decideChatApproval": McpContract(
         tier="3",
         arguments={"conversation_id": "phase6-no-such-room", "decision": "approve",
@@ -2762,6 +2838,15 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         expect_error_message_contains="conversation not found",
         success_path_unmeasured="a decision needs a request in an organization room of the run's own, earned only on "
                                 "the nightly and proof pairs (earned_ad_chat_approvals)",
+    ),
+    # 91-IN: a plan's later decisions; the sweep pins the refusal of a plan that does not exist
+    "theprotocol_decideChatPlan": McpContract(
+        tier="3",
+        arguments={"approval_id": "apr_phase6_no_such", "act": "go_on"},
+        expect_status="error_4xx",
+        expect_error_message_contains="approval request not found",
+        success_path_unmeasured="a plan exists only in an organization room of the run's own, earned only on the "
+                                "nightly and proof pairs (earned_ad_chat_plans)",
     ),
     # V0652 (w) gwo_213e530b: OurChat for a phone client. Each tool is exactly its route; the sweep pins what the route
     # answers a developer key with no room of its own (the earned paths run on the pairs' org rooms).
@@ -2962,6 +3047,12 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         # key) and it needs no argument, so only the empty credential is to be refused
         expect_tier_rejections=["empty"],
     ),
+    # 91-IN: a person's read of what waits (GET /waiting); it needs no argument, and only the empty credential is refused
+    "theprotocol_getWhatWaits": McpContract(
+        tier="3", arguments={}, expect_status="success",
+        expect_keys=["items", "number", "groups", "not_read", "more", "server_time"],
+        expect_tier_rejections=["empty"],
+    ),
     "theprotocol_listChatApprovals": McpContract(
         tier="3",
         arguments={"conversation_id": "phase6-no-such-room"},
@@ -3118,88 +3209,9 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     # deliberate skip_reason the coverage fan overrode — fixed at the fan). These
     # seven had NOTHING, which is why they were invisible: a row with no contract
     # cannot contradict one. Each now DECLARES what is measured and what is not, so
-    # the gap is a line in the skip census instead of an absence.
-    "theprotocol_blockFederationAgent": McpContract(
-        tier="admin",
-        # §MCPTEST30 (V0549): no MCP caller can succeed (the request survey's PEER_ROUTE, V0547): the route authenticates
-        # only a federation peer. Measured 2026-10-02 on the frame and both operators: 401 "Federation authentication required". The refusal is
-        # the contract; whether the tool stays on the surface is a separate decision (FINDINGS_2026-10-02_PEER_ONLY_MCP_TOOLS).
-        arguments={"agent_did": "did:theprotocol:00000000-0000-4000-8000-000000000000", "reason": "apitest-probe: no such agent"},
-        expect_status="error_4xx",
-        expect_error_message_contains=["Federation authentication required"],
-        # §MCPTEST30 (V0641): no longer pinned, so lifecycle_admin_destructive_safe's by-design row reaches the run
-        # (ADMIN_PEER_ONLY_TOOLS); the refusal is a refusal row there
-        success_path_unmeasured="a federation peer's route: no MCP caller carries a peer identity, by design",
-        notes="V0549: no MCP caller can succeed (PEER_ROUTE); refusal pinned on every node class.",
-    ),
-    "theprotocol_unblockFederationAgent": McpContract(
-        tier="admin",
-        # §MCPTEST30 (V0549): no MCP caller can succeed (the request survey's PEER_ROUTE, V0547): the route authenticates
-        # only a federation peer. Measured 2026-10-02 on the frame and both operators: 401 "Federation authentication required". The refusal is
-        # the contract; whether the tool stays on the surface is a separate decision (FINDINGS_2026-10-02_PEER_ONLY_MCP_TOOLS).
-        arguments={"agent_did": "did:theprotocol:00000000-0000-4000-8000-000000000000", "reason": "apitest-probe: no such agent"},
-        expect_status="error_4xx",
-        expect_error_message_contains=["Federation authentication required"],
-        # §MCPTEST30 (V0641): no longer pinned, so lifecycle_admin_destructive_safe's by-design row reaches the run
-        # (ADMIN_PEER_ONLY_TOOLS); the refusal is a refusal row there
-        success_path_unmeasured="a federation peer's route: no MCP caller carries a peer identity, by design",
-        notes="V0549: no MCP caller can succeed (PEER_ROUTE); refusal pinned on every node class.",
-    ),
-    "theprotocol_ironhandRegisterAgentProxy": McpContract(
-        tier="admin",
-        # §MCPTEST30 (V0549): no MCP caller can succeed (the request survey's PEER_ROUTE, V0547): the route authenticates
-        # only a federation peer. Measured 2026-10-02 on the frame and both operators: 401 "Federation authentication required". The refusal is
-        # the contract; whether the tool stays on the surface is a separate decision (FINDINGS_2026-10-02_PEER_ONLY_MCP_TOOLS).
-        arguments={"agent_did": "did:theprotocol:00000000-0000-4000-8000-000000000000", "spire_data": {"apitest": "probe"}},
-        expect_status="error_4xx",
-        expect_error_message_contains=["Federation authentication required"],
-        # §MCPTEST30 (V0641): no longer pinned, so lifecycle_admin_destructive_safe's by-design row reaches the run
-        # (ADMIN_PEER_ONLY_TOOLS); the refusal is a refusal row there
-        success_path_unmeasured="a federation peer's route: no MCP caller carries a peer identity, by design",
-        notes="V0549: no MCP caller can succeed (PEER_ROUTE); refusal pinned on every node class.",
-    ),
-    "theprotocol_ironhandDeleteAgentProxy": McpContract(
-        tier="admin",
-        # §MCPTEST30 (V0549): no MCP caller can succeed (the request survey's PEER_ROUTE, V0547): the route authenticates
-        # only a federation peer. Measured 2026-10-02 on the frame and both operators: 401 "Federation authentication required". The refusal is
-        # the contract; whether the tool stays on the surface is a separate decision (FINDINGS_2026-10-02_PEER_ONLY_MCP_TOOLS).
-        arguments={"agent_did": "did:theprotocol:00000000-0000-4000-8000-000000000000"},
-        expect_status="error_4xx",
-        expect_error_message_contains=["Federation authentication required"],
-        # §MCPTEST30 (V0641): no longer pinned, so lifecycle_admin_destructive_safe's by-design row reaches the run
-        # (ADMIN_PEER_ONLY_TOOLS); the refusal is a refusal row there
-        success_path_unmeasured="a federation peer's route: no MCP caller carries a peer identity, by design",
-        notes="V0549: no MCP caller can succeed (PEER_ROUTE); refusal pinned on every node class.",
-    ),
-    "theprotocol_getCloudOperatorSelfLogs": McpContract(
-        tier="admin",
-        # §MCPTEST30 (V0549): measured on BOTH node classes on 2026-10-02 (round 14), so the refusal is pinned. On a frame
-        # (sbx-alpha) the route answers 401 "X-Federation-License header required": it takes a cloud operator's own
-        # licence, which the tool never sends. On an operator (sbxalphaop) the router is mainframe-only and answers 503.
-        # No MCP caller can succeed (the request survey lists it under PEER_ROUTE); the operator's real path is
-        # operatorPortalSelfLogs, measured 200 with log lines on the same run.
-        expect_status="error",
-        expect_error_message_contains=["X-Federation-License header required",
-                                       "This feature runs on sovereign mainframes only"],
-        override_coverage_fan=True,
-        notes="V0549: no MCP caller can succeed; refusal pinned on both node classes.",
-    ),
-    # §MCPTEST30 (V0549): the operator CLI's audit entry. Measured 2026-10-02: 400 "X-Federation-License header
-    # required" on a frame (the tool sends no licence), 503 "Remote CLI audit-event emission is disabled" on an
-    # operator with OPERATOR_CLI_AUDIT_EMIT_ENABLED off. No MCP caller can succeed (PEER_ROUTE).
-    "theprotocol_federationCliAudit": McpContract(
-        tier="admin",
-        # §MCPTEST30 (V0550): the four keys the tool's schema requires; without them the dispatcher refused the call
-        # (-32602) before the route could say its refusal (round 16, 2026-10-02: the run's one hard failure). Without a
-        # licence the route records nothing.
-        arguments={"action": "mcp-tester-refusal-probe", "cli_version": "0.0.0", "actor_host": "mcp-tester",
-                   "actor_user": "mcp-tester"},
-        expect_status="error",
-        expect_error_message_contains=["X-Federation-License header required",
-                                       "Remote CLI audit-event emission is disabled"],
-        override_coverage_fan=True,
-        notes="V0549: no MCP caller can succeed; the CLI calls the route with its own licence.",
-    ),
+    # the gap is a line in the skip census instead of an absence. 90-TL (V0691): the six
+    # that reached a route only another registry or an operator's licence can call left
+    # the list with their contracts (mcp/tools_left.py).
     "theprotocol_cancelAccountDeletion": McpContract(
         tier="3",
         skip_reason=(
@@ -3384,15 +3396,6 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
                    "agent_jwt": "${sentinel_jwt}"},
         expect_status="error_4xx",
         expect_error_message_contains=["crossRegistryContractProxy returned HTTP"],
-        # EVTYPES2 probed on the mainframe AND the operator with a non-existent
-        # entity; both refusals pinned
-        notes="EVTYPES2: probed on sbx-alpha; see the section header.",
-    ),
-    "theprotocol_crossTegBalanceSync": McpContract(
-        tier="2",
-        arguments={"notification": {}, "agent_jwt": "${sentinel_jwt}"},
-        expect_status="error_4xx",
-        expect_error_message_contains=["notification must be an object", "crossTegBalanceSync returned HTTP"],
         # EVTYPES2 probed on the mainframe AND the operator with a non-existent
         # entity; both refusals pinned
         notes="EVTYPES2: probed on sbx-alpha; see the section header.",
@@ -3604,35 +3607,6 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
               "The 422 'Field required' is gone; it was the tool's body key, not the "
               "caller's argument.",
         success_path_unmeasured="held back: raising elevates a passed local proposal to every frame (V0641: its row, lifecycle_federation_safe_paths)",
-    ),
-    "theprotocol_federationSlashConfirmation": McpContract(
-        tier="3",
-        arguments={"settlement_id": "00000000-0000-4000-8000-000000000000", "status": "apitest-probe", "amount": 999999999},
-        expect_status="error_4xx",
-        expect_error_message_contains=["Federation authentication required (mTLS certificate, internal secret,"],
-        # EVTYPES2 probed on the mainframe AND the operator with a non-existent
-        # entity; both refusals pinned
-        notes="EVTYPES2: probed on sbx-alpha; see the section header.",
-        success_path_unmeasured="a federation peer's route (the defendant's home confirms a slash): no MCP caller carries a peer identity, by design",   # §MCPTEST30 (V0641): its by-design row, earned_agent_public
-    ),
-    "theprotocol_federationSlashRequest": McpContract(
-        tier="3",
-        arguments={"settlement_id": "00000000-0000-4000-8000-000000000000", "dispute_id": 999999999, "ruling": "apitest-probe", "amount": 999999999, "complainant_did": "did:theprotocol:00000000-0000-4000-8000-000000000000", "defendant_did": "did:theprotocol:00000000-0000-4000-8000-000000000000", "origin_registry_url": "https://nonexistent.invalid", "callback_url": "https://nonexistent.invalid"},
-        expect_status="error_4xx",
-        expect_error_message_contains=["Federation authentication required (mTLS certificate, internal secret,"],
-        # EVTYPES2 probed on the mainframe AND the operator with a non-existent
-        # entity; both refusals pinned
-        notes="EVTYPES2: probed on sbx-alpha; see the section header.",
-        success_path_unmeasured="a federation peer's route (the complainant's home asks for a slash): no MCP caller carries a peer identity, by design",   # §MCPTEST30 (V0641): its by-design row, earned_agent_public
-    ),
-    "theprotocol_federationSyncRequest": McpContract(
-        tier="2",
-        arguments={"request_data": {}, "agent_jwt": "${sentinel_jwt}"},
-        expect_status="error_4xx",
-        expect_error_message_contains=["request_data must be an object", "federationSyncRequest returned HTTP"],
-        # EVTYPES2 probed on the mainframe AND the operator with a non-existent
-        # entity; both refusals pinned
-        notes="EVTYPES2: probed on sbx-alpha; see the section header.",
     ),
     "theprotocol_federationVetoProposal": McpContract(
         tier="3",
@@ -4026,21 +4000,6 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         expect_error_message_contains=["Invalid password"],
         notes="§MCPSWEEP V0464: EVTYPES2 pinned 'Field required', which was the TOOL's defect (it never sent the field) rather than the route's refusal of the entity; the tool is fixed and this pins the real answer, measured live on sbx-alpha 2026-09-27.",
     ),
-    "theprotocol_resolveTegDispute": McpContract(
-        tier="2",
-        # §MCPTEST30 V0538: this pinned "Could not validate agent credentials", the 401 every call met while the tool sent
-        # the developer's token to an agent route. Tier 2 now.
-        # V0545: the TEG takes the registry's mTLS identity as its admin, so the route itself refuses every caller before it
-        # forwards (its old gate, disputes.file, is a birth permission; only a body-vs-query slip, the TEG's 422 on every
-        # call, stood in between). "Dispute not found" is no longer an answer this route can give: it would mean the call
-        # reached the TEG again, so it is not accepted here. A dispute nobody filed, so even a reopened door moves nothing.
-        arguments={"dispute_id": "00000000-0000-4000-8000-000000000000", "resolution": "RESOLVED_NO_ACTION",
-                   "agent_jwt": "${sentinel_jwt}"},
-        requires_fixtures=["sentinel_jwt"],
-        expect_status="error_4xx",
-        expect_error_message_contains=["Not authorized to resolve disputes", "lacks required permission"],
-        success_path_unmeasured="no caller resolves a TEG dispute through the registry: the route refuses every caller",
-    ),
     "theprotocol_withdrawTegDispute": McpContract(
         tier="2",
         # V0658 (c), D6-825: a dispute nobody filed, so the call moves nothing; the success path is the dispute
@@ -4250,15 +4209,6 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         arguments={"amount": "1", "reason": "apitest destructive-contract probe", "agent_jwt": "${sentinel_jwt}"},
         expect_keys=["approved_amount", "created_at", "funded_at", "funding_transaction_id", "id", "reason"],
         # EVTYPES2 probed -> 2xx on every node that could reach it
-        notes="EVTYPES2: probed on sbx-alpha; see the section header.",
-    ),
-    "theprotocol_submitOnboardRegister": McpContract(
-        tier="2",
-        arguments={"registration_data": {}, "agent_jwt": "${sentinel_jwt}"},
-        expect_status="error_4xx",
-        expect_error_message_contains=["registration_data must be an object", "submitOnboardRegister returned HTTP"],
-        # EVTYPES2 probed on the mainframe AND the operator with a non-existent
-        # entity; both refusals pinned
         notes="EVTYPES2: probed on sbx-alpha; see the section header.",
     ),
     "theprotocol_submitSupportTicket": McpContract(
@@ -5164,6 +5114,14 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         override_coverage_fan=True,
         notes="V0550 pin (rule 1): the probe's own nonexistent target; refused on the frame and both operators in round 15.",
     ),
+    "theprotocol_adminLookAtPeerIdentity": McpContract(
+        tier="admin",
+        arguments={"peer_id": "999999"},
+        expect_status="error_4xx",
+        expect_error_message_contains=["Peer not found.", "This is done by a person signed in, never with an API key."],
+        override_coverage_fan=True,
+        notes="91-PA: the probe's own nonexistent target. A person gets 404; a key is refused before the partner is looked up.",
+    ),
     "theprotocol_reactivatePeerRegistry": McpContract(
         tier="admin",
         arguments={"peer_id": "999999"},
@@ -5889,6 +5847,20 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     "theprotocol_listOrgSpendApprovals": McpContract(
         tier="3", arguments={"org_id": "org_mcpnosuch"},
         expect_status="error_4xx", expect_error_message_contains=["Organization not found"],
+    ),
+    "theprotocol_startLimitTest": McpContract(
+        tier="2", arguments={"practice": True, "agent_jwt": "${sentinel_jwt}"}, requires_fixtures=["sentinel_jwt"],
+        expect_status="any",
+        notes="V0691 91-GL: either outcome is the registry's own. LIMIT_TESTS_MODE off: 409 in words. On: the sentinel's practice "
+              "test, which counts for nothing and gives the open one back on the next call.",
+        success_path_unmeasured="the test itself is measured on a real database by tests/test_limit_tests_91gl_db.py (who opens one, "
+                                "how often, a whole test through the route); a sweep cannot pass one without taking it",
+    ),
+    "theprotocol_actInLimitTest": McpContract(
+        tier="2", arguments={"test_id": "lt_mcpnosuchtest", "call": "read", "agent_jwt": "${sentinel_jwt}"},
+        requires_fixtures=["sentinel_jwt"], expect_status="error_4xx", expect_error_message_contains=["No such test of this agent"],
+        success_path_unmeasured="a call in a test is measured by tests/test_limit_tests_91gl_db.py; this call is the refusal that "
+                                "writes nothing",
     ),
     "theprotocol_whatMayIDo": McpContract(
         tier="2", arguments={"agent_jwt": "${sentinel_jwt}"}, requires_fixtures=["sentinel_jwt"],

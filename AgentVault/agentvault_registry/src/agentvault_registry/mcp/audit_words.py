@@ -21,11 +21,14 @@ ROOM_TOOLS = frozenset("theprotocol_" + name for name in (
     "sendChatMessage changeChatMessage readThread syncChat waitForMe getChatInbox listConversations "
     "getChatCardHistory getChatBoard updateChatBoard postChatProgress updateChatProgress listChatRoomFiles "
     "getChatAttachment listChatApprovals listWaitingChatApprovals requestChatApproval getChatApprovalStatus "
-    "consumeChatApproval decideChatApproval openChatRoom joinChatRoom findChatRooms actInChatRoom chatRoomLinks "
+    "consumeChatApproval decideChatApproval changeChatApproval decideChatPlan getWhatWaits "
+    "openChatRoom joinChatRoom findChatRooms actInChatRoom chatRoomLinks "
     "respondChatRequest adminReviewMessages getChatRoomRoles getChatUnreadCount markChatRead blockChatPrincipal "
     "unblockChatPrincipal getWebhookDeliveries getRecentWebhookDeliveries "
     "getMyMcpAuditLog getAdminMcpAuditLogByActor getAdminAuditLogs "
-    "listChatPins searchChat getChatRoom listMyOrgRooms").split())
+    "listChatPins searchChat getChatRoom listMyOrgRooms "
+    # 91-BD: an order's questions and answers can be taken back by who wrote them, and the order's reads answer with them
+    "guildGetOrder guildQuestion getGuildNetworkOrder").split())
 # (a delivery of chat.message.received carries the whole line, and a receiver's answer can repeat it; the last three answer
 # with other rows' details, which can be rows from before the rule)
 

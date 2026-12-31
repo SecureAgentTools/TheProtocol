@@ -525,14 +525,14 @@ async def test_a_daily_erase_reads_as_waiting_to_an_administrator_not_as_given_u
         assert status.status_code == 200, status.text
         return peer, rows, totals, status.json()["given_up"]
 
-    peer, rows, (waiting, oldest), given_up = await _read()
+    peer, rows, (waiting, oldest, _silent), given_up = await _read()
     assert (peer["verdict"], peer["given_up"], peer["waiting"], peer["oldest_waiting_at"], given_up) == ("waiting", 0, 1, None, 0), peer
     assert [(r["state"], r["can_retry"], r["held_by"]) for r in rows] == [("backing_off", True, None)]
     assert (waiting, oldest) == (1, None)
     # the control: an ordinary line past its tries still reads given up, with its age
     await _queue(pair, f"UPDATE chat_federation_outbox SET delivered_at = NULL, attempts = 12, next_attempt_at = now(), "
                        f"created_at = now() - interval '3 days' WHERE event_id IS NULL AND seq = :q", q=line["seq"])
-    peer, rows, (waiting, oldest), given_up = await _read()
+    peer, rows, (waiting, oldest, _silent), given_up = await _read()
     assert (peer["verdict"], peer["given_up"], peer["waiting"], given_up) == ("given_up", 1, 2, 1), peer
     assert sorted(r["state"] for r in rows) == ["backing_off", "given_up"]
     assert waiting == 2 and oldest is not None

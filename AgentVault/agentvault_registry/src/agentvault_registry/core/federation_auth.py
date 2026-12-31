@@ -501,6 +501,8 @@ async def require_peer_registry_identity(
         await _assert_peer_spiffe_binding(spiffe_id)
 
     logger.info(f"Validated peer registry: {spiffe_id}")
+    from ..services.chat_federation import called_by
+    await called_by(spiffe_id)      # 91-QR: a registry that calls is there again: what waits for it is due at once
     return spiffe_id
 
 

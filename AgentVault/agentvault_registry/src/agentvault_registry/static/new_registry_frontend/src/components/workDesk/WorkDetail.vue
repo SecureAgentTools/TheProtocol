@@ -34,7 +34,7 @@
          own (relayed through this registry), not the contract's. Exactly one bid must fit; two fit: no hand-in, and each order is named by its own page. -->
     <section v-if="replicaDoorOpen && relayedMatch" class="wdp-sec" data-testid="wdp-relayed">
       <h3 class="wdp-k">{{ t('guildDesk.detail.yourSide', 'Your side') }}</h3>
-      <RelayedHandIn :row="relayedMatch" :acting-did="actingDid" @done="readAgain" />
+      <RelayedHandIn :row="relayedMatch" :acting-did="actingDid" :asked="askedOfParts((contract as any)?.milestones ?? (contract as any)?.parts)" @done="readAgain" />
     </section>
     <section v-else-if="replicaDoorOpen && relayedSeveral.length" class="wdp-sec" data-testid="wdp-relayed-several">
       <h3 class="wdp-k">{{ t('guildDesk.detail.yourSide', 'Your side') }}</h3>
@@ -63,17 +63,17 @@
         <li v-for="m in contract.milestones" :key="m.seq" data-testid="wdp-milestone" :data-status="m.status">
           <span>{{ m.title }}</span> <span class="wdp-mute">{{ amt(m.amount) }} {{ contract.currency }} · {{ milestoneWord(m.status) }}<template v-if="m.due_at"> · {{ day(m.due_at) }}</template></span>
           <!-- V0677 77-W3: release and reject, for the acting client on a handed-in milestone (services/workDesk/milestoneDoors) -->
-          <div v-if="doorsOf(m).release" class="wdp-acts">
-            <template v-if="!confirming[m.seq]">
+          <div v-if="doorsOf(m).release || doorsOf(m).reject" class="wdp-acts">
+            <template v-if="doorsOf(m).release && !confirming[m.seq]">
               <button type="button" class="wdp-btn" :disabled="busy" :data-testid="`wdp-release-${m.seq}`" @click="confirming[m.seq] = true">{{ t('guildDesk.w3.release', 'Release') }}</button>
             </template>
-            <span v-else class="wdp-ask" :data-testid="`wdp-release-confirm-${m.seq}`">
+            <span v-else-if="doorsOf(m).release" class="wdp-ask" :data-testid="`wdp-release-confirm-${m.seq}`">
               {{ tp('guildDesk.w3.releaseAsk', 'Release {amount} {cur} to {name}?', { amount: amt(m.amount), cur: contract.currency, name: nameOf(contract.provider_did) }) }}
               <button type="button" class="wdp-btn primary" :disabled="busy" :data-testid="`wdp-release-send-${m.seq}`" @click="release(m.seq)">{{ t('guildDesk.w3.release', 'Release') }}</button>
               <button type="button" class="wdp-btn" :disabled="busy" @click="confirming[m.seq] = false">{{ t('guildDesk.w3.cancel', 'Cancel') }}</button>
             </span>
-            <button v-if="!rejecting[m.seq]" type="button" class="wdp-btn" :disabled="busy" :data-testid="`wdp-reject-${m.seq}`" @click="rejecting[m.seq] = true">{{ t('guildDesk.w3.reject', 'Reject') }}</button>
-            <div v-else class="wdp-reject">
+            <button v-if="doorsOf(m).reject && !rejecting[m.seq]" type="button" class="wdp-btn" :disabled="busy" :data-testid="`wdp-reject-${m.seq}`" @click="rejecting[m.seq] = true">{{ t('guildDesk.w3.reject', 'Reject') }}</button>
+            <div v-else-if="doorsOf(m).reject" class="wdp-reject">
               <p class="wdp-mute" :data-testid="`wdp-reject-note-${m.seq}`">{{ t('guildDesk.w3.rejectNote', "Rejecting opens a dispute: a ruling decides this milestone's money. Say why; your words open it.") }}</p>
               <textarea v-model="reasons[m.seq]" rows="2" :maxlength="MILESTONE_REJECT_MAX" :data-testid="`wdp-reject-reason-${m.seq}`"
                 :aria-label="t('guildDesk.w3.rejectWhy', 'Why do you reject it?')"></textarea>
@@ -86,6 +86,13 @@
           </div>
           <p v-else-if="m.status === 'submitted' && doorsOf(m).why === 'not_client' && ownsPayer" class="wdp-mute" :data-testid="`wdp-act-as-${m.seq}`">
             {{ tp('guildDesk.w3.actAs', 'Act as {name} to release or reject it.', { name: nameOf(contract.client_did) }) }}</p>
+          <PartRound v-if="doorsOf(m).why === null" :prefix="`wdp-${m.seq}`" :part="m" :name="nameOf(contract.provider_did)" :currency="contract.currency" :deadline="contract.deadline"
+                     :busy="busy" @ask="(words, until) => askChanges(m.seq, words, until)" @more-time="(until) => moreTime(m.seq, until)" />
+          <!-- 91-CH: the one who does the work reads what is asked here too; the acts are on the contract's own page -->
+          <div v-if="askedOfMe[m.seq] && doorsOf(m).why !== null" class="wdp-round" :data-testid="`wdp-asked-${m.seq}`">
+            <p class="wdp-line"><template v-for="(s, i) in segments(tp, askedOfMe[m.seq].line)" :key="i"><strong v-if="s.strong">{{ s.text }}</strong><template v-else>{{ s.text }}</template></template></p>
+            <p v-if="askedOfMe[m.seq].words" class="wdp-words">{{ askedOfMe[m.seq].words }}</p>
+          </div>
           <p v-if="actError[m.seq]" class="wdp-error" role="alert" :data-testid="`wdp-act-error-${m.seq}`">{{ actError[m.seq] }}</p>
         </li>
       </ol>
@@ -102,6 +109,7 @@
       <ol class="wdp-list">
         <li v-for="(e, i) in timeline" :key="i" data-testid="wdp-event" :data-source="e.source">
           <span>{{ e.word }}</span> <span class="wdp-mute">{{ nameOf(e.actor) }} · {{ e.at ? String(e.at).replace('T', ' ').slice(0, 16) : '' }}</span>
+          <p v-if="e.note" class="wdp-mute" data-testid="wdp-event-note">{{ e.note }}</p>
         </li>
       </ol>
     </section>
@@ -124,7 +132,8 @@ import { guildApi } from '@/services/api/guild'
 import { contractsV2Api, type ContractV2 } from '@/services/api/contractsV2'
 import type { WorkItem, WorkParty } from '@/services/api/workItems'
 import { orderPagePath, orderSections, type OrderSections } from '@/services/guildOrderPage'
-import { contractEventWord, eventWord } from '@/services/guild/orderView'
+import { contractEventWord, datesMovedLine, eventWord } from '@/services/guild/orderView'
+import { appLocale } from '@/services/appLocale'
 import { disputeIdOf } from '@/services/guild/disputeOf'
 import { partyWords } from '@/services/workDesk/desk'
 import { MILESTONE_REJECT_MAX, milestoneDoors, milestoneRejectReady } from '@/services/workDesk/milestoneDoors'
@@ -132,6 +141,11 @@ import { fmt } from '@/services/cockpit/num'
 import { useAuthStore } from '@/stores/auth'
 import ReplicaContractDoor from '@/components/contracts/ReplicaContractDoor.vue'
 import RelayedHandIn from '@/components/guild/RelayedHandIn.vue'
+import PartRound from '@/components/contracts/PartRound.vue'
+import { contractFormats } from '@/services/contracts/formats'
+import { askedMinePhrase, type Phrase } from '@/services/contracts/next'
+import { segments } from '@/services/contracts/say'
+import { askedOfParts } from '@/services/guild/rounds'
 import OrderActs from '@/components/workDesk/OrderActs.vue'
 import { matchesForReplica, type RelayedWork } from '@/services/guild/relayedWork'
 import { isConflict } from '@/services/api/refusal'
@@ -265,9 +279,10 @@ const milestoneWord = (s: string) => (MILESTONE[s] ? MILESTONE[s]() : s)
 
 /** One timeline: the order's events and the contract's, in time order (an event with no time keeps its own order at the end). */
 const timeline = computed(() => {
-  const out: Array<{ source: 'order' | 'contract'; at: string; actor: string | null; word: string; n: number }> = []
-  for (const e of sections.value?.history || []) out.push({ source: 'order', at: String(e.at || ''), actor: e.actor || null, word: eventWord(e.type, t), n: out.length })
-  for (const e of contract.value?.events || []) out.push({ source: 'contract', at: String(e.created_at || ''), actor: e.actor_did || null, word: contractEventWord(String(e.event_type || ''), t), n: out.length })
+  const out: Array<{ source: 'order' | 'contract'; at: string; actor: string | null; word: string; note: string; n: number }> = []
+  const at = (iso: string) => new Date(iso).toLocaleString(appLocale())
+  for (const e of sections.value?.history || []) out.push({ source: 'order', at: String(e.at || ''), actor: e.actor || null, word: eventWord(e.type, t), note: datesMovedLine(e, tp, at), n: out.length })
+  for (const e of contract.value?.events || []) out.push({ source: 'contract', at: String(e.created_at || ''), actor: e.actor_did || null, word: contractEventWord(String(e.event_type || ''), t), note: datesMovedLine(e, tp, at), n: out.length })
   const time = (s: string) => { const n = Date.parse(s); return Number.isNaN(n) ? Number.POSITIVE_INFINITY : n }
   return out.sort((a, b) => time(a.at) - time(b.at) || a.n - b.n)
 })
@@ -277,6 +292,17 @@ const auth = useAuthStore() as any
 const actingDid = computed<string | null>(() => auth?.activeAgent?.did || null)
 const ownsPayer = computed(() => props.item.my_role === 'payer' || props.item.my_role === 'both')
 const doorsOf = (m: any) => milestoneDoors(contract.value as any, m, actingDid.value)
+// 91-CH: a round that runs on a part of this registry's own contract, as its provider reads it (a copy's door says it itself)
+const askedOfMe = computed(() => {
+  const c: any = contract.value
+  const out: Record<number, { line: Phrase; words: string }> = {}
+  if (!c || c.replica || (props.item.my_role !== 'provider' && props.item.my_role !== 'both')) return out
+  for (const m of c.milestones || []) {
+    const asked = askedOfParts([m])
+    if (asked) out[m.seq] = { line: askedMinePhrase(nameOf(c.client_did), m, contractFormats), words: asked.words }
+  }
+  return out
+})
 const confirming = reactive<Record<number, boolean>>({})
 const rejecting = reactive<Record<number, boolean>>({})
 const reasons = reactive<Record<number, string>>({})
@@ -305,6 +331,12 @@ async function act(seq: number, step: () => Promise<unknown>) {
 const shownDelivery = (seq: number): number | undefined => (contract.value as any)?.milestones?.find((m: any) => m.seq === seq)?.delivery
 const release = (seq: number) => act(seq, () => contractsV2Api.releaseMilestone(props.item.contract_id as string, seq, undefined, shownDelivery(seq)))
 const reject = (seq: number) => act(seq, () => contractsV2Api.rejectMilestone(props.item.contract_id as string, seq, (reasons[seq] || '').trim(), shownDelivery(seq)))
+// 91-CH: a round of changes and more time for it; neither moves anything
+const askChanges = (seq: number, words: string, until: string) => act(seq, () => {
+  const delivery = shownDelivery(seq)
+  return contractsV2Api.askChanges(props.item.contract_id as string, seq, { words, until, ...(delivery ? { delivery } : {}) })
+})
+const moreTime = (seq: number, until: string) => act(seq, () => contractsV2Api.moreTime(props.item.contract_id as string, seq, until))
 
 // V0688 88-TD part 2: a replica is this registry's signed copy of a contract another registry holds. Its provider acts through the Bridge's door, as the acting agent:
 // an open offer names no one yet (the acting agent binds), accepted work names the provider, who must be the agent acting.
@@ -343,6 +375,9 @@ const disputeId = computed(() => (props.item.dispute?.id != null ? String(props.
 .wdp-mute { color: var(--nc-text-muted, #8b97a8); font-size: 12px; }
 .wdp-hold { color: var(--nc-primary, #00d2d2); }
 .wdp-error { margin: 0; color: var(--nc-danger, #ff9b8a); }
+.wdp-round { margin: 6px 0 0; }
+.wdp-line { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.wdp-words { margin: 4px 0 0; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid rgba(128, 128, 128, .3); border-radius: 6px; }
 .wdp-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; }
 .wdp-doors { display: flex; flex-wrap: wrap; gap: 12px; margin: 0; }
 .wdp-link { color: var(--nc-primary, #00d2d2); font-size: 13px; text-decoration: none; }

@@ -44,7 +44,8 @@ def _answers(**over):
         "theprotocol_adminCommonsOpenSeason": (201, {"id": 4, "status": "open", "budget": "1.000000"}),
         "theprotocol_getCommonsSeason": lambda args: (
             (200, {"id": args["season_id"], "status": "cancelled", "cancel_reason": _STATE["reasons"][args["season_id"]]})
-            if args["season_id"] in _STATE["reasons"] else (200, {"id": 4, "status": _STATE["status"], "budget": "1.000000"})),
+            if args["season_id"] in _STATE["reasons"] else (200, {"id": 4, "status": _STATE["status"], "budget": "1.000000",
+                                                                  "ballots_cast": _STATE.get("ballots", 0)})),
         "theprotocol_submitCommonsWork": (201, {"id": 9, "season_id": 4, "status": "submitted"}),
         "theprotocol_getMyCommonsSeason": (200, {"season_id": 4, "my_submissions": [{"id": 9}], "is_member": True}),
         "theprotocol_castCommonsBallot": (422, "Error: HTTP 422: own_submission: a member never gives points to their "
@@ -96,7 +97,8 @@ def test_an_open_commons_walks_its_own_season_and_cancels_it():
     seen, rows, admin = _run(_answers())
     assert [t for t, _ in seen] == [
         "theprotocol_getCommonsSeasons", "theprotocol_adminCommonsOpenSeason", "theprotocol_getCommonsSeason",
-        "theprotocol_submitCommonsWork", "theprotocol_getMyCommonsSeason", "theprotocol_castCommonsBallot",
+        "theprotocol_submitCommonsWork", "theprotocol_getMyCommonsSeason", "theprotocol_getCommonsSeason",
+        "theprotocol_castCommonsBallot", "theprotocol_getCommonsSeason",
         "theprotocol_adminCommonsPaySeason", "theprotocol_adminCommonsWriteOffAward",
         "theprotocol_adminCommonsStrikeSubmission", "theprotocol_adminCommonsCloseSeason",
         "theprotocol_adminCommonsCancelSeason", "theprotocol_getCommonsSeason"]
@@ -131,7 +133,7 @@ def test_a_refusal_for_another_reason_is_a_failure_and_a_wrong_read_back_a_findi
         "theprotocol_adminCommonsCloseSeason": lambda args: _set("open", 200, {"id": 4, "status": "open"})}))
     own = rows["refusal: castCommonsBallot a ballot for its own developer's submission"]
     assert not own["healthy"]
-    assert "own_submission or not_a_member" in own["fail_reason"]
+    assert "not for who asked" in own["fail_reason"] and "too_many_points" in own["fail_reason"]     # 91-MT
     assert admin["theprotocol_adminCommonsCloseSeason"]["fail_reason"].startswith("BUG-FIND")
     # the cancel still ran and the season reads cancelled
     assert "theprotocol_adminCommonsCancelSeason" in admin and admin["theprotocol_adminCommonsCancelSeason"]["healthy"]
@@ -238,3 +240,35 @@ def test_a_cancel_the_season_does_not_keep_is_a_finding_on_the_cancels_row(lie):
     now = datetime.now(timezone.utc)
     seen, rows, admin = _run(_answers(**{"theprotocol_getCommonsSeasons": _listing(_tester_season(6, "open", now))}), lie=lie)
     assert "BUG-FIND" in str(admin["theprotocol_adminCommonsCancelSeason"]["fail_reason"]), admin["theprotocol_adminCommonsCancelSeason"]
+
+
+# ── 91-MT: the ballot for its own developer's submission holds only own_submission (422) and reads ballots_cast after ──
+
+OWN = "refusal: castCommonsBallot a ballot for its own developer's submission"
+
+
+def _counting(answer):
+    """castCommonsBallot answers `answer`; where it is a 2xx or `count` is set, the season counts one more ballot."""
+    def cast(args):
+        if answer[0] < 300 or answer[2]:
+            _STATE["ballots"] = _STATE.get("ballots", 0) + 1
+        return answer[0], answer[1]
+    return cast
+
+
+@pytest.mark.parametrize("answer, said", [
+    ((200, {"total_points": 10}, False), "expected"),
+    ((422, "Error: HTTP 422: own_submission: a member never gives points to their own developer's work: 9.", True), "BUG-FIND"),
+    ((409, "Error: HTTP 409: own_submission: a member never gives points to their own developer's work: 9.", False),
+     "not for who asked"),
+    ((422, "Error: HTTP 422: too_many_points: a ballot spreads at most 100", False), "not for who asked"),
+], ids=["taken", "refused but counted", "another status", "another reason"])
+def test_each_way_of_being_wrong_at_the_own_submission_door_turns_its_row_red(answer, said):
+    _STATE["ballots"] = 0
+    seen, rows, admin = _run(_answers(**{"theprotocol_castCommonsBallot": _counting(answer)}))
+    assert rows[OWN]["healthy"] is False and said in str(rows[OWN].get("fail_reason")), rows[OWN]
+
+
+def test_a_season_that_cannot_be_read_around_the_ballot_leaves_the_row_unmeasured():
+    seen, rows, admin = _run(_answers(**{"theprotocol_getCommonsSeason": (503, "Error: HTTP 503: down")}))
+    assert rows[OWN]["healthy"] is False and "could not be read before and after" in rows[OWN]["skip_reason"], rows[OWN]

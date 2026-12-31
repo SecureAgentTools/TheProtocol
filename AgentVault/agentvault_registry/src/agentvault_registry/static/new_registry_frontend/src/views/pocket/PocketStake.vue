@@ -96,6 +96,7 @@ import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { usePocketLock } from '@/composables/usePocketLock'
 import { useI18n } from '@/composables/useI18n'
 import { typedAmount } from '@/services/money/typedAmount'
+import { useSheetNotice } from '@/composables/useNoticeFloor'
 
 const { t, tp } = useI18n()
 
@@ -222,6 +223,8 @@ watch(credAgents, () => {
   else agentDid.value = (auth as any).activeAgent?.did || credAgents.value[0].did
   if (agentDid.value) loadStats()
 })
+
+useSheetNotice(() => props.open)
 </script>
 
 <style scoped>

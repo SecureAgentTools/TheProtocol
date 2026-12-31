@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -35,7 +35,6 @@ vi.mock('@/services/api/liability', () => ({ liabilityApi: { cancelDeviceRemoval
 import DeviceRemovalCancel from './DeviceRemovalCancel.vue'
 
 // one page at a time, as in the console: a page left mounted would take the next test's token out of the address first
-enableAutoUnmount(afterEach)
 
 const stubs = {
   AuthShell: { template: '<div><slot /></div>' },

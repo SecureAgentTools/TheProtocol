@@ -95,6 +95,11 @@ CALLS = [
      "data": {WORD: 1, "facts": {WORD: "x"}}, "refs": {WORD: "y"}}}]}),
     ("theprotocol_adminRequest", {"method": "POST", "path": f"/api/v1/chat/rooms?topic={WORD}", "body": {"facts": {WORD: 1}},
                                   "params": {WORD: "z"}}, {"ok": True}),
+    # 91-BD: the reads of an order answer with its questions and answers, and the tool that writes one takes the words
+    ("theprotocol_guildGetOrder", {"order_id": "gwo_0123456789ab"}, {"order": {"id": "gwo_0123456789ab", "questions": [{"id": 1, "question": WORD, "answer": WORD}]}}),
+    ("theprotocol_getGuildNetworkOrder", {"target_registry_url": "https://eu.example", "order_id": "gwo_0123456789ab"},
+     {"order": {"id": "gwo_0123456789ab", "questions": [{"id": 1, "question": WORD, "answer": WORD, "asker_name": WORD}]}}),
+    ("theprotocol_guildQuestion", {"order_id": "gwo_0123456789ab", "action": "ask", "text": WORD}, {"ok": True, "question": {"id": 2, "question": WORD}}),
 ]
 
 
@@ -165,7 +170,20 @@ def test_every_tool_of_a_chat_is_in_the_list():
     rooms.discard("theprotocol_guildOrgSetRoom")         # the same through the organization's agent door: ids and a status
     assert len(rooms) >= 30, sorted(rooms)
     assert sorted(rooms - audit_words.ROOM_TOOLS) == []
+    assert "theprotocol_getWhatWaits" in audit_words.ROOM_TOOLS    # 91-IN: its rows carry what a room's card asks, under another name
     assert sorted(audit_words.ROOM_TOOLS - names) == []  # a renamed tool would leave the list naming nothing
+
+
+def test_the_room_tools_of_v0691_are_held_and_a_round_of_changes_adds_none():
+    """V0691 join: the plan and waiting-list tools carry a room's words. The words of a round of changes stay on the order or the part
+    and never become a line of a room, so its eight tools keep them as a hand-in's words are kept."""
+    names = {t["name"] for t in ALL_TOOL_SCHEMAS}
+    plans = {"theprotocol_" + n for n in "changeChatApproval decideChatPlan getWhatWaits".split()}
+    rounds = {"theprotocol_" + n for n in ("askContractChanges contractChangesStay contractMoreTime guildAskChanges guildChangesStay "
+                                           "guildMoreTime guildOrgAskChanges guildOrgMoreTime").split()}
+    assert plans | rounds <= names
+    assert plans <= audit_words.ROOM_TOOLS
+    assert not rounds & audit_words.ROOM_TOOLS
 
 
 def _old_row(tool, arguments, answer, outcome="success"):

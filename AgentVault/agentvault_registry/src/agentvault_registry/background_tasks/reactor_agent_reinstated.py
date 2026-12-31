@@ -16,6 +16,7 @@ from typing import Optional
 from ..services import act_words
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import (
+    copied_word_counts,
     dispatch_webhook_for_agents,
     unblock_agent_on_remote_frames,
     unblock_agent_on_teg,
@@ -36,6 +37,9 @@ class AgentReinstatedReactor(EventStoreReactor):
             or event_data.get("target_agent_did")
             or "?"
         )
+        copied_from = event_data.get("_foreign_frame_id")          # V0691 90-SM: as for a suspension
+        if copied_from and not await copied_word_counts(target_did, copied_from, source_label=self.name):
+            return
         logger.info(f"[Reactor:{self.name}] Propagating reinstate for agent={target_did}")
 
         # Side effect 1: webhook fan-out, to the agent's OWN developer only (§TWOAGENT #34, 2026-09-23): the broadcast
@@ -64,7 +68,7 @@ class AgentReinstatedReactor(EventStoreReactor):
 
         # Side effect 3: cross-FRAME unblock propagation (Phase 10 #4)
         if (
-            target_did and target_did != "?"
+            not copied_from and target_did and target_did != "?"
             and os.getenv("REACTOR_CROSSFRAME_BLOCKLIST_ENABLED", "true").lower() == "true"
         ):
             summary = await unblock_agent_on_remote_frames(

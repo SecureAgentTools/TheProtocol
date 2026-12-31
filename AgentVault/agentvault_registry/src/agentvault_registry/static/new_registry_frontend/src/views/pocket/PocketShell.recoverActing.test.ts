@@ -32,6 +32,7 @@ vi.mock('@/stores/notifications', () => ({ useNotificationStore: () => ({ fetchU
 vi.mock('@/composables/useLedgerStream', () => ({ useLedgerStream: () => ({ setMineDids() {} }) }))
 vi.mock('@/composables/useVoice', () => ({ useVoice: () => ({ listening: ref(false), interim: ref(''), supported: false, start() {}, stop() {} }) }))
 vi.mock('@/stores/ui', () => ({ useUIStore: () => reactive({ showQuickAgentModal: false, openQuickAgentModal() {} }) }))
+vi.mock('@/stores/waiting', () => ({ useWaitingStore: () => ({ number: null, start: () => {}, stop: () => {}, acted: () => {} }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => h.state.auth }))
 vi.mock('@/views/Tutorials/guided/tourStore', () => ({ useGuidedTourStore: () => ({ isActive: false, start() {} }) }))
 vi.mock('@/services/api/client', () => ({ apiClient: { get: async () => ({ data: {} }) } }))

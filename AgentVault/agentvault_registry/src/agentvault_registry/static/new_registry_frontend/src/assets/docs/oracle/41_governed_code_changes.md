@@ -56,8 +56,8 @@ A bounty is a normal Guild order in escrow ([chapter 26](/docs/26)); the propose
 The proposal is refused up front, in one sentence, when:
 
 - a path is **not open**. The default is the console's source and its documentation in the main repository; `GET /api/v1/code-changes-open-paths` lists the repositories and paths open on the registry you ask.
-- a path is **never votable**: environment files, certificates and keys, anything named for a credential, package manifests and lockfiles, Dockerfiles and the build and type configuration (`path_refused`).
-- a path belongs to the **policy backstop**: OPA's policies and the code that asks it and keeps its answer, the policy simulator and this rail's own guard. A governed change cannot touch the rule that governs it.
+- a path is **never votable**: environment files, certificates and keys, anything named for a credential, package manifests and lockfiles, Dockerfiles and compose files, the build and type configuration, the database migrations and the CI workflows (`path_refused`).
+- a path belongs to the **policy backstop**: OPA's policies and the code that asks it and keeps its answer, the policy simulator, this rail's own guard and the code that decides a vote and who may cast it. A governed change cannot touch the rule that governs it.
 
 A path that concerns sign-in, administration, money, federation trust, signing, the router or the API client makes a change **sensitive**.
 

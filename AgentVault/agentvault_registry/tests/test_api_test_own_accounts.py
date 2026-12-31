@@ -13,6 +13,7 @@ from agentvault_registry.api_tests import second_person
 from agentvault_registry.api_tests.federation_suite import runner
 from agentvault_registry.api_tests.federation_suite import standing_accounts as standing
 from agentvault_registry.api_tests.federation_suite.tests import test_event_emission_matrix as matrix
+from agentvault_registry.api_tests.federation_suite.tests import test_rbac_5cluster_matrix as rbac_matrix
 
 
 def run(coro):
@@ -90,8 +91,9 @@ def token_of(developer_id):
 class Admin:
     """The admin's MCP tools over a registry held in a dict."""
 
-    def __init__(self, *, refuse=(), dead=False):
+    def __init__(self, *, refuse=(), dead=False, names=()):
         self.accounts, self.refuse, self.dead, self.calls = {}, set(refuse), dead, []
+        self.names = set(names)    # developer names already held on this registry: unique, as routers/auth.register
 
     async def call(self, tool, args=None, **kw):
         self.calls.append(tool)
@@ -103,6 +105,9 @@ class Admin:
             return {"access_token": token_of(row["id"])} if ok else {"error": "401"}
         if tool == "adminRequest" and args["method"] == "POST":
             body = args["body"]
+            if body["name"].lower() in {n.lower() for n in self.names}:     # crud.developer: case-insensitive
+                return {"status_code": 409, "response": {"detail": "Username (developer name) already exists."}}
+            self.names.add(body["name"])
             self.accounts[body["email"]] = {"id": 100 + len(self.accounts), "password": body["password"], "flags": {}}
             return {"status_code": 201}
         if tool == "adminRequest":
@@ -147,6 +152,35 @@ def test_a_standing_account_is_made_on_first_use_and_holds_exactly_what_was_aske
     assert developer_id == 100 and token == token_of(100)
     assert admin.held() == {"rbac_treasury": ["admin_treasury"]}
     assert run(standing.sign_in(Rig(admin), "rbac_treasury"))[1] == 100 and admin.calls.count("forceEmailVerify") == 1
+
+
+def test_a_standing_account_is_made_where_an_older_account_holds_the_roles_plain_name():
+    """TESTER_NIGHT_20261229.md: on sbx-alpha four accounts of September hold "rbac_support" and its siblings, and a
+    developer name is unique. The display name carries the node's mark, so every role's account is made all the same."""
+    admin = Admin(names={role for role in standing.ROLES})
+    for flag in standing.ADMIN_FLAGS:
+        got = run(standing.sign_in(Rig(admin), flag.replace("admin_", "rbac_"), flag))
+        assert got is not None, flag
+    assert sorted(admin.held()) == sorted(flag.replace("admin_", "rbac_") for flag in standing.ADMIN_FLAGS)
+
+
+@pytest.mark.parametrize("cluster", ["admin_support", "admin_enforcement", "admin_federation", "admin_platform"])
+def test_the_rbac_matrix_makes_its_account_where_older_accounts_hold_the_plain_names(monkeypatch, cluster):
+    """TESTER_NIGHT_20261229.md: the four rbac_admin_*_owner_matrix rows met 409 on sbx-alpha. The matrix registers
+    its account itself; with the node's mark in the name it is made beside the older accounts."""
+    plain = cluster.replace("admin_", "")
+    monkeypatch.setattr(rbac_matrix, "_DEV_CACHE", {})
+    admin = Admin(names={f"rbac_{plain}", f"RBAC-{plain}"})
+    developer_id, token = run(rbac_matrix._ensure_rbac_dev(Rig(admin), cluster))
+    assert developer_id == 100 and token == token_of(100)
+    assert admin.held() == {f"rbac_{plain}": [cluster]}
+
+
+def test_the_display_name_carries_the_same_mark_as_the_address(monkeypatch):
+    name, email = standing.name_for("rbac_support"), standing.email_for("rbac_support")
+    assert name != "rbac_support" and email == f"{name}@test.sandbox"
+    monkeypatch.setenv("API_KEY_SECRET", "node-two")
+    assert standing.name_for("rbac_support") != name
 
 
 def test_the_end_of_a_run_takes_every_right_back():

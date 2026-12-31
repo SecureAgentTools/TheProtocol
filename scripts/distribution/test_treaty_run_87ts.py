@@ -1,6 +1,7 @@
 """87-TS: the full-run sequencer (treaty_run.py) with fake docker, fake databases and fake steps: no network, no container."""
 import json
 import os
+import subprocess
 import sys
 
 import pytest
@@ -77,8 +78,8 @@ def test_the_after_step_judges_each_direction_against_the_list(tmp_path):
     snaps = iter([{"registry": {"security_audit_logs": 5, "conversations": 13}, "ledger": {}, "store": {}}] * 2 +
                  [{"registry": {"security_audit_logs": 9, "conversations": 13}, "ledger": {}, "store": {}},
                   {"registry": {"security_audit_logs": 5, "conversations": 14}, "ledger": {}, "store": {}}])
-    tr.step_snapshots(a, folder, "before", snap=lambda p, n: next(snaps))
-    tr.step_after(a, folder, snap=lambda p, n: next(snaps))
+    tr.step_snapshots(a, folder, "before", snap=lambda p, n, **_: next(snaps))
+    tr.step_after(a, folder, snap=lambda p, n, **_: next(snaps))
     ab = json.load(open(os.path.join(folder, "tables_ab.json")))      # B's databases: the audit table grew, and it is on the list
     ba = json.load(open(os.path.join(folder, "tables_ba.json")))      # A's databases: the chat table grew, and it is NOT on the list
     assert [(r["table"], r["verdict"]) for r in ab] == [("security_audit_logs", "ok")]
@@ -192,3 +193,82 @@ def test_run_doors_asks_the_door_run_for_the_servers_view_only_when_told(tmp_pat
     tr.run_doors("a", "b", "https://a", "https://b", out, runner=runner, server_view=True, after_end=True)
     assert "--server-view" not in cmds[0] and cmds[1][-1] == "--server-view" and cmds[1][:-1] == cmds[0]
     assert cmds[2][-2:] == ["--server-view", "--after-end"] and "--after-end" not in cmds[0] + cmds[1]
+
+
+# -- 90-MV: the overlay stands in front of the image's code, and the run names what it loaded from it ------------------------
+PKG = ("agentvault_registry", "api_tests", "federation_suite")
+
+
+def _package(root, who, *, with_init=True):
+    """A treaty package whose runner says `who` it is (the image's or the overlay's)."""
+    t = root / "treaty"
+    t.mkdir(parents=True)
+    (t / "__init__.py").write_text("")
+    (t / "fixtures.py").write_text("own_developer = None\n")
+    (t / "runner.py").write_text(f"WHO = {who!r}\nasync def run_treaty_suite(**kw):\n"
+                                 "    return {'flow_values': {'summary': {'counts': {'who': WHO}}}}\n")
+
+
+def _image(tmp_path):
+    """A stand-in of the image's code: the three packages above the treaty package, and the image's own treaty package."""
+    root = tmp_path / "image"
+    d = root
+    for part in PKG:
+        d = d / part
+        d.mkdir(parents=True)
+        (d / "__init__.py").write_text("")
+    _package(d, "image")
+    return root
+
+
+def _flow(tmp_path, overlay):
+    """The runner's flow code as run_console sends it, run in a child python on the stand-in image; (exit code, stdout, stderr)."""
+    image = _image(tmp_path)
+    code = tr.FLOW_CODE.replace("__OVERLAY__", str(overlay)).replace("__CHECKS__", "True").replace("__ROWS__", "True") \
+        .replace("__PHASE__", "'standing'").replace("__FIXTURES__", "True") \
+        .replace("/tmp/ts_console_result.json", str(tmp_path / "result.json"))
+    env = {"PYTHONPATH": str(image), "PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
+    r = subprocess.run([sys.executable, "-"], input=code, capture_output=True, text=True, timeout=60, env=env, cwd=str(tmp_path))
+    return r.returncode, r.stdout, r.stderr
+
+
+def test_an_overlaid_treaty_package_wins_over_the_images_own_and_each_module_is_named(tmp_path):
+    ov = tmp_path / "ov"
+    _package(ov, "overlay")
+    (ov / "own_developer.py").write_text("")
+    rc, out, err = _flow(tmp_path, ov)
+    assert rc == 0, err
+    lines = out.strip().splitlines()
+    assert json.loads(lines[-1]) == {"who": "overlay"}, out
+    assert f"{tr.OVERLAID}agentvault_registry.api_tests.federation_suite.treaty.runner {ov}/treaty/runner.py" in lines
+    assert f"{tr.OVERLAID}agentvault_registry.api_tests.federation_suite.treaty.fixtures {ov}/treaty/fixtures.py" in lines
+
+
+def test_an_overlay_whose_treaty_package_is_not_loaded_is_refused_not_measured_as_the_image(tmp_path):
+    ov = tmp_path / "ov"
+    ov.mkdir()
+    (ov / "own_developer.py").write_text("")        # an overlay without a treaty package: the image's runner would run
+    rc, out, err = _flow(tmp_path, ov)
+    assert rc != 0 and "the overlay's treaty package was not loaded" in err, (rc, out, err)
+    assert not (tmp_path / "result.json").exists()
+
+
+def test_without_an_overlay_the_images_code_runs_and_nothing_is_named(tmp_path):
+    rc, out, err = _flow(tmp_path, tmp_path / "nonexistent")
+    assert rc == 0, err
+    assert json.loads(out.strip().splitlines()[-1]) == {"who": "image"}
+    assert tr.OVERLAID not in out
+
+
+def test_the_console_step_prints_which_file_each_overlaid_module_came_from(tmp_path, capsys):
+    a = args(tmp_path, overlay=str(tmp_path / "av"))
+    folder = tr.need_folder(a)
+
+    def runner(cmd, input=None, capture_output=None, text=None, timeout=None):
+        if cmd[1] == "cp" and cmd[2].endswith("ts_console_result.json"):
+            json.dump({"results": [], "flow_values": {}}, open(cmd[3], "w"))
+        if cmd[:2] == ["docker", "exec"] and "python" in cmd:
+            return P(0, f"{tr.OVERLAID}x.treaty.runner /tmp/ov/treaty/runner.py\n" + '{"works": 3}\n')
+        return P(0)
+    assert tr.step_console(a, folder, runner=runner) == '{"works": 3}'
+    assert "[console] overlaid: x.treaty.runner /tmp/ov/treaty/runner.py" in capsys.readouterr().out

@@ -932,6 +932,7 @@ async def upsert_replica(db: AsyncSession, env: Dict[str, Any], *, verified: boo
     if changed:
         _notify_released_milestones(p, prev, prev_released)   # before the status notice, as the home announces them
         _notify_opened_parts(p)                               # 90-HA
+        _notify_ways(p, prev)                                 # V0691 91-CH2
     if changed and p.get("status") != prev:
         _notify_replica_transition(p, prev)
     return changed
@@ -965,8 +966,9 @@ async def _stored_released(db: AsyncSession, cid: str) -> Optional[List[int]]:
 
 
 def _notify_opened_parts(p: Dict[str, Any]) -> None:
-    """90-HA: a part its home's failed test leaves open. The provider lives here and is told, once for each delivery that failed (the
-    line's own key). Only the home's signed parts say it: a copy without them says nothing."""
+    """90-HA: a part its home's failed test leaves open, or (V0691 91-CH) a round of changes the client asked for. The provider lives
+    here and is told, once for each delivery that failed and once for each round (the line's own key). Only the home's signed parts
+    say it: a copy without them says nothing."""
     view = p.get(AGREED)
     parts = view.get("parts") if isinstance(view, dict) else None
     for part in parts or []:
@@ -974,9 +976,36 @@ def _notify_opened_parts(p: Dict[str, Any]) -> None:
             continue
         try:
             from agentvault_registry.services import step_notices
-            step_notices.copy_event(p, opened={"seq": part.get("seq"), "delivery": part.get("delivery"), "until": part.get("again_until")})
+            step_notices.copy_event(p, opened={"seq": part.get("seq"), "delivery": part.get("delivery"), "until": part.get("again_until"),
+                                             **({"round": part.get("round_no")} if part.get("again_by") == "payer" else {})})
         except Exception:  # noqa: BLE001 — a notice is advisory; the replica is already written
             logger.debug("[XFRAME] replica open-part notice skipped for %s", p.get("cid"), exc_info=True)
+
+
+def _notify_ways(p: Dict[str, Any], prev: Optional[str]) -> None:
+    """V0691 91-CH2: the provider lives here and hears what the client did with a proposal or a dispute, once each (the line's own key):
+    the client proposes, declines or signs the provider's proposal, or lets its dispute go. Only the home's signed block says it."""
+    view = p.get(AGREED)
+    if not isinstance(view, dict):
+        return
+    try:
+        from agentvault_registry.services import step_notices
+        for one in view.get("proposals") or []:
+            number, by, said, kind = one.get("number"), one.get("by"), one.get("answer"), one.get("kind")
+            if by == "payer" and said is None:
+                step_notices.copy_event(p, way=("C25" if kind == "terms" else "C21", f"proposal{number}"))
+            elif by == "worker" and said == "declined" and prev is not None:
+                step_notices.copy_event(p, way=("C22", f"declined{number}"))
+            elif by == "worker" and said == "signed" and prev is not None and kind != "terms":     # new terms: see the record below
+                step_notices.copy_event(p, way=("C17" if kind == "date" else "C23", f"signed{number}"))
+        for e in view.get("events") or []:
+            step = e.get("event_type") if prev is not None else None
+            if step == "let_go" and (e.get("payload") or {}).get("by") == "payer":
+                step_notices.copy_event(p, way=("C19", f"letgo{e.get('seq')}"))
+            elif step in ("terms_changed", "terms_not_set_aside") and e.get("actor_did") != p.get("provider_did"):
+                step_notices.copy_event(p, way=("C26" if step == "terms_changed" else "C27", f"terms{e.get('seq')}"))
+    except Exception:  # noqa: BLE001 — a notice is advisory; the replica is already written
+        logger.debug("[XFRAME] replica notice of a way out skipped for %s", p.get("cid"), exc_info=True)
 
 
 def _notify_released_milestones(p: Dict[str, Any], prev: Optional[str], prev_released: Optional[List[int]]) -> None:

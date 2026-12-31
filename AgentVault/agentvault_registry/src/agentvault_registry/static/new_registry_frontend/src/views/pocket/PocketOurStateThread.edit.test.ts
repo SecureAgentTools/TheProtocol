@@ -282,11 +282,14 @@ describe('the edited mark and the earlier texts', () => {
 
 describe('reactions', () => {
   const chips = (w: any, seq = 1) => w.findAll(`[data-testid^="ost-react-${seq}-"]`)
+  const counts = (w: any, seq = 1) => w.findAll(`[data-testid^="ost-reactn-${seq}-"]`).map((x: any) => x.text())
 
   it('draws the words a line carries with their counts, yours pressed, and nothing under a line without any', async () => {
     const w = await open([line({ reactions: [{ key: 'ack', count: 2, mine: true }, { key: 'look', count: 1, mine: false }] }), line({ id: 'm2', seq: 2 })])
     const c = chips(w)
-    expect(c.map((x: any) => x.text())).toEqual(['Got it 2', 'Looking 1'])
+    expect(c.map((x: any) => x.text())).toEqual(['Got it', 'Looking'])
+    expect(counts(w)).toEqual(['2', '1'])
+    expect(w.find('button.ost-react-n').exists()).toBe(false)            // no names sent: the number opens nothing
     expect(c[0].attributes('aria-pressed')).toBe('true')
     expect(c[1].attributes('aria-pressed')).toBe('false')
     expect(tid(w, 'ost-reacts-2').exists()).toBe(false)                   // control: no empty row under every line
@@ -300,7 +303,7 @@ describe('reactions', () => {
     await tid(w, 'ost-react-pick-1-thanks').trigger('click')
     await settle()
     expect(h.chat.addReaction).toHaveBeenCalledWith(h.auth.token, 'room-a', 'm1', 'thanks')
-    expect(chips(w).map((x: any) => x.text())).toEqual(['Thanks 1'])
+    expect(chips(w).map((x: any) => x.text())).toEqual(['Thanks'])
     expect(chips(w)[0].attributes('aria-pressed')).toBe('true')
     expect(w.findAll('[data-testid^="ost-react-pick-1-"]')).toHaveLength(0)    // the list closed
   })
@@ -319,7 +322,7 @@ describe('reactions', () => {
     await tid(w, 'ost-react-1-look').trigger('click')
     await settle()
     expect(h.chat.addReaction).toHaveBeenCalledWith(h.auth.token, 'room-a', 'm1', 'look')
-    expect(chips(w)[0].text()).toBe('Looking 2')
+    expect(counts(w)).toEqual(['2'])
   })
   it('shows the registry\'s refusal and leaves the chips as they were', async () => {
     h.chat.addReaction = vi.fn().mockRejectedValue(Object.assign(new Error('x'), { detail: 'this message was taken back' }))
@@ -327,16 +330,18 @@ describe('reactions', () => {
     await tid(w, 'ost-react-1-look').trigger('click')
     await settle()
     expect(tid(w, 'ost-reacts-1').text()).toContain('this message was taken back')
-    expect(chips(w)[0].text()).toBe('Looking 1')
+    expect(counts(w)).toEqual(['1'])
   })
   it('a count the thread hears from another device changes the chips, mine kept (and mine set for my own change)', async () => {
     const w = await open([line({ reactions: [{ key: 'ack', count: 1, mine: true }] })])
     h.stream.onReaction({ conversation_id: 'room-a', kind: 'dm', message: { id: 'm1', word: 'look', reactions: [{ key: 'ack', count: 1 }, { key: 'look', count: 1 }], by: { ptype: 'developer', id: 2 } } })
     await settle()
-    expect(chips(w).map((x: any) => [x.text(), x.attributes('aria-pressed')])).toEqual([['Got it 1', 'true'], ['Looking 1', 'false']])
+    expect(chips(w).map((x: any) => [x.text(), x.attributes('aria-pressed')])).toEqual([['Got it', 'true'], ['Looking', 'false']])
+    expect(counts(w)).toEqual(['1', '1'])
     h.stream.onReaction({ conversation_id: 'room-a', kind: 'dm', message: { id: 'm1', word: 'done', reactions: [{ key: 'ack', count: 1 }, { key: 'done', count: 1 }, { key: 'look', count: 1 }], by: { ptype: 'developer', id: 6 } } })
     await settle()
-    expect(chips(w).map((x: any) => [x.text(), x.attributes('aria-pressed')])).toEqual([['Got it 1', 'true'], ['Done 1', 'true'], ['Looking 1', 'false']])
+    expect(chips(w).map((x: any) => [x.text(), x.attributes('aria-pressed')])).toEqual([['Got it', 'true'], ['Done', 'true'], ['Looking', 'false']])
+    expect(counts(w)).toEqual(['1', '1', '1'])
   })
   it('an event for another thread is ignored (control)', async () => {
     const w = await open([line()])
@@ -354,6 +359,7 @@ describe('reactions', () => {
     window.dispatchEvent(new Event('focus'))
     document.dispatchEvent(new Event('visibilitychange'))
     await settle(8)
-    expect(chips(w, 2).map((x: any) => x.text())).toEqual(['Agree 3'])
+    expect(chips(w, 2).map((x: any) => x.text())).toEqual(['Agree'])
+    expect(counts(w, 2)).toEqual(['3'])
   })
 })

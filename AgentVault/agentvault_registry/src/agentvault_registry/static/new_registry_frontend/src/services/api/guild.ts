@@ -125,8 +125,13 @@ export const guildApi = {
     return data
   },
   /** `order_title`: the order's title as the board showed it; this registry keeps it with its record of an accepted bid (V0688 88-TD) and never sends it on */
-  async crossRegistryAct(body: { target_registry_url: string; order_id: string; action: 'bid' | 'submit'; price?: number; eta_seconds?: number; pitch?: string; deliverable?: any; order_title?: string; delivery?: number }, how?: CallHow): Promise<any> {
+  async crossRegistryAct(body: { target_registry_url: string; order_id: string; action: 'bid' | 'change' | 'withdraw' | 'submit' | 'stays'; bid_version?: number; price?: number; eta_seconds?: number; pitch?: string; deliverable?: any; order_title?: string; delivery?: number }, how?: CallHow): Promise<any> {
     const { data } = await apiClient.post('/guild/cross-registry/proxy', body, how)
+    return data
+  },
+  /** 91-BD: a question on a task of another registry, carried by this one, or one's own taken back */
+  async crossRegistryQuestion(body: { target_registry_url: string; order_id: string; action: 'ask' | 'withdraw'; text?: string; question_id?: number; order_title?: string }, how?: CallHow): Promise<any> {
+    const { data } = await apiClient.post('/guild/cross-registry/question', body, how)
     return data
   },
   /** V0688 88-TD: the orders on other registries that the caller's agents bid on through this one (the caller's own agents only); `orderId` narrows it to one order */
@@ -134,8 +139,9 @@ export const guildApi = {
     const { data } = await apiClient.get('/guild/cross-registry/mine', orderId ? { params: { order_id: orderId } } : undefined)
     return data
   },
-  async award(id: string, bidId: number): Promise<any> {
-    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/award`, { bid_id: bidId })
+  /** 91-BD: `version` is the bid's as the page showed it; the registry refuses when another one stands. */
+  async award(id: string, bidId: number, version: number): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/award`, { bid_id: bidId, bid_version: version })
     return data
   },
   /* 90-HA: `delivery` is the number of a new delivery after a failed test (the order's hand_in_again.number) */
@@ -149,6 +155,19 @@ export const guildApi = {
     const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/verify`, { accept, stars, feedback, ...(delivery ? { delivery } : {}) })
     return data
   },
+  /* V0691 91-CH: a round of changes. `delivery` is the one the poster looked at; `until` is an instant */
+  async askChanges(id: string, body: { words: string; until: string; delivery?: number }): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/changes`, body)
+    return data
+  },
+  async changesStay(id: string): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/changes/stays`)
+    return data
+  },
+  async moreTime(id: string, until: string): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/more-time`, { until })
+    return data
+  },
   /* 90-GW: the room an order shows in, named after the post (the poster's own agent) */
   async nameRoom(id: string, roomId: string): Promise<any> {
     const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/room`, { room_id: roomId })
@@ -156,6 +175,36 @@ export const guildApi = {
   },
   async cancel(id: string): Promise<any> {
     const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/cancel`)
+    return data
+  },
+  /* 91-BD: the bidder's own open bid (`bid_version` is the one the page showed), what an open order pays and until when, and the
+     questions on it */
+  async changeBid(id: string, body: { bid_version: number; price?: number; pitch?: string; eta_seconds?: number }): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/bids/change`, body)
+    return data
+  },
+  async withdrawBid(id: string, bidVersion: number): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/bids/withdraw`, { bid_version: bidVersion })
+    return data
+  },
+  async raise(id: string, bounty: number): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/raise`, { bounty })
+    return data
+  },
+  async extend(id: string, until: string): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/extend`, { until })
+    return data
+  },
+  async askQuestion(id: string, text: string): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/question`, { text })
+    return data
+  },
+  async answerQuestion(id: string, qid: number, text: string): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/question/${qid}/answer`, { text })
+    return data
+  },
+  async removeWords(id: string, qid: number, what: 'question' | 'answer'): Promise<any> {
+    const { data } = await apiClient.post(`/guild/orders/${encodeURIComponent(id)}/question/${qid}/withdraw`, { what })
     return data
   },
 }

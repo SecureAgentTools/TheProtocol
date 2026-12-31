@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 
 /**
  * V0682 82-FH (D5): the owner of an agent whose account is held reads the hold on the agent's page at once, in the words
@@ -50,7 +50,6 @@ const hold = (over: Record<string, any>) => ({ hold_id: 'fh_1', agent_did: DID, 
   message: 'An administrator held the funds of Held Works: a pattern of payments to new accounts in words.', ...over })
 const holdReads = () => h.gets.filter((u) => u === '/developers/me/funds-holds')
 
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   h.gets = []

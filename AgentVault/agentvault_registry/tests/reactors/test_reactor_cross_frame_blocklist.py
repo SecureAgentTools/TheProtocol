@@ -179,9 +179,9 @@ async def test_post_federation_admin_skips_when_no_secret(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_post_federation_admin_uses_svid_client_spiffe_id(monkeypatch):
-    """Helper resolves SPIFFE ID via svid_client.get_spiffe_id() (the
-    standard pattern, mirrors compliance_poller). When that returns a
-    value, the secret + spiffe headers are sent."""
+    """With an SPIFFE ID of its own (svid_client.get_spiffe_id()) and the internal secret set, the notice goes out. It
+    carries no header of either (V0691 90-SM D): the secret is this host's own, and a peer knows the caller by the client
+    certificate."""
     monkeypatch.setenv("FEDERATION_INTERNAL_SECRET", "secret-xyz")
 
     fake_svid = MagicMock()
@@ -208,6 +208,6 @@ async def test_post_federation_admin_uses_svid_client_spiffe_id(monkeypatch):
         )
 
     assert result == {"status": "blocked", "blocklist_size": 1}
-    assert sent_headers["x-federation-secret"] == "secret-xyz"
-    assert sent_headers["x-federation-spiffe-id"] == "spiffe://sandbox-a.test/registry"
+    assert "x-federation-secret" not in sent_headers and "x-federation-spiffe-id" not in sent_headers
+    assert "secret-xyz" not in str(sent_headers)
     assert sent_url == "http://peer:8000/api/v1/federation/admin/agents/did/block"

@@ -1,8 +1,10 @@
 """90-MT: the tools and routes V0690 adds or changes, three rows each, against one stand-in target. Honest, every row the
 batch can measure is green, by the tool where the target serves it and by its route where it does not; each way of being
 wrong turns its own row red, and nothing the run made is left standing."""
+import ast
 import asyncio
 import json
+import os
 import re
 from decimal import Decimal
 from types import SimpleNamespace
@@ -19,6 +21,10 @@ ALL_SERVED = frozenset(NEW_TOOLS + ("guildPostOrder:key",))
 PEER = "https://peer.example.test"
 
 
+NO_BEARER = "Authentication required. Use OAuth or pass Bearer token."
+TESTS_OFF = "agreed tests are switched off on this registry (GUILD_ACCEPTANCE_MODE)"   # services/work_types.SWITCHED_OFF
+
+
 def http_error(code, text):
     return {"error": f"HTTP {code}: {text}"}, code
 
@@ -26,10 +32,14 @@ def http_error(code, text):
 class World:
     """`lie` names the one thing done wrong; `served` the new tools (and the post's key) the target serves."""
 
-    def __init__(self, lie="", served=ALL_SERVED, environment="sandbox", upload=True, board=True, peer_spec=True,
-                 template_open=True):
+    def __init__(self, lie="", served=ALL_SERVED, environment="sandbox", upload=True, board=True, peer_spec=True, textless=0,
+                 template_open=True, acceptance="on", door_tests_off=False, balance_unread=False):
         self.lie, self.served, self.environment, self.upload = lie, set(served), environment, upload
         self.template_open = template_open
+        # 90-MV: what the registry-config states for agreed tests (None: not stated), whether the door refuses them, and a
+        # ledger whose balance read fails
+        self.acceptance, self.door_tests_off, self.balance_unread = acceptance, door_tests_off, balance_unread
+        self.bare_calls = []
         self.n = 0
         self.balances, self.ledger = {}, {}
         self.devs, self.agent_of, self.owner_of = {}, {}, {}
@@ -38,6 +48,9 @@ class World:
         self.tickets, self.pictures = {}, {}
         self.board = [{"id": "gwo_" + "ab" * 12, "title": "A task of the peer", "host_registry": PEER}] if board else []
         self.peer_spec = peer_spec
+        # the first `textless` tasks of the board are ones whose poster wrote no text: the peer answers them with spec null
+        self.board = [{"id": "gwo_%024x" % n, "title": "A task without a text", "host_registry": PEER, "textless": True}
+                      for n in range(1, textless + 1)] + self.board
         self.open_rows = [{"transfer_id": "t1", "sent_at": "2026-12-20T10:00:00+00:00", "amount": "1"},
                           {"transfer_id": "t2", "sent_at": "2026-12-21T10:00:00+00:00", "amount": "2"}]
         self.calls = []
@@ -72,6 +85,10 @@ class World:
         refused = inline_jwt_refused(tool, args)
         if refused:
             return False, {"error": refused}, "400"
+        if not jwt:
+            # 90-MV: the developers' bridge answers every tools/call without a bearer so (mcp/server.py), whatever rides inline
+            self.bare_calls.append(name)
+            return False, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": NO_BEARER}}, "401"
         answer, code = getattr(self, "t_" + name)(dict(args), jwt)
         return code == 200, answer, str(code)
 
@@ -168,10 +185,15 @@ class World:
 
     # ── the tools ────────────────────────────────────────────────
     def t_getPublicRegistryConfig(self, args, jwt):
-        return {"environment": self.environment, "env_label": self.environment}, 200
+        stated = {} if self.acceptance is None else {"guild_acceptance_mode": self.acceptance}
+        return {"environment": self.environment, "env_label": self.environment, **stated}, 200
 
     def t_getMyBalance(self, args, jwt):
-        return {"balance": str(self.balances.get(self.agent_of[args["agent_jwt"]], D(0)))}, 200
+        if self.balance_unread:
+            return http_error(503, "the ledger did not answer")
+        # 90-MV: the tool's own fields (mcp/tools_agent.py get_my_balance), not the batch's idea of them
+        held = str(self.balances.get(self.agent_of[args["agent_jwt"]], D(0)))
+        return {"agent_did": self.agent_of[args["agent_jwt"]], "liquid_balance": held, "staked_balance": "0", "total_balance": held}, 200
 
     def t_createContract(self, args, jwt):
         cid = self.next("ctr_")
@@ -205,6 +227,8 @@ class World:
     def _post(self, poster, args, oid=None, door="tool"):
         test = args.get("test")
         lie = self.lie if door == "tool" else ""      # the guildPostOrder test lies belong to that tool's door
+        if test is not None and (self.acceptance == "off" or self.door_tests_off):
+            return http_error(403, TESTS_OFF)
         if test is not None and (test.get("kind") not in ("hash_match", "schema", "attested", "ci")) and lie != "test_any_kind":
             if lie == "test_refusal_moves":
                 self.move(poster, -D(args["bounty"]), "lost")
@@ -312,7 +336,7 @@ class World:
             return 404, {"detail": "Order not found", "refused_by": {"registry": at, "name": "Peer"}}
         order = {"id": hit["id"], "title": hit["title"] + (" (changed)" if self.lie == "board_read_wrong_title" else "")}
         if self.peer_spec:
-            order["spec"] = "the text of the peer's task"
+            order["spec"] = None if hit.get("textless") else "the text of the peer's task"
         return 200, {"order": order, "host_registry": at, "host_name": "Peer"}
 
     def t_getGuildNetworkOrder(self, args, jwt):
@@ -538,6 +562,19 @@ def test_a_registry_that_sends_no_text_yet_leaves_the_read_not_measured(monkeypa
     assert red(outcomes) == set()
 
 
+def test_a_first_task_without_a_text_does_not_turn_the_read_red_the_next_one_is_judged(monkeypatch):
+    outcomes = run(World(textless=2), monkeypatch)
+    assert v.row(v.BOARD, v.RIGHT) in green(outcomes)
+    assert red(outcomes) == set()
+
+
+def test_a_board_on_which_no_task_has_a_text_leaves_the_read_not_measured(monkeypatch):
+    outcomes = run(World(textless=1, board=False), monkeypatch)
+    assert "has a text" in outcomes[v.row(v.BOARD, v.RIGHT)]["skip_reason"]
+    assert v.row(v.BOARD, v.REFUSAL) in green(outcomes)
+    assert red(outcomes) == set()
+
+
 def test_an_empty_board_leaves_the_two_board_rows_not_measured_and_still_asks_the_door(monkeypatch):
     outcomes = run(World(board=False), monkeypatch)
     for part in (v.RIGHT, v.REFUSAL):
@@ -563,3 +600,84 @@ def test_off_a_sandbox_nothing_is_made_and_every_row_says_why(monkeypatch):
 def test_the_png_is_one_a_registry_takes_for_one():
     data = v.png()
     assert data.startswith(b"\x89PNG\r\n\x1a\n") and b"IHDR" in data and data.endswith(b"IEND\xaeB`\x82")
+
+
+
+# ── 90-MV: the live run of V0690's pair ──────────────────────────────────────────────────────────────────────────────
+def test_the_stand_in_refuses_a_call_without_a_bearer_as_the_bridge_does():
+    world = World()
+    ok, body, code = asyncio.run(world.rpc("theprotocol_getMyBalance", {"agent_jwt": "x"}, jwt=""))
+    assert (ok, code, body["error"]["message"]) == (False, "401", NO_BEARER)
+
+
+@pytest.mark.parametrize("served", [ALL_SERVED, frozenset()], ids=["tools", "routes"])
+def test_every_call_of_the_batch_carries_a_bearer(monkeypatch, served):
+    world = World(served=served)
+    run(world, monkeypatch)
+    assert world.bare_calls == []
+
+
+BALANCE_ROWS = {v.row(s, p) for s in (v.TEST, v.KEY, v.TEMPLATE) for p in v.PARTS}
+
+
+def test_a_balance_that_cannot_be_read_is_not_measured_never_moved(monkeypatch):
+    world = World(balance_unread=True)
+    outcomes = run(world, monkeypatch)
+    assert red(outcomes) == set(), {n: outcomes[n]["fail_reason"] for n in red(outcomes)}
+    skipped = unmeasured_rows(outcomes)
+    for name in BALANCE_ROWS:
+        assert name in skipped and "could not be read" in skipped[name], (name, outcomes[name])
+    assert world.standing() == []
+
+
+TEST_ROWS = {v.row(s, p) for s in (v.TEST, v.TEMPLATE) for p in (v.RIGHT, v.REFUSAL)}
+
+
+@pytest.mark.parametrize("acceptance, words", [("off", "reads off"), (None, "states no guild_acceptance_mode")], ids=["off", "unstated"])
+def test_agreed_tests_that_are_off_or_unstated_leave_the_test_rows_not_measured_and_post_nothing(monkeypatch, acceptance, words):
+    world = World(acceptance=acceptance)
+    outcomes = run(world, monkeypatch)
+    assert red(outcomes) == set(), {n: outcomes[n]["fail_reason"] for n in red(outcomes)}
+    skipped = unmeasured_rows(outcomes)
+    for name in TEST_ROWS:
+        assert words in skipped.get(name, ""), (name, outcomes[name])
+    assert {v.row(v.TEST, v.WHO), v.row(v.TEMPLATE, v.WHO)} <= green(outcomes), "who may not is asked whatever the switch"
+    assert world.standing() == []
+
+
+def test_a_door_that_refuses_agreed_tests_in_its_own_words_leaves_them_not_measured(monkeypatch):
+    world = World(door_tests_off=True)
+    outcomes = run(world, monkeypatch)
+    assert red(outcomes) == set(), {n: outcomes[n]["fail_reason"] for n in red(outcomes)}
+    skipped = unmeasured_rows(outcomes)
+    for name in TEST_ROWS:
+        assert "switched off" in skipped.get(name, ""), (name, outcomes[name])
+
+
+# ── 90-MV: the balance as getMyBalance sends it ──────────────────────────────────────────────────────────────────────
+def returned_keys(path_in_package: str, func: str) -> set:
+    """The string keys of every dict the server's own function returns, read from its source (nothing of it imported)."""
+    import agentvault_registry
+    src = os.path.join(os.path.dirname(agentvault_registry.__file__), path_in_package)
+    tree = ast.parse(open(src, encoding="utf-8").read())
+    fn = next(n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == func)
+    keys = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Return) and isinstance(node.value, ast.Dict):
+            keys |= {k.value for k in node.value.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+    return keys
+
+
+def test_the_balance_is_read_from_a_field_the_tool_sends():
+    keys = returned_keys("mcp/tools_agent.py", "get_my_balance")
+    assert {"liquid_balance", "staked_balance"} <= keys, sorted(keys)      # the probe finds what the tool must send
+    assert v.BALANCE_FIELD in keys, (v.BALANCE_FIELD, sorted(keys))
+
+
+def test_the_stand_in_answers_the_balance_with_the_tools_own_fields():
+    world = World()
+    world.agent_of["jwt-x"] = "did:theprotocol:sandbox-a.theprotocol.cloud:x"
+    answer, code = world.t_getMyBalance({"agent_jwt": "jwt-x"}, "bearer")
+    assert code == 200 and set(answer) <= returned_keys("mcp/tools_agent.py", "get_my_balance"), sorted(answer)
+    assert v.BALANCE_FIELD in answer
+

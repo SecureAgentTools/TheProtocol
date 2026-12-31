@@ -220,6 +220,60 @@ def no_open_transfers(monkeypatch) -> None:
 
     async def _false(*a, **k):
         return False
-    for name in ("write", "close", "close_nothing_moved", "take_over", "send_under_key"):
+
+    async def _true(*a, **k):
+        return True
+    for name in ("write", "close", "close_nothing_moved", "take_over", "send_under_key", "mark", "end_leg"):
         monkeypatch.setattr(open_transfers, name, _none)
     monkeypatch.setattr(open_transfers, "any_under_keys", _false)
+    monkeypatch.setattr(open_transfers, "open_for_route", _false)      # 91-SR: nothing of a route is still out
+    monkeypatch.setattr(open_transfers, "keep", _none)           # 91-SI: no deposit row of an earlier try
+    monkeypatch.setattr(open_transfers, "end_within", _true)     # 91-SI: the row is there to end with the order or the bid
+    monkeypatch.setattr(open_transfers, "touch", _true)          # 91-SI: an exchange's row is there right before its credit
+    monkeypatch.setattr(open_transfers, "give_count_back", _none)
+
+
+def letters_at_their_turn(monkeypatch, db, *, egress_says: str = "none") -> None:
+    """91-SR: the FX keeper reads each dead letter at its turn in a session of its own, and asks the ledger before it sends a lost
+    delivery again. For a fake database whose first answer is the letters themselves: every turn works on that object and that
+    database, a letter is still as it was read, and the ledger says `egress_says` about a move, "never" once its id is closed.
+    tests/test_letter_turns_91sr_db.py proves the reading and the locks on a real Postgres."""
+    import contextlib
+
+    from agentvault_registry.background_tasks import fx_router_keeper as fk
+    from agentvault_registry.routers import teg_integration as ti
+
+    @contextlib.asynccontextmanager
+    async def _session():
+        yield db
+
+    async def _letter(self, session, ref, *, lock=False):
+        return ref
+
+    async def _as_read(self, session, letter):
+        return True
+
+    async def _takes_ids():
+        return True
+
+    async def _outcome(move_id, sender, receiver, amount, fee, *, close):
+        return ("never" if close and egress_says == "none" else egress_says), {}
+    monkeypatch.setattr(fk, "get_db_context", _session)
+    monkeypatch.setattr(fk.FxRouterKeeper, "_letter", _letter)
+    monkeypatch.setattr(fk.FxRouterKeeper, "_still_as_read", _as_read)
+    monkeypatch.setattr(ti, "ledger_takes_ids", _takes_ids)
+    monkeypatch.setattr(ti, "ledger_move_outcome", _outcome)
+
+
+def keeper_sessions(monkeypatch, maker) -> None:
+    """91-SR: the FX keeper reads each letter at its turn in a session of its own (database.get_db_context). A test with a real
+    database points that at it."""
+    import contextlib
+
+    from agentvault_registry.background_tasks import fx_router_keeper as fk
+
+    @contextlib.asynccontextmanager
+    async def _own():
+        async with maker() as s:
+            yield s
+    monkeypatch.setattr(fk, "get_db_context", _own)

@@ -990,6 +990,7 @@ import {
   type FeeCollectorInfo,
   type RewardFundingPolicy,
 } from '@/services/api/feeCollectorAdmin'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
 import { useRouter } from 'vue-router'
 import { useUIStore } from '@/stores/ui'
 import { useI18n } from '@/composables/useI18n'
@@ -1056,6 +1057,7 @@ const distributeBusy = ref(false)
 const { config: treasuryRegistryCfg } = useRegistryConfig()
 const stakingRewardsOn = computed(() => treasuryRegistryCfg.value.staking_rewards_enabled === true)
 const distributeForm = ref({ targetDid: '', amount: '', reason: 'manual_payout' })
+let distributeKey = ''   // one per opened form
 
 // ── P3 — funding policy state ──
 const policyData = ref<RewardFundingPolicy | null>(null)
@@ -1397,6 +1399,7 @@ async function executeMint() {
 // ── Distribute modal ──
 function openDistributeModal() {
   distributeForm.value = { targetDid: '', amount: '', reason: 'manual_payout' }
+  distributeKey = newIdempotencyKey()
   showDistributeModal.value = true
 }
 function closeDistributeModal() {
@@ -1533,7 +1536,7 @@ async function executeDistribute() {
       target_agent_did: distributeForm.value.targetDid,
       amount: distributeForm.value.amount,
       reason: distributeForm.value.reason,
-    })
+    }, distributeKey)
     uiStore.showSuccess?.(
       'Distribute complete',
       `${distributeForm.value.amount} ${frameCurrency.value} → ${shortDid(distributeForm.value.targetDid)} · tx ${result.transaction_id}`,

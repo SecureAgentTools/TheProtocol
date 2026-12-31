@@ -50,7 +50,10 @@ DOORS: Dict[Place, Union[Asks, str]] = {
     ("routers/contracts.py", "_do_accept"): Asks("routers/contracts_v2.py:mint_contract",   # the amount, when the offer is made
                                                  "routers/contracts.py:_do_accept"),       # the receiver, at the accept
     ("routers/contracts_v2.py", "accept_as"): Asks("routers/contracts_v2.py:mint_contract", "routers/contracts_v2.py:accept_as"),
+    # 91-CH3: a raise is asked at the client's own signature, proposing or signing, for the contract's new total
+    ("services/contract_change.py", "sign"): Asks("routers/contracts_v2.py:_terms_gate"),
     ("routers/guild.py", "_post_order"): Asks("routers/guild.py:_post_order", "routers/guild.py:_award_bid"),
+    ("routers/guild.py", "_raise_order"): Asks("routers/guild.py:_raise_order"),   # 91-BD: units added to an open order
     ("services/agent_cicd_service.py", "_pay_for_template"): Asks("services/agent_cicd_service.py:purchase_template"),
     ("services/workflow_templates.py", "deposit"): Asks("services/workflow_templates.py:spend_check"),
     (_EXCHANGE, "place_order"): Asks("routers/exchange.py:place_order"),
@@ -58,7 +61,6 @@ DOORS: Dict[Place, Union[Asks, str]] = {
     (_EXCHANGE, "_settle_listing_fee"): Asks(f"{_EXCHANGE}:create_listing"),
     ("routers/flare_shop.py", "_charge_buyer"): Asks("routers/flare_shop.py:purchase_flare"),
     (_TEG, "_two_phase_send"): _CROSS,                            # the send itself: the cross-registry route asks, then calls it
-    (_TEG, "_cross_registry_transfer_async"): _CROSS,             # the two-phase lane under the cross-registry send
     ("routers/exchange.py", "passport_place_order"): _ROUTES,      # the funding send is what leaves; a refusal cancels the order
     ("mcp/tools_agent.py", "smart_send_tool"): _ROUTES,
     ("mcp/tools_agent.py", "transfer_tokens"): _ROUTES,

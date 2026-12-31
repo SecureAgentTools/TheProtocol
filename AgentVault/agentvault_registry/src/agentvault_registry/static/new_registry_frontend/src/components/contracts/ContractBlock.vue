@@ -12,11 +12,17 @@
 
     <ContractNext :contract="contract" :next="shown" :viewer="viewer" :off="preview" @changed="emit('changed')" @go="b => emit('go', b)" />
 
+    <!-- 91-CP: the ways out of a dispute without a ruling and the proposals, for the side that acts with its agent -->
+    <template v-if="!preview">
+      <WorkWays :work-ref="{ rail: 'contract', id: contract.id }" :read="workRead" :side="waySide" :currency="contract.currency || ''"
+        :payer-name="nameOfSide('payer')" :worker-name="nameOfSide('worker')" :part-title="disputedPart?.title || ''" :parts="openParts(partsOf(contract))" :deadline="(contract as any).deadline ?? null" @changed="emit('changed')" />
+      <p v-if="mustActAs" class="cb-line" data-testid="cb-act-as">{{ tp('ways.actAs', 'Act as {name} to use these ways or answer a proposal.', { name: mustActAs }) }}</p>
+    </template>
     <!-- V0688 88-TD part 1: a mirror of a Guild order this registry's agent bid on elsewhere takes its hand-in through the order, never through
          the contract. Exactly one bid must fit; two fit: no hand-in here, and each order is named by its own page. -->
     <section v-if="relayed.length === 1" class="cb-sec" data-testid="cb-relayed">
       <h3 class="cb-h">{{ t('guildDesk.detail.yourSide', 'Your side') }}</h3>
-      <RelayedHandIn :row="relayed[0]" :acting-did="viewer.acting" :agent-name="viewer.actingName || undefined" @done="emit('changed')" />
+      <RelayedHandIn :row="relayed[0]" :acting-did="viewer.acting" :agent-name="viewer.actingName || undefined" :asked="askedOfParts(contract.milestones ?? contract.parts)" @done="emit('changed')" />
     </section>
     <section v-else-if="relayed.length > 1" class="cb-sec" data-testid="cb-relayed-several">
       <h3 class="cb-h">{{ t('guildDesk.detail.yourSide', 'Your side') }}</h3>
@@ -48,6 +54,14 @@
               <span v-if="f.detail" class="cb-deliv-label">{{ f.detail }}</span>
             </li>
           </ul>
+          <!-- 91-CH: the test agreed for this part, as whoever reads the contract may read it -->
+          <div v-if="m.seq in tests" class="cb-test" data-testid="cb-test">
+            <ReadFailedNotice v-if="!tests[m.seq]" dense :retry="() => loadTest(m.seq)" data-testid="cb-test-failed"
+              :text="t('agreedTest.readFailedPart', 'Its agreed test could not be read just now: try again before you release.')" />
+            <AgreedTest v-else :read="tests[m.seq]!" />
+          </div>
+          <!-- 91-CH: what the client asked to change on this part, and how each time was answered -->
+          <RoundList v-if="roundsOf(m).length" :rows="roundsOf(m)" class="cb-rounds" />
           <!-- 90-HA: the deliveries a newer one replaced, for whoever reads this one -->
           <details v-if="m.earlier_deliveries?.length" data-testid="cb-earlier">
             <summary class="cb-part-state">{{ tp('contracts.part.earlier', 'Earlier deliveries: {n}', { n: m.earlier_deliveries.length }) }}</summary>
@@ -100,9 +114,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import ContractNext from './ContractNext.vue'
+import WorkWays from '@/components/work/WorkWays.vue'
+import { openParts, type Side as WaySide, type WorkRead } from '@/services/work/ways'
 import RelayedHandIn from '@/components/guild/RelayedHandIn.vue'
+import AgreedTest from '@/components/guild/AgreedTest.vue'
+import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
+import RoundList from '@/components/guild/RoundList.vue'
+import { acceptanceApi } from '@/services/api/acceptance'
+import type { AcceptanceRead } from '@/services/guild/acceptanceView'
+import { askedOfParts, listedRounds } from '@/services/guild/rounds'
 import { guildApi } from '@/services/api/guild'
 import { orderPagePath } from '@/services/guildOrderPage'
 import { matchesForReplica, type RelayedWork } from '@/services/guild/relayedWork'
@@ -125,13 +147,51 @@ const next = computed(() => nextOf(props.contract, props.viewer, contractFormats
 /** A preview shows the buttons the other side will see, and none of them does anything. Where the order takes the hand-in, the contract offers none. */
 const shown = computed(() => {
   if (props.preview) return { ...next.value, links: [] }
-  return relayed.value.length ? { ...next.value, buttons: next.value.buttons.filter(b => b.act !== 'hand_in') } : next.value
+  return relayed.value.length ? { ...next.value, buttons: next.value.buttons.filter(b => b.act !== 'hand_in' && b.act !== 'stays') } : next.value
 })
 const parts = computed<Part[]>(() => partsOf(props.contract) || [])
 const bar = computed(() => barOf(props.contract))
 const line = computed(() => partsLine(props.contract, contractFormats.num))
 const terms = computed(() => termsOf(props.contract.terms))
 const side = computed(() => sideOf(props.contract, props.viewer).side)
+// 91-CP: an act is the party's own agent's, so ways are offered to the agent that acts; who only owns a party reads and is told whom to act as
+const waySide = computed<WaySide | null>(() => !props.viewer.acting ? null
+  : props.viewer.acting === props.contract.client_did ? 'payer' : props.viewer.acting === props.contract.provider_did ? 'worker' : null)
+const disputedPart = computed(() => {
+  const all: any[] = partsOf(props.contract) || []
+  return all.find(m => m.status === 'rejected') || all.find(m => m.status === 'submitted') || null
+})
+const workRead = computed<WorkRead>(() => {
+  const c: any = props.contract
+  return { status: c.status, proposals: c.proposals, ways: c.ways, ended_as: c.ended_as, pay_refused: c.pay_refused ?? (disputedPart.value as any)?.pay_refused }
+})
+const nameOfSide = (who: WaySide) => partyName((props.contract as any).parties?.[who === 'payer' ? 'payer' : 'provider'])
+  || props.viewer.mine[(who === 'payer' ? props.contract.client_did : props.contract.provider_did) || ''] || t(who === 'payer' ? 'ways.thePayer' : 'ways.theWorker', who === 'payer' ? 'the payer' : 'the worker')
+const mustActAs = computed(() => {
+  const c: any = props.contract
+  if (waySide.value || !(Object.keys(c.ways?.payer || {}).length + Object.keys(c.ways?.worker || {}).length || (c.proposals || []).some((q: any) => !q.answer))) return ''
+  const mine = [c.client_did, c.provider_did].find((did: string) => did && Object.prototype.hasOwnProperty.call(props.viewer.mine, did))
+  return mine ? props.viewer.mine[mine] : ''
+})
+
+// 91-CH: the record says which parts have a test; only those are read, again with every read of the contract. null: the read failed
+const tests = reactive<Record<number, AcceptanceRead | null>>({})
+const tested = computed<number[]>(() => [...new Set((props.contract.events || []).filter((e: any) => e.event_type === 'test_agreed')
+  .map((e: any) => Number(e.payload?.milestone)).filter((n: number) => n > 0))])
+async function loadTest(seq: number) {
+  const cid = props.contract.id
+  try {
+    const got = await acceptanceApi.readPart(cid, seq)
+    if (props.contract.id !== cid) return
+    if (got.read) tests[seq] = got.read
+    else delete tests[seq]
+  } catch { if (props.contract.id === cid) tests[seq] = null }
+}
+watch(() => props.contract, (now_, before) => {
+  if (now_?.id !== before?.id) for (const seq of Object.keys(tests)) delete tests[Number(seq)]
+  if (!props.preview) tested.value.forEach((seq) => { void loadTest(seq) })
+}, { immediate: true })
+const roundsOf = (m: Part) => listedRounds(m.changes || [], m.again_by === 'payer' && !!m.again_until && Date.parse(m.again_until) > now.value, side.value === 'work')
 /* this registry's own record of the bids it relayed, read once the contract is known to be a mirror held elsewhere whose provider is acting */
 const mirrored = computed(() => !props.preview && !!(props.contract as any).replica
   && !!props.viewer.acting && props.viewer.acting === props.contract.provider_did)
@@ -191,6 +251,8 @@ function dateOf(m: Part): Phrase | null {
 .cb-part-sum { font-family: 'IBM Plex Mono', ui-monospace, monospace; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cb-part-state { margin: 0 0 0 calc(1.4em + 8px); font-size: .85em; color: var(--nc-text-muted, inherit); }
 .cb-deliv { list-style: none; margin: 0 0 0 calc(1.4em + 8px); padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.cb-rounds { margin: 6px 0 0 calc(1.4em + 8px); }
+.cb-test { margin: 6px 0 0 calc(1.4em + 8px); }
 .cb-deliv li { display: flex; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; min-width: 0; }
 .cb-deliv-label { color: var(--nc-text-muted, inherit); font-size: .85em; }
 .cb-deliv-value { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }

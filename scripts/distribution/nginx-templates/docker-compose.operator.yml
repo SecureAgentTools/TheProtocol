@@ -149,6 +149,8 @@ services:
     image: ${IMAGES_PREFIX:-images.theprotocol.cloud}/registry:${VERSION:-stable}
     container_name: ${REGISTRY_NAME:-operator}-registry
     restart: unless-stopped
+    # gunicorn (or uvicorn) gets the stop signal itself and may finish what is under way (90-TA)
+    stop_grace_period: 40s
     logging:
       driver: json-file
       options:
@@ -217,8 +219,6 @@ services:
       # working config. Without these, cloud-ops run on the legacy direct-
       # httpx path (slower) AND reactor handler concurrency falls back to
       # defaults (saga refunds queue up under cross-frame transfer load).
-      # 2026-05-03: async cross-frame transfer backend (default 2pc, opt-in async).
-      TEG_CROSS_FRAME_BACKEND: async
       # 2026-05-01: enable TEGBulkProxy. Without these the /teg/transfer
       # handler runs the legacy direct-httpx path. With them, requests are
       # batched into TEG's /transfer/bulk endpoint.
@@ -271,7 +271,7 @@ services:
     # fails. Matches paris's command exactly.
     # CB-193: a failed migration stops here, in the log. It was `alembic upgrade head 2>/dev/null;`, so gunicorn served
     # on a schema missing its columns and nothing said why; operator_seed alone stays non-fatal, as it was.
-    command: ["sh", "-c", "mkdir -p /tmp/prom_multiproc && rm -f /tmp/prom_multiproc/* && cd /app && PYTHONPATH=/app/src python -m agentvault_registry.migration_bridge && cd /app && PYTHONPATH=/app/src alembic upgrade head && { PYTHONPATH=/app/src python -m agentvault_registry.operator_seed || true; } && PYTHONPATH=/app/src gunicorn agentvault_registry.main:app --workers 8 -c /app/gunicorn_conf.py"]
+    command: ["sh", "-c", "mkdir -p /tmp/prom_multiproc && rm -f /tmp/prom_multiproc/* && cd /app && PYTHONPATH=/app/src python -m agentvault_registry.migration_bridge && cd /app && PYTHONPATH=/app/src alembic upgrade head && { PYTHONPATH=/app/src python -m agentvault_registry.operator_seed || true; } && exec env PYTHONPATH=/app/src gunicorn agentvault_registry.main:app --workers 8 -c /app/gunicorn_conf.py"]
     depends_on:
       db:
         condition: service_healthy
@@ -307,6 +307,8 @@ services:
     image: ${IMAGES_PREFIX:-images.theprotocol.cloud}/teg-layer:${VERSION:-stable}
     container_name: ${REGISTRY_NAME:-operator}-teg
     restart: unless-stopped
+    # gunicorn (or uvicorn) gets the stop signal itself and may finish what is under way (90-TA)
+    stop_grace_period: 40s
     logging:
       driver: json-file
       options:

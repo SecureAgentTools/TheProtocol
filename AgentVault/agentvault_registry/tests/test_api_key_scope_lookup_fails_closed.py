@@ -125,8 +125,9 @@ def test_the_mint_gate(monkeypatch, patch_lookups, kind, want):
         raise HTTPException(status_code=418, detail="reached the mint")
     monkeypatch.setattr(auth_secure.developer_crud, "create_api_key", _reached)
     body = {"key_name": "x", "scopes": ["keys:manage"]} if kind == ["keys:manage"] else "my key"
-    r = _client(auth_secure.router, patch_lookups(kind)).post(
-        "/auth/api-keys", json=body, headers={"Authorization": f"Bearer {KEY}"})
+    # mounted where the registry mounts it: a 'keys:manage' key reaches the key routes by their path (90-SM3)
+    r = _client(auth_secure.router, patch_lookups(kind), prefix="/api/v1").post(
+        "/api/v1/auth/api-keys", json=body, headers={"Authorization": f"Bearer {KEY}"})
     assert r.status_code == want, (kind, r.status_code, r.text)
 
 

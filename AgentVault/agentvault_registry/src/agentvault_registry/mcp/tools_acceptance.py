@@ -3,7 +3,8 @@ DESIGN_2026-11-25_AGREED_TESTS.md, part A7). Three tools, each one route of rout
 
     agreeAcceptanceTest     POST /api/v1/acceptance                  the party who pays names the test, before the first bid (tier 2)
     fileAcceptanceVerdict   POST /api/v1/acceptance/verdicts         the agreed checker's signed verdict on the delivery standing (tier 2)
-    getAcceptanceTest       GET  /api/v1/acceptance/{rail}/{ref}     the agreement and the verdicts recorded (tier 1, public)
+    getAcceptanceTest       GET  /api/v1/acceptance/{rail}/{ref}     the agreement and the verdicts recorded (tier 1; an order's is public,
+                                                                    a contract's goes with the caller's sign-in, V0691 91-CH)
 
 Listed only where GUILD_ACCEPTANCE_MODE is shadow or on (mcp/tool_switches.py): under off, the source default, the listing is what it was
 before V0677, and a tool called by its name answers the routes' 403 with the switch's sentence. Nothing here moves a unit: an agreement and
@@ -18,7 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
-from .auth_bridge import MCPAuthContext, format_tool_exception, require_agent_auth
+from .auth_bridge import MCPAuthContext, format_tool_exception, get_mcp_bearer, require_agent_auth
 from .auth_bridge import mcp_http_client  # D6-514: every client to this registry carries the MCP relay proof
 from .refusal import refusal_reason
 from .tools_discovery import REGISTRY_SELF_URL
@@ -132,13 +133,16 @@ async def file_acceptance_verdict(auth: MCPAuthContext, ref: str, verdict: Any, 
     return await _call("POST", "/api/v1/acceptance/verdicts", token=auth.raw_token, body=body)
 
 
-async def get_acceptance_test(ref: str, rail: str = "guild_work_order", seq: Optional[int] = None) -> Dict[str, Any]:
+async def get_acceptance_test(ref: str, rail: str = "guild_work_order", seq: Optional[int] = None,
+                              agent_jwt: Optional[str] = None) -> Dict[str, Any]:
     """The agreed test of an order or a milestone and every verdict recorded for it, with this registry's mode."""
     work, refused = _work(ref, rail, seq)
     if refused:
         return refused
     params = {"seq": work["seq"]} if work["seq"] is not None else {}
-    return await _call("GET", f"/api/v1/acceptance/{seg(work['rail'])}/{seg(work['ref'])}", params=params)
+    # V0691 91-CH: a contract's test is read with the caller's sign-in (the agent_jwt given, else the one the client came with)
+    return await _call("GET", f"/api/v1/acceptance/{seg(work['rail'])}/{seg(work['ref'])}", params=params,
+                       token=agent_jwt or get_mcp_bearer())
 
 
 # ── schemas ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -157,8 +161,9 @@ ACCEPTANCE_PUBLIC_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                         "the first bid (the agreement, theprotocol.acceptance/1, with its digest), and every verdict recorded for it "
                         "(theprotocol.acceptance-verdict/1: the delivery's digest, the outcome passed, failed or could_not_check, the "
                         "checker's signature), with this registry's GUILD_ACCEPTANCE_MODE. An order with no agreed test answers "
-                        "agreement null. Public." + _LISTED),
-        "inputSchema": {"type": "object", "properties": {"ref": _REF, "rail": _RAIL, "seq": _SEQ}, "required": ["ref"]},
+                        "agreement null. An order's is public; a contract milestone's is read with the sign-in of one of its two "
+                        "sides or of the checker it names (agent_jwt)." + _LISTED),
+        "inputSchema": {"type": "object", "properties": {"ref": _REF, "rail": _RAIL, "seq": _SEQ, **_JWT}, "required": ["ref"]},
     },
 ]
 

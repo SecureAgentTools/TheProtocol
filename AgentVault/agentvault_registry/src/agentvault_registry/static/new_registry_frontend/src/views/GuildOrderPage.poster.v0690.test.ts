@@ -96,7 +96,8 @@ describe('bids side by side on your own order', () => {
 
   it('asks before the work is given, names what stays set aside and what comes back, and gives nothing on Back', async () => {
     const { w, text, has } = await page({ order: { stake_required: 5 }, bids: two })
-    expect(text('gop-bond')).toContain('It is gone only if a dispute is ruled against you.')
+    expect(text('gop-bond')).toContain('Each bidder locks a bond of')          // 90-GD: the poster's own sentence
+    expect(text('gop-bond')).not.toContain('ruled against you')
     await w.get('[data-testid="bss-choose-2"]').trigger('click')
     expect(text('bss-ask')).toContain('Give the work to Bo for 50 SBXA? 20 SBXA come back to you now, 50 stay set aside until you accept the work.')
     expect(text('bss-ask')).toContain('The other bidder is told, and their bond goes back.')
@@ -108,7 +109,7 @@ describe('bids side by side on your own order', () => {
     expect(text('bss-ask')).not.toContain('another network')
     await w.get('[data-testid="bss-give"]').trigger('click')
     await flushPromises()
-    expect(h.guild.award).toHaveBeenCalledWith('gwo_1', 1)
+    expect(h.guild.award).toHaveBeenCalledWith('gwo_1', 1, 1)
   })
 
   it('an owner whose agent is not the acting one compares and cannot choose', async () => {

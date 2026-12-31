@@ -20,6 +20,7 @@ from agentvault_registry.services.developer_population import a_developer_of_thi
 from agentvault_registry import security
 from agentvault_registry.schemas import DeveloperRead
 from agentvault_registry.crud import crud_disputes
+from agentvault_registry.services import a2a_collect
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 
 logger = logging.getLogger(__name__)
@@ -230,6 +231,8 @@ async def preview_dispute_ruling(
     dispute_id: int,
     ruling: str,
     worker_share: Optional[Decimal] = Query(None, ge=0, le=1),
+    goes_on: Optional[bool] = Query(None, description="For a dismissal about a contract: it goes on (default), or ends"),
+    until: Optional[str] = Query(None, max_length=40, description="A new deadline for a contract that goes on, ISO with a zone"),
     db: AsyncSession = Depends(get_db),
     current_admin: Developer = Security(security.require_admin_flag("admin_enforcement"))
 ) -> Dict[str, Any]:
@@ -246,7 +249,7 @@ async def preview_dispute_ruling(
                                    f"/admin/disputes/{dispute_id}/correction-preview")
     from agentvault_registry.services import dispute_settlement
     try:
-        return await dispute_settlement.preview(db, d, ruling, worker_share)
+        return await dispute_settlement.preview(db, d, ruling, worker_share, goes_on=goes_on, until=until)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -327,6 +330,10 @@ class DisputeRulingIn(BaseModel):
     worker_share: Optional[Decimal] = Field(None, ge=0, le=1, description="For a dispute about a Guild order: the "
                                             "worker's share of its escrow (the rest goes back to the poster). Unset, "
                                             "the ruling decides it (services/dispute_rules.guild_worker_share)")
+    goes_on: Optional[bool] = Field(None, description="For a dismissal of a dispute about a contract: the contract goes back to work "
+                                                      "(the default), or false: it ends, and what was never begun goes back to the client")
+    until: Optional[str] = Field(None, max_length=40, description="A new deadline, ISO with a zone, for a contract that goes on past "
+                                                                  "its deadline")
 
 
 @router.put("/disputes/{dispute_id}/ruling", response_model=Dict[str, Any], tags=["Admin — Enforcement"])
@@ -347,7 +354,11 @@ async def update_dispute_ruling_endpoint(
     One settlement authority (V0657 (a)): a dispute about a Guild order settles that order's escrow, and the money moves
     BEFORE the ruling is written (a ruling lands only when its split is made: an order that cannot be split now is refused
     with the reason, and a split whose payout is not confirmed is finished by the registry; an order settled elsewhere moves
-    nothing); a dispute about a contract settles the contract's escrow (the contract spine). Neither moves money from a
+    nothing); a dispute about a contract settles the contract's escrow (the contract spine), part by part (V0691 91-CH2):
+    a part nobody began is never paid; a ruling for the client gives everything held back; a ruling for the provider pays
+    what was rejected or handed in; a dismissal takes the complaint away and the contract goes on (the rejected part is
+    paid, a delivery that waits is the client's to answer again, the dates move by the days of the dispute; `until` names
+    a new deadline where the old one has passed), or ends with `goes_on` false. Neither moves money from a
     wallet. A dispute about neither may move the complainant's explicit claim from the defendant's wallet. The record keeps
     who ruled, when, why and what the ruling did; both parties are told, the reason included.
     """
@@ -413,9 +424,12 @@ async def update_dispute_ruling_endpoint(
     closed_alone = None if guild is not None else await dispute_settlement.closes_alone(db, dispute_before, r)
     # V0686 86-DS: a ruling splits what its contract still holds, so it is not written while a release of that contract is under
     # way or held for an administrator, nor while the provider's share cannot be sent to its registry (409, nothing changes)
+    contract_ruling = None
     if guild is None and closed_alone is None:
         from agentvault_registry.services import contract_settlement
-        contract_settlement.refuse(await contract_settlement.ruling_waits(db, dispute_before, r))
+        goes_on, until = (body.goes_on, body.until) if body else (None, None)
+        contract_settlement.refuse(await contract_settlement.ruling_waits(db, dispute_before, r, goes_on=goes_on))
+        contract_ruling = await contract_settlement.ruling_choice(db, dispute_before, r, goes_on=goes_on, until=until)
 
     # Update the dispute ruling
     # D2: SELECT FOR UPDATE inside CRUD prevents concurrent ruling race.
@@ -423,12 +437,15 @@ async def update_dispute_ruling_endpoint(
     try:
         updated_dispute = await crud_disputes.update_dispute_ruling(
             db, dispute_id, r, ruled_by=who, note=note, money=guild or closed_alone,
-            closes_alone=closed_alone is not None)
+            closes_alone=closed_alone is not None, contract_ruling=contract_ruling)
     except crud_disputes.DisputeAlreadyRuled as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(e)
         )
+    except a2a_collect.CollectRefused as e:     # V0691 91-PC: the payment is being sent: nothing was written
+        await db.rollback()
+        raise HTTPException(status_code=e.status, detail=e.detail)
 
     if not updated_dispute:
         raise HTTPException(
@@ -448,6 +465,10 @@ async def update_dispute_ruling_endpoint(
                         "skipped_reason": "the Guild order's escrow split is the settlement", "guild": guild}
     elif closed_alone is not None:
         compensation = {"applied": False, "amount": 0, "skipped_reason": closed_alone["why"]}
+    elif updated_dispute.payment_token_id:
+        # V0691 91-PD: the payment it is about is its settlement, and the record stays as the ruling wrote it (what became of it)
+        compensation = {"applied": False, "amount": 0, "skipped_reason": "the payment it is about is the settlement",
+                        "payment": (updated_dispute.outcome or {}).get("money")}
     else:
         # CONTRACT SPINE wiring (2026-07-25): ONE settlement authority per grievance. If this dispute
         # is linked to a spine contract, the money at issue is the ESCROWED REMAINDER — the ruling
@@ -502,7 +523,7 @@ async def update_dispute_ruling_endpoint(
         source_label="disputes.resolve"))
 
     # §NOTIFV2 (2026-07-27): BOTH parties hear the ruling. V0657 (a): in words, with the ruler's reason.
-    dispute_settlement.notify_ruled(updated_dispute, compensation)
+    dispute_settlement.notify_ruled(updated_dispute, compensation["payment"] if updated_dispute.payment_token_id else compensation)
 
     return {
         "dispute_id": updated_dispute.id,

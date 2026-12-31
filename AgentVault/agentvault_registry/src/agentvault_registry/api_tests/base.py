@@ -218,6 +218,8 @@ _NOT_FOR_A_SWEEP = {
                                                                      "from the org treasury"),
     ("POST", "/organizations/{org_id}/work-orders/{oid}/award"): ("moves_money", "awards a bid on an escrowed work "
                                                                                  "order"),
+    ("POST", "/organizations/{org_id}/work-orders/{oid}/raise"): ("moves_money", "escrows more from the org treasury "
+                                                                                 "into an open work order"),
     ("POST", "/organizations/{org_id}/work-orders/{oid}/verify"): ("moves_money", "accepts and pays, or disputes, an "
                                                                                   "escrowed work order"),
     ("POST", "/contracts/{contract_id}/mark-failed"): ("moves_money", "fails a contract and refunds its unreleased "
@@ -709,6 +711,7 @@ _EXPECTED_4XX = (
     ("POST", "/admin/frame-runner/jobs/{job_id}/cancel", 409, "the sweep cancels only an ENDED job (it never stops a standup); the runner refuses a job that is not running"),
     ("GET", "/federation/ironkey/issuer-authority", 404, "the sweep's agent has issued no cross-registry delegation the peer holds (the route answers only for one it issued)"),
     ("GET", "/federation/contract-digest", 404, "this frame holds no cross-frame contract with the peer frame the sweep speaks for"),
+    ("GET", "/federation/guild/orders/{oid}/bid", 403, "the sweep's caller is not the home of the bidder it names"),
     ("POST", "/flare-shop/purchase", 400, "the sweep asks for a tier that is not for sale (validation); a purchase with a real agent is the console suite's"),
 )
 
@@ -725,7 +728,18 @@ PEER_WRITE_REFUSALS = {
     "/federation/agora-certificate": "the sweep's agent holds nothing on this market",
     "/federation/contract-command": "the sweep names no contract and no relayable action",
     "/federation/guild/orders/{oid}/bid": "the sweep bids for no agent of the calling peer",
+    "/federation/guild/orders/{oid}/bid/change": "the sweep changes no bid: its bidder is no agent of the calling peer",
+    "/federation/guild/orders/{oid}/bid/withdraw": "the sweep takes back no bid: its bidder is no agent of the calling peer",
+    "/federation/guild/orders/{oid}/question": "the sweep asks for no agent of the calling peer",
+    "/federation/guild/orders/{oid}/question/withdraw": "the sweep takes back no question: its asker is no agent of the calling peer",
     "/federation/guild/orders/{oid}/submit": "the sweep names no order its worker holds",
+    "/federation/guild/orders/{oid}/changes/stays": "the sweep names no order its worker holds",
+    "/federation/guild/orders/{oid}/give-back": "the sweep names no order its worker holds",
+    "/federation/guild/orders/{oid}/dispute/let-go": "the sweep names no order its worker holds",
+    "/federation/guild/orders/{oid}/proposals": "the sweep names no order its worker holds",
+    "/federation/guild/orders/{oid}/proposals/{n}/sign": "the sweep names no order its worker holds",
+    "/federation/guild/orders/{oid}/proposals/{n}/decline": "the sweep names no order its worker holds",
+    "/federation/guild/orders/{oid}/proposals/{n}/take-back": "the sweep names no order its worker holds",
     "/federation/guild/stake": "the sweep names no collateral action",
     "/federation/guild/work-credential": "the sweep's worker is not homed here",
     "/federation/guild/notice": "the sweep's worker is not homed here",
@@ -761,6 +775,20 @@ SENTENCE_REFUSALS = (
     # §SUITES1018 batch 6: writes that name nothing real, so the route's first lookup refuses before any effect
     ("POST", "/guild/orders/{oid}/bids", 404, "Order not found",
      "the sweep bids on no live order (a real bid would sit in a poster's queue): the route loads the order first"),
+    ("POST", "/guild/orders/{oid}/bids/change", 404, "Order not found",
+     "the sweep changes no live bid: the route loads the order first"),
+    ("POST", "/guild/orders/{oid}/bids/withdraw", 404, "Order not found",
+     "the sweep takes no live bid back: the route loads the order first"),
+    ("POST", "/guild/orders/{oid}/question", 404, "Order not found",
+     "the sweep asks on no live order (its words would stand on it): the route loads the order first"),
+    ("POST", "/guild/orders/{oid}/question/{qid}/answer", 404, "Order not found",
+     "the sweep answers on no live order: the route loads the order first"),
+    ("POST", "/guild/orders/{oid}/question/{qid}/withdraw", 404, "Order not found",
+     "the sweep takes no words back from a live order: the route loads the order first"),
+    ("POST", "/guild/orders/{oid}/raise", 404, "Order not found",
+     "the sweep adds no units to a live order: the route loads the order first"),
+    ("POST", "/guild/orders/{oid}/extend", 404, "Order not found",
+     "the sweep moves no live order's date: the route loads the order first"),
     ("POST", "/guild/orders/{oid}/award", 404, "Order not found",
      "the sweep awards on no live order: the route loads the order first"),
     ("POST", "/guild/orders/{oid}/submit", 404, "Order not found",

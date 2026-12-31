@@ -27,6 +27,7 @@ Gated CONTRACTS_V2_ENABLED. Leader election is inherited from the single-task la
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from decimal import Decimal
@@ -35,7 +36,7 @@ from sqlalchemy import text
 
 from agentvault_registry.database import get_db_context
 from agentvault_registry.services import contract_settlement as cs
-from agentvault_registry.services import escrow, escrow_end
+from agentvault_registry.services import contract_change, escrow, escrow_end, work_steps
 from agentvault_registry.services.forensic_readers import ReadFailed
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,7 @@ async def _sweep_expired_offers(db) -> int:
         "RETURNING id, client_did"))).fetchall()
     for cid, client in rows:
         await cs.audit(db, cid, await cs.next_seq(db, cid), "expired", None, {})
-        cs.emit("ContractExpired", cid, {"client": client})
+        cs.emit("ContractExpired", cid, {"client": client}, key=f"ContractExpired:{cid}")    # sent before the commit: a repeat is one event
     if rows:
         await db.commit()
     return len(rows)
@@ -227,6 +228,9 @@ TRAIL = escrow_end.Trail("contract_events", "contract_id")
 OWED = f"""
     SELECT c.id, c.client_did, COALESCE(c.payee_did, c.provider_did) AS payee, claim.event_type AS ended_by, claim.actor_did,
            CASE WHEN claim.event_type = 'resolving' THEN CAST(claim.payload->>'provider_pct' AS NUMERIC) END AS provider_pct,
+           CASE WHEN claim.event_type = 'resolving' THEN CAST(claim.payload->>'provider_amt' AS NUMERIC) END AS provider_amt,
+           CASE WHEN claim.event_type = 'resolving' THEN CAST(claim.payload->>'asked_pct' AS NUMERIC) END AS asked_pct,
+           CASE WHEN claim.event_type = 'resolving' THEN claim.payload->'signed' END AS signed,     -- V0691 91-CH2
            {escrow_end.HELD} AS held, {escrow_end.SINCE} AS since, claim.created_at AS ended_at,
            {escrow_end.DUE} AS due
     FROM contracts c
@@ -253,14 +257,16 @@ async def _sweep_owed_payouts(db) -> int:
     rows = (await db.execute(text(f"""
         SELECT o.* FROM ({OWED}) o JOIN contracts c ON c.id = o.id AND c.origin_surface <> 'guild'
         WHERE o.due AND (NOT o.held OR o.id = ANY(:made_up))
-          AND (o.ended_by = 'cancelling' OR o.provider_pct = 0
-               OR (o.provider_pct > 0 AND :readable AND NOT (o.client_did = ANY(:w) AND o.payee IS DISTINCT FROM o.client_did)))
+          AND (o.ended_by = 'cancelling' OR COALESCE(o.provider_amt, o.provider_pct) = 0
+               OR (COALESCE(o.provider_amt, o.provider_pct) > 0 AND :readable
+                   AND NOT (o.client_did = ANY(:w) AND o.payee IS DISTINCT FROM o.client_did)))
         ORDER BY o.since LIMIT {OWED_READ}
     """), {"stuck": cs.stuck_minutes(), "readable": waiting is not None, "w": sorted(waiting or ()), "made_up": made_up})).mappings().all()
     n = tried = 0
     for o in rows:
         pct = None if o["provider_pct"] is None else int(o["provider_pct"])
-        if pct and await _fh.waits_in(db, waiting, o["client_did"], o["payee"]):
+        amount = o["provider_amt"]      # V0691 91-CH2: a split claimed by sums; one of before names its percent only
+        if (amount if amount is not None else pct) and await _fh.waits_in(db, waiting, o["client_did"], o["payee"]):
             continue
         if tried >= OWED_BATCH:
             break
@@ -268,13 +274,18 @@ async def _sweep_owed_payouts(db) -> int:
         cid = o["id"]
         try:
             c = await cs.load_contract(db, cid)
-            if pct is None:
+            if o["ended_by"] == "cancelling":
                 refunded = await cs.refund_remainder(db, c, actor="reaper", ask_first=True)
                 cs.emit("ContractCancelled", cid, {"by": o["actor_did"], "refunded": str(refunded)})
                 cs.webhook("contract.cancelled", c, {"refunded": str(refunded)})
             else:
-                split = await cs.resolve_split(db, c, pct, actor="reaper", ask_first=True)
-                await cs.close_linked_dispute(db, c, pct, actor="reaper")
+                signed = o["signed"]
+                if isinstance(signed, str):
+                    signed = json.loads(signed)
+                split = await cs.resolve_split(db, c, pct, actor="reaper", ask_first=True, provider_amt=amount, signed=signed)
+                asked = pct if o["asked_pct"] is None else int(o["asked_pct"])
+                if asked is not None:      # a ruling's own record is closed already
+                    await cs.close_linked_dispute(db, c, asked, actor="reaper")
                 cs.webhook("contract.completed", {**c, "status": "completed"}, {"resolution": split, "via": "reaper"})
             logger.warning("[CONTRACT-REAPER] %s: its owed payout is made", cid)
             n += 1
@@ -340,6 +351,7 @@ async def _sweep_deadline_disputes(db) -> int:
                 RETURNING id
             """), {"c": cid, "grace_h": hours})).first()
             if late is not None:
+                await work_steps.end_for_dispute(db, work_steps.PART, cid, "reaper")     # V0691 91-CH
                 await cs.audit(db, cid, await cs.next_seq(db, cid), "disputed", "reaper",
                                {"reason": f"deadline exceeded by >{hours}h"})
             await db.commit()
@@ -385,6 +397,7 @@ async def _sweep_once() -> int:
         total += await _sweep_stuck_escrow(db)
         total += await _sweep_stuck_releasing(db)
         total += await _sweep_owed_payouts(db)
+        total += await contract_change.settle_left(db)      # V0691 91-CH3: a change of terms left behind
         total += await _sweep_deadline_disputes(db)
         total += await _sweep_guild_convergence(db)
     return total
@@ -444,18 +457,20 @@ async def _loop():
     from .leader import try_acquire_leadership
     logger.info("[CONTRACT-REAPER] started (interval=%ss)", _INTERVAL)
     from . import vitals as _vitals
-    from ..services import step_notices
+    from ..services import asleep, spend_approvals, step_notices
     await _vitals.register("contract_reaper", module=__name__,
                            pattern="hand-rolled", interval_sec=_INTERVAL, enabled=True)
     cards_since = _CARDS_SINCE_FIRST
     while not _stop:
         try:
-            if await try_acquire_leadership("contract_reaper"):
+            # V0691 91-SC: first the time the network was off; while that cannot be told, nothing lapses
+            if await asleep.awake() and await try_acquire_leadership("contract_reaper"):
                 async with _vitals.cycle("contract_reaper") as _ctx:
                     n = await _sweep_once()
                     _ctx.note(touched=n)
                 await remind_deadlines()   # V0652 (af)
                 await step_notices.sweep_spend()    # V0689 89-ES: spend requests that ran out (the order reaper asks too)
+                await spend_approvals.ring_owners()   # 91-IN A7: the organization's owner, once the maker has had their time
                 cards_since = await _mend_cards(cards_since)
                 if n:
                     logger.info("[CONTRACT-REAPER] sweep touched %d row(s)", n)

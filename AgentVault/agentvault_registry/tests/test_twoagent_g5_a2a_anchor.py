@@ -237,7 +237,7 @@ def _settle(monkeypatch, request):
     monkeypatch.setattr(a2a._ep, "propagation_mode", lambda: "off")
     monkeypatch.setattr(a2a, "_A2A_PROM_AVAILABLE", False)
     auth = types.SimpleNamespace(id="tok-0001", caller_did=CHILD, target_agent_did=SELLER, amount=Decimal("2.041529"),
-                                 purse_did=None, status="consumed", settlement_tx_id=None, contract_id=None, task_id=None)
+                                 purse_did=None, status="consumed", settlement_tx_id=None, contract_id=None, task_id=None, settling_at=None)
     out = _run(a2a.settle_payment(a2a.SettleRequest(token="apt_x", success=True), request,
                                   current_agent=child, db=_SettleDB(auth), idempotency_key=None))
     return out, fired

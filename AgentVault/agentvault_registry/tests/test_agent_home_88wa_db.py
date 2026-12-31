@@ -1145,3 +1145,12 @@ async def test_a_vote_is_relayed_only_for_a_holder_a_card_or_record_places_at_th
     assert await ef.federated_vote(other, peer_spiffe=ALPHA_ID, db=net.db) == {"counted": True}
     assert _counted("agora-vote", "not_placed", "shadow") == before + 1
 
+
+@pytest.mark.parametrize("new", ["Asia", "registry-asia", "ASIA"])
+async def test_a_rename_never_takes_another_registrys_name_in_any_spelling(net, new):
+    await _sister(net, "asia", "asia-op")
+    body = ren.OperatorRenameApplyBody(old_slug="alphaop", new_slug=new)
+    with pytest.raises(HTTPException) as e:
+        await ren.federation_apply_operator_rename(body, ALPHA_ID, net.db)
+    assert e.value.status_code == 409 and net.seen.renames == []
+

@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agentvault_registry.api_tests.contracts.earned_ad_ephemeral import EPHEMERAL_ENV, ephemeral_target
 from agentvault_registry.api_tests.contracts.earned_fixtures import (
-    Throwaways, lc, refusal_step, said, step, unmeasured,
+    Throwaways, by_another, ensure_asked, lc, not_reached, refusal_step, said, step, unmeasured,
 )
 
 REQUEST = "theprotocol_requestChatApproval"
@@ -46,6 +46,17 @@ LIST_OWNER_ROW = "chat: the owner's approvals list holds a pending request until
 LIST_AGENT_ROW = "chat: an agent's token is refused on the approvals list"
 NOT_EPHEMERAL = (f"the run opens an organization room of its own only where its target is torn down after the run "
                  f"({EPHEMERAL_ENV}=true: the nightly and proof pairs); a room stays after its organization is deleted")
+# 91-MT group 2: an approved request is used by the agent that asked, never by another (services/chat_approvals.consume_refusal,
+# 403 before any other rule): an agent outside the room, and a second agent of the organization's that sits in it
+OUTSIDE_AGENT = "by an agent outside the room"
+MEMBER_AGENT = "by another agent of the room"
+NOT_ASKER = "only the agent that asked may use this approval"
+CONSUME_WHO = (OUTSIDE_AGENT, MEMBER_AGENT)
+
+
+def _owe_who(outcomes: Dict[str, dict], why: str) -> None:
+    for what in CONSUME_WHO:
+        ensure_asked(outcomes, (CONSUME,), what, why=why, tier="2")
 
 
 def _nm(outcomes: Dict[str, dict], why: str) -> None:
@@ -137,8 +148,51 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+async def _consume_who(rpc: Any, parse: Any, ctx: Dict[str, Any], base: Dict[str, Any], aid: str, ajwt: str, djwt: str,
+                       outcomes: Dict[str, dict]) -> Optional[str]:
+    """91-MT group 2: an agent of another developer, outside the room, and a second agent of the run's developer, seated in
+    the organization's room, use the approved request: refused (only the agent that asked uses it), and the asking agent's
+    status read shows the use it showed right before each call. Returns whom a door let through (the asking agent's own use is then not judged), else None."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (91-MT: cycle)
+    t, bag, dev, oid = ctx.get("t"), ctx.get("bag"), ctx.get("dev") or {}, ctx.get("oid")
+    outside: Optional[Dict[str, Any]] = None
+    member: Optional[Dict[str, Any]] = None
+    if t is not None:
+        od = await t.developer("chat-approvals-outside")
+        oa = await t.agent(od) if not od.get("why") else od
+        outside = {"access_token": oa["agent_jwt"]} if oa.get("agent_jwt") else {"why": oa.get("why") or "no agent was made"}
+        ma = await t.agent(dev)
+        if ma.get("agent_jwt"):
+            oka, _a, code = await _call(rpc, parse, "theprotocol_assignAgentToOrg", {"org_id": oid, "agent_did": ma["did"]},
+                                        djwt)
+            st, _r = (await _rest(bag, parse, "POST", f"/api/v1/chat/org-rooms/{oid}/open", ma["agent_jwt"])
+                      if oka else (0, {}))
+            member = ({"access_token": ma["agent_jwt"]} if oka and 200 <= st < 300 else
+                      {"why": f"the second agent took no seat in the room (assign HTTP {code}, open HTTP {st})"})
+        else:
+            member = {"why": ma.get("why") or "no agent was made"}
+
+    async def used() -> Optional[bool]:
+        """Whether the asking agent's status read shows the approval used; None when it cannot be read."""
+        ok, got, _c = await _call(rpc, parse, STATUS, {"agent_jwt": ajwt, "approval_id": aid, "wait_seconds": 0}, djwt)
+        a = _approval(got) if ok else {}
+        return None if not a.get("id") else bool(a.get("consumed"))
+    through = None
+    for other, what in ((outside, OUTSIDE_AGENT), (member, MEMBER_AGENT)):
+        args = dict(base, approval_id=aid, agent_jwt=(other or {}).get("access_token") or "")
+        was = await used()                       # each against the status right before its own call
+
+        async def as_it_was(was: Optional[bool] = was) -> Optional[bool]:
+            now = await used()
+            return None if was is None or now is None else now == was
+        if not await by_another(rpc, parse, outcomes, CONSUME, args, other, MAY_NOT, NOT_ASKER, as_it_was, tier="2",
+                                what=what):
+            through = through or what
+    return through
+
+
 async def _consume_path(rpc: Any, parse: Any, ajwt: str, djwt: str, conv: str, tag: str, plain_aid: str,
-                        denied_aid: str, outcomes: Dict[str, dict]) -> None:
+                        denied_aid: str, outcomes: Dict[str, dict], ctx: Optional[Dict[str, Any]] = None) -> None:
     """V0651 (o), session-release's order gwo_b81bd6234ac6d6b30b1f9759: his approval click as the production word. One
     approval opens one act, named by its sha256, for the agent that asked (the module docstring). Nothing here is a
     production act: the act is a sha256 of the run's own, and the use is recorded on the pair's registry."""
@@ -154,7 +208,7 @@ async def _consume_path(rpc: Any, parse: Any, ajwt: str, djwt: str, conv: str, t
                            "a denied approval", codes=(409,), text="denied, not approved")
     ok, r, code = await _call(rpc, parse, REQUEST, {
         "agent_jwt": ajwt, "conversation_id": conv, "title": f"MCP tester: open {label}",
-        "client_ref": f"mcp-earn-{tag}-3", "reason": "The MCP tester asks for one act of its own, named by its sha256.",
+        "client_ref": f"mcp-fixture-{tag}-3", "reason": "The MCP tester asks for one act of its own, named by its sha256.",
         "artifact_sha256": sha, "artifact_label": label, "production_impact": True, "expires_in_seconds": 600}, djwt)
     aid = str(_approval(r).get("id") or "")
     if not ok or not aid:
@@ -181,6 +235,9 @@ async def _consume_path(rpc: Any, parse: Any, ajwt: str, djwt: str, conv: str, t
         if used.get("act") != label or used.get("act_sha256") != sha:
             return f"the use names {used.get('act')!r} ({str(used.get('act_sha256'))[:12]}), not {label!r} ({sha[:12]})"
         return None
+    through = await _consume_who(rpc, parse, ctx or {}, base, aid, ajwt, djwt, outcomes)
+    if through:
+        return not_reached(outcomes, CONSUME, through)
     ok, c = await step(rpc, parse, CONSUME, "2", dict(base, approval_id=aid), djwt, outcomes)
     if ok:
         why = _opened(c)
@@ -196,10 +253,12 @@ async def _consume_path(rpc: Any, parse: Any, ajwt: str, djwt: str, conv: str, t
 async def lifecycle_earn_chat_approvals(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
     """Approvals in an organization room of the run's own (the module docstring)."""
     if not ephemeral_target():
+        _owe_who(outcomes, NOT_EPHEMERAL)
         return _nm(outcomes, NOT_EPHEMERAL)
     if getattr(bag, "rpc_admin", None) is None:
-        return _nm(outcomes, "this flow carries no admin bridge (bag.rpc_admin): the organization room opens through "
-                             "a route no MCP tool wraps")
+        why = "this flow carries no admin bridge (bag.rpc_admin): the organization room opens through a route no MCP tool wraps"
+        _owe_who(outcomes, why)
+        return _nm(outcomes, why)
     tag = f"{int(time.time())}-{secrets.token_hex(2)}"
     t = Throwaways(rpc, parse, bag, "chat-approvals")
     djwt, oid, denied = "", None, ""
@@ -210,7 +269,7 @@ async def lifecycle_earn_chat_approvals(rpc: Any, parse: Any, bag: Any, outcomes
             return _nm(outcomes, f"no agent of the run's own: {ag.get('why')}")
         djwt, ajwt, did = dev["access_token"], ag["agent_jwt"], ag["did"]
         ok, org, code = await _call(rpc, parse, "theprotocol_createOrganization", {
-            "name": f"mcp-earn-approvals-{tag}", "description": "The MCP tester's organization: deleted after its run."},
+            "name": f"mcp-fixture-approvals-{tag}", "description": "The MCP tester's organization: deleted after its run."},
             djwt)
         oid = str(org.get("id")) if ok and org.get("id") else None
         if not oid:
@@ -228,7 +287,7 @@ async def lifecycle_earn_chat_approvals(rpc: Any, parse: Any, bag: Any, outcomes
         await refusal_step(rpc, parse, DECIDE, "3", {"conversation_id": conv, "decision": "approve"}, ajwt, outcomes,
                            "an agent's own token", text="requires developer authentication")
         # the agent asks
-        ref = f"mcp-earn-{tag}-1"
+        ref = f"mcp-fixture-{tag}-1"
         ok, r = await step(rpc, parse, REQUEST, "2", {
             "agent_jwt": ajwt, "conversation_id": conv, "title": f"MCP tester approval {tag}", "client_ref": ref,
             "reason": "The MCP tester asks its own developer, in a room of its own.", "expires_in_seconds": 600},
@@ -289,7 +348,7 @@ async def lifecycle_earn_chat_approvals(rpc: Any, parse: Any, bag: Any, outcomes
             # a second request, denied
             ok2, r2, _c = await _call(rpc, parse, REQUEST, {"agent_jwt": ajwt, "conversation_id": conv,
                                                             "title": f"MCP tester approval {tag} (denied)",
-                                                            "client_ref": f"mcp-earn-{tag}-2"}, djwt)
+                                                            "client_ref": f"mcp-fixture-{tag}-2"}, djwt)
             aid2 = str(_approval(r2).get("id") or "")
             if ok2 and aid2:
                 denied = aid2
@@ -301,10 +360,12 @@ async def lifecycle_earn_chat_approvals(rpc: Any, parse: Any, bag: Any, outcomes
                     _bug(outcomes, DECIDE, f"a denial reads {_approval(s2).get('status')!r} afterwards (deny answered "
                                            f"HTTP {cd})")
         # V0651 (o): one approval opens one act
-        await _consume_path(rpc, parse, ajwt, djwt, conv, tag, aid if ok else "", denied, outcomes)
+        await _consume_path(rpc, parse, ajwt, djwt, conv, tag, aid if ok else "", denied, outcomes,
+                            ctx={"t": t, "bag": bag, "dev": dev, "oid": oid})
     finally:
         if oid:
             await _call(rpc, parse, "theprotocol_deleteOrganization", {"org_id": oid}, djwt)
+        _owe_who(outcomes, "the flow ended before an approved request stood to be used (its rows say why)")
         await t.close()
 
 

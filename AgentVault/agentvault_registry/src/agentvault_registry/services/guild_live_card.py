@@ -42,7 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import chat_live_cards as lc
 from . import chat_service as cs
-from . import hand_again
+from . import hand_again, work_proposals, work_ways
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +192,8 @@ def standing(order: Dict[str, Any], events: List[Dict[str, Any]], *, bids: int, 
     elif status == "submitted" and hand_again.is_open(order.get("again_until"), now):
         acts = (worker, "hand_in")          # 90-HA: a failed test leaves the order with its worker
         deadline = _iso(order.get("again_until"))
-        again = {"until": deadline, "then": asker}      # once that time is over, the one who looks at it
+        again = {"until": deadline, "then": asker,      # once that time is over, the one who looks at it
+                 "by": hand_again.left_by(order.get("again_by"))}
     elif status == "submitted":
         acts = (asker, "check")
         if int(order.get("delivery_no") or 1) > 1:
@@ -211,6 +212,10 @@ def standing(order: Dict[str, Any], events: List[Dict[str, Any]], *, bids: int, 
     if waits and status in ("submitted", "disputed"):
         since = _last(events, "disputed", "submitted")
         hold, acts = {"since": _iso((since or {}).get("at")), "who": "admin", "why": "waits"}, None
+    if status in ("awarded", "submitted", "disputed") and not hold:      # V0691 91-CH2: a proposal that waits comes first
+        side = work_proposals.waits_for(events, now, only=work_ways.DATE if status == "awarded" else None)
+        if side:
+            acts = (asker if side == "payer" else worker, "answer_proposal")
 
     if status in ("disputed", "resolving", "resolved"):
         opened = _last(events, "disputed")
@@ -226,14 +231,16 @@ def standing(order: Dict[str, Any], events: List[Dict[str, Any]], *, bids: int, 
     if status == "settled":
         done = _last(events, "settled")
         p = _payload(done or {})
-        ruled = bool(p.get("resolution"))
-        ended = {"as": "decided" if ruled else "paid", "at": _iso((done or {}).get("at")),
-                 "to_worker": p.get("worker") if ruled else p.get("payout"), "to_poster": p.get("poster") if ruled else None}
+        divided = bool(p.get("resolution"))       # a ruling, or a split both sides signed
+        how = "both" if p.get("resolution") == "signed_split" else "decided" if divided else "paid"
+        ended = {"as": how, "at": _iso((done or {}).get("at")),
+                 "to_worker": p.get("worker") if divided else p.get("payout"), "to_poster": p.get("poster") if divided else None}
     elif status == "cancelled":
         # a stopped payment that went back to its organization closes the order without a `cancelled` event
         done = _last(events, "cancelled") or _last(events, "stage_returned", "refunded")
         p = _payload(done or {})
-        ended = {"as": "lapsed" if p.get("via") == "reaper_lapse" else "cancelled", "at": _iso((done or {}).get("at")),
+        ended = {"as": "given_back" if p.get("given_back") else "lapsed" if p.get("via") == "reaper_lapse" else "cancelled",
+                 "at": _iso((done or {}).get("at")),
                  "to_worker": None, "to_poster": p.get("refund") or bounty}
     elif status == "expired":
         done = _last(events, "expired")
@@ -269,7 +276,7 @@ async def render(db: AsyncSession, order_id: str) -> Optional[Dict[str, Any]]:
     """The order as its card shows it now, and where the card lives; None when the order names no room."""
     o = (await db.execute(sa_text(
         "SELECT id, poster_did, title, bounty, currency, status, worker_did, posted_bounty, model_usage, acceptance_kind, acceptance_state, "
-        "deadline, dispute_id, cross_root, announce_conversation_id, announce_message_id, delivery_no, again_until "
+        "deadline, dispute_id, cross_root, announce_conversation_id, announce_message_id, delivery_no, again_until, again_by "
         "FROM guild_work_orders WHERE id = :o")
         .columns(deadline=DateTime(timezone=True), again_until=DateTime(timezone=True)), {"o": order_id})).mappings().first()
     if not o or not o["announce_conversation_id"]:
@@ -386,7 +393,8 @@ async def mend_missed(minutes: int) -> int:
 
 # V0680 80-LW: the steps that hand the order to someone, the state each line says, and whom it names
 STEP_EVENTS = {"awarded": ("awarded", "worker"), "submitted": ("handed in", "poster"), "settled": ("paid", "worker"),
-               "disputed": ("rejected", "worker")}
+               "disputed": ("rejected", "worker"), "changes_asked": ("changes asked", "worker"),     # V0691 91-CH
+               "changes_stay": ("stays as it is", "poster")}
 STEP_TITLE_MAX = 120
 
 
@@ -400,7 +408,7 @@ def step_of(event_type: str, actor_did: Optional[str], payload: Any) -> Optional
     if event_type == "disputed" and str(actor_did or "") == "reaper":
         return None
     if event_type == "settled" and isinstance(payload, dict) and payload.get("resolution"):
-        return ("settled, the escrow split", step[1])
+        return ("settled as both sides agreed" if payload["resolution"] == "signed_split" else "settled, the escrow split", step[1])
     return step
 
 

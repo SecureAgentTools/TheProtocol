@@ -202,7 +202,7 @@ async def _bundle_report(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dic
                                               f"{agent.get('why') or reporter.get('why')}")
             return
         ok, body, code = await rpc("theprotocol_createBundle", {"bundle_data": {
-            "agent_dids": [agent["did"]], "kind": "snapshot", "name": f"mcp-earn-report-{int(time.time())}",
+            "agent_dids": [agent["did"]], "kind": "snapshot", "name": f"mcp-fixture-report-{int(time.time())}",
             "visibility": "public", "sign": True}}, jwt=owner["access_token"], timeout=60)
         made = parse(body) if isinstance(body, dict) else {}
         bid = str(made.get("id")) if ok and isinstance(made, dict) and made.get("id") else None

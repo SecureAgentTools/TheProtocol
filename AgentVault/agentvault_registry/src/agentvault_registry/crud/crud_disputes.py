@@ -97,6 +97,7 @@ async def create_dispute(
     filed_by: Optional[str] = None,
     amount_claimed: Optional[Decimal] = None,
     contract_ref: Optional[str] = None,
+    payment_token_id: Optional[str] = None,
 ) -> Dispute:
     """
     Create a new dispute between two agents.
@@ -132,6 +133,7 @@ async def create_dispute(
         filed_by=filed_by,
         amount_claimed=amount_claimed,
         contract_ref=contract_ref,
+        payment_token_id=payment_token_id,
     )
     db.add(db_dispute)
     await db.commit()
@@ -377,7 +379,7 @@ def is_escrow_dispute(dispute) -> bool:
 def enforcement_amount(dispute) -> int:
     """The amount the enforcement step's slash is computed from: the complainant's explicit claim (V0657 (a), item 2),
     0 for a dispute about an escrow (its split settles it; a slash would charge the defendant twice)."""
-    if is_escrow_dispute(dispute):
+    if is_escrow_dispute(dispute) or getattr(dispute, "payment_token_id", None):
         return 0
     claimed = getattr(dispute, "amount_claimed", None)
     try:
@@ -434,6 +436,7 @@ async def update_dispute_ruling(
     note: Optional[str] = None,
     money: Optional[Dict[str, Any]] = None,
     closes_alone: bool = False,
+    contract_ruling: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dispute]:
     """
     Update the ruling of a dispute and close it.
@@ -478,6 +481,14 @@ async def update_dispute_ruling(
     dispute.ruled_by = ruled_by
     dispute.ruled_at = now
     dispute.ruling_note = (note or "").strip() or None
+    # V0691 91-PC: a ruling about a payment moves it in the same transaction: for the service it is claimed again
+    if dispute.payment_token_id:
+        from ..services import a2a_collect
+        money = await a2a_collect.ruled(db, dispute.payment_token_id, ruling)
+
+    # V0691 91-CH2: what the ruler chose for the contract is written with the ruling, for a split that is made later
+    if contract_ruling is not None:
+        dispute.outcome = {"contract_ruling": _jsonable(contract_ruling)}
 
     await db.commit()
     await db.refresh(dispute)
@@ -525,9 +536,16 @@ async def update_dispute_ruling(
             )
 
     # V0657 (a), item 22: what the ruling did, kept with it (a reload shows the consequences)
-    dispute.outcome = {"reputation": _jsonable(reputation), "enforcement": enforcement, "money": _jsonable(money)}
+    dispute.outcome = {"reputation": _jsonable(reputation), "enforcement": enforcement, "money": _jsonable(money),
+                       **({"contract_ruling": _jsonable(contract_ruling)} if contract_ruling is not None else {})}
     await db.commit()
 
+    await emit_resolved(dispute, ruling, ruled_by=ruled_by, now=now)
+    return dispute
+
+
+async def emit_resolved(dispute: Dispute, ruling: str, *, ruled_by: Optional[int], now: datetime) -> None:
+    """The event of a record that was closed, after its transaction committed."""
     # Phase 1: Emit DisputeResolved event to EventStore for audit trail
     # D7: synchronous emit (was fire-and-forget; tasks could be GC'd).
     # D15: aggregate_id="dispute:N", aggregate_type="Dispute" (normalized).
@@ -559,6 +577,17 @@ async def update_dispute_ruling(
     except Exception as e:
         logger.error(f"Failed to emit DisputeResolved event: {e}")
 
+
+async def close_alone(db: AsyncSession, dispute_id: int, *, money: Dict[str, Any]) -> Optional[Dispute]:
+    """V0691 91-CH2: the sides ended a dispute without a ruling (DESIGN_91CH.md section 6): the record is closed as dismissed, with no
+    reputation, no trust signal and no enforcement, and `money` says what they did. NOT committed: the caller claims the work in the
+    same transaction and tells of it afterwards (emit_resolved). None where the record is not open any more."""
+    dispute = (await db.execute(select(Dispute).where(Dispute.id == dispute_id).with_for_update())).scalar_one_or_none()
+    if dispute is None or dispute.ruling is not None or dispute.status == "CLOSED":
+        return None
+    now = datetime.now(timezone.utc)
+    dispute.ruling, dispute.status, dispute.updated_at, dispute.ruled_at = "DISMISSED", "CLOSED", now, now
+    dispute.outcome = {"reputation": [], "enforcement": None, "money": _jsonable(money)}
     return dispute
 
 
@@ -649,6 +678,10 @@ async def process_compensation(
     # wallet moves for a dispute about an escrow (its split is the settlement)
     if is_escrow_dispute(dispute):
         compensation_result["reason"] = "The escrow split is this dispute's settlement"
+        return compensation_result
+    if getattr(dispute, "payment_token_id", None):   # V0691 91-PC: the payment it names is its settlement
+        compensation_result["reason"] = "The payment this dispute is about is its settlement"
+        compensation_result["payment"] = (dispute.outcome or {}).get("money")
         return compensation_result
     claimed = getattr(dispute, "amount_claimed", None)
     disputed_amount = int(Decimal(str(claimed))) if claimed is not None else 0

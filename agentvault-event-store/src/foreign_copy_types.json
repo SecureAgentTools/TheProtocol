@@ -97,7 +97,7 @@
       "store: routers/projections.py, cross_frame_audit: the bridge events counted per peer"
     ]
   },
-  "release": "V0690",
+  "release": "V0691",
   "retiring": {},
   "types": [
     "AdminBroadcastEdited",

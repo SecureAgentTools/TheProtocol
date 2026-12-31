@@ -145,6 +145,7 @@
 
   <TwoFactorLoginModal
     :isOpen="show2faModal"
+    :notice="authStore.pushLimited === 'code' ? notAsked() : ''"
     @success="on2faSuccess"
     @close="show2faModal = false"
   />
@@ -192,7 +193,11 @@ function startPushClock() {
 function stopWaiting() { authStore.stopWaitingForPhone() }
 // leaving the page ends the wait too: a phone's later approval would otherwise sign in a page the person had left
 onUnmounted(() => { stopPushClock(); if (awaitingPush.value) authStore.stopWaitingForPhone() })
-const error = computed(() => authStore.error)
+// why the phone was not asked: the hour's five questions are spent, or it was asked about another sign-in a moment ago
+const notAsked = () => authStore.pushLimitedWhy === 'minute'
+  ? t('login.askedAMomentAgo', 'Your phone was asked about another sign-in less than a minute ago. If that was not you, refuse it there. Try again in a minute.')
+  : t('login.tooManyQuestions', 'Too many sign-in questions. Wait an hour, or sign in with your password and code. If these questions were not yours, set a new password.')
+const error = computed(() => authStore.pushLimited === 'stop' ? notAsked() : authStore.error)
 const verificationRequired = computed(() => (authStore as any).verificationRequired)
 
 // Resend-verification CTA state (visible when verificationRequired = true)
@@ -258,7 +263,7 @@ async function handleLogin() {
         const redirectTo = (route.query.redirect as string) || homeRoute()
         await router.push(redirectTo)
       }
-    } else if (!authStore.error) {
+    } else if (!authStore.error && authStore.pushLimited !== 'stop') {
       // Login returned false but no error — means 2FA is required
       show2faModal.value = true
     }

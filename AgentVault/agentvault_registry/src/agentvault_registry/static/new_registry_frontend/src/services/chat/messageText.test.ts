@@ -17,6 +17,15 @@ describe('markdown, on the docs viewer terms', () => {
     expect(h).toContain('<h2>Next</h2>')
   })
 
+  it('a numbered list keeps the numbers its author skipped to, and counts on where every item says 1', () => {
+    const numbers = (text: string) => [...renderMarkdown(text).matchAll(/<li(?: value="(\d+)")?>/g)].map((m) => m[1] ?? '-')
+    expect(numbers('1. a\n2. b\n3. c\n13. d\n14. e\n15. f')).toEqual(['-', '-', '-', '13', '-', '-'])
+    expect(numbers('1. a\n1. b\n1. c')).toEqual(['-', '-', '-'])
+    expect(numbers('4. a\n5. b\n9. c')).toEqual(['-', '-', '9'])
+    expect(numbers('1. a\n   1. in\n   7. in\n2. b\n5. c')).toEqual(['-', '-', '7', '-', '5'])
+    expect(renderMarkdown('4. a\n5. b')).toContain('<ol start="4">')
+  })
+
   it('a message that opens with a heading, a list or a code block keeps it', () => {
     expect(renderMarkdown('# Plan')).toBe('<h1>Plan</h1>\n')
     expect(renderMarkdown('- one\n- two')).toMatch(/^<ul>\s*<li>one<\/li>/)

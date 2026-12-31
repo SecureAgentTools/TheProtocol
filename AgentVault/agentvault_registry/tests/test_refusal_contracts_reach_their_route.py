@@ -38,9 +38,12 @@ def test_every_called_refusal_contract_reaches_its_route():
 
 
 def test_the_control_finds_a_missing_key():
+    """90-TL (V0691): federationCliAudit, the example until then, left the list; a refusal contract with two required
+    keys takes its place."""
     schemas = _schemas()
-    c = McpContract(tier="admin", expect_status="error", expect_error_message_contains=["x"])
-    assert missing_required("theprotocol_federationCliAudit", c, schemas) == ["action", "cli_version", "actor_host",
-                                                                               "actor_user"]
-    full = MCP_CONTRACTS["theprotocol_federationCliAudit"]
-    assert missing_required("theprotocol_federationCliAudit", full, schemas) == []
+    name = "theprotocol_resetAgentCredentialsOnboard"
+    c = McpContract(tier="3", expect_status="error_4xx", expect_error_message_contains=["x"])
+    assert missing_required(name, c, schemas) == ["agent_did", "password"]
+    full = MCP_CONTRACTS[name]
+    assert full.expect_status in REFUSALS and not full.skip_reason
+    assert missing_required(name, full, schemas) == []

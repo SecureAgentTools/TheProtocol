@@ -74,19 +74,28 @@ export interface PayFacts {
   hostName: string
   /** today's rates, for a task in another network's unit */
   rates: any
+  /** 90-GD: the exchange the host would pay through, its own quote on the task read; a host that does not send one leaves it out */
+  exchange?: { currency?: unknown; rate?: unknown; fee_pct?: unknown; delivery_pct?: unknown } | null
   show: Show
 }
 
-/** About how much `amount` of `from` is at home today; null without a rate. */
-function atHome(amount: string, from: string, home: string, rates: any): string | null {
+/** Today's public rate from `from` into `home` (a ratio, no fee, no slippage); null without one. */
+function spotRate(from: string, home: string, rates: any): number | null {
   const pair = (rates?.pairs || []).find((p: any) => (p.a === from && p.b === home) || (p.a === home && p.b === from))
   if (!pair) return null
   const per = Number(pair.a === from ? pair.b_per_a : pair.a_per_b)
-  const n = Number(amount)
-  if (!(Number.isFinite(per) && Number.isFinite(n) && per > 0)) return null
-  const at = n * per
-  return String(at >= 1 ? Math.round(at * 10) / 10 : Number(at.toPrecision(2)))   // under one, two digits that count: not "about 0"
+  return Number.isFinite(per) && per > 0 ? per : null
 }
+
+/** 90-GD: what a price on another registry arrives as at home, in one place: less the Guild's share there, exchanged at `rate`, less the
+ *  exchange's fee and the fee of a further delivery. */
+export function arrivesAbroad(price: number, guildBps: number, rate: number, feePct: number, deliveryPct: number): number {
+  return price * (1 - guildBps / 10000) * rate * (1 - feePct / 100) * (1 - deliveryPct / 100)
+}
+
+const pct = (v: unknown, otherwise: number) => (Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) < 100 ? Number(v) : otherwise)
+/** Three places from one up, three digits that count under it: "about 5.749", never "about 0". */
+const about3 = (at: number) => String(at >= 1 ? Math.round(at * 1000) / 1000 : Number(at.toPrecision(3)))
 
 /** What a bid on a task of another registry pays at home. */
 export function paysAtHomeWords(f: PayFacts, t: T, tp: TP): string {
@@ -100,10 +109,23 @@ export function paysAtHomeWords(f: PayFacts, t: T, tp: TP): string {
   const said = (...sentences: string[]) => sentences.filter(Boolean).join(' ')
   // another network's money is paid home in this unit, at the rate of the day
   if (f.currency && f.homeUnit && f.currency !== f.homeUnit) {
-    const about = atHome(counted || String(f.bounty), f.currency, f.homeUnit, f.rates)
     const lead = tp('guildNet.paysAbroad', 'Pays {amount} {unit}. You are paid at home in {home}, at the rate of that day, less the fee for the exchange.',
       { amount: f.show(f.bounty), unit: f.currency, home: f.homeUnit })
-    return said(lead, about ? tp('guildNet.paysAbout', 'Today that is about {amount} {home}.', { amount: f.show(about), home: f.homeUnit }) : '', note)
+    // 90-GD: the host's own quote where it sends one (the rate after slippage, its fees); else today's public rate and the usual 0.5 %
+    const ex = f.exchange && String(f.exchange.currency) === f.homeUnit && Number(f.exchange.rate) > 0 ? f.exchange : null
+    const rate = ex ? Number(ex.rate) : spotRate(f.currency, f.homeUnit, f.rates)
+    const fee = ex ? pct(ex.fee_pct, NETWORK_FEE_BPS / 100) : NETWORK_FEE_BPS / 100
+    const delivery = ex ? pct(ex.delivery_pct, 0) : 0
+    const guild = typeof f.feeBps === 'number' ? f.feeBps : null
+    const price = Number(String(counted || f.bounty).replace(',', '.'))
+    if (rate === null || !Number.isFinite(price) || price <= 0) return said(lead, note)
+    const facts = { amount: f.show(about3(arrivesAbroad(price, guild ?? 0, rate, fee, delivery))), home: f.homeUnit,
+      price: f.show(price), unit: f.currency, fee: f.show(fee) }
+    const about = guild !== null
+      ? tp('guildNet.paysAboutLess', 'Today that is about {amount} {home}: {price} {unit} less {guild} % for the Guild there, exchanged, less {fee} % for the exchange.',
+        { ...facts, guild: f.show(Math.round(guild) / 100) })
+      : tp('guildNet.paysAboutPlain', 'Today that is about {amount} {home} before the share of the Guild there: {price} {unit} exchanged, less {fee} % for the exchange.', facts)
+    return said(lead, about, delivery > 0 ? tp('guildNet.paysDelivery', 'A further {delivery} % goes to the way to your registry.', { delivery: f.show(delivery) }) : '', note)
   }
   if (typed === null || typed <= 0n) return ''     // nothing typed, or not a price
   const net = payAtHome(counted, f.feeBps ?? null)

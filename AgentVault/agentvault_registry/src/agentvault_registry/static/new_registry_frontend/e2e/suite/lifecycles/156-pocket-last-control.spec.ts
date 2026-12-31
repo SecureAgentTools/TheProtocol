@@ -10,7 +10,7 @@
  *     scrolled to their end: the last control's bottom edge is above the tab bar's top edge, and elementFromPoint at its centre is the control itself
  *   - V0686 86-CF: the end is the end of the page once it has stopped growing. Home and Needs you read their queue 1.2 s after they are drawn and grow
  *     when its rows land (the console proof of cut 9: two open votes on sandbox-b put the Emergency door 3 px under the bar on a page scrolled to its
- *     end BEFORE they arrived), so the step waits for the queue's own word (data-ready on the attention panel), scrolls to the end until the page's
+ *     end BEFORE they arrived), so the step waits for the queue's own word (data-ready on the waiting list), scrolls to the end until the page's
  *     height is steady, and scrolls again just before it measures a control
  * pocket_first_visit_has_no_note @phone-only @first-visit: a signed-in developer on a device with nothing stored (the suite's returning-visitor seed is off):
  * the note is not drawn on the first Pocket page, nor after a reload, and the device records the note as said.
@@ -63,7 +63,7 @@ async function arrive(page: Page, route: string, width: number, noteShows: boole
  * scrolling goes on until the height has been the same three times running.
  */
 async function toTheEnd(page: Page): Promise<void> {
-  const queue = page.locator('[data-testid="bridge-attention"]')
+  const queue = page.locator('[data-testid="waiting-list"]')
   if (await queue.count()) {
     await expect(queue.first(), 'the attention queue has read its rows (data-ready)').toHaveAttribute('data-ready', 'true', { timeout: 30_000 })
   }

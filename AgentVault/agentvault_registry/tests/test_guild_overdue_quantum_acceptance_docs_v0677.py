@@ -107,7 +107,7 @@ def got(monkeypatch):
         def json():
             return {"rail": "guild_work_order", "ref": "gwo_x", "verdict": None}
 
-    async def _get(path, params=None):
+    async def _get(path, params=None, token=None):
         calls.append((path, params))
         return _R()
     monkeypatch.setattr(Q, "_get", _get)

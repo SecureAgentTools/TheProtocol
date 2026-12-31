@@ -17,7 +17,7 @@ from typing import List
 import pytest
 
 from agentvault_registry.background_tasks import reactor_base
-from agentvault_registry.background_tasks.reactor_base import EventStoreReactor
+from agentvault_registry.background_tasks.reactor_base import EventStoreReactor, store_ws_headers
 
 
 # ---------------------------------------------------------------------------- helpers
@@ -339,12 +339,12 @@ async def test_dedup_skips_events_without_event_id_gracefully():
 # ---------------------------------------------------------------------------- ws_url derivation
 
 def _clear_ws_token_env(monkeypatch):
-    """Phase 10 #5: token env vars are auto-appended to the URL — clear them
-    so the URL-shape tests stay deterministic across environments."""
+    """The key comes from the environment; clear it so the header tests do not depend on the machine."""
     for k in (
         "EVENT_STORE_INTERNAL_API_KEY",
         "EVENT_STORE_API_KEY",
         "INTERNAL_API_KEY",
+        "EVENTSTORE_WS_AUTH_MODE",
     ):
         monkeypatch.delenv(k, raising=False)
 
@@ -367,27 +367,18 @@ def test_ws_url_default_when_env_unset(monkeypatch):
     assert EventStoreReactor._ws_url() == "ws://event-store:8200/ws/events"
 
 
-def test_ws_url_includes_token_when_internal_key_set(monkeypatch):
-    """Phase 10 #5: when an internal API key is configured, the WS handshake
-    URL must carry it as ?token= so the EventStore side can validate when
-    EVENTSTORE_WS_AUTH_REQUIRED=true."""
-    _clear_ws_token_env(monkeypatch)
-    monkeypatch.setenv("EVENT_STORE_URL", "http://event-store:8200")
-    monkeypatch.setenv("EVENT_STORE_INTERNAL_API_KEY", "secret-key-abc")
-    assert (
-        EventStoreReactor._ws_url()
-        == "ws://event-store:8200/ws/events?token=secret-key-abc"
-    )
-
-
-def test_ws_url_url_encodes_token(monkeypatch):
-    """Tokens with special chars must be URL-encoded so they don't break the
-    handshake parser."""
+def test_the_store_key_goes_in_a_header(monkeypatch):
+    """V0691 90-KY."""
     _clear_ws_token_env(monkeypatch)
     monkeypatch.setenv("EVENT_STORE_URL", "http://event-store:8200")
     monkeypatch.setenv("EVENT_STORE_INTERNAL_API_KEY", "abc/def+ghi=")
-    url = EventStoreReactor._ws_url()
-    assert url == "ws://event-store:8200/ws/events?token=abc%2Fdef%2Bghi%3D"
+    assert EventStoreReactor._ws_url() == "ws://event-store:8200/ws/events"
+    assert store_ws_headers() == {"X-Internal-Key": "abc/def+ghi="}
+
+
+def test_no_key_no_header(monkeypatch):
+    _clear_ws_token_env(monkeypatch)
+    assert store_ws_headers() == {}
 
 
 # ---------------------------------------------------------------------------- Phase C3: Redis-backed cross-worker counter unification

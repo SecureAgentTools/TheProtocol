@@ -96,10 +96,12 @@ echo "[generate] Created .env.operator for '${OPERATOR_NAME}'" >&2
 # teg-fund-send + all TEG transactions reachable. Without this the TEG
 # container loops at "bouncer config error" and the whole operator stack
 # fails docker compose up (TEG is a healthcheck dependency for registry).
+# Every pool stays under the database's own limit (max_connections 100): a pooler that may ask for more can take
+# them all at a registry start, and then no backup and no check gets in (CUT_V0691 section 4).
 cat > pgbouncer.ini << PGEOF
 [databases]
 agentvault_registry = host=db port=5432 dbname=agentvault_registry user=registry password=${PG_PASS_REGISTRY}
-teg_layer = host=teg-db port=5432 dbname=teg_layer user=teg password=${PG_PASS_TEG} pool_size=200
+teg_layer = host=teg-db port=5432 dbname=teg_layer user=teg password=${PG_PASS_TEG} pool_size=80
 
 [pgbouncer]
 listen_addr = 0.0.0.0
@@ -108,8 +110,8 @@ auth_type = scram-sha-256
 auth_file = /etc/pgbouncer/userlist.txt
 pool_mode = transaction
 max_client_conn = 800
-default_pool_size = 150
-reserve_pool_size = 10
+default_pool_size = 80
+reserve_pool_size = 0
 ignore_startup_parameters = extra_float_digits,options
 PGEOF
 

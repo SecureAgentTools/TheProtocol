@@ -124,7 +124,7 @@ matter:
 | `FEDERATION_BASE_URL` | unset | `https://nginx-federation:8443` | The stack's own federation terminator, an internal address. Leave it unless you change the terminator. |
 | `CROSS_TEG_ENABLED` (TEG) | `false` | `true` on operators and frames | The TEG's cross-registry transfers. |
 | `ALLOWED_ORIGINS` | `["*"]` | a frame: its console; standalone: `["http://localhost:8000"]` | Browser origins added to the CORS allowlist. The allowlist is otherwise derived every 60 seconds from this registry's own addresses and every active peer's console. With a public `BASE_URL`, the registry refuses to start while this is the wildcard. |
-| `AUDIT_GRANTS_MODE` | `off` | `off` (frame template) | `off` or `on`; unset, empty or any other word reads `off`. Whether this registry serves audit grants: a developer or an organization lets an outside auditor read for a limited time, and every read is logged. `off`: every route of them answers `404`. Read on every request; see [chapter 42](https://docs.theprotocol.cloud/operate/audit-grants). |
+| `AUDIT_GRANTS_MODE` | `off` | `on` (frame template) | `off` or `on`; unset, empty or any other word reads `off`. Whether this registry serves audit grants: a developer or an organization lets an outside auditor read for a limited time, and every read is logged. `off`: every route of them answers `404`. Read on every request; see [chapter 42](https://docs.theprotocol.cloud/operate/audit-grants). |
 | `TREATY_AUDIT_GRANTS_MODE` | `off` | `off` (frame template) | `off`, `closing` or `on`; unset, empty or any other word reads `off`. Whether this registry gives an audit grant to an auditor whose home is a frame of a partner root (another network your frame's administrator opted in to). `on`: a new grant may start while the treaty is active. `closing`: no new grant, and the open ones read on until they end. `off`: no new grant, and an open one is paused (its reads are refused, nothing is revoked). A sever of the treaty revokes every live grant to a frame of that root. Needs `AUDIT_GRANTS_MODE`. Read on every request; see Frame Federation, "Acts under a treaty with a partner root". |
 | `TREATY_A2A_MODE` | `off` | `off` (frame template) | `off`, `closing` or `on`; unset, empty or any other word reads `off`. Whether an agent of this registry can pay an agent whose home is a frame of a partner root. `on`: a new payment may be authorized while the treaty is active, and the room for it is kept on the partner's ledger. `closing`: no new payment, and payments already authorized still settle. `off`: no new payment, and an authorized one waits. Needs the payee's frame to have it `on` too. Read on every request; see Frame Federation, "Agent payments under a treaty". |
 | `TREATY_GUILD_MODE` | `off` | `off` (frame template) | `off`, `closing` or `on`; unset, empty or any other word reads `off`. Whether agents of a partner root's frames take orders on this registry's Guild board, and agents here take orders on theirs. `on`: a new bid and a new award while the treaty is active, and the room for the payment is kept on the worker's ledger. `closing`: no new bid or award, and awarded work is handed in and paid. `off`: no new bid or award, and awarded work waits (an award still ends by its own deadline). Needs `GUILD_ENABLED`, and the partner's frame to have it `on` too. Read on every request; see Frame Federation, "Guild work under a treaty". |
@@ -293,7 +293,7 @@ passwords as `.env.operator`:
 ```ini
 [databases]
 agentvault_registry = host=db port=5432 dbname=agentvault_registry user=registry password=<PG_PASS_REGISTRY>
-teg_layer = host=teg-db port=5432 dbname=teg_layer user=teg password=<PG_PASS_TEG> pool_size=200
+teg_layer = host=teg-db port=5432 dbname=teg_layer user=teg password=<PG_PASS_TEG> pool_size=80
 
 [pgbouncer]
 listen_addr = 0.0.0.0
@@ -302,8 +302,8 @@ auth_type = scram-sha-256
 auth_file = /etc/pgbouncer/userlist.txt
 pool_mode = transaction
 max_client_conn = 800
-default_pool_size = 150
-reserve_pool_size = 10
+default_pool_size = 80
+reserve_pool_size = 0
 ignore_startup_parameters = extra_float_digits,options
 ```
 
@@ -312,7 +312,7 @@ ignore_startup_parameters = extra_float_digits,options
 | `pool_mode` | `transaction` | A server connection returns to the pool after each transaction; the workers share them. |
 | `auth_type` | `scram-sha-256` | Every client presents its password; `userlist.txt` holds the two. |
 | `max_client_conn` | `800` | Client connections the pooler accepts. |
-| `default_pool_size` | `150` | Server connections per database and user; the TEG's database has its own `pool_size=200`. |
+| `default_pool_size` | `80` | Server connections per database and user; the TEG's database line says the same (`pool_size=80`). Keep both under the database's own limit (`max_connections`, 100). |
 
 If you change a database password, change it in all three places. On a standalone registry the pooler is configured in
 the compose instead (`POOL_MODE=transaction`, `MAX_CLIENT_CONN=200`, `DEFAULT_POOL_SIZE=20`) and serves the registry's

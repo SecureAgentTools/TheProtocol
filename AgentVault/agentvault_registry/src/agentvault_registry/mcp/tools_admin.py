@@ -1137,6 +1137,31 @@ async def reactivate_peer_registry(auth: MCPAuthContext, peer_id: str) -> Dict[s
     return await _admin_post(auth, f"/api/v1/admin/federation/peers/{seg(peer_id)}/reactivate")
 
 
+async def look_at_peer_identity(auth: MCPAuthContext, peer_id: str) -> Dict[str, Any]:
+    """What a partner's address answers now beside the copy we hold, with the check codes two people compare. Reads only.
+
+    The route wants a person signed in with the federation right: an API key, and the session this server makes from one, are refused there.
+    A refusal that carries our own code says it in the error, because the dispatcher drops every other key of a failed result."""
+    if not peer_id:
+        return {"error": "peer_id is required"}
+    require_admin_auth(auth)
+    try:
+        async with httpx.AsyncClient(timeout=HTTPX_TIMEOUT, verify=get_httpx_verify()) as client:
+            r = await client.post(f"{REGISTRY_SELF_URL}/api/v1/federation/peers/{seg(peer_id)}/identity/look",
+                                  headers={"Authorization": f"Bearer {_get_effective_jwt(auth)}"})
+        if r.status_code == 200:
+            return r.json()
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        ours = body.get("our_code") if isinstance(body, dict) else None
+        return {"error": f"HTTP {r.status_code}: {refusal_reason(r)}" + (f" Our own check code: {ours}" if ours else "")}
+    except Exception as e:
+        logger.error(f"lookAtPeerIdentity error: {e}", exc_info=True)
+        return {"error": format_tool_exception(e)}
+
+
 async def get_federation_sync_status(auth: MCPAuthContext) -> Dict[str, Any]:
     """Federation sync subsystem health: last sync timestamps, per-peer status, drift counters."""
     return await _admin_get(auth, "/api/v1/admin/federation-sync/status")
@@ -1234,7 +1259,8 @@ async def get_invite_codes(
         params["status_filter"] = status_filter
     body = await _admin_get(auth, "/api/v1/admin/invite-codes", params=params)
     if isinstance(body, list):
-        return {"invite_codes": body, "total": len(body)}
+        # V0691 90-SM C4: the route answers one page and no total, so the page's size is not called one
+        return {"invite_codes": body, "count": len(body), "offset": params["offset"], "more": len(body) >= params["limit"]}
     return body
 
 
@@ -2356,27 +2382,14 @@ async def teardown_cloud_operator(auth: MCPAuthContext, application_id: str) -> 
     return await _admin_post(auth, f"/api/v1/admin/cloud-operators/{seg(application_id)}/teardown")
 
 
-async def get_cloud_operator_self_logs(auth: MCPAuthContext, lines: int = 100) -> Dict[str, Any]:
-    """Answers an error to every MCP caller (§MCPTEST30, V0549): the route takes a cloud operator's own licence header,
-    which this tool does not send; getCloudOperatorLogs (frame admin) and operatorPortalSelfLogs (operator) read logs."""
-    return await _admin_get(auth, "/api/v1/admin/cloud-operators/self-logs", params={"tail": int(lines)})   # the route reads `tail`
-
-
-async def cloud_operator_self_restart(auth: MCPAuthContext, service: Optional[str] = None) -> Dict[str, Any]:
-    """Answers an error to every MCP caller (§MCPTEST30, V0549): the route takes a cloud operator's own licence header,
-    which this tool does not send; restartCloudOperatorService (frame admin) and operatorPortalSelfRestart restart."""
-    body: Dict[str, Any] = {}
-    if service:
-        body["service"] = service
-    return await _admin_post(auth, "/api/v1/admin/cloud-operators/self-restart", json_body=body)
-
-
 async def update_dispute_ruling(auth: MCPAuthContext, dispute_id: str, ruling: str, note: Optional[str] = None,
-                                worker_share: Optional[float] = None) -> Dict[str, Any]:
+                                worker_share: Optional[float] = None, goes_on: Optional[bool] = None,
+                                until: Optional[str] = None) -> Dict[str, Any]:
     """DESTRUCTIVE: admin rules on a dispute (IN_FAVOR_OF_COMPLAINANT / IN_FAVOR_OF_DEFENDANT / DISMISSED). V0657 (a):
     with the ruler's reason (`note`, kept and told to both parties) and, for a dispute about a Guild order, the worker's
     share of its escrow (0..1). A dispute about an escrow settles that escrow; a ruling for the complainant may open
-    enforcement on the defendant. Admin only."""
+    enforcement on the defendant. A contract's dismissal goes on unless `goes_on` is false, and `until` names the new
+    deadline where the old one has passed. Admin only."""
     if not dispute_id or not ruling:
         return {"error": "dispute_id and ruling are required"}
     require_admin_auth(auth)
@@ -2386,6 +2399,10 @@ async def update_dispute_ruling(auth: MCPAuthContext, dispute_id: str, ruling: s
         body["note"] = note
     if worker_share is not None:
         body["worker_share"] = worker_share
+    if goes_on is not None:
+        body["goes_on"] = goes_on
+    if until:
+        body["until"] = until
     try:
         async with httpx.AsyncClient(timeout=HTTPX_TIMEOUT, verify=get_httpx_verify()) as client:
             # the ruling also travels as the query parameter, so an older registry (before V0657) still reads it
@@ -2771,42 +2788,6 @@ async def patch_developer_quota(auth: MCPAuthContext, developer_id: int, quota_u
     except Exception as e:
         logger.error(f"patchDeveloperQuota error: {e}", exc_info=True)
         return {"error": format_tool_exception(e)}
-
-
-async def block_federation_agent(auth: MCPAuthContext, agent_did: str, reason: Optional[str] = None) -> Dict[str, Any]:
-    """DESTRUCTIVE: block a federated agent (cross-registry block — adds to local blocklist). Admin only."""
-    if not agent_did:
-        return {"error": "agent_did is required"}
-    body: Dict[str, Any] = {}
-    if reason:
-        body["reason"] = reason
-    return await _admin_post(auth, f"/api/v1/federation/admin/agents/{seg(agent_did)}/block", json_body=body)
-
-
-async def unblock_federation_agent(auth: MCPAuthContext, agent_did: str, reason: Optional[str] = None) -> Dict[str, Any]:
-    """DESTRUCTIVE: unblock a federated agent (removes from local blocklist). Admin only."""
-    if not agent_did:
-        return {"error": "agent_did is required"}
-    body: Dict[str, Any] = {}
-    if reason:
-        body["reason"] = reason
-    return await _admin_post(auth, f"/api/v1/federation/admin/agents/{seg(agent_did)}/unblock", json_body=body)
-
-
-async def federation_cli_audit(
-    auth: MCPAuthContext, action: str, cli_version: str, actor_host: str, actor_user: str,
-    dry_run: bool = False, exit_code: int = 0, duration_ms: float = 0.0, extra: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Answers an error to every MCP caller (§MCPTEST30, V0549): the route takes the operator CLI's federation licence
-    header, which this tool does not send; the CLI (tp-operator) calls the route itself."""
-    if not action or not cli_version or not actor_host or not actor_user:
-        return {"error": "action, cli_version, actor_host and actor_user are required"}
-    body: Dict[str, Any] = {"action": action, "cli_version": cli_version, "actor_host": actor_host,
-                            "actor_user": actor_user, "dry_run": bool(dry_run), "exit_code": int(exit_code),
-                            "duration_ms": float(duration_ms)}
-    if extra:
-        body["extra"] = extra
-    return await _admin_post(auth, "/api/v1/federation/cli-audit", json_body=body)
 
 
 # ===========================================================================
@@ -3318,21 +3299,6 @@ async def suspend_federation_license(auth: MCPAuthContext, license_id: str, reas
     body: Dict[str, Any] = {}
     if reason: body["reason"] = reason
     return await _admin_post(auth, f"/api/v1/admin/federation/licenses/{seg(license_id)}/suspend", json_body=body)
-
-
-async def ironhand_delete_agent_proxy(auth: MCPAuthContext, agent_did: str) -> Dict[str, Any]:
-    """DESTRUCTIVE (federation-auth): delete an agent's SPIRE entry on behalf of a peer operator. Admin only."""
-    if not agent_did:
-        return {"error": "agent_did is required"}
-    return await _admin_post(auth, "/api/v1/admin/ironhand/delete-agent-proxy", json_body={"agent_did": agent_did})
-
-
-async def ironhand_register_agent_proxy(auth: MCPAuthContext, agent_did: str, spire_data: Dict[str, Any]) -> Dict[str, Any]:
-    """DESTRUCTIVE (federation-auth): register an agent's SPIRE entry on behalf of a peer operator. Admin only."""
-    if not agent_did or not isinstance(spire_data, dict):
-        return {"error": "agent_did and spire_data object are required"}
-    body: Dict[str, Any] = {"agent_did": agent_did, **spire_data}
-    return await _admin_post(auth, "/api/v1/admin/ironhand/register-agent-proxy", json_body=body)
 
 
 # ===========================================================================
@@ -4300,6 +4266,11 @@ ADMIN_TOOL_SCHEMAS = [
         "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}}, "required": ["peer_id"]}
     },
     {
+        "name": "theprotocol_adminLookAtPeerIdentity",
+        "description": "Read a partner network's identity again, beside the copy this registry holds: both check codes, this registry's own code, and whether they are the same. Changes nothing. For a person signed in with the federation right: an API key is refused. Ten an hour.",
+        "inputSchema": {"type": "object", "properties": {"peer_id": {"type": "string"}}, "required": ["peer_id"]}
+    },
+    {
         "name": "theprotocol_getFederationSyncStatus",
         "description": "Federation sync subsystem health: last sync timestamps, per-peer status, drift counters. Admin only.",
         "inputSchema": {"type": "object", "properties": {}}
@@ -4378,7 +4349,7 @@ ADMIN_TOOL_SCHEMAS = [
     },
     {
         "name": "theprotocol_getInviteCodes",
-        "description": "List invite codes for developer signup gating. Optional status_filter (active/revoked/used). Admin only.",
+        "description": "List invite codes for developer signup gating, one page. Optional status_filter (active/used/expired). `count` is this page's size; `more` says another page may follow (raise offset). Admin only.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4666,7 +4637,7 @@ ADMIN_TOOL_SCHEMAS = [
     {"name": "theprotocol_renewFundsHold", "description": "DESTRUCTIVE: renew a funds hold for its source's term from now (every hold ends unless a person renews it). Needs presence: a current totp_code or a challenge approved on the phone. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "hold_id": {"type": "string"}, "totp_code": {"type": "string", "maxLength": 16}, "challenge_id": {"type": "string", "maxLength": 44}, "act_id": {"type": "string", "minLength": 8, "maxLength": 64}}, "required": ["agent_did", "hold_id"]}},
     {"name": "theprotocol_releaseFundsHold", "description": "DESTRUCTIVE: end a funds hold, released or resolved; a suspension placed with it stays until someone reinstates the agent. Needs a challenge approved on the phone (a fingerprint; a code is not enough). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "hold_id": {"type": "string"}, "reason": {"type": "string", "enum": ["released", "resolved"], "default": "released"}, "challenge_id": {"type": "string", "maxLength": 44}, "act_id": {"type": "string", "minLength": 8, "maxLength": 64}}, "required": ["agent_did", "hold_id"]}},
     {"name": "theprotocol_escalateFundsHold", "description": "HIGHLY DESTRUCTIVE: let one slash that waits for approval take up to max_amount (its bond, locks and units together) out of a held account (the only way units leave it); the owner is told. Needs a challenge approved on the phone (a fingerprint). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "hold_id": {"type": "string"}, "max_amount": {"type": "string", "description": "the most the slash may take, more than 0"}, "slash_ref": {"type": "string", "minLength": 7, "maxLength": 300, "description": "the slash, as its answer names it: slash-<enforcement action id> or settlement-approve-<settlement id>"}, "escalation_id": {"type": "string", "minLength": 8, "maxLength": 64}, "challenge_id": {"type": "string", "maxLength": 44}, "act_id": {"type": "string", "minLength": 8, "maxLength": 64}}, "required": ["agent_did", "hold_id", "max_amount", "slash_ref"]}},
-    {"name": "theprotocol_adminListOpenTransfers", "description": "The sends to another network, and the payments inside this registry, whose end nobody knows for more than an hour, oldest first: who pays, who was to receive, the amount, when it was sent and last asked, and what the ledger said (rows: at most 200; count: all of them). Reading only: the registry's job keeps asking; units of a send to another network are given back on the Treasury page, not by a tool, and a payment inside this registry has nothing to give back: the ledger alone ends it. Admin only, with the treasury flag.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "theprotocol_adminListOpenTransfers", "description": "The sends to another network, the payments inside this registry, the exchanges between two units and the Guild deposits, whose end nobody knows for more than an hour, oldest first: who pays, who was to receive, the amount, when it was sent and last asked, and what the ledger said (rows: at most 200; count: all of them). Reading only: the registry's job keeps asking; units of a send to another network are given back on the Treasury page, not by a tool; a payment inside this registry, an exchange and a deposit have nothing to give back by hand: the registry ends them from its ledgers. Admin only, with the treasury flag.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getForensicFindings", "description": "The frame's findings inbox, every scanner's (the rails scanner and the swarm scanner), newest first, with each finding's detector, window, account, evidence and state, and whether each scanner runs and its last cycle. Filter by status (open, acked, resolved, dismissed) or detector (fanin, peel, or a rail scanner's source). Admin only; never public.", "inputSchema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["open", "acked", "resolved", "dismissed"]}, "detector": {"type": "string", "maxLength": 64}}}},
     {"name": "theprotocol_setForensicFindingState", "description": "A person's decision on a finding: acked (seen), resolved (dealt with), dismissed (not a problem) or open again, with an optional note. The finding keeps it until its scanner sees it grow or, once resolved, sees it again on later payments. Acts on no account. Admin only.", "inputSchema": {"type": "object", "properties": {"finding_key": {"type": "string", "maxLength": 400}, "state": {"type": "string", "enum": ["open", "acked", "resolved", "dismissed"]}, "note": {"type": "string", "maxLength": 2000}}, "required": ["finding_key", "state"]}},
     {"name": "theprotocol_getSwarmScannerSettings", "description": "The swarm scanner's mode, its settings in force (the defaults with the newest saved version over them), the saved versions, the day's reading of what counts as a small payment and a new account here, and the accounts it leaves out. Admin only.", "inputSchema": {"type": "object", "properties": {}}},
@@ -4730,9 +4701,7 @@ ADMIN_TOOL_SCHEMAS = [
     {"name": "theprotocol_restartCloudOperatorService", "description": "DESTRUCTIVE: restart service in cloud-op stack. Mainframe-only. Admin only.", "inputSchema": {"type": "object", "properties": {"application_id": {"type": "string"}, "service": {"type": "string"}}, "required": ["application_id"]}},
     {"name": "theprotocol_provisionCloudOperator", "description": "HIGHLY DESTRUCTIVE: provision new cloud-op registry from approved app. Real infra. Admin only.", "inputSchema": {"type": "object", "properties": {"application_id": {"type": "string"}}, "required": ["application_id"]}},
     {"name": "theprotocol_teardownCloudOperator", "description": "HIGHLY DESTRUCTIVE: tear down cloud-op registry. Real infra. Admin only.", "inputSchema": {"type": "object", "properties": {"application_id": {"type": "string"}}, "required": ["application_id"]}},
-    {"name": "theprotocol_getCloudOperatorSelfLogs", "description": "Answers an error to every MCP caller: the route reads a cloud operator's own logs through that operator's federation licence (the X-Federation-License header), which this tool does not send (401 on a frame, 404 mainframe_only on an operator, where the route does not run). A frame admin reads an operator's logs with getCloudOperatorLogs; an operator's own admin with operatorPortalSelfLogs.", "inputSchema": {"type": "object", "properties": {"lines": {"type": "integer", "default": 100}}}},
-    {"name": "theprotocol_cloudOperatorSelfRestart", "description": "Answers an error to every MCP caller: the route restarts a cloud operator's service through that operator's own federation licence (X-Federation-License), which this tool does not send (401 on a frame, 404 mainframe_only on an operator). A frame admin restarts one with restartCloudOperatorService; an operator's own admin with operatorPortalSelfRestart.", "inputSchema": {"type": "object", "properties": {"service": {"type": "string"}}}},
-    {"name": "theprotocol_updateDisputeRuling", "description": "DESTRUCTIVE: admin rules on a dispute, with the ruler's reason (kept and told to both parties) and, for a dispute about a Guild order, the worker's share of its escrow. A dispute about an escrow settles that escrow. Triggers enforcement. Admin only.", "inputSchema": {"type": "object", "properties": {"dispute_id": {"type": "integer"}, "ruling": {"type": "string", "enum": ["IN_FAVOR_OF_COMPLAINANT", "IN_FAVOR_OF_DEFENDANT", "DISMISSED"]}, "note": {"type": "string", "maxLength": 4000, "description": "Why: kept on the record and told to both parties"}, "worker_share": {"type": "number", "minimum": 0, "maximum": 1, "description": "A Guild order's dispute only: the worker's share of the escrow (the rest goes back to the poster); unset, the ruling decides it"}}, "required": ["dispute_id", "ruling"]}},
+    {"name": "theprotocol_updateDisputeRuling", "description": "DESTRUCTIVE: admin rules on a dispute, with the ruler's reason (kept and told to both parties) and, for a dispute about a Guild order, the worker's share of its escrow. A dispute about an escrow settles that escrow. Triggers enforcement. Admin only.", "inputSchema": {"type": "object", "properties": {"dispute_id": {"type": "integer"}, "ruling": {"type": "string", "enum": ["IN_FAVOR_OF_COMPLAINANT", "IN_FAVOR_OF_DEFENDANT", "DISMISSED"]}, "note": {"type": "string", "maxLength": 4000, "description": "Why: kept on the record and told to both parties"}, "worker_share": {"type": "number", "minimum": 0, "maximum": 1, "description": "A Guild order's dispute only: the worker's share of the escrow (the rest goes back to the poster); unset, the ruling decides it"}, "goes_on": {"type": "boolean", "description": "A contract's dispute, DISMISSED: it goes back to work (default) or, false, ends here"}, "until": {"type": "string", "description": "A contract that goes on past its deadline: the new deadline, ISO with a zone, 1 to 90 days ahead"}}, "required": ["dispute_id", "ruling"]}},
     {"name": "theprotocol_getEventStoreCrossFramePeers", "description": "Cross-frame peers in EventStore (sovereign-mainframe-only). Admin only.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getEventStoreFederationOperators", "description": "Federation operators in EventStore (sovereign-mainframe-only). Admin only.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_compositeHealthCheck", "description": "Composite health check (dev + agent auth combined). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_token": {"type": "string", "description": "an agent JWT (getAgentToken) to include the agent-auth leg"}}}},
@@ -4763,9 +4732,6 @@ ADMIN_TOOL_SCHEMAS = [
     {"name": "theprotocol_forceDeveloperPasswordReset", "description": "DESTRUCTIVE: force password reset email. Admin only.", "inputSchema": {"type": "object", "properties": {"developer_id": {"type": "integer"}}, "required": ["developer_id"]}},
     {"name": "theprotocol_giftProvisioning", "description": "DESTRUCTIVE: gift cloud-op provisioning months (1-120). The route requires a reason (10-500 characters). Admin only.", "inputSchema": {"type": "object", "properties": {"developer_id": {"type": "integer"}, "months": {"type": "integer", "minimum": 1, "maximum": 120}, "reason": {"type": "string", "minLength": 10, "maxLength": 500}}, "required": ["developer_id", "months", "reason"]}},
     {"name": "theprotocol_patchDeveloperQuota", "description": "DESTRUCTIVE: update developer resource quotas. Admin only.", "inputSchema": {"type": "object", "properties": {"developer_id": {"type": "integer"}, "quota_updates": {"type": "object"}}, "required": ["developer_id", "quota_updates"]}},
-    {"name": "theprotocol_blockFederationAgent", "description": "DESTRUCTIVE: block federated agent (cross-registry). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "reason": {"type": "string"}}, "required": ["agent_did"]}},
-    {"name": "theprotocol_unblockFederationAgent", "description": "DESTRUCTIVE: unblock federated agent. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "reason": {"type": "string"}}, "required": ["agent_did"]}},
-    {"name": "theprotocol_federationCliAudit", "description": "Answers an error to every MCP caller: the route records an operator CLI's audit event under that operator's federation licence (X-Federation-License), which this tool does not send (400, or 503 where OPERATOR_CLI_AUDIT_EMIT_ENABLED is off). The operator CLI calls the route itself.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "maxLength": 64}, "cli_version": {"type": "string", "maxLength": 20}, "actor_host": {"type": "string", "maxLength": 120}, "actor_user": {"type": "string", "maxLength": 64}, "dry_run": {"type": "boolean", "default": False}, "exit_code": {"type": "integer", "default": 0}, "duration_ms": {"type": "number", "default": 0}, "extra": {"type": "object"}}, "required": ["action", "cli_version", "actor_host", "actor_user"]}},
     # ─── §pass70 Sprint 14 (Admin — 20 new) ───────────────────────────────
     {"name": "theprotocol_listAdminOperatorApplications", "description": "List operator applications (sovereign-mainframe-only). Admin only.", "inputSchema": {"type": "object", "properties": {"status": {"type": "string"}}}},
     {"name": "theprotocol_getAdminOperatorApplication", "description": "Get operator application detail. Sovereign-mainframe-only. Admin only.", "inputSchema": {"type": "object", "properties": {"application_id": {"type": "string"}}, "required": ["application_id"]}},
@@ -4832,8 +4798,6 @@ ADMIN_TOOL_SCHEMAS = [
     {"name": "theprotocol_reinstateFederationLicense", "description": "DESTRUCTIVE: reinstate suspended/revoked federation license. Admin only.", "inputSchema": {"type": "object", "properties": {"license_id": {"type": "string"}}, "required": ["license_id"]}},
     {"name": "theprotocol_revokeFederationLicense", "description": "HIGHLY DESTRUCTIVE: revoke federation license. The route requires a reason. Admin only.", "inputSchema": {"type": "object", "properties": {"license_id": {"type": "string"}, "reason": {"type": "string", "minLength": 1, "maxLength": 500}}, "required": ["license_id", "reason"]}},
     {"name": "theprotocol_suspendFederationLicense", "description": "DESTRUCTIVE: suspend federation license (temp, reversible). Admin only.", "inputSchema": {"type": "object", "properties": {"license_id": {"type": "string"}, "reason": {"type": "string"}}, "required": ["license_id"]}},
-    {"name": "theprotocol_ironhandDeleteAgentProxy", "description": "DESTRUCTIVE: delete agent SPIRE entry (federation-auth proxy). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
-    {"name": "theprotocol_ironhandRegisterAgentProxy", "description": "DESTRUCTIVE: register agent SPIRE entry (federation-auth proxy). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "spire_data": {"type": "object"}}, "required": ["agent_did", "spire_data"]}},
     # ─── §pass70 Sprint 17 (Admin — 12 new) ───────────────────────────────
     {"name": "theprotocol_getAgentCardDriftDetail", "description": "Drift diff for one agent. Admin only.", "inputSchema": {"type": "object", "properties": {"did": {"type": "string"}}, "required": ["did"]}},
     {"name": "theprotocol_forceRegisterAgentCard", "description": "DESTRUCTIVE: force-register drift state. Admin only.", "inputSchema": {"type": "object", "properties": {"did": {"type": "string"}}, "required": ["did"]}},

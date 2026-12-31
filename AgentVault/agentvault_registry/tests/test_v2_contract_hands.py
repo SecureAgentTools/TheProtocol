@@ -233,7 +233,8 @@ def test_a_hand_rejects_for_its_principal_and_a_stranger_cannot(wired):
 
     class _DB:
         async def execute(self, *a, **k):      # the contract's row (V0686 86-DS: read under its lock); no milestone is submitted
-            return types.SimpleNamespace(rowcount=0, all=lambda: [], mappings=lambda: types.SimpleNamespace(first=lambda: dict(state["contract"])))
+            return types.SimpleNamespace(rowcount=0, all=lambda: [], scalar=lambda: None,
+                                         mappings=lambda: types.SimpleNamespace(first=lambda: dict(state["contract"])))
     with pytest.raises(HTTPException) as e:     # past the party check: no submitted milestone (409)
         _run(ctr.reject_milestone(CID, 1, ctr.RejectIn(), None, agent=_agent(HAND), db=_DB()))
     assert e.value.status_code == 409

@@ -960,59 +960,6 @@ async def abort_transfer(
         )
 
 
-@router.get("/transfer/{transfer_id}")
-async def get_transfer_status(
-    transfer_id: str,
-    current_agent_id: str = Security(get_current_agent),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Get the status of a cross-TEG transfer.
-    
-    Returns the current state and details of the transfer.
-    """
-    try:
-        # Check coordination status
-        coordination_status = await transaction_coordinator.get_coordination_status(
-            transfer_id
-        )
-        
-        if not coordination_status:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Transfer not found"
-            )
-        
-        # Verify the user is authorized to view this transfer
-        request = coordination_status.get("request")
-        if request and current_agent_id not in [
-            request.source_agent_id,
-            request.target_agent_id
-        ]:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Not authorized to view this transfer"
-            )
-        
-        return {
-            "transfer_id": transfer_id,
-            "status": coordination_status.get("phase"),
-            "decision": coordination_status.get("decision"),
-            "started_at": coordination_status.get("started_at"),
-            "completed_at": coordination_status.get("completed_at"),
-            "participants": coordination_status.get("participants")
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to get transfer status: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to get transfer status"
-        )
-
-
 @router.get("/health")
 async def cross_teg_health_check():
     """

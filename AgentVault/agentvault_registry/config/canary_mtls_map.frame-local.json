@@ -1,0 +1,3 @@
+{
+  "_comment": "The canary runner's map from a dial alias to an mTLS URL, for a network that names this file in CANARY_MTLS_MAP_FILE and has no entries of its own. Empty on purpose: every sender then uses the bearer token. Without the file each start logged an ERROR (RELEASE_CARRY_V0691)."
+}

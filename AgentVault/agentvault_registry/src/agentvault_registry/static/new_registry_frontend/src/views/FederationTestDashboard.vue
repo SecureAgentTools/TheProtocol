@@ -13,6 +13,21 @@ const { t } = useI18n()
  *  there, and neither the production health nor the local sync stands in for it: the page says so. An older registry
  *  (no field) asks as before. */
 const noSandbox = ref(false)
+
+// 91-ET: false where no run starts from this registry: no run button, the sentence in its place; a refusal in the server's words
+const runsHere = ref(true)
+const refusal = ref('')
+async function readRunsHere() {
+  try {
+    // this registry's own answer, from the light of the two lists that carry it (the sweep below is not handed on elsewhere)
+    const res = await apiClient.get('/admin/mcp-tester/flows')
+    runsHere.value = res.data?.runs_here !== false
+  } catch { /* unread: the buttons stay, and a refusal is said when it comes */ }
+}
+function said(e: any): string {
+  const detail = e?.response?.data?.detail
+  return typeof detail === 'string' ? detail : ''
+}
 async function sandboxHere(): Promise<boolean> {
   const sp = (await registryConfigWithin()).sandbox_proxy
   noSandbox.value = Array.isArray(sp) && !sp.includes('a')
@@ -128,6 +143,7 @@ async function fetchHealth() {
 async function runAllTiers() {
   running.value = true
   testResults.value = null
+  refusal.value = ''
   expandedTiers.value.clear()
   try {
     const res = await apiClient.post('/admin/api-test/test-federation', { tier: 'all' })
@@ -138,12 +154,14 @@ async function runAllTiers() {
     }
   } catch (e: any) {
     console.error('Federation test failed:', e)
+    refusal.value = said(e)
   }
   running.value = false
 }
 
 async function runSingleTier(tier: string) {
   running.value = true
+  refusal.value = ''
   try {
     const res = await apiClient.post('/admin/api-test/test-federation', { tier })
     if (!testResults.value) testResults.value = res.data
@@ -154,7 +172,9 @@ async function runSingleTier(tier: string) {
       testResults.value.total_tests = testResults.value.total_passed + testResults.value.total_failed
     }
     expandedTiers.value.add(tier)
-  } catch { /* silent */ }
+  } catch (e: any) {
+    refusal.value = said(e)
+  }
   running.value = false
 }
 
@@ -201,6 +221,7 @@ function downloadResults() {
 // §FESUITE (the leave sweep): a page left during its first read starts no poll when it lands
 const alive = useAlive()
 onMounted(async () => {
+  void readRunsHere()
   await fetchHealth()
   if (!alive() || noSandbox.value) return
   healthPoll = setInterval(fetchHealth, 30000)
@@ -265,7 +286,10 @@ onUnmounted(() => { if (healthPoll) clearInterval(healthPoll) })
 
     <!-- ═══ TEST ACTIONS ═══ -->
     <div class="ft-actions">
-      <button class="ft-btn ft-btn-primary" @click="runAllTiers" :disabled="running">
+      <p v-if="!runsHere" class="ft-note" data-testid="ft-not-here">
+        {{ t('testerPages.notFromHere', "Tests do not run from this registry. Start them in its sandbox's own console.") }}
+      </p>
+      <button v-else class="ft-btn ft-btn-primary" @click="runAllTiers" :disabled="running">
         <span v-if="running" class="ft-spin">⟳</span>
         <span v-else>▶</span>
         {{ running ? t('federationTestView.actions.running') : t('federationTestView.actions.runAll') }}
@@ -322,7 +346,9 @@ onUnmounted(() => { if (healthPoll) clearInterval(healthPoll) })
     </div>
 
     <!-- ═══ INDIVIDUAL TIER BUTTONS ═══ -->
-    <div class="ft-section">
+    <p v-if="refusal" class="ft-note" data-testid="ft-refusal">{{ refusal }}</p>
+
+    <div v-if="runsHere" class="ft-section">
       <div class="ft-section-head">
         <span class="ft-section-title">{{ t('federationTestView.sections.individualTier') }}</span>
       </div>
@@ -410,6 +436,10 @@ onUnmounted(() => { if (healthPoll) clearInterval(healthPoll) })
   align-items: center;
   justify-content: space-between;
   margin-bottom: 0.75rem;
+}
+.ft-note {
+  margin: 0; max-width: 72ch; font-size: 13px; line-height: 1.55; color: var(--muted);
+  border-left: 2px solid rgba(var(--cyan-rgb), 0.45); padding: 4px 0 4px 12px;
 }
 .ft-section-title {
   font-size: 0.55rem;

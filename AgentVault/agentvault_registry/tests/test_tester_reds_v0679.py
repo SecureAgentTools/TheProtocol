@@ -37,7 +37,7 @@ def parse(body):
 
 
 def peers(n: int, **over: Dict[str, Any]) -> List[Dict[str, Any]]:
-    rows = [{"id": i, "status": "INACTIVE", "base_url": f"https://mcp-earn-{i}.theprotocol.test", "peer_type": "registry"}
+    rows = [{"id": i, "status": "INACTIVE", "base_url": f"https://mcp-fixture-{i}.theprotocol.test", "peer_type": "registry"}
             for i in range(1, n + 1)]
     for pid, fields in over.items():
         rows[int(pid) - 1].update(fields)

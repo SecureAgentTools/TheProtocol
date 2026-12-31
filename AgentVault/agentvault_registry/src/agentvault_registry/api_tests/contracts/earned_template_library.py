@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from agentvault_registry.api_tests.contracts import earned_fixtures as ef
 from agentvault_registry.api_tests.contracts.earned_ad_ephemeral import EPHEMERAL_ENV, ephemeral_target
 from agentvault_registry.api_tests.contracts.earned_agent_public import _check, _d, _rest, _tag, sandbox_stated
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT
 
 CREATE = "theprotocol_createWorkflowTemplate"
 PUBLISH = "theprotocol_publishWorkflowTemplateVersion"
@@ -45,6 +46,12 @@ LIST_PUBLIC = "theprotocol_listWorkflowTemplates"
 BALANCES = "theprotocol_getBatchAgentBalances"
 TOOLS: Tuple[Tuple[str, str], ...] = ((CREATE, "2"), (PUBLISH, "2"), (PURCHASE, "2"), (FORK, "2"), (INSTANTIATE, "2"), (GET, "1"))
 PRICE = "1"
+WORKFLOWS = "theprotocol_listMyWorkflows"
+# 91-MT: who may not, on the template chain (services/workflow_templates.Library)
+WHO = (PUBLISH, FORK, INSTANTIATE)
+BY_OTHER_AGENT = "by another developer's agent"
+NOT_THE_OWNER = "only the template's owner agent changes it"   # Library._owner_only, 403
+NOT_VISIBLE = "this template is not visible to you"            # Library._see on a private template, 403
 
 NOT_EPHEMERAL = ("a template stays in the library for good (no route removes one) and a priced one needs a seller whose reputation bond "
                  f"stays locked: the chain is written only where the target is torn down after its run ({EPHEMERAL_ENV}=true: the "
@@ -106,6 +113,19 @@ def _all_unmeasured(outcomes: Dict[str, dict], why: str, tools: Tuple[Tuple[str,
             ef.unmeasured(outcomes, tool, tier, why)
 
 
+def _who_owed(outcomes: Dict[str, dict], why: str = "") -> None:
+    """91-MT: every who-may row of the chain stands, NOT MEASURED with the tool's own reason where the chain never asked."""
+    for tool in WHO:
+        own = str((outcomes.get(tool) or {}).get("skip_reason") or "").replace("NOT MEASURED: ", "", 1)
+        ef.ensure_asked(outcomes, (tool,), BY_OTHER_AGENT, tier="2", why=why or own or "the template chain ended before this act")
+
+
+def _other(t_other: Dict[str, Any], x: Dict[str, Any]) -> Dict[str, Any]:
+    if x.get("why") or not x.get("agent_jwt") or not t_other.get("access_token"):
+        return {"why": f"no agent of a second developer ({x.get('why') or t_other.get('why')})"}
+    return {"access_token": t_other["access_token"], "agent_jwt": x["agent_jwt"], "did": x.get("did")}
+
+
 async def _sandbox(rpc: Any, parse: Any, bag: Any) -> Tuple[bool, str]:
     ok, body, code = await rpc("theprotocol_getPublicRegistryConfig", {}, jwt=bag.developer_jwt, timeout=30)
     return sandbox_stated(bool(ok), code, _d(parse(body)) if ok else None)
@@ -160,9 +180,11 @@ async def lifecycle_earn_workflow_templates(rpc: Any, parse: Any, bag: Any, outc
     """The module docstring."""
     staged, why = await _sandbox(rpc, parse, bag)
     if not staged:
-        return _all_unmeasured(outcomes, f"templates are written only where the target itself states 'sandbox': {why}")
+        _all_unmeasured(outcomes, f"templates are written only where the target itself states 'sandbox': {why}")
+        return _who_owed(outcomes)
     if not ephemeral_target():
         _all_unmeasured(outcomes, NOT_EPHEMERAL, tuple(x for x in TOOLS if x[0] != GET))
+        _who_owed(outcomes)
         return await _get_existing(rpc, parse, bag, outcomes)
     tag = _tag()
     seller = await _bonded_seller(rpc, parse, bag, tag)
@@ -170,22 +192,29 @@ async def lifecycle_earn_workflow_templates(rpc: Any, parse: Any, bag: Any, outc
         _all_unmeasured(outcomes, f"no seller with a reputation bond could be made ({seller.get('why')})", tuple(x for x in TOOLS if x[0] != GET))
         if seller.get("email") and seller.get("password"):
             await ef.lc()._schedule_own_deletion(rpc, bag, seller["email"], seller["password"], "the template chain's seller")
+        _who_owed(outcomes)
         return await _get_existing(rpc, parse, bag, outcomes)
     t = ef.Throwaways(rpc, parse, bag, "wt-buyer")
     sown, sdid = seller["access_token"], seller["did"]
     wids: List[str] = []
     buyer: Dict[str, Any] = {}
-    slug = f"mcp-earn-{tag}".lower()
+    slug = f"mcp-fixture-{tag}".lower()
     tid, chash, forked = "", "", False
+    other: Dict[str, Any] = {}
     try:
-        tid, chash = await _create_and_publish(rpc, parse, bag, outcomes, seller, slug)
+        o_dev = await t.developer("wt-other")
+        other = _other(o_dev, await t.agent(o_dev, "wt-other") if not o_dev.get("why") else o_dev)
+        tid, chash = await _create_and_publish(rpc, parse, bag, outcomes, seller, slug, other)
         if not tid:
             _all_unmeasured(outcomes, "the seller's template could not be made (see the createWorkflowTemplate row)",
                             tuple(x for x in TOOLS if x[0] not in (CREATE, PUBLISH, GET)))
         else:
-            forked = await _buyer_steps(rpc, parse, bag, outcomes, t, tid, chash, seller, buyer, tag, wids)
+            forked = await _buyer_steps(rpc, parse, bag, outcomes, t, tid, chash, seller, buyer, tag, wids, other)
         await _get_chain(rpc, parse, bag, outcomes, tid, slug, chash, forked)
     finally:
+        _who_owed(outcomes)
+        for wid in other.get("wids") or []:   # a workflow another developer's agent was let make from a private fork
+            await _rest(bag, parse, "POST", f"/api/v1/workflows/{wid}/cancel", {}, as_jwt=other["agent_jwt"])
         if tid:                # no route removes a template: the owner's own patch takes it out of every public list (before its agent goes)
             await _rest(bag, parse, "PATCH", f"/api/v1/workflow-templates/{tid}", {"visibility": "private"}, as_jwt=seller["agent_jwt"])
         for wid in wids:      # a draft posts nothing: cancelled so no workflow of the run is left open
@@ -207,7 +236,8 @@ async def lifecycle_earn_workflow_templates(rpc: Any, parse: Any, bag: Any, outc
 
 
 async def _buyer_steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], t: Any, tid: str, chash: str,
-                       seller: Dict[str, Any], buyer: Dict[str, Any], tag: str, wids: List[str]) -> bool:
+                       seller: Dict[str, Any], buyer: Dict[str, Any], tag: str, wids: List[str],
+                       other: Optional[Dict[str, Any]] = None) -> bool:
     """The buyer's half: purchase, fork, instantiate. Whether the fork was made (the public page then counts it)."""
     rest = tuple(x for x in TOOLS if x[0] in (PURCHASE, FORK, INSTANTIATE))
     if getattr(bag, "rpc_admin", None) is None:
@@ -233,15 +263,42 @@ async def _buyer_steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]
     await ef.refusal_step(rpc, parse, VERSION, "2", {"template_id": tid, "version": 1, "agent_jwt": bjwt}, bown, outcomes,
                           "a paid template's files before it was bought", codes=(402,), text="purchase-priced")
     await _purchase(rpc, parse, outcomes, tid, seller, buyer)
-    forked = await _fork(rpc, parse, outcomes, tid, buyer)
+    nid = await _fork(rpc, parse, outcomes, tid, buyer)
+    if nid:
+        await _private_fork_hidden(rpc, parse, outcomes, nid, other or {})
     wid = await _instantiate(rpc, parse, bag, outcomes, tid, chash, buyer)
     if wid:
         wids.append(wid)
-    return forked
+    return bool(nid)
+
+
+async def _private_fork_hidden(rpc: Any, parse: Any, outcomes: Dict[str, dict], nid: str, other: Dict[str, Any]) -> None:
+    """91-MT: another developer's agent forks, then instantiates, the buyer's private fork: 403 not visible to it, and its own
+    list names no fork of it, its own workflows none made from it."""
+    args = {"template_id": nid, "agent_jwt": other.get("agent_jwt")}
+
+    async def no_fork_of_it() -> Optional[bool]:
+        ok, ans, _c = await _read(rpc, parse, LIST_MINE, {"agent_jwt": other.get("agent_jwt")}, other.get("access_token", ""))
+        items = ans.get("items") if ok and isinstance(ans.get("items"), list) else None
+        return None if items is None else not any(isinstance(i, dict) and i.get("forked_from_template_id") == nid for i in items)
+    await ef.by_another(rpc, parse, outcomes, FORK, args, other, MAY_NOT, NOT_VISIBLE, no_fork_of_it, tier="2",
+                        what=BY_OTHER_AGENT)
+
+    async def no_workflow_of_it() -> Optional[bool]:
+        ok, ans, _c = await _read(rpc, parse, WORKFLOWS, {"limit": 50, "agent_jwt": other.get("agent_jwt")},
+                                  other.get("access_token", ""))
+        rows = ans.get("workflows") if ok and isinstance(ans.get("workflows"), list) else None
+        if rows is None:
+            return None
+        made = [str(w.get("id")) for w in rows if isinstance(w, dict) and _d(w.get("template")).get("id") == nid]
+        other.setdefault("wids", []).extend(w for w in made if w not in other.get("wids", []))
+        return not made
+    await ef.by_another(rpc, parse, outcomes, INSTANTIATE, {**args, "total_budget": "10"}, other, MAY_NOT, NOT_VISIBLE,
+                        no_workflow_of_it, tier="2", what=BY_OTHER_AGENT)
 
 
 async def _create_and_publish(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], seller: Dict[str, Any],
-                              slug: str) -> Tuple[str, str]:
+                              slug: str, other: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
     sjwt, sown = seller["agent_jwt"], seller["access_token"]
     # a kit with no migration.yaml is refused naming it (kept beside the success)
     bad = {k: v for k, v in KIT.items() if k != "migration.yaml"}
@@ -266,6 +323,19 @@ async def _create_and_publish(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str
         why = f"the seller's list shows no draft v1 (versions {versions!r})"
     _check(outcomes, CREATE, why)
     if why:
+        return "", ""
+
+    async def still_a_draft() -> Optional[bool]:   # 91-MT: another developer's agent publishes the seller's draft first
+        item = await _mine(rpc, parse, sjwt, sown, tid)
+        vs = item.get("versions") if isinstance(item.get("versions"), list) else None
+        return None if vs is None else any(isinstance(v, dict) and v.get("version") == 1 and v.get("published") is False
+                                           for v in vs)
+    if not await ef.by_another(rpc, parse, outcomes, PUBLISH, {"template_id": tid, "version": 1,
+                                                               "agent_jwt": (other or {}).get("agent_jwt")},
+                               other or {}, MAY_NOT, NOT_THE_OWNER, still_a_draft, tier="2", what=BY_OTHER_AGENT):
+        ef.not_reached(outcomes, PUBLISH, what=BY_OTHER_AGENT)
+        # the chain stops here, so the caller's cleanup never sees the id: the listing leaves every public list now
+        await _rest(bag, parse, "PATCH", f"/api/v1/workflow-templates/{tid}", {"visibility": "private"}, as_jwt=sjwt)
         return "", ""
     ok, pub = await ef.step(rpc, parse, PUBLISH, "2", {"template_id": tid, "version": 1, "agent_jwt": sjwt}, sown, outcomes)
     if ok:
@@ -329,11 +399,11 @@ async def _purchase(rpc: Any, parse: Any, outcomes: Dict[str, dict], tid: str, s
     _check(outcomes, PURCHASE, why)
 
 
-async def _fork(rpc: Any, parse: Any, outcomes: Dict[str, dict], tid: str, buyer: Dict[str, Any]) -> bool:
+async def _fork(rpc: Any, parse: Any, outcomes: Dict[str, dict], tid: str, buyer: Dict[str, Any]) -> str:
     ok, ans = await ef.step(rpc, parse, FORK, "2", {"template_id": tid, "agent_jwt": buyer["agent_jwt"]}, buyer["owner_jwt"], outcomes)
     nid = str(ans.get("template_id") or "")
     if not ok or not nid:
-        return False
+        return ""
     mine = await _mine(rpc, parse, buyer["agent_jwt"], buyer["owner_jwt"], nid)
     why = None
     if not mine:
@@ -343,7 +413,7 @@ async def _fork(rpc: Any, parse: Any, outcomes: Dict[str, dict], tid: str, buyer
     elif mine.get("visibility") != "private" or mine.get("pricing_model") != "free":
         why = f"the fork is {mine.get('visibility')!r}/{mine.get('pricing_model')!r}, not private and free"
     _check(outcomes, FORK, why)
-    return True
+    return nid
 
 
 async def _instantiate(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], tid: str, chash: str, buyer: Dict[str, Any]) -> str:

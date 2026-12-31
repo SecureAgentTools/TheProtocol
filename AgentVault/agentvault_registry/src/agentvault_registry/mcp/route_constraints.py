@@ -39,6 +39,10 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     'theprotocol_approveContractCompletion': {
         'delivery': {"maximum": 1000},
     },
+    'theprotocol_askContractChanges': {
+        'until': {"format": "date-time"},
+        'words': {"minLength": 1},
+    },
     'theprotocol_authRecoverAccount': {
         'email': {"format": "email"},
     },
@@ -54,9 +58,6 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     'theprotocol_blockChatPrincipal': {
         'agent_did': {"maxLength": 255},
         'remote_key': {"maxLength": 320},
-    },
-    'theprotocol_blockFederationAgent': {
-        'reason': {"maxLength": 500},
     },
     'theprotocol_bulkRefreshAgentCards': {
         'reason': {"maxLength": 500},
@@ -89,6 +90,9 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'cta_url': {"maxLength": 500},
         'target_org_id': {"maxLength": 255},
         'title': {"maxLength": 200},
+    },
+    'theprotocol_contractMoreTime': {
+        'until': {"format": "date-time"},
     },
     'theprotocol_createAgoraListing': {
         'display_name': {"maxLength": 255},
@@ -141,6 +145,10 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'challenge_id': {"maxLength": 44},
         'note': {"maxLength": 500},
     },
+    'theprotocol_decideChatPlan': {
+        'challenge_id': {"maxLength": 44},
+        'note': {"maxLength": 500},
+    },
     'theprotocol_depositReputationBond': {
         'amount': {"exclusiveMinimum": 0},
     },
@@ -151,15 +159,6 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     'theprotocol_escalateFundsHold': {
         'act_id': {"pattern": "^[A-Za-z0-9_.:-]+$"},
         'escalation_id': {"pattern": "^[A-Za-z0-9_.:-]+$"},
-    },
-    'theprotocol_federationSlashRequest': {
-        'amount': {"exclusiveMinimum": 0},
-        'callback_url': {"maxLength": 500},
-        'complainant_did': {"maxLength": 120},
-        'defendant_did': {"maxLength": 120},
-        'origin_registry_url': {"maxLength": 500},
-        'ruling': {"maxLength": 100},
-        'settlement_id': {"maxLength": 200},
     },
     'theprotocol_federationVetoProposal': {
         'reason': {"maxLength": 1000, "minLength": 1},
@@ -209,16 +208,33 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'before_seq': {"minimum": 1},
         'limit': {"maximum": 100, "minimum": 1},
     },
+    'theprotocol_guildAskChanges': {
+        'until': {"format": "date-time"},
+        'words': {"minLength": 1},
+    },
     'theprotocol_guildBid': {
         'eta_seconds': {"maximum": 2592000, "minimum": 60},
         'on_behalf_of_org_id': {"maxLength": 64},
         'pitch': {"maxLength": 2000},
+    },
+    'theprotocol_guildChangeBid': {
+        'order_id': {"maxLength": 40},
     },
     'theprotocol_guildCrossRegistryBid': {
         'eta_seconds': {"maximum": 2592000, "minimum": 60},
         'on_behalf_of_org_id': {"maxLength": 64},
         'order_id': {"maxLength": 40},
         'pitch': {"maxLength": 2000},
+    },
+    'theprotocol_guildMoreTime': {
+        'until': {"format": "date-time"},
+    },
+    'theprotocol_guildOrgAskChanges': {
+        'until': {"format": "date-time"},
+        'words': {"minLength": 1},
+    },
+    'theprotocol_guildOrgMoreTime': {
+        'until': {"format": "date-time"},
     },
     'theprotocol_guildVerify': {
         'feedback': {"maxLength": 2000},
@@ -237,9 +253,6 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'cursor': {"maxLength": 600},
         'q': {"maxLength": 120},
         'state': {"maxLength": 16},
-    },
-    'theprotocol_listFederationAgentCards': {
-        'since': {"format": "date-time"},
     },
     'theprotocol_listTransparentOrganizations': {
         'limit': {"maximum": 50, "minimum": 1},
@@ -399,9 +412,6 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
         'agent_did': {"maxLength": 255},
         'remote_key': {"maxLength": 320},
     },
-    'theprotocol_unblockFederationAgent': {
-        'reason': {"maxLength": 500},
-    },
     'theprotocol_updateBroadcast': {
         'body': {"minLength": 1},
         'broadcast_type': {"enum": ["info", "warning", "maintenance", "critical"]},
@@ -409,6 +419,9 @@ ROUTE_CONSTRAINTS: Dict[str, Dict[str, Dict[str, Any]]] = {
     },
     'theprotocol_updateDeploymentStatus': {
         'status': {"maxLength": 32, "minLength": 1},
+    },
+    'theprotocol_updateDisputeRuling': {
+        'until': {"maxLength": 40},
     },
     'theprotocol_updateEnforcementPolicy': {
         'reason': {"maxLength": 500, "minLength": 1},

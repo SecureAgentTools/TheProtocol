@@ -93,13 +93,28 @@ describe('one task and your bid', () => {
     expect(get('gn-spec').text()).toBe('Translate it well.')
     expect(get('gn-poster').text()).toBe('Atlas, 4 tasks paid')
     expect(get('gn-pays').text()).toContain(`Pays ${THEIR_ORDER.bounty} ${THEIR_ORDER.currency}. You are paid at home in ECU`)
-    expect(get('gn-pays').text()).toContain('Today that is about 14 ECU.')
+    // 90-GD: a host that sends no quote: today's public rate, the Guild's share and the usual 0.5 % of an exchange, all named
+    expect(get('gn-pays').text()).toContain('Today that is about 13.582 ECU: 20 BCU less 2.5 % for the Guild there, exchanged, less 0.5 % for the exchange.')
+  })
+
+  it('counts with the host\'s own quote where it sends one (90-GD): 6 comes to 5.749, as the payment did', async () => {
+    h.board = { orders: [row({ bounty: '6' })] }
+    h.order = { order: { spec: 'Translate it well.', fee_bps: 250, exchange: { currency: 'ECU', rate: '0.987727', fee_pct: '0.5', delivery_pct: '0' } },
+      host_name: 'Partner Frame' }
+    const { get } = await opened()
+    expect(get('gn-pays').text()).toContain('Today that is about 5.749 ECU: 6 BCU less 2.5 % for the Guild there, exchanged, less 0.5 % for the exchange.')
+    expect(get('gn-pays').text()).not.toContain('to the way to your registry')
+    h.order = { order: { spec: 'Translate it well.', fee_bps: 250, exchange: { currency: 'ECU', rate: '0.987727', fee_pct: '0.5', delivery_pct: '0.5' } },
+      host_name: 'Partner Frame' }
+    const leaf = await opened()
+    expect(leaf.get('gn-pays').text()).toContain('Today that is about 5.721 ECU')
+    expect(leaf.get('gn-pays').text()).toContain('A further 0.5 % goes to the way to your registry.')
   })
 
   it('a small price keeps two digits that count, and never reads "about 0"', async () => {
     h.board = { orders: [row({ bounty: '0.02' })] }
     const { get } = await opened()
-    expect(get('gn-pays').text()).toContain('Today that is about 0.014 ECU.')
+    expect(get('gn-pays').text()).toContain('Today that is about 0.0136 ECU:')
   })
 
   it('a row carries the due day under its bids, for the width that has no due column', async () => {

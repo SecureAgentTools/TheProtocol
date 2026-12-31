@@ -21,7 +21,7 @@ vi.mock('@/services/api/organizationService', () => ({ organizationService: { li
 
 // V0679 79-GP: every read the board makes is answered here, so no real request leaves the harness (one that failed logged after
 // the file's environment closed: EnvironmentTeardownError in a whole console run)
-vi.mock('@/composables/useRegistryConfig', () => ({ loadRegistryConfig: vi.fn(async () => ({})) }))
+vi.mock('@/composables/useRegistryConfig', () => ({ loadRegistryConfig: vi.fn(async () => ({})), useRegistryConfig: () => ({ config: { value: {} } }) }))
 
 import GuildBoard from './GuildBoard.vue'
 

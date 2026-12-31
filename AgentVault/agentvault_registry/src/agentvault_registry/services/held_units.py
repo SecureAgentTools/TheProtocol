@@ -12,7 +12,7 @@ bonds read 0.00. Each kind here is held by the code that defines it, and counted
                     services/exchange_passport defines it), never below zero; a refund sweep brings a finished order's remainder to zero.
   guild_escrow      the bounty of a Guild order the agent posted from its own wallet while the escrow holds it (GUILD_HELD: open, awarded,
                     submitted, disputed, a ruled dispute not yet paid out, and the settling/resolving claims), its bid stakes held here
-                    (guild_bids.stake_status 'held') and the collateral held here for its bids on other registries (guild_remote_stakes).
+                    (guild_bids.stake_status 'held', or 'returning' until the ledger has it back) and the collateral held here for its bids on other registries (guild_remote_stakes).
   contract_escrow   an escrowed contract's total (the client's, escrowed at accept) less its released milestones, while agreed, in progress
                     or disputed.
 
@@ -88,7 +88,7 @@ async def held_by_agent(db: Any, agents: Iterable[Any]) -> Dict[str, Any]:
         guild = [
             ("SELECT poster_did, SUM(bounty) FROM guild_work_orders WHERE status = ANY(:s) AND poster_did = ANY(:d) GROUP BY poster_did",
              {"s": list(GUILD_HELD)}),
-            ("SELECT bidder_did, SUM(stake_amount) FROM guild_bids WHERE stake_status = 'held' AND bidder_did = ANY(:d) GROUP BY bidder_did", {}),
+            ("SELECT bidder_did, SUM(stake_amount) FROM guild_bids WHERE stake_status IN ('held', 'returning') AND bidder_did = ANY(:d) GROUP BY bidder_did", {}),
             ("SELECT bidder_did, SUM(amount) FROM guild_remote_stakes WHERE status = 'held' AND bidder_did = ANY(:d) GROUP BY bidder_did", {}),
         ]
         for sql, extra in guild:
@@ -96,8 +96,8 @@ async def held_by_agent(db: Any, agents: Iterable[Any]) -> Dict[str, Any]:
                 if did is not None and _d(v) > 0:
                     per[str(did)]["guild_escrow"] += _d(v)
         authorized = {str(did): _d(v) for did, v in (await db.execute(text(
-            "SELECT caller_did, SUM(amount) FROM a2a_payment_authorizations WHERE status IN ('authorized', 'consumed') "
-            "AND expires_at > now() AND caller_did = ANY(:d) GROUP BY caller_did"), {"d": dids})).all() if did is not None}
+            "SELECT caller_did, SUM(amount) FROM a2a_payment_authorizations WHERE ((status IN ('authorized', 'consumed') "
+            "AND expires_at > now()) OR status = 'claimed') AND caller_did = ANY(:d) GROUP BY caller_did"), {"d": dids})).all() if did is not None}
     else:
         authorized = {}
     by_agent: Dict[str, Dict[str, Decimal]] = {}

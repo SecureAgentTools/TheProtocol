@@ -94,6 +94,7 @@ beforeEach(() => {
   h.route.params.id = 'room-a'
   h.auth.activeAgent = null
   localStorage.clear()
+  sessionStorage.clear()
 })
 afterEach(() => { document.body.innerHTML = '' })
 
@@ -130,9 +131,26 @@ describe('/order', () => {
     await settle(4)
     expect(h.guildPost).toHaveBeenCalledTimes(1)
     expect(h.guildPost).toHaveBeenCalledWith({ title: 'Review the PR', bounty: 20, currency: 'ECU', spec: 'Read it, say what is wrong.',
-      deadline_seconds: 7 * 86400, room_id: 'room-a' })
+      deadline_seconds: 7 * 86400, room_id: 'room-a' }, expect.any(String))
     expect(tid(w, 'ost-order-sheet').exists()).toBe(false)
     expect(w.text()).toContain('Order posted (gwo_123)')
+  })
+  it('V0691 cut3 point 7: a lost answer says so and the next press asks with the same key; an answered post frees it', async () => {
+    h.guildPost = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
+      .mockResolvedValue({ order_id: 'gwo_123' })
+    const w = await open([line()])
+    const post = async () => { await tid(w, 'ost-order-post').trigger('click'); await settle(4) }
+    await typeCmd(w, '/order 20 ECU Review the PR')
+    await post()
+    expect(tid(w, 'ost-order-err').text()).toContain('Not known yet')
+    await post()
+    await typeCmd(w, '/order 20 ECU Review the PR')
+    await post()
+    const keys = h.guildPost.mock.calls.map((c: unknown[]) => c[1])
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1], 'the press after a lost answer is the same request').toBe(keys[0])
+    expect(keys[2], 'after an answer the next post is a new request').not.toBe(keys[0])
   })
   it('leaves the room out when the person unticks it', async () => {
     const w = await open([line()])

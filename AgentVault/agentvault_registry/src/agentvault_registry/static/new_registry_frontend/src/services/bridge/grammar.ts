@@ -135,6 +135,7 @@ export const VERB_TABLE: Readonly<Record<string, Rule>> = Object.freeze({
   FxRouteSettled:                   R('fx'),
   FxSwapRefunded:                   R('fx', true),
   FxRouteRefunded:                  R('fx', true),
+  FxRouteDeadLettered:              R('fx', true),
   CrossFrameTransferInitiated:      R('fx'),
   CrossFrameTransferSettled:        R('fx'),
   CrossFrameTransferRefunded:       R('fx', true),

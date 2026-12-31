@@ -298,7 +298,7 @@ async def _read_back(bag: Any, parse: Any, outcomes: Dict[str, dict], tool: str,
 
 async def _request_frame(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], tag: str) -> None:
     name = effect_name(REQUEST_FRAME)
-    email = f"mcp-earn-frame-{tag}@tester.theprotocol.cloud"
+    email = f"mcp-fixture-frame-{tag}@tester.theprotocol.cloud"
     scratch: Dict[str, dict] = {}
     ok, ans = await step(rpc, parse, REQUEST_FRAME, "3", {"request_data": {
         "accept_terms": True, "organization": "The MCP tester", "contact_name": "MCP tester",
@@ -328,7 +328,7 @@ async def _request_frame(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dic
 
 async def _reject_own_application(bag: Any, parse: Any, outcomes: Dict[str, dict], tag: str) -> None:
     st, made = await _rest(bag, parse, "POST", "/api/v1/operator-applications", {
-        "name": f"mcp-earn-op-{tag}", "email": f"mcp-earn-op-{tag}@tester.theprotocol.cloud",
+        "name": f"mcp-fixture-op-{tag}", "email": f"mcp-fixture-op-{tag}@tester.theprotocol.cloud",
         "organization": "The MCP tester", "use_case": "An application of the MCP tester's own, rejected at once.",
         "accept_operator_terms": True})
     aid = str(made.get("id") or "") if st in (200, 201) and isinstance(made, dict) else ""

@@ -320,3 +320,26 @@ def test_a_database_that_cannot_be_read_at_all_is_not_measured_never_clean():
             return super().__call__(container, sql, timeout, statement_ms)
     art = ts.values_artifact("sbx-beta", VALUES, {}, {}, Down(_control_world()))
     assert any(r["verdict"] == "not_measured" and "store" in str(r.get("db")) for r in art["rows"]), art["rows"]
+
+
+def test_the_chat_table_keeps_the_systems_notices_only_and_a_persons_line_stays_red():
+    """chat is not carried by the treaty: the Guild's own notices stay in chat_messages, a line of a person or an agent left there does not."""
+    count = {"all": 1, "person": 0}
+
+    def run(container, sql, **kw):
+        if "pg_tables" in sql:
+            return [["chat_messages"]]
+        if "NOT coalesce((kind = 'system'), false)" in sql:
+            return [[str(count["person"])]]
+        return [["chat_messages", str(count["all"])]]
+
+    only = ts.load_only()
+    assert only == {"registry": {"chat_messages": "kind = 'system'"}}
+    before = {"registry": ts.count_tables("p-db", NEEDLES, run, only["registry"])}
+    count.update(all=3, person=0)      # two notices of the system arrived
+    notices = ts.judge(before, {"registry": ts.count_tables("p-db", NEEDLES, run, only["registry"])}, ts.load_allowed())
+    assert [(r["table"], r["verdict"]) for r in notices] == [("chat_messages", ts.PASS)]
+    count.update(all=4, person=1)      # and one line of a person
+    rows = ts.judge(before, {"registry": ts.count_tables("p-db", NEEDLES, run, only["registry"])}, ts.load_allowed())
+    assert [(r["table"], r["verdict"]) for r in rows] == [("chat_messages", ts.PASS), ("chat_messages (rows without: kind = 'system')", ts.FAILED)]
+    assert ts.exit_code(rows) == 1

@@ -2,8 +2,8 @@
  * Changing a password while signed in (§FESUITE). One rule set and one submit for Settings and the forced change.
  *
  * POST /auth/change-password bumps the account's token_version, which revokes EVERY live token, the one this console
- * holds included. So a success ends the local session and sends the person to the login form with their address
- * filled in and a sentence saying why; the old forced-change flow re-read the profile with the revoked token and the
+ * holds included. So a success shows the new recovery keys the answer carries (V0691 90-KY, once), ends the local session,
+ * and when the person has saved them sends them to the login form with their address filled in and a sentence saying why; the old forced-change flow re-read the profile with the revoked token and the
  * person was thrown out by a 401 under a toast that said "Your account is now fully unlocked".
  */
 import { computed, ref } from 'vue'
@@ -12,6 +12,7 @@ import apiClient from '@/services/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { useUIStore } from '@/stores/ui'
 import { useI18n } from '@/composables/useI18n'
+import { showRecoveryKeys } from '@/composables/useRecoveryKeysHandover'
 
 export function usePasswordChange() {
   const router = useRouter()
@@ -42,11 +43,13 @@ export function usePasswordChange() {
     submitting.value = true
     error.value = ''
     const email = String((authStore.user as unknown as Record<string, unknown> | null)?.email || '')
+    let keys: string[] | undefined
     try {
-      await apiClient.post('/auth/change-password', {
+      const { data } = await apiClient.post('/auth/change-password', {
         current_password: currentPassword.value,
         new_password: newPassword.value,
       })
+      keys = data?.recovery_keys
     } catch (e: any) {
       error.value =
         e?.response?.data?.detail ||
@@ -56,11 +59,13 @@ export function usePasswordChange() {
       return false
     }
     currentPassword.value = newPassword.value = confirmPassword.value = ''
+    const saved = showRecoveryKeys(keys, email)       // the box is up first, then the session ends, then the person's word
+    await authStore.endLocalSession('the password changed')
+    await saved
     uiStore.showSuccess(
       t('passwordChange.changed', 'Password changed'),
       t('passwordChange.signInAgain', 'Every session ended with the old password. Sign in with the new one.'),
     )
-    await authStore.endLocalSession('the password changed')
     submitting.value = false
     await router.replace({ path: '/login', query: email ? { email } : {} })
     return true

@@ -1019,6 +1019,21 @@ def bundle_visible_to(source_dev_id: Any, visibility: Any, is_official: Any, is_
             or (visibility == "org" and bool(org_reader)))
 
 
+async def row_id_of(db: AsyncSession, name: str) -> Optional[str]:
+    """V0691 90-SM C4: the row id of the bundle a caller names. A create answers two names, `id` (the row) and `bundle_id`
+    ("bdl_...", what the manifest carries), and every door took the first only. None: it is neither. Who may read or
+    change the bundle stays the door's own question, asked of the row."""
+    if name.startswith("bdl_"):
+        row = (await db.execute(text("SELECT id FROM agent_bundles WHERE manifest_json->>'bundle_id' = :b"),
+                                {"b": name})).first()
+        return str(row[0]) if row else None
+    try:
+        uuid.UUID(name)
+    except ValueError:
+        return None
+    return name
+
+
 async def get_manifest(db: AsyncSession, bundle_row_id: str,
                        requesting_dev_id: Optional[int] = None) -> Optional[dict]:
     # §MCPTEST30 (2026-10-01): the manifest read checked only is_hidden, so any developer read the manifest of anyone's

@@ -191,7 +191,7 @@ def test_the_deletion_worker_fails_only_an_unowed_drain_and_the_payload_carries_
 def test_the_worker_runs_with_the_registry_and_the_migration_is_next():
     from agentvault_registry import main
     m = inspect.getsource(main)
-    assert "await get_forfeiture_retry().start()" in m and "await get_forfeiture_retry().stop()" in m
+    assert "await get_forfeiture_retry().start()" in m and "lambda: get_forfeiture_retry().stop()" in m
     text = (SRC / "alembic" / "versions" / "0190_forfeiture_owed.py").read_text()
     assert 'revision = "0190_forfeiture_owed"' in text and 'down_revision = "0189_fiat_credit_owed"' in text
     assert len("0190_forfeiture_owed") <= 32

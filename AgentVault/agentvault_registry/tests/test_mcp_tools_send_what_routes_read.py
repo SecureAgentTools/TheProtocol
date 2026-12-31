@@ -57,19 +57,18 @@ def _run(coro):
 def test_renamed_parameters_reach_the_names_the_routes_read(seen):
     _run(tools_discovery.list_agent_cards(limit=3, offset=3))
     _run(tools_admin.get_cloud_operator_logs(_Auth(), application_id="app", lines=50))
-    _run(tools_admin.get_cloud_operator_self_logs(_Auth(), lines=20))
     _run(tools_developer.operator_portal_self_logs(_Auth(), lines=30))
     _run(tools_admin.get_admin_simulation_logs(_Auth(), limit=60))
     _run(tools_admin.get_recent_webhook_deliveries(_Auth(), status="failure"))
     _run(tools_developer.get_my_mcp_audit_log(_Auth(), limit=5, cursor="row-9"))
     _run(tools_admin.get_admin_mcp_audit_log_by_actor(_Auth(), actor_id="7", cursor="row-3"))
-    _run(tools_discovery.list_federation_agent_cards(limit=10, since="2026-10-01T00:00:00Z"))
+    # 90-TL (V0691): getCloudOperatorSelfLogs and listFederationAgentCards left the list, their calls here with them
     params = [p for _, p in seen]
     assert params[0] == {"limit": 3, "skip": 3}
-    assert params[1] == {"tail": 50} and params[2] == {"tail": 20} and params[3] == {"tail": 30}
-    assert params[4] == {"tail": 60} and params[5] == {"limit": 100, "status_filter": "failure"}
-    assert params[6] == {"limit": 5, "cursor": "row-9"} and params[7] == {"actor_id": "7", "limit": 50, "cursor": "row-3"}
-    assert params[8] == {"limit": 10, "since": "2026-10-01T00:00:00Z"}
+    assert params[1] == {"tail": 50} and params[2] == {"tail": 30}
+    assert params[3] == {"tail": 60} and params[4] == {"limit": 100, "status_filter": "failure"}
+    assert params[5] == {"limit": 5, "cursor": "row-9"} and params[6] == {"actor_id": "7", "limit": 50, "cursor": "row-3"}
+    assert len(params) == 7
     assert not any(k in p for p in params for k in ("offset", "lines", "status", "query")), params
 
 

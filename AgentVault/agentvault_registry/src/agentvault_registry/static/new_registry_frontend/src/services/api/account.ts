@@ -20,6 +20,8 @@ export interface DeletionStatusResponse {
   anonymizes_at: string | null
   /** Length of the cooling-off window (default 14 days). */
   cooling_off_days: number
+  /** 91-DL: for how many days backups keep an erased line of OurChat; 0 or absent: not said. */
+  chat_backup_keep_days?: number
 }
 
 export interface RequestDeletionPayload {

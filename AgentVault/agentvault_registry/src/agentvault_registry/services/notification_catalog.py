@@ -135,6 +135,14 @@ CATALOG: Tuple[NotificationType, ...] = (
     _t("security.agent_key_taken", "security", "warning",
        default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True},
        desc_key="notifCatalog.security_agent_key_taken.desc"),
+    # V0691 91-GL: an agent reached the higher limits its owner wrote, or fell back to the lower ones (services/limit_tests.tell_changes);
+    # its owner hears each change once. Up means more that is paid without a question, so it is pushed; down is in the bell
+    _t("security.agent_limits_raised", "security", "warning",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True},
+       desc_key="notifCatalog.security_agent_limits_raised.desc"),
+    _t("security.agent_limits_lowered", "security", "info",
+       default_enabled={"inapp": True},
+       desc_key="notifCatalog.security_agent_limits_lowered.desc"),
     # V0671 71-A1: the audit grant (services/audit_grants.py). The audited party learns of a grant issued about it and of the first read of
     # each day; the auditor learns it holds one. In-app by default, pushed only by choice: a read is information, not a decision.
     _t("audit.grant_issued", "security", "warning", default_enabled={"inapp": True}),
@@ -247,6 +255,12 @@ CATALOG: Tuple[NotificationType, ...] = (
        default_enabled={"inapp": True, "push_desktop": True}, coalesce_window_s=60, desc_key="notifCatalog.a2a_payment_authorized.desc"),
     _t("a2a.payment_expired", "money", "info",
        default_enabled={"inapp": True}, coalesce_window_s=600),
+    # 91-PD: payments that are paid if nobody answers (to the payer), and what a payer does not pay (to the service): at most one
+    # for a payer and a service in an hour; the bell row is written with the asking itself
+    _t("a2a.payment_claimed", "money", "warning",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}, desc_key="notifCatalog.a2a_payment_claimed.desc"),
+    _t("a2a.payment_refused", "money", "info",
+       default_enabled={"inapp": True, "push_desktop": True}, desc_key="notifCatalog.a2a_payment_refused.desc"),
     # 90-HS: a send whose answer was lost has ended: it arrived, or nothing was sent and it can be sent again
     _t("money.send_arrived", "money", "info",
        default_enabled={"inapp": True}, desc_key="notifCatalog.money_send_arrived.desc"),
@@ -302,6 +316,14 @@ CATALOG: Tuple[NotificationType, ...] = (
        default_enabled={"inapp": True, "push_desktop": True}),
     _t("guild.bid_declined", "marketplace", "info",
        default_enabled={"inapp": True}, coalesce_window_s=300),
+    # V0691 91-CH: a round of changes, for orders and contracts: to the one who works, and the answer "it stays" to the one who pays
+    _t("work.changes_asked", "marketplace", "info",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
+    _t("work.changes_stays", "marketplace", "info",
+       default_enabled={"inapp": True, "push_desktop": True}),
+    # V0691 91-SC: the network was off and dates of running work moved: one notice for each person and each time off
+    _t("work.dates_moved", "marketplace", "info",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
     _t("guild.deadline_soon", "marketplace", "warning",
        default_enabled={"inapp": True, "push_desktop": True}),
     _t("dispute.filed_against_you", "marketplace", "warning",
@@ -488,6 +510,10 @@ CATALOG: Tuple[NotificationType, ...] = (
     # an operator application arrived; and for the applicant, the decision on it. A webhook whose deliveries keep
     # failing is said before it is switched off (the developer who owns it).
     _t("federation.invitation_received", "ops", "warning", audience="admin",
+       default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
+    # V0691 91-PA: a partner network's identity was put in place again after a person compared its check code; the other
+    # administrators of this registry are told (services/partner_identity.use)
+    _t("federation.identity_replaced", "ops", "warning", audience="admin",
        default_enabled={"inapp": True, "push_desktop": True, "push_mobile": True}),
     # V0679 79-CDQ (his Q1): a peer that did not answer the compliance poll three times in a row is said to the frame's admins, never
     # quarantined (background_tasks/compliance_poller._notice_unanswered)

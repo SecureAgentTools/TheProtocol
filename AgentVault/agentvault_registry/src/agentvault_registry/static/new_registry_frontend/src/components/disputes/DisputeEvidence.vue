@@ -38,6 +38,11 @@
         <summary>{{ t('disputesView.v2.deliverable', 'What was handed in') }}<template v-if="(order.delivery_no || 1) > 1"> · {{ tp('guildOrderPage.deliveryNo', 'Delivery {n}', { n: order.delivery_no || 1 }) }}</template></summary>
         <pre class="dsp-ev__pre">{{ deliverableText }}</pre>
       </details>
+      <!-- 91-CH: what the poster asked to change, and how each time was answered -->
+      <details v-if="order.changes?.length" class="dsp-ev__block" data-testid="dispute-rounds" open>
+        <summary>{{ tp('guildOrderPage.roundsAsked', 'Changes asked: {n}', { n: order.changes.length }) }}</summary>
+        <RoundList :rows="order.changes" />
+      </details>
       <!-- 90-HA: the deliveries a newer one replaced: the one who rules reads them too -->
       <details v-if="order.earlier_deliveries?.length" class="dsp-ev__block" data-testid="dispute-earlier">
         <summary>{{ tp('guildOrderPage.earlier', 'Earlier deliveries: {n}', { n: order.earlier_deliveries.length }) }}</summary>
@@ -56,11 +61,17 @@
         </ol>
       </details>
     </template>
-    <div v-else-if="contractRef" class="dsp-ev__head">
-      <router-link :to="{ name: 'guild-tab', params: { tab: 'contracts' }, query: { item: String(contractRef) } }" class="dsp-ev__link" data-testid="dispute-contract-link">
-        {{ tp('disputesView.v2.contract', 'Contract {ref}', { ref: contractRef }) }} →
-      </router-link>
-    </div>
+    <template v-else-if="contractRef">
+      <div class="dsp-ev__head">
+        <router-link :to="{ name: 'guild-tab', params: { tab: 'contracts' }, query: { item: String(contractRef) } }" class="dsp-ev__link" data-testid="dispute-contract-link">
+          {{ tp('disputesView.v2.contract', 'Contract {ref}', { ref: contractRef }) }} →
+        </router-link>
+      </div>
+      <details v-if="dispute.changes?.length" class="dsp-ev__block" data-testid="dispute-rounds" open>
+        <summary>{{ tp('guildOrderPage.roundsAsked', 'Changes asked: {n}', { n: dispute.changes.length }) }}</summary>
+        <RoundList :rows="dispute.changes" parts />
+      </details>
+    </template>
     <p v-else class="dsp-ev__muted">{{ t('disputesView.v2.noLink', 'This dispute names no order or contract.') }}</p>
   </div>
 </template>
@@ -71,6 +82,7 @@ import dayjs from 'dayjs'
 import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
 import type { Dispute } from '@/services/api/disputes'
+import RoundList from '@/components/guild/RoundList.vue'
 
 const props = defineProps<{ dispute: Dispute }>()
 const { t, tp } = useI18n()

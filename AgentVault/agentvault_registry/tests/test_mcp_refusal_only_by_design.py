@@ -17,10 +17,11 @@ from agentvault_registry.routers import mcp_tester
 from agentvault_registry.routers.mcp_tester import _REFUSAL_ONLY_REASON, _apply_refusal_only, refusal_only_reason
 
 # the frame's refusal-only tools of nt261025x3 (scratchpad/mcpgaps/nt261025x3_frame_refusal_only.json); 41 then,
-# 40 since V0663 removed simulationFundingPreview with its route (gwo_be8899e9eb589224813ec90a)
+# 40 since V0663 removed simulationFundingPreview with its route (gwo_be8899e9eb589224813ec90a), 39 since 90-TL (V0691)
+# took federationCliAudit off the list
 NT261025X3_FRAME = """acknowledgeAgentFlag adminDownloadOperatorBundle adminGrafanaQuery approveFrameInvitation
 approveOperatorApplication blacklistRegistry completeAdmission deleteFederationLicense deleteOauthFederationTrust
-federationCliAudit federationPolicyUpdateRequest finalizeRetryFrameInvitation fireCanaryPath forceEmailVerify liftQuarantine
+federationPolicyUpdateRequest finalizeRetryFrameInvitation fireCanaryPath forceEmailVerify liftQuarantine
 quarantineRegistry refundFiatPurchase reinstateFederationLicense reinstateOperator rejectOperatorApplication
 replayFiatPurchase resendFiatMagicLink resyncFrameEventStore revokeFederationLicense revokeFrame revokeOperatorAccess
 rotateOperatorPullToken suspendFederationLicense suspendOperator tegTreasuryIssue toggleCanaryPath
@@ -53,7 +54,7 @@ instantiateWorkflowTemplate""".split()
 
 
 def test_every_one_of_the_frames_41_has_its_reason():
-    assert len(NT261025X3_FRAME) == 40 and not set(NT261025X3_FRAME) & set(OPERATORS_V0641 + OPERATORS_SANDBOX_ONLY)
+    assert len(NT261025X3_FRAME) == 39 and not set(NT261025X3_FRAME) & set(OPERATORS_V0641 + OPERATORS_SANDBOX_ONLY)
     assert set(R.BY_DESIGN_REFUSAL) == {"theprotocol_" + t for t in NT261025X3_FRAME + OPERATORS_V0641
                                          + OPERATORS_SANDBOX_ONLY + COMMONS_MONEY + COMMONS_ONCE_A_DAY + TEMPLATE_LIBRARY}
     for tool, why in R.BY_DESIGN_REFUSAL.items():

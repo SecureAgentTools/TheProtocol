@@ -30,6 +30,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import dispute_rules as rules
+from . import ruling_parts  # V0691 91-CH2: what a ruling does to each part of a contract
+from .work_ways import amount_text
 
 logger = logging.getLogger(__name__)
 
@@ -173,14 +175,15 @@ async def close_record_for_guild_resolve(db: AsyncSession, o: dict, worker_share
     returns what it did, or None when the order has no open record.
 
     V0687 87-TG: an order that an administrator ended because the treaty with its worker's network is over (`via` treaty_held) was not judged:
-    its record is dismissed, and nothing follows from it for either side."""
+    its record is dismissed, and nothing follows from it for either side. V0691 91-CH2: the same for a split both sides signed."""
     from agentvault_registry.crud import crud_disputes
+    from .order_ways import SPLIT_VIA
     from .treaty_held import VIA as TREATY_HELD
     try:
         d = await open_record(db, o)
         if d is None:
             return None
-        judged = (money or {}).get("via") != TREATY_HELD
+        judged = (money or {}).get("via") not in (TREATY_HELD, SPLIT_VIA)
         ruling = rules.implied_ruling(worker_share) if judged else "DISMISSED"
         words = (note or "").strip() or f"Resolved on the Guild board: the worker's share was {worker_share}."
         closed = await crud_disputes.update_dispute_ruling(db, d.id, ruling, ruled_by=ruled_by, note=words, closes_alone=not judged,
@@ -222,7 +225,14 @@ def notify_ruled(dispute, money: Optional[dict]) -> None:
         msg = f"Dispute #{dispute.id} was ruled {rules.ruling_words(dispute.ruling)}."
         if note:
             msg += f" The ruler's reason: {note[:300]}"
-        if money and money.get("applied"):
+        if money and money.get("kind") == "a2a_payment":   # V0691 91-PD: what became of the payment
+            msg += (f" The ruling orders the payment of {Decimal(str(money.get('amount'))).normalize():f} {money.get('currency')}."
+                    if money.get("moves") else "")
+            if money.get("why"):
+                msg += " " + str(money["why"])
+        elif money and (money.get("contract") or {}).get("goes_on"):
+            msg += " The contract goes on."
+        elif money and money.get("applied"):
             msg += f" Compensation: {money.get('amount', 0)}."
         elif money and money.get("cross_registry") and money.get("reason"):
             # V0660 (k): what happens to a cross-registry compensation, in its own words (delivered, retried, not
@@ -242,7 +252,8 @@ async def _names(db: AsyncSession, dids) -> Dict[str, Optional[str]]:
     return await names_for(db, dids)
 
 
-async def preview(db: AsyncSession, dispute, ruling: str, worker_share: Optional[Decimal] = None) -> Dict[str, Any]:
+async def preview(db: AsyncSession, dispute, ruling: str, worker_share: Optional[Decimal] = None, *,
+                  goes_on: Optional[bool] = None, until: Optional[str] = None) -> Dict[str, Any]:
     """What a ruling would do, read only: who gets what, each reputation change, the enforcement step. The ruling
     applies the same rules (services/dispute_rules.py) and the enforcement engine acts on the same plan."""
     from agentvault_registry.crud import crud_disputes
@@ -268,17 +279,24 @@ async def preview(db: AsyncSession, dispute, ruling: str, worker_share: Optional
         if c is None:
             money = {"kind": "none", "moves": False, "why": "No linked contract was found."}
         else:
-            pct = cs.ruling_to_provider_pct(c, dispute, ruling)
-            remainder = await cs.still_held(db, c)
-            prov = (remainder * Decimal(pct) / Decimal(100)).quantize(_Q)
+            plan = await cs.plan_ruling(db, c, dispute, ruling, goes_on=goes_on, until=until)     # V0691 91-CH2: part by part
+            prov = plan["to_worker"]
+            dates = ({"needs_until": False, "deadline": None, "dates": []} if plan["dates"] is None
+                     else ruling_parts.shown(plan["dates"]))
             money = {"kind": "contract_split", "contract_id": c["id"], "contract_status": c.get("status"),
-                     "moves": c.get("status") == "disputed", "provider_pct": pct, "remainder": str(remainder),
-                     "provider_gets": str(prov), "client_gets": str(remainder - prov),
+                     "moves": c.get("status") == "disputed", "remainder": amount_text(plan["remainder"]),
+                     "provider_gets": amount_text(prov), "client_gets": amount_text(plan["to_payer"]),
+                     "parts": plan["parts"], "goes_on": plan["goes_on"], **dates,
                      # V0686 86-DS: the registry the market sends the provider's share to, when that is another one
                      "provider_home": cs.provider_home(c) if prov > 0 else None}
-            waits = await cs.ruling_waits(db, dispute, ruling)      # V0686 86-DS: the ruling is refused while this holds
+            waits = await cs.ruling_waits(db, dispute, ruling, goes_on=goes_on)      # V0686 86-DS: the ruling is refused while this holds
             if waits is not None:
                 money.update({"moves": False, "why": waits})
+    elif getattr(dispute, "payment_token_id", None):   # V0691 91-PC
+        from agentvault_registry.services import a2a_collect
+        money = await a2a_collect.ruling_would(db, dispute.payment_token_id, ruling)
+        if money.get("to_did"):
+            money["to_name"] = names.get(money["to_did"])
     else:
         claimed = getattr(dispute, "amount_claimed", None)
         amount = Decimal(str(claimed)) if (claimed is not None and ruling == "IN_FAVOR_OF_COMPLAINANT") else Decimal(0)
@@ -303,6 +321,12 @@ async def preview(db: AsyncSession, dispute, ruling: str, worker_share: Optional
                        "attestation_reduction": reduction.record}
         if plan.get("slash_amount_unreduced") is not None:
             enforcement["slash_amount_unreduced"] = str(plan["slash_amount_unreduced"])
-    return {"dispute_id": dispute.id, "ruling": ruling, "ruling_words": rules.ruling_words(ruling),
-            "filed_by": filed_by, "reason": reason, "money": money, "reputation": reputation,
-            "enforcement": enforcement}
+    out = {"dispute_id": dispute.id, "ruling": ruling, "ruling_words": rules.ruling_words(ruling),
+           "filed_by": filed_by, "reason": reason, "money": money, "reputation": reputation,
+           "enforcement": enforcement}
+    if not getattr(dispute, "payment_token_id", None):   # V0691 91-PD: payments between the two, which this ruling does not touch
+        from agentvault_registry.services import a2a_collect
+        payments = await a2a_collect.between(db, dispute.complainant_did, dispute.defendant_did)
+        if payments:
+            out["payments_between"] = [{**p, "from_name": names.get(p["from_did"]), "to_name": names.get(p["to_did"])} for p in payments]
+    return out

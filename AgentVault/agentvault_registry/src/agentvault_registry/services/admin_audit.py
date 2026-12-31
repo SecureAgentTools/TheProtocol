@@ -213,6 +213,11 @@ async def log_session_action(
     )
 
 
+async def log_registry_action(db: AsyncSession, *, action: str, details: Optional[Dict[str, Any]] = None) -> None:
+    """V0691 91-SC: what the registry noted about itself (`registry.<action>`). Never raises, commits with the caller."""
+    await _log_action(db, prefix="registry", action=action, actor_type="registry", details=details)
+
+
 async def log_chat_action(
     db: AsyncSession,
     *,

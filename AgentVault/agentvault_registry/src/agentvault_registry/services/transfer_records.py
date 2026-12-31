@@ -164,7 +164,7 @@ async def _held_exchange(row: Any) -> Optional[Said]:
         return None
     placed["dest_partner"] = held.dest_is_partner(row)
     outcome, sentence, _leg = held.decide(placed["stage"], await held.read_legs(row, placed))
-    if outcome == "moved":
+    if outcome == "made":
         return Said(True, f"Exchange {row.route_id} paid the payee.", transfer_id=str(row.route_id))
     if outcome == "nothing_owed":
         return Said(False, f"Exchange {row.route_id} left the units with the payer.")

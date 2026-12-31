@@ -1,8 +1,8 @@
 // 90-HA: the order page while a failed test leaves the order open, and after a second delivery.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 
-const h = vi.hoisted(() => ({ route: null as any, auth: null as any, guild: {} as Record<string, any> }))
+const h = vi.hoisted(() => ({ route: null as any, auth: null as any, guild: {} as Record<string, any>, test: null as any }))
 
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
@@ -14,13 +14,13 @@ vi.mock('@/stores/auth', () => ({ useAuthStore: () => h.auth }))
 vi.mock('@/services/api/client', () => ({ apiClient: { get: vi.fn().mockResolvedValue({ data: {} }), post: vi.fn().mockResolvedValue({ data: {} }) } }))
 vi.mock('@/stores/ui', () => ({ useUIStore: () => ({ showSuccess: vi.fn(), showError: vi.fn() }) }))
 vi.mock('@/services/api/chat', () => ({ chatApi: { listConversations: vi.fn(async () => ({ conversations: [] })) } }))
+vi.mock('@/services/api/acceptance', () => ({ acceptanceApi: { read: vi.fn(async () => ({ served: !!h.test, read: h.test })), agree: vi.fn() } }))
 vi.mock('@/services/api/guild', () => ({
   guildApi: new Proxy({}, { get: (_t, k: string) => (h.guild[k] ??= vi.fn().mockResolvedValue({})) }),
 }))
 
 import GuildOrderPage from './GuildOrderPage.vue'
 
-enableAutoUnmount(afterEach)   // an answer that comes after its test finds no page to draw
 
 const POSTER = 'did:theprotocol:eu.theprotocol.cloud:poster'
 const WORKER = 'did:theprotocol:eu.theprotocol.cloud:worker'
@@ -45,7 +45,7 @@ async function accept(w: any) {
 }
 
 describe('the order page after a failed test', () => {
-  beforeEach(() => { h.guild = {}; h.route.params = { id: 'gwo_1' } })
+  beforeEach(() => { h.guild = {}; h.test = null; h.route.params = { id: 'gwo_1' } })
 
   it('asks the worker to hand it in again, and the hand-in names delivery 2', async () => {
     const w = await page({ hand_in_again: AGAIN }, WORKER)
@@ -86,7 +86,7 @@ describe('the order page after a failed test', () => {
 const newer = () => Object.assign(new Error('409'), { response: { status: 409, data: { detail: 'A newer delivery came at 10:00 UTC. Look at it first. It is delivery 2.' } } })
 
 describe('an act the registry refuses because a newer delivery stands', () => {
-  beforeEach(() => { h.guild = {}; h.route.params = { id: 'gwo_1' } })
+  beforeEach(() => { h.guild = {}; h.test = null; h.route.params = { id: 'gwo_1' } })
 
   it('reads the order again and keeps the sentence', async () => {
     const w = await page({}, POSTER)
@@ -100,3 +100,74 @@ describe('an act the registry refuses because a newer delivery stands', () => {
     expect(h.guild.verify).toHaveBeenLastCalledWith('gwo_1', true, undefined, undefined, 2)
   })
 })
+
+// 90-GD: the registry would refuse the accept of a delivery that failed its test (GUILD_ACCEPTANCE_MODE on)
+const failed = () => ({ mode: 'on', agreement: { agreement: { kind: 'schema', checker: { kind: 'registry' }, verdict_within_hours: 24 } },
+  delivery: { status: 'submitted', digest: 'sha256:1' }, verdicts: [{ verdict: { delivery_digest: 'sha256:1', outcome: 'failed' } }] })
+
+describe('the accept of a delivery that failed its test', () => {
+  beforeEach(() => { h.guild = {}; h.test = null; h.route.params = { id: 'gwo_1' } })
+
+  it('is not offered: its place says why and until when, once; the reject stays', async () => {
+    h.test = failed()
+    const w = await page({ hand_in_again: AGAIN, acceptance_kind: 'schema' }, POSTER)
+    expect(w.find('[data-testid="gop-accept"]').exists()).toBe(false)
+    expect(w.get('[data-testid="gop-test-gate"]').text()).toMatch(/cannot be accepted\. .+ can hand in again until .+\.$/)
+    expect(w.find('[data-testid="gop-hand-again"]').exists()).toBe(false)
+    expect(w.find('[data-testid="gop-reject"]').exists()).toBe(true)
+  })
+
+  it('a refusal that comes anyway is a sentence at the button, not the code', async () => {
+    const w = await page({}, POSTER)
+    h.guild.verify = vi.fn(async () => { throw Object.assign(new Error('409'), { response: { status: 409, data: { detail: 'acceptance_verdict_failed: the agreed test (schema) failed on this delivery' } } }) })
+    await accept(w)
+    expect(w.get('[data-testid="gop-refused"]').text()).toBe('Nothing was paid: this delivery failed its agreed test.')
+    expect(w.text()).not.toContain('acceptance_verdict_failed')
+  })
+})
+
+// 90-GD: the answer to a pay press got lost
+const noAnswer = () => Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' })
+
+describe('a payment whose answer got lost', () => {
+  beforeEach(() => { h.guild = {}; h.test = null; h.route.params = { id: 'gwo_1' } })
+
+  it('says it is not known, offers to read again in the place of the pay button, until a read says it', async () => {
+    const w = await page({}, POSTER)
+    h.guild.verify = vi.fn(async () => { throw noAnswer() })
+    h.guild.detail = vi.fn(async () => { throw noAnswer() })
+    await accept(w)
+    expect(w.get('[data-testid="gop-lost"]').text()).toContain('The answer got lost. Whether it is paid is not known yet.')
+    for (const id of ['gop-accept', 'gop-reject', 'gop-act-err']) expect(w.find(`[data-testid="${id}"]`).exists(), id).toBe(false)
+    h.guild.detail = vi.fn(async () => ({ order: { ...base, status: 'settled' }, bids: [], events: [], names: {} }))
+    await w.get('[data-testid="gop-read-again"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="gop-lost"]').exists()).toBe(false)
+    expect(w.find('[data-testid="gop-accept"]').exists()).toBe(false)
+  })
+
+  it('keeps saying it while the order is still settling', async () => {
+    const w = await page({}, POSTER)
+    h.guild.verify = vi.fn(async () => { throw noAnswer() })
+    h.guild.detail = vi.fn(async () => ({ order: { ...base, status: 'settling' }, bids: [], events: [], names: {} }))
+    await accept(w)
+    expect(w.find('[data-testid="gop-lost"]').exists()).toBe(true)
+  })
+
+  it('a read that still shows it waiting brings the pay button back', async () => {
+    const w = await page({}, POSTER)
+    h.guild.verify = vi.fn(async () => { throw Object.assign(new Error('502'), { response: { status: 502, data: {} } }) })
+    await accept(w)
+    expect(w.find('[data-testid="gop-lost"]').exists()).toBe(false)
+    expect(w.find('[data-testid="gop-accept"]').exists()).toBe(true)
+  })
+
+  it('a refusal is no lost answer', async () => {
+    const w = await page({}, POSTER)
+    h.guild.verify = vi.fn(async () => { throw Object.assign(new Error('400'), { response: { status: 400, data: { detail: 'No' } } }) })
+    await accept(w)
+    expect(w.find('[data-testid="gop-lost"]').exists()).toBe(false)
+    expect(w.get('[data-testid="gop-act-err"]').text()).toContain('No')
+  })
+})
+

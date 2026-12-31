@@ -108,11 +108,17 @@ class Release(held_ending.Held):
         theirs = [(due, name) for did, due, name in legs if did == payee]
         others = {f"ctrref:{cid}:{name}": name for did, _due, name in legs if did != payee}
         away = cs.provider_home(c) is not None
-        names = cs.sent_on(cid, seq, told.claim) if away and told.claim is not None else None
+        # V0691 91-CH2: a release a ruling claimed is paid through the market: no stage and no transfer stand for it, so their absence
+        # proves nothing. It ends as one on this registry does, as paid.
+        market = away and not _cx.crossing(c) and await cs.claimed_by_ruling(db, cid, seq)
+        names = cs.sent_on(cid, seq, told.claim) if away and not market and told.claim is not None else None
         moved = await escrow.moved_under(db, [*others, *((names.stage, names.back) if names else ())])
         staged, returned = (moved.get(names.stage), names.back in moved) if names else (None, False)
         if m.get("payout_transfer_id"):
             said = Said(True, f"Transfer {m['payout_transfer_id']} is recorded for it.")
+        elif market:
+            said = Said(True, "The provider is on another registry and a ruling released this part: the market of this registry sends the "
+                              "share, and units of it may have left the escrow. It ends as paid, once the provider has them.")
         elif not away:
             said = Said(True, "The provider is on this registry, and units of this release have left the escrow.")
         elif names is None:
@@ -185,22 +191,26 @@ async def _not_paid(release: Release, c: dict, told: Told, found: Found, actor: 
 
 async def waiting(db: AsyncSession) -> List[Dict[str, Any]]:
     """The moves of contracts' units that are held, and those that have not ended by themselves within the hour, oldest first:
-    a milestone's `release`, the payout of a contract's `end`, and an `accept` that still sets the client's units aside.
-    `endings`: how an administrator can end it (end() above)."""
+    a milestone's `release`, the payout of a contract's `end`, an `accept` that still sets the client's units aside, and a `change` of
+    terms whose units are not confirmed yet (V0691 91-CH3, its `number`). `endings`: how an administrator can end it (end() above)."""
     from agentvault_registry.background_tasks.contract_reaper import OWED
     rows = (await db.execute(text(f"""
         SELECT c.id, c.title, c.client_did, c.provider_did, c.currency, w.what, w.seq, w.held, w.since,
-               NULLIF(TRIM(c.counterparty_home_registry), '') IS NOT NULL AS away,
+               NULLIF(TRIM(c.counterparty_home_registry), '') IS NOT NULL AND NOT (w.ruled AND c.cross_root IS NULL) AS away,
                c.cross_root IS NOT NULL AND m.payout_transfer_id IS NULL AS record_ends,
-               CASE w.what WHEN 'release' THEN m.amount WHEN 'accept' THEN c.total_amount
+               w.number, CASE w.what WHEN 'release' THEN m.amount WHEN 'accept' THEN c.total_amount WHEN 'change' THEN w.own
                     ELSE (SELECT COALESCE(SUM(o.amount), 0) FROM contract_milestones o WHERE o.contract_id = c.id
                             AND o.status NOT IN ('released', 'cancelled', 'releasing')) END AS amount
-        FROM (SELECT r.contract_id AS id, 'release' AS what, r.seq, r.held, r.since FROM ({cs.RELEASING}) r
+        FROM (SELECT r.contract_id AS id, 'release' AS what, r.seq, r.held, r.since, r.ruled, CAST(NULL AS INTEGER) AS number,
+                     CAST(NULL AS NUMERIC) AS own FROM ({cs.RELEASING}) r
               UNION ALL
-              SELECT e.id, 'end', NULL, e.held, e.ended_at FROM ({OWED}) e
+              SELECT e.id, 'end', NULL, e.held, e.ended_at, false, NULL, NULL FROM ({OWED}) e
               UNION ALL
               SELECT a.id, 'accept', NULL, EXISTS (SELECT 1 FROM contract_events h WHERE h.contract_id = a.id AND h.event_type = 'escrow_held'),
-                     a.agreed_at FROM contracts a WHERE {cs.SETTING_ASIDE}) w
+                     a.agreed_at, false, NULL, NULL FROM contracts a WHERE {cs.SETTING_ASIDE}
+              UNION ALL
+              SELECT k.contract_id, 'change', NULL, false, k.created_at, false, k.number, k.amount FROM contract_changes k
+                WHERE k.state IN ('sent', 'returning')) w
         JOIN contracts c ON c.id = w.id
         LEFT JOIN contract_milestones m ON m.contract_id = w.id AND m.seq = w.seq
         WHERE w.held OR w.since < now() - make_interval(mins => :shown)

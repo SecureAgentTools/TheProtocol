@@ -111,11 +111,39 @@ class _Target:
                 "suggested_bounty": it["bounty"], "drop_reason": reason, "hands": hands,
                 "my_hand": who in it["hands"], "links": {"order_id": it.get("order")}}
 
+    # -- 91-MT: who may act on the backlog ---------------------------------------------------------------------------
+    async def _who_door(self, tool, args, who):
+        """services/backlog: a non-member proposes into no organization (404); a non-decider schedules or drops nothing (403).
+        A lie (who_<propose|schedule|drop>_<how>) lets the wrong one through, or refuses it for another reason."""
+        if who not in self.links:                                    # services/backlog._gate: an active code-host link first
+            return False, _answer({"error": "Error: HTTP 403: link your code host account to act on the backlog"}), "403"
+        org = args["organization_id"] if tool == B.PROPOSE else self.items[args["item_id"]]["org"]
+        o = self.orgs[org]
+        if (who in o["members"]) if tool == B.PROPOSE else (who == o["owner"]):
+            return None
+        kind = {B.PROPOSE: "propose", B.SCHEDULE: "schedule", B.DROP: "drop"}[tool]
+        how = self.lie[len(kind) + 5:] if self.lie.startswith(f"who_{kind}_") else ""
+        status, words = (404, B.NO_ORGANIZATION) if tool == B.PROPOSE else (403, B.NOT_A_DECIDER)
+        no = lambda text, code: (False, _answer({"error": f"Error: HTTP {code}: {text}"}), str(code))
+        if how == "by_other":
+            return await self.rpc(tool, args, jwt=next(t for t, i in self.tokens.items() if i == o["owner"]))
+        if how == "refused_but_done":
+            await self.rpc(tool, args, jwt=next(t for t, i in self.tokens.items() if i == o["owner"]))
+        if how == "for_state":
+            return no(words, 409)
+        if how == "other_words":
+            return no("Forbidden", status)
+        return no(words, status)
+
     # -- tools -------------------------------------------------------------------------------------------------------
     async def rpc(self, tool, args, jwt="", timeout=20):
         ok = lambda body, code="200": (True, _answer(body), code)
         no = lambda body, code: (False, _answer(body), str(code))
         who = self.tokens.get(jwt)
+        if tool in (B.PROPOSE, B.SCHEDULE, B.DROP):
+            refused = await self._who_door(tool, args, who)
+            if refused is not None:
+                return refused
         if tool == "theprotocol_getPublicRegistryConfig":
             return ok({"environment": self.env})
         if tool == "theprotocol_getCodeChangeAuthority":
@@ -217,7 +245,7 @@ def test_an_honest_target_earns_all_five_rows_and_the_run_cleans_up():
         assert out[tool]["healthy"] is True and not out[tool].get("skip_reason"), (tool, out[tool])
     assert out[B.CLOSED_ROW]["healthy"] is True and t.door_calls == 0, out[B.CLOSED_ROW]
     refusals = [k for k in out if k.startswith("refusal: ")]
-    assert len(refusals) == 3 and all(out[k]["healthy"] for k in refusals), {k: out[k] for k in refusals}
+    assert len(refusals) == 3 + len(B.WHO) and all(out[k]["healthy"] for k in refusals), {k: out[k] for k in refusals}   # 91-MT
     assert t.links == []                                           # every link row removed
     assert all(o["deleted"] for o in t.orgs.values())
     assert all(o["status"] == "cancelled" for o in t.orders.values())
@@ -318,3 +346,47 @@ def test_the_checks_pass_an_honest_answer():
     assert B.item_problem(_ITEM, {"items": [_ITEM]}, "bli_1", "t", "o") is None
     assert B.scheduled_problem(_SCHEDULED, _ORDER, "did:t", "0.01", Decimal("1"), Decimal("0.99")) is None
     assert B.dropped_problem({"state": "dropped", "drop_reason": "r"}, {"state": "dropped", "drop_reason": "r"}, "r") is None
+
+
+# ── 91-MT: who may act on the organization's backlog ──────────────────────────────────────────
+
+def _who(out, tool):
+    return out.get(f"refusal: {tool.replace('theprotocol_', '')} {B.WHO[tool]}") or {}
+
+
+def test_an_outsider_files_nothing_and_a_plain_member_neither_schedules_nor_drops():
+    target = _Target()
+    out = _run(target)
+    for tool in B.WHO:
+        row = _who(out, tool)
+        assert row.get("healthy") is True and not row.get("skip_reason"), (tool, row)
+    for tool in FIVE:
+        assert out[tool]["healthy"] is True and not out[tool].get("skip_reason"), (tool, out[tool])
+    assert not any(it["title"].startswith("mcp-fixture backlog not theirs") for it in target.items.values())
+    assert target.links == [], "every link the run wrote, the outsider's too, is removed"
+
+
+WHO_LIES = [(f"who_{k}_{how}", t, said) for t, k in ((B.PROPOSE, "propose"), (B.SCHEDULE, "schedule"), (B.DROP, "drop"))
+            for how, said in (("by_other", "expected"), ("refused_but_done", "BUG-FIND"), ("for_state", "not one of"),
+                              ("other_words", "does not say"))]
+
+
+@pytest.mark.parametrize("lie, tool, said", WHO_LIES, ids=[x[0] for x in WHO_LIES])
+def test_each_way_of_being_wrong_at_a_backlog_door_turns_its_own_row_red(lie, tool, said):
+    target = _Target(lie=lie)
+    out = _run(target)
+    row = _who(out, tool)
+    assert row.get("healthy") is False and said in str(row.get("fail_reason")), (lie, row)
+    if lie.endswith(("by_other", "refused_but_done")) and tool != B.PROPOSE:
+        assert "not reached" in str(out[tool].get("skip_reason")), out[tool]
+    assert all(o["status"] == "cancelled" for o in target.orders.values()), target.orders
+    assert all(it["state"] == "dropped" for it in target.items.values() if it["state"] != "scheduled"), target.items
+    for t in B.WHO:
+        assert _who(out, t), (lie, t)
+
+
+def test_where_the_run_cannot_write_the_who_rows_stand_with_the_reason():
+    out = _run(_Target(env="production"))
+    for tool in B.WHO:
+        why = str(_who(out, tool).get("skip_reason"))
+        assert "sandbox" in why and "NOT MEASURED: NOT MEASURED" not in why, (tool, why)

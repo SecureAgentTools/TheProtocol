@@ -42,8 +42,9 @@ import json
 import logging
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Collection, List, NamedTuple, Optional, Tuple
+from typing import Any, Collection, Dict, List, NamedTuple, Optional, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -51,6 +52,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.services import contract_cross_root as _cx
 from agentvault_registry.services import escrow
+from agentvault_registry.services import ruling_parts  # V0691 91-CH2: what a ruling does to each part
+from agentvault_registry.services import work_steps  # V0691 91-CH: rounds of changes on a delivery
 from agentvault_registry.services.escrow_end import Book, Leg, pay_legs, stopped, travel_waits, why_stopped
 
 logger = logging.getLogger(__name__)
@@ -112,19 +115,24 @@ def stuck_minutes() -> int:
 # The releases under way, each with the number its claim wrote, and whether it is HELD: it stopped without a proof of what
 # moved, or it went to another registry in a request that has ended, with no transfer recorded for it. Nothing finishes a held
 # release by itself. The lock, the reaper and the administrators' queue read this one rule.
+# V0691 91-CH2: a release a ruling claimed (`ruled`) has no request behind it and records no transfer: the market pays it, which can be
+# asked and finished at any time, so its age never holds it.
 # V0688 87-TC: a release to a provider on a network across a treaty is held only when it stopped without a proof (an event says so), never by its age:
 # its payment is a swap out of the room kept for it, and the room's own record says whether it was made, so the reaper finishes it.
 RELEASING = """
-    SELECT m.contract_id, m.seq, last.created_at AS since,
+    SELECT m.contract_id, m.seq, last.created_at AS since, COALESCE(claim.ruling = 'true', false) AS ruled,
            COALESCE(last.event_type IN ('release_failed', 'release_held')
                     OR (NULLIF(TRIM(c.counterparty_home_registry), '') IS NOT NULL AND c.cross_root IS NULL AND m.payout_transfer_id IS NULL
-                        AND last.created_at < now() - make_interval(mins => :stuck)), false) AS held
+                        AND claim.ruling IS DISTINCT FROM 'true' AND last.created_at < now() - make_interval(mins => :stuck)), false) AS held
     FROM contract_milestones m
     JOIN contracts c ON c.id = m.contract_id AND c.origin_surface <> 'guild'
     LEFT JOIN LATERAL (SELECT e.event_type, e.created_at FROM contract_events e
                        WHERE e.contract_id = m.contract_id AND e.payload->>'seq' = CAST(m.seq AS TEXT)
                          AND e.event_type IN ('releasing', 'release_failed', 'release_held')
                        ORDER BY e.id DESC LIMIT 1) last ON true
+    LEFT JOIN LATERAL (SELECT e.payload->>'ruling' AS ruling FROM contract_events e
+                       WHERE e.contract_id = m.contract_id AND e.payload->>'seq' = CAST(m.seq AS TEXT) AND e.event_type = 'releasing'
+                       ORDER BY e.id DESC LIMIT 1) claim ON true
     WHERE m.status = 'releasing'
 """
 
@@ -136,9 +144,12 @@ class Standing:
     releasing: Tuple[int, ...] = ()     # milestones whose release is under way
     held: Tuple[int, ...] = ()          # milestones whose release is held for an administrator
     setting_aside: bool = False         # the accept is still taking the client's units
+    changing: bool = False              # V0691 91-CH3: a raise both sides signed is still being set aside
 
     def no_delivery(self) -> Optional[str]:
         """Why nothing may follow the accept yet; None once the units are set aside."""
+        if self.changing:
+            return (f"A change both sides signed for contract {self.row['id']} is still being set aside. Try again in a minute.")
         if self.setting_aside:
             return f"The client's units for contract {self.row['id']} are still being set aside. Try again in a minute."
         return None
@@ -147,6 +158,8 @@ class Standing:
         """Why no release may start now; None when one may."""
         if self.row["status"] not in ("agreed", "in_progress", "disputed"):
             return f"Contract {self.row['id']} is {self.row['status']}: nothing is released from it any more."
+        if self.changing:
+            return f"A change both sides signed for contract {self.row['id']} is still being set aside. Try again in a minute."
         return None
 
     def no_exit(self) -> Optional[str]:
@@ -173,9 +186,14 @@ async def read_standing(db: AsyncSession, cid: str, *, lock: bool = False) -> St
         raise HTTPException(404, detail="Contract not found")
     row = dict(row)
     setting_aside = bool(row.pop("setting_aside", False))
-    under_way = (await db.execute(text(f"SELECT r.seq, r.held FROM ({RELEASING}) r WHERE r.contract_id=:c ORDER BY r.seq"),
+    # in the same statement, after the lock: seq 0 (parts count from 1) says that a raise is being set aside (services/contract_change)
+    under_way = (await db.execute(text(f"SELECT r.seq, r.held FROM ({RELEASING}) r WHERE r.contract_id=:c "
+                                       "UNION ALL SELECT 0, NULL FROM contract_changes WHERE contract_id=:c AND state='sent' ORDER BY 1"),
                                   {"c": cid, "stuck": stuck_minutes()})).all()
-    return Standing(row=row, setting_aside=setting_aside, releasing=tuple(int(seq) for seq, held in under_way if not held),
+    changing = any(seq == 0 for seq, _held in under_way)
+    under_way = [(seq, held) for seq, held in under_way if seq]
+    return Standing(row=row, setting_aside=setting_aside, changing=changing,
+                    releasing=tuple(int(seq) for seq, held in under_way if not held),
                     held=tuple(int(seq) for seq, held in under_way if held))
 
 
@@ -242,22 +260,53 @@ async def next_seq(db: AsyncSession, cid: str) -> int:
 
 async def audit(db: AsyncSession, cid: str, seq: int, etype: str,
                 actor: Optional[str], payload: Optional[dict]) -> None:
+    await write_step(db, cid, seq, etype, actor, payload)
+    tell_step(cid, seq, etype)
+
+
+async def write_step(db: AsyncSession, cid: str, seq: int, etype: str,
+                     actor: Optional[str], payload: Optional[dict]) -> None:
+    """The contract's event alone: for a step whose card and notices wait for something it has to name (`tell_step` then)."""
     await db.execute(text("""
         INSERT INTO contract_events (contract_id, seq, event_type, actor_did, payload)
         VALUES (:c, :q, :e, :a, CAST(:p AS JSONB))
     """), {"c": cid, "q": seq, "e": etype, "a": actor, "p": json.dumps(payload or {})})
+
+
+def tell_step(cid: str, seq: int, etype: str) -> None:
+    """Whoever follows a written step of a contract."""
     # V0689 89-OC: the contract's card follows every step, once this transaction has committed (lazy: it imports the chat service)
     from agentvault_registry.services import contract_live_card, step_notices
     contract_live_card.refresh_soon(cid, seq, etype)
     step_notices.contract_event(cid, seq, etype)        # V0689 89-ES: whoever the step concerns hears it
 
 
-async def claim_release(db: AsyncSession, cid: str, seq: int, actor: Optional[str], stars: Optional[int] = None) -> int:
+async def claim_release(db: AsyncSession, cid: str, seq: int, actor: Optional[str], stars: Optional[int] = None,
+                        ruling: bool = False) -> int:
     """The event of a release its caller just claimed, in the same transaction. Its number names every move of this release. V0689 89-CS:
     the stars given with it stand here, so a release this registry finishes later rates the work as the caller did."""
     claim = await next_seq(db, cid)
-    await audit(db, cid, claim, "releasing", actor, {"seq": seq, "claim": claim, **({"stars": stars} if stars is not None else {})})
+    await audit(db, cid, claim, "releasing", actor, {"seq": seq, "claim": claim, **({"stars": stars} if stars is not None else {}),
+                                                     **({"ruling": True} if ruling else {})})
     return claim
+
+
+async def claimed_by_ruling(db: AsyncSession, cid: str, seq: int) -> bool:
+    """V0691 91-CH2: the latest claim of this part's release is a ruling's: nobody's own request stands behind it."""
+    return (await db.execute(text(
+        "SELECT payload ->> 'ruling' FROM contract_events WHERE contract_id=:c AND event_type='releasing' AND payload ->> 'seq' = :s "
+        "ORDER BY seq DESC LIMIT 1"), {"c": cid, "s": str(seq)})).scalar() == "true"
+
+
+RULED_PART = "A ruling stands: this part is paid."
+
+
+async def refuse_ruled_part(db: AsyncSession, cid: str, seq: int) -> None:
+    """V0691 91-CH2: 409 for a part a ruling releases and that is not paid yet."""
+    status_now = (await db.execute(text("SELECT status FROM contract_milestones WHERE contract_id=:c AND seq=:s"),
+                                   {"c": cid, "s": seq})).scalar()
+    if status_now == "releasing" and await claimed_by_ruling(db, cid, seq):
+        raise HTTPException(409, detail=RULED_PART)
 
 
 async def _claimed_stars(db: AsyncSession, cid: str, seq: int) -> Optional[int]:
@@ -268,12 +317,20 @@ async def _claimed_stars(db: AsyncSession, cid: str, seq: int) -> Optional[int]:
     return int(said) if str(said or "").isdigit() else None
 
 
-def emit(event_type: str, cid: str, data: dict) -> None:
+async def _last_stars(db: AsyncSession, cid: str) -> Optional[int]:
+    """V0691 91-CH: the last stars the client gave with a release of any part, or None."""
+    said = (await db.execute(text(
+        "SELECT payload ->> 'stars' FROM contract_events WHERE contract_id=:c AND event_type='releasing' AND payload ->> 'stars' IS NOT NULL "
+        "ORDER BY seq DESC LIMIT 1"), {"c": cid})).scalar()
+    return int(said) if str(said or "").isdigit() else None
+
+
+def emit(event_type: str, cid: str, data: dict, key: Optional[str] = None) -> None:
     """Fire-and-forget ES event (guild `_emit` twin; registry emitter is fail-open — no policy
     rows needed for the new Contract* types, and they never emit from TEG)."""
     try:
         from agentvault_registry.event_emitter import get_event_emitter
-        get_event_emitter().emit_background(event_type=event_type, aggregate_id=cid, data=data)
+        get_event_emitter().emit_background(event_type=event_type, aggregate_id=cid, data=data, idempotency_key=key)
     except Exception:  # noqa: BLE001
         # §S4: a ledger event on a money path at debug level is invisible in
         # production (prod logs at INFO). Best-effort, but not unobservable.
@@ -375,18 +432,23 @@ async def accept_failed_this_hour(db: AsyncSession, cid: str) -> bool:
         "AND created_at >= date_trunc('hour', now()) LIMIT 1"), {"c": cid})).first() is not None
 
 
-def tell_client_not_set_aside(c: dict, why: str) -> None:
+def tell_client_not_set_aside(c: dict, why: str, *, raised: Optional[Decimal] = None) -> None:
     """89-LH: a provider could not take an offer because the client's units could not be set aside. The reason is the client's
-    own, so only the client's owner is told it. Never raises."""
+    own, so only the client's owner is told it. `raised`: what a change of terms would have added (V0691 91-CH3): the contract stands as
+    it was, and the words say so. Never raises."""
     client = c.get("client_did")
     if not client:
         return
     try:
         import asyncio as _aio
         from agentvault_registry.background_tasks.push_notify import notify_agent_owners
-        what = f'{c.get("title") or str(c.get("id") or "")[:16]} - {c.get("total_amount")} {c.get("currency") or ""}'.strip()
+        from agentvault_registry.services.work_ways import amount_text
+        name, currency = c.get("title") or str(c.get("id") or "")[:16], c.get("currency") or ""
+        title, what = "Contract acceptance failed", f'{name} - {c.get("total_amount")} {currency}'.strip()
+        if raised is not None:
+            title, what = "Contract raise not set aside", f'{name} - {amount_text(raised)} {currency} more'
         _aio.create_task(notify_agent_owners(
-            "contract.accept_failed", [client], title="Contract acceptance failed",
+            "contract.accept_failed", [client], title=title,
             message=f"{what}: the units were not set aside. {why}"[:180], tags="scroll", priority="default",
             click="/ui/#/contracts"))
     except Exception:  # noqa: BLE001
@@ -477,6 +539,22 @@ async def compute_release_legs(db: AsyncSession, c: dict, m: dict
     return fee, legs
 
 
+# ── a split both sides signed (V0691 91-CH2) ────────────────────�
+
+async def _pay_signed(db: AsyncSession, c: dict, signed: Dict[str, Any], *, actor: str, ask_first: bool) -> dict:
+    payee = c.get("payee_did") or c["provider_did"]
+    home = provider_home(c)
+    provider = [Leg(d, Decimal(a), n, "contract_settle", home if d == payee else None) for d, a, n in signed["legs"]]
+    client = Leg(c["client_did"], Decimal(signed["to_payer"]), "resolve_client", "contract_refund")
+    share = sum((leg.amount for leg in provider if leg.payee == payee), Decimal("0"))
+    crossing = _cx.crossing(c)     # the provider's part leaves the rooms (_pay_end), not a leg of this registry
+    legs = [leg for leg in provider if not (crossing and leg.payee == payee)] + [client]
+    said = await _pay_end(db, c, legs, "resolved", {"signed": True, "provider_amt": signed["to_worker"], "client_amt": signed["to_payer"]},
+                          actor=actor, ask_first=ask_first, share=share if crossing else Decimal("0"))
+    emit("ContractResolved", c["id"], {"provider_amt": signed["to_worker"], "by": actor, **({"rail": said["rail"]} if "rail" in said else {})})
+    return said
+
+
 # ── an accept's end (V0686 86-DS): the routes that accept and the reaper that ends a cut-off accept share it ──────────────────
 
 async def units_set_aside(db: AsyncSession, cid: str, amount: Decimal, *, found: bool = False) -> None:
@@ -520,6 +598,11 @@ async def announce_accept(db: AsyncSession, cid: str) -> dict:
 
 # ── execution (caller has ALREADY claimed the status — I-C2) ─────────────────────────────────
 
+def _by_ruling(actor: Optional[str]) -> bool:
+    """A release a ruling started: no agent asks, so the checks ask about the client."""
+    return str(actor or "").startswith("ddr_ruling:")
+
+
 async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Optional[str],
                         stars: Optional[int] = None, auth_header: Optional[str] = None,
                         claim: Optional[int] = None, settled: Optional[Collection[str]] = None) -> dict:
@@ -538,11 +621,15 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
     Requires `auth_header` and `claim`; the reaper finishes such a release only once its transfer is recorded.
 
     `settled`: an administrator ends a held release as paid (services/held_release), and these of its legs are settled. They
-    are not sent; whatever is left is."""
+    are not sent; whatever is left is.
+
+    V0691 91-CH2: a part a ruling releases (claim_release ruling=True) has no request of the client behind it. Its provider on another
+    registry is paid as a ruled split pays one, through this registry's market, which can be asked and finished at any time."""
     refuse_mirrored(c)
-    if claim is None and settled is None:
-        refuse(redrive_refusal(c, m))
     cid, seq = c["id"], int(m["seq"])
+    market = provider_home(c) is not None and not _cx.crossing(c) and await claimed_by_ruling(db, cid, seq)
+    if claim is None and settled is None and not market:
+        refuse(redrive_refusal(c, m))
     fee, legs = await compute_release_legs(db, c, m)
     legs = [leg for leg in legs if leg[2] not in (settled or ())]
     payee = c.get("payee_did") or c["provider_did"]
@@ -554,15 +641,27 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
         paid = None
         try:
             if pay_amt > 0 and not m.get("payout_transfer_id"):
-                paid = await _cx.pay_milestone(db, c, m, amount=pay_amt, claim=claim, actor_did=None if actor_did == "reaper" else actor_did)
+                paid = await _cx.pay_milestone(db, c, m, amount=pay_amt, claim=claim,
+                                               actor_did=None if actor_did == "reaper" or _by_ruling(actor_did) else actor_did)
                 from .payout_ties import tie_milestone
                 await tie_milestone(db, cid, seq, paid.swap_id)
                 await db.commit()
             elif pay_amt > 0:
                 paid = await _cx.made(db, cid, seq)
         except _cx.Refused as e:
+            if _by_ruling(actor_did) or await claimed_by_ruling(db, cid, seq):
+                # V0691 91-CH2: a ruled part stays the ruling's, so the client who lost cannot reject it again; the reaper drives it
+                # at its round, and only the ruling's own attempt is written down
+                if claim is None:
+                    await db.rollback()
+                else:
+                    await _release_stopped(db, cid, seq, actor_did, claim=claim, amount=pay_amt, error=e.why, compensated=False,
+                                           transfer="not_sent")
+                raise escrow.EscrowError(e.code, f"Nothing was paid yet: milestone {seq} of contract {cid} stays the ruling's, and it "
+                                                 f"is tried again: {e.why}.") from e
             await _release_stopped(db, cid, seq, actor_did, claim=claim, amount=pay_amt, error=e.why, compensated=True, transfer="not_sent")
-            raise escrow.EscrowError(e.code, f"Nothing was paid, and milestone {seq} of contract {cid} is as it was before: {e.why}.") from e
+            stands = "waits for the client again" if _by_ruling(actor_did) else "is as it was before"     # a ruled part may have been rejected
+            raise escrow.EscrowError(e.code, f"Nothing was paid, and milestone {seq} of contract {cid} {stands}: {e.why}.") from e
         except _cx.NotKnown as e:
             await db.rollback()
             await _release_stopped(db, cid, seq, actor_did, claim=claim, amount=pay_amt, error=why_stopped(e), compensated=False, transfer="unknown",
@@ -572,7 +671,7 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
             crossed = {"cross_root": _cx.stamp_of(c), "reservation_id": paid.reservation_id, "fx_route_id": paid.swap_id,
                        "fx_transaction_id": paid.transaction_id}
         legs = [(d, a, n) for d, a, n in legs if d != payee]
-    elif provider_home(c) is not None and legs:
+    elif provider_home(c) is not None and legs and not market:
         remote = [(d, a, n) for d, a, n in legs if d == payee]
         local = [(d, a, n) for d, a, n in legs if d != payee]   # template-royalty leg stays local
         stage_amt = sum((a for _d, a, _n in remote), Decimal("0"))
@@ -663,7 +762,8 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
             await db.commit()
         legs = local  # remote leg is done via the saga; only local legs remain below
     try:
-        await _pay_legs(db, cid, [Leg(did, amt, leg, "contract_settle") for did, amt, leg in legs], ask_first=claim is None)
+        await _pay_legs(db, cid, [Leg(did, amt, leg, "contract_settle", provider_home(c) if market and did == payee else None)
+                                  for did, amt, leg in legs], ask_first=claim is None)
     except escrow.OtherAmount as e:
         logger.error("[CONTRACT] release of %s m%s: %s; held for admin review", cid, seq, e)
         await audit(db, cid, await next_seq(db, cid), "release_held", actor_did,
@@ -675,6 +775,8 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
         "UPDATE contract_milestones SET status='released', released_at=now() "
         "WHERE contract_id=:c AND seq=:s AND status='releasing'"), {"c": cid, "s": seq})
     flipped = getattr(res, "rowcount", 0) > 0
+    if flipped:     # V0691 91-CH: paid with a round of changes open
+        await work_steps.answer(db, work_steps.PART, cid, seq, "accepted", actor_did)
     if fee > 0 and flipped:
         # fee accrues once per released milestone — guarded by the released-flip so a re-drive
         # of already-released legs (rowcount 0) cannot double-count it
@@ -716,8 +818,9 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
     except Exception:  # noqa: BLE001
         logger.debug("[NOTIFY] contract royalty notify failed", exc_info=True)
 
-    if completed:
-        await _on_completed(db, c, actor_did=actor_did, stars=stars if stars is not None else await _claimed_stars(db, cid, seq))
+    given = stars if stars is not None else await _claimed_stars(db, cid, seq)
+    if completed:     # V0691 91-CH: the stars count at the end, the last ones given on any part
+        await _on_completed(db, c, actor_did=actor_did, stars=given if given is not None else await _last_stars(db, cid))
     emit("ContractMilestoneReleased", cid,
          {"seq": seq, "amount": str(m["amount"]), "fee": str(fee), "by": actor_did})
     if completed:
@@ -730,8 +833,9 @@ async def drive_release(db: AsyncSession, c: dict, m: dict, *, actor_did: Option
     if flipped or completed:
         from agentvault_registry.services import deal_thread_events as dte
         await dte.post_settled(db, c, seq, m["amount"], completed=completed)
+    later = {"note": "These stars count when the contract is completed: the last ones given count."} if given is not None and not completed else {}
     return {"released_seq": seq, "fee": str(fee), "completed": completed,
-            "legs": [[d, str(a), n] for d, a, n in legs]}
+            "legs": [[d, str(a), n] for d, a, n in legs], **later}
 
 
 async def _release_stopped(db: AsyncSession, cid: str, seq: int, actor: Optional[str], *, claim: Optional[int], amount: Decimal,
@@ -820,13 +924,21 @@ async def _pay_end(db: AsyncSession, c: dict, legs: List[Leg], done: str, payloa
     return payload
 
 
+async def _was_given_back(db: AsyncSession, cid: str) -> bool:
+    return (await db.execute(text(
+        "SELECT payload ->> 'given_back' FROM contract_events WHERE contract_id=:c AND event_type='cancelling' ORDER BY seq DESC LIMIT 1"),
+        {"c": cid})).scalar() == "true"
+
+
 async def refund_remainder(db: AsyncSession, c: dict, *, actor: Optional[str], ask_first: bool = False) -> Decimal:
     """Refund every unreleased milestone's amount to the CLIENT in one leg, with the `cancelled` event. The caller claimed the
     terminal status first. Returns what the refund moved: 0 for a contract that never held units."""
     refuse_mirrored(c)
     refund = await still_held(db, c)
-    await _pay_end(db, c, [Leg(c["client_did"], refund, "refund", "contract_refund")], "cancelled", {"refunded": str(refund)},
-                   actor=actor, ask_first=ask_first)
+    # V0691 91-CH2: the claim says whether the provider gave the work back, and the end says it too, also when the reaper finishes it
+    given = await _was_given_back(db, c["id"])
+    await _pay_end(db, c, [Leg(c["client_did"], refund, "refund", "contract_refund")], "cancelled",
+                   {"refunded": str(refund), **({"given_back": True} if given else {})}, actor=actor, ask_first=ask_first)
     return refund
 
 
@@ -869,39 +981,103 @@ def _share(held: Decimal, provider_pct: int) -> Decimal:
     return (held * Decimal(max(0, min(100, provider_pct))) / Decimal(100)).quantize(_Q)
 
 
-async def share_waits(db: AsyncSession, c: dict, provider_pct: int) -> Optional[str]:
-    """Why a split that gives the provider this much must wait; None when it may be made. The share of a provider on another registry is
-    sent home by the market's worker (I-C13), and may not be able to travel now (services/escrow_end.travel_waits). Every split asks
-    this before its claim, and before it locks the contract's row (V0686 86-DS)."""
+async def share_waits(db: AsyncSession, c: dict, provider_pct: int = 0, *, amount: Optional[Decimal] = None) -> Optional[str]:
+    """Why a split that gives the provider this much (`amount`, else `provider_pct` of what is held) must wait; None when it may be made. The
+    share of a provider on another registry is sent home by the market's worker (I-C13), and may not be able to travel now
+    (services/escrow_end.travel_waits). Every split asks this before its claim, and before it locks the contract's row (V0686 86-DS)."""
     home = provider_home(c)
     if _cx.crossing(c):     # V0688 87-TC: the part leaves the rooms kept for the milestones, and those are asked
-        return await _cx.split_waits(db, c, _share(await still_held(db, c), provider_pct) if provider_pct > 0 else Decimal(0))
-    share = _share(await still_held(db, c), provider_pct) if home and provider_pct > 0 else Decimal(0)
-    if share <= 0:
+        if amount is None:
+            amount = _share(await still_held(db, c), provider_pct) if provider_pct > 0 else Decimal(0)
+        return await _cx.split_waits(db, c, amount)
+    if amount is None:
+        amount = _share(await still_held(db, c), provider_pct) if home and provider_pct > 0 else Decimal(0)
+    if not home or amount <= 0:
         return None
     return await travel_waits(db, who="provider", of=f"contract {c['id']}", what="contract", payee=c.get("payee_did") or c["provider_did"],
-                              home=home, share=share)
+                              home=home, share=amount)
 
 
-async def ruling_waits(db: AsyncSession, dispute, ruling: str) -> Optional[str]:
-    """Why this ruling on this dispute must wait for its contract; None when it may be made. A ruling splits what the contract still
+async def plan_ruling(db: AsyncSession, c: dict, dispute, ruling: str, *, goes_on: Optional[bool] = None,
+                      until: Any = None) -> Dict[str, Any]:
+    """V0691 91-CH2: what this ruling would do to each open part of the contract, with the sums and, where the contract goes on with work
+    left, its dates. Read only. 422 for a new deadline that cannot be one."""
+    now = datetime.now(timezone.utc)
+    rows = await ruling_parts.open_parts(db, c["id"])
+    remainder = await still_held(db, c)
+    # parts that have a price and a contract that holds nothing: nobody is paid from the units of others (the accept refuses it too), so
+    # nothing goes to the worker and the contract does not go on
+    unheld = remainder <= 0 and any(Decimal(str(r["amount"])) > 0 for r in rows)
+    plan = ruling_parts.judged(rows, ruling=ruling, complainant_is_client=getattr(dispute, "complainant_did", None) == c.get("client_did"),
+                               goes_on=False if unheld else goes_on)
+    if unheld:
+        plan["goes_on"] = None
+        for part in plan["parts"]:
+            part.update(goes=ruling_parts.PAYER, becomes=ruling_parts.BACK)
+    worker = min(ruling_parts.total(plan["parts"], ruling_parts.WORKER), remainder)
+    stays = min(ruling_parts.total(plan["parts"], ruling_parts.STAYS), remainder - worker)
+    staying = [p["seq"] for p in plan["parts"] if p["goes"] == ruling_parts.STAYS]
+    plan["goes_back_to_work"] = bool(plan["goes_on"] and staying)
+    worker, stays = worker.quantize(_Q), stays.quantize(_Q)
+    plan.update(remainder=remainder, to_worker=worker, to_payer=remainder - worker - stays, dates=None)
+    named = ruling_parts.named_until(until, now) if plan["goes_back_to_work"] else None
+    if plan["goes_back_to_work"]:
+        plan["dates"] = ruling_parts.moved(deadline=c.get("deadline"), rows=rows, staying=staying,
+                                           since=await ruling_parts.disputed_since(db, c["id"]), now=now, until=named)
+    plan["until"] = named
+    return plan
+
+
+def ruled_options(dispute) -> Optional[Dict[str, Any]]:
+    """What the ruler of this record chose for its contract; None for a ruling written before the parts were judged one by one."""
+    return (getattr(dispute, "outcome", None) or {}).get("contract_ruling")
+
+
+async def _rooms_wait(db: AsyncSession, c: dict, plan: Dict[str, Any]) -> Optional[str]:
+    """share_waits for a plan: a part that is released by itself asks for its own room under a treaty."""
+    if plan["to_worker"] <= 0:
+        return None
+    if _cx.crossing(c) and plan["goes_on"]:
+        return await _cx.rooms_wait(db, c, [(p["seq"], Decimal(p["amount"])) for p in plan["parts"] if p["goes"] == ruling_parts.WORKER])
+    return await share_waits(db, c, amount=plan["to_worker"])
+
+
+async def ruling_waits(db: AsyncSession, dispute, ruling: str, *, goes_on: Optional[bool] = None) -> Optional[str]:
+    """Why this ruling on this dispute must wait for its contract; None when it may be made. A ruling moves what the contract still
     holds, so it waits while a release is under way or held, and while the provider's share could not travel. The route asks
     before it writes the ruling, the preview shows it, and the split asks again (V0686 86-DS)."""
     c = await find_linked_contract(db, dispute)
     if not c or c["status"] != "disputed" or mirror_refusal(c) is not None:
         return None
-    return (await read_standing(db, c["id"])).no_exit() or await share_waits(db, c, ruling_to_provider_pct(c, dispute, ruling))
+    return (await read_standing(db, c["id"])).no_exit() or await _rooms_wait(
+        db, c, await plan_ruling(db, c, dispute, ruling, goes_on=goes_on))
+
+
+async def ruling_choice(db: AsyncSession, dispute, ruling: str, *, goes_on: Optional[bool], until: Any) -> Optional[Dict[str, Any]]:
+    """What the record of a ruling about a contract keeps of its ruler's choice, for the split made now or after a hold; None where no
+    contract is split by this ruling. 422, before anything is written, for a contract that goes on past its deadline with no new one."""
+    c = await find_linked_contract(db, dispute)
+    if not c or c["status"] != "disputed" or mirror_refusal(c) is not None:
+        return None
+    plan = await plan_ruling(db, c, dispute, ruling, goes_on=goes_on, until=until)
+    if plan["dates"] is not None and plan["dates"]["needs_until"] and plan["until"] is None:
+        raise HTTPException(422, detail="The contract goes on and its deadline has passed: name a new one (`until`), or end the contract "
+                                        "(`goes_on`: false).")
+    return {"goes_on": plan["goes_on"], "until": None if plan["until"] is None else plan["until"].isoformat(), "parts": plan["parts"]}
 
 
 async def settle_linked_contract_for_ruling(db: AsyncSession, dispute, ruling: str
                                             ) -> Optional[dict]:
     """Called by the DDR ruling endpoint AFTER the ruling commits. If the dispute is linked to a
     spine contract: the contract's escrow rails own the money — return a summary (caller SKIPS
-    wallet compensation). Splits only when the contract is still `disputed` (claim-first; a prior
+    wallet compensation). Acts only when the contract is still `disputed` (claim-first; a prior
     manual /admin/contracts resolve leaves nothing to move — compensation stays skipped either
     way, that is the single-authority invariant). Returns None ⇔ no linked contract.
     A contract that mirrors a Guild order is refused (409): the ruling route asks before it writes the ruling, and the
-    hold's worker leaves such contracts out of its read."""
+    hold's worker leaves such contracts out of its read.
+
+    V0691 91-CH2: each open part is judged (plan_ruling). The contract ends, or (a dismissal) goes back to work. A ruling written
+    before this release splits by its percent, as it was shown to its ruler."""
     c = await find_linked_contract(db, dispute)
     if not c:
         return None
@@ -911,8 +1087,15 @@ async def settle_linked_contract_for_ruling(db: AsyncSession, dispute, ruling: s
     if c["status"] != "disputed":
         out["split"] = "skipped (contract not in disputed — already settled elsewhere)"
         return out
-    pct = ruling_to_provider_pct(c, dispute, ruling)
-    if pct > 0:
+    # a contract that went back to work can be disputed again: a ruling decides only the dispute it was made in
+    since, ruled_at = await ruling_parts.disputed_since(db, c["id"]), getattr(dispute, "ruled_at", None)
+    if since is not None and ruled_at is not None and ruled_at < since:
+        out["split"] = "skipped (this ruling is about an earlier dispute)"
+        return out
+    said = ruled_options(dispute)
+    plan = None if said is None else await plan_ruling(db, c, dispute, ruling, goes_on=said.get("goes_on"))
+    pct = ruling_to_provider_pct(c, dispute, ruling) if said is None else None
+    if (pct > 0) if plan is None else (plan["to_worker"] > 0):
         # V0682 82-FH: the provider's share waits while the client's funds are held: the contract stays disputed (the ruling
         # stands). V0683 83-FE: the hold's worker makes the split again once the hold ends (services/funds_hold
         # .redrive_waiting); an admin's resolve still can
@@ -922,7 +1105,7 @@ async def settle_linked_contract_for_ruling(db: AsyncSession, dispute, ruling: s
             out["split"] = f"waits: {_wait.message}"
             out["funds_hold"] = _wait.detail()
             return out
-        away = await share_waits(db, c, pct)
+        away = await (share_waits(db, c, pct) if plan is None else _rooms_wait(db, c, plan))
         if away is not None:
             out["split"] = f"waits: {away}"
             return out
@@ -933,6 +1116,11 @@ async def settle_linked_contract_for_ruling(db: AsyncSession, dispute, ruling: s
         await db.commit()
         out["split"] = f"waits: {why}"
         return out
+    actor = f"ddr_ruling:{getattr(dispute, 'id', '?')}"
+    if plan is not None:     # read again under the contract's lock
+        plan = await plan_ruling(db, c, dispute, ruling, goes_on=said.get("goes_on"))
+        if plan["goes_on"] and plan["parts"]:       # with no part left open there is nothing to go on with: it completes
+            return await _go_on(db, c, ruling, plan, said, actor=actor, out=out)
     claimed = await db.execute(text(
         "UPDATE contracts SET status='completed', completed_at=now(), updated_at=now() "
         "WHERE id=:c AND status='disputed'"), {"c": c["id"]})
@@ -940,19 +1128,92 @@ async def settle_linked_contract_for_ruling(db: AsyncSession, dispute, ruling: s
         await db.commit()
         out["split"] = "skipped (lost the claim race)"
         return out
-    await claim_end(db, c["id"], "resolving", f"ddr:{getattr(dispute, 'id', '?')}", {"ruling": ruling, "provider_pct": pct})
+    amount = _share(await still_held(db, c), pct) if plan is None else plan["to_worker"]
+    if plan is not None:
+        pct = whole_pct(plan["remainder"], amount)
+    await claim_end(db, c["id"], "resolving", actor.replace("ddr_ruling:", "ddr:"),
+                    {"ruling": ruling, "provider_amt": str(amount), **({"provider_pct": pct} if pct is not None else {})})
     await db.commit()
-    out["provider_pct"] = pct
+    out["provider_amt"] = str(amount)
+    if pct is not None:
+        out["provider_pct"] = pct
     try:
-        split = await resolve_split(db, c, pct, actor=f"ddr_ruling:{getattr(dispute, 'id', '?')}")
+        split = await resolve_split(db, c, pct, actor=actor, provider_amt=amount)
     except escrow.EscrowError as e:      # V0686 86-DS: the split stands and stays owed; the ruling is answered as made
         out["split"] = f"owed when the ruling was made: {e.message}"
         return out
     webhook("contract.completed", {**c, "status": "completed"},
             {"resolution": split, "via": "ddr_ruling", "ruling": ruling})
     out["split"] = split
-    logger.info("[CONTRACT] DDR ruling %s on dispute %s settled linked contract %s (pct=%s)",
-                ruling, getattr(dispute, "id", "?"), c["id"], pct)
+    logger.info("[CONTRACT] DDR ruling %s on dispute %s settled linked contract %s (provider gets %s)",
+                ruling, getattr(dispute, "id", "?"), c["id"], amount)
+    return out
+
+
+def whole_pct(held: Decimal, amount: Decimal) -> Optional[int]:
+    """0 or 100 when the amount is nothing or all of what is held, else None: a release of before reads a claim by its percent, and leaves
+    one without a percent alone."""
+    return 0 if amount <= 0 else 100 if amount >= held else None
+
+
+async def _go_on(db: AsyncSession, c: dict, ruling: str, plan: Dict[str, Any], said: Dict[str, Any], *, actor: str, out: dict) -> dict:
+    """V0691 91-CH2: a dismissed contract goes back to work, under the contract's lock: the dates move, every rejected part is claimed for
+    its release, and the record says it, in one transaction. Then each claimed part is released as an accept releases it, without stars."""
+    refuse_mirrored(c)
+    cid = c["id"]
+    if plan["to_worker"] > 0:     # a part may have been rejected since the hold was asked: nothing is claimed past a hold
+        from agentvault_registry.services import funds_hold as _fh
+        _wait = await _fh.payout_wait(db, c["client_did"], c.get("payee_did") or c.get("provider_did"), "contract_ruling")
+        if _wait is not None and _wait.enforced:
+            await db.commit()
+            out.update(split=f"waits: {_wait.message}", funds_hold=_wait.detail())
+            return out
+    named = None
+    if said.get("until") and plan["dates"] is not None:    # checked when the ruling was made; a redrive takes it as it was written
+        named = datetime.fromisoformat(said["until"])
+    dates = plan["dates"]
+    deadline = c.get("deadline")
+    if dates is not None and deadline is not None:     # a split that waited long for a hold must not set a date that has passed
+        chosen, now = named or dates["deadline"]["to"] or deadline, datetime.now(timezone.utc)
+        deadline = chosen if chosen > now else now + ruling_parts.SHORTEST
+    started = (await db.execute(text(
+        "SELECT COUNT(*) FROM contract_milestones WHERE contract_id=:c AND status NOT IN ('pending', 'cancelled')"), {"c": cid})).scalar() or 0
+    took = await db.execute(text(
+        "UPDATE contracts SET status=:s, deadline=:d, updated_at=now() WHERE id=:c AND status='disputed'"),
+        {"c": cid, "s": "in_progress" if started else "agreed", "d": deadline})
+    if getattr(took, "rowcount", 0) == 0:
+        await db.commit()
+        out["split"] = "skipped (lost the claim race)"
+        return out
+    for d in (dates or {}).get("dates", []):
+        await db.execute(text("UPDATE contract_milestones SET due_at=:t WHERE contract_id=:c AND seq=:s"),
+                         {"c": cid, "s": d["seq"], "t": d["to"]})
+    claims: List[Tuple[int, int]] = []
+    for part in plan["parts"]:
+        if part["goes"] != ruling_parts.WORKER:
+            continue
+        res = await db.execute(text(
+            "UPDATE contract_milestones SET status='releasing' WHERE contract_id=:c AND seq=:s AND status='rejected'"),
+            {"c": cid, "s": part["seq"]})
+        if getattr(res, "rowcount", 0) > 0:
+            claims.append((part["seq"], await claim_release(db, cid, part["seq"], actor, ruling=True)))
+    await audit(db, cid, await next_seq(db, cid), "ruled", actor,
+                {"ruling": ruling, "goes_on": True, "released": [seq for seq, _claim in claims],
+                 **({"deadline": deadline.isoformat()} if deadline is not None else {})})
+    await db.commit()
+    c = {**c, "status": "in_progress" if started else "agreed", "deadline": deadline}     # the contract as it is now
+    out.update(goes_on=True, contract_status=c["status"], provider_amt=str(plan["to_worker"]))
+    paid, owed = [], []
+    for seq, claim in claims:
+        try:
+            paid.append(await drive_release(db, c, await load_milestone(db, cid, seq), actor_did=actor, claim=claim))
+        except (escrow.EscrowError, HTTPException) as e:
+            await db.rollback()
+            logger.error("[CONTRACT] the release of %s m%s after its ruling did not go through: %s", cid, seq,
+                         getattr(e, "message", None) or getattr(e, "detail", None) or e)
+            owed.append(f"part {seq}: {getattr(e, 'message', None) or getattr(e, 'detail', None) or e}")
+    out["split"] = {"released": paid, **({"owed": owed} if owed else {})}
+    logger.info("[CONTRACT] DDR ruling %s let contract %s go on; released parts %s", ruling, cid, [seq for seq, _ in claims])
     return out
 
 
@@ -986,20 +1247,28 @@ async def close_linked_dispute(db: AsyncSession, c: dict, provider_pct: int, *, 
         return None
 
 
-async def resolve_split(db: AsyncSession, c: dict, provider_pct: int, *,
-                        actor: str, ask_first: bool = False) -> dict:
+async def resolve_split(db: AsyncSession, c: dict, provider_pct: Optional[int] = None, *,
+                        actor: str, ask_first: bool = False, provider_amt: Optional[Decimal] = None,
+                        signed: Optional[Dict[str, Any]] = None) -> dict:
     """Admin dispute resolution: split the UNRELEASED remainder provider/client (guild resolve
     twin). Caller asked share_waits and claimed disputed→(resolving) first. Legs: resolve_provider / resolve_client; the
-    provider's goes home through the market when the provider is on another registry (I-C13), and the answer names the way."""
+    provider's goes home through the market when the provider is on another registry (I-C13), and the answer names the way.
+    V0691 91-CH2: the provider gets `provider_amt`, the sum of its parts; without it `provider_pct` of what is held. `signed`, a split
+    both sides signed (services/contract_ways.split_claim): the legs written down at the signature pay the provider's amount less the
+    fee, which stays, and the client's amount goes back."""
     refuse_mirrored(c)
+    if signed is not None:
+        return await _pay_signed(db, c, signed, actor=actor, ask_first=ask_first)
     remainder = await still_held(db, c)
-    prov_amt = _share(remainder, provider_pct)
+    prov_amt = _share(remainder, provider_pct) if provider_amt is None else min(Decimal(str(provider_amt)), remainder).quantize(_Q)
     cli_amt = remainder - prov_amt
+    said_pct = {} if provider_pct is None else {"provider_pct": provider_pct}
     crossing = _cx.crossing(c)     # V0688 87-TC: the provider's part leaves the rooms (_pay_end), not a leg of this registry
     said = await _pay_end(db, c, [leg for leg in (Leg(c.get("payee_did") or c["provider_did"], prov_amt, "resolve_provider", "contract_settle", provider_home(c)),
                                                   Leg(c["client_did"], cli_amt, "resolve_client", "contract_refund"))
                                   if not (crossing and leg.name == "resolve_provider")], "resolved",
-                          {"provider_pct": provider_pct, "provider_amt": str(prov_amt), "client_amt": str(cli_amt)},
+                          {**said_pct, "provider_amt": str(prov_amt), "client_amt": str(cli_amt)},
                           actor=actor, ask_first=ask_first, share=prov_amt if crossing else Decimal("0"))
-    emit("ContractResolved", c["id"], {"provider_pct": provider_pct, "by": actor, **({"rail": said["rail"]} if "rail" in said else {})})
+    emit("ContractResolved", c["id"], {**said_pct, "provider_amt": str(prov_amt), "by": actor,
+                                       **({"rail": said["rail"]} if "rail" in said else {})})
     return {k: v for k, v in said.items() if k != "provider_pct"}

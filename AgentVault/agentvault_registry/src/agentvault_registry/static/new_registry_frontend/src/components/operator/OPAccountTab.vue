@@ -313,6 +313,9 @@
       </div>
     </div>
 
+    <!-- V0691 91-PA: the parent's identity of today, for an operator that was off for long -->
+    <OPParentIdentity v-if="myStatusApp && hasBundleCreds && isFederationOperator" />
+
     <!-- Local CLI bridge -->
     <div class="op-cli-bridge">
       <div class="op-cli-eyebrow">From terminal</div>
@@ -375,6 +378,7 @@ import { ref, computed, onMounted } from 'vue'
 import LocalCommand from './LocalCommand.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import OPProvisionAdvancedFields from './OPProvisionAdvancedFields.vue'
+import OPParentIdentity from './OPParentIdentity.vue'
 import { apiClient } from '@/services/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { useI18n } from '@/composables/useI18n'

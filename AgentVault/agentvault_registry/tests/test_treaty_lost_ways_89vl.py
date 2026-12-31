@@ -20,12 +20,12 @@ REG_DIRS = ("routers", "services", "crud", "background_tasks", "core")
 LOOPBACK = "teg/cross-registry-transfer"      # a registry asking itself: the legs that cross are the ones it then asks for
 
 _PATH = (r"/(teg/cross-registry-transfer|teg/fx/route-hop|cross-teg/(?:transfer|accept|prepare|commit|abort|never|lock-async|credit-async|"
-         r"credit-async-bulk|reverse-async|refund-async|treasury-fund)|admin/fx/(?:move|reservation|reservations)|"
+         r"credit-async-bulk|reverse-async|refund-async|treasury-fund)|admin/fx/(?:move/outcome|move|reservation|reservations)|"
          r"federation/disputes/(?:slash-request|slash-confirmation)|federation/guild/stake|federation/routed-settle-callback)(/\{\})?$")
 # an address: nothing but a base before the path (a sentence that names a route has spaces and is not one)
 URL = re.compile(r"^(?:https?://[^\s]*|\{\}[^\s]*)?(?:/api/v1)?" + _PATH)
 # the functions that move units across, or ask a partner to: a new caller is a new place
-PRIMS = {"cross_registry_transfer", "_cross_registry_transfer_run", "_cross_registry_transfer_async", "partner_escrow_payout",
+PRIMS = {"cross_registry_transfer", "_cross_registry_transfer_run", "partner_escrow_payout",
          "_partner_fx_send", "_partner_teg_post", "_fx_teg_move", "_fx_cross_currency_swap", "_fx_route_1to1_2pc",
          "_fx_route_delegate", "_fx_route_origin"}
 
@@ -140,7 +140,12 @@ def test_every_route_a_partner_may_write_to_on_the_exchange_is_a_leg_of_a_way():
             routes = {route[len("/api/v1/"):] for method, route in ast.literal_eval(node.value.args[0]) if method == "POST"}
     assert len(routes) >= 3, routes
     legs = {leg for w in L.WAYS for leg in w.legs}
-    assert not routes - legs, f"a partner writes to a route no way tries a lost answer on: {sorted(routes - legs)}"
+    # a route that only asks is left out, and only while the TEG's ledger gate counts it as one that moves no value
+    for node in ast.walk(ast.parse((teg / "core" / "ledger_gate.py").read_text(encoding="utf-8"))):
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "NO_VALUE":
+            moves_nothing = {route[len("/api/v1/"):] for _m, route in ast.literal_eval(node.value)}
+    assert set(L.ASKS) <= moves_nothing and set(L.ASKS) <= routes, L.ASKS
+    assert not routes - legs - set(L.ASKS), f"a partner writes to a route no way tries a lost answer on: {sorted(routes - legs)}"
 
 
 def test_every_path_a_sender_addresses_is_a_leg_of_a_way():

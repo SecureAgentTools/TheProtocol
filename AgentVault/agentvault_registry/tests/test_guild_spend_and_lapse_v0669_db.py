@@ -12,6 +12,7 @@ Skipped unless FIRMS_TEST_DB names a throwaway database it may WIPE (postgresql+
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import os
 from decimal import Decimal
@@ -46,6 +47,7 @@ async def world(monkeypatch):
         await c.execute(text("CREATE TABLE IF NOT EXISTS guild_remote_stakes (id VARCHAR(40) PRIMARY KEY, order_id VARCHAR(80), host_registry TEXT, bidder_did VARCHAR(120), "
                              "amount NUMERIC, status VARCHAR(20), created_at TIMESTAMPTZ DEFAULT now(), resolved_at TIMESTAMPTZ)"))
     maker = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", maker)      # 91-SI: what runs in a session of its own
     then = NOW - dt.timedelta(days=60)
     async with maker() as s:
         for dev_id, name in ((1, "Poster"), (2, "Worker")):
@@ -59,6 +61,9 @@ async def world(monkeypatch):
                                bears_encirclement_flare=False))
         await s.commit()
     yield maker
+    others = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+    if others:
+        await asyncio.wait(others, timeout=10)      # what a route left running ends before the schema is dropped
     async with engine.begin() as c:
         await c.execute(text("DROP SCHEMA public CASCADE"))
         await c.execute(text("CREATE SCHEMA public"))
@@ -82,15 +87,16 @@ def money(monkeypatch, world):
     async def payout(db, did, amount, oid, leg, *a, **k):
         m.payouts.append((did, Decimal(str(amount)), oid, leg))
 
-    async def stakes(db, oid, *a, **k):
+    async def stakes(db, oid, *a, **k):      # 91-BD: every ending claims the stakes with its own claim, and they are sent after it
         m.stake_refunds.append(oid)
+        return []
 
     async def nothing(*a, **k):
         return None
     monkeypatch.setattr(G, "guild_enabled", lambda: True)
     monkeypatch.setattr(G.guild_escrow, "escrow_deposit", deposit)
     monkeypatch.setattr(G.guild_escrow, "escrow_payout", payout)
-    monkeypatch.setattr(G, "_refund_all_stakes", stakes)
+    monkeypatch.setattr(G, "_claim_stakes", stakes)
     monkeypatch.setattr(G.guild_contract_mirror, "sync_from_order", nothing)
     monkeypatch.setattr(G, "_emit", lambda *a, **k: None)
     monkeypatch.setattr(G, "_notify_owners", lambda kind, dids, **k: m.notices.append((kind, tuple(dids), k.get("message"))))

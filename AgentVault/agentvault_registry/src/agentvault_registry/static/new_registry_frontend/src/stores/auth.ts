@@ -28,6 +28,9 @@ export const useAuthStore = defineStore('auth', () => {
   // PUSH LOGIN handshake state (see routers/push_login.py)
   const pushApprovalId = ref('')
   const pushApprovalExpiresIn = ref(0)
+  // 90-SM: the phone is not asked again this hour: 'stop' (nothing to do but wait) or 'code' (on to the second factor)
+  const pushLimited = ref<'' | 'stop' | 'code'>('')
+  const pushLimitedWhy = ref('')     // 'hour' | 'minute': which of the two sentences the sign-in page says
   const error = ref<string | null>(null)
   // 2026-05-10 — set to true when the most recent login failed because the
   // account is unverified (backend gates with REQUIRE_EMAIL_VERIFICATION and
@@ -143,6 +146,7 @@ export const useAuthStore = defineStore('auth', () => {
   ): Promise<boolean> {
     loading.value = true
     error.value = null
+    pushLimited.value = ''
     rememberMe.value = remember
     
     // Store remember preference so initializeAuth knows which storage to use
@@ -167,6 +171,12 @@ export const useAuthStore = defineStore('auth', () => {
       // exists yet — we poll until the phone signs, then redeem. Placed BEFORE the 2FA branch
       // because it is the stronger factor and the server issues one or the other, never both.
       if ((response as any).requires_push_approval) {
+        if ((response as any).push_limited) {
+          pushLimited.value = 'stop'       // no push was sent: there is nothing to wait for
+          pushLimitedWhy.value = (response as any).push_limited
+          loading.value = false
+          return false
+        }
         pushApprovalId.value = (response as any).approval_id || ''
         pushApprovalExpiresIn.value = (response as any).approval_expires_in || 120
         loading.value = false
@@ -175,6 +185,10 @@ export const useAuthStore = defineStore('auth', () => {
 
       // Check if 2FA is required
       if (response.requires_2fa) {
+        if ((response as any).push_limited) {
+          pushLimited.value = 'code'
+          pushLimitedWhy.value = (response as any).push_limited
+        }
         // Store partial_token in 2FA store
         const twoFactorStore = useTwoFactorStore()
         if (response.partial_token) {
@@ -587,12 +601,13 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function resetPassword(token: string, password: string): Promise<boolean> {
+  /** The new recovery keys on success (V0691 90-KY), false when refused. */
+  async function resetPassword(token: string, password: string): Promise<string[] | false> {
     loading.value = true
     error.value = null
     
     try {
-      await authService.resetPassword(token, password)
+      const keys = await authService.resetPassword(token, password)
       
       const uiStore = useUIStore()
       uiStore.showSuccess(
@@ -600,7 +615,7 @@ export const useAuthStore = defineStore('auth', () => {
         'You can now log in with your new password.'
       )
       
-      return true
+      return keys
     } catch (err: any) {
       error.value = err.response?.data?.detail || 'Failed to reset password'
       return false
@@ -655,6 +670,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   function clearError() {
     error.value = null
+    pushLimited.value = ''
     verificationRequired.value = false
   }
   
@@ -1653,6 +1669,10 @@ export const useAuthStore = defineStore('auth', () => {
     
     agentLoading.value = true
     const uiStore = useUIStore()
+    /* 91-CO: said when something changed: the person chose another agent, or one came back after a failed sign-in. Not at
+       every load of a page. */
+    const changed = (!!activeAgent.value && activeAgent.value.did !== agent.did) || showAgentSelector.value
+      || !!lastAgentAuthFailure.value
     
     try {
       // Authenticate as the agent
@@ -1664,7 +1684,7 @@ export const useAuthStore = defineStore('auth', () => {
         agentRetry.cancel()
         
         // Show notification
-        uiStore.showSuccess(
+        if (changed) uiStore.showSuccess(
           'Agent Activated',
           `Now acting as ${agent.name || agent.did}`
         )
@@ -1848,6 +1868,8 @@ export const useAuthStore = defineStore('auth', () => {
     loading,
     pushApprovalId,
     pushApprovalExpiresIn,
+    pushLimited,
+    pushLimitedWhy,
     completePushLogin,
     stopWaitingForPhone,
     error,

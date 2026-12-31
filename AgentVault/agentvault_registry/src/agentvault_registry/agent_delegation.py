@@ -444,6 +444,12 @@ def circuit_breaker_enabled() -> bool:
     return os.getenv("CAPABILITY_CIRCUIT_BREAKER_ENABLED", "false").strip().lower() == "true"
 
 
+def was_given(cap: dict, permission: str) -> bool:
+    """90-SM: whether the permit's own text names this right. What is LEFT of it can be less (its issuer was cut back since):
+    such a call is refused but is no misuse, and the permit and those below it live."""
+    return permission in set((cap.get("caveats") or {}).get("permissions") or [])
+
+
 async def note_capability_misuse(
     db: AsyncSession, token_id: int, reason: str, actor_did: Optional[str] = None
 ) -> bool:

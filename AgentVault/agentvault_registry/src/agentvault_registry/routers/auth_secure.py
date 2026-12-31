@@ -3,6 +3,7 @@ Authentication and authorization router for TheProtocol Registry
 Implements secure authentication with JWT tokens and recovery keys
 """
 
+import asyncio
 import logging
 import os
 import secrets
@@ -19,7 +20,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import RedirectResponse, JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -511,6 +512,13 @@ async def register_developer(
 # Import the extended token schema for 2FA support
 from agentvault_registry.schemas_2fa import TokenWithTwoFactor
 
+TOO_MANY_QUESTIONS = ("Too many sign-in questions. Wait an hour, or sign in with your password and code. "
+                      "If these questions were not yours, set a new password.")
+ASKED_A_MOMENT_AGO = ("Your phone was asked about another sign-in less than a minute ago. If that was not you, refuse it there. "
+                      "Try again in a minute.")
+# why the phone is not asked (push_login's `limited`) -> what the person reads
+PHONE_NOT_ASKED = {"hour": TOO_MANY_QUESTIONS, "minute": ASKED_A_MOMENT_AGO}
+
 @router.post("/login", response_model=TokenWithTwoFactor, summary="Developer Login")
 @limiter.limit("10/minute")
 async def login_for_access_token(
@@ -656,6 +664,7 @@ async def login_for_access_token(
     # approval as a SEPARATE endpoint was not enough: the ordinary login path still minted a
     # token, so enabling the feature changed nothing and a password alone still got you in
     # (Commander-found). The gate has to live HERE, on the path everybody actually uses.
+    push_limited = None
     if getattr(developer, "push_login_enabled", False):
         # NON-INTERACTIVE CALLERS ARE REFUSED, NOT QUEUED. Our web app always sends this header
         # (0 or 1); scripts never do. Raising an approval for them was actively harmful: this
@@ -681,7 +690,11 @@ async def login_for_access_token(
         except Exception:
             logger.warning("[PUSHLOGIN] approval creation failed for dev=%s", developer.id, exc_info=True)
             approval = None
-        if approval:
+        # 90-SM: the phone is not asked (the hour's limit is spent, or it was asked about somebody else a moment ago). An
+        # account with a code goes on to the code step; without one it gets the same answer as always, told to wait. Nobody
+        # goes on to the password alone.
+        push_limited = (approval or {}).get("limited")
+        if approval and not (push_limited and developer.two_fa_enabled):
             return TokenWithTwoFactor(
                 access_token="",                      # nothing is issued until the phone approves
                 token_type="bearer",
@@ -689,7 +702,8 @@ async def login_for_access_token(
                 approval_id=approval["approval_id"],
                 approval_expires_in=approval["expires_in"],
                 developer_id=developer.id,
-                message="Approve this sign-in on your phone",
+                push_limited=push_limited,
+                message=PHONE_NOT_ASKED.get(push_limited, "Approve this sign-in on your phone"),
             )
         # No usable device (revoked/unenrolled since opting in) → fall through to the normal
         # factors rather than locking the account out of its own front door.
@@ -701,7 +715,7 @@ async def login_for_access_token(
             from agentvault_registry.services import TwoFactorAuthService
             
             # Generate partial token for 2FA flow
-            partial_token = TwoFactorAuthService.generate_partial_token(developer.id)
+            partial_token = TwoFactorAuthService.generate_partial_token(developer.id, token_version=developer.token_version or 0)
             
             logger.info(f"2FA required for developer ID: {developer.id}")
             
@@ -712,9 +726,13 @@ async def login_for_access_token(
                 requires_2fa=True,
                 partial_token=partial_token,
                 developer_id=developer.id,
-                message="2FA verification required"
+                push_limited=push_limited,
+                message=PHONE_NOT_ASKED.get(push_limited, "2FA verification required")
             )
         except (ImportError, RuntimeError) as e:
+            if push_limited:                  # the phone was to be asked: without the code there is no second factor at all
+                raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                                    detail="The second factor cannot be asked right now. Sign in again later.")
             # If 2FA module not available, log warning and proceed with normal login
             logger.warning(f"2FA is enabled for developer {developer.id} but module not available: {e}")
             # Fall through to normal login
@@ -813,7 +831,7 @@ async def logout(
 
 @router.post(
     "/change-password",
-    response_model=Dict[str, str],
+    response_model=schemas.PasswordChanged,
     summary="Change Password",
     responses={
         status.HTTP_200_OK: {"description": "Password changed successfully."},
@@ -823,6 +841,8 @@ async def logout(
 async def change_password(
     current_password: str = Body(...),
     new_password: str = Body(...),
+    recovery_keys: bool = Body(True, description="False for a program that changes its password: it is given no new recovery keys. "
+                                                 "The earlier ones end either way."),
     current_developer: Developer = Depends(security.get_current_developer),
     db: AsyncSession = Depends(get_db)
 ):
@@ -831,15 +851,15 @@ async def change_password(
 
     Requires the current password for verification. On success, clears the
     ``must_change_password`` flag so operator-seeded accounts can proceed
-    to admin operations.
+    to admin operations, ends every session and every earlier recovery key, and
+    answers three new recovery keys (none with ``recovery_keys: false``).
     """
     # Verify current password
-    if not security.verify_password(current_password, current_developer.hashed_password):
-        logger.warning(f"Password change failed: incorrect current password for developer {current_developer.id}")
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Current password is incorrect."
-        )
+    developer_id, checked = current_developer.id, current_developer.hashed_password    # read now: a rollback expires the row
+    WRONG = HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect.")
+    if not security.verify_password(current_password, checked):
+        logger.warning(f"Password change failed: incorrect current password for developer {developer_id}")
+        raise WRONG
 
     # Validate new password strength
     from agentvault_registry.security_utils import validate_password_strength
@@ -850,25 +870,27 @@ async def change_password(
             detail=f"Password validation failed: {error_msg}"
         )
 
-    # Update password and clear must_change_password flag
-    current_developer.hashed_password = security.hash_password(new_password)
-    current_developer.must_change_password = False
-    current_developer.updated_at = datetime.now(timezone.utc)
-    # AL-2 (2026-07-24): changing the password logs out every existing session —
-    # the headline RA5 fix. Bumping token_version invalidates all live tokens
-    # (a stolen token can no longer outlive the password change).
-    current_developer.token_version = (current_developer.token_version or 0) + 1
-
+    # 90-KY: the password, the new recovery keys and the end of every session (AL-2) go in one statement, which asks once
+    # more for the password that was checked
+    hashed = security.hash_password(new_password)
+    keys, stored = await asyncio.to_thread(security.new_recovery_keys) if recovery_keys else ([], None)
     try:
-        db.add(current_developer)
+        if not await developer_crud.set_new_password(db, developer_id, models.Developer.hashed_password == checked,
+                                                     hashed_password=hashed, hashed_recovery_key=stored):
+            await db.rollback()
+            raise WRONG
         await db.commit()
-        logger.info(f"Password changed for developer {current_developer.id}")
+        from agentvault_registry.routers.push_login import forget_pushes        # 90-SM
+        await forget_pushes(developer_id)
+        logger.info(f"Password changed for developer {developer_id}")
         from agentvault_registry.services import security_notices   # V0652 (af)
-        security_notices.tell_password_changed(current_developer.id, "from your account's settings")
-        return {"status": "password_changed"}
+        security_notices.tell_password_changed(developer_id, "from your account's settings")
+        return {"status": "password_changed", "recovery_keys": keys}
+    except HTTPException:
+        raise
     except Exception:
         await db.rollback()
-        logger.exception(f"DB error during password change for developer {current_developer.id}")
+        logger.exception(f"DB error during password change for developer {developer_id}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to update password."
@@ -1018,7 +1040,7 @@ async def forgot_password(
 
 @router.post(
     "/reset-password",
-    response_model=Dict[str, str],
+    response_model=schemas.PasswordSet,
     summary="Reset Password via Email Token",
     responses={
         status.HTTP_400_BAD_REQUEST: {"description": "Token invalid, expired, or password too weak."},
@@ -1033,7 +1055,7 @@ async def reset_password_via_email(
 ):
     """
     Validates the email reset token and sets a new password.
-    Clears the token after a successful reset.
+    Clears the token after a successful reset. The earlier recovery keys end and three new ones are answered, once.
     """
     # §FESUITE (V0594): a used link is refused like an unknown one (the token is cleared on use, so the two cannot be told
     # apart), and the sentence a person reads said "invalid" of the link they had just used; it names both and the remedy
@@ -1061,30 +1083,30 @@ async def reset_password_via_email(
             detail=f"Password validation failed: {error_msg}"
         )
 
-    developer.hashed_password = security.hash_password(new_password)
-    # The password is now the person's own, chosen through a link mailed to the account's address, so the issued one
-    # it replaces is gone and so is the reason for must_change_password (§HELLOFRAME 2026-09-19). The frame request
-    # intake and the fiat onramp create magic-link accounts with the flag set beside a random password nobody ever
-    # sees; leaving it set told every such applicant their password "was seen by someone else" and made them change it
-    # a second time. change-password clears it the same way.
-    developer.must_change_password = False
-    developer.updated_at = datetime.now(timezone.utc)
-    # AL-2: password reset revokes all live sessions (see change-password).
-    developer.token_version = (developer.token_version or 0) + 1
-    # Clear token immediately
-    developer.password_reset_token = None
-    developer.password_reset_token_expires = None
-
+    developer_id, link = developer.id, developer.password_reset_token
+    hashed = security.hash_password(new_password)
+    keys, stored = await asyncio.to_thread(security.new_recovery_keys)   # 90-KY: the earlier ones end
     try:
-        db.add(developer)
+        # in one statement, which asks once more for the link: it sets one password. The password is now the person's own,
+        # chosen through a link mailed to the account's address, so the issued one it replaces is gone and so is the reason
+        # for must_change_password (§HELLOFRAME 2026-09-19: the frame request intake and the fiat onramp create magic-link
+        # accounts with the flag set beside a random password nobody ever sees). AL-2: every session ends
+        if not await developer_crud.set_new_password(db, developer_id, models.Developer.password_reset_token == link,
+                                                     hashed_password=hashed, hashed_recovery_key=stored):
+            await db.rollback()
+            raise INVALID
         await db.commit()
-        logger.info(f"Password reset via email token for developer {developer.id}")
+        from agentvault_registry.routers.push_login import forget_pushes        # 90-SM
+        await forget_pushes(developer_id)
+        logger.info(f"Password reset via email token for developer {developer_id}")
         from agentvault_registry.services import security_notices   # V0652 (af)
-        security_notices.tell_password_changed(developer.id, "with a reset link sent to your email")
-        return {"message": "Password updated successfully. Please log in with your new password."}
+        security_notices.tell_password_changed(developer_id, "with a reset link sent to your email")
+        return {"message": "Password updated successfully. Please log in with your new password.", "recovery_keys": keys}
+    except HTTPException:
+        raise
     except Exception:
         await db.rollback()
-        logger.exception(f"DB error during email password reset for developer {developer.id}")
+        logger.exception(f"DB error during email password reset for developer {developer_id}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to update password."
@@ -1128,8 +1150,17 @@ async def recover_account_with_key(
 
     # §FESUITE: each key works once, the moment it verifies; the person's other keys stay valid (set-new-password used
     # to clear the whole column, so the spare keys a person had written down stopped working with the first)
-    developer.hashed_recovery_key = security.burn_recovery_key(developer.hashed_recovery_key, used)
-    db.add(developer)
+    # V0691 90-KY: in one statement, only where the column still holds what was read, so keys that ended meanwhile cannot
+    # come back and one key makes one short token
+    held, developer_id, number = developer.hashed_recovery_key, developer.id, int(developer.token_version or 0)
+    used_up = await db.execute(update(models.Developer)
+                               .where(models.Developer.id == developer_id, models.Developer.hashed_recovery_key == held)
+                               .values(hashed_recovery_key=security.burn_recovery_key(held, used))
+                               .execution_options(synchronize_session=False))
+    if used_up.rowcount != 1:
+        await db.rollback()
+        logger.warning(f"Recovery failed: the keys of developer {developer_id} changed meanwhile.")
+        raise error_exception
     await db.commit()
 
     # Recovery key is valid, issue temporary password-set token
@@ -1137,16 +1168,16 @@ async def recover_account_with_key(
     temp_token = security.create_access_token(
         # `tv`: the version the token is good for; set-new-password moves it, so the token sets a password once (it
         # could be replayed for its whole five minutes, found 2026-10-24 by the MCP tester's recovery chain)
-        data={"sub": str(developer.id), "purpose": "password-set", "tv": int(developer.token_version or 0)},
+        data={"sub": str(developer_id), "purpose": "password-set", "tv": number},
         expires_delta=temp_token_expires
     )
     
-    logger.info(f"Recovery key verified for developer {developer.id}. Temporary token issued.")
+    logger.info(f"Recovery key verified for developer {developer_id}. Temporary token issued.")
     
     return schemas.Token(access_token=temp_token, token_type="bearer")
 
 
-@router.post("/set-new-password", summary="Set New Password After Recovery", response_model=Dict[str, str])
+@router.post("/set-new-password", summary="Set New Password After Recovery", response_model=schemas.PasswordSet)
 async def set_new_password_after_recovery(
     set_in: schemas.PasswordSetNew = Body(...),
     db: AsyncSession = Depends(get_db),
@@ -1154,7 +1185,7 @@ async def set_new_password_after_recovery(
 ):
     """
     Sets a new password using the temporary token obtained via recovery key flow.
-    Validates password strength and invalidates the used recovery key.
+    Validates password strength; the earlier recovery keys end and three new ones are answered, once.
     """
     developer_id, token_version = claims
     logger.info(f"Setting new password for developer ID: {developer_id} after recovery.")
@@ -1164,11 +1195,12 @@ async def set_new_password_after_recovery(
         logger.error(f"Developer {developer_id} not found after token verification.")
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Developer not found.")
     # the token is good for the version it was issued at: a password set (this route, a reset, a logout) moves it
+    SPENT = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                          detail="Invalid or expired password recovery token",
+                          headers={"WWW-Authenticate": "Bearer error=\"invalid_token\""})
     if token_version is None or token_version != int(developer.token_version or 0):
         logger.warning(f"Password-set token for developer {developer_id} is spent or predates its version.")
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
-                            detail="Invalid or expired password recovery token",
-                            headers={"WWW-Authenticate": "Bearer error=\"invalid_token\""})
+        raise SPENT
 
     # Validate new password strength
     new_password = set_in.new_password.get_secret_value()
@@ -1180,23 +1212,26 @@ async def set_new_password_after_recovery(
             detail=f"Password validation failed: {error_msg}"
         )
 
-    # Update password and invalidate recovery key
     new_hashed_password = security.hash_password(new_password)
-    developer.hashed_password = new_hashed_password
-    developer.must_change_password = False  # the person's own password now (see reset_password_via_email)
-    # The recovery key was burned when it verified (recover-account); the person's other keys stay valid.
-    developer.updated_at = datetime.now(timezone.utc)
-    # AL-2: recovery-based password set revokes all live sessions.
-    developer.token_version = (developer.token_version or 0) + 1
-
+    keys, stored = await asyncio.to_thread(security.new_recovery_keys)   # 90-KY: the earlier ones end
     try:
-        db.add(developer)
+        # in one statement, which asks once more for the number in the short token: it sets one password (AL-2: every session
+        # ends)
+        number = func.coalesce(models.Developer.token_version, 0)
+        if not await developer_crud.set_new_password(db, developer_id, number == token_version,
+                                                     hashed_password=new_hashed_password, hashed_recovery_key=stored):
+            await db.rollback()
+            raise SPENT
         await db.commit()
         logger.info(f"Password updated and recovery key invalidated for developer {developer_id}.")
+        from agentvault_registry.routers.push_login import forget_pushes        # 90-SM
+        await forget_pushes(developer_id)
         from agentvault_registry.services import security_notices   # V0652 (af)
         security_notices.tell_password_changed(developer_id, "with one of your recovery keys")
-        return {"message": "Password updated successfully. Please login with your new password."}
-    except Exception as e:
+        return {"message": "Password updated successfully. Please login with your new password.", "recovery_keys": keys}
+    except HTTPException:
+        raise
+    except Exception:
         await db.rollback()
         logger.exception(f"Database error setting new password for developer {developer_id}")
         raise HTTPException(
@@ -1417,7 +1452,8 @@ async def create_api_key(
     """
     Generate a new API key for programmatic access. The plain key (`avreg_...`) is returned once and cannot be
     retrieved again; it is stored hashed. The body is either a bare JSON string (the key name) or {key_name,
-    scopes?, expires_in_days?}: scopes default to ["*"] (full developer authority), and the key expires after
+    scopes?, expires_in_days?}: scopes default to ["*"] (full developer authority) and are taken from the list `*`,
+    `mcp:tools`, `mcp:admin`, `pocket:device`, `keys:manage` (any other is refused, 422, and so is an empty list), and the key expires after
     `API_KEY_DEFAULT_TTL_DAYS` days (365 by default) unless expires_in_days says otherwise (0: never). The answer
     includes `expires_at`. An API key that creates a key needs the `keys:manage` scope and cannot give the new key a
     scope it does not hold itself.
@@ -1447,6 +1483,10 @@ async def create_api_key(
         key_name = payload.key_name
         scopes = payload.scopes
         expires_in_days = payload.expires_in_days
+    # 90-SM3: the scopes of a key are a list (security.KEY_SCOPES); a made-up one is refused and the known ones named
+    unknown_scopes = security.key_scopes_refusal(scopes)
+    if unknown_scopes:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=unknown_scopes)
 
     if security.session_from_api_key():          # it carries none of its key's scopes, so it makes no key at all
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=security.KEY_MADE_SESSION_MINTS_NOTHING)

@@ -509,7 +509,19 @@ async def _invites(ctx: Ctx) -> int:
     return await ctx.count("SELECT count(*) FROM invite_codes")
 
 
-c_invites = _capped_list("invite_codes", 100, "no invite code here")          # the tool's page is 100 rows
+def c_invites(a: dict, before: int, after: int) -> Optional[str]:
+    """90-SM C4: the tool answers one page, its size as `count`, where it starts as `offset` and `more` when another page
+    may follow (a full page), and no total. Its first page of at most 100 rows against the rows in the database."""
+    if a["count"] != len(a["invite_codes"]):
+        return f"count reads {a['count']} and {len(a['invite_codes'])} invite_codes are listed"
+    if a["offset"] != 0:
+        return f"the first page reads offset {a['offset']!r}"
+    fault = count_problem("count", a["count"], before, after, cap=100)
+    if fault is None and a["more"] is not (a["count"] >= 100):
+        return f"more reads {a['more']!r} on a page of {a['count']} rows of at most 100"
+    if fault is None and not a["invite_codes"]:
+        return Idle("no invite code here")
+    return fault
 
 
 async def _report_rows(ctx: Ctx) -> int:
@@ -629,7 +641,7 @@ EVENTS: Tuple[Read, ...] = (
     Read("supportListTickets", {"tickets": list, "total": int},
          "the ticket rows in the database", c_tickets, second=_tickets,
          args=lambda before: {"status": "all"}, sweep_args={"status": "all"}, personal=True),
-    Read("getInviteCodes", {"invite_codes": list, "total": int},
+    Read("getInviteCodes", {"invite_codes": list, "count": int, "offset": int, "more": bool},
          "the invite rows in the database", c_invites, second=_invites, personal=True),
     Read("listAdminBundlesReports", {"reports": list, "summary.total": int, "limit": int},
          "the report rows in the database", c_reports, second=_reports, subject=_a_report, personal=True),

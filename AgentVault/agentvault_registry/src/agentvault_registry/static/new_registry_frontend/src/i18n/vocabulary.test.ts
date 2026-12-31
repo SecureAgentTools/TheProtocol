@@ -165,7 +165,6 @@ export function countWords(text: string): number {
 const SOURCE_CEILING: Record<string, number> = {
   'components/AgentDetailModal.vue': 2,
   'components/GalacticMapCanvas.vue': 1,
-  'components/bridge/BridgeAttention.vue': 1,
   'components/cockpit/PaneChannels.vue': 1,
   'components/command/BalanceReconcileModal.vue': 1,
   'components/command/FleetOverview.vue': 1,

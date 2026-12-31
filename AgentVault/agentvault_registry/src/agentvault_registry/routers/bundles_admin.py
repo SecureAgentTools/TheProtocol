@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import security
 from agentvault_registry.database import get_db
 from agentvault_registry.models import Developer
+from agentvault_registry.routers.bundles import row_of
 from agentvault_registry.services.admin_audit import log_admin_action
 
 logger = logging.getLogger(__name__)
@@ -132,6 +133,7 @@ async def hide_bundle(
 ) -> dict:
     """Soft-hide a bundle: excluded from list endpoints + marketplace, still
     resolvable by direct link. Reversible via /unhide."""
+    bundle_id = await row_of(db, bundle_id)
     row = (await db.execute(text("""
         SELECT name, is_hidden FROM agent_bundles WHERE id = CAST(:id AS UUID)
     """), {"id": bundle_id})).first()
@@ -171,6 +173,7 @@ async def unhide_bundle(
     current_admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    bundle_id = await row_of(db, bundle_id)
     row = (await db.execute(text("""
         SELECT name, is_hidden FROM agent_bundles WHERE id = CAST(:id AS UUID)
     """), {"id": bundle_id})).first()

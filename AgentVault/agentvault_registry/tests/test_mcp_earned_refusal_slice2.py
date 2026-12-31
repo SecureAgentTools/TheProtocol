@@ -25,6 +25,8 @@ from agentvault_registry.api_tests.contracts import mcp_switches as M
 from agentvault_registry.services import acceptance as acc
 
 DEV = "dev-jwt"
+OTHER_DEV, OTHER_AGENT = "dev:workflow-other", "jwt:other"   # 91-MT: the Throwaways double's second developer and its agent
+WHO_KIND = {S.START: "start", S.AGAIN: "again", S.SKIP: "skip", S.CANCEL: "cancel"}
 FEE_BPS = 250
 NO_WF = "wf_000000000000000000000000"
 NO_ORDER = "gwo_000000000000000000000000"
@@ -90,8 +92,9 @@ class _World:
     """A sandbox registry with the Guild, workflows and agreed tests, keeping every unit it moves."""
 
     def __init__(self, env: Optional[str] = "sandbox", guild: bool = True, mode: str = "on",
-                 kinds: Tuple[str, ...] = ("schema", "hash_match", "attested", "ci"), **defects: bool):
+                 kinds: Tuple[str, ...] = ("schema", "hash_match", "attested", "ci"), lie: str = "", **defects: bool):
         self.env, self.guild, self.mode, self.kinds, self.d = env, guild, mode, kinds, defects
+        self.lie = lie   # 91-MT: how the owner's door is wrong for another developer's agent (<act>_<how>)
         self.calls: List[Tuple[str, Dict[str, Any]]] = []
         self.bal: Dict[str, Decimal] = {}
         self.treasury, self.escrow, self.fees = Decimal("1000"), Decimal(0), Decimal(0)
@@ -215,7 +218,8 @@ class _World:
     async def rpc(self, tool: str, args: dict, jwt: str = "", timeout: int = 20):
         self.calls.append((tool, copy.deepcopy(args)))
         self.problems.extend(_schema_problems(tool, args, self.pub, True))
-        assert jwt == DEV, "every call rides the run's developer token on the bridge"
+        assert jwt == DEV or (jwt == OTHER_DEV and args.get("agent_jwt") == OTHER_AGENT), \
+            "every call rides the run's developer token on the bridge (the other developer's only with its own agent)"
         if tool == "theprotocol_getPublicRegistryConfig":
             cfg: Dict[str, Any] = {"guild_enabled": self.guild, "guild_acceptance_mode": self.mode,
                                    "guild_acceptance_kinds": list(self.kinds) if self.mode != "off" else []}
@@ -244,8 +248,10 @@ class _World:
                                         "attempt": 1, "skipped": None, "receipt": None} for s in args["steps"]]}
             return _yes(self._view(wid), "201")
         w = self.wfs.get(args["workflow_id"])
-        if w is None or w["owner"] != who:
+        if w is None:
             return _no("404", "Workflow not found")
+        if w["owner"] != who:
+            return self._not_its_owner(tool, args, w)
         if tool == S.GET:
             v = self._view(args["workflow_id"])
             if self.d.get("get_other"):
@@ -279,6 +285,19 @@ class _World:
         if not self.d.get("skip_no_receipt"):
             s["receipt"] = "receipt-" + s["key"]
         return _yes({**self._advance(args["workflow_id"]), "acted": {"step": s["key"], "act": "skip"}})
+
+    def _not_its_owner(self, tool: str, args: Dict[str, Any], w: Dict[str, Any]):
+        """services/workflows._owned: 403 for an agent not the owner; a lie acts as the owner would, or refuses otherwise."""
+        kind = WHO_KIND.get(tool, "")
+        how = self.lie[len(kind) + 1:] if kind and self.lie.startswith(kind + "_") else ""
+        if how == "for_state":
+            return _no("409", S.NOT_ITS_OWNER)
+        if how == "other_words":
+            return _no("403", "Forbidden")
+        if how not in ("by_other", "refused_but_done"):
+            return _no("403", S.NOT_ITS_OWNER)
+        done = self._workflow(tool, {**args, "agent_jwt": "jwt:" + w["owner"].split(":", 1)[1]})
+        return done if how == "by_other" else _no("403", S.NOT_ITS_OWNER)
 
     def _guild(self, tool: str, args: Dict[str, Any]):
         if tool == "theprotocol_guildGetOrder":
@@ -564,7 +583,9 @@ def test_a_target_that_does_not_state_sandbox_writes_nothing(env):
 def test_the_guild_off_writes_nothing_and_says_so():
     w = _World(guild=False)
     out = _run(S.lifecycle_earn_agent_workflows, w)
-    assert set(out) == set(WF) and all("guild_enabled false" in out[t]["skip_reason"] for t in WF)
+    who = {f"refusal: {t.replace('theprotocol_', '')} {S.BY_OTHER_AGENT}" for t in S.WF_WHO}   # 91-MT: they stand, said
+    assert set(out) == set(WF) | who and all("guild_enabled false" in out[t]["skip_reason"] for t in (*WF, *who))
+    assert all("NOT MEASURED: NOT MEASURED" not in out[t]["skip_reason"] for t in who)
     assert [t for t, _a in w.calls] == ["theprotocol_getPublicRegistryConfig"]
 
 
@@ -835,4 +856,52 @@ def test_an_agreement_the_route_refuses_is_not_measured_and_the_order_still_canc
     out = _run(S.lifecycle_earn_quantum_acceptance, w)
     assert "no quantum test could be agreed" in out[S.QUANTUM_READ]["skip_reason"]
     assert [o["status"] for o in w.orders.values()] == ["cancelled"] and _healthy(out, S.QUANTUM_CLOSED_ROW)
+
+
+
+# ── 91-MT: another developer's agent acts on the owner's workflow ───────────────────────────────
+
+def _who(out: Dict[str, dict], tool: str) -> dict:
+    return _refusal(out, tool, S.BY_OTHER_AGENT)
+
+
+def test_another_developers_agent_is_refused_each_act_on_the_owners_workflow_and_it_reads_as_before():
+    w = _World()
+    out = _run(S.lifecycle_earn_agent_workflows, w)
+    for tool in S.WF_WHO:
+        row = _who(out, tool)
+        assert row.get("healthy") is True and not row.get("skip_reason") and row.get("contract_tier") == "2", (tool, row)
+        assert _healthy(out, tool), (tool, out.get(tool))
+    asked = [(t, a.get("step_key")) for t, a in w.calls if a.get("agent_jwt") == OTHER_AGENT]
+    assert asked == [(S.START, None), (S.AGAIN, "a"), (S.SKIP, "a"), (S.CANCEL, None)], asked
+    assert [o["status"] for o in w.orders.values()] == ["cancelled"] * 3
+
+
+WHO_LIES = [(f"{k}_{how}", t, said) for t, k in WHO_KIND.items()
+            for how, said in (("by_other", "expected"), ("refused_but_done", "BUG-FIND"), ("for_state", "not one of"),
+                              ("other_words", "does not say"))]
+
+
+@pytest.mark.parametrize("lie, tool, said", WHO_LIES, ids=[x[0] for x in WHO_LIES])
+def test_each_way_of_being_wrong_at_the_owners_door_turns_its_own_row_red(lie, tool, said):
+    w = _World(lie=lie)
+    out = _run(S.lifecycle_earn_agent_workflows, w)
+    row = _who(out, tool)
+    assert row.get("healthy") is False and said in str(row.get("fail_reason")), (lie, row)
+    if lie.endswith(("_by_other", "_refused_but_done")):
+        assert "not reached" in str((out.get(tool) or {}).get("skip_reason")), out.get(tool)
+        assert all(o["status"] == "cancelled" for o in w.orders.values()), w.orders
+    for t in S.WF_WHO:
+        assert t == tool or _who(out, t), (lie, t)
+
+
+def test_without_a_second_developer_the_four_rows_are_not_measured_and_the_owners_chain_runs(monkeypatch):
+    class _NoOther(_Throwaways):
+        async def developer(self, role: str, verify: bool = True):
+            return {"why": "no developer could be made"} if role == "workflow-other" else await super().developer(role, verify)
+    monkeypatch.setattr(S.ef, "Throwaways", _NoOther)
+    out = _run(S.lifecycle_earn_agent_workflows, _World())
+    for tool in S.WF_WHO:
+        assert "no developer could be made" in str(_who(out, tool).get("skip_reason")), tool
+        assert _healthy(out, tool), tool
 

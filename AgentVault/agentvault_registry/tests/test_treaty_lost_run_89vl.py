@@ -931,12 +931,13 @@ async def test_a_held_deal_that_also_paid_twice_stays_red():
     assert row.outcome == rp.FAILED and "one press moves it by" in row.got, (row.outcome, row.got, row.reason)
 
 
-KNOWN = tuple(c for c in DEALS if c.known)
+# the three parked payments that carried the mark until 91-SR: the mechanism of a known picture is held on them
+_PARKED = tuple(f"{way}/every_answer_lost" for way in ("contract_milestone", "order_payout", "smart_send"))
+KNOWN = tuple(replace(c, known="90-HS") for c in DEALS if c.id in _PARKED)
 
 
-def test_the_known_marks_are_on_the_three_parked_payments_of_the_siblings_and_nowhere_else():
-    assert [(c.id, c.known) for c in R.CASES if c.known] == [
-        (f"{way}/every_answer_lost", "90-HS") for way in ("contract_milestone", "order_payout", "smart_send")]
+def test_no_case_carries_a_known_mark():
+    assert [c.id for c in R.CASES if c.known] == [] and [c.id for c in KNOWN] == list(_PARKED)
     assert [c.id for c in R.CASES if c.warns] == ["smart_send/one_answer_lost", "smart_send/every_answer_lost"]
 
 
@@ -946,6 +947,13 @@ async def test_paid_once_and_called_parked_is_known_and_never_counted_as_passed(
     row = rows[f"lost/{case.id}"]
     assert row.outcome == rp.NOT_MEASURED and "known, closed by 90-HS" in row.reason, (row.outcome, row.got, row.reason)
     assert "FxRouteRefunded" in row.got
+
+
+@pytest.mark.parametrize("name", ["FxRouteDeadLettered", "FxRouteRefunded"])
+def test_the_parking_counts_under_both_its_names(name):
+    one, did = R.Change(), R.Change(payer_events=Counter({name: 1}))
+    assert R._known_picture(one, did, ["the payer's store got one more event"])
+    assert not R._known_picture(one, one, [])
 
 
 @pytest.mark.parametrize("case", KNOWN, ids=lambda c: c.id)
@@ -1333,3 +1341,160 @@ def test_a_lane_that_ended_by_itself_is_named_gone_not_a_docker_error():
     with pytest.raises(RuntimeError, match="is gone: it puts the socket back by itself after 60 s"):
         lane._ask("GET", "/status")
     assert not any(c[0] == "exec" for c in calls)
+
+
+# ── 90-MU point 6: a send an administrator has given back (lost_run._given_back) ─────────────────────────────────────
+
+GIVEN = tuple(c for c in R.CASES if c.way == "send_given_back")
+GIVEN_ALL = next(c for c in GIVEN if c.lost == R.ALL)
+GIVEN_ONE = next(c for c in GIVEN if c.lost == 1)
+
+
+class GivenLane(Lane):
+    async def arm(self, method, path, times, header, before=False):
+        await super().arm(method, path, times, header)
+        self.before = before
+
+
+class GivenSide(Side):
+    """A send between two ledgers of one unit, in two phases: the coordinator tries the commit three times within the press. All
+    three lost: the payer is debited, the payee never credited, and the answer names the transfer id (routers/teg_integration).
+    The administrator's give-back asks the paid ledger, which says "never" for what it did not credit."""
+
+    async def rest(self, method, path, *, body=None, params=None, jwt=None, headers=None):
+        w = self.world
+        if method == "POST" and path.startswith("/api/v1/teg/open-transfers/") and path.endswith("/return"):
+            return w.give_back(path.split("/")[5], body)
+        if (method, path) != ("POST", "/api/v1/teg/cross-registry-transfer"):
+            return await super().rest(method, path, body=body, params=params, jwt=jwt, headers=headers)
+        lane = w.lane_of.get(self._paid_side().lower())
+        dropped, asks = 0, 1 if w.fault == "the_coordinator_does_not_ask_again" else 3
+        for _ in range(asks):
+            if lane is not None and lane.takes(w.leg):
+                dropped += 1
+                continue
+            break
+        payer, payee, amount = jwt[len("jwt-"):], body["receiver_did"], Decimal(body["amount"])
+        w.n += 1
+        tid = f"0f9a7c11-{w.n:04d}-given"
+        if dropped == asks:
+            w.accounts[payer]["liquid_balance"] -= amount
+            w.open[tid] = {"payer": payer, "payee": payee, "amount": amount}
+            said = (f"Cross-registry transfer outcome_unknown: the ledger could not say whether it went through "
+                    f"(transfer_id={'' if w.fault == 'no_transfer_id' else tid}). Do not send it again another way.")
+            return Answer(503, said)
+        w.accounts[payer]["liquid_balance"] -= amount
+        w.accounts[payee]["liquid_balance"] += amount
+        w.stores[payer].append("CrossRegistryTransferSent")
+        w.stores[payee].append("CrossRegistryTransferReceived")
+        w.credited[tid] = {"payer": payer, "amount": amount}
+        return Answer(200, "completed", {"transfer_id": tid, "status": "completed"})
+
+
+class GivenWorld(World):
+    def __init__(self, fault=""):
+        super().__init__(fault)
+        self.a, self.b = GivenSide(self, "A"), GivenSide(self, "B")
+        self.open, self.credited, self.ended, self.presses = {}, {}, {}, []
+
+    def give_back(self, tid, body):
+        self.presses.append(tid)
+        assert len((body or {}).get("reason", "")) >= 3, "the route asks why"
+        if self.fault == "no_treasury_flag":
+            return Answer(403, "admin_treasury required")
+        if tid in self.credited:
+            if self.fault == "takes_back_an_arrived_send":
+                c = self.credited[tid]
+                self.accounts[c["payer"]]["liquid_balance"] += c["amount"]
+                return Answer(200, "returned", {"transfer_id": tid, "outcome": "returned"})
+            return Answer(200, "arrived", {"transfer_id": tid, "outcome": "arrived"})     # the ledger: how it ended
+        if tid in self.ended:
+            if self.fault == "gives_back_twice":
+                o = self.ended[tid]
+                self.accounts[o["payer"]]["liquid_balance"] += o["amount"]
+            return Answer(200, "returned", {"transfer_id": tid, "outcome": "returned"})
+        if self.fault == "answers_not_open":
+            return Answer(409, "not_open: not a send this ledger debited and the other network has not confirmed")
+        o = self.open.pop(tid)
+        if self.fault == "the_paid_ledger_had_credited_it":
+            self.accounts[o["payee"]]["liquid_balance"] += o["amount"]
+            self.stores[o["payer"]].append("CrossRegistryTransferSent")
+            self.stores[o["payee"]].append("CrossRegistryTransferReceived")
+            self.credited[tid] = o
+            return Answer(200, "arrived", {"transfer_id": tid, "outcome": "arrived"})
+        if self.fault != "gives_back_nothing":
+            self.accounts[o["payer"]]["liquid_balance"] += o["amount"]
+        if self.fault == "the_commit_comes_after":           # the paid ledger takes a late commit although it said "never"
+            self.accounts[o["payee"]]["liquid_balance"] += o["amount"]
+        self.ended[tid] = o
+        return Answer(200, "returned", {"transfer_id": tid, "outcome": "returned"})
+
+
+async def _given(fault="", cases=GIVEN):
+    world = GivenWorld(fault)
+    world.leg = "/api/v1/cross-teg/commit/0f9a7c11-2222"
+    world.lane_of = {"a": GivenLane(), "b": GivenLane()}
+
+    async def bond(side, did):
+        world.bonded.add(did)
+    rows = await R.run_cases(world.a, world.b, lambda side: world.lane_of[side], cases, sleep=world.sleep, bond=bond,
+                             clock=lambda: world.clock)
+    return world, {v.id: v for v in rows}
+
+
+async def test_90mu6_an_unconfirmed_send_is_given_back_once_and_one_that_arrived_is_not_taken_back():
+    world, rows = await _given()
+    every, one = rows[f"lost/{GIVEN_ALL.id}"], rows[f"lost/{GIVEN_ONE.id}"]
+    assert every.outcome == rp.PASSED and "press answered returned" in every.got, (every.got, every.reason)
+    assert one.outcome == rp.PASSED and "press answered arrived" in one.got, (one.got, one.reason)
+    assert world.open == {} and len(world.ended) == 1 and world.presses.count(every.extra["transfer_id"]) == 2
+    assert world.presses.count(one.extra["transfer_id"]) == 2 and "HTTP 200" in every.got.split("again")[1]
+    assert world.lane_of["b"].before is True, "the commit REQUEST is lost: the paid ledger never gets it"
+    assert "a second press gives nothing" in every.expected
+    assert not any(r.id == "lost/send_given_back" for r in rows.values()), "a driven way is not also named as not driven"
+
+
+@pytest.mark.parametrize("fault,case,said", [
+    ("gives_back_nothing", GIVEN_ALL, "the payer's balance stands -1 from before the send"),
+    ("gives_back_twice", GIVEN_ALL, "the second press moved the payer by 1"),
+    ("the_commit_comes_after", GIVEN_ALL, "the payee's balance stands 1 from before the send"),
+    ("takes_back_an_arrived_send", GIVEN_ONE, "the payee's balance stands 1 from before the send"),
+    ("answers_not_open", GIVEN_ALL, "the payer was debited -1 and the give-back of 0f9a7c11-"),
+])
+async def test_90mu6_each_wrong_give_back_turns_its_row_red_and_says_which(fault, case, said):
+    _, rows = await _given(fault, cases=(case,))
+    row = rows[f"lost/{case.id}"]
+    assert row.outcome == rp.FAILED and said in row.got, (row.got, row.reason)
+
+
+@pytest.mark.parametrize("fault,why", [
+    ("no_transfer_id", "names no transfer id"),
+    ("no_treasury_flag", "answered HTTP 403"),
+    ("the_paid_ledger_had_credited_it", "credited it after all"),
+])
+async def test_90mu6_what_cannot_be_given_back_here_is_not_measured_and_says_why(fault, why):
+    _, rows = await _given(fault, cases=(GIVEN_ALL,))
+    row = rows[f"lost/{GIVEN_ALL.id}"]
+    assert row.outcome == rp.NOT_MEASURED and why in row.reason, (row.got, row.reason)
+
+
+async def test_90mu6_a_send_left_open_after_one_lost_commit_is_given_back_and_passes_too():
+    world, rows = await _given("the_coordinator_does_not_ask_again", cases=(GIVEN_ONE,))
+    row = rows[f"lost/{GIVEN_ONE.id}"]
+    assert row.outcome == rp.PASSED and "press answered returned" in row.got, (row.got, row.reason)
+    assert len(world.ended) == 1
+
+
+def test_90mu6_the_check_reads_each_claim():
+    def ch(payer, payee="0", locked="0"):
+        return R.Change(payer={"liquid_balance": Decimal(payer), "locked_balance": Decimal(locked)},
+                        payee={"liquid_balance": Decimal(payee)})
+    sent, zero = ch("-1"), ch("0")
+    assert R.back_problems(sent, zero, zero) == []
+    assert "did not debit the payer" in R.back_problems(zero, zero, zero)[0]
+    assert "payer's balance stands -1" in R.back_problems(sent, ch("-1"), zero)[0]
+    assert "payee's balance stands 1" in R.back_problems(sent, ch("0", "1"), zero)[0]
+    assert "locked_balance stands 1" in R.back_problems(sent, ch("0", "0", "1"), zero)[0]
+    assert "second press moved the payer by 1" in R.back_problems(sent, zero, ch("1"))[0]
+    one = ch("-1", "1")
+    assert R.back_problems(one, one, zero, one) == [], "arrived: paid once, as one press pays"

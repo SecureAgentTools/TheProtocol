@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 from agentvault_registry.config import settings
+from agentvault_registry.services import canary_secret
 from .core.sandbox_creds import SANDBOX_ADMIN_EMAIL, SANDBOX_ADMIN_PASSWORD  # §SBROTATE
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
 
@@ -327,7 +328,9 @@ async def upsert_canary_agent(session: AsyncSession, r: dict) -> int:
             prefund_amount = EXCLUDED.prefund_amount,
             notes = EXCLUDED.notes
         RETURNING id
-    """), {"did": r["agent_did"], "cid": r["client_id"], "csec": r["client_secret"],
+    """), {"did": r["agent_did"], "cid": r["client_id"],
+           # a new secret is wrapped; one read back from the row (the UPDATE above found nothing) is stored as it was
+           "csec": r["client_secret"] if r.get("_keep_existing") else canary_secret.wrapped(r["client_secret"]),
            "rid": r["registry_id"], "rurl": r["registry_url"], "frame": r["frame"],
            "pf": r["prefund"], "notes": r["name"]})
     return result.scalar_one()

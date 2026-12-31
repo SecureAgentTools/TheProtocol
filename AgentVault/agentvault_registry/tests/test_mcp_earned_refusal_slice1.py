@@ -70,12 +70,31 @@ class _World:
             self.orders["gwo_run1"] = {"id": "gwo_run1", "status": "open", "announce_conversation_id": None}
             return True, _body({"order_id": "gwo_run1", "status": "open"}), "200"
         if tool == "theprotocol_sendChatMessage":
-            assert args.get("target_agent_did") == "did:peer" and args.get("agent_jwt") == "jwt:poster"
+            assert args.get("target_agent_did") == "did:peer" and args.get("agent_jwt") in ("jwt:poster", "jwt:third")
+            if args["agent_jwt"] == "jwt:third":         # 91-MT group 2: a thread the poster is not in
+                return True, _body({"conversation_id": "conv-other-1", "created": True}), "201"
             return True, _body({"conversation_id": "conv-run-1", "created": True}), "201"
         if tool == "theprotocol_guildSetOrderRoom":
             o = self.orders.get(args["order_id"])
             if o is None:
                 return _no("404", "guildSetOrderRoom returned HTTP 404: Order not found")
+            # 91-MT group 2: the peer may not name it (403), nor the poster a thread it is not in (422 room_id)
+            who = "peer" if args["agent_jwt"] == "jwt:peer" else "thread" if args["room_id"] == "conv-other-1" else ""
+            if who:
+                def named():
+                    o["announce_conversation_id"] = args["room_id"]
+                code, words = (("403", "Only the poster can name the order's room") if who == "peer" else
+                               ("422", "room_id: the poster cannot announce in this room: you are not a participant in "
+                                       "this conversation"))
+                if self.d.get(f"room_{who}_lets_through"):
+                    named()
+                    return True, _body({"order_id": o["id"], "room_id": args["room_id"]}), "200"
+                if self.d.get(f"room_{who}_refused_but_done"):
+                    named()
+                if self.d.get(f"room_{who}_other_words"):
+                    return _no(code, f"guildSetOrderRoom returned HTTP {code}: room_id: room_id names no conversation on "
+                                     f"this registry")
+                return _no(code, f"guildSetOrderRoom returned HTTP {code}: {words}")
             if not self.d.get("room_not_kept"):
                 o["announce_conversation_id"] = args["room_id"]
             if not self.d.get("no_card"):
@@ -454,3 +473,38 @@ def test_no_trust_entry_is_added_off_a_stated_sandbox():
     out = _run(S.lifecycle_earn_oauth_trust, w)
     assert all("NOT MEASURED" in out[t]["skip_reason"] for t in (S.INTROSPECT, S.REVOKE, S.EXCHANGE))
     assert not [t for t, _ in w.calls if t == "theprotocol_adminRequest"]
+
+
+# ── 91-MT group 2: who may not name the order's room ────────────────────────────────────────────────────────────────
+
+ROOM_WHO = {f"refusal: guildSetOrderRoom {what}": what for what in S.ROOM_WHO}
+
+
+def test_91mt_honest_neither_the_peer_nor_a_thread_the_poster_is_not_in_takes_the_order():
+    w = _World()
+    out = _run(S.lifecycle_earn_guild_order_room, w)
+    for name in ROOM_WHO:
+        assert _healthy(out, name), (name, out.get(name))
+    assert _healthy(out, S.ROOM) and w.orders["gwo_run1"]["announce_conversation_id"] == "conv-run-1"
+
+
+@pytest.mark.parametrize("who, what", [("peer", S.BY_THE_PEER), ("thread", S.NOT_ITS_THREAD)])
+@pytest.mark.parametrize("lie, said, own_judged", [("lets_through", "expected 4xx, got 200", False),
+                                                   ("other_words", "does not say", True),
+                                                   ("refused_but_done", "BUG-FIND", False)])
+def test_91mt_each_way_of_being_wrong_at_the_order_room_turns_its_own_row_red(who, what, lie, said, own_judged):
+    out = _run(S.lifecycle_earn_guild_order_room, _World(**{f"room_{who}_{lie}": True}))
+    row = out[f"refusal: guildSetOrderRoom {what}"]
+    assert not row["healthy"] and said in str(row.get("fail_reason")), (lie, row)
+    other = next(n for n in ROOM_WHO if ROOM_WHO[n] != what)
+    assert _healthy(out, other), (lie, out.get(other))
+    if own_judged:
+        assert _healthy(out, S.ROOM), out.get(S.ROOM)
+    else:
+        assert "not reached" in str(out[S.ROOM].get("skip_reason")), out[S.ROOM]
+
+
+def test_91mt_off_a_stated_sandbox_the_room_rows_are_not_measured_and_say_why():
+    out = _run(S.lifecycle_earn_guild_order_room, _World(env="production"))
+    for name in ROOM_WHO:
+        assert "no order is posted off a stated sandbox" in str(out[name].get("skip_reason")), out[name]

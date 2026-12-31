@@ -18,9 +18,9 @@ SRC = (pathlib.Path(__file__).resolve().parents[1] / "src" / "agentvault_registr
 # the TEG's own list (agentvault_teg_layer_mvp .../api/v1/endpoints_governance.py); the TEG tree is not in this image
 TEG_POLICY_TYPES = {"attestation", "governance", "compliance", "economic"}
 HEX_NONCE = re.compile(r"^[a-fA-F0-9]{16,64}$")   # schemas.py `_HEX_NONCE_RE`, the frame-invitation schema
-# V0651: bridgeTransfer left with the retired token bridge: its probe and its own test went with it
-REFUSALS = ["crossTegBalanceSync", "applyReputationSignal", "submitDispute", "createTegPolicy",
-            "createFrameInvitation", "federationSlashConfirmation"]
+# V0651: bridgeTransfer left with the retired token bridge: its probe and its own test went with it. 90-TL (V0691):
+# crossTegBalanceSync and federationSlashConfirmation left the list, their probes and tests with them
+REFUSALS = ["applyReputationSignal", "submitDispute", "createTegPolicy", "createFrameInvitation"]
 
 
 def _callee(n):
@@ -57,12 +57,6 @@ def test_each_refusal_probe_expects_the_refusal(tool):
         assert kws.get("expect_status") == "'error_4xx'", (tool, kws.get("expect_status"))
 
 
-def test_the_balance_sync_probe_names_no_agent():
-    for _t, args, _k in _steps("crossTegBalanceSync"):
-        note = _lit(args["notification"])
-        assert "agent_did" not in note and "sender_did" not in note
-
-
 def test_the_dispute_probe_accuses_no_one_who_exists():
     for _t, args, _k in _steps("submitDispute"):
         assert _lit(args["defendant_did"]).startswith("did:theprotocol:phase5-")   # a literal, never a live agent
@@ -79,11 +73,6 @@ def test_the_invitation_probe_cannot_reach_the_handler_or_a_real_host():
         for key in ("bundle_endpoint_url", "federation_endpoint_url"):
             host = _lit(args[key]).split("://", 1)[1].split("/", 1)[0].split(":")[0]
             assert host.endswith(".invalid"), (key, host)
-
-
-def test_the_slash_probe_is_tier3_without_an_agent_token():
-    for tier, args, _k in _steps("federationSlashConfirmation"):
-        assert tier == "3" and "agent_jwt" not in args
 
 
 def test_the_signal_probe_names_a_transaction_that_does_not_exist():

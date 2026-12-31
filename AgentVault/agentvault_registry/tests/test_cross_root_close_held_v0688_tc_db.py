@@ -68,14 +68,34 @@ async def test_a_held_swap_whose_credit_never_ran_is_read_again_and_the_payer_ha
     assert (await _token(w, tid)).status == "failed" and _units(w) == NOTHING_MOVED
 
 
-async def test_a_held_swap_whose_credit_moved_is_not_closed_and_the_payment_settles(world, _agreeing_store):
-    w = world
+def _records(monkeypatch) -> list:
+    """The exchange records written from a letter's kept terms: (swap, payer, payee, amount, terms)."""
+    from agentvault_registry.routers import teg_integration as ti
+    made: list = []
+    monkeypatch.setattr(ti, "_emit_fx_settled", lambda *a, **k: made.append(a))
+    return made
+
+
+@pytest.mark.parametrize("by", ["the pass reads the legs", "the other ledger says paid"])
+async def test_a_held_swap_whose_credit_moved_is_closed_as_delivered_with_its_record(world, _agreeing_store, monkeypatch, by):
+    w, made, told = world, _records(monkeypatch), []
+
+    async def _told(*a):
+        told.append(a)
+    monkeypatch.setattr(held, "_tell_end", _told)
     _token_, tid = await _unknown(w, carried_out=True)
     rid = (await _row(w, tid)).id
     w.theirs.rows[rid].state = "paid"
-    await _old(w)
-    assert await _pass(w, _agreeing_store) == {"read": 1, "closed": 0, "handed": 0, "waits": 1}
-    assert (await _letter(w)).status in ("pending", "delivered"), "never closed: the credit moved"
+    assert (await _letter(w)).close_evidence["terms"]["net"] and made == []
+    if by == "the pass reads the legs":
+        await _old(w)
+        assert await _pass(w, _agreeing_store) == {"read": 1, "closed": 1, "handed": 0, "waits": 0}
+    else:
+        await crr.ledger_pass(whole=True)      # the letter is young: the pass applies what that ledger says and reads no leg
+    letter = await _letter(w)
+    assert letter.status == "delivered", "what the letter was held for is known"
+    assert {x[0] for x in made} == {letter.route_id} and made[0][4]["net"]      # one swap, under one key in the store
+    assert made[0][4]["tell"] and told == [], "the payer of a payment with room there is the reservation's side's to tell"
     await _sweep(w)
     assert (await _token(w, tid)).status == "settled" and _units(w) == CREDIT_LOST
 

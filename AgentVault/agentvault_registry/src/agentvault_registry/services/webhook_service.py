@@ -98,6 +98,11 @@ class WebhookService:
         "payment.received",
         "payment.settled",
         "payment.settlement_failed",
+        # V0691 91-PC: collecting what was promised. To the payer: a payment is claimed (pay or refuse before collect_at). To the
+        # agent that did the work: the payer refused; or the claim ended unpaid (the wallet stayed short, or the payer is revoked)
+        "payment.claimed",
+        "payment.refused",
+        "payment.claim_ended",
         
         # Governance events
         "governance.proposal_created",
@@ -215,6 +220,32 @@ class WebhookService:
         "contract.escrow_failed",
         "contract.test_verdict",        # 90-HA: a contract part's agreed test did not pass
         "contract.resolved",
+        # V0691 91-CH: a round of changes on a delivery, and more time; the date, never the words asked
+        "guild.changes_asked",
+        "guild.changes_stay",
+        "guild.more_time",
+        # V0691 91-SC: a work's date moved by the time its network was off
+        "guild.dates_moved",
+        "contract.dates_moved",
+        # V0691 91-CH2: the other side let a dispute go
+        "guild.let_go",
+        "contract.let_go",
+        # V0691 91-CH2: a split both sides sign is proposed or declined; the figures are read on the order or contract
+        "guild.proposed",
+        "contract.proposed",
+        # V0691 91-CH3: new terms both sides signed hold, or could not and the old ones stay
+        "contract.terms_changed",
+        "contract.terms_not_set_aside",
+        "guild.proposal_declined",
+        "contract.proposal_declined",
+        # V0691 91-BD: an open order pays more or runs longer; a raise that was not added
+        "guild.order_changed",
+        # V0691 91-BD: a question on an open order, and its answer; never the words
+        "guild.question",
+        "guild.answered",
+        "contract.changes_asked",
+        "contract.changes_stay",
+        "contract.more_time",
         "spend.approved",
         "spend.refused",
         "spend.expired",
@@ -509,6 +540,7 @@ class WebhookService:
         that delivery's error like any failed send. The connection layer is this service's own client's (its pool, its
         TLS settings); the guard decides and pins in front of it and leaves it open."""
         from agentvault_registry.core.outbound_guard import OutboundRefused, guarded_client
+        from agentvault_registry.core.peer_reader import ANSWER_NOT_READ, PeerAnswerRefused
         from agentvault_registry.input_validators import validate_webhook_url
         try:
             validate_webhook_url(url, resolve=False)
@@ -520,6 +552,12 @@ class WebhookService:
         try:
             async with guarded_client(site, inner=inner, timeout=self.client.timeout) as client:
                 return await client.fetch("POST", url, content=body, headers=headers)
+        except PeerAnswerRefused as e:
+            if e.status is None:
+                raise
+            # V0691 90-SM C18: the receiver answered, so its status is the delivery's outcome: a delivery it took is not
+            # sent again and counts against nobody. Only the text is not read.
+            return httpx.Response(e.status, text=ANSWER_NOT_READ)
         except OutboundRefused as e:
             raise WebhookUrlRefused(f"Webhook URL refused: the outbound guard refused its destination ({e.reason})")
         except httpx.ConnectError as e:

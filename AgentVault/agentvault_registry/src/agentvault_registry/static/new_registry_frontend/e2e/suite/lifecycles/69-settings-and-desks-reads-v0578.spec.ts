@@ -112,7 +112,8 @@ test('settings_and_desks_reads_v0578', async ({ page, context, steps, api, captu
     const seen: string[] = []
     const letThrough = await failWhen(page, (u) =>
       (u.pathname === '/api/v1/chat/conversations' && u.searchParams.get('state') === 'requests')
-      || u.pathname === '/api/v1/agent-cards/discover' || u.pathname === '/api/v1/notifications/unread-count')
+      || u.pathname === '/api/v1/agent-cards/discover' || u.pathname === '/api/v1/notifications/unread-count'
+      || u.pathname === '/api/v1/chat/unread-count')   // 91-CO: the Requests number comes from here first
     try {
       await hashTo(page, '/pocket/ourchat')
       await noticeOrTimeout(page.locator('[data-testid="os-cast-unread"]'))

@@ -95,6 +95,8 @@ def _agent(did=AGENT, org=ORG):
 @pytest.fixture
 def door(monkeypatch):
     """The agent door with every outside effect recorded or stubbed."""
+    from tests._doubles import no_open_transfers
+    no_open_transfers(monkeypatch)      # 91-SI: the door takes a deposit's row before it asks about a bounty
     from agentvault_registry.routers import guild, organizations, a2a_payment
     from agentvault_registry.routers import org_commission as oc
     from agentvault_registry.services import admin_audit, escrow, org_treasury, org_room_events
@@ -510,6 +512,8 @@ async def test_a_remote_payout_is_staged_through_the_calling_agent_and_its_own_t
     assert body["receiver_did"] == REMOTE_WORKER and Decimal(body["amount"]) == Decimal("10")
     assert headers["Authorization"] == "Bearer the-commissioners-token"
     assert headers["Idempotency-Key"] == f"guild-{OID}-xfsettle"
+    assert body["message"] == f"guildref:{OID}:xf"                     # 91-AR: the payment carries its order's number
+    assert [p.get("note") for e, _a, p in _events(stage.db) if e == "settling"] == [True]      # and its claim says so
     assert stage.deposits == []
     assert {(e, a) for e, a, _p in _events(stage.db)} == {("settling", AGENT), ("verified", AGENT), ("settled", AGENT)}
 
@@ -613,6 +617,8 @@ async def test_a_rulings_remote_share_is_staged_through_the_agent_and_the_organi
     (url, body, headers), = split.posts
     assert headers["Authorization"] == "Bearer the-commissioners-token"
     assert headers["Idempotency-Key"] == f"guild-{OID}-xfdispute" and Decimal(body["amount"]) == Decimal(6)
+    assert body["message"] == f"guildref:{OID}:xf"
+    assert [p.get("note") for e, _a, p in _events(split.db) if e == "resolving" and p.get("via") == "dispute_payout"] == [True]
 
 
 async def test_a_refused_share_goes_back_to_escrow_from_the_agent_and_the_ruling_stands(split):

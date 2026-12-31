@@ -1059,12 +1059,20 @@ def is_own_reachable_op(peer) -> bool:
         return False
 
 
+def pulled_directly(peer) -> bool:
+    """Whether the registry card pull dials this row itself: any row not typed `discovered`, our own reachable operator,
+    or a row an administrator set. V0691 90-SM B3: the third way in is new (an administrator's row can carry the type
+    "discovered"); nothing is taken away, a crawl's row typed "frame" is pulled as before, its card carries the licence.
+    The pull and the guard that keeps the fan-out from overwriting what was pulled ask this one question."""
+    from ..core.peer_credentials import crawl_written
+    return (peer.peer_type or "").lower() != "discovered" or is_own_reachable_op(peer) or not crawl_written(peer)
+
+
 async def registry_card_peers(db) -> Tuple[list, list]:
-    """(every ACTIVE peer the registry card pull considers, the ones it dials directly): every ACTIVE peer row but a
-    `discovered` one (the fan-out's), unless that one is our own reachable operator (is_own_reachable_op). V0685 85-B1:
+    """(every ACTIVE peer the registry card pull considers, the ones it dials directly: pulled_directly). V0685 85-B1:
     frames of a partner root are pulled too: their card carries the licence the licence cycle reads about them."""
     all_active = await crud_peer_registry.list_active_peer_registries_all(db, skip=0, limit=1000, include_partner=True)
-    return all_active, [p for p in all_active if (p.peer_type or "").lower() != "discovered" or is_own_reachable_op(p)]
+    return all_active, [p for p in all_active if pulled_directly(p)]
 
 
 def is_my_parent_frame(peer) -> bool:
@@ -3110,7 +3118,7 @@ class FederationSyncWorker(BackgroundWorker):
                             # frozen for weeks (it still lacked the jurisdiction block
                             # hours after every node had declared one). Ask the same
                             # question the direct sync asks.
-                            if peer_row.peer_type != "discovered" or is_own_reachable_op(peer_row):
+                            if pulled_directly(peer_row):
                                 await db.commit()
                                 continue
 

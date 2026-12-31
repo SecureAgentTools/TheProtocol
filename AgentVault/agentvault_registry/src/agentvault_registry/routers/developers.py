@@ -2708,5 +2708,7 @@ async def export_my_account(
             "the append-only ledger (public and pseudonymous; see Privacy § 10)",
         ],
     }
-    return Response(content=json.dumps(body, default=str, indent=2), media_type="application/json",
+    # V0691 90-SM C8: a big account is seconds of encoding, which runs beside the worker's event loop, not on it
+    content = await asyncio.to_thread(json.dumps, body, default=str, indent=2)
+    return Response(content=content, media_type="application/json",
                     headers={"Content-Disposition": f'attachment; filename="theprotocol-account-{dev.id}.json"'})

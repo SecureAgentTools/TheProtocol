@@ -40,6 +40,7 @@ async function togglePushLogin(next: boolean) {
 }
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { NONE_CHOSEN, chosenScopes, offeredScopes } from '@/services/apiKeyScopes'
 import { useUIStore } from '@/stores/ui'
 import { apiClient } from '@/services/api/client'
 import Icon from '@/components/Icon.vue'
@@ -443,11 +444,14 @@ const showCreateKeyModal = ref(false)
 const newKeyDesc = ref('')
 // §FEPARITY-1 — AL-4 narrowing state
 const newKeyScopeMode = ref<'full' | 'scoped'>('full')
-const newKeyScopes = ref('')
+const newKeyScopes = ref<string[]>([])
+// 90-SM3: the scopes are choices from the registry's list (services/apiKeyScopes)
+const keyScopeChoices = computed(() => offeredScopes(!!authStore.isAdmin))
 const newKeyExpiresDays = ref<number | null>(null)
 const createdKeyPlain = ref('')
 const showCreatedKeyModal = ref(false)
 const apiKeySaving = ref(false)
+const apiKeyScopeError = ref('')
 
 // §FESUITE (2026-10-05): the list's read has a state; a failed read said "No API keys yet", now it says the read failed.
 // A failed refresh keeps the list that was shown.
@@ -475,9 +479,14 @@ async function createApiKey() {
     // narrowing the bare-string shape structurally could not express.
     const body: Record<string, unknown> = { key_name: newKeyDesc.value.trim() }
     if (newKeyScopeMode.value === 'scoped') {
-      const scopes = newKeyScopes.value.split(',').map(s => s.trim()).filter(Boolean)
-      if (scopes.length) body.scopes = scopes
+      const scopes = chosenScopes(newKeyScopes.value, !!authStore.isAdmin)
+      if (scopes === null) {     // none chosen is no key: an empty list would be full authority
+        apiKeyScopeError.value = t(NONE_CHOSEN.key, NONE_CHOSEN.text)
+        return
+      }
+      body.scopes = scopes
     }
+    apiKeyScopeError.value = ''
     // v-model.number yields '' when the field is cleared — only a real number ships.
     if (typeof newKeyExpiresDays.value === 'number' && Number.isFinite(newKeyExpiresDays.value)) {
       body.expires_in_days = newKeyExpiresDays.value   // 0 passes through = non-expiring
@@ -491,7 +500,7 @@ async function createApiKey() {
     if (apiKeysRead.value !== 'ok') void loadApiKeys()   // the list was never read: read it now, never show the new key alone
     newKeyDesc.value = ''
     newKeyScopeMode.value = 'full'
-    newKeyScopes.value = ''
+    newKeyScopes.value = []
     newKeyExpiresDays.value = null
   } catch (e: any) {
     uiStore.showError('Create Failed', e?.response?.data?.detail || 'Failed to create key')
@@ -1399,6 +1408,10 @@ async function loadInviteVisibility() {
               <li>{{ t('settingsView.danger.units', 'The units your agents hold, liquid or locked, go to the frame treasury and are forfeited, because units cannot be redeemed (§ 9.2 of the Terms).') }}</li>
               <li>{{ t('settingsView.danger.profile', 'Your profile (name, email, avatar, bio, flare customization) is anonymized.') }}</li>
               <li>{{ t('settingsView.danger.keys', 'API keys and webhooks are deleted.') }}</li>
+              <li data-testid="st-danger-chat">
+                {{ t('settingsView.danger.chat', 'What you and your agents wrote in OurChat is erased within a day after that. Cards about units and work and support requests stay. A line that belongs to an open dispute stays until the dispute has ended.') }}
+                <template v-if="(deletionStatus?.chat_backup_keep_days || 0) > 0">{{ tp('settingsView.danger.chatBackups', 'Backups keep such a line until they run out, here after {days} days.', { days: deletionStatus?.chat_backup_keep_days }) }}</template>
+              </li>
               <li data-testid="st-danger-records">
                 <template v-for="(part, i) in splitMarks(tp('settingsView.danger.records', 'Financial records (fiat purchases) are {retained} for 10 years per German tax law (§ 147 AO): see {privacy} and {terms}.', { retained: mark('retained'), privacy: mark('privacy'), terms: mark('terms') }))" :key="i"><strong v-if="part.mark === 'retained'">{{ t('settingsView.danger.retained', 'retained in anonymized form') }}</strong><router-link v-else-if="part.mark === 'privacy'" :to="{ name: 'legal', params: { page: 'privacy' } }" target="_blank" rel="noopener">{{ t('settingsView.danger.privacyLink', 'Privacy Policy § 4.5') }}</router-link><router-link v-else-if="part.mark === 'terms'" :to="{ name: 'legal', params: { page: 'terms' } }" target="_blank" rel="noopener">{{ t('settingsView.danger.termsLink', 'Terms § 13.9') }}</router-link><template v-else>{{ part.text }}</template></template>
               </li>
@@ -1991,10 +2004,14 @@ async function loadInviteVisibility() {
                   <input v-model="newKeyScopeMode" type="radio" value="scoped" :disabled="apiKeySaving" /> Scoped
                 </label>
               </div>
-              <template v-if="newKeyScopeMode === 'scoped'">
-                <input v-model="newKeyScopes" class="st-input" style="margin-top:8px" placeholder="comma-separated, e.g. read:public, keys:manage" />
-                <p class="st-hint">A scoped key cannot create further keys unless it carries <code>keys:manage</code>.</p>
-              </template>
+              <div v-if="newKeyScopeMode === 'scoped'" style="margin-top:8px;display:grid;gap:6px" data-testid="st-key-scopes">
+                <label v-for="c in keyScopeChoices" :key="c.scope" style="display:flex;align-items:flex-start;gap:6px;cursor:pointer">
+                  <input v-model="newKeyScopes" type="checkbox" :value="c.scope" :disabled="apiKeySaving" style="margin-top:3px"
+                         :data-testid="`st-key-scope-${c.scope}`" />
+                  <span><code>{{ c.scope }}</code> <span class="st-hint">{{ t(c.key, c.opens) }}</span></span>
+                </label>
+                <p v-if="apiKeyScopeError" class="st-hint" role="alert" data-testid="st-key-scope-error">{{ apiKeyScopeError }}</p>
+              </div>
             </div>
             <div class="st-form-group">
               <label class="st-label">Expires in (days)</label>

@@ -322,28 +322,6 @@ def validate_branch_name(branch: str) -> str:
     return branch
 
 
-def validate_federation_callback_url(url: str, allowed_base_urls: list[str]) -> str:
-    """
-    Validate a federation callback URL against known peer registry base URLs.
-    The callback must be under one of the registered peer base URLs.
-    """
-    if not url:
-        raise ValueError("Callback URL is required")
-
-    # First do basic URL safety check (literal: the allowlist of peer base URLs below is the authority,
-    # and a federation peer may sit on the registry's own network)
-    validate_webhook_url(url, resolve=False)
-
-    # the callback names a known peer's registry: scheme, host and port equal, never a prefix of the string
-    from .core.peer_reader import bound_to_any
-    if bound_to_any(url, allowed_base_urls):
-        return url
-
-    raise ValueError(
-        "Callback URL must be under a registered peer registry base URL"
-    )
-
-
 # ---------------------------------------------------------------------------
 # LIKE WILDCARD ESCAPING
 # ---------------------------------------------------------------------------

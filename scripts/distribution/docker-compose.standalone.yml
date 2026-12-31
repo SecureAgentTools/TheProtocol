@@ -22,6 +22,8 @@ services:
     image: ${IMAGE_REGISTRY:-theprotocol}/registry:${VERSION:-stable}
     container_name: ${REGISTRY_NAME:-operator}-registry
     restart: unless-stopped
+    # gunicorn (or uvicorn) gets the stop signal itself and may finish what is under way (90-TA)
+    stop_grace_period: 40s
     ports:
       - "${REGISTRY_HTTP_PORT:-8000}:8000"
     env_file: .env.operator
@@ -78,7 +80,7 @@ services:
     # §OSSDRY 2026-09-13: the gunicorn supervisor with gunicorn_conf.py, as the frame template and production launch it.
     # `uvicorn --forwarded-allow-ips '*'` trusted the CALLER's X-Forwarded-For element (§XFFTRUST); the worker
     # subclass names the real proxies (FORWARDED_ALLOW_IPS, default loopback + RFC1918).
-    command: ["sh", "-c", "cd /app && PYTHONPATH=/app/src python -m agentvault_registry.migration_bridge && alembic upgrade head && PYTHONPATH=/app/src python -m agentvault_registry.operator_seed && PYTHONPATH=/app/src gunicorn agentvault_registry.main:app --workers 4 -c /app/gunicorn_conf.py"]
+    command: ["sh", "-c", "cd /app && PYTHONPATH=/app/src python -m agentvault_registry.migration_bridge && alembic upgrade head && PYTHONPATH=/app/src python -m agentvault_registry.operator_seed && exec env PYTHONPATH=/app/src gunicorn agentvault_registry.main:app --workers 4 -c /app/gunicorn_conf.py"]
     depends_on:
       db:
         condition: service_healthy
@@ -106,6 +108,8 @@ services:
     image: ${IMAGE_REGISTRY:-theprotocol}/teg-layer:${VERSION:-stable}
     container_name: ${REGISTRY_NAME:-operator}-teg
     restart: unless-stopped
+    # gunicorn (or uvicorn) gets the stop signal itself and may finish what is under way (90-TA)
+    stop_grace_period: 40s
     env_file: .env.operator
     environment:
       <<: *common-env

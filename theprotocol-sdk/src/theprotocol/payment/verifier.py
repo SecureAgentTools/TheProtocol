@@ -70,6 +70,7 @@ class PaymentVerifier:
         trusted_registries: Optional[List[str]] = None,
         reject_reused_tokens: bool = False,
         seen_store: Any = None,
+        require_collect: bool = False,
     ):
         self.registry_url = registry_url.rstrip("/")
         self.agent_did = agent_did
@@ -91,6 +92,9 @@ class PaymentVerifier:
         # object whose claim(key) answers True the first time a key is claimed and False after (sync or async; see
         # theprotocol.payment.seen_tokens.SqliteSeenTokens). Without one, the in-memory set above.
         self.seen_store = seen_store
+        # Take work only from a payer that lets this agent collect (the registry's check says `collect.allowed`): every
+        # other call is refused before any work is done, and the payer releases its token.
+        self.require_collect = require_collect
 
     async def __call__(self, request: StarletteRequest) -> Dict[str, Any]:
         """FastAPI Depends() entry point.
@@ -171,6 +175,13 @@ class PaymentVerifier:
             request.state.payment = {"verified": False, "error": "insufficient_amount"}
             return {"verified": False}
 
+        if self.require_collect and not (result.get("collect") or {}).get("allowed"):
+            if self.required:
+                raise HTTPException(402, "Payment not accepted: this agent takes work only from payers that let it collect, "
+                                         "within the amount they set for a day")
+            request.state.payment = {"verified": False, "error": "collect_not_allowed"}
+            return {"verified": False}
+
         # Opt-in single-use enforcement (this process only; see __init__ note).
         if self.reject_reused_tokens:
             seen_key = result.get("token_id") or token
@@ -205,6 +216,8 @@ class PaymentVerifier:
             "contract_id": result.get("contract_id"),
             "issuer_registry": verify_url,
         }
+        if result.get("collect"):      # only where the payer permits this agent to collect
+            payment_info["collect"] = result["collect"]
         request.state.payment = payment_info
         return payment_info
 

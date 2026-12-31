@@ -128,18 +128,10 @@ async def _names(db: AsyncSession, keys: Iterable[Optional[str]]) -> Dict[str, s
     return await cs.display_names(db, ks) if ks else {}
 
 
-def _member_now(conv: Conversation, row: Any) -> None:
-    """V0670 70-C11: a room's board is its members' to read: a seat that waits to be let in, or that left, reads none of it."""
-    if cs.room_seat_waits(conv, row):
-        raise cs.ChatError(403, cs.room_wait_refusal(row))
-    if cs.room_seat_stopped(conv, row):
-        raise cs.ChatError(403, cs.ROOM_STOPPED)
-
-
 async def read_board(db: AsyncSession, conversation_id: str, actor: "cs.Actor") -> Dict[str, Any]:
     """The board, for a member of the room."""
     conv = await _room(db, conversation_id)
-    _member_now(conv, await cs.resolve_membership(db, conv, actor))
+    cs.require_member_now(conv, await cs.resolve_membership(db, conv, actor))
     who = await authority(db, conv, actor)
     b = conv.board if isinstance(conv.board, dict) else {}
     by = b.get("updated_by") or {}
@@ -215,7 +207,7 @@ async def set_editors(db: AsyncSession, conversation_id: str, actor: "cs.Actor",
 async def board_history(db: AsyncSession, conversation_id: str, actor: "cs.Actor") -> Dict[str, Any]:
     """Every edit of the board, oldest first: when, who (by name), the text after it. A member of the room reads it."""
     conv = await _room(db, conversation_id)
-    _member_now(conv, await cs.resolve_membership(db, conv, actor))
+    cs.require_member_now(conv, await cs.resolve_membership(db, conv, actor))
     rows = (await db.execute(select(ChatBoardRevision).where(ChatBoardRevision.conversation_id == conv.id)
                              .order_by(ChatBoardRevision.rev.asc()))).scalars().all()
     keys = []

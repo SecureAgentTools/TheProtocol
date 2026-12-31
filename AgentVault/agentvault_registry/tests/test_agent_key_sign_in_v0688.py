@@ -303,9 +303,11 @@ def test_a_proof_without_a_public_key_of_the_curve_is_refused(what):
 
 @pytest.mark.parametrize("claims,kind", [
     ({"iss": None}, "names"), ({"sub": "did:theprotocol:other"}, "names"), ({"aud": HERE + asi.SIGN_IN}, "address"), ({"aud": None}, "address"),
-    ({"iat": NOW - 4000, "exp": NOW - 3900}, "time"), ({"iat": NOW + 3600, "exp": NOW + 3700}, "time"), ({"exp": None}, "time"),
+    ({"iat": NOW - 4000, "exp": NOW - 3900}, "time"), (lambda now: {"iat": now + 3600, "exp": now + 3700}, "time"), ({"exp": None}, "time"),
     ({"exp": NOW + 10 ** 6}, "time")])
 def test_a_proof_is_for_this_agent_at_this_address_now(claims, kind):
+    if callable(claims):   # 91-MT: a proof from the future is dated at its use; from NOW it would stop being one 59 minutes into a run
+        claims = claims(int(time.time()))
     with pytest.raises(TypedRefusal) as e:
         asi.proof(proves(claims), AGENT)
     assert (e.value.status_code, e.value.error_type) == (400, f"signed_request_{kind}")

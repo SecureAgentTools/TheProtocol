@@ -39,14 +39,16 @@ OTHER_AGENT = "did:theprotocol:home.test:7f0c1d2e-0000-4000-8000-000000000002"
 
 
 @pytest.fixture
-async def maker():
+async def maker(monkeypatch):
     from agentvault_registry.models import Base
     engine = create_async_engine(URL)
     async with engine.begin() as conn:
         await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
         await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(Base.metadata.create_all)
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", sessions)      # 91-SI: what runs in a session of its own
+    yield sessions
     await engine.dispose()
 
 
@@ -103,7 +105,7 @@ def door(monkeypatch):
 
     async def _moved(db, refs):                  # the ledger's rows: a post with an order id asks before it sends its bounty (90-GW)
         refs = list(refs)
-        if not all(r.endswith(":hold") for r in refs):
+        if not all(r.endswith((":hold", ":hold_back")) for r in refs):
             return await real_moved(db, refs)
         return {f"guildref:{o}:hold": Decimal(a) for _, a, o in escrowed if f"guildref:{o}:hold" in refs}
     monkeypatch.setattr(escrow_rail, "moved_under", _moved)

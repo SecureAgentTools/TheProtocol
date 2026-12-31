@@ -71,9 +71,10 @@ class CreateVersionBody(_BaseBody):
     version: str = Field(..., min_length=1, max_length=64)
     commit_hash: Optional[str] = None
     release_notes: Optional[str] = None
-    changelog: Optional[str] = None
+    changelog: Optional[str] = Field(None, description="The version's text where `release_notes` is not given.")
     artifacts: Optional[Dict[str, Any]] = None
-    config_snapshot: Optional[Dict[str, Any]] = None
+    config_snapshot: Optional[Dict[str, Any]] = Field(
+        None, description="Your own record of this version's settings, kept and listed with it. A rollback restores the agent's card, not this.")
     is_stable: Optional[bool] = False
 
 
@@ -328,7 +329,8 @@ async def list_versions(
                 'deployment_count': row.deployment_count,
                 'rollback_count': row.rollback_count,
                 'created_at': row.created_at.isoformat(),
-                'artifacts': config.get('artifacts', {})
+                'artifacts': config.get('artifacts', {}),
+                **({'config_snapshot': config['config_snapshot']} if 'config_snapshot' in config else {})
             })
         
         return {"versions": versions}
@@ -1158,9 +1160,11 @@ async def _relay_call(relay_url: str, agent_did: str, tool: str, arguments: Dict
     missing `result` read as an empty one). An operator's sentinel declares its card at the operator's own public host
     (https://<operator>/agents/<name>), that host answers the relay path with its own 404 body, and the status route
     reported a relay with nothing to say (round 11, cloud-op alpha run 5d85e2dfd5404824)."""
-    import httpx
+    from ..core import peer_reader
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        # V0691 90-SM C18: the agent names this address. Its answer is read under a bound, and the call goes to the address
+        # the guard checked, so what _owned_relay_url allowed is what is dialled.
+        async with peer_reader.client("agent_relay", cls="D1", mode="guarded", timeout=timeout) as client:
             resp = await client.post(f"{relay_url}/mcp/relay/rpc", json={
                 "jsonrpc": "2.0", "id": 1,
                 "method": "tools/call",

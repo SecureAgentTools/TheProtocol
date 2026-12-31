@@ -157,6 +157,8 @@ async def guild_world(world, monkeypatch, tmp_path):
         db_conn = await db.connection()
         for name in BY_MIGRATION:
             await db_conn.run_sync(_migration_runner(name, "upgrade"))
+        await db.execute(text("ALTER TABLE guild_remote_work ADD COLUMN IF NOT EXISTS bid_version INTEGER"))   # 0352
+        await db.execute(text("ALTER TABLE guild_remote_work ADD COLUMN IF NOT EXISTS for_org BOOLEAN"))   # 0352
         await db.execute(text(STEPS))
         await db.execute(text(GATEWAY))
         db.add(models.Developer(id=2, name="neighbour", email="neighbour@example.org", hashed_password="x", handle="neighbour"))
@@ -178,6 +180,8 @@ async def guild_world(world, monkeypatch, tmp_path):
     monkeypatch.setattr(svid_client, "get_spiffe_id", lambda: f"spiffe://{FTD}/service/registry")
     monkeypatch.setattr(guild_live_card, "refresh_soon", lambda *a, **k: None)
     monkeypatch.setattr(guild_order_reaper, "AsyncSessionLocal", w.mk)
+    from agentvault_registry import database                         # 91-BD: a collateral goes back in a session of its own
+    monkeypatch.setattr(database, "AsyncSessionLocal", w.mk)
     monkeypatch.setattr(frame_invitations, "revoke_spire_federation", _revoked)
     monkeypatch.setattr(partner_treaty, "_emit_severed", _severed)
     monkeypatch.setattr("agentvault_registry.services.frame_trust_manager.get_frame_trust_manager", lambda: object())
@@ -267,8 +271,8 @@ async def bid(w, oid: str, *, status: Optional[int] = 200, frame: str = BFTD, **
     return out["bid_id"] if status == 200 else out
 
 
-async def award(w, oid: str, bid_id: int, *, status: Optional[int] = 200) -> Any:
-    return await here(w, "POST", f"/api/v1/guild/orders/{oid}/award", {"bid_id": bid_id}, status=status)
+async def award(w, oid: str, bid_id: int, *, status: Optional[int] = 200, **body) -> Any:
+    return await here(w, "POST", f"/api/v1/guild/orders/{oid}/award", {"bid_id": bid_id, **body}, status=status)
 
 
 async def submit(w, oid: str, *, status: Optional[int] = 200, worker: str = WORKER, **body) -> Any:

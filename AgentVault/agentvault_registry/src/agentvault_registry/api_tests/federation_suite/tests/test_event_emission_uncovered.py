@@ -72,6 +72,10 @@ _ADMIN = "sandbox-A-admin"
 # Entries marked `# observed` have live rows in the EventStore and are the ones
 # the shape contract below actually reads.
 _UNCOVERED_BASELINE: Set[str] = {
+    # ── V0691 90-TL (resolveTegDispute left the list of tools) ─
+    # Its route refuses every caller (403), so the MCP tester's event map named an event the tool could never raise.
+    # Coverage DEBT: a walk reads it once it is decided who may resolve a TEG dispute through the registry.
+    "DisputeResolved",                   # V0691 90-TL
     # ── V0686 86-TX 2026-12-18 (a payment to an agent of a partner's network) ─
     # The receipt of such a payment (services/a2a_cross_root): it takes two networks with a treaty between them and the act's
     # switch on at both, which no sweep over one network has. Coverage DEBT: the treaty walk between two networks reads it.

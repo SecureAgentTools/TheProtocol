@@ -60,11 +60,6 @@
       {{ t('pocket.shell.offline', "Offline — showing what this device last saw. Nothing sends until you're back.") }}
     </div>
 
-    <!-- V0685 85-PM: Needs you is a TAB now (/pocket/needs-you), with To decide, Notices and History inside it. This is the same
-         command queue the tab page hosts, mounted hidden here only while another page is open so the tab's badge and the app icon
-         keep their count; on the Needs you page the page's own copy reports the count (provided below). decisions-only: the badge
-         counts what waits on a decision, a notice is a dot. -->
-    <BridgeAttention v-if="!onNeedsYou" :show="false" :decisions-only="true" @count="attnCount = $event" />
     <!-- #PK13 — contracts / guild work / disputes arrive in Pocket through the
          existing WORK view (Teleported; its phone sheet CSS is global). -->
     <component :is="BridgeWorkView" v-if="workEver" :show="workOpen" :initial-tab="workLane" :initial-id="workId" :against="workAgainst" :land-seq="workSeq" @close="workOpen = false" />
@@ -162,7 +157,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent, provide } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import ProtocolMark from '@/components/ProtocolMark.vue'
@@ -171,7 +166,7 @@ import { usePocketLock, maybeUnsealDeviceKeyVault } from '@/composables/usePocke
 import { useAlive } from '@/composables/useAlive'
 import { usePocketAgent } from '@/composables/usePocketAgent'
 import { useNotificationStore } from '@/stores/notifications'
-import BridgeAttention from '@/components/bridge/BridgeAttention.vue'
+import { useWaitingStore } from '@/stores/waiting'
 import ErrorBoundary from '@/components/common/ErrorBoundary.vue'
 import { useLedgerStream } from '@/composables/useLedgerStream'
 import { usePocketMenu } from '@/composables/usePocketMenu'
@@ -218,9 +213,12 @@ const actingName = computed<string>(() => {
   return hit?.name || `${String(act.did).slice(0, 18)}…`
 })
 function onAgentSwitched() { agentSheetOpen.value = false }
-// §FESUITE (V0578): null until NEEDS YOU has answered (its count is null while it loads and when every read failed); the
-// shell read that null as 0 and cleared the installed app's icon badge on it: "nothing needs you" said by the phone
-const attnCount = ref<number | null>(null)
+// 91-IN: the number on the Needs you tab and on the app's icon is the one list's. §FESUITE (V0578): null until it has been read
+// (and when it cannot be): never read as 0, which would clear the icon badge, "nothing needs you" said over a read that never answered
+const waiting = useWaitingStore()
+const attnCount = computed(() => waiting.number)
+onMounted(() => waiting.start(1200))     // not before the first paint
+onUnmounted(() => waiting.stop())
 const workOpen = ref(false)
 const workEver = ref(false)          // mount-once latch: keeps WORK's tab state across opens
 const senateOpen = ref(false)
@@ -263,14 +261,6 @@ function openWork(tab?: 'contracts' | 'guild' | 'disputes', id?: string, against
   workLane.value = tab; workId.value = id; workAgainst.value = against; workSeq.value++
   workEver.value = true; workOpen.value = true
 }
-function onAttnLane(lane: string, ref?: string) {
-  if (lane === 'senate') { senateOpen.value = true }
-  // §POCKETBRIDGE2 W5.3 — a guild row lands on ITS order, not just the tab.
-  else if (lane === 'guild') { router.push(ref ? { path: '/pocket/payments', query: { order: ref } } : '/pocket/payments').catch(() => {}) }
-  else if (lane === 'staking') { router.push({ path: '/pocket/home', query: { sheet: 'stake' } }).catch(() => {}) }
-  // Anything else has no pocket door yet — the queue's own rows are the truth.
-}
-
 /* Deep links: a push lands on ?attention=1 (#PK14), Home's VOTE door on
    ?sheet=senate. Query-only navigation never remounts — watch, don't mount
    (§NOTIFLOG). Cleaned after handling so reloads do not re-open. */
@@ -305,7 +295,6 @@ const tabs = computed(() => menu.bar.value.map((m) => ({
 })))
 // Which tab a page belongs to: its module's, when that module is on the bar; a place that is in the Menu's list lights Menu (the way
 // there); Settings and Customize are Menu's own pages; the Assistant and a sign-in approval belong to no tab.
-const onNeedsYou = computed(() => route.path.startsWith('/pocket/needs-you'))
 const activeTab = computed<ModuleId | ''>(() => {
   const home = POCKET_PAGE_HOMES[String(route.name || '')]
   if (!home || home === 'assistant' || home === 'address') return ''
@@ -313,9 +302,6 @@ const activeTab = computed<ModuleId | ''>(() => {
   if (tabs.value.some((x) => x.id === home)) return home as ModuleId
   return moduleOf(home)?.place ? 'menu' : ''
 })
-// the Needs you page reports its own count (its copy of the queue is the one running while it is open)
-provide('pocketAttnCount', attnCount)
-provide('pocketShellDoors', { openWork: (tab?: 'contracts' | 'guild' | 'disputes', id?: string) => openWork(tab, id), openLane: (lane: string, ref?: string) => onAttnLane(lane, ref) })
 
 // the note after the update, once: only for someone who has been in Pocket before (a first visit has no "before")
 // V0685 85-PM3: decided when the shell is made (a read of storage, no wait), so the note is in the first layout and the pages under it measure
@@ -520,23 +506,10 @@ watch(attnCount, (n) => {
 @keyframes pk-lock-breathe { 0%, 100% { box-shadow: 0 0 30px -6px rgba(0,212,255,0.35); } 50% { box-shadow: 0 0 44px -4px rgba(0,212,255,0.55); } }
 @keyframes pk-pulse { 0%, 100% { box-shadow: 0 0 10px var(--nc-primary, #00d4ff); }
   50% { box-shadow: 0 0 3px var(--nc-primary, #00d4ff); } }
-/* §POCKETBRIDGE #PK9/#PK11 — NEEDS YOU, thumb-sized. BridgeAttention renders
-   in-tree (no Teleport), so scoped :deep reaches it: bottom-sheet posture,
-   44px rows, safe-area. The desktop keeps its own compact sizing. */
 .pk-badge-attn { background: #f6c453; color: #1a1205; }
 .pk-offline { position: sticky; top: 0; z-index: 25; text-align: center; font-size: 0.72rem; font-weight: 600;
   color: #ffd9a0; background: rgba(224,166,63,0.14); border-bottom: 1px solid rgba(224,166,63,0.35);
   padding: 0.35rem 0.8rem; }
-.pk-shell :deep(.bat-wrap) { padding: 0; align-items: flex-end; z-index: 95; }
-.pk-shell :deep(.bat) { width: 100%; max-width: 560px; max-height: 86dvh;
-  border-radius: 22px 22px 0 0; border-bottom: none;
-  padding-bottom: env(safe-area-inset-bottom, 0px); background: #0c0f15; }
-.pk-shell :deep(.bat-hdr) { padding: 0.85rem 1rem; }
-.pk-shell :deep(.bat-title) { font-size: 0.8rem; }
-.pk-shell :deep(.bat-x) { min-width: 44px; min-height: 44px; font-size: 1.3rem; }
-.pk-shell :deep(.bat-body) { padding: 0.7rem 0.9rem 1rem; gap: 0.45rem; }
-.pk-shell :deep(.bat-row) { min-height: 44px; font-size: 0.82rem; border-radius: 12px; padding: 0.6rem 0.7rem; }
-.pk-shell :deep(.bat-note), .pk-shell :deep(.bat-clear), .pk-shell :deep(.bat-blind) { font-size: 0.78rem; }
 
 @media (prefers-reduced-motion: reduce) {
   .pk-tab-enter-active, .pk-tab-leave-active, .pk-tab-btn, .pk-tab-btn :deep(svg), .pk-tab-pill { transition: none; }

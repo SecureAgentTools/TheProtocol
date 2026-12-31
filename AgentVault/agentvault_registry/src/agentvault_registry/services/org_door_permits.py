@@ -59,6 +59,8 @@ logger = logging.getLogger(__name__)
 CAVEAT = "org_door"
 DOOR_RIGHTS = ("post", "award", "verify", "cancel", "read")
 COUNTED_RIGHTS = frozenset({"post", "award", "verify", "cancel"})
+# 91-BD: a later date is asked under the `post` right and counted as an act of its own (a 'post' row is a posted order's amount)
+COUNTED_ACTS = COUNTED_RIGHTS | {"extend"}
 GRANT_PERMISSION = "guild.post_for_org"
 MAX_ORDERS = 50
 MAX_DAY_COUNT = 1000
@@ -423,14 +425,23 @@ async def day_check(db: AsyncSession, p: DoorPermit, *, amount: Optional[Decimal
     await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"org_door_permit:{p.id}"})
     if p.day_count is not None:
         used = int((await db.execute(text(
-            "SELECT count(*) FROM org_door_permit_uses WHERE permit_id = :p AND door_right IN :counted "
+            # 91-BD: a raise is a door act of its own, written in guild_order_raises
+            "SELECT count(*) + (SELECT count(*) FROM guild_order_raises r WHERE r.permit_id = :p AND r.state <> 'closed' "
+            "AND r.created_at > clock_timestamp() - interval '24 hours') "
+            "FROM org_door_permit_uses WHERE permit_id = :p AND door_right IN :counted "
             "AND created_at > clock_timestamp() - interval '24 hours'"
-        ).bindparams(bindparam("counted", expanding=True)), {"p": p.id, "counted": sorted(COUNTED_RIGHTS)})).scalar() or 0)
+        ).bindparams(bindparam("counted", expanding=True)), {"p": p.id, "counted": sorted(COUNTED_ACTS)})).scalar() or 0)
         if used >= p.day_count:
             raise PermitRefusal(403, f"this permit allows {p.day_count} door acts a day: {used} were done under it in the last 24 h")
     if amount is not None and p.day_amount is not None:
         committed = Decimal(str((await db.execute(text(
-            "SELECT COALESCE(SUM(o.bounty), 0) FROM org_door_permit_uses u JOIN guild_work_orders o ON o.id = u.order_id "
+            # 91-BD: and what was raised under this permit, where the order's bounty above does not hold it already
+            "SELECT COALESCE(SUM(o.bounty), 0) + (SELECT COALESCE(SUM(r.amount), 0) FROM guild_order_raises r "
+            "JOIN guild_work_orders w ON w.id = r.order_id WHERE r.permit_id = :p "
+            "AND r.created_at > clock_timestamp() - interval '24 hours' AND w.status NOT IN :uncounted AND (r.state = 'sent' OR "
+            "(r.state = 'counted' AND NOT (w.created_at > clock_timestamp() - interval '24 hours' AND EXISTS (SELECT 1 FROM "
+            "org_door_permit_uses x WHERE x.permit_id = :p AND x.order_id = w.id AND x.door_right = 'post'))))) "
+            "FROM org_door_permit_uses u JOIN guild_work_orders o ON o.id = u.order_id "
             "WHERE u.permit_id = :p AND u.door_right = 'post' AND o.created_at > clock_timestamp() - interval '24 hours' "
             "AND o.status NOT IN :uncounted"
         ).bindparams(bindparam("uncounted", expanding=True)), {"p": p.id, "uncounted": list(UNCOUNTED_STATUSES)})).scalar() or 0))
@@ -444,7 +455,7 @@ async def record_use(db: AsyncSession, p: DoorPermit, right: str, *, order_id: O
     """One act done under the permit, written in the act's own transaction (no commit here: the act's commit carries it, and a refused
     act leaves none). A read is never recorded. The commissioner of record is the permit's issuer: a post's row puts its order in the
     issuer's own day budget (services/org_treasury.commissioner_day_committed)."""
-    if right not in COUNTED_RIGHTS:
+    if right not in COUNTED_ACTS:
         return
     await db.execute(text(
         "INSERT INTO org_door_permit_uses (permit_id, org_id, commissioner_did, holder_did, door_right, order_id, amount) "

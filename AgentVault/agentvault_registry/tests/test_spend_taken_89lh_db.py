@@ -670,7 +670,7 @@ async def test_a_repeat_refused_before_the_ledger_looked_leaves_the_row_until_th
             if said["next"] == "lost":
                 raise httpx.ReadTimeout("late")
             if said["next"] == "refused":
-                return httpx.Response(status, json={"message": "Admin access required", "detail": "bad key"}, request=request)
+                return httpx.Response(status, json={"detail": "Admin access required"}, request=request)
             return httpx.Response(200, json={"status": "completed", "transaction_id": "t", "idempotent_replay": True}, request=request)
     monkeypatch.setattr(svc.ExchangeMover, "move", REAL_MOVE)
     monkeypatch.setattr(svc.httpx, "AsyncClient", _Ledger())
@@ -924,7 +924,7 @@ async def test_an_accept_whose_deposit_took_nothing_tells_the_provider_no_reason
     from agentvault_registry.routers import contracts_v2 as C2
     from agentvault_registry.services import escrow
     told = []
-    monkeypatch.setattr(C2.cs, "tell_client_not_set_aside", lambda c, why: told.append((c["client_did"], why)))
+    monkeypatch.setattr(C2.cs, "tell_client_not_set_aside", lambda c, why, raised=None: told.append((c["client_did"], why)))
     monkeypatch.setattr(C2.cs, "webhook", lambda *a, **k: None)
 
     async def refused(*a, **k):
@@ -946,7 +946,7 @@ async def test_the_client_is_rung_once_an_hour_however_often_accept_is_pressed(w
     from agentvault_registry.routers import contracts_v2 as C2
     from agentvault_registry.services import escrow
     told = []
-    monkeypatch.setattr(C2.cs, "tell_client_not_set_aside", lambda c, why: told.append(why))
+    monkeypatch.setattr(C2.cs, "tell_client_not_set_aside", lambda c, why, raised=None: told.append(why))
     monkeypatch.setattr(C2.cs, "webhook", lambda *a, **k: None)
 
     async def refused(*a, **k):
@@ -1017,7 +1017,7 @@ async def test_the_award_claim_asks_the_posters_living_row(gate, monkeypatch, co
     await _stop(maker, column=column, value=value)
     async with maker() as s:
         with pytest.raises(HTTPException) as e:
-            await guild._award_bid("o-1", types.SimpleNamespace(bid_id=1), types.SimpleNamespace(did=BUYER), _Db(s),
+            await guild._award_bid("o-1", types.SimpleNamespace(bid_id=1, bid_version=1), types.SimpleNamespace(did=BUYER), _Db(s),
                                    actor_did=None, room=_Room())
     assert e.value.status_code == 409 and "suspended or frozen" in e.value.detail, e.value.detail
     assert await _count(maker, "SELECT status FROM guild_work_orders WHERE id = 'o-1'") == "open"

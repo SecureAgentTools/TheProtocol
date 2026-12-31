@@ -6,7 +6,7 @@
  * owner) is nothing to show.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
 vi.mock('@/services/api/client', () => ({ apiClient: { get: h.get, post: h.post } }))
@@ -56,7 +56,6 @@ async function opened(props: Record<string, unknown> = {}) {
   return w
 }
 
-enableAutoUnmount(afterEach)
 beforeEach(() => {
   h.get.mockReset()
   h.post.mockReset()

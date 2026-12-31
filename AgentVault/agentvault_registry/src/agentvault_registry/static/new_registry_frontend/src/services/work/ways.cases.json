@@ -1,0 +1,915 @@
+{
+  "note": "Made by agentvault_registry/tests/test_ways_cases_91ch2.py (--write). `read` holds the fields a page reads from a contract or an order; `facts` is what the registry's rule was asked. Amounts are text, times ISO with a zone.",
+  "cases": [
+    {
+      "name": "order in work",
+      "rail": "order",
+      "facts": {
+        "rail": "order",
+        "status": "awarded",
+        "part_status": "awarded",
+        "held": "35",
+        "delivery": null,
+        "can_date": true
+      },
+      "read": {
+        "status": "awarded",
+        "proposals": [],
+        "ways": {
+          "payer": {},
+          "worker": {
+            "give_back": {
+              "amount": "35"
+            },
+            "propose": {
+              "kinds": [
+                "date"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "contract in work",
+      "rail": "contract",
+      "facts": {
+        "rail": "contract",
+        "status": "in_progress",
+        "part_status": "pending",
+        "held": "35",
+        "seq": 1,
+        "amount": "25",
+        "delivery": null,
+        "later_parts": true
+      },
+      "read": {
+        "status": "in_progress",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "propose": {
+              "kinds": [
+                "split",
+                "terms"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "give_back": {
+              "amount": "35"
+            },
+            "propose": {
+              "kinds": [
+                "split",
+                "terms"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "order handed in",
+      "rail": "order",
+      "facts": {
+        "rail": "order",
+        "status": "submitted",
+        "part_status": "submitted",
+        "held": "35",
+        "delivery": 1
+      },
+      "read": {
+        "status": "submitted",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "contract handed in",
+      "rail": "contract",
+      "facts": {
+        "rail": "contract",
+        "status": "in_progress",
+        "part_status": "submitted",
+        "held": "35",
+        "seq": 1,
+        "amount": "25",
+        "delivery": 1,
+        "later_parts": true
+      },
+      "read": {
+        "status": "in_progress",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "propose": {
+              "kinds": [
+                "split",
+                "terms"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "propose": {
+              "kinds": [
+                "split",
+                "terms"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "order test failed",
+      "rail": "order",
+      "facts": {
+        "rail": "order",
+        "status": "submitted",
+        "part_status": "submitted",
+        "held": "35",
+        "delivery": 1,
+        "test_failed": true
+      },
+      "read": {
+        "status": "submitted",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        },
+        "pay_refused": {
+          "code": "test_failed"
+        }
+      }
+    },
+    {
+      "name": "contract test failed",
+      "rail": "contract",
+      "facts": {
+        "rail": "contract",
+        "status": "in_progress",
+        "part_status": "submitted",
+        "held": "35",
+        "seq": 1,
+        "amount": "25",
+        "delivery": 1,
+        "later_parts": true,
+        "test_failed": true
+      },
+      "read": {
+        "status": "in_progress",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "propose": {
+              "kinds": [
+                "split",
+                "terms"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "propose": {
+              "kinds": [
+                "split",
+                "terms"
+              ],
+              "held": "35"
+            }
+          }
+        },
+        "pay_refused": {
+          "code": "test_failed"
+        }
+      }
+    },
+    {
+      "name": "order changes asked",
+      "rail": "order",
+      "facts": {
+        "rail": "order",
+        "status": "submitted",
+        "part_status": "submitted",
+        "held": "35",
+        "delivery": 1
+      },
+      "read": {
+        "status": "submitted",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "order disputed by a rejection",
+      "rail": "order",
+      "facts": {
+        "rail": "order",
+        "status": "disputed",
+        "part_status": "submitted",
+        "held": "35",
+        "delivery": 1,
+        "disputed_by": "payer"
+      },
+      "read": {
+        "status": "disputed",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "pay": {
+              "delivery": 1,
+              "amount": "35",
+              "needs_until": false
+            },
+            "let_go": {
+              "needs_until": false
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "give_back": {
+              "amount": "35"
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "contract disputed by a rejection",
+      "rail": "contract",
+      "facts": {
+        "rail": "contract",
+        "status": "disputed",
+        "part_status": "rejected",
+        "held": "35",
+        "seq": 1,
+        "amount": "25",
+        "delivery": 1,
+        "later_parts": true,
+        "disputed_by": "payer"
+      },
+      "read": {
+        "status": "disputed",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "pay": {
+              "seq": 1,
+              "delivery": 1,
+              "amount": "25",
+              "needs_until": false
+            },
+            "let_go": {
+              "needs_until": false
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "give_back": {
+              "amount": "35"
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "contract disputed by the clock, nothing handed in",
+      "rail": "contract",
+      "facts": {
+        "rail": "contract",
+        "status": "disputed",
+        "part_status": "pending",
+        "held": "35",
+        "seq": 1,
+        "amount": "25",
+        "delivery": null,
+        "later_parts": true,
+        "disputed_by": "clock_deadline",
+        "date_passed": true
+      },
+      "read": {
+        "status": "disputed",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "let_go": {
+              "needs_until": true
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "give_back": {
+              "amount": "35"
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "order disputed by the clock, the poster stayed silent",
+      "rail": "order",
+      "facts": {
+        "rail": "order",
+        "status": "disputed",
+        "part_status": "submitted",
+        "held": "35",
+        "delivery": 1,
+        "disputed_by": "clock_silence",
+        "date_passed": true
+      },
+      "read": {
+        "status": "disputed",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "pay": {
+              "delivery": 1,
+              "amount": "35",
+              "needs_until": false
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "give_back": {
+              "amount": "35"
+            },
+            "let_go": {
+              "needs_until": false
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "contract disputed by the worker",
+      "rail": "contract",
+      "facts": {
+        "rail": "contract",
+        "status": "disputed",
+        "part_status": "submitted",
+        "held": "35",
+        "seq": 1,
+        "amount": "25",
+        "delivery": 1,
+        "later_parts": true,
+        "disputed_by": "worker"
+      },
+      "read": {
+        "status": "disputed",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "pay": {
+              "seq": 1,
+              "delivery": 1,
+              "amount": "25",
+              "needs_until": false
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "give_back": {
+              "amount": "35"
+            },
+            "let_go": {
+              "needs_until": false
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "order disputed, the test failed",
+      "rail": "order",
+      "facts": {
+        "rail": "order",
+        "status": "disputed",
+        "part_status": "submitted",
+        "held": "35",
+        "delivery": 1,
+        "disputed_by": "payer",
+        "test_failed": true
+      },
+      "read": {
+        "status": "disputed",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "let_go": {
+              "needs_until": false
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "give_back": {
+              "amount": "35"
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        },
+        "pay_refused": {
+          "code": "test_failed"
+        }
+      }
+    },
+    {
+      "name": "contract disputed, the date of the next part passed",
+      "rail": "contract",
+      "facts": {
+        "rail": "contract",
+        "status": "disputed",
+        "part_status": "rejected",
+        "held": "35",
+        "seq": 1,
+        "amount": "25",
+        "delivery": 2,
+        "later_parts": true,
+        "disputed_by": "payer",
+        "date_passed": true
+      },
+      "read": {
+        "status": "disputed",
+        "proposals": [],
+        "ways": {
+          "payer": {
+            "pay": {
+              "seq": 1,
+              "delivery": 2,
+              "amount": "25",
+              "needs_until": true
+            },
+            "let_go": {
+              "needs_until": true
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "give_back": {
+              "amount": "35"
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "order handed in, the payer proposes a split",
+      "rail": "order",
+      "facts": {
+        "rail": "order",
+        "status": "submitted",
+        "part_status": "submitted",
+        "held": "35",
+        "delivery": 1
+      },
+      "read": {
+        "status": "submitted",
+        "proposals": [
+          {
+            "number": 1,
+            "kind": "split",
+            "by": "payer",
+            "waits_for": "worker",
+            "terms": {
+              "to_worker": "25",
+              "to_payer": "10"
+            },
+            "held": "35",
+            "words": "Half of the second page is missing, the rest is good.",
+            "digest": "sha256:9f2c1b0e7d4a4c51b3f6a8e2d0c9b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706",
+            "made_at": "2026-12-29T12:00:00+00:00",
+            "until": "2027-01-05T12:00:00+00:00",
+            "answer": null,
+            "answered_at": null
+          }
+        ],
+        "ways": {
+          "payer": {
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "contract disputed, the worker proposes a split",
+      "rail": "contract",
+      "facts": {
+        "rail": "contract",
+        "status": "disputed",
+        "part_status": "rejected",
+        "held": "35",
+        "seq": 1,
+        "amount": "25",
+        "delivery": 1,
+        "later_parts": true,
+        "disputed_by": "payer"
+      },
+      "read": {
+        "status": "disputed",
+        "proposals": [
+          {
+            "number": 1,
+            "kind": "split",
+            "by": "payer",
+            "waits_for": null,
+            "terms": {
+              "to_worker": "10",
+              "to_payer": "25"
+            },
+            "held": "35",
+            "words": "Half of the second page is missing, the rest is good.",
+            "digest": "sha256:9f2c1b0e7d4a4c51b3f6a8e2d0c9b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706",
+            "made_at": "2026-12-29T12:00:00+00:00",
+            "until": "2027-01-05T12:00:00+00:00",
+            "answer": "replaced",
+            "answered_at": "2026-12-30T09:00:00+00:00"
+          },
+          {
+            "number": 2,
+            "kind": "split",
+            "by": "worker",
+            "waits_for": "payer",
+            "terms": {
+              "to_worker": "25",
+              "to_payer": "10"
+            },
+            "held": "35",
+            "words": "Half of the second page is missing, the rest is good.",
+            "digest": "sha256:9f2c1b0e7d4a4c51b3f6a8e2d0c9b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706",
+            "made_at": "2026-12-29T12:00:00+00:00",
+            "until": "2027-01-05T12:00:00+00:00",
+            "answer": null,
+            "answered_at": null
+          }
+        ],
+        "ways": {
+          "payer": {
+            "pay": {
+              "seq": 1,
+              "delivery": 1,
+              "amount": "25",
+              "needs_until": false
+            },
+            "let_go": {
+              "needs_until": false
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          },
+          "worker": {
+            "give_back": {
+              "amount": "35"
+            },
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "order handed in, a split that waits while the payer is stopped",
+      "rail": "order",
+      "facts": {
+        "rail": "order",
+        "status": "submitted",
+        "part_status": "submitted",
+        "held": "35",
+        "delivery": 1,
+        "payer_stopped": true
+      },
+      "read": {
+        "status": "submitted",
+        "proposals": [
+          {
+            "number": 1,
+            "kind": "split",
+            "by": "payer",
+            "waits_for": "worker",
+            "terms": {
+              "to_worker": "25",
+              "to_payer": "10"
+            },
+            "held": "35",
+            "words": "Half of the second page is missing, the rest is good.",
+            "digest": "sha256:9f2c1b0e7d4a4c51b3f6a8e2d0c9b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706",
+            "made_at": "2026-12-29T12:00:00+00:00",
+            "until": "2027-01-05T12:00:00+00:00",
+            "answer": null,
+            "answered_at": null,
+            "stopped": true
+          }
+        ],
+        "ways": {
+          "payer": {},
+          "worker": {
+            "propose": {
+              "kinds": [
+                "split"
+              ],
+              "held": "35"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "contract handed in by a worker elsewhere whose registry takes no proposal",
+      "rail": "contract",
+      "facts": {
+        "rail": "contract",
+        "status": "in_progress",
+        "part_status": "submitted",
+        "held": "35",
+        "seq": 1,
+        "amount": "25",
+        "delivery": 1,
+        "later_parts": true,
+        "elsewhere": "worker",
+        "elsewhere_steps": [
+          "rounds"
+        ]
+      },
+      "read": {
+        "status": "in_progress",
+        "proposals": [],
+        "ways": {
+          "payer": {},
+          "worker": {}
+        }
+      }
+    },
+    {
+      "name": "order ended by both",
+      "rail": "order",
+      "facts": {
+        "rail": "order",
+        "status": "settled",
+        "part_status": "settled",
+        "held": "35",
+        "delivery": 1
+      },
+      "read": {
+        "status": "settled",
+        "proposals": [
+          {
+            "number": 1,
+            "kind": "split",
+            "by": "payer",
+            "waits_for": null,
+            "terms": {
+              "to_worker": "25",
+              "to_payer": "10"
+            },
+            "held": "35",
+            "words": "Half of the second page is missing, the rest is good.",
+            "digest": "sha256:9f2c1b0e7d4a4c51b3f6a8e2d0c9b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706",
+            "made_at": "2026-12-29T12:00:00+00:00",
+            "until": "2027-01-05T12:00:00+00:00",
+            "answer": "signed",
+            "answered_at": "2026-12-30T09:00:00+00:00"
+          }
+        ],
+        "ways": {
+          "payer": {},
+          "worker": {}
+        },
+        "ended_as": "both"
+      }
+    },
+    {
+      "name": "contract ended by both",
+      "rail": "contract",
+      "facts": {
+        "rail": "contract",
+        "status": "completed",
+        "part_status": "released",
+        "held": "35",
+        "seq": 1,
+        "amount": "25",
+        "delivery": 1,
+        "later_parts": true
+      },
+      "read": {
+        "status": "completed",
+        "proposals": [
+          {
+            "number": 1,
+            "kind": "split",
+            "by": "worker",
+            "waits_for": null,
+            "terms": {
+              "to_worker": "25",
+              "to_payer": "10"
+            },
+            "held": "35",
+            "words": "Half of the second page is missing, the rest is good.",
+            "digest": "sha256:9f2c1b0e7d4a4c51b3f6a8e2d0c9b7a6f5e4d3c2b1a09f8e7d6c5b4a39281706",
+            "made_at": "2026-12-29T12:00:00+00:00",
+            "until": "2027-01-05T12:00:00+00:00",
+            "answer": "signed",
+            "answered_at": "2026-12-30T09:00:00+00:00"
+          }
+        ],
+        "ways": {
+          "payer": {},
+          "worker": {}
+        },
+        "ended_as": "both"
+      }
+    },
+    {
+      "name": "order given back",
+      "rail": "order",
+      "facts": {
+        "rail": "order",
+        "status": "cancelled",
+        "part_status": "cancelled",
+        "held": "35",
+        "delivery": null
+      },
+      "read": {
+        "status": "cancelled",
+        "proposals": [],
+        "ways": {
+          "payer": {},
+          "worker": {}
+        },
+        "ended_as": "given_back"
+      }
+    },
+    {
+      "name": "contract given back",
+      "rail": "contract",
+      "facts": {
+        "rail": "contract",
+        "status": "cancelled",
+        "part_status": "cancelled",
+        "held": "35",
+        "seq": 1,
+        "amount": "25",
+        "delivery": null,
+        "later_parts": true
+      },
+      "read": {
+        "status": "cancelled",
+        "proposals": [],
+        "ways": {
+          "payer": {},
+          "worker": {}
+        },
+        "ended_as": "given_back"
+      }
+    }
+  ]
+}

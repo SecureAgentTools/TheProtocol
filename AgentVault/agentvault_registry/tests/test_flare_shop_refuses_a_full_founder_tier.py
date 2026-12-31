@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import types
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -42,7 +43,10 @@ class _Db:
         if "count(" in sql:
             return types.SimpleNamespace(scalar=lambda: self.founders)
         if "flare_shop_purchases" in sql:
-            return types.SimpleNamespace(scalar_one_or_none=lambda: self.pending)
+            waiting = [self.pending] if self.pending is not None else []
+            return types.SimpleNamespace(scalars=lambda: types.SimpleNamespace(all=lambda: waiting))
+        if "from developers" in sql:          # the person's row, taken for the purchase
+            return types.SimpleNamespace(scalar_one=lambda: types.SimpleNamespace(flare_tier=None))
         return types.SimpleNamespace(scalar_one_or_none=lambda: self.buyer)
 
     def add(self, obj):
@@ -92,10 +96,16 @@ def test_control_a_founder_purchase_under_the_cap_is_charged_and_granted(shop):
     assert shop.charged == [("founder", fs._DEFAULT_PRICES["founder"])] and out["granted"] == "founder"
 
 
-def test_control_a_stranded_founder_purchase_is_resumed_even_with_the_tier_full(shop):
-    pending = types.SimpleNamespace(id="p-1", tier="founder", target_agent_did=BUYER, status="pending")
+def test_control_a_stranded_founder_purchase_is_resumed_even_with_the_tier_full(shop, monkeypatch):
+    """A purchase that WAS booked (V0691 90-SM): it is finished without a send, and the cap does not count for it."""
+    pending = types.SimpleNamespace(id="p-1", tier="founder", buyer_agent_did=BUYER, target_agent_did=BUYER, status="pending",
+                                    price=fs._DEFAULT_PRICES["founder"], currency="AVT", created_at=datetime.now(timezone.utc))
+
+    async def _rows(db, refs):
+        return {r: [{"sender": BUYER, "amount": str(fs._DEFAULT_PRICES["founder"]), "transaction_id": "tx-old"}] for r in refs}
+    monkeypatch.setattr(fs.escrow, "rows_under", _rows)
     out = _buy(_Db(founders=flare_grants.FOUNDER_CAP, pending=pending))
-    assert out["resumed"] is True and shop.charged == [("founder", fs._DEFAULT_PRICES["founder"])]
+    assert out["resumed"] is True and out["transaction_id"] == "tx-old" and shop.charged == []
 
 
 def test_control_another_tier_is_not_counted_against_the_founder_cap(shop):

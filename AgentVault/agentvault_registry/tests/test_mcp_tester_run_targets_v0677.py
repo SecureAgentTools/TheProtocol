@@ -52,6 +52,8 @@ def _app(monkeypatch, targets):
 
     async def _save(run_id, run):
         metas[run_id] = run
+    monkeypatch.setenv("API_TEST_EXECUTION_ENABLED", "true")     # V0691 91-ET: runs start only where this switch is on
+    monkeypatch.delenv("FRAME_POSTURE", raising=False)
     monkeypatch.setattr(mt, "_tester_targets", _targets)
     monkeypatch.setattr(mt, "_execute_sweep_background", _sweep)
     monkeypatch.setattr(mt, "_redis_or_die", _nothing)

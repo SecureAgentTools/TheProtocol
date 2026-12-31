@@ -113,13 +113,17 @@ def _app(db, monkeypatch, dev=None, anonymous=False):
 
 # ─────────────────────────────── the owner's lists ───────────────────────────────
 
+# the orders' own statement: it joins the paying organization's name
+OWNED_FROM = "FROM guild_work_orders o LEFT JOIN organizations pay ON pay.id = o.payee_org_id WHERE"
+
+
 def test_the_guild_owned_list_answers_a_developer_with_his_agents_and_his_organizations_orders(monkeypatch):
     # BASE: 404 (no such route; the console asked /guild/mine, one agent's list)
     orders = [{"id": "gwo_a", "poster_did": MINE, "worker_did": STRANGER, "title": "Mine posted", "bounty": "5",
                "currency": "ECU", "status": "open", "created_at": None, "settled_at": None},
               {"id": "gwo_b", "poster_did": STRANGER, "worker_did": ORG_AGENT, "title": "My org works", "bounty": "3",
                "currency": "ECU", "status": "awarded", "created_at": None, "settled_at": None}]
-    db = _Db([("FROM guild_work_orders o WHERE", orders)] + PARTY_HANDLERS)
+    db = _Db([(OWNED_FROM, orders)] + PARTY_HANDLERS)
     r = _app(db, monkeypatch).get("/api/v1/guild/owned")
     assert r.status_code == 200, r.text
     got = {o["id"]: o["my_parties"] for o in r.json()["orders"]}
@@ -127,7 +131,7 @@ def test_the_guild_owned_list_answers_a_developer_with_his_agents_and_his_organi
                              "organization_id": None, "organization_name": None}]
     assert got["gwo_b"] == [{"role": "worker", "agent_did": ORG_AGENT, "name": "session-code", "via": "organization",
                              "organization_id": ORG, "organization_name": "TheProtocol Sessions"}]
-    (sql, params), = db.statements("FROM guild_work_orders o WHERE")
+    (sql, params), = db.statements(OWNED_FROM)
     assert params["dev"] == OWNER, "the list is the developer's, by his id"
     # his set of party DIDs, read once, met by each party column (HEAD 2862d4121: a correlated EXISTS per row)
     assert "o.poster_did = ANY(ARRAY(" in sql and "o.worker_did = ANY(ARRAY(" in sql and "EXISTS" not in sql

@@ -25,7 +25,7 @@ import agentvault_registry
 ROOT = pathlib.Path(agentvault_registry.__file__).resolve().parent
 
 RAILS = {"escrow_payout", "_payout_with_royalty", "drive_release", "resolve_split", "pay_legs", "_pay_legs", "_pay_end", "_pay_split",
-         "_add_gateway_credit",
+         "_add_gateway_credit", "pay_signed",
          "_process_settlement_async", "anonymize_developer", "_drain", "payout"}
 GATES = {"payout_wait", "payout_gate", "deletion_wait", "_deletion_waits_for_holds", "_wait_while_funds_held",
          "waits_in"}   # V0683 83-FE: a sweep reads the holds once (waiting_purses) and asks each row by that read
@@ -40,16 +40,21 @@ GATED = {
     "background_tasks/forfeiture_retry.py::ForfeitureRetry._cycle_once": "F21: a deleted account's drain",
     "background_tasks/guild_order_reaper.py::_sweep_stuck_money_states": "a Guild payout the reaper re-drives",
     "background_tasks/guild_order_reaper.py::_sweep_owed_splits": "a split the reaper finishes (the bounty, and a stake slashed to the poster)",
-    "routers/a2a_payment.py::settle_payment": "the A2A settlement",
+    "routers/a2a_payment.py::start_settlement": "the A2A settlement: the payer's settle, and its answer to a claim",
+    "services/a2a_collect.py::_pay_one": "V0691 91-PC: a claimed payment that the payer's silence pays",
     "routers/contract_templates.py::purchase_template": "a template's price paid to its author",
     "routers/contracts.py::approve_contract_completion": "a contract's release",
-    "routers/contracts_v2.py::release_milestone": "a milestone's release",
+    "routers/contracts_v2.py::_release_part": "a milestone's release, and a delivery paid after all",
     "routers/contracts_v2.py::admin_resolve_contract": "an administrator's split",
     "routers/guild.py::_auto_settle_eval_bounty": "an evaluated bounty's settle",
     "routers/guild.py::_auto_settle_eval_bounty_xreg": "an evaluated bounty's settle, cross-registry worker",
     "routers/guild.py::settle_submitted_order": "a governed code change's settle",
     "routers/guild.py::_verify": "the poster's verify",
     "routers/guild.py::_dispute_payout": "a ruling's payout",
+    "routers/guild.py::_sign": "V0691 91-CH2: a split both sides sign, before its claim",
+    "routers/guild.py::_finish_signed": "V0691 91-CH2: the same signature again, which finishes what is owed",
+    "routers/contracts_v2.py::sign_as": "V0691 91-CH2: a split both sides sign, before its claim",
+    "services/contract_ways.py::signed_before": "V0691 91-CH2: the same signature again, which finishes what is owed",
     "routers/guild.py::split_disputed_order": "a ruling's split (the bounty, and the worker's stake slashed to the poster)",
     "services/contract_settlement.py::settle_linked_contract_for_ruling": "a ruling on a linked contract",
     "services/contract_cross_root.py::pay_handed_in": "V0688 87-TC: the administrators' ending `paid` of a contract whose room under a treaty is lost (each milestone is gated before its claim)",
@@ -70,16 +75,23 @@ EXEMPT = {
     "background_tasks/guild_order_reaper.py::_sweep_once": "an expired cross-registry stake goes back to its bidder",
     "background_tasks/guild_order_reaper.py::_finish_unsent_stakes": "V0690: the collateral of a cross-registry bid that was never "
                                                                      "sent goes back to its bidder",
-    "routers/guild.py::_refund_all_stakes": "each stake goes back to the bidder that staked it",
     "routers/guild.py::_resolve_worker_stake": "the worker's stake goes back to the worker; its slash to the poster runs "
                                                "only from _pay_split, whose callers are gated",
     "routers/guild.py::_pay_split": "the split helper: every caller is gated",
-    "routers/guild.py::place_bid": "a replaced bid's stake goes back to the bidder",
+    "services/contract_change.py::finish_returned": "V0691 91-CH3: what a change of terms owes goes back to the client, who set it aside",
+    "services/contract_ways.py::pay_signed": "V0691 91-CH2: the payment of a signed split: both its callers ask the hold (sign_as, signed_before)",
+    "services/contract_settlement.py::_pay_signed": "V0691 91-CH2: the legs of a signed split, reached through resolve_split alone: "
+                                                    "pay_signed's callers and the reaper's owed splits, which are gated",
+    "routers/guild.py::finish_returned_stake": "91-BD: the collateral of a bid that was taken back goes back to its bidder",
+    "routers/guild.py::finish_returned_raise": "91-BD: the units of a raise that was not added go back to the poster who put them in",
+    "routers/guild.py::_give_back_remote_stake": "91-BD: the collateral held here for a bid on another registry that no longer stands goes "
+                                                 "back to its bidder",
     "routers/guild.py::_payout_with_royalty": "the payout helper: every caller is gated",
     "routers/guild.py::return_order_bounty": "the bounty goes back to the poster that set it aside",
     "routers/guild.py::finish_owed_refund": "V0688 87-TC: the bounty of a cancelled or expired order goes back to the poster that set it aside, each stake to its bidder",
     "routers/guild.py::finish_price_rest": "V0690 90-GP: what an award left of the posted amount goes back to the poster that set it aside",
     "routers/guild.py::_cancel": "the bounty goes back to the poster, the stakes to their bidders",
+    "background_tasks/open_transfer_sweeper.py::_one_deposit": "91-SI: a deposit nothing counts goes back to the account that made it",
     "routers/guild.py::federated_stake_action": "a remote bid's stake held here: a release pays the bidder that staked "
                                                 "it, a slash moves nothing out",
     "routers/guild.py::guild_cross_registry_proxy._unwind_stake": "a failed remote bid's stake goes back to its bidder",
@@ -88,6 +100,7 @@ EXEMPT = {
                                                    "(a disputed contract is split with the provider's part 0)",
     "services/contract_settlement.py::_pay_legs": "the legs of a release, a split and a refund: each of the three is listed here",
     "services/contract_settlement.py::_pay_end": "the legs of a split and of a refund: both are listed here",
+    "services/contract_settlement.py::_go_on": "V0691 91-CH2: the releases of a dismissed ruling: it asks the hold itself before it claims",
     "services/contract_settlement.py::drive_release": "the release helper: every caller is gated",
     "services/contract_settlement.py::resolve_split": "the split helper: every caller is gated",
     "services/contract_settlement.py::refund_remainder": "the remainder goes back to the client that set it aside",
@@ -270,5 +283,5 @@ def test_a_tree_site_with_its_gate_removed_is_reported():
     mutated = src.replace(needle, "await _fh.no_gate(", 1)
     sites = {**_tree_sites(), **scan(mutated, rel)}
     problems = census(sites, GATED, EXEMPT)
-    assert len(problems) == 1 and problems[0].startswith("routers/contracts_v2.py::release_milestone: pays out (line ") \
+    assert len(problems) == 1 and problems[0].startswith("routers/contracts_v2.py::_release_part: pays out (line ") \
         and problems[0].endswith("and never asks the hold"), problems

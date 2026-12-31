@@ -20,9 +20,9 @@ from agentvault_registry.api_tests.contracts import earned_admin_dev
 from agentvault_registry.api_tests.contracts import earned_ad_ephemeral as eph
 from agentvault_registry.api_tests.contracts.earned_fixtures import effect_name
 
-DID = "did:theprotocol:sandbox-a:mcp-earn-value-agent"
-DID2 = "did:theprotocol:sandbox-a:mcp-earn-value-fee-receiver"   # V0651: the second agent the run pays a fee to
-DID3 = "did:theprotocol:sandbox-a:mcp-earn-value-payout-receiver"   # V0671 71-T2: the agent the payout goes to: it holds nothing else
+DID = "did:theprotocol:sandbox-a:mcp-fixture-value-agent"
+DID2 = "did:theprotocol:sandbox-a:mcp-fixture-value-fee-receiver"   # V0651: the second agent the run pays a fee to
+DID3 = "did:theprotocol:sandbox-a:mcp-fixture-value-payout-receiver"   # V0671 71-T2: the agent the payout goes to: it holds nothing else
 
 
 class _World:

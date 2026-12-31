@@ -15,6 +15,9 @@ from agentvault_registry.routers import auth_secure as A
 
 
 class _Db:
+    async def execute(self, *_a, **_k):
+        return types.SimpleNamespace(rowcount=1)
+
     def add(self, x):
         return None
 
@@ -34,6 +37,15 @@ def _set(monkeypatch, dev, claims):
     async def _get(db, developer_id):
         return dev
     monkeypatch.setattr(A.developer_crud, "get_developer_by_id", _get)
+
+    # the statement the door writes is held on a real database (test_new_password_ends_sessions_90ky_db)
+    async def _written(_db, developer_id, _proof, *, hashed_password, hashed_recovery_key):
+        assert developer_id == dev.id
+        dev.hashed_password, dev.hashed_recovery_key, dev.must_change_password = hashed_password, hashed_recovery_key, False
+        dev.password_reset_token = dev.password_reset_token_expires = None
+        dev.token_version += 1
+        return True
+    monkeypatch.setattr(A.developer_crud, "set_new_password", _written)
     body = schemas.PasswordSetNew(new_password="Tw!a83f19c0d27e4b56Z9a")
     return asyncio.run(A.set_new_password_after_recovery(set_in=body, db=_Db(), claims=claims))
 

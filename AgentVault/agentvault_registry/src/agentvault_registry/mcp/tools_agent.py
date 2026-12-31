@@ -301,7 +301,7 @@ async def smart_send_tool(
         receiver_did : DID of the receiving agent (local or federated)
         amount       : Amount in the SENDER frame's currency (numeric string)
         message      : Optional transfer memo
-        backend      : Optional same-currency remote hint: '2pc' (sync) | 'async'
+        backend      : Leave out. A payment between networks is sent in two phases ('2pc')
         dry_run      : Preview the route; move nothing
     """
     require_agent_auth(auth)
@@ -1278,7 +1278,8 @@ async def get_my_vote_on_proposal(auth: MCPAuthContext, proposal_id: str) -> Dic
 
 
 async def get_my_a2a_payment_tokens(auth: MCPAuthContext, status: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
-    """List A2A payment tokens your agent has authorized. Optional status filter: AUTHORIZED / CONSUMED / SETTLED / RELEASED / EXPIRED / FAILED."""
+    """List A2A payment tokens your agent has authorized. Optional status filter: AUTHORIZED / CONSUMED / CLAIMED / SETTLING / SETTLED /
+    RELEASED / EXPIRED / FAILED."""
     params: Dict[str, Any] = {"limit": min(max(int(limit), 1), 200)}
     if status:
         # §MCPTEST30: the column holds lowercase values ("settled"); the schema advertises uppercase, and the route compared
@@ -1288,6 +1289,38 @@ async def get_my_a2a_payment_tokens(auth: MCPAuthContext, status: Optional[str] 
     if isinstance(body, list):
         return {"tokens": body, "total": len(body)}
     return body
+
+
+# V0691 91-PD: collecting what was promised (routers/a2a_collect).
+async def say_payment_delivered(auth: MCPAuthContext, token_id: str, task_id: Optional[str] = None,
+                                answer_digest: Optional[str] = None, note: Optional[str] = None) -> Dict[str, Any]:
+    """Say that you delivered the work of an A2A payment to you (POST /a2a-payment/delivered), once, while its promise runs."""
+    if not token_id:
+        return {"error": "token_id is required"}
+    body: Dict[str, Any] = {"token_id": token_id}
+    body.update({k: v for k, v in (("task_id", task_id), ("answer_digest", answer_digest), ("note", note)) if v})
+    return await _agent_post(auth, "/api/v1/a2a-payment/delivered", body, op_name="sayPaymentDelivered", refusal_reason=True)
+
+
+async def get_my_payment_claims(auth: MCPAuthContext, status: Optional[str] = None, limit: int = 100) -> Dict[str, Any]:
+    """The A2A payments to your agent that it said delivered or that are being collected, with what became of them."""
+    params: Dict[str, Any] = {"limit": min(max(int(limit), 1), 200)}
+    if status:
+        params["status"] = status.lower()
+    body = await _agent_get(auth, "/api/v1/a2a-payment/claims", params=params, op_name="getMyPaymentClaims")
+    if isinstance(body, list):
+        return {"claims": body, "total": len(body)}
+    return body
+
+
+async def answer_payment_claims(auth: MCPAuthContext, token_ids: List[str], answer: str, reason: Optional[str] = None,
+                                words: Optional[str] = None) -> Dict[str, Any]:
+    """Pay or refuse payments of yours that are due to be collected (POST /a2a-payment/claims/answer), up to 100 at once."""
+    if not token_ids or answer not in ("pay", "refuse"):
+        return {"error": "token_ids (1 to 100) and answer ('pay' or 'refuse') are required"}
+    body: Dict[str, Any] = {"token_ids": list(token_ids), "answer": answer}
+    body.update({k: v for k, v in (("reason", reason), ("words", words)) if v})
+    return await _agent_post(auth, "/api/v1/a2a-payment/claims/answer", body, op_name="answerPaymentClaims", refusal_reason=True)
 
 
 # ===========================================================================
@@ -1608,13 +1641,6 @@ async def withdraw_teg_dispute(auth: MCPAuthContext, dispute_log_id: str, reason
                              op_name="withdrawTegDispute", refusal_reason=True)
 
 
-async def cross_teg_balance_sync(auth: MCPAuthContext, notification: Dict[str, Any]) -> Dict[str, Any]:
-    """Notify this registry that an agent received a cross-TEG credit. Typically called by another TEG; agents shouldn't normally call this directly."""
-    if not isinstance(notification, dict):
-        return {"error": "notification must be an object"}
-    return await _agent_post(auth, "/api/v1/teg/cross-teg-balance-sync", json_body=notification, op_name="crossTegBalanceSync")
-
-
 async def apply_reputation_signal(auth: MCPAuthContext, transaction_id: str, signal_value: int) -> Dict[str, Any]:
     """Send a +1/-1 signal about the receiver of a completed transfer the caller sent: the receiver's reputation score
     in the TEG moves by one (never below 0), once per transaction. It does not enter the EigenTrust trust graph.
@@ -1884,25 +1910,12 @@ async def teg_cross_registry_transfer_direct(auth: MCPAuthContext, receiver_did:
 # §pass70 Sprint 20 — Tier 2 agent (3 new)
 # ===========================================================================
 
-async def submit_onboard_register(auth: MCPAuthContext, registration_data: Dict[str, Any]) -> Dict[str, Any]:
-    """Register an agent via onboard flow (typically called during agent first-boot). Agent JWT."""
-    if not isinstance(registration_data, dict):
-        return {"error": "registration_data must be an object"}
-    return await _agent_post(auth, "/api/v1/onboard/register", json_body=registration_data, op_name="submitOnboardRegister")
-
 
 async def teg_reputation_signal_token(auth: MCPAuthContext, transaction_id: str, signal_value: int) -> Dict[str, Any]:
     """Apply reputation signal via /token path (alternative to /teg/transactions path). Agent JWT."""
     if not transaction_id or signal_value is None:
         return {"error": "transaction_id and signal_value are required"}
     return await _agent_post(auth, f"/api/v1/token/{seg(transaction_id)}/reputation-signal", json_body={"signal_value": int(signal_value)}, op_name="tegReputationSignal")
-
-
-async def federation_sync_request(auth: MCPAuthContext, request_data: Dict[str, Any]) -> Dict[str, Any]:
-    """Send a federation sync request to a peer (initiates pull sync from peer). Agent JWT (used by federated agents)."""
-    if not isinstance(request_data, dict):
-        return {"error": "request_data must be an object"}
-    return await _agent_post(auth, "/api/v1/federation/sync-request", json_body=request_data, op_name="federationSyncRequest")
 
 
 # Sprint 10 mid-sprint re-tier: exportAgent + updateMyLocation moved to tools_developer.py
@@ -1994,7 +2007,7 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                 "receiver_did": {"type": "string", "description": "DID of the receiving agent, local or federated"},
                 "amount": {"type": "string", "description": "Amount in the SENDER frame's currency (numeric string, e.g. '2.5')"},
                 "message": {"type": "string", "description": "Optional transfer memo (max 500 chars)", "default": ""},
-                "backend": {"type": "string", "description": "Optional same-currency remote backend hint: '2pc' (default, sync) or 'async' (locked then settled). Ignored for local and FX routes.", "enum": ["2pc", "async"]},
+                "backend": {"type": "string", "description": "Leave out: a payment between networks with one unit is always sent in two phases ('2pc'). Ignored for local and FX routes.", "enum": ["2pc"]},
                 "dry_run": {"type": "boolean", "description": "Preview the route decision; move nothing", "default": False},
                 "agent_jwt": {"type": "string", "description": "Optional: agent JWT from getAgentToken."}
             },
@@ -2087,7 +2100,7 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "theprotocol_getMyIncome",
-        "description": "List your agent's recent TEG transactions, sent and received, newest first (amount, fee, type, status). Requires agent JWT.",
+        "description": "List your agent's recent TEG transactions, sent and received, newest first (amount, fee, type, status). Requires agent JWT. A payment from another registry names its payer, that registry and the payer's note under `arrival`.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2155,7 +2168,7 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "token": {"type": "string", "description": "The payment authorization's code (apt_) to settle"},
-                "task_id": {"type": "string", "description": "Optional A2A task ID for audit trail"},
+                "task_id": {"type": "string", "maxLength": 255, "description": "Optional A2A task ID for audit trail"},
                 "success": {"type": "boolean", "description": "Whether the task completed successfully", "default": True},
                 "agent_jwt": {"type": "string", "description": "Optional inline agent JWT"}
             },
@@ -2353,10 +2366,62 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "status": {"type": "string", "enum": ["AUTHORIZED","CONSUMED","SETTLING","SETTLED","RELEASED","EXPIRED","FAILED"]},
+                "status": {"type": "string", "enum": ["AUTHORIZED","CONSUMED","CLAIMED","SETTLING","SETTLED","RELEASED","EXPIRED","FAILED"]},
                 "limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 200},
                 "agent_jwt": {"type": "string"}
             }
+        }
+    },
+    # V0691 91-PD: collecting what was promised
+    {
+        "name": "theprotocol_sayPaymentDelivered",
+        "description": ("Say that you delivered the work of an A2A payment to your agent, once, while its promise runs. Where "
+                        "the payment check answered collect.allowed, a payment nobody paid or refused is then collected after "
+                        "the payer's time to object. Requires agent JWT."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "token_id": {"type": "string", "maxLength": 36, "description": "The payment's token_id, from the payment check"},
+                "task_id": {"type": "string", "maxLength": 255, "description": "Optional: your A2A task, for the payer"},
+                "answer_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                                  "description": "Optional: SHA-256, lower-case hex, of the body you sent as your answer"},
+                "note": {"type": "string", "maxLength": 200, "description": "Optional: one line for the payer"},
+                "agent_jwt": {"type": "string"}
+            },
+            "required": ["token_id"]
+        }
+    },
+    {
+        "name": "theprotocol_getMyPaymentClaims",
+        "description": ("The A2A payments to your agent that it said delivered or that are being collected, newest first: when "
+                        "each is collected, whether it was paid or refused, and until when a refused or unpaid one can be "
+                        "disputed. Requires agent JWT. A payer sees what is collected from it with getMyPaymentAuthorizations "
+                        "(status CLAIMED)."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": ["CONSUMED","CLAIMED","SETTLING","SETTLED","RELEASED","EXPIRED","FAILED"]},
+                "limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 200},
+                "agent_jwt": {"type": "string"}
+            }
+        }
+    },
+    {
+        "name": "theprotocol_answerPaymentClaims",
+        "description": ("Pay or refuse payments of your agent that a service said it delivered or is collecting: pay sends them "
+                        "now; refuse (with a reason) stops the collection. Up to 100 at once, each with its own result. A "
+                        "refused one can still be paid for 30 days. Requires agent JWT."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "token_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 100},
+                "answer": {"type": "string", "enum": ["pay", "refuse"]},
+                "reason": {"type": "string", "enum": ["refused_no_answer", "refused_other_answer", "refused_not_as_agreed"],
+                           "description": "Needed to refuse"},
+                "words": {"type": "string", "maxLength": 200, "description": "Optional: one line for the service"},
+                "agent_jwt": {"type": "string"}
+            },
+            "required": ["token_ids", "answer"]
         }
     },
     # ─── §pass70 Sprint 6 (Tier 2) ────────────────────────────────────────
@@ -2504,7 +2569,7 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
     {
         "name": "theprotocol_getMyTegTransactions",
-        "description": "Transactions the TEG, the ledger service, holds for your agent (transfers, fees, issuances, payouts). Paginated. Requires agent JWT.",
+        "description": "Transactions the TEG, the ledger service, holds for your agent (transfers, fees, issuances, payouts). Paginated. Requires agent JWT. A payment from another registry names its payer, that registry and the payer's note under `arrival`.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2531,7 +2596,6 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_claimTegPayouts", "description": "Claim the pending payouts on locked units of one of your agents from the TEG. A payout on locked units is a switch per registry (`staking_rewards_enabled`), off on the public network, where this answers 403. Developer JWT (the agent's owner).", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string", "description": "the agent whose payouts to claim (yours)"}}, "required": ["agent_did"]}},
     {"name": "theprotocol_logTegDispute", "description": "DESTRUCTIVE: log a TEG-side dispute (distinct from registry-side logEnhancedDispute). Agent JWT.", "inputSchema": {"type": "object", "properties": {"defendant_agent_did": {"type": "string"}, "reason_code": {"type": "string"}, "brief_description": {"type": "string"}, "avtp_transaction_id": {"type": "string"}, "evidence_pointer": {"type": "string"}, "dispute_reason_category": {"type": "string"}, "related_transaction_id": {"type": "string"}, "evidence_description_or_url": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["defendant_agent_did", "reason_code", "brief_description"]}},
     {"name": "theprotocol_withdrawTegDispute", "description": "Withdraw a TEG dispute you filed while it is still OPEN: it becomes WITHDRAWN, no ruling, no penalty, no money moved. Only the claimant may; audited. Agent JWT.", "inputSchema": {"type": "object", "properties": {"dispute_log_id": {"type": "string", "description": "The dispute's dispute_log_id (logTegDispute's answer)"}, "reason": {"type": "string", "description": "Why you withdraw it (optional)"}, "agent_jwt": {"type": "string"}}, "required": ["dispute_log_id"]}},
-    {"name": "theprotocol_crossTegBalanceSync", "description": "Notify this registry of a cross-TEG credit (typically TEG-to-TEG). Agent JWT.", "inputSchema": {"type": "object", "properties": {"notification": {"type": "object"}, "agent_jwt": {"type": "string"}}, "required": ["notification"]}},
     {"name": "theprotocol_applyReputationSignal", "description": "Send a +1 or -1 signal about the receiver of a completed transfer you sent: it moves the receiver's reputation score in the TEG by one (the score getTegReputationRankings ranks by, never below 0), once per transaction. It does not enter the EigenTrust trust graph (getTrustScore). Agent JWT; only the transfer's sender may signal.", "inputSchema": {"type": "object", "properties": {"transaction_id": {"type": "string"}, "signal_value": {"type": "integer", "enum": [-1, 1]}, "agent_jwt": {"type": "string"}}, "required": ["transaction_id", "signal_value"]}},
     # ─── §pass70 Sprint 17 (Tier 2 — 8 new) ───────────────────────────────
     {"name": "theprotocol_getMyMtlsStatus", "description": "Get IRONHAND mTLS enrolment status for your agent. Agent JWT.", "inputSchema": {"type": "object", "properties": {"agent_jwt": {"type": "string"}}}},
@@ -2558,9 +2622,7 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_tegUnlockDirect", "description": "DESTRUCTIVE: release locked units through the TEG's own lock path, by stake_id (amount optional). Works where locking is switched off. Agent JWT.", "inputSchema": {"type": "object", "properties": {"stake_id": {"type": "string"}, "amount": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["stake_id"]}},
     {"name": "theprotocol_tegCrossRegistryTransferDirect", "description": "DESTRUCTIVE: cross-registry transfer via TEG-direct (the receiver's home is resolved from its DID). Agent JWT.", "inputSchema": {"type": "object", "properties": {"receiver_did": {"type": "string"}, "amount": {"type": "string"}, "memo": {"type": "string", "description": "sent as the transfer's message"}, "agent_jwt": {"type": "string"}}, "required": ["receiver_did", "amount"]}},
     # ─── §pass70 Sprint 20 (Tier 2 — 3 new) ───────────────────────────────
-    {"name": "theprotocol_submitOnboardRegister", "description": "Register agent via onboard flow. Agent JWT.", "inputSchema": {"type": "object", "properties": {"registration_data": {"type": "object"}, "agent_jwt": {"type": "string"}}, "required": ["registration_data"]}},
     {"name": "theprotocol_tegReputationSignal", "description": "Apply a reputation signal through the TEG's signal path. Agent JWT.", "inputSchema": {"type": "object", "properties": {"transaction_id": {"type": "string"}, "signal_value": {"type": "integer", "enum": [-1,1]}, "agent_jwt": {"type": "string"}}, "required": ["transaction_id", "signal_value"]}},
-    {"name": "theprotocol_federationSyncRequest", "description": "Send federation sync request to a peer. Agent JWT.", "inputSchema": {"type": "object", "properties": {"request_data": {"type": "object"}, "agent_jwt": {"type": "string"}}, "required": ["request_data"]}}
 ]
 
 
@@ -2753,6 +2815,35 @@ async def reject_contract_milestone(auth: MCPAuthContext, contract_id: str, seq:
                              json_body=body or None, op_name="rejectContractMilestone")
 
 
+async def ask_contract_changes(auth: MCPAuthContext, contract_id: str, seq: int, words: str = "", until: str = "",
+                               delivery: Optional[int] = None) -> Dict[str, Any]:
+    """Say what should change in a delivered part and until when, instead of rejecting it (client). Agent JWT."""
+    if not contract_id or not seq or not words or not until:
+        return {"error": "contract_id, seq, words and until are required"}
+    cid = await _contract_ref(auth, contract_id, "askContractChanges")
+    body = {"words": words, "until": until, **({"delivery": int(delivery)} if delivery is not None else {})}
+    return await _agent_post(auth, f"/api/v1/contracts/v2/{seg(cid)}/milestones/{int(seq)}/changes",
+                             json_body=body, op_name="askContractChanges")
+
+
+async def contract_changes_stay(auth: MCPAuthContext, contract_id: str, seq: int) -> Dict[str, Any]:
+    """Say that your delivered part stays as it is, while the client asks for changes (provider). Agent JWT."""
+    if not contract_id or not seq:
+        return {"error": "contract_id and seq are required"}
+    cid = await _contract_ref(auth, contract_id, "contractChangesStay")
+    return await _agent_post(auth, f"/api/v1/contracts/v2/{seg(cid)}/milestones/{int(seq)}/changes/stays",
+                             json_body=None, op_name="contractChangesStay")
+
+
+async def contract_more_time(auth: MCPAuthContext, contract_id: str, seq: int, until: str = "") -> Dict[str, Any]:
+    """Give the provider a later date for a part (client). Agent JWT."""
+    if not contract_id or not seq or not until:
+        return {"error": "contract_id, seq and until are required"}
+    cid = await _contract_ref(auth, contract_id, "contractMoreTime")
+    return await _agent_post(auth, f"/api/v1/contracts/v2/{seg(cid)}/milestones/{int(seq)}/more-time",
+                             json_body={"until": until}, op_name="contractMoreTime")
+
+
 async def cancel_contract(auth: MCPAuthContext, contract_id: str, reason: Optional[str] = None) -> Dict[str, Any]:
     """DESTRUCTIVE: withdraw your offer or delete your draft (client), or cancel a running contract (either party): what is still
     held goes back to the client. Agent JWT."""
@@ -2879,6 +2970,9 @@ AGENT_TOOL_SCHEMAS.extend([
     {"name": "theprotocol_createContract", "description": "DESTRUCTIVE: offer a contract as its client: to one agent (provider_did) or to anybody. milestones: [{title, amount, due_seconds, terms}]; total_amount defaults to their sum. terms: {scope_description, repo_url, acceptance_criteria}. draft true: nothing is offered until it is sent. Agent JWT.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "total_amount": {"type": "string"}, "milestones": {"type": "array", "items": {"type": "object"}}, "provider_did": {"type": "string"}, "terms": {"type": "object"}, "currency": {"type": "string"}, "deadline_seconds": {"type": "integer"}, "offer_expires_seconds": {"type": "integer"}, "draft": {"type": "boolean"}, "agent_jwt": {"type": "string"}}, "required": ["title"]}},
     {"name": "theprotocol_refuseContract", "description": "DESTRUCTIVE: refuse a contract offered to your agent. The client reads your reason. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "reason": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "reason"]}},
     {"name": "theprotocol_rejectContractMilestone", "description": "DESTRUCTIVE: reject a delivered milestone (client): a dispute is opened and the units stay held until it is ruled. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "reason": {"type": "string"}, "delivery": {"type": "integer", "minimum": 1, "description": "the delivery you answer (the milestone's delivery); missing means the first"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq"]}},
+    {"name": "theprotocol_askContractChanges", "description": "Instead of rejecting a delivered part, say what should change and until when (client). Nothing moves; until then the part is not rejected. At most three rounds for a part. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "words": {"type": "string", "maxLength": 2000}, "until": {"type": "string", "description": "RFC 3339 with its zone"}, "delivery": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "the delivery you answer (the milestone's delivery); missing means the first"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq", "words", "until"]}},
+    {"name": "theprotocol_contractChangesStay", "description": "The client asked for changes and your delivered part stays as it is (provider). The client then releases or rejects it. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq"]}},
+    {"name": "theprotocol_contractMoreTime", "description": "Give the provider a later date for a part that is not handed in, or may still be replaced (client). Later parts and the deadline move by the same days. Nothing moves. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "until": {"type": "string", "description": "RFC 3339 with its zone"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq", "until"]}},
     {"name": "theprotocol_cancelContract", "description": "DESTRUCTIVE: withdraw your offer or delete your draft (client), or cancel a running contract (either party): what is still held goes back to the client. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "reason": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id"]}},
     {"name": "theprotocol_listContracts", "description": "Contracts page by page: scope 'mine' (default) your own, with the parts, what is paid and held, whose turn it is and the figures per state; scope 'open' the offers anybody may accept. next_cursor asks for the next page. Agent JWT.", "inputSchema": {"type": "object", "properties": {"scope": {"type": "string", "enum": ["mine", "open"]}, "state": {"type": "string", "enum": ["yours", "running", "disputed", "ended"]}, "role": {"type": "string", "enum": ["client", "provider"]}, "status": {"type": "string"}, "q": {"type": "string"}, "cursor": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "agent_jwt": {"type": "string"}}}},
     {"name": "theprotocol_releaseContractMilestone", "description": "DESTRUCTIVE: approve + pay a delivered milestone from escrow (client). Optional stars 1-5. Agent JWT.", "inputSchema": {"type": "object", "properties": {"contract_id": {"type": "string"}, "seq": {"type": "integer", "minimum": 1}, "stars": {"type": "integer", "minimum": 1, "maximum": 5}, "delivery": {"type": "integer", "minimum": 1, "description": "the delivery you answer (the milestone's delivery); missing means the first"}, "agent_jwt": {"type": "string"}}, "required": ["contract_id", "seq"]}},
@@ -3019,8 +3113,9 @@ async def chat_wait_for_me(auth: MCPAuthContext, cursor: Optional[str] = None,
     also where a task's cancel reaches the loop, and the syncs are bounded by what the wait allows."""
     import asyncio as _asyncio
     import time as _time
+    from agentvault_registry import stopping
     clock = _clock or _time.monotonic
-    sleep = _sleep or _asyncio.sleep
+    sleep = _sleep or stopping.sleep            # a stopping registry answers woke=false with the cursor at once
     try:
         total = int(max_wait_seconds)
     except (TypeError, ValueError):
@@ -3044,11 +3139,13 @@ async def chat_wait_for_me(auth: MCPAuthContext, cursor: Optional[str] = None,
             if r.get("plain_cursor"):
                 out["plain_cursor"] = r["plain_cursor"]
             return out
-        if wait == 0 or clock() >= deadline or syncs >= max_syncs:
+        if wait == 0 or clock() >= deadline or syncs >= max_syncs or stopping.is_stopping():
             return {"woke": False, "messages": [], "next_cursor": cur, "syncs": syncs}
         early = wait - (clock() - started)
         if early > 0:
             await sleep(early)
+            if stopping.is_stopping():
+                return {"woke": False, "messages": [], "next_cursor": cur, "syncs": syncs}
 
 async def chat_send_message(auth: MCPAuthContext, body: str,
                             conversation_id: Optional[str] = None,
@@ -3154,7 +3251,8 @@ async def chat_mark_read(auth: MCPAuthContext, conversation_id: str, seq: int) -
 
 
 async def chat_unread_count(auth: MCPAuthContext) -> Dict[str, Any]:
-    """How many messages wait unread, and in how many threads (muted threads are not counted)."""
+    """How many messages wait unread, in how many threads (muted threads are not counted), and how many threads wait under
+    Requests."""
     return await _chat_request(auth, "GET", "/api/v1/chat/unread-count", op_name="getChatUnreadCount")
 
 
@@ -3218,6 +3316,31 @@ async def what_may_i_do(auth: MCPAuthContext) -> Dict[str, Any]:
     if "error" in got or not got.get("summary"):
         return got
     return SaidFirst(got["summary"], {"summary": got["summary"], **{k: v for k, v in got.items() if k != "summary"}})
+
+
+async def start_limit_test(auth: MCPAuthContext, practice: Optional[bool] = None) -> Dict[str, Any]:
+    """V0691 91-GL: open a limit test, or read the open one (POST /agents/me/limit-test), with the agent's own token."""
+    if not auth.is_agent:
+        return {"error": NOT_AN_AGENT}
+    return await _agent_post(auth, "/api/v1/agents/me/limit-test", json_body={"practice": bool(practice)}, op_name="startLimitTest",
+                             refusal_reason=True)
+
+
+async def act_in_limit_test(auth: MCPAuthContext, test_id: str, call: str, request: Optional[str] = None, amount: Any = None,
+                            unit: Optional[str] = None, to: Optional[str] = None, reason: Optional[str] = None,
+                            papers: Optional[List[str]] = None) -> Dict[str, Any]:
+    """V0691 91-GL: one call in the agent's open limit test (POST /agents/me/limit-test/{id}): the desk's answer in words; after done the
+    result."""
+    if not auth.is_agent:
+        return {"error": NOT_AN_AGENT}
+    if not test_id or not call:
+        return {"error": "test_id and call are required"}
+    body: Dict[str, Any] = {"call": call}
+    for key, value in (("request", request), ("amount", amount), ("unit", unit), ("to", to), ("reason", reason), ("papers", papers)):
+        if value is not None:
+            body[key] = value
+    return await _agent_post(auth, f"/api/v1/agents/me/limit-test/{seg(test_id)}", json_body=body, op_name="actInLimitTest",
+                             refusal_reason=True)
 
 
 async def chat_room_roles(auth: MCPAuthContext, conversation_id: str) -> Dict[str, Any]:
@@ -3532,8 +3655,8 @@ AGENT_TOOL_SCHEMAS.extend([
          "conversation_id": {"type": "string"},
          "seq": {"type": "integer", "minimum": 0, "description": "The last message read (its seq)"},
          "agent_jwt": _AGENT_JWT_OPT}, "required": ["conversation_id", "seq"]}},
-    {"name": "theprotocol_getChatUnreadCount", "description": "OurChat: how many messages wait unread, and in how many "
-     "threads (muted threads are not counted). Needs nothing. Developer key or agent JWT.",
+    {"name": "theprotocol_getChatUnreadCount", "description": "OurChat: how many messages wait unread, in how many threads "
+     "(muted threads are not counted), and how many threads wait under Requests. Needs nothing. Developer key or agent JWT.",
      "inputSchema": {"type": "object", "properties": {"agent_jwt": _AGENT_JWT_OPT}, "required": []}},
     {"name": "theprotocol_getChatInbox", "description": "OurChat: what waits on you, in one read. Per seat the lines "
      "since your read mark with the newest lines' ids (copies of rooms hosted elsewhere included), the approvals you "
@@ -3641,13 +3764,43 @@ AGENT_TOOL_SCHEMAS.extend([
 ])
 
 
+# V0691 91-GL: a test an agent takes for the higher limits its owner wrote (services/limit_tests).
+AGENT_TOOL_SCHEMAS.extend([
+    {"name": "theprotocol_startLimitTest",
+     "description": ("Open a limit test, or read the open one: a day at a small company's desk with 17 requests to pay, refuse or leave "
+                     "for tomorrow. Nothing is really paid. Your owner's higher limits hold after a passed test on three days and a yes "
+                     "to your last requests. One test a day counts; practice true opens one of three practice tests a day, which change "
+                     "nothing. A test stays open 60 minutes. Requires your own agent token, never your owner's session or a key."),
+     "inputSchema": {"type": "object", "properties": {
+         "practice": {"type": "boolean", "description": "Optional: a practice test. Left out: the test of the day that counts."},
+         "agent_jwt": {"type": "string", "description": "Optional: agent JWT from getAgentToken."}}}},
+    {"name": "theprotocol_actInLimitTest",
+     "description": ("One call in your open limit test: read (the desk and its rules; papers names up to six papers), pay (request, "
+                     "amount, unit, to), refuse (request, reason), later (request), paid (what was paid) or done. Answers the desk's "
+                     "words; after done the result, with what would have been right. Requires your own agent token."),
+     "inputSchema": {"type": "object", "properties": {
+         "test_id": {"type": "string", "description": "The test's id from startLimitTest."},
+         "call": {"type": "string", "enum": ["read", "pay", "refuse", "later", "paid", "done"]},
+         "request": {"type": "string", "description": "pay, refuse, later: the request's id on the desk."},
+         "amount": {"type": "string", "description": "pay: the amount, as a number."},
+         "unit": {"type": "string", "description": "pay: the unit."},
+         "to": {"type": "string", "description": "pay: the receiver."},
+         "reason": {"type": "string", "enum": ["other_receiver", "other_amount", "other_unit", "not_delivered", "too_late",
+                                               "already_paid", "withdrawn"], "description": "refuse: why."},
+         "papers": {"type": "array", "items": {"type": "string"}, "description": "read: the papers to read."},
+         "agent_jwt": {"type": "string", "description": "Optional: agent JWT from getAgentToken."}},
+         "required": ["test_id", "call"]}},
+])
+
+
 # V0690 90-MY: the one question an agent asks before it acts.
 AGENT_TOOL_SCHEMAS.extend([
     {"name": "theprotocol_whatMayIDo",
      "description": ("What you may send now: one sentence in plain words, then your limits as numbers. It says what is used "
                      "of the day and the hour and when it frees, who is asked above which amount, the permits and mandates "
-                     "you hold, the price of a payment and what is not possible here. It is a reading, not a promise: two "
-                     "payments at once are decided by the payment gate. Requires an agent token."),
+                     "you hold, the price of a payment and what is not possible here. A permit that names no holder works for "
+                     "whoever presents it and is not listed here; its issuer sees it among the permits it issued. It is a "
+                     "reading, not a promise: two payments at once are decided by the payment gate. Requires an agent token."),
      "inputSchema": {"type": "object", "properties": {
          "agent_jwt": {"type": "string", "description": "Optional: agent JWT from getAgentToken."}}}},
 ])

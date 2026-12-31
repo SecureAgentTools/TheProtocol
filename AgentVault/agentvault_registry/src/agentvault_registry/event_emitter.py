@@ -13,6 +13,8 @@ mTLS sidecar; Kafka is private to the store (the registry's fire-and-forget prod
 import aiohttp
 import ssl
 import asyncio
+import contextvars
+import functools
 import json
 import logging
 import os
@@ -184,6 +186,126 @@ async def shutdown_kafka():
 RECENT_EVENTS_RING = max(15, min(2000, int(os.getenv("RECENT_EVENTS_RING", "400"))))
 
 
+# ── A send that a stopping registry cuts (DESIGN_90TA, order gwo_ecb6e5f5e1f0452b315e3ac4) ──────────────────────────
+# A send in the background was a task nobody kept: the ending did not wait for it, and the outbox got a row only when a
+# send FAILED, so a cut one left no row, no log line and no count. Now every send is known while it is open, the ending
+# waits for them (finish_open_sends), and one that is cut writes its OWN event into the outbox under the key it was sent
+# with. The key and the payload are made before emit()'s first await: a row written under another key would put the same
+# event into the store twice.
+_OPEN_SENDS: Dict[Any, list] = {}           # asyncio task -> its sends under way, the newest last
+_BACKGROUND: set = set()                    # strong references: a task nobody holds may be collected before it runs
+_SENDING: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar("es_emit_sending", default=None)
+
+
+async def _to_the_end(awaitable):
+    """The result of `awaitable`, waited for to its end: a second cancel does not stop the row from being written."""
+    task = asyncio.ensure_future(awaitable)
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            continue
+    return task.result()
+
+
+_CUT_BY_A_STOP = "the registry stopped while it was sent"
+# One try of a send ends after this long. aiohttp's own 300 s, three times, kept an event in memory for a quarter of an
+# hour before its outbox row; a try the store had taken after all is answered 409 at the next one.
+SEND_TRY_S = 10
+
+
+def _owed_row(sending: dict) -> Optional[dict]:
+    """The payload a cut send owes a row, or None: for the drainer's own send (its row is there), for one the store has
+    answered or whose row stands, and for one the emission policy refuses."""
+    payload = sending.get("payload")
+    if payload is None or sending.get("settled") or not sending.get("defer"):
+        return None
+    if not _get_emission_policy(payload["event_type"], payload["source_service"]):
+        return None
+    return payload
+
+
+def _say_kept(payload: dict) -> None:
+    logger.warning("[EMIT-DEFERRED] %s aggregate=%s key=%s: cut by a stop; queued in es_emit_outbox for the drainer",
+                   payload["event_type"], payload["aggregate_id"], payload["idempotency_key"])
+    try:
+        if _es_outbox_deferred_total is not None:
+            _es_outbox_deferred_total.labels(event_type=str(payload["event_type"])).inc()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _keep_cut_send(sending: dict) -> None:
+    """The row of a send that was cut, where the ending has not written it already."""
+    payload = _owed_row(sending)
+    if payload is None:
+        return
+    key = payload["idempotency_key"]
+    if _outbox_enabled() and await _to_the_end(_outbox_enqueue(payload, key, _CUT_BY_A_STOP)):
+        _say_kept(payload)
+    else:
+        _report_lost_emit(payload["event_type"], payload["aggregate_id"], key, "a stop",
+                          "the send was cut and no outbox row was written")
+
+
+def _a_cut_send_keeps_its_event(emit):
+    @functools.wraps(emit)           # inspect follows __wrapped__: the signature and the source are emit()'s own
+    # It hands emit()'s own arguments on unchanged: what a text may hold was judged where emit() was called.
+    async def wrapped(self, *args, **kwargs):
+        sending = {"payload": None, "defer": True, "settled": False}
+        token = _SENDING.set(sending)
+        task = asyncio.current_task()
+        _OPEN_SENDS.setdefault(task, []).append(sending)
+        try:
+            return await emit(self, *args, **kwargs)
+        except asyncio.CancelledError:
+            await _keep_cut_send(sending)
+            raise
+        finally:
+            _SENDING.reset(token)
+            open_here = _OPEN_SENDS.get(task) or []
+            if open_here:
+                open_here.pop()                  # one task's sends end in the reverse order of their start
+            if not open_here:
+                _OPEN_SENDS.pop(task, None)
+    return wrapped
+
+
+async def finish_open_sends(wait_s: float, row_s: float) -> tuple[int, int]:
+    """The app's ending: wait up to `wait_s` for the sends under way, then write the rows of the rest and cut them, within
+    `row_s`. Returns how many were cut, and how many of those were still writing their row when `row_s` was over (for them
+    nothing is known yet: a full database pool is enough).
+
+    The rows are written in ONE statement: one write a send, each on its own pool session, did not fit in the time when
+    many were open. A send whose row stands is settled; where that statement fails, each still writes its own."""
+    loop = asyncio.get_running_loop()
+    await asyncio.sleep(0)                  # a send created just now takes its first step, and is then known here
+    until = loop.time() + wait_s
+    while _OPEN_SENDS and loop.time() < until:
+        await asyncio.sleep(0.02)
+    until = loop.time() + row_s
+    owed = [(sending, payload) for task, open_here in list(_OPEN_SENDS.items()) if task is not asyncio.current_task()
+            for sending in open_here if (payload := _owed_row(sending)) is not None]
+    if owed and _outbox_enabled():
+        write = asyncio.ensure_future(_outbox_enqueue_all([payload for _sending, payload in owed], _CUT_BY_A_STOP))
+        done, _late = await asyncio.wait({write}, timeout=row_s)      # a late write is not stopped: it may still land
+        if done and write.result():
+            for sending, payload in owed:
+                sending["settled"] = True
+                _say_kept(payload)
+    cut = [task for task in _OPEN_SENDS if task is not asyncio.current_task()]
+    for task in cut:
+        task.cancel()
+    while any(task in _OPEN_SENDS for task in cut) and loop.time() < until:
+        await asyncio.sleep(0.02)
+    return len(cut), sum(1 for task in cut if task in _OPEN_SENDS)
+
+
+def _settled(sending: Optional[dict]) -> None:
+    if sending is not None:
+        sending["settled"] = True
+
+
 class EventEmitter:
     """
     Client for emitting events to the Event Store.
@@ -270,7 +392,7 @@ class EventEmitter:
             if self.session and not self.session.closed:
                 return  # Double-check inside lock
             connector = aiohttp.TCPConnector(ssl=self._ssl_context) if self._ssl_context else None
-            self.session = aiohttp.ClientSession(connector=connector)
+            self.session = aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=SEND_TRY_S))
 
     async def _refresh_ssl_if_needed(self):
         """Check if SPIRE SVID was rotated, rebuild SSL context + session if so.
@@ -293,7 +415,7 @@ class EventEmitter:
             self._build_ssl_context()
             old_session = self.session
             connector = aiohttp.TCPConnector(ssl=self._ssl_context) if self._ssl_context else None
-            self.session = aiohttp.ClientSession(connector=connector)
+            self.session = aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=SEND_TRY_S))
         if old_session:
             try:
                 await old_session.close()
@@ -303,7 +425,7 @@ class EventEmitter:
     async def __aenter__(self):
         """Async context manager entry"""
         connector = aiohttp.TCPConnector(ssl=self._ssl_context) if self._ssl_context else None
-        self.session = aiohttp.ClientSession(connector=connector)
+        self.session = aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=SEND_TRY_S))
         return self
     
     async def __aexit__(self, exc_type, exc_val, exc_tb):
@@ -311,6 +433,7 @@ class EventEmitter:
         if self.session:
             await self.session.close()
     
+    @_a_cut_send_keeps_its_event
     async def emit(
         self,
         event_type: str,
@@ -348,6 +471,30 @@ class EventEmitter:
         Returns:
             EmitResult (V0679 79-EM): stored, deferred or refused (truthy, == True) or failed (falsy, == False); see EmitResult
         """
+        # built before the first await: a send that a stop cuts writes this very event under this very key (DESIGN_90TA)
+        idem_key = idempotency_key or str(uuid.uuid4())
+        # V0688 87-FU2: an event that names the account that acted by its id names this registry as its writer too (the id is
+        # this registry's account; the store does not return which registry wrote an event)
+        from .core.actor_fields import stamped as _stamped_by_writer
+        data = _stamped_by_writer(event_type, data)
+        from .services.partner_removal import stamped as _stamped_by_decider   # V0691 90-SM: who took a partner off
+        data = _stamped_by_decider(event_type, data)
+
+        event_payload = {
+            "event_type": event_type,
+            "aggregate_id": aggregate_id,
+            "aggregate_type": aggregate_type,
+            "data": data,
+            "metadata": metadata or {},
+            "source_service": self.source_service,
+            "idempotency_key": idem_key
+        }
+        if self.federation_operator_id:
+            event_payload["source_operator_id"] = self.federation_operator_id
+        sending = _SENDING.get()
+        if sending is not None:
+            sending.update(payload=event_payload, defer=defer)
+
         # Refresh SPIRE SVID if rotated (cheap stat() check)
         await self._refresh_ssl_if_needed()
 
@@ -396,24 +543,6 @@ class EventEmitter:
                 _idem_key_form_total.labels(
                     event_type=event_type, key_form="other"
                 ).inc()
-        idem_key = idempotency_key or str(uuid.uuid4())
-        # V0688 87-FU2: an event that names the account that acted by its id names this registry as its writer too (the id is
-        # this registry's account; the store does not return which registry wrote an event)
-        from .core.actor_fields import stamped as _stamped_by_writer
-        data = _stamped_by_writer(event_type, data)
-
-        event_payload = {
-            "event_type": event_type,
-            "aggregate_id": aggregate_id,
-            "aggregate_type": aggregate_type,
-            "data": data,
-            "metadata": metadata or {},
-            "source_service": self.source_service,
-            "idempotency_key": idem_key
-        }
-        if self.federation_operator_id:
-            event_payload["source_operator_id"] = self.federation_operator_id
-
         headers = {"Content-Type": "application/json", **self._auth_headers()}
 
         # §SOVKIT K1: no Kafka path; the store's HTTP route is the ONE write path (through the frame's mTLS sidecar).
@@ -437,6 +566,8 @@ class EventEmitter:
         last_status = None
         retryable = False
         for attempt in range(max_retries):
+            if sending is not None:
+                sending["settled"] = False       # each try anew: a 4xx of an earlier try must not cost a cut later one its row
             try:
                 async with self.session.post(
                     f"{self.event_store_url}/api/v1/events/",
@@ -444,6 +575,7 @@ class EventEmitter:
                     headers=post_headers,
                 ) as response:
                     if response.status == 201:
+                        _settled(sending)
                         result = await response.json()
                         logger.info(
                             f"Emitted {event_type} event for {aggregate_id}: "
@@ -453,6 +585,7 @@ class EventEmitter:
                         await self._broadcast_to_ws(event_payload, result)
                         return EmitResult(STORED)
                     elif response.status == 202:
+                        _settled(sending)
                         # Accepted for async processing via HTTP→Kafka bridge
                         # (EVENTSTORE_HTTP_VIA_KAFKA=true on destination ES).
                         # Body is still JSON with idempotency_key + event_id;
@@ -487,6 +620,7 @@ class EventEmitter:
                         # own events are not double-counted while everyone else's are single.
                         return EmitResult(STORED)
                     elif response.status == 409:
+                        _settled(sending)
                         # TITANIUM VAULT D1: Idempotent duplicate — this is SUCCESS
                         logger.info(
                             f"Idempotent duplicate accepted: {event_type} for "
@@ -498,13 +632,15 @@ class EventEmitter:
                         last_error = f"{response.status} - {error_text}"
                         last_status = response.status
                         retryable = response.status in (408, 425, 429) or response.status >= 500
+                        if not retryable:
+                            _settled(sending)        # a 4xx the store means: no row for a cut after it
                         logger.warning(
                             f"Event emit attempt {attempt + 1}/{max_retries} failed: "
                             f"{last_error} (key={idem_key})"
                         )
                         
             except Exception as e:
-                last_error = str(e)
+                last_error = str(e) or type(e).__name__        # a time limit has no words of its own
                 last_status = None
                 retryable = True
                 logger.warning(
@@ -523,6 +659,7 @@ class EventEmitter:
         # §SOVKIT K1 / V0372: the store may come back; the event waits for it in the durable outbox
         if defer and retryable and _outbox_enabled():
             if await _outbox_enqueue(event_payload, idem_key, last_error):
+                _settled(sending)
                 logger.warning("[EMIT-DEFERRED] %s aggregate=%s key=%s: the store did not answer (%s); queued in es_emit_outbox for the drainer",
                                event_type, aggregate_id, idem_key, str(last_error)[:160])
                 try:
@@ -605,10 +742,12 @@ class EventEmitter:
         - Transfer already completed in TEG before this is called
         """
         try:
-            asyncio.create_task(self._emit_background_wrapper(
+            task = asyncio.create_task(self._emit_background_wrapper(
                 event_type, aggregate_id, data, aggregate_type,
                 metadata, idempotency_key, max_retries
             ))
+            _BACKGROUND.add(task)
+            task.add_done_callback(_BACKGROUND.discard)
         except RuntimeError:
             # No event loop — fall back to sync-ish best effort
             logger.debug(f"[EmitBG] No event loop, skipping background emit for {event_type}")
@@ -1056,26 +1195,43 @@ async def _outbox_enqueue(event_payload: Dict, idem_key: str, last_error: Option
     ON CONFLICT on the idempotency key does nothing: a second deferral of the same operation collapses onto the first
     row). Never raises: False means the database refused too, and the caller reports the emit as LOST."""
     try:
-        import json as _json
-        from sqlalchemy.dialects.postgresql import insert as _pg_insert
-        from agentvault_registry import models as _models
-        from agentvault_registry.database import get_db_context as _get_db_context
-        async with _get_db_context() as db:
-            await db.execute(
-                _pg_insert(_models.EsEmitOutbox).values(
-                    event_type=str(event_payload.get("event_type"))[:128],
-                    aggregate_id=str(event_payload.get("aggregate_id"))[:512],
-                    aggregate_type=str(event_payload.get("aggregate_type") or "Agent")[:64],
-                    payload=_json.loads(_emit_safe_dumps(event_payload)),
-                    idempotency_key=str(idem_key)[:255],
-                    last_error=(str(last_error)[:500] if last_error else None),
-                ).on_conflict_do_nothing(index_elements=["idempotency_key"])
-            )
-            await db.commit()
+        await _outbox_insert([_outbox_row(event_payload, idem_key, last_error)])
         return True
     except Exception as e:  # noqa: BLE001 — reported by the caller as EMIT-LOST
         logger.warning("[EMIT-DEFERRED] es_emit_outbox refused the row for key=%s: %s", idem_key, f"{type(e).__name__}: {e}")
         return False
+
+
+async def _outbox_enqueue_all(payloads: list, last_error: str) -> bool:
+    """Many events' rows in one transaction, each under its own key. Never raises: False, and none of them stands."""
+    try:
+        # in the order of the keys: two workers that hold the same ones in one statement each cannot wait for each other
+        await _outbox_insert(sorted((_outbox_row(p, p["idempotency_key"], last_error) for p in payloads), key=lambda r: r["idempotency_key"]))
+        return True
+    except Exception as e:  # noqa: BLE001 — each send then writes its own
+        logger.warning("[EMIT-DEFERRED] es_emit_outbox refused %d rows at once: %s: %s", len(payloads), type(e).__name__, e)
+        return False
+
+
+def _outbox_row(event_payload: Dict, idem_key: str, last_error: Optional[str]) -> dict:
+    import json as _json
+    return {"event_type": str(event_payload.get("event_type"))[:128],
+            "aggregate_id": str(event_payload.get("aggregate_id"))[:512],
+            "aggregate_type": str(event_payload.get("aggregate_type") or "Agent")[:64],
+            "payload": _json.loads(_emit_safe_dumps(event_payload)),
+            "idempotency_key": str(idem_key)[:255],
+            "last_error": (str(last_error)[:500] if last_error else None)}
+
+
+async def _outbox_insert(rows: list) -> None:
+    from sqlalchemy.dialects.postgresql import insert as _pg_insert
+    from agentvault_registry import models as _models
+    from agentvault_registry.database import get_db_context as _get_db_context
+    async with _get_db_context() as db:
+        for first in range(0, len(rows), 1000):          # one statement holds at most 32,767 values
+            await db.execute(_pg_insert(_models.EsEmitOutbox).values(rows[first:first + 1000])
+                             .on_conflict_do_nothing(index_elements=["idempotency_key"]))
+        await db.commit()
 
 
 def _report_lost_emit(event_type: str, aggregate_id: str, idempotency_key: Optional[str], where: str, detail: str) -> None:

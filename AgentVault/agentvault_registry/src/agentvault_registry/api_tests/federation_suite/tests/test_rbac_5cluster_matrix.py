@@ -125,7 +125,8 @@ async def _ensure_rbac_dev(rig: FederationTestRig, cluster: str) -> tuple[int, s
                         "method": "POST",
                         "endpoint": "/api/v1/auth/register",
                         "body": {
-                            "name": f"RBAC-{cluster.replace('admin_', '')}",
+                            # the node's mark, as standing.name_for: names are unique (TESTER_NIGHT_20261229.md)
+                            "name": standing.name_for(f"rbac_{cluster.replace('admin_', '')}"),
                             "email": email,
                             "password": standing.password_for(email),
                         },

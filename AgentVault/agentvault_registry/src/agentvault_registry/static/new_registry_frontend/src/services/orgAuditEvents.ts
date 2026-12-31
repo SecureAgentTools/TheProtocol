@@ -37,6 +37,19 @@ export const AUDIT_LABELS: Record<string, [string, string]> = {
   OrganizationWorkOrderAwarded: ['workOrderAwarded', 'Work order awarded'],
   OrganizationWorkOrderVerified: ['workOrderVerified', 'Work order verified'],
   OrganizationWorkOrderCancelled: ['workOrderCancelled', 'Work order cancelled'],
+  // V0691 91-CH: instead of rejecting a delivery
+  OrganizationWorkOrderChangesAsked: ['workOrderChangesAsked', 'Changes asked on a work order'],
+  OrganizationWorkOrderMoreTime: ['workOrderMoreTime', 'More time given on a work order'],
+  // V0691 91-CH2: out of a dispute without a ruling, and a split both sides sign
+  OrganizationWorkOrderLetGo: ['workOrderLetGo', 'Dispute of a work order let go'],
+  OrganizationWorkOrderProposed: ['workOrderProposed', 'Split proposed on a work order'],
+  OrganizationWorkOrderProposalSigned: ['workOrderProposalSigned', 'Proposed split of a work order signed'],
+  OrganizationWorkOrderProposalEnded: ['workOrderProposalEnded', 'Proposal on a work order declined or taken back'],
+  // V0691 91-BD: an open order pays more or runs longer
+  OrganizationWorkOrderRaised: ['workOrderRaised', 'Units added to a work order'],
+  OrganizationWorkOrderExtended: ['workOrderExtended', 'Work order given a later date'],
+  OrganizationWorkOrderAnswered: ['workOrderAnswered', 'Question on a work order answered'],
+  OrganizationWorkOrderWordsRemoved: ['workOrderWordsRemoved', 'Words on a work order\'s question removed'],
   // V0669, the organization's agent door (C1): the room an order shows in, and the two endings of a payout to another registry
   OrganizationWorkOrderRoomNamed: ['workOrderRoomNamed', 'Work order shown in a room'],
   OrganizationWorkOrderPayoutDisputed: ['workOrderPayoutDisputed', 'Work order payout taken to a dispute'],

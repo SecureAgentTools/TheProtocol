@@ -124,7 +124,7 @@ Each frame's supply ledger must stay self-contained: a transfer across the bound
 
 ### The 1:1 rail (same unit): live
 
-When both sides settle in the same unit (a frame and its operators, or two frames that both settle in ECU), the cross-registry transfer moves the amount one to one. The two TEGs settle it between them (a two-phase commit by default, `TEG_CROSS_FRAME_BACKEND`), and the 0.5% cross-registry fee goes to the receiving registry (`fees.cross_registry` on its card). There is no wrapping and no exchange rate. EU and ASIA have different units, so payments between them take the FX path.
+When both sides settle in the same unit (a frame and its operators, or two frames that both settle in ECU), the cross-registry transfer moves the amount one to one. The two TEGs settle it between them in a two-phase commit, and the 0.5% cross-registry fee goes to the receiving registry (`fees.cross_registry` on its card). There is no wrapping and no exchange rate. EU and ASIA have different units, so payments between them take the FX path.
 
 ### The wrapped-unit bridge (retired)
 

@@ -111,6 +111,7 @@ async def w(monkeypatch):
         await conn.execute(text("ALTER TABLE contract_templates ALTER COLUMN verified SET DEFAULT false"))
         await conn.execute(text("ALTER TABLE contract_templates ALTER COLUMN usage_count SET DEFAULT 0"))
     mk = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", mk)      # 91-SI: what runs in a session of its own
     async with mk() as s:
         for i in (1, 2, 3, 4, 5, 6, 7):
             s.add(models.Developer(id=i, name=f"d{i}", email=f"d{i}@example.org", hashed_password="x", handle=f"d{i}", is_verified=True,
@@ -202,6 +203,7 @@ async def test_a_version_published_before_this_release_keeps_its_hash(monkeypatc
                            {"tm": json.dumps(terms), "ts": json.dumps(schema), "ms": json.dumps(ms), "h": stored})
     _upgrade(m.revision)
     mk = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", mk)      # 91-SI: what runs in a session of its own
     async with mk() as s:
         row = (await s.execute(text("SELECT content_hash, acceptance FROM contract_template_versions WHERE id = 'ctpv_old'"))).one()
         assert tuple(row) == (stored, None), "the migration leaves the stored version as it was"

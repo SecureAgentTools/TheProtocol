@@ -32,6 +32,9 @@ from sqlalchemy import select, text  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 from agentvault_registry import models, security  # noqa: E402
+# work types import contract_templates lazily, and it binds security.enforce_agent_spend by name: imported here, before the
+# fixture's stand-in, so the stand-in never stays in it for the files that run after this one in the same process
+from agentvault_registry.routers import contract_templates  # noqa: E402,F401
 from agentvault_registry.core.federation_auth import get_federation_identity  # noqa: E402
 from agentvault_registry.background_tasks import leader  # noqa: E402
 from agentvault_registry.database import get_db  # noqa: E402
@@ -125,6 +128,7 @@ async def w(monkeypatch):
         await conn.execute(text(TRAVEL_DDL))        # tables migrations make (0118, 0287), which the track record reads
         await conn.execute(text("ALTER TABLE guild_travel_credentials ADD COLUMN IF NOT EXISTS trust_fold VARCHAR(8)"))
     world.mk = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", world.mk)      # 91-SI: what runs in a session of its own
     async with world.mk() as s:
         for i in (1, 2, 3, 7):
             s.add(models.Developer(id=i, name=f"d{i}", email=f"d{i}@example.org", hashed_password="x", handle=f"d{i}",

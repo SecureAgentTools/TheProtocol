@@ -234,6 +234,19 @@ The caller cancels a token it has not used. `/release` takes `{"token": "<token>
 
 The caller's payment authorizations, newest first: an array of `{token_id, target_agent_did, amount, currency, status, contract_id, created_at, expires_at, settled_at}`. Query parameters: `status` (a status from section 5, in any letter case; an unknown value gives 422) and `limit` (default 50, from 1 to 200; another value gives 422). This is how a caller learns whether a `settling` token ended `settled` or `failed`. A registry MAY also notify the payer's owner, for example by the webhook events `payment.settled` and `payment.settlement_failed`; the reference registry sends them when its settlement transfer ends (`payment.settled` also when the sweep settles the token, or when the transfer completes after the sweep marked it `failed`), and sends none for a token its sweep marks `failed`.
 
+### 4.6 Collecting (an optional addition)
+
+A registry MAY let the payer's owner permit one service to collect what one of the owner's agents authorized to it and did not settle. A registry that does not offer this, and every client that does not use it, behaves exactly as the rest of this specification says.
+
+- A verification answer MAY carry `collect: {"allowed": boolean, "object_minutes": integer}`, present only where such a permission exists. `allowed: true` means that this token was taken up under it.
+- `POST /delivered`, with the service's credential: `{"token_id", "task_id"?, "answer_digest"?, "note"?}`. Once, before `expires_at`. `answer_digest` is the lower-case hex SHA-256 of the response body as sent.
+- A delivered token taken up under a permission that is neither settled nor refused by `expires_at` becomes `claimed`. The registry settles it at `collect_at`, `object_minutes` after `expires_at`, unless the payer answers first.
+- `POST /claims/answer`, with the payer's credential: `{"token_ids": [...], "answer": "pay" | "refuse", "reason"?, "words"?}`. `reason` is required to refuse: `refused_no_answer`, `refused_other_answer` or `refused_not_as_agreed`. `POST /settle` with `success: false` on such a token is a refusal too.
+- `GET /claims`, with the service's credential: the payments it said delivered, and what became of them.
+- Nothing is held: collecting is a settlement the registry starts for the payer, through the same transfer and with the same single-payment guarantee as section 4.3. A refused payment is `released`; one the registry could not settle within its time ends `expired`.
+
+What it means for the payer: a payment nobody looked at is paid, also for work that was not good.
+
 ## 5. Token lifecycle
 
 | Status | Meaning | Terminal |
@@ -241,6 +254,7 @@ The caller's payment authorizations, newest first: an array of `{token_id, targe
 | `authorized` | Issued, not yet used. | no |
 | `consumed` | Verified by the service at least once. | no |
 | `settling` | Settlement accepted; the transfer is in flight. | no |
+| `claimed` | Only with collecting (section 4.6): delivered, not settled by `expires_at`, to be settled at `collect_at`. | no |
 | `settled` | Paid; `settlement_tx_id` names the transfer. | yes |
 | `released` | Cancelled by the caller; nothing paid. | yes |
 | `expired` | Passed `expires_at` without settlement; nothing paid. | yes |
@@ -259,6 +273,13 @@ consumed   -> expired     expiry without settlement
 settling   -> settled     transfer succeeded, or the sweep found it completed (section 4.3)
 settling   -> failed      transfer refused with nothing moved, or the sweep found no completed transfer (section 4.3)
 failed     -> settled     a transfer that completes after the sweep marked the token failed
+
+with collecting (section 4.6):
+consumed   -> claimed     delivered, and not settled or refused by expires_at
+claimed    -> settling    collect_at, or the payer pays
+claimed    -> released    the payer refuses
+claimed    -> expired     it could not be paid within the registry's time
+claimed    -> failed      the payer or the service was revoked
 ```
 
 The registry moves payment authorizations that are still `authorized` or `consumed` after `expires_at` to `expired` periodically (the reference registry checks every 60 seconds); a verification after `expires_at` also expires an `authorized` token at once. A caller SHOULD settle before `expires_at`. Once a token is `expired` it can no longer be settled; the reference registry decides this by the status, so a settlement in the minute between `expires_at` and the next sweep can still go through.
@@ -274,6 +295,8 @@ A service that requires payment:
 5. MAY refuse an `amount` below its price. When the service prices in a unit other than the issuing registry's, the comparison is the service's responsibility.
 6. MUST NOT perform paid work more than once for one token, because verification is repeatable (section 4.2). It SHOULD remember which payment authorizations it has served.
 7. MAY cache a valid verification for a short time; the reference implementation caches for 5 seconds.
+
+Where the verification answer says `collect.allowed: true` (section 4.6), the service MAY report its delivery once its work is done. It SHOULD do so only for work that is finished, not for a task it merely accepted.
 
 A service that does not require payment MAY accept calls without a token.
 

@@ -154,6 +154,8 @@ def test_the_effective_scopes_rule():
     assert security.effective_key_scopes(["mcp:tools"], "MCP OAuth (Claude)") == ["mcp:tools"]
     assert security.effective_key_scopes(["mcp:tools"], None) == ["mcp:tools"]
     assert security.effective_key_scopes(PHONE, "POCKET FRAME: Pixel 9") == PHONE
-    assert security.key_reaches_mcp(["*"]) and security.key_reaches_mcp(["keys:manage"])
+    assert security.key_reaches_mcp(["*"])
+    assert not security.key_reaches_mcp(["keys:manage"])          # 90-SM3: a narrow key without an MCP scope, as the phone's
+    assert not security.key_reaches_mcp(["read:public"]) and not security.key_reaches_mcp(["mcp:tools", "read:public"])
     assert security.key_reaches_mcp(PHONE) and security.key_reaches_mcp([])
     assert not security.key_reaches_mcp(["pocket:device"])

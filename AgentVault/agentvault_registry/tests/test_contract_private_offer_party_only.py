@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from agentvault_registry.routers import contracts as legacy
 from agentvault_registry.routers import contracts_v2 as v2
+from agentvault_registry.services import work_ways
 
 CLIENT, PROVIDER, STRANGER = "did:theprotocol:client", "did:theprotocol:provider", "did:theprotocol:stranger"
 PRIVATE = {"client_did": CLIENT, "provider_did": PROVIDER, "status": "offered"}
@@ -74,6 +75,10 @@ def detail(monkeypatch):
         monkeypatch.setattr(v2, "_replica_row", _none)
         monkeypatch.setattr(v2, "_must_load", _load)
         monkeypatch.setattr(v2, "_contract_out", lambda c: {"id": c["id"], "status": c["status"]})
+
+        async def _ways(db, c, **kw):      # V0691 91-CH2: the ways have their own database tests
+            return {"proposals": [], "ways": work_ways.nothing()}
+        monkeypatch.setattr(v2.contract_ways, "read", _ways)
     return use
 
 

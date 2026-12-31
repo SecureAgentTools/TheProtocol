@@ -70,6 +70,9 @@ def ledger(monkeypatch):
     monkeypatch.setattr(forensic_readers, "FrameReaders", Readers)
     monkeypatch.setattr(guild, "_lock_order", nothing)
     monkeypatch.setattr(guild, "_load", load)
+    async def none_claimed(*a, **k):
+        return []
+    monkeypatch.setattr(guild, "_claim_stakes", none_claimed)
     monkeypatch.setattr(guild, "_refund_all_stakes", nothing)
     monkeypatch.setattr(guild, "_refunded", refunded)
     monkeypatch.setattr(guild.guild_escrow, "escrow_payout", payout)

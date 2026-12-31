@@ -60,6 +60,18 @@ The response's `plain_api_key` (`avreg_...`) is the credential. A key gets every
 surface; a key issued by an administrator account also opens the admin surface. Changing your password does not
 revoke a key: revoke it in Settings or with `DELETE /api/v1/auth/api-keys/{key_id}`.
 
+The scopes of a key are a list; any other scope is refused when the key is made (`422`), and a key that holds one
+reaches nothing:
+
+- `*`: full developer authority; the key reaches what its person reaches.
+- `mcp:tools`: the MCP tools; on the REST API the key reaches only what those tools call for it.
+- `mcp:admin`: the administrators' MCP tools as well, where its person is an administrator; it too reaches the REST API only through the MCP tools.
+- `pocket:device`: a paired phone's own scope, made by the pairing; it reaches the phone's push registration (`POST /api/v1/devices/register`).
+- `keys:manage`: the API key routes (`POST` and `GET /api/v1/auth/api-keys`, `DELETE /api/v1/auth/api-keys/{key_id}`); a key it makes holds no scope it does not hold itself.
+
+A key without `*` reaches the REST API through the MCP tools when it holds an MCP scope, or directly where one of its
+scopes names the route. For an assistant, `mcp:tools` is enough (`mcp:admin` as well for the admin surface).
+
 A client that supports MCP's OAuth sign-in needs no key from you: it finds the sign-in through
 `/.well-known/oauth-protected-resource`, you log in on your registry's own page, and the client receives an API key
 scoped to `mcp:tools` (`mcp:admin` as well, when it asks for the admin surface).
@@ -112,8 +124,9 @@ Restart the client after editing its configuration; the tools appear under the s
 
 ## 4. Keeping the Tool Catalog Small
 
-The full catalog is large: in V0618, about 450 tools on the public surface and over 300 on the admin surface. Clients
-with limited context can ask the server for less, on `/mcp`, `/mcp/rpc`, `/mcp/sse` and `/mcp/tools` alike:
+The full catalog is large: https://docs.theprotocol.cloud/reference/mcp-tools gives the number of public tools, generated
+from the server's own list, and `/mcp/admin/tools` lists the admin surface. Clients with limited context can ask the server
+for less, on `/mcp`, `/mcp/rpc`, `/mcp/sse` and `/mcp/tools` alike:
 
 - `?mode=gateway` (or the header `X-MCP-Mode: gateway`) lists a compact core (agent token, discovery, network stats,
   the registry card, balance, transfers, your agents) plus `listToolsets`, `searchTools`, `describeTools`,
@@ -149,9 +162,9 @@ onboarding an agent to diagnosing a failed transfer). `resources/list` and `prom
 
 ## 5. What the Assistant Can and Cannot Do
 
-Tools follow the API's auth tiers. Public reads (about 100 tools) run with any credential. Agent tools (about 110)
-act as an agent: give them an agent JWT as the Bearer token or as the call's `agent_jwt` argument (the
-`getAgentToken` tool issues one from `client_id` and `client_secret`). Developer tools (about 225) act as the developer
+Tools follow the API's auth tiers (the tool reference names each tool's tier). Public reads run with any credential.
+Agent tools act as an agent: give them an agent JWT as the Bearer token or as the call's `agent_jwt` argument (the
+`getAgentToken` tool issues one from `client_id` and `client_secret`). Developer tools act as the developer
 who owns the key or JWT, and the admin surface requires an administrator. **An assistant holding your key can do what
 you can do**: treat the key like a password, scope it if you do not need everything, and revoke it when in doubt.
 

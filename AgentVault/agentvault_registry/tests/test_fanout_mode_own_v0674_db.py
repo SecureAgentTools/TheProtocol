@@ -64,7 +64,8 @@ async def world(monkeypatch):
 
 async def row(w, name, td, url, *, peer_type="discovered", cached=None):
     async with w.mk() as db:
-        r = models.PeerRegistry(owner_developer_id=1, name=name, base_url=url, admin_contact_email="ops@example.org", status="ACTIVE",
+        by = "bfs-discovered@theprotocol.cloud" if peer_type == "discovered" else "ops@example.org"      # a crawl's row says so (90-SM B3)
+        r = models.PeerRegistry(owner_developer_id=1, name=name, base_url=url, admin_contact_email=by, status="ACTIVE",
                                 discovery_auth_info={}, peer_type=peer_type, trust_domain=td, cached_registry_card=cached)
         db.add(r)
         await db.commit()

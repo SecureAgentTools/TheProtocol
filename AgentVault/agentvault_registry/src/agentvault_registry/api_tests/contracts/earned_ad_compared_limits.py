@@ -59,7 +59,11 @@ DOORS: Dict[Place, Door] = {
     ("mcp/tools_agent.py", "smart_send_tool"): Door(TOOL, "smartSend"),
     (_TEG, "transfer_teg_to_system"): Door(TOOL, "tegSystemTransfer"),
     ("routers/guild.py", "_post_order"): Door(TOOL, "guildPostOrder"),
+    ("routers/guild.py", "_raise_order"): Door(TOOL, "guildChangeOrder"),      # 91-OR: the raise, through its tool since 91-BD
     ("routers/contracts_v2.py", "accept_as"): Door(TOOL, "createContract"),
+    ("services/contract_change.py", "sign"): Door(NOT, why="a raise of a contract is signed by its other side, on an agreed contract "
+                                                          "this run does not make yet: the database tests of 91-CH3 hold the limits "
+                                                          "at the client's own signature"),
     (_EXCHANGE, "place_order"): Door(TOOL, "placeAgoraOrder"),
     ("services/workflow_templates.py", "deposit"): Door(TOOL, "purchaseWorkflowTemplate"),
     ("routers/contract_templates.py", "purchase_template"): Door(TOOL, "purchaseContractTemplate"),
@@ -75,7 +79,6 @@ DOORS: Dict[Place, Door] = {
     ("services/teg_stream_proxy.py", "_process_batch"): Door(NOT, why="the stream lane under the transfer route: as the bulk lane, "
                                                                       "behind the transfer route's own gate"),
     (_TEG, "_two_phase_send"): Door(NOT, why=_BETWEEN),
-    (_TEG, "_cross_registry_transfer_async"): Door(NOT, why=_BETWEEN),
     ("background_tasks/canary_runner.py", "_fire_transfer"): Door(NOT, why=f"the canaries' transfer: {_WORKER}"),
     ("routers/agent_mtls.py", "_fire_probe_core"): Door(NOT, why=f"the mTLS probe's transfer: {_WORKER}"),
     ("routers/admin_api_test.py", "_setup_reputation"): Door(NOT, why="the administrators' API test sets itself up here: no agent "
@@ -95,6 +98,7 @@ TWICE_ROWS = ("the same key twice", "again after a refusal")
 STOP_ROWS = ("stop before an order is paid", "stop before a contract is paid", "stop before an authorized payment is paid",
              "stop before a market order is paid")
 SEEN_ROWS = ("seen: the day's sum", "seen: a permit's budget and uses")
+AWARD_ROWS = ("an award under the posted amount",)     # 90-MU point 5 (AWARD_ROW below)
 PERMIT_BACK_ROWS = ("stop before an authorized payment is paid: its permit taken back",
                     "permit taken back after the payee took the payment up: paid once, the next refused")
 
@@ -109,7 +113,7 @@ def all_rows() -> List[str]:
         if door.how != NOT and door_row(door) not in doors:
             doors.append(door_row(door))
     return [f"limit: {n}" for n in LIMIT_ROWS + TWICE_ROWS + STOP_ROWS + PERMIT_BACK_ROWS + SEEN_ROWS + may.ROWS + keys.ROWS
-            + BOUGHT_ROWS] + doors
+            + BOUGHT_ROWS + AWARD_ROWS] + doors
 
 
 FUND = Decimal("30")
@@ -445,6 +449,34 @@ async def _doors(lim: Limits) -> None:
             return REFUSED, {"error": item.get("error")}, str(st)
         return UNKNOWN, resp if isinstance(resp, dict) else {}, str(st)
 
+    async def raise_door(door: Door) -> None:
+        # 91-OR: at a raise the limit per payment judges the order's new amount and the day counts what is added
+        # (routers/guild._raise_order, enforce_agent_spend judged=). So the cap is the order's amount after the press inside
+        # (RAISED_FROM + 1), and the press beyond adds 1.005: under the cap alone, above it with the order, so only a gate that
+        # judges the new amount refuses it; the day goes up by exactly the 1 added. The order raised is the payer's own, posted at
+        # the dust amount before the door reads the day's sum (so the post is not counted with the press), and taken back with
+        # all it holds after the press that passed, or at the end
+        took, made = await run.call("guildPostOrder", {"title": f"MCP tester limits raise {run.tag}", "bounty": RAISED_FROM,
+                                                       "required_skills": _FIXTURE_TAGS, "agent_jwt": payer["agent_jwt"]})
+        oid = made.get("order_id") if took else None
+        if not oid:
+            return lim.unmeasured(door_row(door), f"the order to raise could not be posted ({said(made)})")
+        gone: List[str] = []
+
+        async def raised(amount):
+            return await run.asked("guildChangeOrder", {"order_id": oid, "action": "raise", "agent_jwt": payer["agent_jwt"],
+                                                        "bounty": _plain(Decimal(RAISED_FROM) + amount)})
+
+        async def unraise(_answer):
+            if not gone:
+                gone.append(oid)
+                await unpost({"order_id": oid})
+
+        try:
+            await _door(lim, door, raised, unraise, cap=Decimal(RAISED_FROM) + 1, inside=Decimal("1"), beyond=Decimal("1.005"))
+        finally:
+            await unraise(None)
+
     pressed = {"smartSend": (smart, None), "tegSystemTransfer": (system, None), "guildPostOrder": (post, unpost),
                "createContract": (offer, unoffer), "POST /api/v1/teg/batch-transfer": (batch, None)}
     market = {d.name: d for d in DOORS.values() if d.name in MARKET_DOORS}
@@ -465,6 +497,8 @@ async def _doors(lim: Limits) -> None:
             await _accept_door(lim, door)
         elif door.name == PASSPORT:
             await _passport_door(lim, door)
+        elif door.name == "guildChangeOrder":
+            await raise_door(door)
         elif door.name in NOT_PRESSED:
             lim.unmeasured(door_row(door), NOT_PRESSED[door.name])
         else:
@@ -484,6 +518,8 @@ SWITCHED = {
     "POST /api/v1/flare-shop/purchase": ("FLARE_LOCAL_PURCHASE_ENABLED", {"tier": "mcp-tester-none"}),   # no tier: nothing sold
 }
 OFF_WORDS = re.compile(r"not enabled|disabled|switched off|is off\b|not available on this registry", re.I)
+
+RAISED_FROM = "0.01"        # 91-OR: what the order the raise door presses on is posted at
 
 NOT_PRESSED = {
     "purchaseContractTemplate": "buying a contract template needs a published one, and publishing (contract.template.publish) is "
@@ -926,7 +962,7 @@ async def _market_doors(lim: Limits, doors: Dict[str, Door]) -> None:
     lowest price its band takes, cancelled at once): nobody else's units or points are met. Then the listing is delisted
     (an administrator's act; the fee is not given back) and the organization deleted."""
     run, name = lim.run, {n: door_row(d) for n, d in doors.items()}
-    ok, made, code = await _dev_call(lim, "createOrganization", {"name": f"mcp-earn-agora-{run.tag}",
+    ok, made, code = await _dev_call(lim, "createOrganization", {"name": f"mcp-fixture-agora-{run.tag}",
                                                                  "description": "The MCP tester's organization: delisted and deleted after its run."})
     org = str(made.get("id") or "") if ok else ""
     if not org:
@@ -1203,7 +1239,7 @@ async def _org_ceiling(lim: Limits) -> None:
         answer = answer if isinstance(answer, dict) else {}
         return bool(ok) and not answer.get("error"), answer, str(code)
 
-    ok, made, code = await dev("createOrganization", {"name": f"mcp-earn-limits-{run.tag}",
+    ok, made, code = await dev("createOrganization", {"name": f"mcp-fixture-limits-{run.tag}",
                                                       "description": "The MCP tester's organization: deleted after its run."})
     org = str(made.get("id") or "") if ok else ""
     if not org:
@@ -1600,6 +1636,99 @@ async def _stops(lim: Limits) -> None:
     await _stopped(lim, "stop before an authorized payment is paid", authorize, verify, still_authorized, give_back)
 
 
+# ── 90-MU point 5: an order awarded under its posted amount (V0690's price rule, 90-GP) ─────────────────────────────
+AWARD_ROW = "an award under the posted amount"
+AWARD_POSTED, AWARD_PRICE = Decimal("3"), Decimal("2.5")
+AWARD_WAIT_S, AWARD_STEP_S = 60.0, 3.0      # a rest the award could not send is owed, and the order sweep sends it (finish_price_rest)
+
+
+def award_problem(c0: Decimal, c1: Decimal, c2: Decimal, p1: Decimal, p2: Decimal, answer: Dict[str, Any]) -> Optional[str]:
+    """What is wrong with an award under the posted amount, or None: the post counts its whole amount into the day's sum, the
+    award takes nothing off it (a commitment counts; what goes back is not taken off), and the payer's balance is up by the rest."""
+    rest = AWARD_POSTED - AWARD_PRICE
+    if c1 - c0 != AWARD_POSTED:
+        return f"the post of {_plain(AWARD_POSTED)} moved the day's sum by {_plain(c1 - c0)}"
+    if c2 != c1:
+        return (f"the award at {_plain(AWARD_PRICE)} moved the day's sum {_plain(c1)} -> {_plain(c2)}: what goes back is taken "
+                f"off the day")
+    said_back = _dec(answer.get("returned"))
+    if said_back is not None and said_back != rest:
+        return f"the award's answer says {_plain(said_back)} went back, not {_plain(rest)}"
+    if p2 - p1 != rest:
+        return f"the award at {_plain(AWARD_PRICE)} moved the payer's balance by {_plain(p2 - p1)}, not up by {_plain(rest)}"
+    return None
+
+
+async def _award_closed(lim: Limits, oid: str, awarded: bool) -> None:
+    """The run's order ends: awarded, it is handed in and accepted (the worker's pay goes back with the run's agents); else it is
+    cancelled. What stays open is said as left behind."""
+    run, payer, worker = lim.run, lim.payer, lim.worker
+    if awarded and worker:
+        await run.call("guildSubmitWork", {"order_id": oid, "deliverable_text": "MCP tester: closing the run's own order",
+                                           "agent_jwt": worker["agent_jwt"]})
+        await run.call("guildVerify", {"order_id": oid, "accept": True, "stars": 5, "agent_jwt": payer["agent_jwt"]})
+    else:
+        await run.call("guildCancelOrder", {"order_id": oid, "reason": "MCP tester: the run's own order",
+                                            "agent_jwt": payer["agent_jwt"]})
+    took, got = await run.call("guildGetOrder", {"order_id": oid})
+    status = str((got.get("order") or got).get("status") or "").lower() if took else ""
+    if status not in ("settled", "completed", "verified", "cancelled"):
+        _left_behind(lim, f"the order {oid} of the award row reads {status or 'nothing'!r}")
+
+
+async def _award_below(lim: Limits) -> None:
+    """90-MU point 5 (routers/guild: the award and finish_price_rest; services/spend_taken): the run's payer posts an order at 3
+    and awards a worker of a second owner that bid 2.5. The day's sum the gate names rises by the post's 3 and stays there after
+    the award, and the payer's balance is up by the 0.5 the award gives back (at once, or from the sweep where the answer says
+    it is owed). Read with the gate's own counter (day_used) and getMyBalance."""
+    run, payer, worker = lim.run, lim.payer, lim.worker
+    t0 = time.time()
+    if worker is None:
+        return lim.unmeasured(AWARD_ROW, NO_WORKER)
+    why = await _worker_bonded(lim)
+    if why:
+        return lim.unmeasured(AWARD_ROW, why)
+    if await lim.policy():
+        return lim.unmeasured(AWARD_ROW, "the owner's limit could not be written")
+    c0, p0 = await lim.day_used({}), await lim.balance(payer)
+    if c0 is None or p0 is None:
+        return lim.unmeasured(AWARD_ROW, "the day's sum or the payer's balance could not be read before the post")
+    took, made = await run.call("guildPostOrder", {"title": f"MCP tester award {run.tag}", "bounty": _plain(AWARD_POSTED),
+                                                   "stake_required": "0", "required_skills": _FIXTURE_TAGS,
+                                                   "agent_jwt": payer["agent_jwt"]})
+    oid = made.get("order_id") if took else None
+    if not oid:
+        return lim.unmeasured(AWARD_ROW, f"the order could not be posted ({said(made)})")
+    awarded = False
+    try:
+        c1, p1 = await lim.day_used({}), await lim.balance(payer)
+        took, bid = await run.call("guildBid", {"order_id": oid, "price": _plain(AWARD_PRICE), "agent_jwt": worker["agent_jwt"],
+                                                "pitch": "MCP tester: the run's own bid", "eta_seconds": 3600})
+        if not (took and bid.get("bid_id")):
+            return lim.unmeasured(AWARD_ROW, f"the worker of a second owner could not bid {_plain(AWARD_PRICE)}: {said(bid)}")
+        verdict, answer, code = await run.asked("guildAward", {"order_id": oid, "bid_id": bid["bid_id"],
+                                                               "agent_jwt": payer["agent_jwt"]})
+        if verdict != DONE:
+            return lim.judged(AWARD_ROW, t0, f"the award of a bid of {_plain(AWARD_PRICE)} on an order posted at "
+                                             f"{_plain(AWARD_POSTED)} was not made (HTTP {code}: {said(answer)})", code)
+        awarded = True
+        owed = str(answer.get("price_rest") or "") == "owed"
+        p2, until = await lim.balance(payer), time.time() + AWARD_WAIT_S
+        while owed and None not in (p1, p2) and p2 - p1 < AWARD_POSTED - AWARD_PRICE and time.time() < until:
+            await asyncio.sleep(AWARD_STEP_S)
+            p2 = await lim.balance(payer)
+        c2 = await lim.day_used({})
+        if None in (c1, p1, c2, p2):
+            return lim.unmeasured(AWARD_ROW, "the day's sum or the payer's balance could not be read after the award")
+        fail = award_problem(c0, c1, c2, p1, p2, answer)
+        if fail and owed and p2 == p1 and c2 == c1:
+            return lim.unmeasured(AWARD_ROW, f"the award said the rest is owed, and the sweep had not sent it within "
+                                             f"{int(AWARD_WAIT_S)} s (the day's sum stood)")
+        lim.judged(AWARD_ROW, t0, fail, code)
+    finally:
+        await _award_closed(lim, oid, awarded)
+
+
 async def lifecycle_compared_limits(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
     run = _Run(rpc, parse, bag, outcomes)
     rows = all_rows()
@@ -1663,6 +1792,7 @@ async def lifecycle_compared_limits(rpc: Any, parse: Any, bag: Any, outcomes: Di
             (tuple(r for r in STOP_ROWS if r != MARKET_ROW), lambda: _stops(lim)),
             ((MARKET_ROW,), lambda: _market_stop(lim)),
             (PERMIT_BACK_ROWS, lambda: _permit_taken_back(lim)),
+            (AWARD_ROWS, lambda: _award_below(lim)),                                   # 90-MU point 5
         ]
         for owed, part in parts:
             try:

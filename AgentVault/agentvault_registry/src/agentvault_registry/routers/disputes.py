@@ -9,13 +9,14 @@ from decimal import Decimal
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, status, Security, UploadFile
 from fastapi.responses import FileResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, Field, field_validator
 
 from ..database import get_db
 from ..crud import crud_disputes
 from ..models import Dispute, Evidence, Agent
-from ..services import chat_media, dispute_files
+from ..services import a2a_collect, chat_media, dispute_files
 from ..event_emitter import get_event_emitter
 from ..security import get_current_agent, get_current_developer, get_current_actor_for_read
 import asyncio
@@ -57,6 +58,7 @@ def _serialize_dispute(dispute, parties: Optional[Dict[str, Dict[str, Any]]] = N
         contract_id=getattr(dispute, "contract_id", None),
         contract_ref=getattr(dispute, "contract_ref", None),
         guild_order_id=getattr(dispute, "guild_order_id", None),
+        payment_token_id=getattr(dispute, "payment_token_id", None),
         reason=getattr(dispute, "reason", None),
         reason_text=reason_words(getattr(dispute, "reason", None),
                                  contract=bool(getattr(dispute, "contract_ref", None)) and not getattr(dispute, "guild_order_id", None)),
@@ -70,7 +72,9 @@ def _serialize_dispute(dispute, parties: Optional[Dict[str, Dict[str, Any]]] = N
         defendant_name=d_.get("name"),
         parties={"complainant": c, "defendant": d_} if parties else None,
         guild_order=detail.get("guild_order"),
+        changes=detail.get("changes"),
         corrections=detail.get("corrections"),
+        payment=detail.get("payment"),
     )
 
 
@@ -94,6 +98,12 @@ class DisputeCreate(BaseModel):
     amount_claimed: Optional[Decimal] = Field(
         default=None, gt=0, max_digits=38, decimal_places=18,
         description="The amount the complainant claims; a ruling in its favour may move it from the defendant's wallet",
+    )
+    # V0691 91-PC: a payment to the complainant that the defendant refused; a ruling for the complainant pays exactly it
+    payment_token_id: Optional[str] = Field(
+        default=None, max_length=36,
+        description=("The id of an A2A payment to you that the defendant refused (within the last 30 days). A ruling in your favour "
+                     "pays that payment; a dispute that names one takes no amount_claimed"),
     )
 
     @field_validator("defendant_did")
@@ -158,6 +168,7 @@ class DisputeResponse(BaseModel):
     # V0657 (a), disputes v2: the Guild order it is about, why it opened and who filed it, the complainant's explicit
     # claim, who ruled, when and why, and what the ruling did; the parties by name (items 5, 9, 10, 22)
     guild_order_id: Optional[str] = None
+    payment_token_id: Optional[str] = None   # V0691 91-PC: the A2A payment it is about
     reason: Optional[str] = None
     reason_text: Optional[str] = None
     filed_by: Optional[str] = None
@@ -172,6 +183,10 @@ class DisputeResponse(BaseModel):
     # a single read only: the linked Guild order as evidence (item 8), and the ruling's corrections
     guild_order: Optional[Dict[str, Any]] = None
     corrections: Optional[List[Dict[str, Any]]] = None
+    # V0691 91-CH, a single read only: the rounds of changes of the contract it is about, each with its part's number
+    changes: Optional[List[Dict[str, Any]]] = None
+    # V0691 91-PD, a single read only: the A2A payment it is about (a2a_collect.as_evidence)
+    payment: Optional[Dict[str, Any]] = None
 
     class Config:
         from_attributes = True
@@ -202,7 +217,7 @@ async def _detail(db: AsyncSession, dispute) -> Dict[str, Any]:
     from sqlalchemy import text as _t
     out: Dict[str, Any] = {}
     try:
-        from ..services import hand_again
+        from ..services import hand_again, work_steps
         from ..services.dispute_settlement import handed_in, linked_guild_order
         o = await linked_guild_order(db, dispute)
         if o is not None:
@@ -229,12 +244,30 @@ async def _detail(db: AsyncSession, dispute) -> Dict[str, Any]:
                 "delivery_no": int(o.get("delivery_no") or 1),
                 "earlier_deliveries": (await hand_again.earlier(db, "guild_work_order", o["id"])
                                        if int(o.get("delivery_no") or 1) > 1 else []),
+                # V0691 91-CH: what the poster asked to change, for those who rule
+                "changes": (await work_steps.rounds(db, work_steps.ORDER, o["id"]) if int(o.get("round_no") or 0) > 0 else []),
                 "awarded_bid": bid, "announce_conversation_id": o.get("announce_conversation_id"),
                 "events": [{"seq": e["seq"], "event_type": e["event_type"], "actor_did": e["actor_did"],
                             "payload": e["payload"], "created_at": _iso(e.get("created_at"))} for e in events],
             }
     except Exception as e:  # noqa: BLE001
         logger.warning("dispute %s: the linked order could not be read: %s", getattr(dispute, "id", "?"), e)
+    try:
+        if getattr(dispute, "contract_ref", None):       # an order's rounds are with the order above
+            from ..services import work_steps
+            asked = await work_steps.rounds(db, work_steps.PART, dispute.contract_ref)
+            if asked:
+                out["changes"] = asked
+    except Exception as e:  # noqa: BLE001
+        logger.warning("dispute %s: the contract's rounds could not be read: %s", getattr(dispute, "id", "?"), e)
+    try:
+        if getattr(dispute, "payment_token_id", None):   # V0691 91-PD
+            from ..services import a2a_collect
+            paid = await a2a_collect.as_evidence(db, dispute.payment_token_id)
+            if paid is not None:
+                out["payment"] = paid
+    except Exception as e:  # noqa: BLE001
+        logger.warning("dispute %s: the payment could not be read: %s", getattr(dispute, "id", "?"), e)
     try:
         rows = (await db.execute(_t("SELECT id, from_ruling, to_ruling, note, corrected_by, corrected_at, status, "
                                     "finished_at FROM dispute_corrections WHERE dispute_id=:d ORDER BY id"),
@@ -354,15 +387,31 @@ async def create_dispute(
             detail=f"Defendant {dispute_data.defendant_did} is not known to this registry: no agent row and no mirrored card",
         )
 
+    if dispute_data.payment_token_id:   # V0691 91-PC
+        if dispute_data.amount_claimed is not None:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="A dispute about a payment takes no amount_claimed: the payment says the amount.")
+        try:
+            await a2a_collect.disputable(db, dispute_data.payment_token_id, complainant_did, dispute_data.defendant_did)
+        except a2a_collect.CollectRefused as err:
+            raise HTTPException(status_code=err.status, detail=err.detail)
+
     # Create the dispute (Phase 3: pass through optional attestation_ids
     # for the slash-reduction lookup pipeline)
-    dispute = await crud_disputes.create_dispute(
-        db=db,
-        complainant_did=complainant_did,
-        defendant_did=dispute_data.defendant_did,
-        referenced_attestations=dispute_data.attestation_ids,
-        reason="filed_by_party", filed_by="party", amount_claimed=dispute_data.amount_claimed,
-    )
+    try:
+        dispute = await crud_disputes.create_dispute(
+            db=db,
+            complainant_did=complainant_did,
+            defendant_did=dispute_data.defendant_did,
+            referenced_attestations=dispute_data.attestation_ids,
+            reason="filed_by_party", filed_by="party", amount_claimed=dispute_data.amount_claimed,
+            payment_token_id=dispute_data.payment_token_id,
+        )
+    except IntegrityError:      # two filings about one payment at the same moment: one is written
+        await db.rollback()
+        if not dispute_data.payment_token_id:
+            raise
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This payment is disputed already.")
 
     # OWL20-PREP: Emit DisputeFiled to Event Store
     # D7: synchronous emit (was fire-and-forget; created GC race).
@@ -398,6 +447,7 @@ async def create_dispute(
         evidence=[],
         contract_id=getattr(dispute, "contract_id", None),
         contract_ref=getattr(dispute, "contract_ref", None),
+        payment_token_id=getattr(dispute, "payment_token_id", None),
     )
 
 

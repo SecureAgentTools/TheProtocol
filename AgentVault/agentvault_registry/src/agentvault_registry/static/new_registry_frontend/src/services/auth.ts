@@ -290,8 +290,9 @@ class AuthService {
           user: null as any,
           tokens: { access_token: '', token_type: 'Bearer' },
           requires_2fa: true,
-          partial_token: response.partial_token || ''
-        }
+          partial_token: response.partial_token || '',
+          push_limited: (response as any).push_limited || ''
+        } as any
       }
       
       // PUSH LOGIN: an empty token here is not a failure — the server is telling us this account
@@ -301,6 +302,7 @@ class AuthService {
           user: null as any,
           tokens: { access_token: '', token_type: 'Bearer' },
           requires_push_approval: true,
+          push_limited: (response as any).push_limited || '',
           approval_id: (response as any).approval_id || '',
           approval_expires_in: (response as any).approval_expires_in || 120,
         } as any
@@ -481,15 +483,8 @@ class AuthService {
   /**
    * Reset password with token
    */
-  async resetPassword(token: string, newPassword: string): Promise<void> {
+  async resetPassword(token: string, newPassword: string): Promise<string[]> {
     return authApi.resetPassword(token, newPassword)
-  }
-
-  /**
-   * Change password for authenticated user
-   */
-  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
-    return authApi.changePassword(currentPassword, newPassword)
   }
 
   /**

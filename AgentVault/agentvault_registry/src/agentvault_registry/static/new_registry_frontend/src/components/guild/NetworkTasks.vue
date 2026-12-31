@@ -90,6 +90,10 @@
               <button type="button" class="gn-link" @click="readOrder()">{{ t('guildNet.askAgain', 'Ask again') }}</button></p>
           </template>
 
+          <!-- 91-BD: the questions on the task, read where one decides about a bid; a registry of another network takes none -->
+          <OrderQuestions v-if="order?.questions && !readFailed" :key="'q:' + chosenKey" :order="order" :did="chosenRow.host_root ? null : actingDid || null" :poster="false" prefix="gn"
+                          :api="questionDoors" @acted="rereadOrder" />
+
           <div class="gn-bid">
             <h3 class="gn-k">{{ bidTitle }}</h3>
             <div v-if="done" class="gn-box" role="status" data-testid="gn-done">
@@ -103,6 +107,9 @@
               <RouterLink v-else-if="cannot.why === 'bid'" :to="{ name: 'guild-tab', params: { tab: 'my-work' } }" class="gn-link">{{ t('guildNet.myWork', 'My work') }}</RouterLink>
               <RouterLink v-else-if="cannot.why === 'reputation'" :to="{ name: 'trust-reputation' }" class="gn-link">{{ t('guildNet.howRep', 'How reputation grows') }}</RouterLink>
               <RouterLink v-else-if="cannot.why === 'bond'" :to="{ name: 'agent-details', params: { agentId: actingDid } }" class="gn-btn">{{ t('guildNet.setBond', 'Set the bond') }}</RouterLink>
+              <!-- 91-BD: the bid that waits there is changed or taken back from here, as on the phone -->
+              <OrderMyBid v-if="cannot.why === 'bid' && myWaiting" :key="'b:' + chosenKey" :order="bidOrder" :bid="myWaiting" prefix="gn" bare :api="bidDoors"
+                          @acted="afterBidAct" @stale="loadBids" />
             </div>
             <form v-else class="gn-form" novalidate @submit.prevent="press">
               <div class="gn-two">
@@ -155,6 +162,9 @@ import { useAuthStore } from '@/stores/auth'
 import { apiClient } from '@/services/api/client'
 import { guildApi } from '@/services/api/guild'
 import { reputationBondApi } from '@/services/api/reputationBond'
+import OrderMyBid from '@/components/guild/OrderMyBid.vue'
+import OrderQuestions from '@/components/guild/OrderQuestions.vue'
+import { relayedBidDoors, relayedQuestionDoors } from '@/services/guild/relayedDoors'
 import { appLocale } from '@/services/appLocale'
 import { fmt } from '@/services/cockpit/num'
 import { hostKey, type RelayedWork } from '@/services/guild/relayedWork'
@@ -288,7 +298,7 @@ const payWords = computed(() => {
   const r = chosenRow.value
   if (!r) return ''
   return paysAtHomeWords({ price: price.value, bounty: r.bounty, currency: r.currency, homeUnit: homeUnit.value, paysTheBid: order.value?.pays_the_bid === true,
-    feeBps: order.value?.fee_bps ?? null, hostName: hostName.value, rates: rates.value, show }, t, tp)
+    feeBps: order.value?.fee_bps ?? null, hostName: hostName.value, rates: rates.value, exchange: order.value?.exchange ?? null, show }, t, tp)
 })
 
 function resetBid() {
@@ -331,6 +341,30 @@ async function press() {
   } finally {
     busy.value = false
   }
+}
+
+/* ── 91-BD: my bid that waits there, and the doors to it ─────────────────── */
+const taskThere = computed(() => ({ host_registry: chosenRow.value?.host_registry || '', order_id: chosenRow.value?.id || '', title: chosenRow.value?.title || '' }))
+const bidDoors = computed(() => relayedBidDoors(taskThere.value))
+const questionDoors = computed(() => relayedQuestionDoors(taskThere.value))
+/* not on a partner network (its treaty names no such route), and only while its registry has said nothing of what became of it */
+const myWaiting = computed(() => {
+  const r = chosenRow.value
+  const b = r && !r.host_root && actingDid.value ? myBidOn(r, bids.value, actingDid.value) : null
+  return b && !b.partner && !b.state && b.price ? { price: b.price, version: b.bid_version ?? 1, firm: !!b.for_org } : null
+})
+const bidOrder = computed(() => ({ status: 'open', bounty: chosenRow.value?.bounty, currency: chosenRow.value?.currency,
+  stake_required: chosenRow.value?.stake_required }))
+function afterBidAct() { done.value = ''; resetBid(); void loadBids() }
+// after a question: the task is read again beside what stands, which stays when nothing answers this time
+async function rereadOrder() {
+  const r = chosenRow.value
+  const mineSeq = readSeq
+  if (!r) return
+  try {
+    const { data } = await apiClient.get('/guild/network-board/order', { params: { at: r.host_registry, id: r.id }, expectedStatuses: BID_EXPECTED, quietNoAnswer: true })
+    if (mineSeq === readSeq && data?.order) order.value = data.order
+  } catch { /* the block said what it did; the words stand at the next read */ }
 }
 
 /* ── reading ─────────────────────────────────────────────────────────────── */

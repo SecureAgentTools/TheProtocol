@@ -82,6 +82,7 @@ import { governanceMode } from '@/services/membership/membership'
 import MembershipPanel from '@/components/membership/MembershipPanel.vue'
 import VotePermissionNotice from '@/components/membership/VotePermissionNotice.vue'
 import StepUpConfirm from '@/components/membership/StepUpConfirm.vue'
+import { useSheetNotice } from '@/composables/useNoticeFloor'
 
 const { t, tp } = useI18n()
 
@@ -187,6 +188,8 @@ watch(() => props.open, (o) => {
   if (!agentDid.value && credAgents.value.length) agentDid.value = credAgents.value[0].did
   void reload()
 }, { immediate: true })
+
+useSheetNotice(() => props.open && !props.inline)
 </script>
 
 <style scoped>

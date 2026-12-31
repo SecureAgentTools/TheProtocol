@@ -2,7 +2,8 @@
 
 C1 gave an organization's agent holding `guild.post_for_org` seven routes (routers/org_commission.py: post, award, room, verify, cancel, dispute-payout, held-payout)
 and no MCP tool, so a session could only reach them with a raw HTTP client. One tool per route: guildOrgPost, guildOrgAward, guildOrgSetRoom, guildOrgVerify,
-guildOrgCancel, guildOrgDisputePayout, guildOrgEndHeldPayout. Pinned, as V0659 (n) pinned the Guild post:
+guildOrgCancel, guildOrgDisputePayout, guildOrgEndHeldPayout. V0691 91-CH adds two of each: asking for changes and giving more time.
+Pinned, as V0659 (n) pinned the Guild post:
   * none of the names was taken (TOOL_DISPATCH, the admin table, the aliases), each in exactly one bucket (`guild`), agent tier in the three places (dispatch, tier set,
     audit set), behaviour annotations (none read-only; the cancel and the held-payout ending destructive);
   * each tool's parameters are the route model's fields and its advertised schema the model's documented ones, plus the path ids (and the key the post
@@ -22,8 +23,10 @@ from agentvault_registry.mcp.auth_bridge import MCPAuthContext
 from agentvault_registry.mcp.tool_aliases import TOOL_ALIASES
 from agentvault_registry.routers import org_commission as oc
 from agentvault_registry.routers import organizations as orgs
+from agentvault_registry.services import work_steps
 
-NAMES = ["guildOrgPost", "guildOrgAward", "guildOrgSetRoom", "guildOrgVerify", "guildOrgCancel", "guildOrgDisputePayout", "guildOrgEndHeldPayout"]
+NAMES = ["guildOrgPost", "guildOrgAward", "guildOrgSetRoom", "guildOrgVerify", "guildOrgCancel", "guildOrgDisputePayout", "guildOrgEndHeldPayout",
+         "guildOrgAskChanges", "guildOrgMoreTime"]      # V0691 91-CH
 WIRE = ["theprotocol_" + n for n in NAMES]
 ORG, OID = "11111111-2222-3333-4444-555555555555", "gwo_0123456789abcdef01234567"
 
@@ -40,7 +43,7 @@ def schema(name):
     return next(s for s in server.ALL_TOOL_SCHEMAS if s["name"] == name)["inputSchema"]
 
 
-def test_the_seven_names_were_free_and_are_wired_in_every_place_once():
+def test_the_names_were_free_and_are_wired_in_every_place_once():
     for w in WIRE:
         assert w not in TOOL_ALIASES and w not in server_admin.ADMIN_TOOL_DISPATCH, w
         assert [s["name"] for s in server.ALL_TOOL_SCHEMAS].count(w) == 1, w
@@ -59,6 +62,7 @@ def test_none_is_read_only_and_the_cancel_and_the_held_payout_ending_are_destruc
 MODELS = {
     "guildOrgPost": oc.OrgAgentOrderCreate, "guildOrgAward": orgs.OrgWorkAwardIn, "guildOrgSetRoom": oc.OrgOrderRoomIn,
     "guildOrgVerify": orgs.OrgWorkVerifyIn, "guildOrgCancel": oc.OrgOrderCancelIn, "guildOrgEndHeldPayout": oc.OrgHeldPayoutIn,
+    "guildOrgAskChanges": work_steps.ChangesIn, "guildOrgMoreTime": work_steps.UntilIn,
 }
 EXTRA = {"guildOrgPost": {"org_id", "idempotency_key"}, "guildOrgDisputePayout": {"org_id", "order_id"}}
 PATH_IDS = {"org_id", "order_id"}
@@ -70,7 +74,8 @@ def test_each_tools_parameters_and_schema_are_its_routes_model_plus_the_path_ids
     ids = {"guildOrgPost": {"org_id", "idempotency_key"}}.get(name, PATH_IDS)
     fn = getattr(G, {"guildOrgPost": "guild_org_post", "guildOrgAward": "guild_org_award", "guildOrgSetRoom": "guild_org_set_room",
                      "guildOrgVerify": "guild_org_verify", "guildOrgCancel": "guild_org_cancel", "guildOrgDisputePayout": "guild_org_dispute_payout",
-                     "guildOrgEndHeldPayout": "guild_org_end_held_payout"}[name])
+                     "guildOrgEndHeldPayout": "guild_org_end_held_payout", "guildOrgAskChanges": "guild_org_ask_changes",
+                     "guildOrgMoreTime": "guild_org_more_time"}[name])
     params = set(inspect.signature(fn).parameters) - {"auth"}
     assert params == model | ids, (name, sorted(params ^ (model | ids)))
     # the advertised schema is the route model's DOCUMENTED members (V0677 77-A10: a member that exists only where its switch serves it, such
@@ -128,6 +133,13 @@ def test_the_other_tools_send_their_routes_request(sent):
     assert got == [(base + "/award", {"bid_id": 7}), (base + "/room", {"room_id": "room-9"}), (base + "/verify", {"accept": False, "stars": 2, "feedback": "no"}),
                    (base + "/cancel", {"reason": "scope changed"}), (base + "/dispute-payout", {}), (base + "/held-payout", {"ending": "replay"})]
     assert orgs.OrgWorkAwardIn(**got[0][1]) and orgs.OrgWorkVerifyIn(**got[2][1]) and oc.OrgHeldPayoutIn(**got[5][1]) and oc.OrgOrderCancelIn(**got[3][1])
+    del sent[:]
+    until = "2027-01-05T18:00:00Z"
+    run(G.guild_org_ask_changes(auth(), org_id=ORG, order_id=OID, words="Name the sources.", until=until, delivery=2))
+    run(G.guild_org_more_time(auth(), org_id=ORG, order_id=OID, until=until))
+    got = [(p, pl) for p, pl, _t, _h in sent]
+    assert got == [(base + "/changes", {"words": "Name the sources.", "until": until, "delivery": 2}), (base + "/more-time", {"until": until})]
+    assert work_steps.ChangesIn(**got[0][1]).delivery == 2 and work_steps.UntilIn(**got[1][1])
 
 
 def test_an_agent_that_has_looked_at_the_workers_account_says_so(sent):

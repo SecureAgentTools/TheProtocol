@@ -74,8 +74,19 @@
     <template v-else-if="door === 'work'">
       <!-- V0688 88-TD part 5 (the walk's F15): a milestone that was relayed stays handed in until the home has paid it; the door does not offer it again -->
       <!-- 90-HA: a failed test leaves the delivered milestone open: the same form hands it in again -->
-      <p v-if="openPart" class="rcd-line" data-testid="replica-again">{{ tp('bridge.replica.again', 'The test failed on milestone {n}. Hand it in again by {date}.',
-        { n: openPart.seq, date: new Date(openPart.again_until).toLocaleString(appLocale()) }) }}</p>
+      <!-- 91-CH: or the client asks for changes: the words travel with the part, and the provider may say that it stays -->
+      <template v-if="openPart?.again_by === 'payer'">
+        <p class="rcd-line" data-testid="replica-asked">{{ tp('bridge.replica.asked', 'The client asks for changes on milestone {n}. Hand it in again by {date}, or say that it stays.',
+          { n: openPart.seq, date: shortWhen(openPart.again_until) }) }}</p>
+        <p v-if="askedWords" class="rcd-words">{{ askedWords }}</p>
+        <div class="rcd-actions">
+          <button class="rcd-btn" data-testid="replica-stays" :disabled="!!busy || !actingDid" @click="doStays">
+            {{ busy === 'stays' ? t('common.working', 'Working…') : t('guildOrderPage.stays', 'It stays as it is') }}</button>
+        </div>
+        <p class="rcd-line rcd-dim">{{ t('bridge.replica.ifNothing', 'If nothing comes by then, what you handed in counts, and the client decides.') }}</p>
+      </template>
+      <p v-else-if="openPart" class="rcd-line" data-testid="replica-again">{{ tp('bridge.replica.again', 'The test failed on milestone {n}. Hand it in again by {date}.',
+        { n: openPart.seq, date: shortWhen(openPart.again_until) }) }}</p>
       <div v-if="handedIn !== null && !openPart" class="rcd-actions" data-testid="replica-handed-in">
         <span class="rcd-line">{{ tp('bridge.replica.handedIn', 'Milestone {n} is handed in at {home}. This door offers the next one once the client has released it.',
           { n: handedIn, home: contract.home_registry }) }}</span>
@@ -159,7 +170,7 @@ import { doorFor, nextDeliverable, paidMilestones } from '@/services/contracts/r
 import { failedSendOutcome } from '@/services/money/sendOutcome'
 import { useAuthStore } from '@/stores/auth'
 import { useI18n } from '@/composables/useI18n'
-import { appLocale } from '@/services/appLocale'
+import { shortWhen } from '@/services/guild/rounds'
 
 const props = defineProps<{ contract: Record<string, any> }>()
 const emit = defineEmits<{ (e: 'acted'): void }>()
@@ -170,7 +181,7 @@ const actingDid = computed<string | null>(() => authStore.activeAgent?.did || nu
 const actingName = computed(() => authStore.activeAgent?.name || shortDid(actingDid.value || ''))
 const shortDid = (d: string) => (d.length > 26 ? `${d.slice(0, 22)}…` : d)
 
-const busy = ref<'' | 'accept' | 'submit' | 'cancel' | 'dispute'>('')
+const busy = ref<'' | 'accept' | 'submit' | 'cancel' | 'dispute' | 'stays'>('')
 const disputing = ref(false)
 const why = ref('')
 const prUrl = ref('')
@@ -200,7 +211,7 @@ function errText(e: any): string {
   return e?.message || String(e)
 }
 
-async function act(kind: 'accept' | 'submit' | 'cancel' | 'dispute', call: () => Promise<any>) {
+async function act(kind: 'accept' | 'submit' | 'cancel' | 'dispute' | 'stays', call: () => Promise<any>) {
   busy.value = kind; error.value = ''; result.value = null
   try {
     result.value = await call()
@@ -226,6 +237,17 @@ const doSubmit = async () => {
   await act('submit', () => (open ? contractsV2Api.submitMilestone(cid, n, work, (open.delivery || 1) + 1) : contractsV2Api.submitMilestone(cid, n, work)))
   if (!error.value && !onlyRecorded.value) { againSent.value = open?.again_until ?? null; delivered.value = n; redeliver.value = null; prUrl.value = ''; words.value = '' }
 }
+const askedWords = computed<string>(() => {
+  const rows = openPart.value?.changes
+  return Array.isArray(rows) && rows.length ? String(rows[rows.length - 1].words || '') : ''
+})
+const doStays = async () => {
+  const open = openPart.value
+  if (!open) return
+  await act('stays', () => contractsV2Api.changesStay(String(props.contract.id), open.seq))
+  // the delivery that is there counts again: the door waits for the copy to move on
+  if (!error.value && !onlyRecorded.value) { againSent.value = open.again_until; delivered.value = open.seq; redeliver.value = null }
+}
 const doCancel = () => act('cancel', () => contractsV2Api.cancel(String(props.contract.id)))
 const doDispute = async () => {
   await act('dispute', () => contractsV2Api.dispute(String(props.contract.id), why.value.trim()))
@@ -243,6 +265,7 @@ const doDispute = async () => {
 .rcd-stale { font-size: .72rem; color: var(--warning, #e0b34d); }
 .rcd-line { margin: 0; font-size: .82rem; opacity: .85; }
 .rcd-dim { opacity: .6; }
+.rcd-words { margin: 0; font-size: .82rem; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px; border: 1px solid var(--border-color, rgba(128,128,128,.3)); border-radius: 6px; }
 .rcd-acting { margin: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: .8rem; }
 .rcd-did { font-family: monospace; font-size: .72rem; opacity: .6; }
 .rcd-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

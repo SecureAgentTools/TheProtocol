@@ -39,7 +39,7 @@ NOW = dt.datetime.now(dt.timezone.utc)
 
 
 @pytest.fixture
-async def maker():
+async def maker(monkeypatch):
     from agentvault_registry.models import Base
     engine = create_async_engine(URL)
     async with engine.begin() as conn:
@@ -49,7 +49,9 @@ async def maker():
         # a dispute ruling's two shares are migration-only columns (0119_guild_v2_remote_money), not on the model
         await conn.execute(text("ALTER TABLE guild_work_orders ADD COLUMN IF NOT EXISTS resolved_worker_amt NUMERIC(30,10)"))
         await conn.execute(text("ALTER TABLE guild_work_orders ADD COLUMN IF NOT EXISTS resolved_poster_amt NUMERIC(30,10)"))
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", sessions)      # 91-SI: what runs in a session of its own
+    yield sessions
     await engine.dispose()
 
 
@@ -164,7 +166,7 @@ def door(monkeypatch):
 
     async def _moved(db, refs):                  # the ledger's rows: asked for a sent order id, a short balance, a used-up limit
         refs = list(refs)
-        if not all(r.endswith(":hold") for r in refs):
+        if not all(r.endswith((":hold", ":hold_back")) for r in refs):
             return await real_moved(db, refs)    # a payout's references: the held payout tests stub what is under this
         return {f"guildref:{o}:hold": Decimal(a) for _, a, o in d.deposits if f"guildref:{o}:hold" in refs}
     monkeypatch.setattr(escrow, "moved_under", _moved)
@@ -284,7 +286,9 @@ class _LedgerAndStore:
         rows = [{"transaction_id": f"t-{oid}", "sender": settings.TEG_SYSTEM_TREASURY_DID, "receiver": said["stage_agent"], "amount": said["amount"],
                  "fee": "0", "status": "completed", "type": "reward_fund_guild_settle", "at": at.isoformat(), "attached_message":
                  f"ref:guildref:{oid}:{'xfd_stage' if said.get('leg') else 'xf_stage'}:n1|via:treasury"} for oid, said, at in held]
-        if url.endswith("/admin/forensics/rows"):
+        if url.endswith("/admin/forensics/rows") and "sent_with_memo" in json:      # 91-AR: asked by the order's note
+            said = {"sent": [], "rows": [], "sent_truncated": False}
+        elif url.endswith("/admin/forensics/rows"):
             said = {"rows": [r for r in rows if r["attached_message"] in json["attached_messages"]], "missing_ids": [], "fee_collector": "fees",
                     "messages_truncated": False}
         else:
@@ -349,7 +353,16 @@ def held(monkeypatch, maker, door):
     return h
 
 
-async def _held_order(maker, seed, *, stage_agent, status="disputed", amount="9.75", leg=None):
+async def _claim_event(maker, oid, seq, event, payload):
+    async with maker() as s:
+        await s.execute(text(
+            "INSERT INTO guild_order_events (order_id, seq, event_type, actor_did, payload, created_at) "
+            "VALUES (:o, :s, :t, 'did:x:poster', CAST(:p AS JSONB), now() - interval '1 hour')"),
+            {"o": oid, "s": seq, "t": event, "p": json.dumps(payload)})
+        await s.commit()
+
+
+async def _held_order(maker, seed, *, stage_agent, status="disputed", amount="9.75", leg=None, claim=None):
     """An order of the organization whose remote payout is held with `stage_agent` (as verify and the reaper leave it)."""
     oid = f"gwo_{uuid.uuid4().hex[:24]}"
     async with maker() as s:
@@ -357,6 +370,11 @@ async def _held_order(maker, seed, *, stage_agent, status="disputed", amount="9.
             "INSERT INTO guild_work_orders (id, poster_did, title, bounty, currency, fee_bps, status, worker_did, "
             "worker_home_registry) VALUES (:i, :p, 't', 10, 'ECU', 250, :st, :w, 'https://asia.example')"),
             {"i": oid, "p": seed.treasury, "st": status, "w": REMOTE})
+        if claim is not None:       # the claim of the try that is held, before the word that it is held
+            await s.execute(text(
+                "INSERT INTO guild_order_events (order_id, seq, event_type, actor_did, payload, created_at) "
+                "VALUES (:o, 0, :t, :a, CAST(:p AS JSONB), now() - interval '1 hour')"),
+                {"o": oid, "a": stage_agent, "t": "resolving" if claim.get("via") else "settling", "p": json.dumps(claim)})
         await s.execute(text(
             "INSERT INTO guild_order_events (order_id, seq, event_type, actor_did, payload) "
             "VALUES (:o, 1, 'xf_stage_retained', :a, CAST(:p AS JSONB))"),
@@ -483,6 +501,39 @@ async def test_only_the_agent_holding_the_payout_ends_it_and_only_while_it_is_he
         await _end(door, maker, seed, settled, "return")
     assert e.value.status_code == 409 and "no payout of it is held" in e.value.detail
     assert held.posts == [] and held.remits == []
+
+
+@pytest.mark.parametrize("claim,noted", [({"note": True}, True), ({}, False), (None, False)],
+                         ids=["its claim said it", "a claim from before", "no claim"])
+async def test_a_held_payout_is_replayed_with_the_body_its_first_try_sent(maker, door, held, claim, noted):
+    """91-AR: the transfer's key keeps the body, so a replay sends the note only where the claim of the held try said it."""
+    seed = await _seed(maker)
+    await _grant(maker, seed.agent, f"org:{seed.org}", ["guild.post_for_org"])
+    oid = await _held_order(maker, seed, stage_agent=seed.agent, claim=claim)
+    await _end(door, maker, seed, oid, "replay")
+    (_url, body, _headers), = held.posts
+    assert body.get("message") == (f"guildref:{oid}:xf" if noted else None)
+
+
+async def test_what_a_claim_says_about_the_note_follows_every_earlier_claim_of_its_leg(maker):
+    """91-AR: every try of one payment sends one body. A claim from before the note, however old, keeps the later tries of its
+    leg without it; the other leg and a split's own claim say nothing about it."""
+    from agentvault_registry.services import held_payout as hp
+    seed = await _seed(maker)
+    oid = await _held_order(maker, seed, stage_agent=seed.agent)
+
+    async def said():
+        async with maker() as s:
+            return await hp.claim_note(s, oid, hp.SETTLE), await hp.claim_note(s, oid, hp.DISPUTE_PAYOUT)
+    yes = {"note": True}
+    assert await said() == (yes, yes)                                    # no claim yet
+    await _claim_event(maker, oid, 2, "settling", {"note": True})
+    await _claim_event(maker, oid, 3, "resolving", {})                   # a split's claim: nothing is sent under this key
+    assert await said() == (yes, yes)
+    await _claim_event(maker, oid, 4, "settling", {})
+    assert await said() == ({}, yes)
+    await _claim_event(maker, oid, 5, "resolving", {"via": hp.DISPUTE_PAYOUT})
+    assert await said() == ({}, {})
 
 
 async def test_a_held_dispute_share_replayed_also_pays_the_organizations_share(maker, door, held):

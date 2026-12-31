@@ -4,7 +4,7 @@
  * the doors are the ones services/guildActions offers (the one brain the board and the phone use).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ route: null as any, auth: null as any, guild: {} as Record<string, any> }))
 
@@ -16,13 +16,14 @@ vi.mock('vue-router', async () => {
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => h.auth }))
 vi.mock('@/stores/ui', () => ({ useUIStore: () => ({ showSuccess: vi.fn(), showError: vi.fn() }) }))
 vi.mock('@/services/api/chat', () => ({ chatApi: { listConversations: vi.fn(async () => ({ conversations: [] })) } }))
+// the agreed test's read is another file's subject: left unmocked it asked whatever listens on port 3000, and its late answer could end the run red
+vi.mock('@/services/api/acceptance', () => ({ acceptanceApi: { read: vi.fn(async () => ({ served: false, read: null })) } }))
 vi.mock('@/services/api/guild', () => ({
   guildApi: new Proxy({}, { get: (_t, k: string) => (h.guild[k] ??= vi.fn().mockResolvedValue({})) }),
 }))
 
 import GuildOrderPage from './GuildOrderPage.vue'
 
-enableAutoUnmount(afterEach)   // an answer that comes after its test finds no page to draw
 
 const POSTER = 'did:theprotocol:eu.theprotocol.cloud:poster'
 const WORKER = 'did:theprotocol:eu.theprotocol.cloud:worker'
@@ -119,7 +120,7 @@ describe('the order page by state', () => {
     await w.get('[data-testid="bss-choose-7"]').trigger('click')
     await w.get('[data-testid="bss-give"]').trigger('click')
     await flushPromises()
-    expect(h.guild.award).toHaveBeenCalledWith('gwo_1', 7)
+    expect(h.guild.award).toHaveBeenCalledWith('gwo_1', 7, 1)
     expect(h.guild.detail.mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 })
@@ -272,6 +273,30 @@ describe('who the reader is on the order (finding 6 and the signed-out nit)', ()
     const line = w.get('[data-testid="gop-role"]').text().toLowerCase()
     expect(line).toContain('sign in')
     expect(line).not.toContain('acting agent')
+  })
+})
+
+
+describe('the bid form beside an open bid of mine (91-BD)', () => {
+  beforeEach(() => { h.guild = {}; h.route.params = { id: 'gwo_1' } })
+  const read = (bidder: string) => ({ order: { ...base, status: 'open' }, bids: [{ id: 7, bidder_did: bidder, price: '4', status: 'open', version: 1, created_at: '' }], events: [], names: {} })
+
+  it('with my own bid open its block stands and no second bid is offered', async () => {
+    const w = await page(read(WORKER), WORKER)
+    expect(w.find('[data-testid="gop-mybid"]').exists()).toBe(true)
+    expect(w.find('[data-testid="gop-bid-form"]').exists()).toBe(false)
+  })
+
+  it('with my own bid open the line under the sections says so, not that I am no party', async () => {
+    const w = await page(read(WORKER), WORKER)
+    expect(w.get('[data-testid="gop-role"]').text()).toBe('Your bid stands on this task.')
+    expect(w.text()).not.toContain('neither the poster nor the worker')
+  })
+
+  it("beside another agent's bid the form stands (the control)", async () => {
+    const w = await page(read('did:theprotocol:eu.theprotocol.cloud:other'), WORKER)
+    expect(w.find('[data-testid="gop-mybid"]').exists()).toBe(false)
+    expect(w.find('[data-testid="gop-bid-form"]').exists()).toBe(true)
   })
 })
 

@@ -37,7 +37,11 @@ from agentvault_registry.security import (
 )
 from agentvault_registry.services import escrow
 from agentvault_registry.services import hand_again  # 90-HA: hand in again after a failed test
+from agentvault_registry.services import work_steps  # V0691 91-CH: rounds of changes on a delivery
 from agentvault_registry.services import contract_settlement as cs
+from agentvault_registry.services import ruling_parts
+from agentvault_registry.services import contract_ways, work_proposals, work_ways  # V0691 91-CH2: the ways out of a dispute
+from agentvault_registry.services import contract_change, spend_taken  # V0691 91-CH3: new terms both sides sign
 from agentvault_registry.services import liability as liab
 from agentvault_registry.services import reputation_bond as _rb
 from agentvault_registry.services import enforcement_propagation as _ep  # §ENFPROP
@@ -121,6 +125,8 @@ def _validate_terms(terms: Optional[dict]) -> Optional[dict]:
 async def _require_readable_there(db: AsyncSession, cid: str) -> None:
     """V0689 89-CS: a provider on another registry reads an offer from a copy of it. Terms the copy cannot carry could be accepted
     unread, so such an offer is not sent: 422, and nothing of this transaction stays."""
+    from agentvault_registry.services import contract_test_read
+    await contract_test_read.refuse_if_kept(db, cid)      # V0691 91-CH: a test its provider could not read there
     block = await contract_views.agreed_of(db, cid)
     if block is None or block.get("terms_at_home"):
         await db.rollback()
@@ -299,6 +305,25 @@ class ReleaseIn(BaseModel):
     stars: Optional[int] = Field(None, ge=1, le=5)
     delivery: Optional[int] = Field(None, ge=1, le=1000,
                                     description="The delivery this release pays; missing means the first. After a new one it must be named.")
+
+
+class PayAfterIn(BaseModel):
+    """V0691 91-CH2: pay a disputed delivery after all."""
+    seq: int = Field(..., ge=1)
+    delivery: Optional[int] = Field(None, ge=1, le=1000, description="The delivery this pays; missing means the first.")
+    stars: Optional[int] = Field(None, ge=1, le=5)
+    until: Optional[str] = Field(None, max_length=40, description="A new deadline, where the old one has passed and parts follow.")
+
+
+class LetGoIn(BaseModel):
+    until: Optional[str] = Field(None, max_length=40, description="The client's new deadline, where one is needed.")
+
+
+class GiveBackIn(BaseModel):
+    words: Optional[str] = Field(None, max_length=500, description="Why, for the contract's events")
+
+
+ProposeIn, SignIn, DeclineIn = work_proposals.ProposeIn, work_proposals.SignIn, work_proposals.DeclineIn
 
 
 class RejectIn(BaseModel):
@@ -615,7 +640,7 @@ async def accept_as(db: AsyncSession, cid: str, provider_did: str) -> dict:
     return await cs.announce_accept(db, cid)
 
 
-def refusal_of_deposit(c: dict, e: BaseException, *, tell: bool = True) -> HTTPException:
+def refusal_of_deposit(c: dict, e: BaseException, *, tell: bool = True, raised: Optional[Decimal] = None) -> HTTPException:
     """89-LH: what the provider reads when the client's units are proven not to have been taken. The ledger's reason is the
     client's own: its owner is told it, the provider only that the client cannot (409 stopped or held, 402 otherwise). The
     ledger's gate (503, nothing of the client's) is passed on as it came."""
@@ -624,7 +649,7 @@ def refusal_of_deposit(c: dict, e: BaseException, *, tell: bool = True) -> HTTPE
     if refusal is not None:
         return refusal
     if tell:
-        cs.tell_client_not_set_aside(c, cs.why_stopped(e))
+        cs.tell_client_not_set_aside(c, cs.why_stopped(e), raised=raised)
     stopped = getattr(e, "payer_stopped", False) or getattr(e, "status_code", None) == status.HTTP_423_LOCKED
     return HTTPException(status.HTTP_409_CONFLICT if stopped else status.HTTP_402_PAYMENT_REQUIRED, detail=CANNOT)
 
@@ -703,13 +728,13 @@ async def submit_as(db: AsyncSession, cid: str, seq: int, provider_did: str, del
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}")
     cs.refuse(at.no_delivery())
     part = (await db.execute(text(
-        "SELECT status, deliverable, delivery_no, again_until, submitted_at FROM contract_milestones "
+        "SELECT status, deliverable, delivery_no, again_until, again_by, submitted_at FROM contract_milestones "
         "WHERE contract_id=:c AND seq=:s FOR UPDATE"), {"c": cid, "s": seq})).mappings().first()
     delivery = 1
     if part is not None and part["status"] == "submitted":
         delivery = await _take_again(db, cid, seq, part, deliverable or {}, number)
         if delivery is None:
-            still = hand_again.offer(part["again_until"], part["delivery_no"])     # a first answer that was lost: said again here
+            still = hand_again.offer(part["again_until"], part["delivery_no"], part["again_by"])     # a first answer that was lost: said again here
             return {"ok": True, "contract_id": cid, "seq": seq, "status": "submitted", "delivery": int(part["delivery_no"] or 1),
                     "repeat": True, "note": "This delivery was already taken; nothing changed.",
                     **({"hand_in_again": still} if still else {})}
@@ -724,7 +749,7 @@ async def submit_as(db: AsyncSession, cid: str, seq: int, provider_did: str, del
             raise HTTPException(status.HTTP_409_CONFLICT, detail="This is the part's first delivery: it is number 1.")
         res = await db.execute(text(
             "UPDATE contract_milestones SET status='submitted', submitted_at=now(), first_submitted_at=now(), delivery_no=1, "
-            "again_until=NULL, deliverable=CAST(:d AS JSONB) WHERE contract_id=:c AND seq=:s AND status='pending'"),
+            "again_until=NULL, again_by=NULL, deliverable=CAST(:d AS JSONB) WHERE contract_id=:c AND seq=:s AND status='pending'"),
             {"c": cid, "s": seq, "d": json.dumps(deliverable or {})})
         if getattr(res, "rowcount", 0) == 0:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="Milestone is no longer pending")
@@ -737,9 +762,9 @@ async def submit_as(db: AsyncSession, cid: str, seq: int, provider_did: str, del
     from agentvault_registry.services import acceptance_recompute as _recompute
     await _recompute.on_delivery(db, "contract_milestone", cid, seq)
     await db.commit()
-    stands = (await db.execute(text("SELECT title, again_until, delivery_no FROM contract_milestones WHERE contract_id=:c AND seq=:s"),
+    stands = (await db.execute(text("SELECT title, again_until, again_by, delivery_no FROM contract_milestones WHERE contract_id=:c AND seq=:s"),
                                {"c": cid, "s": seq})).mappings().first()
-    open_again = hand_again.offer(stands["again_until"], stands["delivery_no"]) if stands else None   # 90-HA: failed at once
+    open_again = hand_again.offer(stands["again_until"], stands["delivery_no"], stands["again_by"]) if stands else None   # 90-HA: failed at once
     cs.emit("ContractMilestoneSubmitted", cid, {"seq": seq, "by": provider_did, **again})
     if not (again and open_again):    # a new delivery that failed at once: the answer tells the worker, the client hears nothing
         cs.webhook("contract.milestone_submitted", c, {"seq": seq, **again})
@@ -765,18 +790,23 @@ async def _take_again(db: AsyncSession, cid: str, seq: int, part, deliverable: d
     was = part["deliverable"]
     if isinstance(was, str):
         was = json.loads(was)
+    asked = work_steps.asked_open(part["again_by"], part["again_until"])     # V0691 91-CH: a round of changes is open
+    may_repeat = asked and not await hand_again.not_passed(db, "contract_milestone", cid, seq, was)
     try:
         if hand_again.judge(standing_no=standing, standing=was, offered=deliverable, number=number, again_until=part["again_until"],
-                            closed="Milestone is no longer pending") == "done":
+                            closed="Milestone is no longer pending", asked=may_repeat) == "done":
             return None
         await hand_again.refuse_an_earlier_one(db, "contract_milestone", cid, seq, deliverable)
     except hand_again.Refused as no:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=no.sentence)
     await hand_again.keep_earlier(db, "contract_milestone", cid, seq, standing, part["submitted_at"], was)
     await db.execute(text(
-        "UPDATE contract_milestones SET deliverable=CAST(:d AS JSONB), submitted_at=now(), delivery_no=:n, again_until=now() "
+        "UPDATE contract_milestones SET deliverable=CAST(:d AS JSONB), submitted_at=now(), delivery_no=:n, again_until=now(), again_by=NULL "
         "WHERE contract_id=:c AND seq=:s AND status='submitted'"),
         {"c": cid, "s": seq, "n": standing + 1, "d": json.dumps(deliverable)})
+    if asked:
+        provider = (await db.execute(text("SELECT provider_did FROM contracts WHERE id=:c"), {"c": cid})).scalar()
+        await work_steps.answer(db, work_steps.PART, cid, seq, "handed_in", provider)
     return standing + 1
 
 
@@ -794,6 +824,14 @@ async def release_milestone(cid: str, seq: int, body: ReleaseIn, request: Reques
     if c["client_did"] not in (agent.did, party_did):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the client can release")
     cs.refuse_mirrored(c)   # before the gates below, which may spend a presence proof
+    return await _release_part(db, c, cid, seq, body, request, agent, party_did)
+
+
+async def _release_part(db: AsyncSession, c: dict, cid: str, seq: int, body: ReleaseIn, request: Request,
+                        agent: models.Agent, party_did: str, after: Optional["PayAfterIn"] = None) -> dict:
+    """Release a delivery the client's side approves: the gates, the claim and the legs. `after`: pay after all (V0691 91-CH2), so the
+    part may be a rejected one, and the dispute's record closes and the contract goes on in the claim's own transaction."""
+    cs.refuse_mirrored(c)
     # §SUBAGENT-LIABILITY gate — fires ONLY when a HAND releases for its principal. A walletless hand
     # paying out a milestone must have its principal (the client of record) human-underwritten
     # (enforce → 403, shadow → log, off → no-op). A NORMAL agent releasing its OWN contract is never
@@ -809,6 +847,8 @@ async def release_milestone(cid: str, seq: int, body: ReleaseIn, request: Reques
     if _m0 and _m0["status"] == "submitted" and meant != int(_m0.get("delivery_no") or 1):
         raise HTTPException(status.HTTP_409_CONFLICT,
                             detail=hand_again.other_delivery_sentence(int(_m0.get("delivery_no") or 1), _m0.get("submitted_at")))
+    if after is not None:     # V0691 91-CH2: asked before any gate too, so a refused press spends no approval; asked again under the locks
+        await contract_ways.pay_after_all(db, c, await contract_ways.read_records(db, c), seq=seq, delivery=meant, until=after.until)
     if party_did != agent.did:
         # §FACTS2 — the summary the human signs names its UNIT and its COUNTERPARTY.
         # currency comes from the CONTRACT's own column, not from this frame's env:
@@ -870,19 +910,29 @@ async def release_milestone(cid: str, seq: int, body: ReleaseIn, request: Reques
     from agentvault_registry.services import physical_weights as _pw
     await _pw.release_gate(db, cid, seq, m, agent.did)
     # V0686 86-DS: the contract's row first. An act that ended the contract while this one was checked leaves nothing to release.
+    # V0691 91-CH2: a dispute's record before it, so a ruling and this act cannot both take the work
+    records = await contract_ways.lock_records(db, c)
     at = await cs.lock_contract(db, cid)
     c = at.row
     cs.refuse(at.no_release())
+    plan = None if after is None else await contract_ways.pay_after_all(db, c, records, seq=seq, delivery=meant, until=after.until)
     # CLAIM submitted→releasing FIRST (+ dated audit in the SAME commit — the reaper age-gates on it)
     res = await db.execute(text(
         "UPDATE contract_milestones SET status='releasing' WHERE contract_id=:c AND seq=:s "
-        "AND status='submitted' AND delivery_no=:n"), {"c": cid, "s": seq, "n": meant})
+        "AND status = ANY(:from) AND delivery_no=:n"),
+        {"c": cid, "s": seq, "n": meant, "from": ["submitted"] if plan is None else ["submitted", "rejected"]})
     if getattr(res, "rowcount", 0) == 0:
         await _refuse_other_delivery(db, cid, seq, meant)
         raise HTTPException(status.HTTP_409_CONFLICT,
                             detail="Milestone is not submitted (already releasing/released?)")
     claim = await cs.claim_release(db, cid, seq, agent.did, stars=body.stars)
+    closed = []
+    if plan is not None:
+        c, closed = await contract_ways.paid(db, c, records, plan, seq=seq, delivery=meant, actor=agent.did)
+    elif c["status"] == "disputed":
+        c, closed = await contract_ways.last_part_paid(db, c, records, seq=seq, delivery=meant, actor=agent.did)
     await db.commit()
+    await contract_ways.told(closed)
     m = await cs.load_milestone(db, cid, seq)
     # §XHIRE — a cross-registry provider is paid by staging through the CLIENT
     # onto /teg/cross-registry-transfer, which needs the client's OWN bearer on
@@ -911,6 +961,11 @@ async def reject_milestone(cid: str, seq: int, body: RejectIn, request: Request 
     if c["status"] not in ("agreed", "in_progress", "disputed"):
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}")
     meant = hand_again.named(body.delivery)      # 90-HA
+    part = (await db.execute(text("SELECT again_by, again_until FROM contract_milestones WHERE contract_id=:c AND seq=:s"),
+                             {"c": cid, "s": seq})).mappings().first()
+    if part is not None:     # V0691 91-CH: the client promised the time; the contract's lock is held
+        work_steps.refuse_while_asked(part.get("again_by"), part.get("again_until"))
+    await cs.refuse_ruled_part(db, cid, seq)
     res = await db.execute(text(
         "UPDATE contract_milestones SET status='rejected' WHERE contract_id=:c AND seq=:s "
         "AND status='submitted' AND delivery_no=:n"), {"c": cid, "s": seq, "n": meant})
@@ -920,16 +975,120 @@ async def reject_milestone(cid: str, seq: int, body: RejectIn, request: Request 
     claimed = await db.execute(text(
         "UPDATE contracts SET status='disputed', updated_at=now() WHERE id=:c "
         "AND status IN ('agreed','in_progress')"), {"c": cid})
+    await work_steps.end_for_dispute(db, work_steps.PART, cid, agent.did)     # V0691 91-CH
+    said = {"seq": seq, "reason": (body.reason or "rejected")[:300]}
+    step = await cs.next_seq(db, cid)
+    await cs.write_step(db, cid, step, "disputed", agent.did, said)
     await db.commit()
     ddr_id = None
     if getattr(claimed, "rowcount", 0) > 0:
         ddr_id = await _file_ddr(db, c["client_did"], c["provider_did"], cid)
-    await cs.audit(db, cid, await cs.next_seq(db, cid), "disputed", agent.did,
-                   {"seq": seq, "reason": (body.reason or "rejected")[:300], "ddr_dispute": ddr_id})
-    await db.commit()
+    await _name_record(db, cid, step, ddr_id)
     cs.emit("ContractDisputed", cid, {"seq": seq, "by": agent.did, "ddr_dispute": ddr_id})
     cs.webhook("contract.disputed", {**c, "status": "disputed"}, {"seq": seq, "ddr_dispute_id": ddr_id})
     return {"ok": True, "contract_id": cid, "status": "disputed", "ddr_dispute_id": ddr_id}
+
+
+# ── a round of changes (V0691 91-CH, services/work_steps) ──────────────────────
+
+async def _part_for_round(db: AsyncSession, cid: str, seq: int) -> dict:
+    """The contract with its part under `_milestone`, the contract's row locked first (V0686 86-DS), then the part's."""
+    at = await cs.lock_contract(db, cid)
+    cs.refuse(at.no_delivery())     # V0691 91-CH3: a change that is being set aside would write its own dates over "more time"
+    row = dict(at.row)
+    part = (await db.execute(text("SELECT * FROM contract_milestones WHERE contract_id=:c AND seq=:s FOR UPDATE"),
+                             {"c": cid, "s": seq})).mappings().first()
+    if part is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Contract milestone not found")
+    row["_milestone"] = dict(part)
+    if row["status"] not in ("agreed", "in_progress"):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {row['status']}")
+    return row
+
+
+@router.post("/api/v1/contracts/v2/{cid}/milestones/{seq}/changes", summary="Ask for changes to a delivered part (client)")
+async def ask_changes_v2(cid: str, seq: int, body: work_steps.ChangesIn, request: Request = None,
+                         agent: models.Agent = Security(require_agent_permission("contracts.engage")),
+                         db: AsyncSession = Depends(get_db)):
+    """
+    Say what should change in the delivery and until when. Nothing moves and the part stays `submitted`. Until that date the provider
+    may hand in again or say that the delivery stays as it is; meanwhile it is not rejected, and the contract is not cancelled or
+    disputed by the client. The date becomes the part's date; later parts and the contract's deadline move by the days the round costs.
+    At most three rounds for a part (the registry's setting).
+    """
+    _require_enabled()
+    c = await _must_load(db, cid)
+    if c["client_did"] not in (agent.did, await _party_of_record(db, agent, request)):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the client can ask for changes")
+    cs.refuse_mirrored(c)
+    # before the lock: it asks the provider's registry
+    await work_steps.ask_a_worker_elsewhere(db, c["provider_did"], c.get("counterparty_home_registry") or c.get("cross_root"))
+    row = await _part_for_round(db, cid, seq)
+    part = row["_milestone"]
+    await cs.refuse_ruled_part(db, cid, seq)
+    if hand_again.named(body.delivery) != int(part.get("delivery_no") or 1):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=hand_again.other_delivery_sentence(int(part.get("delivery_no") or 1), part.get("submitted_at")))
+    done = await work_steps.ask(db, work_steps.PART, cid, seq, by=agent.did, words=body.words, until=body.until, row=row)
+    await cs.audit(db, cid, await cs.next_seq(db, cid), "changes_asked", agent.did,
+                   {"seq": seq, **{k: done[k] for k in ("round", "of", "until", "delivery")}})
+    await db.commit()
+    work_steps.tell_phone("work.changes_asked", row["provider_did"], "Changes asked",
+                          f"\u201c{(row.get('title') or cid)[:80]}\u201d: hand part {seq} in again by {work_steps.stamp(done['until'])}, or say that it stays.",
+                          f"/ui/#/guild/contracts/{cid}")
+    return {"ok": True, "contract_id": cid, "seq": seq, "status": "submitted", **done}
+
+
+@router.post("/api/v1/contracts/v2/{cid}/milestones/{seq}/changes/stays", summary="Say that a delivery stays as it is (provider)")
+async def changes_stay_v2(cid: str, seq: int, request: Request = None,
+                          agent: models.Agent = Security(require_agent_permission("contracts.engage")),
+                          db: AsyncSession = Depends(get_db)):
+    """While a round of changes is open on the part: the delivery stays, and the client releases or rejects it. For a contract held on
+    another registry it is carried there."""
+    _require_enabled()
+    rep = await _replica_row(db, cid)
+    party = await _party_of_record(db, agent, request)
+    if rep is not None:
+        actor = agent.did if rep.get("provider_did") == agent.did else party
+        part = await _copy_part(db, cid, seq)
+        # each round's answer is its own act: the round's number is in the call's key
+        return await _relay_to_home(db, rep, actor, "changes.stays", cid=cid, payload={"seq": seq},
+                                    number=(part or {}).get("round_no"))
+    c = await _must_load(db, cid)
+    if c["provider_did"] not in (agent.did, party):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the provider can say that the delivery stays")
+    cs.refuse_mirrored(c)
+    return await stays_as(db, cid, seq, agent.did)
+
+
+async def stays_as(db: AsyncSession, cid: str, seq: int, provider_did: str) -> dict:
+    """The provider's answer to an open round, applied at the contract's home (the local route and the relay). `provider_did` is who
+    said it: the provider, or the hand that acts for it."""
+    row = await _part_for_round(db, cid, seq)
+    cs.refuse_mirrored(row)      # the relay comes here too: a round of an order is answered on the order
+    done = await work_steps.stays(db, work_steps.PART, cid, seq, by=provider_did, row=row)
+    await cs.audit(db, cid, await cs.next_seq(db, cid), "changes_stay", provider_did, {"seq": seq, **{k: done[k] for k in ("round", "delivery")}})
+    await db.commit()
+    work_steps.tell_phone("work.changes_stays", row["client_did"], "It stays as it is",
+                          f"\u201c{(row.get('title') or cid)[:80]}\u201d: release part {seq} or reject it.", f"/ui/#/guild/contracts/{cid}")
+    return {"ok": True, "contract_id": cid, "seq": seq, "status": "submitted", **done}
+
+
+@router.post("/api/v1/contracts/v2/{cid}/milestones/{seq}/more-time", summary="Give the provider more time for a part (client)")
+async def more_time_v2(cid: str, seq: int, body: work_steps.UntilIn, request: Request = None,
+                       agent: models.Agent = Security(require_agent_permission("contracts.engage")),
+                       db: AsyncSession = Depends(get_db)):
+    """A later date for a part that is not handed in yet, or whose delivery may still be replaced; later parts and the contract's
+    deadline move by the same days. Nothing moves."""
+    _require_enabled()
+    c = await _must_load(db, cid)
+    if c["client_did"] not in (agent.did, await _party_of_record(db, agent, request)):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the client can give more time")
+    cs.refuse_mirrored(c)
+    row = await _part_for_round(db, cid, seq)
+    done = await work_steps.more_time(db, work_steps.PART, cid, seq, until=body.until, row=row)
+    await cs.audit(db, cid, await cs.next_seq(db, cid), "more_time", agent.did, {"seq": seq, "until": done["until"]})
+    await db.commit()
+    return {"ok": True, "contract_id": cid, "seq": seq, **done}
 
 
 # ── refuse and dispute (V0689 89-CS) ─────────────────────────────────────────────────────────
@@ -993,7 +1152,8 @@ async def dispute_contract_v2(cid: str, body: DisputeIn, request: Request = None
         if agent.did not in (rep["client_did"], rep["provider_did"]) and party not in (rep["client_did"], rep["provider_did"]):
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Not a party to this contract")
         actor = agent.did if rep.get("provider_did") == agent.did else party
-        return await _relay_to_home(db, rep, actor, "contract.dispute", cid=cid, payload={"reason": body.reason})
+        return await _relay_to_home(db, rep, actor, "contract.dispute", cid=cid, number=int(rep.get("seq") or 0),
+                                    payload={"reason": body.reason})
     c = await _must_load(db, cid)
     actor = agent.did if agent.did in (c["client_did"], c["provider_did"]) else party
     return await dispute_as(db, cid, actor, body.reason)
@@ -1011,6 +1171,8 @@ async def dispute_as(db: AsyncSession, cid: str, actor: str, reason: str) -> dic
     if c["status"] not in ("agreed", "in_progress"):
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}: a dispute is opened while the work runs.")
     cs.refuse(at.no_delivery())
+    if actor == c["client_did"]:
+        await work_steps.refuse_while_asked_on_contract(db, cid)     # V0691 91-CH
     if actor == c["provider_did"]:
         waiting = (await db.execute(text(
             "SELECT COUNT(*) FROM contract_milestones WHERE contract_id=:c AND status='submitted'"), {"c": cid})).scalar() or 0
@@ -1021,14 +1183,15 @@ async def dispute_as(db: AsyncSession, cid: str, actor: str, reason: str) -> dic
         "UPDATE contracts SET status='disputed', updated_at=now() WHERE id=:c AND status IN ('agreed','in_progress')"), {"c": cid})
     if getattr(claimed, "rowcount", 0) == 0:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="The contract changed while the dispute was being opened. Read it again.")
+    await work_steps.end_for_dispute(db, work_steps.PART, cid, actor)     # V0691 91-CH: the provider's dispute too
+    # the reason stands in the contract's own step, as a rejection's does: it is not lost where the record cannot be filed (the public event
+    # carries none)
+    step = await cs.next_seq(db, cid)
+    await cs.write_step(db, cid, step, "disputed", actor, {"via": "dispute", "reason": reason[:300]})
     await db.commit()
     other = c["provider_did"] if actor == c["client_did"] else c["client_did"]
     ddr_id = await _file_ddr(db, actor, other, cid)
-    # the reason stands in the contract's own step, as a rejection's does: it is not lost where the record cannot be filed (the public event
-    # carries none)
-    await cs.audit(db, cid, await cs.next_seq(db, cid), "disputed", actor,
-                   {"via": "dispute", "ddr_dispute": ddr_id, "reason": reason[:300]})
-    await db.commit()
+    await _name_record(db, cid, step, ddr_id)
     if ddr_id is not None:
         # 87-DR: the words are the record's first evidence, where whoever may read the dispute reads them; the events carry none
         try:
@@ -1082,14 +1245,20 @@ async def cancel_as(db: AsyncSession, cid: str, actor_did: str, reason: Optional
             cs.emit("ContractCancelled", cid, {"by": actor_did, "phase": phase})
             cs.webhook("contract.cancelled", c)
         return {"ok": True, "contract_id": cid, "status": "cancelled", "refund": "0"}
+    # V0691 91-CH2: the provider also gives the work back out of a dispute, which closes the dispute's record: the record's row first
+    records = await contract_ways.lock_records(db, c) if is_provider else []
     at = await cs.lock_contract(db, cid)      # V0686 86-DS: read anew under the lock, and claimed below in the same transaction
     c = at.row
-    if c["status"] not in ("agreed", "in_progress"):
+    if c["status"] not in (("agreed", "in_progress", "disputed") if is_provider else ("agreed", "in_progress")):
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}")
+    disputed = c["status"] == "disputed"
+    if disputed:
+        contract_ways.refuse_ruled(records, await ruling_parts.disputed_since(db, cid))
     # §MCPTEST30 (2026-10-01): nobody cancels while a milestone is `releasing` (a release under way, or a cross-registry
     # stage held for admin with its funds already with the client). V0686 86-DS: nor while the client's units are still taken.
     cs.refuse(at.no_exit())
     if is_client:
+        await work_steps.refuse_while_asked_on_contract(db, cid)     # V0691 91-CH: says which date it waits for
         # a client cannot cancel out from under submitted work — release it or reject→dispute
         submitted = (await db.execute(text(
             "SELECT COUNT(*) FROM contract_milestones WHERE contract_id=:c AND status='submitted'"),
@@ -1100,11 +1269,14 @@ async def cancel_as(db: AsyncSession, cid: str, actor_did: str, reason: Optional
     # CLAIM →cancelled FIRST, then refund the unreleased remainder to the client (one leg)
     res = await db.execute(text(
         "UPDATE contracts SET status='cancelled', cancelled_at=now(), updated_at=now() "
-        "WHERE id=:c AND status IN ('agreed','in_progress')"), {"c": cid})
+        "WHERE id=:c AND status=:was"), {"c": cid, "was": c["status"]})
     if getattr(res, "rowcount", 0) == 0:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="No longer cancellable")
-    await cs.claim_end(db, cid, "cancelling", actor_did, {"reason": reason} if reason else None)
+    closed = await contract_ways.close_records(db, records, kind="given_back", by="worker", cid=cid) if disputed else []
+    await cs.claim_end(db, cid, "cancelling", actor_did,
+                       {**({"reason": reason} if reason else {}), **({"given_back": True} if is_provider else {})})
     await db.commit()
+    await contract_ways.told(closed)
     try:
         refunded = await cs.refund_remainder(db, c, actor=actor_did)
     except escrow.EscrowError as e:
@@ -1112,6 +1284,374 @@ async def cancel_as(db: AsyncSession, cid: str, actor_did: str, reason: Optional
     cs.emit("ContractCancelled", cid, {"by": actor_did, "refunded": str(refunded)})
     cs.webhook("contract.cancelled", c, {"refunded": str(refunded)})
     return {"ok": True, "contract_id": cid, "status": "cancelled", "refund": str(refunded)}
+
+
+# ── V0691 91-CH2: ways out of a dispute that need no ruling ──────────────────────────�
+
+@router.post("/api/v1/contracts/v2/{cid}/dispute/pay", summary="Pay a disputed delivery after all (client)")
+async def pay_after_dispute(cid: str, body: PayAfterIn, request: Request = None, agent: models.Agent = Depends(get_current_agent),
+                            db: AsyncSession = Depends(get_db)):
+    """
+    The client pays the delivery the dispute is about, as a release pays it: the agreed test is asked too. The dispute's record closes
+    without a ruling and the contract goes on; where its deadline has passed and parts follow, `until` names a new one.
+    """
+    _require_enabled()
+    c = await _must_load(db, cid)
+    party_did = await _party_of_record(db, agent, request)
+    if c["client_did"] not in (agent.did, party_did):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the client can pay")
+    cs.refuse_mirrored(c)
+    meant = hand_again.named(body.delivery)
+    again = c["status"] != "disputed" and await contract_ways.paid_before(db, cid, body.seq, meant)
+    out = await _release_part(db, c, cid, body.seq, ReleaseIn(stars=body.stars, delivery=meant), request, agent, party_did,
+                              after=None if again else body)
+    return {**out, "after_dispute": True}
+
+
+@router.post("/api/v1/contracts/v2/{cid}/dispute/let-go", summary="Let a dispute go (the side it protects)")
+async def let_dispute_go(cid: str, body: Optional[LetGoIn] = None, request: Request = None,
+                         agent: models.Agent = Security(require_agent_permission("contracts.engage")),
+                         db: AsyncSession = Depends(get_db)):
+    """
+    The side a dispute protects takes its complaint back, once per delivery: the client its own rejection or complaint and a missed
+    deadline (then with a new date, `until`), the provider its own complaint. The delivery waits for the client again, the record
+    closes without a ruling and the contract goes on.
+    """
+    _require_enabled()
+    party = await _party_of_record(db, agent, request)
+    rep = await _replica_row(db, cid)
+    if rep is not None:
+        actor = agent.did if rep.get("provider_did") == agent.did else party
+        # one key per state of the copy: a later dispute is a later act, and a second press is the same one
+        return await _relay_to_home(db, rep, actor, "contract.let_go", cid=cid, number=int(rep.get("seq") or 0))
+    c = await _must_load(db, cid)
+    actor = agent.did if agent.did in (c["client_did"], c["provider_did"]) else party
+    return await let_go_as(db, cid, actor, until=body.until if body else None)
+
+
+async def let_go_as(db: AsyncSession, cid: str, actor: str, *, until: Optional[str] = None, relayed: bool = False) -> dict:
+    """A side's let-go, applied at the contract's home (the local route and the relay, which carries the provider's)."""
+    c = await _must_load(db, cid)
+    if actor not in (c["client_did"], c["provider_did"]):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the parties of this contract can let its dispute go")
+    cs.refuse_mirrored(c)
+    records = await contract_ways.lock_records(db, c)
+    at = await cs.lock_contract(db, cid)
+    cs.refuse(at.no_delivery())     # V0691 91-CH3: nothing moves a date while a change is being set aside
+    c = at.row
+    side = "payer" if actor == c["client_did"] else "worker"
+    # a relayed act proves that the provider's registry knows it
+    c, closed, named = await contract_ways.let_go(db, c, records, side=side, actor=actor, until=until, steps=("ways",) if relayed else ())
+    await db.commit()
+    await contract_ways.told(closed)
+    return {"ok": True, "contract_id": cid, "status": c["status"],
+            **({"until": named.astimezone(_dt.timezone.utc).isoformat()} if named is not None else {})}
+
+
+@router.post("/api/v1/contracts/v2/{cid}/give-back", summary="Give the work back (provider)")
+async def give_back_contract(cid: str, body: Optional[GiveBackIn] = None, request: Request = None,
+                             agent: models.Agent = Depends(get_current_agent), db: AsyncSession = Depends(get_db)):
+    """The provider gives the work back, in work or in a dispute: all that the contract still holds returns to the client."""
+    _require_enabled()
+    words = ((body.words if body else None) or "").strip()
+    party = await _party_of_record(db, agent, request)
+    rep = await _replica_row(db, cid)
+    if rep is not None:
+        actor = agent.did if rep.get("provider_did") == agent.did else party
+        out = await _relay_to_home(db, rep, actor, "contract.cancel", cid=cid, **({"payload": {"reason": words}} if words else {}))
+    else:
+        c = await _must_load(db, cid)
+        actor = agent.did if agent.did in (c["client_did"], c["provider_did"]) else party
+        if actor != c["provider_did"]:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the provider gives the work back")
+        if c["status"] in ("draft", "offered"):
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="Nothing is in work yet: an offer is refused, not given back.")
+        out = await cancel_as(db, cid, actor, words or None)
+    back = out.get("refund")
+    return {**out, "back": work_ways.amount_text(back) if back is not None else None}
+
+
+# ── a split both sides sign (V0691 91-CH2, services/contract_ways, services/work_proposals) ──
+
+async def _proposal_caller(db: AsyncSession, cid: str, agent: models.Agent, request: Request):
+    """(the replica of a contract held elsewhere or None, the actor, the contract or None): the provider of a copy acts from here, and a
+    contract held here is acted on by its two sides."""
+    party = await _party_of_record(db, agent, request)
+    rep = await _replica_row(db, cid)
+    if rep is not None:
+        return rep, (agent.did if rep.get("provider_did") == agent.did else party), None
+    c = await _must_load(db, cid)
+    return None, (agent.did if agent.did in (c["client_did"], c["provider_did"]) else party), c
+
+
+def _side_in(c: dict, actor: str) -> str:
+    if actor not in (c["client_did"], c["provider_did"]):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Only the parties of this contract can do this")
+    return "payer" if actor == c["client_did"] else "worker"
+
+
+async def _client_hand_gate(db: AsyncSession, c: dict, actor: str, agent: models.Agent, request: Request, *, ref: str, amount) -> Optional[str]:
+    """A walletless hand that commits its principal's units, the client's, is asked as at a release. Returns the mandate it stands on."""
+    if actor != c["client_did"] or actor == agent.did:
+        return None
+    return await liab.check_liability_gate(db, actor, "contracts.engage", action_ref=ref, amount=amount,
+                                           currency=c.get("currency") or _FRAME_CCY, counterparty_did=c.get("provider_did"),
+                                           counterparty_home_registry=c.get("counterparty_home_registry"), acting_hand_did=agent.did,
+                                           presence=liab.presence_from_request(request))
+
+
+def _client_hand(c: dict, actor: str, agent: models.Agent) -> Optional[str]:
+    """The agent that acts for the client, where one does."""
+    return agent.did if actor == c["client_did"] and actor != agent.did else None
+
+
+async def _provider_hand_gate(db: AsyncSession, c: dict, actor: str, agent: models.Agent, request: Request, *, ref: str, amount) -> Optional[str]:
+    """A hand that takes on more work for its principal, the provider, is asked as at an accept (V0691 91-CH3). Returns the mandate."""
+    if actor == agent.did:
+        return None
+    return await liab.check_liability_gate(db, actor, "contracts.engage", action_ref=ref, amount=amount,
+                                           currency=c.get("currency") or _FRAME_CCY, counterparty_did=c.get("client_did"),
+                                           counterparty_home_registry=c.get("counterparty_home_registry"), acting_hand_did=agent.did,
+                                           presence=liab.presence_from_request(request))
+
+
+def _copy_adds(view, terms: Optional[dict], number: Optional[int]) -> Optional[Decimal]:
+    """What new terms add to the units of a contract held elsewhere, read from its copy: the terms proposed from here, or those of the
+    proposal `number`. 0 for a proposal of another kind, None where the copy cannot say."""
+    try:
+        if number is not None:
+            one = next(p for p in view["proposals"] if p["number"] == number)
+            more = contract_change.difference(one["terms"]) if one["kind"] == work_ways.TERMS and one.get("answer") is None else Decimal(0)
+        else:
+            was = sum((Decimal(str(p["amount"])) for p in view["parts"] if p["status"] == "pending"), Decimal(0))
+            more = sum((Decimal(str(p["amount"])) for p in terms["parts"]), Decimal(0)) - was
+        return more if more.is_finite() else None
+    except (StopIteration, KeyError, TypeError, ValueError, ArithmeticError):
+        return None
+
+
+async def _copy_terms_gate(db: AsyncSession, rep: dict, actor: str, agent: models.Agent, request: Request, *, ref: str,
+                           terms: Optional[dict] = None, number: Optional[int] = None) -> None:
+    """The provider of a contract held elsewhere, before the act is carried home: where new terms add units, the gates of an accept, and
+    for a hand its principal's mandate, which is known here alone."""
+    if actor != rep["provider_did"]:
+        return
+    view = (await db.execute(text(f"SELECT {contract_views.checked_block('contract_replicas')} FROM contract_replicas WHERE cid = :c"),
+                             {"c": rep["cid"]})).scalar()
+    more = _copy_adds(view, terms, number)
+    if more is None or more > 0:
+        await contract_change.provider_gates(db, actor)
+        await _provider_hand_gate(db, rep, actor, agent, request, ref=ref, amount=Decimal(str(rep["total_amount"] or 0)) + (more or 0))
+
+
+async def _terms_gate(db: AsyncSession, c: dict, actor: str, agent: models.Agent, request: Request, terms: dict, *, ref: str):
+    """(mandate, what the limits counted). A signature of new terms, as their proposer or their signer, that adds units: a hand is
+    asked for its principal's mandate for the new total, and the client's limits are asked for the difference, judged on that total
+    (V0691 91-CH3). The provider's signature asks nothing of the client's limits."""
+    more = contract_change.difference(terms)
+    total = await contract_change.total_after(db, c["id"], terms) if more > 0 else Decimal(0)
+    if actor == c["provider_did"]:
+        return (await _provider_hand_gate(db, c, actor, agent, request, ref=ref, amount=total) if more > 0 else None), None
+    if actor != c["client_did"]:
+        return None, None
+    mandate_id = await _client_hand_gate(db, c, actor, agent, request, ref=ref, amount=total)
+    if more <= 0:
+        return mandate_id, None
+    currency = c.get("currency") or _FRAME_CCY
+    taken = await enforce_agent_spend(
+        db, c["client_did"], more, currency=currency, counterparty_did=c["provider_did"], same_registry=cs.provider_home(c) is None,
+        request=request, judged=total, pack_kind="contract",
+        about=f'Raise the contract "{c.get("title")}" by {work_ways.amount_text(more)} {currency}, to {work_ways.amount_text(total)} {currency}')
+    return mandate_id, taken
+
+
+def _raise_refused(c: dict, side: str, error: BaseException, more: Decimal) -> HTTPException:
+    """The units of a raise were not taken: the client reads why, the provider only that the client cannot."""
+    answer = refusal_of_deposit(c, error, tell=side != "payer", raised=more)
+    if side == "payer" and answer.detail == CANNOT:
+        return HTTPException(answer.status_code, detail=f"The units were not set aside, so the old terms hold: {cs.why_stopped(error)}")
+    return answer
+
+
+@router.post("/api/v1/contracts/v2/{cid}/proposals", summary="Propose a split, a later date or new terms (client or provider)")
+async def propose_contract(cid: str, body: ProposeIn, request: Request,
+                           agent: models.Agent = Security(require_agent_permission("contracts.engage")),
+                           db: AsyncSession = Depends(get_db)):
+    """
+    Propose a split of all the contract still holds: two exact amounts, the provider's more than 0. Work that is agreed, under way or in
+    a dispute takes it. Or (`kind` "terms", a contract in work) the whole new list of the parts that are not handed in, and a deadline:
+    more units are set aside when the other side signs, fewer go back to the client. Or (`kind` "date", the provider) a later date of a
+    part. A proposal stands for seven days, a new one replaces it, and nothing moves until the other side signs it.
+    """
+    _require_enabled()
+    rep, actor, c = await _proposal_caller(db, cid, agent, request)
+    if rep is not None:
+        if body.kind == work_ways.TERMS:
+            await _copy_terms_gate(db, rep, actor, agent, request, terms=body.terms,
+                                   ref=request_ref("contract-terms", actor, {"cid": cid, **body.terms}))
+        return await _relay_to_home(db, rep, actor, "contract.propose", cid=cid, nonce=secrets.token_hex(8),
+                                    payload={"kind": body.kind, "terms": body.terms, "words": body.words})
+    _side_in(c, actor)
+    if body.kind == work_ways.DATE:       # commits no units, as "more time" does not
+        return await propose_as(db, cid, actor, body, permit_id=presented_permit_id(request))
+    if body.kind == work_ways.TERMS:
+        terms = await contract_change.check(db, c, body.terms)      # the gates read what it adds
+        mandate_id, taken = await _terms_gate(db, c, actor, agent, request, terms,
+                                              ref=request_ref("contract-terms", actor, {"cid": cid, **body.terms}))
+        try:
+            return await propose_as(db, cid, actor, body, mandate_id=mandate_id, permit_id=presented_permit_id(request),
+                                    judged=terms["from"], hand_did=_client_hand(c, actor, agent))
+        except Exception:
+            await db.rollback()      # the permit's debit and the day's rows go with it; the hours' counts are kept elsewhere
+            if taken:
+                await spend_taken.uncount(taken)
+            raise
+    if body.kind == work_ways.SPLIT:
+        work_proposals.form(body.terms)       # the gate reads the amount: its form first
+    mandate_id = await _client_hand_gate(db, c, actor, agent, request, amount=body.terms.get("to_worker") or 0,
+                                         ref=request_ref("contract-split", actor, {"cid": cid, **body.terms}))
+    return await propose_as(db, cid, actor, body, mandate_id=mandate_id, permit_id=presented_permit_id(request))
+
+
+async def propose_as(db: AsyncSession, cid: str, actor: str, body: ProposeIn, *, relayed: bool = False,
+                     mandate_id: Optional[str] = None, permit_id: Optional[int] = None, judged: Optional[dict] = None,
+                     hand_did: Optional[str] = None) -> dict:
+    """A side's proposal, at the contract's home (the local route and the relay, which carries the provider's)."""
+    c = await _must_load(db, cid)
+    side = _side_in(c, actor)
+    steps = work_ways.FROM_HOME if relayed else ()
+    home = cs.provider_home(c)
+    if side == "payer" and home is not None and body.kind in (work_ways.SPLIT, work_ways.TERMS):
+        steps = await work_steps.home_steps(db, home)
+        if work_ways.PROPOSALS_STEP not in steps:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail="The provider is on another registry, which takes no proposal yet. Nothing was sent.")
+    records = await contract_ways.lock_records(db, c)
+    at = await cs.lock_contract(db, cid)
+    cs.refuse(at.no_exit())
+    if body.kind == work_ways.SPLIT:
+        made = await contract_ways.propose(db, at.row, records, side=side, by=actor, terms=body.terms, words=body.words, steps=steps,
+                                           mandate_id=mandate_id, permit_id=permit_id)
+    elif body.kind == work_ways.DATE:
+        made = await contract_ways.propose_date(db, at.row, side=side, by=actor, terms=body.terms, words=body.words,
+                                                permit_id=permit_id)
+    elif body.kind == work_ways.TERMS:
+        made = await contract_change.propose(db, at.row, side=side, by=actor, terms=body.terms, words=body.words, steps=steps,
+                                             mandate_id=mandate_id, permit_id=permit_id, judged=judged, hand=hand_did)
+    else:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail='This registry takes a proposal of `kind` "split", "date" or "terms".')
+    await db.commit()
+    return {"ok": True, "contract_id": cid, "proposal": made}
+
+
+@router.post("/api/v1/contracts/v2/{cid}/proposals/{n}/sign", summary="Sign the other side's proposal")
+async def sign_contract_proposal(cid: str, n: int, body: SignIn, request: Request,
+                                 agent: models.Agent = Security(require_agent_permission("contracts.engage")),
+                                 db: AsyncSession = Depends(get_db)):
+    """
+    Sign proposal `n` as you read it (`digest`). A split ends the contract: the provider's amount less the fees of a release goes to the
+    provider, the other amount back to the client, and no points are given. New terms: more units are set aside before they hold, fewer
+    go back to the client. A later date holds at once. If the work changed by now, or another proposal stands, nothing happens (409). A
+    payment that stopped is finished by the same call.
+    """
+    _require_enabled()
+    rep, actor, c = await _proposal_caller(db, cid, agent, request)
+    if rep is not None:
+        await _copy_terms_gate(db, rep, actor, agent, request, number=n, ref=f"{cid}:terms{n}:{body.digest[-16:]}")
+        return await _relay_to_home(db, rep, actor, "contract.sign", cid=cid, number=n, payload={"number": n, "digest": body.digest})
+    side = _side_in(c, actor)
+    row = await work_proposals.read_one(db, work_steps.PART, cid, n)
+    if row["answer"] != "signed":       # the same signature again finishes what is owed; anything else is refused before an approval is spent
+        work_proposals.may_sign(row, side=side, digest=body.digest)
+    if row["kind"] == work_ways.DATE:       # commits no units, as "more time" does not
+        return await sign_as(db, cid, n, body.digest, actor)
+    if row["kind"] == work_ways.TERMS:
+        taken = None
+        if row["answer"] != "signed":       # a repeat is asked and counted nothing again
+            _mandate, taken = await _terms_gate(db, c, actor, agent, request, row["terms"], ref=f"{cid}:terms{n}:{body.digest[-16:]}")
+        return await sign_as(db, cid, n, body.digest, actor, taken=taken, hand_did=_client_hand(c, actor, agent))
+    await _client_hand_gate(db, c, actor, agent, request, amount=row["terms"]["to_worker"], ref=f"{cid}:split{n}:{body.digest[-16:]}")
+    return await sign_as(db, cid, n, body.digest, actor)
+
+
+async def sign_as(db: AsyncSession, cid: str, n: int, digest: str, actor: str, *,
+                  taken: Optional[spend_taken.Taken] = None, hand_did: Optional[str] = None) -> dict:
+    """The second signature and its payment, at the contract's home. What the provider's share needs to travel is asked before the
+    contract is locked; the claim is committed before the first unit moves."""
+    c = await _must_load(db, cid)
+    side = _side_in(c, actor)
+    cs.refuse_mirrored(c)
+    kind = await work_proposals.kind_of(db, work_steps.PART, cid, n)
+    if kind == work_ways.TERMS:       # V0691 91-CH3
+        try:
+            made = await contract_change.sign(db, c, n, digest=digest, side=side, by=actor, taken=taken, hand=hand_did)
+        except contract_change.NotTaken as e:
+            raise _raise_refused(c, side, e.error, e.more) from e
+        return {"ok": True, "contract_id": cid, "proposal": made}
+    if kind == work_ways.DATE:
+        await contract_ways.lock_records(db, c)
+        c = (await cs.lock_contract(db, cid)).row
+        made = await contract_ways.sign_date(db, c, n, digest=digest, side=side, by=actor)
+        await db.commit()
+        return {"ok": True, "contract_id": cid, "proposal": made}
+    signed = await contract_ways.signed_before(db, c, n, digest, actor=actor)
+    if signed is None:
+        row = await work_proposals.read_one(db, work_steps.PART, cid, n)
+        fee, _legs = await cs.compute_release_legs(db, c, {"amount": Decimal(row["terms"]["to_worker"]), "seq": 0})
+        away = await cs.share_waits(db, c, amount=Decimal(row["terms"]["to_worker"]) - fee)
+        if away is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=away)
+        from agentvault_registry.services import funds_hold      # before the claim: a wait changes nothing
+        await funds_hold.payout_gate(db, c["client_did"], c.get("payee_did") or c["provider_did"], "contract_split")
+        records = await contract_ways.lock_records(db, c)
+        at = await cs.lock_contract(db, cid)
+        cs.refuse(at.no_exit())
+        signed, closed = await contract_ways.split_claim(db, at.row, records, number=n, digest=digest, side=side, by=actor)
+        await db.commit()
+        await contract_ways.told(closed)
+        try:
+            await contract_ways.pay_signed(db, c, signed, actor=actor)
+        except escrow.EscrowError as e:      # the split stands and stays owed: the reaper or the same signature finishes it
+            raise HTTPException(e.status_code, detail=e.message)
+    return {"ok": True, "contract_id": cid, "status": "completed", "to_worker": signed["to_worker"], "to_payer": signed["to_payer"],
+            "fee": signed["fee"]}
+
+
+@router.post("/api/v1/contracts/v2/{cid}/proposals/{n}/decline", summary="Decline the other side's proposal")
+async def decline_contract_proposal(cid: str, n: int, request: Request, body: Optional[DeclineIn] = None,
+                                    agent: models.Agent = Security(require_agent_permission("contracts.engage")),
+                                    db: AsyncSession = Depends(get_db)):
+    """The proposal ends. Nothing moves; either side may propose again."""
+    _require_enabled()
+    words = ((body.words if body else None) or "").strip() or None
+    rep, actor, _c = await _proposal_caller(db, cid, agent, request)
+    if rep is not None:
+        return await _relay_to_home(db, rep, actor, "contract.decline", cid=cid, number=n, payload={"number": n, "words": words})
+    return await answer_proposal_as(db, cid, n, actor, said="declined", words=words)
+
+
+@router.post("/api/v1/contracts/v2/{cid}/proposals/{n}/take-back", summary="Take your own proposal back")
+async def take_back_contract_proposal(cid: str, n: int, request: Request,
+                                      agent: models.Agent = Security(require_agent_permission("contracts.engage")),
+                                      db: AsyncSession = Depends(get_db)):
+    """The proposal ends. Nothing moves."""
+    _require_enabled()
+    rep, actor, _c = await _proposal_caller(db, cid, agent, request)
+    if rep is not None:
+        return await _relay_to_home(db, rep, actor, "contract.take_back", cid=cid, number=n, payload={"number": n})
+    return await answer_proposal_as(db, cid, n, actor, said="taken_back")
+
+
+async def answer_proposal_as(db: AsyncSession, cid: str, n: int, actor: str, *, said: str, words: Optional[str] = None) -> dict:
+    """A proposal declined or taken back, at the contract's home."""
+    c = await _must_load(db, cid)
+    side = _side_in(c, actor)
+    await contract_ways.lock_records(db, c)
+    c = (await cs.lock_contract(db, cid)).row
+    await contract_ways.answer_proposal(db, c, n, side=side, by=actor, said=said, words=words)
+    await db.commit()
+    return {"ok": True, "contract_id": cid}
 
 
 # ── reads (never emit — I-C8) ────────────────────────────────────────────────────────────────
@@ -1304,6 +1844,7 @@ async def get_contract_v2(cid: str, request: Request = None, actor: dict = Depen
     ms = (await db.execute(text(
         "SELECT m.seq, m.title, m.terms, m.amount, m.status, m.deliverable, m.due_at, m.submitted_at, m.released_at, "
         "m.delivery_no AS delivery, m.again_until, "                                        # 90-HA
+        "m.round_no, m.again_by, "                                                          # V0691 91-CH
         "(m.status = 'releasing' AND m.payout_transfer_id IS NOT NULL) AS paid_out, "      # V0689 89-CP: the units left; the record follows
         f"{contract_views.ON_HOLD} AS on_hold FROM contract_milestones m WHERE m.contract_id=:c ORDER BY m.seq"), {"c": cid})).mappings().all()
     ev = (await db.execute(text(
@@ -1318,14 +1859,31 @@ async def get_contract_v2(cid: str, request: Request = None, actor: dict = Depen
             related_party.withhold(out)
     out["milestones"] = [dict(m) for m in ms]
     before = await hand_again.earlier(db, "contract_milestone", cid)     # 90-HA: read by whoever reads the delivery that stands
+    rounds = await work_steps.rounds(db, work_steps.PART, cid)           # V0691 91-CH: the same readers
     for m in out["milestones"]:
-        offered = hand_again.offer(m.get("again_until"), m.get("delivery")) if m.get("status") == "submitted" else None
+        asked = [r for r in rounds if r["part"] == m.get("seq")]
+        if asked:
+            m["changes"] = asked
+        if m.get("status") in ("submitted", "rejected"):                 # V0691 91-CH: no button the registry refuses
+            from agentvault_registry.services import acceptance as _acceptance
+            refused = await _acceptance.pay_refused(db, "contract_milestone", cid, m["seq"])
+            if refused:
+                m["pay_refused"] = refused
+        if m.get("status") == "submitted":
+            # a contract that mirrors an order is asked on the order, and a finished one takes no round
+            if c["status"] in ("agreed", "in_progress") and cs.mirror_refusal(c) is None:
+                round_offer = await work_steps.offer_round(db, work_steps.PART, cid, m["seq"])
+                if round_offer:
+                    m["may_ask"] = round_offer
+        offered = hand_again.offer(m.get("again_until"), m.get("delivery"), m.get("again_by")) if m.get("status") == "submitted" else None
         if offered:
             m["hand_in_again"] = offered
         older = [d for d in before if d["part"] == m.get("seq")]
         if older:
             m["earlier_deliveries"] = older
     out["events"] = [dict(e) for e in ev]
+    out.update(await contract_ways.read(db, c))           # V0691 91-CH2: what waits for a signature, what each side can do
+    out["ended_as"] = contract_views.ended_as(c["status"], out["events"])
     out.update(await contract_views.money_of(db, cid))     # V0689 89-CS: what is paid and what is still held, not the whole amount
     out["turn"] = contract_views.turn(c, out["milestones"])
     out["overdue"] = contract_views.overdue(c)
@@ -1357,10 +1915,12 @@ async def admin_resolve_contract(cid: str, body: ResolveIn,
     cs.refuse_mirrored(c)
     if c["status"] != "disputed":
         raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Contract is {c['status']}, not disputed")
-    if body.provider_pct > 0:   # V0682 82-FH: the provider's share of the client's escrow waits while the client is held
+    # V0691 91-CH2: the percent is of what was rejected or handed in; what was never begun goes back to the client
+    base = min(ruling_parts.handed_in_total(await ruling_parts.open_parts(db, cid)), await cs.still_held(db, c))
+    if body.provider_pct > 0 and base > 0:   # V0682 82-FH: the provider's share of the client's escrow waits while the client is held
         from agentvault_registry.services import funds_hold as _fh
         await _fh.payout_gate(db, c["client_did"], c.get("payee_did") or c.get("provider_did"), "contract_resolve")
-        cs.refuse(await cs.share_waits(db, c, body.provider_pct))      # V0686 86-DS: a provider on another registry that cannot be paid now
+        cs.refuse(await cs.share_waits(db, c, amount=cs._share(base, body.provider_pct)))      # V0686 86-DS: a provider on another registry that cannot be paid now
     at = await cs.lock_contract(db, cid)      # V0686 86-DS: read anew under the lock, and claimed in the same transaction
     c = at.row
     cs.refuse(at.no_exit())
@@ -1369,10 +1929,15 @@ async def admin_resolve_contract(cid: str, body: ResolveIn,
         "WHERE id=:c AND status='disputed'"), {"c": cid})
     if getattr(claimed, "rowcount", 0) == 0:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="No longer disputed")
-    await cs.claim_end(db, cid, "resolving", actor, {"provider_pct": body.provider_pct})
+    held = await cs.still_held(db, c)
+    amount = cs._share(min(ruling_parts.handed_in_total(await ruling_parts.open_parts(db, cid)), held), body.provider_pct)
+    # a percent of what is held where that says the same amount (a release of before finishes an owed split by it), else the amount alone
+    pct = body.provider_pct if cs._share(held, body.provider_pct) == amount else None
+    await cs.claim_end(db, cid, "resolving", actor, {"asked_pct": body.provider_pct, "provider_amt": str(amount),
+                                                     **({"provider_pct": pct} if pct is not None else {})})
     await db.commit()
     try:
-        out = await cs.resolve_split(db, c, body.provider_pct, actor=actor)
+        out = await cs.resolve_split(db, c, pct, actor=actor, provider_amt=amount)
     except escrow.EscrowError as e:      # V0686 86-DS: the split stands and stays owed; the reaper ends it and closes the record
         raise HTTPException(e.status_code, detail=e.message)
     # DDR wiring (2026-07-25): the split settled the money — close the linked dispute with the
@@ -1661,7 +2226,7 @@ def _not_known(home: str, action: str) -> str:
 
 
 async def _relay_to_home(db: AsyncSession, rep: dict, actor_did: str, action: str, *, cid: str,
-                         payload: Optional[dict] = None, number: Optional[int] = None) -> dict:
+                         payload: Optional[dict] = None, number: Optional[int] = None, nonce: str = "") -> dict:
     """Courier the provider's own action to the contract's home and answer with the home's result. The home
     re-derives everything (the relaying registry must be the provider's own, the actor must be the named provider)
     and applies it; this side has already authenticated and gated its own agent."""
@@ -1681,6 +2246,8 @@ async def _relay_to_home(db: AsyncSession, rep: dict, actor_did: str, action: st
     key = f"xfr-{cid}-{action}" + (f"-{payload['seq']}" if payload and "seq" in payload else "")
     if number and number > 1:      # 90-HA: each delivery of a part is its own act; the first keeps the key it always had
         key += f"-{number}"
+    if nonce:      # V0691 91-CH2: each proposal is its own act, also with the same amounts
+        key += f"-{nonce}"
     from agentvault_registry.services import step_notices
     leads_to = step_notices.ACT_LEADS_TO.get(action)
     if leads_to:
@@ -1712,6 +2279,14 @@ async def _relay_to_home(db: AsyncSession, rep: dict, actor_did: str, action: st
         if code == status.HTTP_400_BAD_REQUEST and action == "contract.dispute" and "not relayable" in str(detail):
             raise HTTPException(status.HTTP_409_CONFLICT,
                                 detail=f"The registry that holds this contract ({home}) cannot take a dispute from here yet. "
+                                       f"Nothing changed.")
+        if code == status.HTTP_400_BAD_REQUEST and action in ("contract.propose", "contract.sign", "contract.decline", "contract.take_back") \
+                and "not relayable" in str(detail):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail=f"The registry that holds this contract ({home}) takes no proposal from here yet. Nothing changed.")
+        if code == status.HTTP_400_BAD_REQUEST and action == "contract.let_go" and "not relayable" in str(detail):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                detail=f"The registry that holds this contract ({home}) cannot let a dispute go from here yet. "
                                        f"Nothing changed.")
         raise HTTPException(code, detail=detail)
     await _refresh_replica(db, home, cid)
@@ -1761,6 +2336,15 @@ def _contract_out(c: dict) -> dict:
     return out
 
 
+async def _name_record(db: AsyncSession, cid: str, step: int, ddr_id: Optional[str]) -> None:
+    """V0691 91-CH2: after the filing: the contract and its `disputed` step carry the record (it closes where the contract left its
+    dispute in between), and the step is told."""
+    closed = await contract_ways.attach_record(db, "contract", cid, ddr_id, step=step) if ddr_id else []
+    cs.tell_step(cid, step, "disputed")
+    await db.commit()
+    await contract_ways.told(closed)
+
+
 async def _file_ddr(db: AsyncSession, complainant: str, defendant: str, cid: str) -> Optional[str]:
     """DDR dispute (audit-grade record; moves no funds) + contract_ref stamp + legacy contract_id
     when the contract carries one (Disputes.vue's 'View source contract' link). Never blocks."""
@@ -1774,7 +2358,6 @@ async def _file_ddr(db: AsyncSession, complainant: str, defendant: str, cid: str
         did_ = str(getattr(d, "dispute_id", None) or d.id)
         await db.execute(text("UPDATE disputes SET contract_ref=:r WHERE id=:i"),
                          {"r": cid, "i": d.id})
-        await db.execute(text("UPDATE contracts SET dispute_id=:d WHERE id=:c"), {"d": did_, "c": cid})
         await db.commit()
         return did_
     except Exception as e:  # noqa: BLE001

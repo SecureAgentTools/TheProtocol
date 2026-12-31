@@ -293,8 +293,11 @@ async def test_a_refund_of_a_contract_under_a_treaty_ends_the_rooms_through_the_
     async def pay_end(db, c, legs, done, payload, *, actor, ask_first, share=Decimal("0")):
         seen.append(([(leg.payee, leg.amount, leg.name) for leg in legs], done, share))
         return payload
+    async def not_given_back(db, cid):
+        return False
     monkeypatch.setattr(cs, "still_held", still_held)
     monkeypatch.setattr(cs, "_pay_end", pay_end)
+    monkeypatch.setattr(cs, "_was_given_back", not_given_back)
     assert await cs.refund_remainder(None, dict(CROSSING), actor="did:client") == Decimal("75")
     assert seen == [([(CLIENT, Decimal("75"), "refund")], "cancelled", Decimal("0"))]
 

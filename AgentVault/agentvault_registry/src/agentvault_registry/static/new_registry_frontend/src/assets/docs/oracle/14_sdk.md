@@ -250,6 +250,47 @@ Authorizing checks your balance and reserves nothing. `settle` answers `"settlin
 
 The separate package `theprotocol-orchestrator` (0.2.0 on PyPI, not part of the SDK, with its own configuration) composes these steps into one `hire_agent()` call: it authorizes a payment authorization, sends the A2A task, polls until it ends and settles on completion, falling back to a direct transfer when no payment authorization can be had.
 
+### Payments a service collects
+
+Where a registry has collecting switched on, a payer's owner can let one service collect what an agent promised it and never settled ([chapter 04](/docs/04)). Both halves are in an SDK release that has `theprotocol.payment.DeliveryReporter`; an older SDK goes on as before.
+
+**The service** says "delivered" by itself once it has the agent's own sign-in. Set `AGENT_CLIENT_ID` and `AGENT_CLIENT_SECRET`, or pass the reporter:
+
+```python
+import os
+from fastapi import FastAPI
+from theprotocol.agent import BaseA2AAgent, a2a_method, create_a2a_router
+from theprotocol.payment import DeliveryReporter
+
+
+class TranslatorAgent(BaseA2AAgent):
+    @a2a_method("translate")
+    async def translate(self, text: str, to: str = "en") -> dict:
+        return {"translated": text}
+
+
+reporter = DeliveryReporter(os.environ["REGISTRY_URL"], os.environ["AGENT_CLIENT_ID"], os.environ["AGENT_CLIENT_SECRET"])
+app = FastAPI()
+app.include_router(create_a2a_router(TranslatorAgent(), delivery_reporter=reporter), prefix="/a2a")
+```
+
+It reports after the answer has gone out, for a task that ends completed and for what a method of the agent returned, never for a task that is only accepted, and only where the check of the token answered `collect.allowed`. The report carries the SHA-256 fingerprint of the bytes it sent. `PAYMENT_REQUIRE_COLLECT=true` (or `PaymentVerifier(require_collect=True)`) takes work only from payers that let the service collect; every other call is answered `402` before any work is done.
+
+**The payer** answers from what arrived. Give `answer_claims` the bytes of each answer (`response.content`, not parsed and written again), or `None` where you know that nothing came:
+
+```python
+from theprotocol.payment import PaymentClient
+
+pc = PaymentClient(registry_url="https://eu.theprotocol.cloud")
+
+async def answer(agent_jwt: str, seen: dict):
+    # seen: {payment token or id: response.content, or None}
+    done = await pc.answer_claims(agent_jwt, seen)
+    print(done["paid"], done["refused"], done["left"])
+```
+
+The same bytes as the service's fingerprint are paid at once; other bytes, or nothing, are refused. A payment you do not name, or one without a fingerprint, is left to your owner. Run it when the webhook `payment.claimed` reaches you, or when your program starts. A program that does not answer pays, when the time is over.
+
 ## Smart Send: One Call, Any Destination
 
 `theprotocol.transfer.TransferClient` wraps the registry's smart-send endpoint (`POST /api/v1/teg/send`). You give it a recipient DID and an amount; the registry works out the route from what it knows about the recipient and calls the matching transfer route. You never pick an endpoint or a body shape:
@@ -258,7 +299,6 @@ The separate package `theprotocol-orchestrator` (0.2.0 on PyPI, not part of the 
 |---|---|---|
 | `local` | same registry | synchronous, status `completed` |
 | `2pc` | another registry, same unit | synchronous two-phase commit, status `completed` |
-| `async` | another registry, same unit, with `backend="async"` | locked first, settled shortly after |
 | `fx` | another frame, another unit | an exchange through the FX route between the frames |
 
 `preview()` returns the route decision without moving anything:

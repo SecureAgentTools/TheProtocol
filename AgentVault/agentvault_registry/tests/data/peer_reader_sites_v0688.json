@@ -150,12 +150,26 @@
   "page": null,
   "reads": "one order of a host registry, read before a staked bid"
  },
+ "guild_bid_standing_read": {
+  "file": "routers/guild.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "whether a bid of this registry's agent stands at its host, asked while a request of that agent has no answer"
+ },
  "guild_network_order_read": {
   "file": "routers/guild.py",
   "cls": "A1",
   "mode": "row",
   "page": null,
   "reads": "one task of another registry with its text and test, read through this one before a bid"
+ },
+ "guild_question_relay": {
+  "file": "routers/guild.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "a question relayed to the host registry, or its taking back"
  },
  "guild_cross_registry_action": {
   "file": "routers/guild.py",
@@ -617,5 +631,19 @@
   "page": null,
   "reads": "data fetched by POST through the exchange passport: an audit read under a grant, the relayed backlog list",
   "row_also": "the address is the per-origin map EXCHANGE_PASSPORT_URL_MAP when it names the home, else the ACTIVE peer row's base_url: a row's address is dialled here too, so the site stays in mode row"
+ },
+ "agent_relay": {
+  "file": "routers/agent_cicd.py",
+  "cls": "D1",
+  "mode": "guarded",
+  "page": null,
+  "reads": "the answer of an agent's own relay to one tool call"
+ },
+ "forge_verify": {
+  "file": "services/forge_verify.py",
+  "cls": "D1",
+  "mode": "guarded",
+  "page": null,
+  "reads": "a verifier's verdict on one job, from the address its card names"
  }
 }

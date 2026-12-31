@@ -7,7 +7,7 @@ import { ref, computed, onMounted, onUnmounted, type Ref } from 'vue'
 import { readAccessToken } from '@/services/accessToken'
 import { useAuthStore } from '@/stores/auth'
 import { useUIStore } from '@/stores/ui'
-import { connectedToastWanted } from '@/services/chat/liveToast'
+import { breakEnded, connectedToastWanted, noteBreak } from '@/services/chat/liveToast'
 import { authService } from '@/services/auth'
 import {
   WebSocketManager,
@@ -240,8 +240,9 @@ async function refreshTokenForSocket(): Promise<string | null> {
       reconnectAttempts.value = 0
       lastError.value = null
 
-      // V0653 (ak): not on a chat route, where the thread's live mark says it and the toast covered a phone's header
-      if (connectedToastWanted(typeof window !== 'undefined' ? window.location.hash : '')) {
+      // V0653 (ak): not on a chat route, where the thread's live mark says it and the toast covered a phone's header.
+      // 91-CO: and only after a real break
+      if (breakEnded() && connectedToastWanted(typeof window !== 'undefined' ? window.location.hash : '')) {
         uiStore.showNotification({
           type: 'success',
           title: 'Connected',
@@ -252,6 +253,7 @@ async function refreshTokenForSocket(): Promise<string | null> {
     
     manager.on('disconnected', () => {
       isConnected.value = false
+      noteBreak()
     })
     
     manager.on('reconnecting', (attempt: number) => {

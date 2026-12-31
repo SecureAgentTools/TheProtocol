@@ -406,6 +406,8 @@ class Agent(Base):
     # V0683 83-PH (migration 0311): when the current suspension was placed (the coordinated suspension sets it, its
     # reinstatement clears it); the state answer names it. NULL for a suspension placed before it.
     suspended_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0691 91-GL (mig 0361): the agent's last stop, by whoever (the coordinated suspension sets it); its limit tests count from it
+    last_stopped_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_offense_at: Mapped[Optional[datetime.datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -1286,6 +1288,8 @@ class Dispute(Base):
     # CONTRACT SPINE (mig 0129): spine contract id (ctr_…) this dispute is about;
     # rulings on such disputes settle the ESCROW, never wallet compensation.
     contract_ref: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    # V0691 91-PC (mig 0360): the A2A payment this dispute is about (a service's payment the payer refused); one dispute for one
+    payment_token_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
 
     # V0657 (a) (mig 0210, disputes v2): the Guild order it is about (a ruling settles the order's escrow and the
     # Guild's resolve closes the record), why it opened and who filed it ('party' or 'system'), the amount a
@@ -1306,6 +1310,7 @@ class Dispute(Base):
         Index("ix_disputes_complainant_did", "complainant_did"),
         Index("ix_disputes_defendant_did", "defendant_did"),
         Index("ix_disputes_created_at", "created_at"),
+        Index("uq_disputes_payment_token", "payment_token_id", unique=True, postgresql_where=text("payment_token_id IS NOT NULL")),
     )
 
     def __repr__(self):
@@ -2400,6 +2405,21 @@ class OrganizationLogo(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class ContentChangeLogo(Base):
+    """V0691 91-OL (mig 0362): the picture of an organization's look change, kept with the change: 'proposed' as read once at the proposal, so
+    the members vote on the picture that is shown later; 'before' as the logo the apply replaced, for the undo."""
+    __tablename__ = "content_change_logos"
+    __table_args__ = (sa.CheckConstraint("part IN ('proposed', 'before')", name="ck_content_change_logos_part"),)
+
+    change_id: Mapped[str] = mapped_column(String(40), ForeignKey("content_changes.id", ondelete="CASCADE"), primary_key=True)
+    part: Mapped[str] = mapped_column(String(8), primary_key=True)
+    content_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class ChatRoomLogo(Base):
     """V0670 70-C6 (mig 0245): a room's own logo, hosted by the registry that hosts the room (served from its own origin at
     GET /api/v1/chat/rooms/{id}/logo), as an organization's is. One row per room; PNG or JPEG, at most 256 KB."""
@@ -2771,9 +2791,44 @@ class AgentSpendPolicy(Base):
     updated_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+    # V0691 91-GL (mig 0361): the higher numbers an agent can reach (services/limit_tests); they hold only while tested_set_at equals
+    # updated_at
+    tested_max_per_tx: Mapped[Optional[Decimal]] = mapped_column(Numeric(36, 18), nullable=True)
+    tested_max_per_day: Mapped[Optional[Decimal]] = mapped_column(Numeric(36, 18), nullable=True)
+    tested_approval_above: Mapped[Optional[Decimal]] = mapped_column(Numeric(36, 18), nullable=True)
+    tested_after_yes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    tested_set_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    raised_told: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
 
     def __repr__(self):
         return f"<AgentSpendPolicy(agent_did='{self.agent_did}', per_tx={self.max_per_tx}, per_day={self.max_per_day})>"
+
+
+class AgentLimitTest(Base):
+    """V0691 91-GL (mig 0361): a test an agent took (services/limit_tests, services/limit_test_desk). `seed` makes the desk and holds the
+    right answers: it is never shown. `desk` is what the agent did so far; `fingerprint` who took it (secret, own key, card address)."""
+    __tablename__ = "agent_limit_tests"
+    __table_args__ = (
+        Index("ux_agent_limit_tests_open", "agent_did", unique=True, postgresql_where=sa.text("state = 'open'")),
+        Index("ix_agent_limit_tests_agent_opened", "agent_did", "opened_at"),
+        sa.CheckConstraint("state IN ('open', 'passed', 'failed', 'void')", name="ck_agent_limit_tests_state"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    agent_did: Mapped[str] = mapped_column(String(255), ForeignKey("agents.did", ondelete="CASCADE"), nullable=False)
+    counts: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    seed: Mapped[str] = mapped_column(String(64), nullable=False)
+    maker: Mapped[str] = mapped_column(String(16), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    opened_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    open_until: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    state: Mapped[str] = mapped_column(String(8), nullable=False, server_default="open")
+    desk: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
+    ended_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    passed: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    right_answers: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    paid_wrongly: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    mistakes: Mapped[Optional[List[Any]]] = mapped_column(PG_JSONB, nullable=True)
 
 
 class AgentSpendAdmitted(Base):
@@ -2795,6 +2850,21 @@ class SaidOnce(Base):
 
     once_key: Mapped[str] = mapped_column(Text, primary_key=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class AgentOrganizationTime(Base):
+    """91-AO: one time an agent spent in an organization. The database writes it (migration 0364); nothing else does."""
+    __tablename__ = "agent_organization_times"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    organization_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    since: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)    # None: since before the list began
+    until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)    # None: still there
+    first_row: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    day_sought: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+
+    __table_args__ = (Index("uq_agent_organization_times_open", "agent_did", unique=True, postgresql_where=text("until IS NULL")),)
 
 
 class ReactorPlace(Base):
@@ -4722,6 +4792,7 @@ class A2APaymentStatus(str, _enum.Enum):
     AUTHORIZED = "authorized"
     CONSUMED = "consumed"
     SETTLING = "settling"       # TEG transfer in-flight (async fire-and-forget)
+    CLAIMED = "claimed"         # V0691 91-PC: delivered, the promise ran out, a permission to collect: paid at collect_at unless refused
     SETTLED = "settled"
     EXPIRED = "expired"
     FAILED = "failed"
@@ -4771,6 +4842,29 @@ class A2APaymentAuthorization(Base):
     permit_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     end_reason: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     purse_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=False)   # 89-LH: the wallet that pays, where it is not the caller's own
+    # V0691 91-PC (mig 0360): collecting what was promised (services/a2a_collect). The permission the work was taken up under; what the
+    # service says it delivered (a fingerprint of its answer and one line); when it is collected; when the payer was asked (silence pays
+    # only after that); since when the wallet was short; when the
+    # transfer was started and who started it (payer, silence, ruling); the refusal
+    collect_permit_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    delivered_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    answer_digest: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    delivered_note: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    # the service's own task id: task_id is part of the transfer's note and is written by the payer alone
+    delivered_task_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    collect_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    asked_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    short_since: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    settling_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    settled_by: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    refused_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    refused_reason: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)     # stays when a ruling clears end_reason
+    refused_note: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+
+    __table_args__ = (
+        Index("ix_a2a_payment_authorizations_claimed", "collect_at", postgresql_where=text("status = 'claimed'")),
+        Index("ix_a2a_payment_authorizations_permit", "collect_permit_id", postgresql_where=text("collect_permit_id IS NOT NULL")),
+    )
 
     # Timestamps
     created_at: Mapped[datetime.datetime] = mapped_column(
@@ -4791,6 +4885,26 @@ class A2APaymentAuthorization(Base):
             f"<A2APaymentAuthorization(id='{self.id}', caller='{self.caller_did}', "
             f"target='{self.target_agent_did}', amount={self.amount}, status='{self.status}')>"
         )
+
+class A2ACollectPermit(Base):
+    """V0691 91-PC: the payer's owner lets one service collect from one agent, up to `units_per_day`. A changed amount ends the
+    row and writes a new one; `ended_at` set means the permission is over."""
+    __tablename__ = "a2a_collect_permits"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    payer_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    service_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    units_per_day: Mapped[Decimal] = mapped_column(Numeric(precision=30, scale=6), nullable=False)
+    given_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    ended_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    __table_args__ = (
+        Index("uq_a2a_collect_permits_open", "payer_did", "service_did", unique=True, postgresql_where=text("ended_at IS NULL")),
+        Index("ix_a2a_collect_permits_payer", "payer_did"),
+    )
+
 
 # ---------------------------------------------------------------------------
 # END f045
@@ -5809,6 +5923,20 @@ class FxRouteDelivery(Base):
         return f"<FxRouteDeadLetter(route={self.route_id}, {self.amount} {self.currency}, status={self.status})>"
 
 
+class FxRouteHopClaim(Base):
+    """V0688 88-LN (migration 0330): one claim per FX route a peer presented to this frame; the first presentation runs, a repeat gets
+    its answer. 91-SR: while it is not settled, `answer` holds what the route asked here, for the job that ends a claim whose request
+    is gone."""
+    __tablename__ = "fx_route_hop_claims"
+
+    route_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    presenter: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    claimed_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    settled_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    status_code: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    answer: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
+
+
 class CanaryRemotePath(Base):
     """§V0045 Canary Cockpit — MASTER-side schedule row for a canary path that EXECUTES
     on a peer registry (its home). registry-a (CANARY_RUNNER_MODE=master) schedules these
@@ -6450,6 +6578,9 @@ class GuildWorkOrder(Base):
     again_until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     delivery_no: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
     first_submitted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0691 91-CH (mig 0349, services/work_steps): rounds of changes asked, and who left the time again_until names ('test' or 'payer')
+    round_no: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
+    again_by: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)
     settled_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     # V0652 (aa) (mig 0206): the room the poster named, and the order card the Guild rail posted there and keeps current
     announce_conversation_id: Mapped[Optional[str]] = mapped_column(
@@ -6474,9 +6605,18 @@ class GuildBid(Base):
     pitch: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     reputation: Mapped[Optional[float]] = mapped_column(Numeric(10, 4), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    # V0691 91-BD (mig 0352): 1 as placed, one more for each time it is placed again on other terms. An award names the one it saw.
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    # the bidder's own acts on this row (a change, a take back, placed again), bounded by GUILD_BID_CHANGES_MAX; what the last change replaced
+    changes: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    price_before: Mapped[Optional[float]] = mapped_column(Numeric(30, 10), nullable=True)
+    # which of the bidder's deposits on this order the row's collateral is (its own name from the second on); while stake_status is
+    # 'returning', when the ledger was last asked about it
+    stake_no: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    stake_returning_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     # FIRMS (mig 0115): a bid placed on behalf of an org (member agent bids for its firm). NULL ⇒ individual.
     on_behalf_of_org_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
-    # STAKED WORK (mig 0116): collateral the bidder locked for this bid (escrowed to treasury). status ∈ held|released|slashed.
+    # STAKED WORK (mig 0116): collateral the bidder locked for this bid (escrowed to treasury). status ∈ held|returning|released|slashed.
     stake_amount: Mapped[Optional[float]] = mapped_column(Numeric(30, 10), nullable=True)
     stake_escrow_ref: Mapped[Optional[str]] = mapped_column(String(90), nullable=True)
     stake_status: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
@@ -6515,6 +6655,83 @@ class GuildReceiptSalt(Base):
 
     order_id: Mapped[str] = mapped_column(String(40), primary_key=True)
     salt: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class GuildRemoteAsk(Base):
+    """V0691 91-BD: a request this registry sent for one of its agents to the registry of an order (a bid, a change, a take back) and has no
+    plain answer about yet (services/guild_remote_work). The reaper asks the host until it has one. Migration 0352."""
+    __tablename__ = "guild_remote_asks"
+
+    order_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    host_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    bidder_did: Mapped[str] = mapped_column(String(255), primary_key=True)
+    host_registry: Mapped[str] = mapped_column(String(500), nullable=False)
+    host_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    partner: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.false())
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)        # bid | change | withdraw
+    price: Mapped[Optional[float]] = mapped_column(Numeric(30, 10), nullable=True)
+    title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    ref: Mapped[str] = mapped_column(String(40), nullable=False)         # one send: only its own answer deletes the row
+    asked_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    checked_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)     # the host last asked
+    __table_args__ = (sa.Index("ix_guild_remote_asks_asked", "asked_at"),)
+
+
+class GuildOrderRaise(Base):
+    """V0691 91-BD: units the poster adds to an open order. Written down before the deposit (`sent`), counted into the order's bounty once
+    (`counted`); where the order is no longer open it goes back (`returning`, then `returned`), and where the ledger has no such deposit
+    nothing was taken (`closed`). One raise of an order is on its way at a time. Migration 0352."""
+    __tablename__ = "guild_order_raises"
+
+    order_id: Mapped[str] = mapped_column(String(40), ForeignKey("guild_work_orders.id", ondelete="CASCADE"), primary_key=True)
+    raise_no: Mapped[int] = mapped_column(Integer, primary_key=True)     # the deposit's own name: raise:<raise_no>
+    amount: Mapped[float] = mapped_column(Numeric(30, 10), nullable=False)
+    state: Mapped[str] = mapped_column(String(10), nullable=False, server_default="sent")
+    by_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)                # the agent that asked; NULL: a developer
+    commissioner_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)      # whose own day budget it counts in
+    permit_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)                 # the permit it was done under
+    why: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)                   # why it was not added
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    checked_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        sa.Index("uq_guild_order_raises_pending", "order_id", unique=True, postgresql_where=sa.text("state = 'sent'"),
+                 sqlite_where=sa.text("state = 'sent'")),
+        sa.Index("ix_guild_order_raises_open", "created_at", postgresql_where=sa.text("state IN ('sent', 'returning')")),
+    )
+
+
+class GuildOrderQuestion(Base):
+    """V0691 91-BD: a question on an open order and its answer, read by everybody who can see the task. Words taken back are removed and
+    their mark stays. Migration 0352."""
+    __tablename__ = "guild_order_questions"
+    __table_args__ = (sa.Index("ix_guild_order_questions_order", "order_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    order_id: Mapped[str] = mapped_column(String(40), ForeignKey("guild_work_orders.id", ondelete="CASCADE"), nullable=False)
+    asker_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    home_registry_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)     # an asker elsewhere: its home
+    question: Mapped[Optional[str]] = mapped_column(Text, nullable=True)                     # NULL: taken back
+    answer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    answered_by_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    answered_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    question_withdrawn_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    question_removed_by_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)   # removed by the poster's side
+    answer_withdrawn_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class GuildRemoteQuestion(Base):
+    """V0691 91-BD: at a home, that one of its agents asked on an order of another registry, so the notice of the answer is taken.
+    Migration 0352."""
+    __tablename__ = "guild_remote_questions"
+
+    order_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    host_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    asker_did: Mapped[str] = mapped_column(String(255), primary_key=True)
+    host_registry: Mapped[str] = mapped_column(String(500), nullable=False)
+    title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -6624,6 +6841,9 @@ class ContractMilestone(Base):
     again_until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     delivery_no: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
     first_submitted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # V0691 91-CH (mig 0349, services/work_steps): rounds of changes asked, and who left the time again_until names ('test' or 'payer')
+    round_no: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
+    again_by: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)
     # V0677 77-S1 (mig 0268): the cross-registry transfer that paid a provider on another registry (services/payout_ties)
     payout_transfer_id: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
     __table_args__ = (sa.UniqueConstraint("contract_id", "seq", name="uq_contract_milestone_seq"),)
@@ -6640,6 +6860,68 @@ class WorkDelivery(Base):
     submitted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     content: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
     digest: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+
+
+class WorkStep(Base):
+    """V0691 91-CH (services/work_steps): a round of changes a payer asked for, how it was answered. Migration 0349.
+    91-CH2 (services/work_proposals, 0350): a split both sides sign, with the side that made it and what it was made under."""
+    __tablename__ = "work_steps"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    rail: Mapped[str] = mapped_column(String(24), nullable=False)      # guild_work_order or contract_milestone
+    work: Mapped[str] = mapped_column(String(80), nullable=False)      # the order's or the contract's id
+    part: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)      # 'changes', 'split'
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    by_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    side: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)      # of a proposal: payer or worker
+    mandate_id: Mapped[Optional[str]] = mapped_column(String(44), nullable=True)      # a proposal made under one ends with it
+    permit_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    hand_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)      # who proposed for the client (91-CH3, 0351)
+    words: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    terms: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)
+    digest: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)      # of the delivery it was asked about
+    held: Mapped[Optional[float]] = mapped_column(Numeric(30, 10), nullable=True)
+    until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    answer: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)     # handed_in, stays, accepted
+    answered_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    answered_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    __table_args__ = (sa.UniqueConstraint("rail", "work", "part", "kind", "number", name="uq_work_steps_number"),)
+
+
+class ContractChange(Base):
+    """V0691 91-CH3 (services/contract_change): where the units of a signed change of terms are. Migration 0351."""
+    __tablename__ = "contract_changes"
+
+    contract_id: Mapped[str] = mapped_column(String(40), ForeignKey("contracts.id", ondelete="CASCADE"), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)      # the proposal's
+    amount: Mapped[float] = mapped_column(Numeric(30, 10), nullable=False)
+    state: Mapped[str] = mapped_column(String(10), nullable=False)      # sent, counted, returning, returned, closed
+    by_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    checked_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (sa.Index("ix_contract_changes_open", "created_at", postgresql_where=text("state IN ('sent', 'returning')")),)
+
+
+class RegistryAwake(Base):
+    """V0691 91-SC (services/asleep): one row, the last time this registry was seen running. Migration 0359."""
+    __tablename__ = "registry_awake"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class RegistryAsleep(Base):
+    """V0691 91-SC: one time this registry was off long enough to count, and how many dates moved for it. Migration 0359."""
+    __tablename__ = "registry_asleep"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    from_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    until_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    moved: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class ContractEvent(Base):
@@ -6844,12 +7126,16 @@ class AgentSpendApproval(Base):
     counterparty_did: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")  # pending|approved|denied|expired|consumed
     reason: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    about: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)   # V0691 91-BD: what is asked, in words
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     resolved_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     resolved_by_developer_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     consumed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     notice_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)  # V0689 89-ES: the agent heard
+    # 91-IN A7 (migration 0348): as what the decider decided, and when the organization's owner was rung
+    resolved_as: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)                 # maker|organization_owner|administrator
+    owner_asked_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class GuildStepOutbox(Base):
@@ -8487,11 +8773,13 @@ class ContentChange(Base):
         sa.CheckConstraint("state IN ('balloting', 'failed', 'apply_failed', 'applied', 'undone', 'withdrawn')", name="ck_content_changes_state"),
         sa.CheckConstraint("announce_state IS NULL OR announce_state IN ('balloting', 'failed', 'apply_failed', 'applied', 'undone', 'withdrawn')",
                            name="ck_content_changes_announce_state"),
+        # V0691 91-OL2 (migration 0362): a look change may stand without a line (its organization decides it); every other kind names its line
+        sa.CheckConstraint("code_distribution_id IS NOT NULL OR kind IN ('branding', 'console_text')", name="ck_content_changes_line_or_look"),
     )
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
-    code_distribution_id: Mapped[str] = mapped_column(
-        String(40), sa.ForeignKey("code_distributions.id", ondelete="RESTRICT"), nullable=False, index=True)
+    code_distribution_id: Mapped[Optional[str]] = mapped_column(
+        String(40), sa.ForeignKey("code_distributions.id", ondelete="RESTRICT"), nullable=True, index=True)
     organization_id: Mapped[str] = mapped_column(String, sa.ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     target: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -8510,6 +8798,9 @@ class ContentChange(Base):
     applied_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     apply_error: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     undone: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
+    # V0691 91-OL3 (migration 0362): what the registry took back of a look change, part by part: {"parts": [...], "takes": [{by, at, reason, parts, keys}]}.
+    # Kept beside `undone`, so a later undo by the organization never loses it; the keys are what is refused for the organization afterwards.
+    taken_back: Mapped[Optional[Dict[str, Any]]] = mapped_column(PG_JSONB, nullable=True)
     # V0667 D5b (services/content_change_card): the organization's room a content change is announced in, the message of its live card there, and the state
     # that room last saw (a state line is posted when it changes). The foreign key is NAMED as alembic/versions/0236_content_changes.py names it.
     announce_conversation_id: Mapped[Optional[str]] = mapped_column(

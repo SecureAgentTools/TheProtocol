@@ -31,6 +31,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from .. import stopping
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TTL_MS = 5 * 60 * 1000
@@ -195,9 +197,9 @@ async def wait_result(task_id: str, ctx: str, max_wait_s: float = 540.0) -> Tupl
             return None, "Failed to retrieve task: Task not found"
         if rec["status"] in _TERMINAL:
             return rec, None
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or stopping.is_stopping():       # a stop answers what the time limit answers
             return None, "Task still executing — call tasks/result again (or poll tasks/get)"
-        await asyncio.sleep(0.5)
+        await stopping.sleep(0.5)
 
 
 async def list_tasks(ctx: str, cursor: Optional[str]) -> Tuple[Dict[str, Any], Optional[str]]:

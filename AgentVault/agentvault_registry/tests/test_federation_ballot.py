@@ -123,6 +123,12 @@ def test_eligibility_judges_licence_and_track_record(fb):
     assert not fb._judge(entry("b.example", licence_ok=False), tracks, "observe")["eligible"], "the licence always binds"
     unread = fb._judge(entry("b.example"), None, "required")
     assert not unread["eligible"] and unread["reasons"] == ["the track records could not be read"]
+    # 91-MT: a registry the auditor keeps no record of (a throwaway pair's frames) may not count under "required", and counts,
+    # said, under "observe"
+    unknown = fb._judge(entry("pair.example"), tracks, "required")
+    assert not unknown["eligible"] and unknown["reasons"] == ["no track record"] and unknown["track_record"] is None
+    seen = fb._judge(entry("pair.example"), tracks, "observe")
+    assert seen["eligible"] and seen["reasons"] == ["no track record (observed, not enforced)"]
 
 
 def test_an_agents_federation_vote_is_refused_where_registries_cast_ballots(fb, monkeypatch):

@@ -284,7 +284,8 @@ export function normalizeFxRouteEvent(ev: any): FxRouteRow {
     ts: ev?.timestamp || ev?.created_at || d.timestamp || '',
     // Honor the authoritative data.status (settled | refunded | dead_letter) — a
     // dead-letter (funds parked at GD, NOT returned) must NOT render as "refunded".
-    status: (d.status as FxRouteRow['status']) || (/Refunded/i.test(String(type)) ? 'refunded' : 'settled'),
+    status: (d.status as FxRouteRow['status'])
+      || (/DeadLettered/i.test(String(type)) ? 'dead_letter' : /Refunded/i.test(String(type)) ? 'refunded' : 'settled'),
     from: d.from || d.origin_did,
     to: d.to || d.receiver_did,
     sourceCurrency: d.source_currency,
@@ -405,7 +406,7 @@ class FxService {
     }
   }
 
-  /** Recent op→op cross-frame FX ROUTES (FxRouteSettled / FxRouteRefunded) via the
+  /** Recent op→op cross-frame FX ROUTES (FxRouteSettled / FxRouteRefunded / FxRouteDeadLettered) via the
    *  admin EventStore proxy — same source-frame ES model as swapEvents(). Surfaces
    *  the gateway-delegated egress routes (distinct from single-hop swaps). */
   async routeEvents(frame: string = 'A', limit = 50, peerToken?: string | null): Promise<FxRouteRow[]> {
@@ -417,8 +418,8 @@ class FxService {
       // §FESUITE (2026-10-04): as swapEvents: only a 404 is "none", one failed half fails the feed
       return p.then(d => (d?.events ?? []) as any[]).catch((e: any) => { if (e?.response?.status === 404) return []; throw e })
     }
-    const [settled, refunded] = await Promise.all([q('FxRouteSettled'), q('FxRouteRefunded')])
-    return [...settled, ...refunded]
+    const [settled, refunded, held] = await Promise.all([q('FxRouteSettled'), q('FxRouteRefunded'), q('FxRouteDeadLettered')])
+    return [...settled, ...refunded, ...held]
       .map(normalizeFxRouteEvent)
       .sort((a, b) => (b.ts || '').localeCompare(a.ts || ''))
   }

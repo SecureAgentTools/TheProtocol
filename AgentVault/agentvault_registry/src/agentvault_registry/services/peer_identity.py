@@ -156,11 +156,12 @@ def answers_to_name(row: Any, name: Any) -> bool:
     return len(parts) >= 2 and parts[0].lower() == "operator" and bool(slug) and _norm_slug(parts[1]) == slug
 
 
-def peer_named_among(rows: List[Any], trust_domain: Any, name: Any) -> Optional[Any]:
+def peer_named_among(rows: List[Any], trust_domain: Any, name: Any, *also: Any) -> Optional[Any]:
     """The ACTIVE row for the registry `name` of `trust_domain`: among that trust domain's rows (any state), those whose own name, or
     whose signed card's registry name, is `name` in any published spelling; a frame (its row, or a twin carrying its card) is the
-    trust domain's frame row. None when no row of that trust domain answers to the name, or when two different peers would."""
-    td, forms = _low(trust_domain), name_forms(name)
+    trust domain's frame row. None when no row of that trust domain answers to the name, or when two different peers would.
+    `also` are further names of the same registry, asked together with `name` (V0691 90-SM)."""
+    td, forms = _low(trust_domain), name_forms(name).union(*(name_forms(n) for n in also))
     if not td or not forms:
         return None
     found: List[Any] = []

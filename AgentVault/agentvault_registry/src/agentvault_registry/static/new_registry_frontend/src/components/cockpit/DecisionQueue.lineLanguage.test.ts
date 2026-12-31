@@ -7,7 +7,7 @@
  * RED on fe0bba062 (BASE): every test but the control at the end.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { computed, ref } from 'vue'
 import { setLocale } from '@/i18n'
 import { useI18n } from '@/composables/useI18n'
@@ -47,7 +47,6 @@ vi.mock('@/composables/useDeviceSigner', () => ({
 
 import DecisionQueue from './DecisionQueue.vue'
 
-enableAutoUnmount(afterEach)
 
 async function desk(challenges: unknown[]): Promise<VueWrapper> {
   h.pending.mockResolvedValue({ challenges })
@@ -82,6 +81,7 @@ describe('the decision card after a change of language', () => {
     const fr = shown(w).join(' | ')
     expect(fr).toContain('Montant')
     expect(fr).not.toContain('Amount')
+    await acked('ch-a')   // its digest ends in this test, not in the next one's count
   })
 
   it('shows and acknowledges a card that comes forward later in the language it is shown in', async () => {

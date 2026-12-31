@@ -58,6 +58,23 @@ def verdict(caller, d, *, cards=(), recorded=(), native=False, why=None, rows=RO
                      caller_td=caller_td, placed=placed)
 
 
+@pytest.mark.parametrize("order", [1, -1])
+async def test_a_name_places_its_active_row_whatever_the_databases_order(monkeypatch, order):
+    """V0691 91-CH: two rows of one name (the old one set aside, the one in use): the record names the one in use."""
+    from agentvault_registry.services import contract_xframe as xf
+
+    async def named_eu(db, value, **kw):
+        return "eu"
+    monkeypatch.setattr(xf, "resolve_peer_name", named_eu)
+    old, now = frame(11, "EU", A, status="INACTIVE"), frame(12, "eu", A)
+    rows = [old, now, FB][::order]
+    named = await ah._row_for_name(None, rows, "https://alpha.test")
+    assert named is now and ah.decide_registry(now, None, rows, named).allowed
+    second = frame(13, "Eu", A)
+    assert await ah._row_for_name(None, [second, now, old][::order], "eu") is now, "of two in use, the older row"
+    assert await ah._row_for_name(None, [old], "eu") is old, "the old row alone is still placed, as before"
+
+
 # ── the verdicts ───────────────────────────────────────────────────────────────────────────
 
 def test_an_agent_homed_here_is_asked_for_by_nobody():

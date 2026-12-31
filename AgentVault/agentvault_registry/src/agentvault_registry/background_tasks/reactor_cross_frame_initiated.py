@@ -39,7 +39,7 @@ from ..es_ssl_helper import get_httpx_verify
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from .. import models
+from .. import models, stopping
 from ..database import get_db_context
 from ..event_emitter import get_event_emitter
 from .reactor_base import EventStoreReactor
@@ -118,7 +118,7 @@ class _CreditAsyncBulkProxy:
         async with self._lock:
             self._buf.append((payload, fut))
             buf_len = len(self._buf)
-        if buf_len >= _BULK_MAX_SIZE:
+        if buf_len >= _BULK_MAX_SIZE or stopping.is_stopping():      # at a stop no timer is left to send it
             asyncio.create_task(self._flush(force=True))
         return await asyncio.wait_for(fut, timeout=_BULK_SUBMIT_TIMEOUT_S)
 
@@ -131,8 +131,10 @@ class _CreditAsyncBulkProxy:
         while self._running:
             try:
                 await asyncio.sleep(_BULK_FLUSH_MS / 1000.0)
-                await self._flush(force=True)
+                await asyncio.shield(asyncio.ensure_future(self._flush(force=True)))     # a stop cuts the loop, not the batch
             except asyncio.CancelledError:
+                if self._buf:
+                    asyncio.ensure_future(self._flush(force=True))      # what waits for the timer: a handler waits for it
                 raise
             except Exception as e:
                 logger.error(f"[CreditAsyncBulk] periodic flush error: {e}")

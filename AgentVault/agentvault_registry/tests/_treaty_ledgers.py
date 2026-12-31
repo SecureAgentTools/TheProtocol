@@ -71,6 +71,9 @@ class Ledger:
             return self.say(200, {"balance": str(self.accounts[RESERVE])})
         if path == "/api/v1/admin/fx/move":
             return self.move(body)
+        if path == "/api/v1/admin/fx/move/outcome":   # one leg's read, by its key: a ledger answers its own root's and a named peer's
+            moved = self.moves.get(body["idempotency_key"])
+            return self.say(200, {"moved": moved is not None, "in_flight": False, "executions": [moved] if moved else []})
         return self.other(method, path, body)
 
     def other(self, method: str, path: str, body: Any) -> httpx.Response:
@@ -111,9 +114,6 @@ class OwnLedger(Ledger):
     def other(self, method, path, body):
         if path == "/api/v1/admin/fx/peers":
             return self.say(200, {"window_hours": 24, "peers": self.peers})
-        if method == "GET" and path.startswith("/api/v1/admin/fx/move/"):   # one leg's read, by its key
-            moved = self.moves.get(path.rsplit("/", 1)[1])
-            return self.say(200, {"moved": moved is not None, "in_flight": False, "executions": [moved] if moved else []})
         return super().other(method, path, body)
 
     def refuse_move(self, b):

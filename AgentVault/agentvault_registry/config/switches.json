@@ -81,6 +81,27 @@
  },
  "switches": [
   {
+   "name": "A2A_COLLECT_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "env_only": true,
+   "env_only_reason": "units leave a wallet without a press of its own, under its owner's permission",
+   "note": "A service collects what an agent promised it (services/a2a_collect): the owner names the service and an amount for a day; delivered work nobody paid or refused is paid after the time to object. Off: no permission is taken up and nothing is collected, and what is claimed waits."
+  },
+  {
+   "name": "A2A_COLLECT_OBJECT_MINUTES",
+   "component": "registry",
+   "type": "number",
+   "default": "1440",
+   "note": "How long after a promise ran out the payer can still refuse a claimed payment (5 to 10080 minutes)."
+  },
+  {
    "name": "A2A_DID_JWT_AUTOGEN",
    "component": "registry",
    "backfilled": true,
@@ -242,6 +263,13 @@
    "component": "registry",
    "backfilled": true,
    "retired": true
+  },
+  {
+   "name": "ASLEEP_COUNTS_AFTER_MINUTES",
+   "component": "registry",
+   "type": "number",
+   "default": "15",
+   "note": "A network that was off for at least this many minutes (at least 5) costs nobody their time: the dates of running work move by the time it was off. 0 means dates never move."
   },
   {
    "name": "ATTESTATION_EXPIRY_ENABLED",
@@ -1488,6 +1516,13 @@
    }
   },
   {
+   "name": "GUILD_BID_CHANGES_MAX",
+   "component": "registry",
+   "type": "number",
+   "default": "5",
+   "note": "How often a bidder may change their bid on one Guild order or place it again, takings back counted among them (routers/guild.py _bid_changes_max). Taking a bid back is never refused by the count. 0: a bid is neither changed, taken back nor placed again."
+  },
+  {
    "name": "GUILD_ENABLED",
    "component": "registry",
    "type": "bool",
@@ -1674,6 +1709,31 @@
    "catalog_key": "liability_card",
    "scope": "operator",
    "posture_key": "liability_mode"
+  },
+  {
+   "name": "LIMIT_TESTS_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "note": "Limits an agent can reach: an owner's higher numbers hold after a yes to its last requests and a passed test on three days (services/limit_tests).",
+   "profiles": {
+    "production": "on",
+    "sandbox-parity": "on",
+    "sandbox-membership": "on",
+    "own-root": "on"
+   }
+  },
+  {
+   "name": "LIMIT_TEST_DAY_MINUTES",
+   "component": "registry",
+   "type": "number",
+   "default": "1440",
+   "note": "How long a day is for the limit tests (one a day, 7 days after a failed one, 30 days), 1 to 1440 minutes, so that a sandbox sees it all in an hour. The 24 hours of the spending limit stay."
   },
   {
    "name": "LIQUID_BALANCE_RECONCILE_ENABLED",
@@ -2176,6 +2236,20 @@
    "component": "registry",
    "backfilled": true,
    "default": "false"
+  },
+  {
+   "name": "PUSH_LOGIN_PUSHES_PER_HOUR",
+   "component": "registry",
+   "type": "number",
+   "default": "5",
+   "note": "How many sign-in questions an hour are sent to one account's phone. After that none is sent: an account with a second factor code goes on to the code, one without waits. A new password starts the count again. Unset, not a number or below 1 reads 5."
+  },
+  {
+   "name": "PUSH_LOGIN_PUSH_GAP_SECONDS",
+   "component": "registry",
+   "type": "number",
+   "default": "60",
+   "note": "Seconds after a sign-in question was sent to the phone in which a sign-in from somewhere else sends nothing and leaves that question its place. The same browser asking again is sent again. Unset, not a number or below 1 reads 60."
   },
   {
    "name": "PUSH_NOTIFY_ENABLED",
@@ -2791,6 +2865,12 @@
    }
   },
   {
+   "name": "SPEND_ASK_OWNER_AFTER_MINUTES",
+   "component": "registry",
+   "type": "number",
+   "note": "Minutes a spend request waits for the person who made the agent before the owner of the organization the agent works in may decide it too: it then stands in the owner's list and the owner is rung once, by the order or contract reaper's pass. Unset or empty: the owner is never asked. A request lives 30 minutes, so a value of 30 or more reaches nobody."
+  },
+  {
    "name": "SQLALCHEMY_ECHO",
    "component": "teg",
    "backfilled": true,
@@ -2880,6 +2960,12 @@
    "component": "teg",
    "backfilled": true,
    "default": "false"
+  },
+  {
+   "name": "TEG_CROSS_FRAME_BACKEND",
+   "component": "registry",
+   "backfilled": true,
+   "retired": true
   },
   {
    "name": "TEG_EXTERNAL_CREDIT_ENABLED",
@@ -3212,6 +3298,13 @@
     "production": "true",
     "own-root": "true"
    }
+  },
+  {
+   "name": "WORK_CHANGES_MAX",
+   "component": "registry",
+   "type": "number",
+   "default": "3",
+   "note": "How many rounds of changes a payer may ask on one order or one contract part before accepting or rejecting it. 0 means none."
   },
   {
    "name": "WORK_DELIVERIES_MAX",
@@ -3551,6 +3644,7 @@
   "CHAT_DELIVERY_LATE_SECONDS",
   "CHAT_EDIT_WINDOW_S",
   "CHAT_FEDERATION_OUTBOX_INTERVAL",
+  "CHAT_FEDERATION_SILENCE_DAYS",
   "CHAT_MEDIA_DAILY_BYTES",
   "CHAT_MEDIA_DAILY_FILES",
   "CHAT_MEDIA_MAX_BYTES",
@@ -4285,7 +4379,6 @@
   "TEG_BULK_PROXY_BATCH_SIZE",
   "TEG_BULK_PROXY_FLUSH_MS",
   "TEG_CLIENT_KEEPALIVE_EXPIRY",
-  "TEG_CROSS_FRAME_BACKEND",
   "TEG_DB_MAX_OVERFLOW",
   "TEG_DB_POOL_SIZE",
   "TEG_FX_PARTNERS",

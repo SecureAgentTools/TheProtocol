@@ -51,6 +51,11 @@ frame the tester never runs against the frame itself. Its Sandbox panel offers t
 it stopped, skipping the steps that already stand. When the sandbox is ready, the panel links its console, its MCP
 tester and its admin login.
 
+**Where a run starts.** A registry starts test runs only where `API_TEST_EXECUTION_ENABLED` is `true` and it does not
+declare itself a production frame (`FRAME_POSTURE`). Elsewhere the tester pages have no run button and say: "Tests do not
+run from this registry. Start them in its sandbox's own console." Their doors answer `503` with the same sentence, and the
+finished runs stay readable.
+
 **Coverage.** The MCP tester's **Coverage** tab answers a question a pass count cannot: for each tool, what has the latest run actually shown? It reads the stored runs and runs nothing (`GET /api/v1/admin/mcp-tester/coverage`, behind the tester's admin rule). For each target (one suite against one target address; the federation suite is none) it takes the latest completed run, falling back to an older one whose rows have not expired, and puts every tool that run lists in one of four states, the worst first:
 
 - **failed**: the run saw it fail;

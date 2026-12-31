@@ -45,7 +45,9 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from sqlalchemy import and_, or_, select, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import stopping
 from ..models import ChatApproval, Conversation, Organization, OrganizationMember
+from . import chat_act_facts as af
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +183,17 @@ def normalize_sha256(value: Any) -> Optional[str]:
     return t
 
 
+def normalize_act_facts(raw: Any) -> Optional[dict]:
+    """91-CA A9: an act's facts as recorded (chat_act_facts.normalize), at most BYTES_MAX as canonical() writes them; None for none."""
+    try:
+        out = af.normalize(raw)
+    except af.ActFactsError as e:
+        raise ApprovalError(422, str(e))
+    if out is not None and len(canonical(out)) > af.BYTES_MAX:
+        raise ApprovalError(422, f"act_facts is at most {af.BYTES_MAX} bytes; these are {len(canonical(out))}. Say it shorter")
+    return out
+
+
 def canonical(obj: Any) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
 
@@ -202,7 +215,7 @@ def request_facts(*, approval_id: str, conversation_id: str, org_id: Optional[st
                   artifact_label: Optional[str], production_impact: bool, created_at: _dt.datetime,
                   expires_at: _dt.datetime, client_ref: str, options: Optional[List[str]] = None,
                   requester_developer_id: Optional[int] = None, steps: Optional[List[dict]] = None,
-                  ordered: bool = True) -> dict:
+                  ordered: bool = True, act_facts: Optional[dict] = None) -> dict:
     """The request as the registry recorded it. `facts_digest` is the sha256 of exactly this, and every decision
     repeats it, so a requester can check that the decision answers its own request and nothing else. A choice's options
     are part of it (V0652 (ab)); an approval's facts carry no options key, as before."""
@@ -229,6 +242,8 @@ def request_facts(*, approval_id: str, conversation_id: str, org_id: Optional[st
     if steps:                                  # V0678 77-P1: a plan's steps and order; a single act's facts carry neither, as before
         facts["steps"] = [dict(x) for x in steps]
         facts["ordered"] = bool(ordered)
+    if act_facts:                              # 91-CA: what the act will do; a request without carries no such key, as before
+        facts["act_facts"] = dict(act_facts)
     return facts
 
 
@@ -254,11 +269,14 @@ ACT_LABEL_MAX = 200
 
 
 def consume_refusal(row: Any, *, agent_did: Optional[str], act_sha256: str, now: _dt.datetime, role: Optional[str],
-                    production: bool = True, developer_id: Optional[int] = None) -> Optional[Tuple[int, str]]:
+                    production: bool = True, developer_id: Optional[int] = None,
+                    act_facts: Optional[dict] = None) -> Optional[Tuple[int, str]]:
     """Why this approval may not open this act, as (status, sentence), or None when it may. Asked in this order, so the
     answer names the first thing that stands in the way: the record, the asker, an earlier use, the decision, the
-    expiry, the production flag, the decider's right (`role`, re-derived by the caller now), and the artifact. Nothing
-    here writes; the use itself is one UPDATE that repeats the conditions (mark_consumed), so a race uses it once."""
+    expiry, the production flag, the decider's right (`role`, re-derived by the caller now), the artifact, and (91-CA)
+    what the card showed the act will do (`act_facts`, normalized; a use without them opens no card that showed some).
+    Nothing here writes; the use itself is one UPDATE that repeats the conditions (mark_consumed), so a race uses it once.
+    The facts need no place in it: a request's facts are written once."""
     if row is None:
         return 404, "approval request not found"
     if getattr(row, "requester_developer_id", None) is not None:
@@ -297,7 +315,8 @@ def consume_refusal(row: Any, *, agent_did: Optional[str], act_sha256: str, now:
     if row.artifact_sha256 != act_sha256:
         return 409, (f"this approval names {row.artifact_sha256[:12]}..., this act {act_sha256[:12]}...: "
                      "nothing opened")
-    return None
+    why = af.refusal((getattr(row, "facts", None) or {}).get("act_facts"), act_facts)
+    return (409, why) if why else None
 
 
 def withdraw_refusal(row: Any, *, agent_did: str, now: _dt.datetime) -> Optional[Tuple[int, str]]:
@@ -408,9 +427,15 @@ def challenge_facts(decision: str, rows: Sequence[Any], conversation_id: str, *,
         "production_impact": any(bool(r.production_impact) for r in rows),
         # V0678 77-P1: every step of every plan decided here, each by its label and the tail of its hash
         **({"plan_steps": [{"approval_id": r.id, "step": x.get("step"), "label": x.get("label"), "kind": x.get("kind"),
-                            "production": bool(x.get("production")), "sha256_tail": str(x.get("artifact_sha256") or "")[-12:]}
+                            "production": bool(x.get("production")), "sha256_tail": str(x.get("artifact_sha256") or "")[-12:],
+                            **({"act_facts": x["act_facts"]} if x.get("act_facts") else {})}
                            for r in rows if getattr(r, "is_plan", False) for x in ((r.facts or {}).get("steps") or [])]}
            if any(getattr(r, "is_plan", False) for r in rows) else {}),
+        # 91-CA: what each single act will do, from the records (never the caller), row by row: a row without reads None
+        **({"acts": [{"approval_id": r.id, "title": r.title, "production": bool(r.production_impact),
+                      "act_facts": (getattr(r, "facts", None) or {}).get("act_facts")}
+                     for r in rows if not getattr(r, "is_plan", False)]}
+           if any((getattr(r, "facts", None) or {}).get("act_facts") for r in rows) else {}),
         # V0678 77-P2 (session-tester's review): what a decision changes beyond the rows, e.g. an amendment's step, old act and new act
         **(extra or {}),
     }
@@ -475,8 +500,11 @@ def request_card(row: Any) -> dict:
         v = getattr(row, k, None)
         if v:
             data[k] = v if k != "reason" else str(v)[:REASON_MAX]
+    if (getattr(row, "facts", None) or {}).get("act_facts"):   # 91-CA: one act's facts ride on the card
+        data["act_facts"] = dict(row.facts["act_facts"])
     if getattr(row, "is_plan", False):  # V0678 77-P1: a plan's card names its steps (the decision covers them all, in this order)
-        data["steps"] = [dict(x) for x in ((row.facts or {}).get("steps") or [])]
+        # 91-CA: the steps' facts stay in the record (GET /chat/approvals/{id}): twelve of them would pass a card's 8 KB
+        data["steps"] = [{k: v for k, v in x.items() if k != "act_facts"} for x in ((row.facts or {}).get("steps") or [])]
         data["ordered"] = bool((row.facts or {}).get("ordered", True))
     if getattr(row, "options", None):   # V0652 (ab): a choice: its options are its buttons
         data["options"] = list(row.options)
@@ -613,6 +641,8 @@ def serialize(row: Any, now: _dt.datetime, *, requester_name: Optional[str] = No
         out["consumed"]["by_developer_id"] = int(row.consumed_by_developer_id)     # V0674 74-RA: a member's one use
     if st == "withdrawn":                # V0654 (aq), item 18: when the agent that asked took it back
         out["withdrawn"] = {"at": iso(row.decided_at), "by_agent_did": row.requester_agent_did}
+    if (getattr(row, "facts", None) or {}).get("act_facts"):   # 91-CA
+        out["act_facts"] = dict(row.facts["act_facts"])
     if getattr(row, "options", None):   # V0652 (ab)
         out["options"] = list(row.options)
         out["chosen"] = ({"index": int(row.chosen_option), "label": list(row.options)[int(row.chosen_option)]}
@@ -711,11 +741,15 @@ async def decider_role(db: AsyncSession, org_id: str, developer_id: int,
     return None
 
 
+NOBODY_DECIDES = "Nobody in this room can decide this"
+
+
 async def deciders_among(conversation_id: str, developer_ids, db: Optional[AsyncSession] = None) -> set:
-    """V0651 (y2): which of these developers may decide an approval request in this org room (decider_role's rule:
+    """V0651 (y2): which of these developers may decide an approval request in this room (decider_role's rule:
     the owner, or an active member named an approver), read live. The chat's offline notices send them
-    chat.approval_requested, pushed by default; everyone else keeps the plain notice. Not an org room, or nobody: an
-    empty set."""
+    chat.approval_requested, pushed by default; everyone else keeps the plain notice. An organization's room, or (91-CA)
+    a room an organization owns, each hosted here; in the latter only who holds an active seat of their own there, as
+    deciding needs one. Any other room, or nobody: an empty set."""
     ids = sorted({int(d) for d in (developer_ids or []) if d is not None})
     if not ids:
         return set()
@@ -723,16 +757,54 @@ async def deciders_among(conversation_id: str, developer_ids, db: Optional[Async
         from ..database import AsyncSessionLocal
         async with AsyncSessionLocal() as own:
             return await deciders_among(conversation_id, ids, db=own)
-    org_id = (await db.execute(sa_text(
-        "SELECT org_id FROM conversations WHERE id = :c AND kind = 'org'"), {"c": conversation_id})).scalar()
-    if not org_id:
+    conv = (await db.execute(sa_text(
+        "SELECT org_id, kind FROM conversations WHERE id = :c AND kind IN ('org', 'room') AND host_registry IS NULL"),
+        {"c": conversation_id})).first()
+    if conv is None or not conv[0]:
         return set()
+    org_id = conv[0]
+    if conv[1] == "room":
+        seated = {r[0] for r in (await db.execute(sa_text(
+            "SELECT developer_id FROM conversation_participants WHERE conversation_id = :c AND ptype = 'developer' "
+            "AND state = 'active'"), {"c": conversation_id})).all()}
+        ids = [d for d in ids if d in seated]
     owner = (await db.execute(sa_text("SELECT owner_id FROM organizations WHERE id = :o"), {"o": org_id})).scalar()
     out = set()
     for d in ids:
         if await decider_role(db, org_id, d, owner_id=owner):
             out.add(d)
     return out
+
+
+async def deciders_here(db: AsyncSession, conv: Any) -> set:
+    """91-CA: the developers who could decide a request of this room now: deciders_among over those who may be one. In an
+    organization's room that is its members; in a room the organization owns, whoever holds a seat there."""
+    if conv.kind == "org":
+        q = ("SELECT developer_id FROM organization_members WHERE organization_id = :o AND is_active = true "
+             "AND (role = 'owner' OR can_approve) UNION SELECT owner_id FROM organizations WHERE id = :o")
+        found = (await db.execute(sa_text(q), {"o": conv.org_id})).all()
+    else:
+        found = (await db.execute(sa_text(
+            "SELECT developer_id FROM conversation_participants WHERE conversation_id = :c AND ptype = 'developer' "
+            "AND state = 'active'"), {"c": conv.id})).all()
+    return await deciders_among(conv.id, [r[0] for r in found], db=db)
+
+
+async def answer_who(db: AsyncSession, conv: Any, asker_developer_id: Optional[int] = None) -> dict:
+    """What the answer to an ask adds about who can decide. The request is stored by then, so a count that cannot be read
+    is left out and logged, never an error to the asker."""
+    try:
+        return who_can_decide(await deciders_here(db, conv), asker_developer_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[CHAT] who can decide in %s was not read: %s: %s", conv.id, type(e).__name__, e)
+        return {}
+
+
+def who_can_decide(deciding: set, asker_developer_id: Optional[int] = None) -> dict:
+    """What an answer says about that: how many (a member who asked does not count for their own ask), and the sentence
+    where it is nobody."""
+    n = len(set(deciding) - {asker_developer_id})
+    return {"deciders_here": n} if n else {"deciders_here": 0, "note": NOBODY_DECIDES}
 
 
 async def pending_count(db: AsyncSession, conversation_id: str, agent_did: str) -> int:
@@ -788,18 +860,86 @@ async def waiting_for(db: AsyncSession, developer_id: int, now: _dt.datetime,
     live org table) is the caller's to apply: this only narrows by the decider rule.
     V0670 70-C1 (design B0b): and in the rooms hosted here whose owner named the organization (kind room with an org_id;
     a room's read authority is a seat, the caller's to apply too)."""
-    member = OrganizationMember
-    q = (select(ChatApproval, Conversation, Organization)
-         .join(Conversation, Conversation.id == ChatApproval.conversation_id)
-         .join(Organization, Organization.id == Conversation.org_id)
-         .outerjoin(member, and_(member.organization_id == Organization.id,
-                                 member.developer_id == int(developer_id), member.is_active.is_(True)))
-         .where(ChatApproval.status == "pending", ChatApproval.expires_at > now,
-                Conversation.kind.in_(("org", "room")), Conversation.host_registry.is_(None),
-                or_(Organization.owner_id == int(developer_id), member.role == "owner", member.can_approve.is_(True)))
-         .order_by(ChatApproval.created_at.asc())
-         .limit(max(1, min(int(limit or 50), 200))))
+    q = mine_to_decide(developer_id, ChatApproval.status == "pending", ChatApproval.expires_at > now).limit(max(1, min(int(limit or 50), 200)))
     return [tuple(r) for r in (await db.execute(q)).all()]
+
+
+def mine_to_decide(developer_id: int, *state):
+    """The decider rule of waiting_for as a select of (ChatApproval, Conversation, Organization), oldest first, narrowed by `state`;
+    the one place it stands, so that every list of what a person may decide asks the same question (91-IN)."""
+    member = OrganizationMember
+    return (select(ChatApproval, Conversation, Organization)
+            .join(Conversation, Conversation.id == ChatApproval.conversation_id)
+            .join(Organization, Organization.id == Conversation.org_id)
+            .outerjoin(member, and_(member.organization_id == Organization.id,
+                                    member.developer_id == int(developer_id), member.is_active.is_(True)))
+            .where(Conversation.kind.in_(("org", "room")), Conversation.host_registry.is_(None),
+                   or_(Organization.owner_id == int(developer_id), member.role == "owner", member.can_approve.is_(True)), *state)
+            .order_by(ChatApproval.created_at.asc()))
+
+
+async def of_rooms_read(db: AsyncSession, found: Sequence[Sequence[Any]], actor: Any) -> List[Sequence[Any]]:
+    """The rows of `found` (approval, room, organization, ...) whose room `actor` reads today, each room's own read rule: an
+    organization's room, the live org table; a room an organization owns (V0670 70-C1), the caller's own active seat in it (decide asks
+    the same, through resolve_membership)."""
+    from . import chat_service as cs
+    member_of: Dict[str, bool] = {}
+    kept: List[Sequence[Any]] = []
+    for item in found:
+        conv = item[1]
+        key = conv.org_id if conv.kind == "org" else f"room:{conv.id}"
+        if key not in member_of:
+            if conv.kind == "org":
+                member_of[key] = (await cs.actor_org_role(db, conv.org_id, actor)) is not None
+            else:
+                seat = await cs._my_row(db, conv.id, actor)
+                member_of[key] = seat is not None and seat.state == "active"
+        if member_of[key]:
+            kept.append(item)
+    return kept
+
+
+# ---------------------------------------------------------------------------
+# 91-IN: the plans that wait for a decision after their first one (stopped at a failed step, or asked to change a step)
+# ---------------------------------------------------------------------------
+
+def plan_waits(now: _dt.datetime):
+    """The filter for them: a plan, approved, neither ended by its asker nor expired, and either stopped at a failed step or with a
+    change of one step that still waits (the rules of resume_refusal and amend_decide_refusal)."""
+    from ..models import ChatApprovalAmendment
+    change = (select(ChatApprovalAmendment.id)
+              .where(ChatApprovalAmendment.approval_id == ChatApproval.id, ChatApprovalAmendment.status == "pending",
+                     ChatApprovalAmendment.expires_at > now)
+              .exists())
+    return and_(ChatApproval.is_plan.is_(True), ChatApproval.status == "approved", ChatApproval.plan_withdrawn_at.is_(None),
+                ChatApproval.expires_at > now, or_(ChatApproval.plan_halted_at.isnot(None), change))
+
+
+async def plans_waiting_in(db: AsyncSession, conversation_id: str, now: _dt.datetime, limit: int = 50) -> List[ChatApproval]:
+    """A room's waiting plans, oldest first (the room's read rule is the caller's, as for its pending requests)."""
+    q = select(ChatApproval).where(ChatApproval.conversation_id == conversation_id, plan_waits(now)).order_by(
+        ChatApproval.created_at.asc()).limit(max(1, min(int(limit or 50), 200)))
+    return list((await db.execute(q)).scalars().all())
+
+
+async def plans_out(db: AsyncSession, rows: Sequence[Any], now: _dt.datetime) -> List[dict]:
+    """Each waiting plan as its readers see it: serialize, with its steps and their changes (one statement for each, not one per plan)."""
+    from ..models import ChatApprovalAmendment, ChatApprovalStep
+    rows = list(rows)
+    if not rows:
+        return []
+    ids = [r.id for r in rows]
+    steps: Dict[str, List[Any]] = {}
+    changes: Dict[str, List[Any]] = {}
+    for st in (await db.execute(select(ChatApprovalStep).where(ChatApprovalStep.approval_id.in_(ids))
+                                .order_by(ChatApprovalStep.step))).scalars().all():
+        steps.setdefault(st.approval_id, []).append(st)
+    for am in (await db.execute(select(ChatApprovalAmendment).where(ChatApprovalAmendment.approval_id.in_(ids))
+                                .order_by(ChatApprovalAmendment.asked_at, ChatApprovalAmendment.id))).scalars().all():
+        changes.setdefault(am.approval_id, []).append(am)
+    agents, devs = await names_for(db, rows)
+    return [serialize(r, now, requester_name=agents.get(requester_key(r)), decider_name=devs.get(r.decided_by_developer_id),
+                      steps=steps.get(r.id, []), amendments=changes.get(r.id, [])) for r in rows]
 
 
 async def names_for(db: AsyncSession, rows: Iterable[Any]) -> Tuple[Dict[str, str], Dict[int, str]]:
@@ -830,10 +970,10 @@ async def wait_until_decided(db: AsyncSession, approval_id: str, wait_s: float) 
         if effective_status(row.status, row.expires_at, now) != "pending":
             return row
         left = deadline - asyncio.get_event_loop().time()
-        if left <= 0:
+        if left <= 0 or stopping.is_stopping():      # a registry that stops answers as at the limit (DESIGN_90TA)
             return row
         await db.rollback()
-        await asyncio.sleep(min(WAIT_STEP_S, left))
+        await stopping.sleep(min(WAIT_STEP_S, left))
         row = await fetch(db, approval_id, fresh=True)
     return row
 
@@ -965,7 +1105,12 @@ def normalize_steps(raw: Any, *, mode: str) -> Tuple[Optional[List[dict]], Optio
         if production and mode != "production":
             return None, (f"step {i} is a production act: production plans come a release after sandbox plans, on their own card "
                           "(CHAT_APPROVAL_PLANS=production); ask the production act as a single approval")
-        out.append({"step": i, "label": label, "artifact_sha256": sha, "production": production, "kind": kind})
+        try:
+            facts = normalize_act_facts(x.get("act_facts"))
+        except ApprovalError as e:
+            return None, f"step {i}: {e.detail}"
+        out.append({"step": i, "label": label, "artifact_sha256": sha, "production": production, "kind": kind,
+                    **({"act_facts": facts} if facts else {})})
     if not any(x["kind"] == "step" for x in out):
         return None, "a plan needs at least one step of kind step (restore steps close a bracket, they are not one)"
     return out, None
@@ -975,6 +1120,39 @@ def _utc(ts: Optional[_dt.datetime]) -> Optional[_dt.datetime]:
     if ts is None:
         return None
     return ts if ts.tzinfo else ts.replace(tzinfo=_dt.timezone.utc)
+
+
+# 91-CA: a card that states facts is approved only from a page that drew them: the page names the digest of what it drew (`shown`), and
+# a page from before the field, which shows the card without its facts, names none
+UNSEEN = af.UNSEEN
+
+
+def unseen_request(rows: Iterable[Any], shown: Optional[Iterable[str]]) -> Optional[str]:
+    """Why these requests may not be approved by a page that drew only the digests in `shown`, or None."""
+    seen = set(shown or ())
+    for row in rows:
+        facts = getattr(row, "facts", None) or {}
+        stated = facts.get("act_facts") or any((s or {}).get("act_facts") for s in facts.get("steps") or [])
+        if stated and row.facts_digest not in seen:
+            return UNSEEN
+    return None
+
+
+def unseen_change(am: Any, shown: Optional[Iterable[str]]) -> Optional[str]:
+    """The same for one change of a step, by the change's own digest."""
+    facts = getattr(am, "facts", None) or {}
+    stated = any((facts.get(side) or {}).get("act_facts") for side in ("old", "new"))
+    return UNSEEN if stated and am.facts_digest not in set(shown or ()) else None
+
+
+def step_act_facts(row: Any, step: int, amendments: Optional[Sequence[Any]] = ()) -> Optional[dict]:
+    """91-CA: what step `step` of a plan will do now: what its newest approved amendment brought, else what the plan asked. Pure."""
+    done = [m for m in (amendments or ()) if int(m.step) == int(step) and m.status == "approved"]
+    if done:
+        last = max(done, key=lambda m: (_utc(m.decided_at), m.id))
+        return ((last.facts or {}).get("new") or {}).get("act_facts")
+    asked = (getattr(row, "facts", None) or {}).get("steps") or []
+    return next((x.get("act_facts") for x in asked if int(x.get("step") or 0) == int(step)), None)
 
 
 def plan_block(row: Any, steps: Optional[Sequence[Any]], now: _dt.datetime, *, amendments: Optional[Sequence[Any]] = None) -> dict:
@@ -991,6 +1169,10 @@ def plan_block(row: Any, steps: Optional[Sequence[Any]], now: _dt.datetime, *, a
             # V0678 77-P2: amended by a decision of its own; the plan's signed facts keep the act first decided
             item.update({"label": s.label, "artifact_sha256": s.artifact_sha256, "decided_label": x.get("label"),
                          "decided_sha256": x.get("artifact_sha256")})
+        # 91-CA: an amended step's facts are its amendment's, so without the amendments read such a step shows none
+        shown = None if (amendments is None and "decided_sha256" in item) else step_act_facts(row, x.get("step") or 0, amendments)
+        if shown:
+            item["act_facts"] = shown
         if amendments is not None:
             item["amendments"] = [amendment_block(m, now) for m in amendments if int(m.step) == int(x.get("step") or 0)]
         if s is not None and s.used_at is not None:
@@ -1020,7 +1202,8 @@ async def plan_steps(db: AsyncSession, approval_id: str, *, lock: bool = False) 
 
 
 def step_refusal(row: Any, steps: Sequence[Any], n: int, *, agent_did: Optional[str], act_sha256: str, now: _dt.datetime,
-                 role: Optional[str], production: bool, mode: str, amendments: Sequence[Any] = ()) -> Optional[Tuple[int, str]]:
+                 role: Optional[str], production: bool, mode: str, amendments: Sequence[Any] = (),
+                 act_facts: Optional[dict] = None) -> Optional[Tuple[int, str]]:
     """Why step `n` of this plan may not open this act, as (status, sentence), or None when it may. The single use's conditions in its
     order (the record, the asker, the decision, the step's own use, the decider's right now, the production flag, the act), then the
     plan's (its window, the switch, the asker's end, the halt, the runner's margin, the order). Pure; mark_step_used repeats them."""
@@ -1053,6 +1236,9 @@ def step_refusal(row: Any, steps: Sequence[Any], n: int, *, agent_did: Optional[
         return 409, f"step {n} was asked without production, so it cannot open a production act: nothing opened"
     if s.artifact_sha256 != act_sha256:
         return 409, f"step {n} names {s.artifact_sha256[:12]}..., this act {act_sha256[:12]}...: nothing opened"
+    why = af.refusal(step_act_facts(row, n, amendments), act_facts)        # 91-CA: that step's own
+    if why:
+        return 409, f"step {n}: {why}"
     exp = _utc(row.expires_at)
     halted = getattr(row, "plan_halted_at", None) is not None
     if s.kind == "restore":
@@ -1341,7 +1527,8 @@ def pending_amendment(amendments: Sequence[Any], n: int, now: _dt.datetime) -> O
 
 
 def amend_refusal(row: Any, steps: Sequence[Any], amendments: Sequence[Any], n: int, *, agent_did: Optional[str],
-                  new_sha256: Optional[str], now: _dt.datetime, mode: str) -> Optional[Tuple[int, str]]:
+                  new_sha256: Optional[str], now: _dt.datetime, mode: str,
+                  act_facts: Optional[dict] = None) -> Optional[Tuple[int, str]]:
     """Why this agent may not ask to amend step `n` to the act `new_sha256`, as (status, sentence), or None. Only the asker, only a
     decided plan that can still run, only a waiting step, one waiting amendment per step, and a different act. Pure."""
     if row is None:
@@ -1373,11 +1560,14 @@ def amend_refusal(row: Any, steps: Sequence[Any], amendments: Sequence[Any], n: 
         return 422, "name the sha256 of the act the step should open instead (artifact_sha256, 64 hexadecimal characters)"
     if new_sha256 == s.artifact_sha256:
         return 422, f"step {n} already opens that act ({new_sha256[:12]}...): nothing to amend"
+    if act_facts is None and step_act_facts(row, n, amendments) is not None:
+        return 422, f"step {n}'s card shows what its act will do: a change names the new act's act_facts"
     return None
 
 
 def amendment_facts(row: Any, s: Any, *, amendment_id: str, new_label: str, new_sha256: str, reason: Optional[str],
-                    agent_did: str, asked_at: _dt.datetime, expires_at: _dt.datetime, client_ref: str) -> dict:
+                    agent_did: str, asked_at: _dt.datetime, expires_at: _dt.datetime, client_ref: str,
+                    old_act_facts: Optional[dict] = None, new_act_facts: Optional[dict] = None) -> dict:
     """What an amendment asks, as its decider decides it: the plan (its request and its decision, by digest), the step, the act it
     opens now and the one it would open. Its digest is what the amendment's statement names."""
     return {
@@ -1390,8 +1580,8 @@ def amendment_facts(row: Any, s: Any, *, amendment_id: str, new_label: str, new_
         "step": int(s.step),
         "kind": s.kind,
         "production": bool(s.production),
-        "old": {"label": s.label, "artifact_sha256": s.artifact_sha256},
-        "new": {"label": new_label, "artifact_sha256": new_sha256},
+        "old": {"label": s.label, "artifact_sha256": s.artifact_sha256, **({"act_facts": old_act_facts} if old_act_facts else {})},
+        "new": {"label": new_label, "artifact_sha256": new_sha256, **({"act_facts": new_act_facts} if new_act_facts else {})},
         "reason": reason,
         "asked_by_agent_did": agent_did,
         "asked_at": iso(asked_at),
@@ -1496,23 +1686,33 @@ def amendment_block(am: Any, now: _dt.datetime, *, include_statement: bool = Tru
            "reason": am.reason, "asked_by_agent_did": am.asked_by_agent_did, "asked_at": iso(am.asked_at),
            "expires_at": iso(am.expires_at), "decided_at": iso(am.decided_at), "decided_by_developer_id": am.decided_by_developer_id,
            "decided_by_role": am.decided_by_role, "facts_digest": am.facts_digest}
+    for side in ("old", "new"):                # 91-CA: both sets, as the decider is shown them
+        shown = ((getattr(am, "facts", None) or {}).get(side) or {}).get("act_facts")
+        if shown:
+            out[side]["act_facts"] = shown
     if include_statement:
         out["statement"] = am.decision_statement
     return out
 
 
 
-def current_plan_steps_facts(row: Any, steps: Sequence[Any]) -> dict:
+def current_plan_steps_facts(row: Any, steps: Sequence[Any], amendments: Sequence[Any] = ()) -> dict:
     """V0678 77-P2 (session-tester's re-check): a plan's steps as the phone shows them for a decision made after the plan's own (a
     resume, an amendment): from the steps' CURRENT rows, so an approved amendment shows its new act, never the act first decided."""
-    return {"plan_steps": [{"approval_id": row.id, "step": int(x.step), "label": x.label, "kind": x.kind,
-                            "production": bool(x.production), "sha256_tail": str(x.artifact_sha256 or "")[-12:]}
-                           for x in sorted(steps, key=lambda y: int(y.step))]}
+    out = []
+    for x in sorted(steps, key=lambda y: int(y.step)):
+        shown = step_act_facts(row, x.step, amendments)
+        out.append({"approval_id": row.id, "step": int(x.step), "label": x.label, "kind": x.kind, "production": bool(x.production),
+                    "sha256_tail": str(x.artifact_sha256 or "")[-12:], **({"act_facts": shown} if shown else {})})
+    return {"plan_steps": out}
 
 
 def amendment_challenge_facts(am: Any) -> dict:
     """V0678 77-P2 (session-tester's review): what the phone shows and signs for an amendment's approval: the step, the act it opens
     now and the act it would open, each by its label and the tail of its hash (the plan's own facts show only the act first decided)."""
-    return {"amendment": {"amendment_id": am.id, "step": int(am.step),
-                          "old": {"label": am.old_label, "sha256_tail": str(am.old_sha256 or "")[-12:]},
-                          "new": {"label": am.new_label, "sha256_tail": str(am.new_sha256 or "")[-12:]}}}
+    asked = getattr(am, "facts", None) or {}
+    sides = {}
+    for side, label, sha in (("old", am.old_label, am.old_sha256), ("new", am.new_label, am.new_sha256)):
+        shown = (asked.get(side) or {}).get("act_facts")        # 91-CA
+        sides[side] = {"label": label, "sha256_tail": str(sha or "")[-12:], **({"act_facts": shown} if shown else {})}
+    return {"amendment": {"amendment_id": am.id, "step": int(am.step), **sides}}

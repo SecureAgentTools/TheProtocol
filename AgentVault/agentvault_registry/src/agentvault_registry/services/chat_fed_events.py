@@ -211,6 +211,11 @@ async def host_apply_relayed(db: AsyncSession, req: Dict[str, Any], peer: str) -
     called: list = []                          # V0689 89-CL: whom an edit names anew
     if erase:
         from agentvault_registry.services import chat_erase
+        # 91-DL: a person's present name, as their home states it with the erase, stays beside the mark (an agent's erase may
+        # state its owner's name: the agent's seat keeps its own)
+        named = cs.clean_display_name(req.get("actor_display"))
+        if named and not actor_key.lower().startswith("did:"):
+            part.display_name = named
         event = await chat_erase.erase_for_member(db, conv, msg, actor_key, req.get("reason"))
         result: Dict[str, Any] = {"message": cs.serialize_message(msg), "changed": True}
     elif etype in ("edit", "delete"):
@@ -260,7 +265,8 @@ async def host_apply_relayed(db: AsyncSession, req: Dict[str, Any], peer: str) -
             ChatReaction.message_id == msg.id, ChatReaction.actor_ptype == "remote",
             ChatReaction.actor_id == actor_key, ChatReaction.word == word))).scalars().first()
         if on and existing is None:
-            db.add(ChatReaction(message_id=msg.id, conversation_id=conv.id, word=word, actor_ptype="remote", actor_id=actor_key))
+            db.add(ChatReaction(message_id=msg.id, conversation_id=conv.id, word=word, actor_ptype="remote", actor_id=actor_key,
+                                created_at=datetime.datetime.now(datetime.timezone.utc)))     # 91-CO: names in the order they came
         elif not on and existing is not None:
             await db.delete(existing)
         else:
@@ -350,7 +356,7 @@ async def _we_relayed_event(host: str, remote_ref: str, etype: str, message_seq:
 
 # ── RESIDENT: ask the host ───────────────────────────────────────────────────────────────────────────────────────────
 async def relay_change(db: AsyncSession, conv: Conversation, actor: "cs.Actor", message: ChatMessage, etype: str,
-                       **fields: Any) -> Dict[str, Any]:
+                       *, as_key: Optional[str] = None, **fields: Any) -> Dict[str, Any]:
     """RESIDENT: a member of this mirror asks the host for a change (`POST /api/v1/federation/chat/relay-event`). Nothing is
     stored here: the host decides, and its event comes back to this registry like every other. Raises cs.ChatError with the
     host's own sentence when it refuses, or 502 when it cannot be reached (nothing was changed)."""
@@ -361,7 +367,8 @@ async def relay_change(db: AsyncSession, conv: Conversation, actor: "cs.Actor", 
         raise cs.ChatError(409, cs.ARCHIVED_CHANGE)
     if message.remote_seq is None:
         raise cs.ChatError(409, "this message has no place at the thread's host yet: try again in a moment")
-    payload = {"conversation_ref": conv.remote_ref, "actor_key": await local_actor_key(db, actor),
+    # 91-DL: `as_key` asks under the address a line was posted with, where that is not the member's address of today
+    payload = {"conversation_ref": conv.remote_ref, "actor_key": as_key or await local_actor_key(db, actor),
                "actor_display": actor.display_name or "", "type": etype, "message_seq": int(message.remote_seq), **fields}
     if etype in ("reaction", "pin"):
         # E1: the host's event of this change comes back naming our own user; it is believed only because this record exists
@@ -432,6 +439,9 @@ async def receive_event(db: AsyncSession, envelope: Dict[str, Any], peer: str) -
 
     if etype == "room":
         return await _receive_room(db, conv, str(ev.get("action") or ""), _parse_dt(ev.get("at")))
+    fed.keep_wire_names((await db.execute(select(ConversationParticipant).where(
+        ConversationParticipant.conversation_id == conv.id, ConversationParticipant.ptype == "remote"))).scalars().all(),
+        c_in.get("participants"))
     seq = int(ev.get("message_seq") or 0)
     msg = (await db.execute(select(ChatMessage).where(
         ChatMessage.conversation_id == conv.id, ChatMessage.remote_seq == seq))).scalars().first()
@@ -498,7 +508,8 @@ async def receive_event(db: AsyncSession, envelope: Dict[str, Any], peer: str) -
             ChatReaction.message_id == msg.id, ChatReaction.actor_ptype == aptype,
             ChatReaction.actor_id == aid, ChatReaction.word == word))).scalars().first()
         if on and existing is None:
-            db.add(ChatReaction(message_id=msg.id, conversation_id=conv.id, word=word, actor_ptype=aptype, actor_id=aid))
+            db.add(ChatReaction(message_id=msg.id, conversation_id=conv.id, word=word, actor_ptype=aptype, actor_id=aid,
+                                created_at=datetime.datetime.now(datetime.timezone.utc)))     # 91-CO: names in the order they came
         elif not on and existing is not None:
             await db.delete(existing)
         else:
@@ -592,7 +603,7 @@ async def announce(db: AsyncSession, conv_id: str, event: Dict[str, Any], *, mes
             return
         summ = (await cs.reaction_summaries(db, conv.id, [msg.id], set())).get(msg.id, [])
         payload = {"id": msg.id, "conversation_id": conv.id, "seq": int(msg.seq), "word": event.get("word"),
-                   "reactions": [{"key": r["key"], "count": r["count"]} for r in summ],
+                   "reactions": [{k: r[k] for k in ("key", "count", "who", "more") if k in r} for r in summ],
                    "by": {"ptype": "remote", "id": event.get("actor")}}
     elif etype == "pin":
         if conv is None:

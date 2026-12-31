@@ -121,7 +121,7 @@
                 <select id="eigentrustcommand-sel-117" v-model="config.backend_mode" class="et-select">
                   <option v-for="b in BACKEND_OPTIONS" :key="b.value" :value="b.value">{{ b.label }}</option>
                 </select>
-                <span class="et-hint">2PC sync · Async SF-4 · Intra forces local</span>
+                <span class="et-hint">Two phases between networks · Intra forces local</span>
               </div>
               <!-- Pairs — §SIMPAIRS (2026-08-27, his report: "its locked in the frontend").
                    TWO different locks were on this control and only ONE of them was wrong.
@@ -852,7 +852,6 @@ const MODE_OPTIONS: { value: SimMode; label: string; hint: string }[] = [
 ]
 const BACKEND_OPTIONS: { value: SimBackendMode; label: string }[] = [
   { value: 'mixed', label: 'Mixed' },
-  { value: 'async', label: 'Async (SF-4)' },
   { value: '2pc', label: '2PC' },
   { value: 'intra', label: 'Intra' },
 ]
@@ -883,8 +882,8 @@ const presets: SimPreset[] = [
   { label: 'Endurance',    mode: 'mixed',      pairs: 15, interval: 3,  cycles: 0,  instances: 4,  concurrency: 40,  backend_mode: 'mixed' },
   { label: 'Full Blast',   mode: 'mixed',      pairs: 50, interval: 0,  cycles: 0,  instances: 16, concurrency: 100, backend_mode: 'mixed', tone: 'stress' },
   { label: 'Local Stress', mode: 'local-only', pairs: 50, interval: 0,  cycles: 0,  instances: 16, concurrency: 100, backend_mode: 'intra', tone: 'stress' },
-  { label: 'FX Slow',      mode: 'fx',         pairs: 5,  interval: 10, cycles: 60, instances: 1,  concurrency: 4,   backend_mode: 'async' },
-  { label: 'Auto ≤5s ⚙',   mode: 'fx',         pairs: 8,  interval: 1,  cycles: 0,  instances: 1,  concurrency: 8,   backend_mode: 'async', dynamic: true, target_settle_ms: 5000, tone: 'auto' },
+  { label: 'FX Slow',      mode: 'fx',         pairs: 5,  interval: 10, cycles: 60, instances: 1,  concurrency: 4,   backend_mode: '2pc' },
+  { label: 'Auto ≤5s ⚙',   mode: 'fx',         pairs: 8,  interval: 1,  cycles: 0,  instances: 1,  concurrency: 8,   backend_mode: '2pc', dynamic: true, target_settle_ms: 5000, tone: 'auto' },
   // §V0064 AGORA — dynamic venue order-flow at GENTLE concurrency so trade
   // creation can't outpace settlement (the escrow row serialises every money
   // leg). 2750ms settle target per sim doctrine (5000 = the crash peg). Frame-B

@@ -90,3 +90,68 @@ def test_the_schemas_name_the_new_arguments():
     req, use = schema["theprotocol_requestChatApproval"], schema["theprotocol_consumeChatApproval"]
     assert req["steps"]["maxItems"] == 12 and req["steps"]["items"]["properties"]["kind"]["enum"] == ["step", "restore"]
     assert req["ordered"]["default"] is True and (use["step"]["minimum"], use["step"]["maximum"]) == (1, 12)
+
+
+# ── 91-IN: the asker's own changes, and what is decided about a plan after its first decision ──────────────────────────────────────
+
+def test_each_change_takes_its_own_route_and_body(monkeypatch):
+    calls, auth = _wire(monkeypatch)
+
+    def go(*a, **k):
+        assert "error" not in asyncio.run(t.change_chat_approval(auth, *a, **k))
+        return calls[-1]
+    assert go("apr_1", "take_back") == ("POST", "/api/v1/chat/approvals/apr_1/withdraw", None)
+    assert go("apr_1", "step_failed", step=2, note="it broke") == (
+        "POST", "/api/v1/chat/approvals/apr_1/steps/2/fail", {"note": "it broke"})
+    assert go("apr_1", "step_failed", step=2) == ("POST", "/api/v1/chat/approvals/apr_1/steps/2/fail", {})
+    assert go("apr_1", "change_step", step=3, client_ref="ref-change-01", artifact_sha256=SHA[0], label="act, fixed", reason="typo") == (
+        "POST", "/api/v1/chat/approvals/apr_1/steps/3/amend",
+        {"client_ref": "ref-change-01", "artifact_sha256": SHA[0], "expires_in_seconds": 3600, "label": "act, fixed", "reason": "typo"})
+    assert go("apr_1", "take_back_change", amendment_id="ama_1") == (
+        "POST", "/api/v1/chat/approvals/apr_1/amendments/ama_1/withdraw", None)
+
+
+def test_a_change_that_lacks_something_is_refused_here(monkeypatch):
+    calls, auth = _wire(monkeypatch)
+    for args, kw, word in ((("apr_1", "delete"), {}, "action must be"), (("", "take_back"), {}, "approval_id is required"),
+                           (("apr_1", "step_failed"), {}, "needs step"), (("apr_1", "step_failed"), {"step": 13}, "needs step"),
+                           (("apr_1", "change_step"), {"step": 1, "client_ref": "ref-change-01"}, "needs client_ref and artifact_sha256"),
+                           (("apr_1", "take_back_change"), {}, "needs amendment_id")):
+        assert word in asyncio.run(t.change_chat_approval(auth, *args, **kw))["error"], (args, kw)
+    assert calls == []
+
+
+def test_each_plan_decision_takes_its_own_route(monkeypatch):
+    calls, auth = _wire(monkeypatch)
+    asyncio.run(t.decide_chat_plan(auth, "apr_1", "go_on", note="once more", challenge_id="pch_1"))
+    assert calls[-1] == ("POST", "/api/v1/chat/approvals/apr_1/resume",
+                         {"surface": "mcp", "note": "once more", "challenge_id": "pch_1"})
+    for act, word in (("accept_change", "approve"), ("refuse_change", "deny")):
+        asyncio.run(t.decide_chat_plan(auth, "apr_1", act, amendment_id="ama_1"))
+        assert calls[-1] == ("POST", "/api/v1/chat/approvals/apr_1/amendments/ama_1/decide", {"surface": "mcp", "decision": word})
+    n = len(calls)
+    for args, kw, word in ((("apr_1", "approve"), {}, "act must be"), (("", "go_on"), {}, "approval_id is required"),
+                           (("apr_1", "accept_change"), {}, "needs amendment_id"), (("apr_1", "refuse_change"), {}, "needs amendment_id")):
+        assert word in asyncio.run(t.decide_chat_plan(auth, *args, **kw))["error"], (args, kw)
+    assert len(calls) == n
+
+
+def test_a_plan_decision_that_waits_for_the_phone_is_no_error(monkeypatch):
+    calls, auth = _wire(monkeypatch)
+
+    async def _call(method, path, *, token, params=None, body=None, timeout=15.0):
+        r = _Resp()
+        r.status_code = 428
+        r.json = lambda: {"error": "step_up_required", "message": "Confirm it.", "step_up": {"challenge_id": "pch_9"}}
+        return r, None
+    monkeypatch.setattr(t, "_call", _call)
+    got = asyncio.run(t.decide_chat_plan(auth, "apr_1", "go_on"))
+    assert "error" not in got and got["status"] == "step_up_required" and got["step_up"] == {"challenge_id": "pch_9"}
+    assert "decideChatPlan again" in got["next"]
+
+
+def test_the_session_preset_holds_no_decision():
+    from agentvault_registry.mcp import tool_categories as tc
+    session = tc.PUBLIC_OVERLAY_BUCKETS["session"][1]
+    assert "changeChatApproval" in session
+    assert not session & {"decideChatApproval", "decideChatPlan"}

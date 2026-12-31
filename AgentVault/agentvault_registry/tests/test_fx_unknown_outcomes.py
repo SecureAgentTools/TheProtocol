@@ -12,7 +12,7 @@ re-deliver the route; tests/test_fx_remote_recovery.py). These tests pin the kee
   * the dead-letter pass reads an ALLOWLIST of phases (`pre_conversion` refunded, `egress_unknown` finished forward),
     so a held swap, a far frame's parking and any phase written after this code are never refunded from here;
   * an `egress_unknown` row is asked again under `fxroute:<route>:egress-local` (the hop's own key): a 200 is the
-    delivery, a refusal that proves the egress never ran returns the row to the refund path, anything else retries
+    delivery, only the ledger's "never" about the move returns the row to the refund path (91-SR), anything else retries
     and, at the retry limit, holds for a ledger read; a row older than the TEG keeps its key (24 h, the keeper stops
     at FX_EGRESS_UNKNOWN_MAX_AGE_HOURS, default 20) or without a receiver is never asked;
   * the FX desk lists both held phases as `held` and never as locally refundable.
@@ -29,6 +29,8 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.dialects import postgresql
+
+from tests._doubles import letters_at_their_turn
 
 ROUTER = "did:theprotocol:fx-router-sbxa"
 RID = "4a8c2f1e-7b3d-4e5f-9a1b-2c3d4e5f6a7b"
@@ -65,11 +67,26 @@ class _DB:
 
 def _row(phase="egress_unknown", *, age_h=0.1, receiver="did:theprotocol:trader-1", retries=0, amount="1.990000"):
     now = datetime.datetime.now(datetime.timezone.utc)
-    return SimpleNamespace(route_id=RID, origin_did="did:theprotocol:agora-gateway-sbxalphaop-sbxa",
+    return SimpleNamespace(id="letter-1", route_id=RID, origin_did="did:theprotocol:agora-gateway-sbxalphaop-sbxa",
                            origin_teg_id="teg-sbxalphaop", origin_registry_id="registry-sbxalphaop",
                            amount=Decimal(amount), currency="SBXA", parked_at_did=ROUTER, phase=phase,
                            status="pending", retries=retries, last_error=None, resolution_tx=None, resolved_at=None,
                            receiver_did=receiver, memo=None, created_at=now - datetime.timedelta(hours=age_h))
+
+
+def _no_rows(monkeypatch):
+    """91-SR: the keeper asks the list of the sends that are out before and after its return; this database answers the pass's two
+    reads only. The list itself is tested in test_route_rows_91sr_db.py."""
+    from agentvault_registry.services import open_transfers
+
+    async def _nothing_open(db, route_id, router_did=None):
+        return False
+
+    async def _ends(*a, **k):
+        return True
+    monkeypatch.setattr(open_transfers, "open_for_route", _nothing_open)
+    monkeypatch.setattr(open_transfers, "end_within", _ends)
+    monkeypatch.setattr(open_transfers, "close_nothing_moved", _ends)
 
 
 def _drive(monkeypatch, row, egress, *, max_retries=8):
@@ -109,9 +126,11 @@ def _drive(monkeypatch, row, egress, *, max_retries=8):
     monkeypatch.setattr(ti, "_resolve_receiver_registry", _resolve)
     monkeypatch.setattr(ti, "_fx_route_find_active_peer", _peer)
     monkeypatch.setattr(ti, "_resolve_peer_currency", _ccy)
+    _no_rows(monkeypatch)
     monkeypatch.setenv("FX_ROUTER_DID", ROUTER)
     monkeypatch.delenv("FX_EGRESS_UNKNOWN_MAX_AGE_HOURS", raising=False)
     db = _DB([row])
+    letters_at_their_turn(monkeypatch, db)
     out = asyncio.run(fk.FxRouterKeeper()._process_dead_letters(db, SimpleNamespace(dead_letter_max_retries=max_retries)))
     return out, seen, db
 
@@ -152,7 +171,7 @@ def test_a_held_egress_the_teg_proves_never_ran_goes_back_to_the_refund_path(mon
     out, seen, _db = _drive(monkeypatch, row, (False, _never_ran(), None, None))
     assert seen.refunds == [], "this pass only reclassifies: the refund runs on the next pass, through its own path"
     assert (row.phase, row.status) == ("pre_conversion", "pending")
-    assert "provably never ran" in row.last_error and out["delivered"] == 0
+    assert "the ledger says the egress never ran" in row.last_error and out["delivered"] == 0
 
 
 @pytest.mark.parametrize("err", [_unknown, lambda: "TEG 504: gateway timeout (an error nobody classified)"])
@@ -197,6 +216,7 @@ def test_the_age_limit_is_tunable(monkeypatch):
         pass
     monkeypatch.setattr(ti, "_fx_route_local_egress", _egress)
     monkeypatch.setattr(ti, "_record_fx_delivery", _delivery)
+    letters_at_their_turn(monkeypatch, _DB([]))
     out = asyncio.run(fk.FxRouterKeeper()._finish_unknown_egress(_DB([]), row, SimpleNamespace(id=9), ROUTER, 8))
     assert out == "delivered" and len(calls) == 1
 

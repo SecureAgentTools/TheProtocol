@@ -144,12 +144,11 @@ The agent needs the `teg.transfer_xreg` permission. `amount` is a string; a JSON
 
 ### How It Settles
 
-The registry setting `TEG_CROSS_FRAME_BACKEND` chooses the path (`2pc` by default; the operator stack sets `async`), and a call can override it with `?backend=2pc` or `?backend=async`. A receiver inside your own trust domain always takes the 2pc path.
+A transfer in the same unit is always a two-phase commit. An older one-way path (`?backend=async`, and the setting `TEG_CROSS_FRAME_BACKEND`) is gone: a call that names it answers 422 and moves nothing.
 
 | Path | What happens | Answer |
 |------|--------------|--------|
 | `2pc` | your TEG locks the sender's units, the receiving TEG credits the receiver, then your TEG debits the sender | `status: completed` |
-| `async` | your TEG locks the units and the call returns; the receiving side credits the receiver, and a transfer not settled within `SAGA_CROSS_FRAME_TIMEOUT_MIN` (15 minutes by default, 30 on the operator stack) is refunded | `status: locked` |
 
 The TEGs authenticate each other by their SPIFFE identities. With `TEG_MTLS_REQUIRED=true`, as the operator stack sets it, no shared key is accepted.
 

@@ -22,7 +22,7 @@ import types
 import pytest
 from fastapi import HTTPException
 
-from tests._doubles import no_partner_frames
+from tests._doubles import no_partner_frames, no_open_transfers
 
 POSTER = "did:theprotocol:eu.test:poster"
 WORKER = "did:theprotocol:eu.test:intended-worker"
@@ -118,6 +118,7 @@ def g(monkeypatch):
     monkeypatch.setattr(contract_xframe, "resolve_peer_name", _resolve)
     no_partner_frames(monkeypatch)
     monkeypatch.setattr(jurisdiction, "check_jurisdiction", _nothing)
+    no_open_transfers(monkeypatch)      # 91-SI: no database behind the deposit's row
     monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _deposit)
     monkeypatch.setattr(guild, "_emit", lambda *a, **k: None)
     monkeypatch.setattr(guild._rb, "gate", _nothing)
@@ -199,7 +200,7 @@ async def test_the_board_and_the_federation_board_show_whom_an_order_is_meant_fo
 # ─────────────────────────────── bids ───────────────────────────────
 
 def _bid_db(bid_id=21):
-    return _Db([("INSERT INTO guild_bids", _Result([(bid_id,)])), ("SELECT COALESCE(MAX(seq),0)+1", _Result([(2,)]))])
+    return _Db([("INSERT INTO guild_bids", _Result([(bid_id, 1)])), ("SELECT COALESCE(MAX(seq),0)+1", _Result([(2,)]))])
 
 
 def _loads(g, monkeypatch, **kw):

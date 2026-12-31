@@ -653,6 +653,10 @@ return 0
 
 def _stopped_send_error(send: dict) -> dict:
     """What a request that stopped with its send out would have kept (90-HS): not known, and the send that may be made again."""
+    if send.get("rail") == "deposit":        # 91-SI: a Guild post whose request stopped around its deposit
+        return {"status_code": 503, "repeat": send, "detail": (
+            f"The post is not known to be written {_OUTCOME_UNKNOWN}: the request that sent its deposit stopped before its answer. "
+            f"Send the same post again with the same Idempotency-Key.")}
     local = send.get("rail") == "local"      # V0690 90-HL: a payment inside this registry
     return {"status_code": 503, "repeat": send, "detail": (
         f"{'Transfer' if local else 'Cross-registry transfer'} service unavailable {_OUTCOME_UNKNOWN}: the request that sent it "
@@ -682,7 +686,9 @@ async def settle_sent(*, scope: str, cache_key: Optional[str], slot: str, body_h
                 send = _repeat_of(rec.get("error"))
                 if rec.get("pending") and await redis.exists(_beat_key(cache_key)):
                     return                   # a request under the key runs now: its answer is the key's
+                err = rec.get("error")
                 mine = (send is not None and send.get("transfer_id") == transfer_id) or (
+                    isinstance(err, dict) and err.get("row") == transfer_id) or (
                     bool(rec.get("pending") and rec.get("kept")) and rec.get("body_hash") == body_hash)
                 if not mine:
                     return                   # another send's record, or an answer: it stays
@@ -756,7 +762,9 @@ class IdempotentAttempt:
     V0689 89-NT, for a send that the far side refuses to carry out twice under one id:
     repeatable   the endpoint sets it before it sends: what the same key may send AGAIN while the answer is not known, and
                  until when ("until", epoch seconds). The kept error carries it.
-    repeat       begin_attempt took such a kept error over: this is what the endpoint sends again, instead of routing anew"""
+    repeat       begin_attempt took such a kept error over: this is what the endpoint sends again, instead of routing anew
+    row          91-SR: the id of the row this request wrote in the list of the sends that are out (services/open_transfers). A kept
+                 error names it, so whoever ends the row later rewrites the record (settle_sent); it lets nobody send again"""
 
     def __init__(self, scope: str, idempotency_key: Optional[str], body: dict, principal: str):
         self.scope = scope
@@ -767,6 +775,7 @@ class IdempotentAttempt:
         self.dispatched = False
         self.repeatable: Optional[dict] = None
         self.repeat: Optional[dict] = None
+        self.row: Optional[str] = None
         self.earlier: Optional[dict] = None   # the kept error this request took over: it stands until a new answer does
         self._claim: Optional[str] = None
         self._token: Optional[str] = None
@@ -825,6 +834,8 @@ class IdempotentAttempt:
             err["retry_after"] = str(ra)
         if self.repeatable is not None:
             err["repeat"] = self.repeatable
+        if self.row is not None:
+            err["row"] = self.row
         await self._keep(err)
 
     async def give_back(self) -> None:
@@ -1129,6 +1140,7 @@ async def run_kept(
     *,
     error_moved_nothing: Callable[[int, Any], bool],
     answer_moved_nothing: Callable[[Any], bool] = lambda _answer: False,
+    own_refusal: Callable[[int, Any], bool] = lambda _status, _detail: False,
 ):
     """Run the endpoint's work under a kept attempt and settle the key by its answer:
 
@@ -1138,7 +1150,8 @@ async def run_kept(
       an HTTPException after dispatch    the key is given back if error_moved_nothing(status, detail), else kept
       any other error after dispatch     a 500 "(outcome not known)" is kept and raised instead (logged with its cause)
     A request that took over an earlier send whose answer is not known (attempt.earlier) never gives the key back: when
-    it moved nothing itself, the earlier answer stands and is what it answers.
+    it moved nothing itself, the earlier answer stands and is what it answers. 91-SI: but for a refusal that `own_refusal` calls the
+    request's own, of an endpoint whose next run asks what became of the earlier one before it sends: that refusal is the answer.
     A request without a claim (no key, no store) just runs."""
     if not attempt.claimed:
         return await run()
@@ -1152,7 +1165,7 @@ async def run_kept(
     except _AnyHTTPException as exc:
         if not attempt.dispatched or error_moved_nothing(exc.status_code, exc.detail):
             await _settled(attempt.give_back())
-            if attempt.earlier is not None:
+            if attempt.earlier is not None and not own_refusal(exc.status_code, exc.detail):
                 logger.warning(f"[idempotency] scope={attempt.scope!r} key={attempt.key!r}: a repeat was refused "
                                f"({exc.status_code}: {str(exc.detail)[:200]}); the earlier answer stands")
                 raise _earlier() from exc

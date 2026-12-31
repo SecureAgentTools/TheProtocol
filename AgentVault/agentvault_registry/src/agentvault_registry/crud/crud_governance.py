@@ -489,14 +489,15 @@ async def tally_votes(
             policy_apply_error = str(e)[:500]
             try:
                 from ..event_emitter import get_event_emitter
-                await get_event_emitter().emit_event(
+                await get_event_emitter().emit(
                     aggregate_id="governance",
                     event_type="GovernancePolicyChangeFailed",
-                    event_data={
+                    data={
                         "proposal_id": proposal_id,
                         "error": policy_apply_error,
                         "policy_diff": proposal.policy_diff,
                     },
+                    idempotency_key=f"GovernancePolicyChangeFailed:{proposal_id}",     # sent before the commit: a repeat is one event
                 )
             except Exception:
                 logging.getLogger(__name__).error(

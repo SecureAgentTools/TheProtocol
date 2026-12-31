@@ -21,6 +21,8 @@ class TokenWithTwoFactor(BaseModel):
     # PUSH LOGIN (2026-07-25): the password was correct, but this account requires an approval
     # from its enrolled phone. No access token is issued until that approval is redeemed.
     requires_push_approval: Optional[bool] = Field(None, description="Whether phone approval is required")
+    push_limited: Optional[str] = Field(None, description="Why the phone is not asked now: \"hour\" (too many sign-in questions in this hour) "
+                                                        "or \"minute\" (it was asked about another sign-in less than a minute ago)")
     approval_id: Optional[str] = Field(None, description="Push-login approval to poll/redeem")
     approval_expires_in: Optional[int] = Field(None, description="Seconds until the approval expires")
 

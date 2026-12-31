@@ -774,7 +774,8 @@ class SVIDClient:
     # Audience-scoped JWT-SVID for client identity on internal-network calls
     # where mTLS isn't viable (e.g., the EventStore /ws/events handshake — the
     # FastAPI WebSocket route can't terminate mTLS upstream of the ASGI handler
-    # without bespoke nginx config, but it CAN read a `?token=<jwt>` query).
+    # without bespoke nginx config, so it reads the token from the X-Internal-Key
+    # header, V0691 90-KY; reactor_base.store_ws_headers).
     #
     # Returns a freshly-minted JWT-SVID string each call. PySpiffe's workload
     # API caches under the hood — this method does not cache to keep semantics

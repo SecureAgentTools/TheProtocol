@@ -459,8 +459,9 @@ def test_finding_3_a_body_over_the_cap_is_refused_while_streaming(monkeypatch):
 
 
 @pytest.mark.parametrize("status", [200, 404])
-def test_re_review_1_a_compressed_answer_is_refused_before_a_byte_is_decoded(monkeypatch, status):
-    """The re-review: one 64 KiB gzip chunk still inflated to 142 MiB before the cap, and a 261 KB gzip 404 peaked at 512 MiB. Identity was asked for; any Content-Encoding is refused."""
+def test_re_review_1_a_compressed_bomb_is_refused_under_the_readers_budget(monkeypatch, status):
+    """The re-review: one 64 KiB gzip chunk still inflated to 142 MiB before the cap, and a 261 KB gzip 404 peaked at 512 MiB. The peer reader under this module inflates under a budget and refuses past it (V0691 90-SM B4: the module's own refusal of a coding
+    never fired under the reader and is gone)."""
     import gzip
     bomb = gzip.compress(b"\0" * (50 * 1024 * 1024))
     _client(monkeypatch, lambda req: httpx.Response(status, content=bomb, headers={"content-encoding": "gzip", "content-type": "image/png"}))

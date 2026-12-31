@@ -361,10 +361,14 @@ async def describe_tools(
     by_name = {s.get("name", ""): s for s in all_schemas}
     schema_names = set(by_name.keys())
     found, missing = [], []
+    left: Dict[str, str] = {}
     for raw in names[:10]:
         wire = _resolve_wire_name(str(raw), schema_names)
         if wire is None:
             missing.append(raw)
+            from .tools_left import left_sentence   # 90-TL: a tool that left the list says so, for one release
+            if left_sentence(raw):
+                left[str(raw)] = left_sentence(raw)
             continue
         entry = dict(by_name[wire])
         entry["category"] = get_category(wire, is_admin=is_admin)
@@ -372,6 +376,8 @@ async def describe_tools(
     out: Dict[str, Any] = {"tools": found}
     if missing:
         out["not_found"] = missing
+    if left:
+        out["left_the_list"] = left
     if len(names) > 10:
         out["truncated_to"] = 10
     return out
@@ -433,7 +439,8 @@ def unwrap_invoke(arguments: Dict[str, Any], dispatch: Dict[str, Any]) -> tuple:
         raise ValueError("invokeTool requires 'name' (string) — find tools via searchTools")
     inner = _resolve_wire_name(raw, set(dispatch.keys()))
     if inner is None:
-        raise ValueError(f"invokeTool: unknown tool '{raw}' — find valid names via searchTools")
+        from .tools_left import left_sentence   # 90-TL: a tool that left the list says so, for one release
+        raise ValueError(left_sentence(raw) or f"invokeTool: unknown tool '{raw}' — find valid names via searchTools")
     if inner == INVOKE_TOOL:
         raise ValueError("invokeTool cannot invoke itself")
     inner_args = arguments.get("arguments") or {}

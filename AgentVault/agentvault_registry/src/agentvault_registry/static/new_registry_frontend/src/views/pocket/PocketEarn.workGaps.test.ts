@@ -61,7 +61,7 @@ describe('Pocket work: the four gaps (77-W5)', () => {
     await cards[0].trigger('click'); await flushPromises()
     expect(w.find('[data-testid="pe-bid-here"]').exists()).toBe(true)
     await w.find('.pe-bidsheet .pe-amt').setValue('35')
-    await w.find('[data-testid="pe-bid-sheet"] form').trigger('submit'); await flushPromises()
+    await w.find('[data-testid="pe-bid-form"]').trigger('submit'); await flushPromises()
     expect(h.guild.bid).toHaveBeenCalledWith('gwo_here', { price: 35, eta_seconds: 172800 }, expect.objectContaining({ quietNoAnswer: true }))
     expect(h.guild.crossRegistryAct).toBeUndefined()
   })
@@ -142,5 +142,22 @@ describe("Pocket work: a newer delivery than the one looked at (90-HA)", () => {
     await w.get('.pe-ordersheet textarea').setValue('the fixed one')
     await w.get('.pe-ordersheet .pe-btn.pe-primary.pe-wide').trigger('click'); await flushPromises()
     expect(h.guild.submitWork).toHaveBeenCalledWith('gwo_v', { note: 'the fixed one' }, 2)
+    expect(w.text()).toContain('Work submitted')           // no test failed this time: the poster verifies next
+  })
+
+  it('a delivery that fails its test at once says only that, never that the poster verifies next (90-GD)', async () => {
+    const order = (more: any) => ({ order: { id: 'gwo_v', title: 'To deliver', poster_did: OTHER, worker_did: ME, bounty: '20', currency: 'ECU',
+      my_parties: [{ role: 'worker', agent_did: ME, via: 'agent' }], ...more }, bids: [], events: [] })
+    const open = { until: '2099-01-02T18:00:00Z', number: 2 }
+    fresh({ detail: vi.fn().mockResolvedValueOnce(order({ status: 'awarded' }))
+      .mockResolvedValue(order({ status: 'submitted', delivery_no: 1, deliverable: { note: 'short' }, hand_in_again: open })),
+      submitWork: vi.fn().mockResolvedValue({ ok: true, status: 'submitted', hand_in_again: open }) })
+    h.route.query = { order: 'gwo_v' }
+    const w = mount(PocketEarn, STUBS); await flushPromises()
+    await w.get('.pe-ordersheet textarea').setValue('short')
+    await w.get('.pe-ordersheet .pe-btn.pe-primary.pe-wide').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="pe-hand-again"]').text()).toMatch(/^The test failed\./)
+    expect(w.text()).not.toContain('Work submitted')
+    expect(w.text()).not.toContain('verifies next')
   })
 })

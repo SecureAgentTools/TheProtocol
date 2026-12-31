@@ -2,7 +2,7 @@
  * V0690 90-NF: a restore or a fork of a bundle one may not see is answered 404 now. The page says the sentence, as before.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
+import { flushPromises, shallowMount } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ restoreById: vi.fn(), fork: vi.fn(), showError: vi.fn() }))
 vi.mock('@/stores/bundles', () => ({ useBundlesStore: () => ({ bundles: [], loading: false, load: vi.fn(), restoreById: h.restoreById, fork: h.fork }) }))
@@ -14,7 +14,6 @@ import BundlesView from './BundlesView.vue'
 
 const refused = { response: { status: 404, data: { detail: 'Bundle not found' } }, message: 'Request failed with status code 404' }
 
-enableAutoUnmount(afterEach)
 beforeEach(() => { h.restoreById.mockReset(); h.fork.mockReset(); h.showError.mockReset() })
 
 describe('a bundle the registry does not let the caller see', () => {

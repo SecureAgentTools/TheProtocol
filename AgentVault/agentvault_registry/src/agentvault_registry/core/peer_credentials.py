@@ -2,7 +2,7 @@
 
 A call to another registry is made with this registry's client certificate, which names the caller. Inside this network some routes also read the
 network's internal headers: X-Federation-License, and X-Federation-Secret with X-Federation-SPIFFE-ID. `peer_headers` is the one place that writes
-them for a peer, and it decides by the peer's ROW: a registry of a partner network, and an address this registry holds no peer row for, are called
+a header for a peer (the licence; the secret goes to none, V0691 90-SM), and it decides by the peer's ROW: a registry of a partner network, and an address this registry holds no peer row for, are called
 with the certificate alone.
 
     crawl_written    whether a row was written by a crawl of another registry's answer (the topology walk, the registry-card fan-out) and not set by
@@ -209,30 +209,21 @@ def _say_no_row(address: Any) -> None:
         logger.warning("[peer-call] no peer row for %s: certificate only", host)
 
 
-def _own_spiffe_id() -> str:
-    from ..identity import svid_client
-    return svid_client.get_spiffe_id() or ""
-
-
 def peer_headers(to: Any, which: str, *, spiffe_id: Optional[str] = None, blanks: bool = False) -> Dict[str, str]:
-    """The network's internal headers for a call to `to` (a PeerAddress): `which` of them the caller sends to a registry of this network, and none at all
-    to a registry of a partner network, to a row a crawl wrote or to an address without a peer row. `spiffe_id` is the id the secret is paired with (this registry's own by
-    default). An unset value is left out, or sent as an empty header with `blanks`."""
+    """The network's internal headers for a call to `to` (a PeerAddress): the licence key, where `which` asks for it, to a registry
+    of this network, and none at all to a registry of a partner network, to a row a crawl wrote or to an address without a peer row.
+
+    V0691 90-SM: the internal secret goes to NO registry of the list. It is this host's own lane, and a peer signs in with its
+    certificate. So SECRET gives nothing and EITHER and BOTH give the licence; `spiffe_id` and `blanks`, which belonged to the
+    secret, are read no more."""
     facts = facts_of(to) if isinstance(to, PeerAddress) else None
     if facts is None:
         _say_no_row(to)
         return {}
     if is_partner(facts) or facts.crawled:      # a row a crawl wrote holds a peer's word for its address: the certificate alone
         return {}
-    out: Dict[str, str] = {}
     licence = os.getenv("FEDERATION_LICENSE_KEY", "") if which != SECRET else ""
-    if licence:
-        out["X-Federation-License"] = licence
-    if which in (SECRET, BOTH) or (which == EITHER and not licence):
-        pair = {"X-Federation-Secret": os.getenv("FEDERATION_INTERNAL_SECRET", ""),
-                "X-Federation-SPIFFE-ID": _own_spiffe_id() if spiffe_id is None else spiffe_id}
-        out.update({k: v for k, v in pair.items() if v or blanks})
-    return out
+    return {"X-Federation-License": licence} if licence else {}
 
 
 # -- a call a partner does not serve ----------------------------------------------------------------------------------------------------------

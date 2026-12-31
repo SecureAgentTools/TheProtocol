@@ -20,6 +20,7 @@ from agentvault_registry.routers import teg_integration as ti
 from agentvault_registry.services import contract_cross_root
 from agentvault_registry.services import contract_xframe as xf
 from agentvault_registry.services import exchange_passport
+from agentvault_registry.services import federation_license_gate
 from agentvault_registry.services import payout_outcome as po
 from agentvault_registry.services.idempotency import cache, durable
 from tests.test_funds_hold_xreg_held_v0683 import DOWN, RECEIVER, SENDER, _Db, _Teg, rail  # noqa: F401  (rail: the two-phase rail)
@@ -626,3 +627,96 @@ def test_a_send_that_arrived_is_booked_for_the_purse_that_paid_it(press, monkeyp
     again, ledger = press([])
     assert not isinstance(again, HTTPException), again.detail
     assert again.status == "completed" and booked == [(SENDER.did, SENDER.did)] and ledger.sent == []
+
+
+# V0691 90-SM B2: the address a ledger is paid at is asked before anything is sent. Where that asking refuses
+# (test_ledger_address_90sm_db.py holds when), a first press moves nothing and a repeat stays not known.
+
+def _refuse_the_address(monkeypatch):
+    async def _no(address, trust_domain, registry_id):
+        return "it is somebody else"
+    monkeypatch.setattr(ti, "_why_not_that_registry", _no)
+    ti._forget_shown_names()
+
+
+def test_a_first_press_whose_address_is_refused_adds_no_partner_and_sends_nothing(press, monkeypatch):
+    monkeypatch.setenv("PARTNER_TEGS", "[]")                      # so a partner would be added now
+    ti._runtime_partner_cache.clear()
+    _refuse_the_address(monkeypatch)
+    out, ledger = press([])
+    assert isinstance(out, HTTPException) and out.status_code == 503, out
+    assert out.detail == f"{ti.NOT_ITS_OWN_NAME} {po.NO_FUNDS_MOVED}"
+    assert ledger.sent == [] and ledger.posts == []
+
+
+def test_the_async_rail_asks_for_the_address_too(rail, monkeypatch):  # noqa: F811
+    _refuse_the_address(monkeypatch)
+    out, teg = rail([], backend="async")
+    assert isinstance(out, HTTPException) and out.status_code == 503, out
+    assert out.detail == f"{ti.NOT_ITS_OWN_NAME} {po.NO_FUNDS_MOVED}" and teg.posts == []
+
+
+def test_a_repeat_whose_address_is_refused_is_not_known(press, monkeypatch):
+    first, ledger = press(list(LOST["a 500 twice"]))
+    _not_known(first)
+    _refuse_the_address(monkeypatch)
+
+    async def _bare(attempt, run, **_):      # the rail's own guard, without run_kept's over it
+        async with attempt.alive():
+            return await run()
+    monkeypatch.setattr(cache, "run_kept", _bare)
+    again, silent = press([])
+    _not_known(again)
+    assert silent.sent == [] and f"transfer_id={ledger.sent[0]['transfer_id']}" in again.detail
+
+
+def test_the_routes_leg_whose_address_is_refused_moved_nothing(monkeypatch):
+    async def _no(db, registry_id, receiver_did=None):
+        raise HTTPException(status_code=503, detail=f"{ti.NOT_ITS_OWN_NAME} {po.NO_FUNDS_MOVED}")
+    async def _none(*a, **k):
+        return None
+    monkeypatch.setattr(federation_license_gate, "quarantined_registry", _none)
+    monkeypatch.setattr(ti, "get_teg_token_for_agent", _none)
+    monkeypatch.setattr(ti, "_peer_ledger_address", _no)
+    monkeypatch.setattr(ti, "_get_teg_client", lambda: (_ for _ in ()).throw(AssertionError("the ledger was asked")))
+    ok, err, credited, _tx = asyncio.run(ti._fx_route_1to1_2pc(
+        None, sender_agent=SENDER, sender_did=SENDER.did, receiver_did=RECEIVER, amount="2.0", target_teg_id="teg-b",
+        target_registry_id="sbx-beta", target_peer=None, memo="m"))
+    assert ok is False and credited == "0" and err.nothing_moved is True and ti.NOT_ITS_OWN_NAME in str(err)
+
+
+# V0691 90-SM C10: a plain refusal of the ledger's is told as one, with its own sentence and status.
+@pytest.mark.parametrize("code,body,said", [
+    (403, {"detail": "Not authorized to transfer from this agent"}, "Not authorized to transfer from this agent"),
+    (403, {"detail": {"code": "blocked", "message": "Cross-TEG transfer refused: sender is blocked"}},
+     "Cross-TEG transfer refused: sender is blocked"),
+    (422, {"detail": [{"loc": ["body", "amount"], "msg": "bad"}]}, "The ledger refused the transfer."),
+    (429, {"message": "Too many transfers"}, "Too many transfers"),
+], ids=["403", "object", "422", "429"])
+def test_a_plain_refusal_is_told_as_one(rail, code, body, said):  # noqa: F811
+    out, teg = rail([(code, body)])
+    assert isinstance(out, HTTPException) and out.status_code == code, out
+    assert out.detail == f"{said} {po.NO_FUNDS_MOVED}" and po.error_moved_nothing(out.status_code, out.detail) is True
+    assert teg.posts == ["/cross-teg/transfer"]
+
+
+def test_a_429_keeps_its_retry_after():
+    answer = httpx.Response(429, json={"detail": "slow down"}, headers={"Retry-After": "7"})
+    assert ti._ledger_said_no(answer).headers == {"Retry-After": "7"}
+    assert ti._ledger_said_no(httpx.Response(403, json={"detail": "no"}, headers={"Retry-After": "7"})).headers is None
+
+
+def test_a_certificate_the_ledger_does_not_take_is_an_outage_that_moved_nothing(rail):  # noqa: F811
+    out, _teg = rail([(403, {"detail": "cross_teg_transfer_refused: a transfer is started by this TEG's own frame"})])
+    assert out.status_code == 503 and out.detail == f"Cross-registry transfer service unavailable {po.NO_FUNDS_MOVED}"
+
+
+@pytest.mark.parametrize("code", [408, 409])
+def test_a_408_or_409_proves_nothing(rail, code):  # noqa: F811
+    out, _teg = rail([(code, {"detail": "still running"})])
+    assert po.NO_FUNDS_MOVED not in out.detail and po.error_moved_nothing(out.status_code, out.detail) is False
+
+
+def test_after_an_attempt_that_may_have_reached_the_ledger_a_refusal_stays_not_known(rail):  # noqa: F811
+    out, _teg = rail([(503, DOWN), (403, {"detail": "no"})])
+    _not_known(out)

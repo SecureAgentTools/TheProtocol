@@ -23,6 +23,7 @@ import { apiClient } from './client'
 export type A2APaymentStatus =
   | 'AUTHORIZED'
   | 'CONSUMED'
+  | 'CLAIMED'
   | 'SETTLING'
   | 'SETTLED'
   | 'RELEASED'
@@ -43,7 +44,18 @@ export interface A2APaymentTokenItem {
   expires_at: string
   settled_at: string | null
   end_reason?: string | null  // why it ended without being paid, where there is one to name
+  // 91-PD: work said delivered, and what a collected payment waits for
+  delivered_at?: string | null
+  delivered_note?: string | null
+  collect_at?: string | null
+  refused_at?: string | null
+  settled_by?: string | null
 }
+
+/** What the payer's no may say (services/a2a_collect.py REASONS). */
+export type ClaimReason = 'refused_no_answer' | 'refused_other_answer' | 'refused_not_as_agreed'
+
+export interface ClaimResult { token_id: string; ok: boolean; status?: string | null; detail?: string | null }
 
 export interface AuthorizeRequest {
   target_agent_did: string
@@ -101,7 +113,7 @@ export type TokenStatusFilter = A2APaymentStatus | null
 /** Display tone for status pills + accent borders. */
 export function statusTone(status: string): 'amber' | 'cyan' | 'green' | 'gray' | 'red' {
   const s = status?.toUpperCase()
-  if (s === 'AUTHORIZED') return 'amber'
+  if (s === 'AUTHORIZED' || s === 'CLAIMED') return 'amber'
   if (s === 'CONSUMED' || s === 'SETTLING') return 'cyan'
   if (s === 'SETTLED') return 'green'
   if (s === 'RELEASED' || s === 'EXPIRED') return 'gray'
@@ -129,6 +141,21 @@ class A2APaymentService {
       console.error('Failed to fetch A2A payment tokens:', err)
       throw err
     }
+  }
+
+  /**
+   * 91-PD: pay or refuse payments that are being collected (the acting agent is their payer). A hundred at a time, as
+   * POST /claims/answer takes them; each has its own result, and one that cannot be answered does not stop the others.
+   */
+  async answerClaims(tokenIds: string[], answer: 'pay' | 'refuse', reason?: ClaimReason, words?: string): Promise<ClaimResult[]> {
+    const out: ClaimResult[] = []
+    for (let i = 0; i < tokenIds.length; i += 100) {
+      const resp = await apiClient.post<{ results: ClaimResult[] }>(`${this.base}/claims/answer`, {
+        token_ids: tokenIds.slice(i, i + 100), answer, ...(reason ? { reason } : {}), ...(words ? { words } : {}),
+      })
+      out.push(...(resp.data?.results || []))
+    }
+    return out
   }
 
   /**

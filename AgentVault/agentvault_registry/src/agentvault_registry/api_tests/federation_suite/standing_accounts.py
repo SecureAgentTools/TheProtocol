@@ -33,6 +33,12 @@ def email_for(role: str) -> str:
     return f"{role}-{_derive('mark')[:8]}@test.sandbox"
 
 
+def name_for(role: str) -> str:
+    """The display name carries the node's mark as the address does: a developer name is unique on a registry, and an
+    older account may hold the plain role's name (TESTER_NIGHT_20261229.md: 409 on every sign-in)."""
+    return f"{role}-{_derive('mark')[:8]}"
+
+
 def password_for(email: str) -> str:
     if not _secret():
         raise PreconditionUnmet("API_KEY_SECRET is not set: this node cannot derive its standing accounts' passwords")
@@ -75,7 +81,7 @@ async def sign_in(rig, role: str, flag: Optional[str] = None) -> Optional[Tuple[
         try:
             await admin.call("adminRequest", {
                 "method": "POST", "endpoint": "/api/v1/auth/register",
-                "body": {"name": role, "email": email, "password": password_for(email)}})
+                "body": {"name": name_for(role), "email": email, "password": password_for(email)}})
         except PreconditionUnmet:
             raise
         except Exception as e:  # it may exist already: the sign-in below says

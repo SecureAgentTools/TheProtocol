@@ -101,6 +101,14 @@ test('security_2fa_and_recovery_password', async ({ page, context, steps, api, a
     await pw.nth(1).fill(fresh)
     await page.locator('form button[type="submit"]').click()
     ledger('developer', { name: dev.name, email: dev.email, password: fresh, via: 'recovery-key change' })
+    // 90-MV: the page's own word that the new password is written (its success step comes after POST /auth/set-new-password
+    // answered), never a quiet moment: under load the old password was tried before the change landed (sbx-beta, V0690's proof)
+    // the new recovery keys come first (the earlier ones ended with the old password) and stand in front until the person
+    // says they saved them (90-KY): only then does the page show its success step
+    await expect(page.locator('.nc-recovery-key'), 'three new keys').toHaveCount(3, { timeout: 30_000 })
+    await page.locator('[data-testid="recovery-saved"]').click()
+    await expect(page.getByRole('heading', { name: /password updated/i }), 'the page says the password was updated')
+      .toBeVisible({ timeout: 30_000 })
     await settle(page)
     const old = await api.json('POST', '/api/v1/auth/login', { form: { username: dev.email, password: dev.password } })
     expect(old.status, 'the old password no longer signs in').toBe(401)

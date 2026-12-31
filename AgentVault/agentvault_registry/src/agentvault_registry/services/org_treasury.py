@@ -255,11 +255,20 @@ class ProcurementCapExceeded(ValueError):
 _DAY_UNCOUNTED_STATUSES = ("cancelled", "expired")
 
 
+# V0691 91-BD: a raise counts in the day it was made: one that is on its way, and one that was added to an order posted before the window
+# (an order of the window holds it in its bounty already)
+_RAISES_OF_DAY = ("(SELECT COALESCE(SUM(r.amount), 0) FROM guild_order_raises r JOIN guild_work_orders w ON w.id = r.order_id "
+                  "WHERE {whose} AND r.created_at > clock_timestamp() - interval '24 hours' AND w.status NOT IN :uncounted "
+                  "AND (r.state = 'sent' OR (r.state = 'counted' AND NOT ({in_the_orders}))))")
+
+
 async def day_committed(db: AsyncSession, poster_did: str) -> Decimal:
     """What the organization's treasury has committed on the Guild in the last 24 hours: the bounties of its orders posted in that window, cancelled and expired
-    ones not counted. ONE definition, read by the post's day check (under its lock) and by the Settings tab's budget line (V0669 T17), so the two cannot differ."""
+    ones not counted, and what was added to older orders in it (91-BD). ONE definition, read by the post's day check (under its lock) and by the Settings
+    tab's budget line (V0669 T17), so the two cannot differ."""
+    raises = _RAISES_OF_DAY.format(whose="w.poster_did = :p", in_the_orders="w.created_at > clock_timestamp() - interval '24 hours'")
     committed = (await db.execute(text(
-        "SELECT COALESCE(SUM(bounty), 0) FROM guild_work_orders WHERE poster_did = :p "
+        f"SELECT COALESCE(SUM(bounty), 0) + {raises} FROM guild_work_orders WHERE poster_did = :p "
         "AND created_at > clock_timestamp() - interval '24 hours' AND status NOT IN :uncounted"
     ).bindparams(bindparam("uncounted", expanding=True)),
         {"p": str(poster_did), "uncounted": list(_DAY_UNCOUNTED_STATUSES)})).scalar()
@@ -270,12 +279,15 @@ async def commissioner_day_committed(db: AsyncSession, poster_did: str, commissi
     """V0677 77-H1: what one commissioner of the organization committed on the Guild in the last 24 hours, the same window and the
     same statuses as `day_committed`: the treasury's orders it posted itself (the `posted` event names it as the actor, the agent
     door's own rule) and those its hands posted under its permits (org_door_permit_uses names it as the commissioner of record)."""
+    mine = ("(EXISTS (SELECT 1 FROM guild_order_events e WHERE e.order_id = {o}.id AND e.event_type = 'posted' AND e.actor_did = :c) "
+            "OR EXISTS (SELECT 1 FROM org_door_permit_uses u WHERE u.order_id = {o}.id AND u.commissioner_did = :c "
+            "AND u.door_right = 'post'))")
+    raises = _RAISES_OF_DAY.format(whose="w.poster_did = :p AND r.commissioner_did = :c",
+                                   in_the_orders=f"w.created_at > clock_timestamp() - interval '24 hours' AND {mine.format(o='w')}")
     committed = (await db.execute(text(
-        "SELECT COALESCE(SUM(o.bounty), 0) FROM guild_work_orders o WHERE o.poster_did = :p "
+        f"SELECT COALESCE(SUM(o.bounty), 0) + {raises} FROM guild_work_orders o WHERE o.poster_did = :p "
         "AND o.created_at > clock_timestamp() - interval '24 hours' AND o.status NOT IN :uncounted "
-        "AND (EXISTS (SELECT 1 FROM guild_order_events e WHERE e.order_id = o.id AND e.event_type = 'posted' AND e.actor_did = :c) "
-        "OR EXISTS (SELECT 1 FROM org_door_permit_uses u WHERE u.order_id = o.id AND u.commissioner_did = :c "
-        "AND u.door_right = 'post'))"
+        f"AND {mine.format(o='o')}"
     ).bindparams(bindparam("uncounted", expanding=True)),
         {"p": str(poster_did), "c": str(commissioner_did), "uncounted": list(_DAY_UNCOUNTED_STATUSES)})).scalar()
     return Decimal(str(committed or 0))
@@ -289,7 +301,8 @@ def _plain(d: Decimal) -> str:
 
 async def _procurement_cap_or_raise(
     db: AsyncSession, org_id: str, developer_id: Optional[int], amount: Decimal, *,
-    agent_did: Optional[str] = None, commissioning_poster: Optional[str] = None, permit=None,
+    agent_did: Optional[str] = None, commissioning_poster: Optional[str] = None, permit=None, per_order: Optional[Decimal] = None,
+    ref: Optional[str] = None,
 ) -> None:
     """§ORGSPEND — THE one choke point for HOW MUCH a member, or one of the organization's agents, may move for the firm.
 
@@ -311,7 +324,13 @@ async def _procurement_cap_or_raise(
        issuer, the commissioner of record): its own limit per order, then its count and amount per day (org_door_permits.day_check,
        under a lock per permit). The caller records the post's use in this same transaction (routers/org_commission.post_org_order).
        Under a permit the compliance pack's hold comes last and may not ask for an approval (pack_rules.hold_payment's `may_ask`):
-       a hand's draw at or above the pack's threshold is refused, never held as its issuer's."""
+       a hand's draw at or above the pack's threshold is refused, never held as its issuer's.
+
+    `per_order` (V0691 91-BD, a raise): what the limits per order and the pack's threshold judge, the order's new total, where `amount`
+    is what is drawn now and counted in the day. None: they judge `amount`.
+
+    `ref` (90-SM): what a held draw is for, where that is not the commissioning poster (a listing's treasury names the receiver), so
+    that the approval the pack's hold asks for releases this receiver only."""
     from agentvault_registry.services.org_policy import procurement_cap, procurement_day_limit, procurement_day_limit_for
 
     row = (await db.execute(text(
@@ -319,21 +338,22 @@ async def _procurement_cap_or_raise(
     ), {"o": str(org_id)})).first()
     settings = row[0] if row and isinstance(row[0], dict) else None
     cap = procurement_cap(settings, developer_id, agent_did=agent_did)
-    if cap is not None and amount > cap:
+    per = amount if per_order is None else per_order
+    if cap is not None and per > cap:
         if agent_did:
             raise ProcurementCapExceeded(
-                f"procurement limit {_plain(cap)} for this agent: this draw is {_plain(amount)}. "
+                f"procurement limit {_plain(cap)} for this agent: this draw is {_plain(per)}. "
                 "An org owner can raise it in Settings (procurement_limit_default, or this agent's DID "
                 "in procurement_limits)."
             )
         raise ProcurementCapExceeded(
-            f"procurement limit {cap} for this member — this draw is {amount}. "
+            f"procurement limit {cap} for this member — this draw is {per}. "
             "An org owner can raise the limit in Settings (procurement_limit_default "
             f"or a procurement_limits override for developer {developer_id})."
         )
-    if permit is not None and permit.max_per_order is not None and amount > permit.max_per_order:
+    if permit is not None and permit.max_per_order is not None and per > permit.max_per_order:
         raise ProcurementCapExceeded(
-            f"this permit's limit per order is {_plain(permit.max_per_order)}: this order is {_plain(amount)}. The organization's "
+            f"this permit's limit per order is {_plain(permit.max_per_order)}: this order is {_plain(per)}. The organization's "
             "agent that issued it can issue another, within its own limit."
         )
     # V0673 73-P2 (his answer 4): the compliance pack's payment threshold binds the treasury's draws too (services/pack_rules.hold_treasury_draw);
@@ -342,8 +362,8 @@ async def _procurement_cap_or_raise(
     import os as _os
     from agentvault_registry.services import pack_rules
     if permit is None:
-        await pack_rules.hold_treasury_draw(db, org_id=str(org_id), developer_id=developer_id, agent_did=agent_did, amount=amount,
-                                            currency=_os.getenv("FRAME_CURRENCY") or None, ref=commissioning_poster)
+        await pack_rules.hold_treasury_draw(db, org_id=str(org_id), developer_id=developer_id, agent_did=agent_did, amount=per,
+                                            currency=_os.getenv("FRAME_CURRENCY") or None, ref=ref or commissioning_poster)
     day = procurement_day_limit(settings) if commissioning_poster else None
     own_day = procurement_day_limit_for(settings, agent_did) if commissioning_poster else None
     if day is not None or own_day is not None:
@@ -372,7 +392,7 @@ async def _procurement_cap_or_raise(
     if permit is not None:
         # last, and never asking: a hand's post at or above the pack's threshold is refused, so no approval is asked as the permit's
         # issuer (the payer the hold names), none is used, and none is asked for an act a limit above refuses anyway
-        await pack_rules.hold_treasury_draw(db, org_id=str(org_id), developer_id=developer_id, agent_did=agent_did, amount=amount,
+        await pack_rules.hold_treasury_draw(db, org_id=str(org_id), developer_id=developer_id, agent_did=agent_did, amount=per,
                                             currency=_os.getenv("FRAME_CURRENCY") or None, ref=commissioning_poster, may_ask=False)
 
 

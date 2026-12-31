@@ -1,7 +1,8 @@
 """V0678 78-AC (Guild gwo_ae6d0d652e9b0c828dc2f3bb): shape contracts for the admin tools the sweep judged by status alone.
 
 78-AG's census of V0677's sweep (sbx-alpha) named 34 admin tools with no contract on their answer's shape; 78-SK made two of
-them never-called. The other 32 (AC_TOOLS, written out here so the table cannot shrink unseen) each get a contract:
+them never-called. The other 32 (31 since 90-TL: cloudOperatorSelfRestart left the list; AC_TOOLS, written out here so
+the table cannot shrink unseen) each get a contract:
   - the TABLE: each has its contract (ADMIN_SHAPES), naming exactly one of: the answer's keys, its items' keys, or why it has
     no stable shape (RED before: none had any);
   - the SOURCE: each shape is the code's own. The tool's helper call is followed to the route it really reaches in the app
@@ -33,7 +34,7 @@ from agentvault_registry.api_tests.contracts.mcp_contracts import (  # noqa: E40
     ADMIN_SHAPES, MCP_CONTRACTS, SHAPE_HELD_IN_LIFECYCLES, McpFixtureBag, get_contract)
 
 AC_TOOLS = [
-    "cloudOperatorSelfRestart", "federationDriftScan", "generateInviteCodes", "generateTutorialProof", "getAdminBroadcasts",
+    "federationDriftScan", "generateInviteCodes", "generateTutorialProof", "getAdminBroadcasts",
     "getAdminDeveloperActivity", "getAdminFiatFlares", "getAdminSimulationAgents", "getAllFederationPeersAdmin",
     "getCanaryIronhandSvids", "getCanaryResults", "getCombinedHealth", "getDockerStats", "getEventStoreCrossFramePeers",
     "getEventStoreFederationOperators", "getFramesSpireStatus", "getSlashOrder", "issueFrameBSimulation",
@@ -44,7 +45,6 @@ AC_TOOLS = [
 # where each answer's shape is read: the route's endpoint the tool reaches, and how. "returns" and "items" may name another
 # function the endpoint delegates to (module path under agentvault_registry).
 SOURCES = {
-    "cloudOperatorSelfRestart": ("routers.cloud_operators.cloud_operator_self_restart", "returns", None),
     "federationDriftScan": ("routers.federation_admission.trigger_drift_scan", "returns", None),
     "generateInviteCodes": ("routers.admin_invite_codes.generate_codes", "model", None),
     "generateTutorialProof": ("routers.admin_tutorial.generate_zkp_proof", "returns", None),
@@ -85,7 +85,7 @@ def _name(t):
 
 
 def test_every_tool_has_its_shape_contract_naming_exactly_one_kind():
-    assert sorted(SOURCES) == sorted(AC_TOOLS) and len(AC_TOOLS) == 32
+    assert sorted(SOURCES) == sorted(AC_TOOLS) and len(AC_TOOLS) == 31   # 90-TL: cloudOperatorSelfRestart left the list
     for t in AC_TOOLS:
         c = MCP_CONTRACTS.get(_name(t))
         assert c is not None, f"{t}: no contract"

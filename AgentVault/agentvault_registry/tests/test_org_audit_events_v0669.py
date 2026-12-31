@@ -121,11 +121,28 @@ def test_the_event_types_the_router_writes_are_exactly_the_rows_of_migration_023
     mod2 = importlib.util.module_from_spec(spec2)
     spec2.loader.exec_module(mod2)
     assert "OrganizationWorkOrderRoomNamed" in mod2.EMISSION_POLICY_ROWS
+    # V0691 91-CH: changes asked and more time on an organization's order, their rows in migration 0349
+    spec3 = importlib.util.spec_from_file_location("m0349", ROOT / "alembic" / "versions" / "0349_work_steps.py")
+    mod3 = importlib.util.module_from_spec(spec3)
+    spec3.loader.exec_module(mod3)
     # V0670 70-C2: the two per-entry procurement limit routes write the settings PUT's own type (the same act: a settings
     # change; the event's `keys` and `entry` name the entry), so that one type is written by three routes, every other by one
     again = ["OrganizationSettingsChanged"] * 2
-    assert sorted(types) == sorted(list(mod._NEW_TYPES) + ["OrganizationWorkOrderRoomNamed"] + again)
-    assert len(set(types)) == 24 and types.count("OrganizationSettingsChanged") == 3
+    # V0691 91-BD: raise, extend, and the answer to a question (given and taken back) on an organization's open order, their rows
+    # in migration 0352
+    spec4 = importlib.util.spec_from_file_location("m0352", ROOT / "alembic" / "versions" / "0352_bid_change.py")
+    mod4 = importlib.util.module_from_spec(spec4)
+    spec4.loader.exec_module(mod4)
+    # V0691 91-CH2: let go and a proposal on an organization's order, their rows in migration 0350; declining and taking back write one type
+    spec5 = importlib.util.spec_from_file_location("m0350", ROOT / "alembic" / "versions" / "0350_work_ways.py")
+    mod5 = importlib.util.module_from_spec(spec5)
+    spec5.loader.exec_module(mod5)
+    # pay after all is an accept and writes the accept's type
+    again += ["OrganizationWorkOrderProposalEnded", "OrganizationWorkOrderVerified"]
+    assert sorted(types) == sorted(list(mod._NEW_TYPES) + ["OrganizationWorkOrderRoomNamed"] + list(mod3.EMISSION_POLICY_ROWS)
+                                   + list(mod5.EMISSION_POLICY_ROWS)
+                                   + [t for t in mod4.EMISSION_POLICY_ROWS if t.startswith("Organization")] + again)
+    assert len(set(types)) == 34 and types.count("OrganizationSettingsChanged") == 3
     assert mod.revision == "0239_org_audit_events" and mod.down_revision == "0238_distribution_releases" and len(mod.revision) <= 32
 
 

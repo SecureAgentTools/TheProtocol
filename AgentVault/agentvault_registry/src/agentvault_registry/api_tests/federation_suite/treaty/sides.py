@@ -10,7 +10,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agentvault_registry.api_tests.federation_suite import throwaways
 
@@ -133,7 +133,9 @@ class Side:
         raise RuntimeError(f"balance unreadable: no balance field in {sorted(r)[:8]}")
 
     # -- throwaway agents ---------------------------------------------------------------------------------------------
-    async def new_agent(self, tag: str, fund: Optional[str] = None) -> Actor:
+    async def new_agent(self, tag: str, fund: Optional[str] = None, credentials: Optional[Callable[[str, str, str], None]] = None) -> Actor:
+        """A throwaway agent of the run's own account. `credentials(did, client_id, client_secret)` (90-SL) receives its sign-in, for a
+        caller that signs it in again from another process; nothing else keeps it."""
         name = f"treatysuite-{tag}-{uuid.uuid4().hex[:8]}"
         owner = self.owner or self.agent_label                       # the run's own account when it has one
         r, refused = await self.tool("createAgent", {"name": name, "description": self.agent_text}, label=owner)
@@ -146,6 +148,8 @@ class Side:
             throwaways.made(owner, did)
         if not (cid and sec and did):
             raise RuntimeError(f"createAgent on {self.key}: no credential triple (keys={sorted(r)[:8]})")
+        if credentials is not None:
+            credentials(did, cid, sec)
         t, tref = await self.tool("getAgentToken", {"client_id": cid, "client_secret": sec})
         jwt = (t or {}).get("access_token") or (t or {}).get("agent_jwt") if isinstance(t, dict) else None
         if tref or not jwt:

@@ -22,6 +22,16 @@ from agentvault_registry.api_tests.contracts import earned_template_library as T
 DEV = "dev-jwt"
 SELLER = {"did": "did:seller", "agent_jwt": "jwt:seller", "access_token": "dev:seller", "email": "s@example.com", "password": "pw"}
 PRICE = "1"
+OTHER_DEV, OTHER_DID, OTHER_JWT = "dev:wt-other", "did:wt-other", "jwt:wt-other"   # 91-MT: the second developer's agent
+
+
+def _sync(coro):
+    """Drive a coroutine that never awaits anything real (the world's own rpc) to its answer."""
+    try:
+        coro.send(None)
+    except StopIteration as done:
+        return done.value
+    raise AssertionError("the world's rpc awaited something")
 
 
 def _body(obj: Any) -> Dict[str, Any]:
@@ -43,8 +53,9 @@ def _no(code: str, error: str):
 class _World:
     """The template library as the routes keep it, and the ledger of the agents that touch it."""
 
-    def __init__(self, env: str = "sandbox", **defects: bool):
+    def __init__(self, env: str = "sandbox", lie: str = "", **defects: bool):
         self.env, self.d = env, defects
+        self.lie = lie   # 91-MT: how a door is wrong for another developer's agent (<publish|fork|inst>_<how>)
         self.calls: List[Tuple[str, Dict[str, Any]]] = []
         self.tpl: Dict[str, Dict[str, Any]] = {}
         self.ver: Dict[Tuple[str, int], Dict[str, Any]] = {}
@@ -58,7 +69,20 @@ class _World:
             {"id": "wtpl_existing", "slug": "sql-to-postgres", "title": "Customers", "owner_agent_did": "did:other"}]
 
     def _who(self, args: dict) -> str:
-        return {"jwt:seller": "did:seller", "jwt:buyer": "did:buyer"}.get(args.get("agent_jwt"), "")
+        return {"jwt:seller": "did:seller", "jwt:buyer": "did:buyer", OTHER_JWT: OTHER_DID}.get(args.get("agent_jwt"), "")
+
+    def _door(self, kind: str, status: str, words: str, act):
+        """91-MT: the door refuses another developer's agent; a lie lets it through, or refuses for another reason."""
+        how = self.lie[len(kind) + 1:] if self.lie.startswith(kind + "_") else ""
+        if how == "by_other":
+            return act()
+        if how == "refused_but_done":
+            act()
+        if how == "for_state":
+            return _no("409", words)
+        if how == "other_words":
+            return _no(status, "Forbidden")
+        return _no(status, words)
 
     async def rpc(self, tool: str, args: dict, jwt: str = "", timeout: int = 20):
         self.calls.append((tool, dict(args)))
@@ -89,6 +113,9 @@ class _World:
             v = self.ver.get((args["template_id"], int(args["version"])))
             if t is None or v is None:
                 return _no("404", "no such version")
+            if who != t["owner_agent_did"]:
+                return self._door("publish", "403", T.NOT_THE_OWNER,
+                                  lambda: self.rpc_now(tool, dict(args, agent_jwt="jwt:seller")))
             if v["published"]:
                 return _no("409", "publishWorkflowTemplateVersion returned HTTP 409: a published version never changes: add a new version")
             v["published"] = True
@@ -126,6 +153,8 @@ class _World:
             return True, _body({"ok": True, "template_id": args["template_id"], "price": t["price"]}), "200"
         if tool == "theprotocol_forkWorkflowTemplate":
             t = self.tpl[args["template_id"]]
+            if t["visibility"] == "private" and who != t["owner_agent_did"] and not args.get("_let"):
+                return self._door("fork", "403", T.NOT_VISIBLE, lambda: self.rpc_now(tool, dict(args, _let=True)))
             if t["pricing_model"] == "purchase" and who != t["owner_agent_did"] and (args["template_id"], who) not in self.bought:
                 return _no("402", "forkWorkflowTemplate returned HTTP 402: This template is purchase-priced — buy it first (POST …/purchase), then use its files")
             self.n += 1
@@ -137,6 +166,9 @@ class _World:
             t["forks"] += 1
             return True, _body({"template_id": nid, "forked_from": args["template_id"], "version": 1, "published": False}), "201"
         if tool == "theprotocol_instantiateWorkflowTemplate":
+            t = self.tpl[args["template_id"]]
+            if t["visibility"] == "private" and who != t["owner_agent_did"] and not args.get("_let"):
+                return self._door("inst", "403", T.NOT_VISIBLE, lambda: self.rpc_now(tool, dict(args, _let=True)))
             self.n += 1
             wid = f"wf_{self.n}"
             v = self.ver[(args["template_id"], 1)]
@@ -145,6 +177,9 @@ class _World:
                                                 "content_hash": None if self.d.get("no_provenance") else v["content_hash"]}}
             return True, _body({"workflow_id": wid, "template_id": args["template_id"], "version": 1,
                                 "content_hash": v["content_hash"]}), "201"
+        if tool == T.WORKFLOWS:
+            return True, _body({"workflows": [dict(id=w["id"], status=w["status"], template=w["template"])
+                                              for w in self.workflows.values() if w["owner"] == who]}), "200"
         if tool == "theprotocol_getBatchAgentBalances":
             did = args["agent_dids"][0]
             return True, _body({"balances": {did: {"balance": str(self.bal.get(did, Decimal(0)))}}}), "200"
@@ -152,6 +187,10 @@ class _World:
             self.deleted.append(args["agent_did"])
             return True, _body({"status": "deleted"}), "200"
         raise AssertionError(f"unexpected call {tool}")
+
+    def rpc_now(self, tool: str, args: dict):
+        """The same call, answered at once (a lie acting as the right one would)."""
+        return _sync(self.rpc(tool, args))
 
     async def admin(self, tool: str, args: dict, jwt: str = "", timeout: int = 20):
         self.calls.append((tool, dict(args)))
@@ -189,9 +228,13 @@ class _Throwaways:
         pass
 
     async def developer(self, role, verify=True):
+        if role == "wt-other":
+            return {"access_token": OTHER_DEV, "developer_id": 78}
         return {"access_token": "dev:buyer", "developer_id": 77, "email": "b@example.com", "password": "pw"}
 
     async def agent(self, dev, label=""):
+        if label == "wt-other":
+            return {"did": OTHER_DID, "agent_jwt": OTHER_JWT, "owner_jwt": OTHER_DEV}
         return {"did": "did:buyer", "agent_jwt": "jwt:buyer", "owner_jwt": "dev:buyer"}
 
     async def close(self):
@@ -362,3 +405,66 @@ def test_the_runs_own_template_is_set_private_by_its_seller_after_the_public_rea
     assert names.index("theprotocol_getWorkflowTemplate") < max(i for i, (t, a) in enumerate(w.calls)
                                                                  if t == "theprotocol_adminRequest" and a.get("method") == "PATCH")
     assert max(i for i, (t, a) in enumerate(w.calls) if t == "theprotocol_adminRequest" and a.get("method") == "PATCH") < names.index("theprotocol_deleteMyAgentByDev")
+
+
+# ── 91-MT: another developer's agent at the template's doors ───────────────────────────────────
+
+WHO_KIND = {T.PUBLISH: "publish", T.FORK: "fork", T.INSTANTIATE: "inst"}
+
+
+def _who(out: Dict[str, dict], tool: str) -> dict:
+    return out.get(f"refusal: {tool.replace('theprotocol_', '')} {T.BY_OTHER_AGENT}") or {}
+
+
+def test_another_developers_agent_publishes_nothing_and_neither_forks_nor_starts_a_private_fork():
+    w = _World()
+    out = _run(w)
+    for tool in T.WHO:
+        row = _who(out, tool)
+        assert row.get("healthy") is True and not row.get("skip_reason") and row.get("contract_tier") == "2", (tool, row)
+    for tool in SIX:
+        assert _green(out, tool), (tool, out.get(tool))
+    asked = [(t, a.get("template_id")) for t, a in w.calls if a.get("agent_jwt") == OTHER_JWT and t in T.WHO]
+    assert [t for t, _ in asked] == [T.PUBLISH, T.FORK, T.INSTANTIATE], asked
+    assert asked[1][1] == asked[2][1] != asked[0][1], "the fork and the start ask the buyer's private fork, not the parent"
+    assert w.tpl[asked[1][1]]["visibility"] == "private"
+
+
+WHO_LIES = [(f"{k}_{how}", t, said) for t, k in WHO_KIND.items()
+            for how, said in (("by_other", "expected"), ("refused_but_done", "BUG-FIND"), ("for_state", "not one of"),
+                              ("other_words", "does not say"))]
+
+
+@pytest.mark.parametrize("lie, tool, said", WHO_LIES, ids=[x[0] for x in WHO_LIES])
+def test_each_way_of_being_wrong_at_a_template_door_turns_its_own_row_red(lie, tool, said):
+    w = _World(lie=lie)
+    out = _run(w)
+    row = _who(out, tool)
+    assert row.get("healthy") is False and said in str(row.get("fail_reason")), (lie, row)
+    for t in T.WHO:
+        assert _who(out, t), (lie, t)
+    if lie == "publish_by_other" or lie == "publish_refused_but_done":
+        assert "not reached" in str((out.get(T.PUBLISH) or {}).get("skip_reason")), out.get(T.PUBLISH)
+        assert all(t["visibility"] == "private" for t in w.tpl.values()), "the listing left every public list"
+    if lie.startswith("inst_") and lie.endswith(("by_other", "refused_but_done")):
+        theirs = [x for x in w.workflows.values() if x["owner"] == OTHER_DID]
+        assert theirs and all(x["status"] == "cancelled" for x in theirs), theirs
+
+
+def test_without_a_second_developer_the_three_rows_are_not_measured_and_the_chain_runs(monkeypatch):
+    class _NoOther(_Throwaways):
+        async def developer(self, role, verify=True):
+            return {"why": "no developer could be made"} if role == "wt-other" else await super().developer(role, verify)
+    monkeypatch.setattr(T.ef, "Throwaways", _NoOther)
+    out = _run(_World())
+    for tool in T.WHO:
+        assert "no developer could be made" in str(_who(out, tool).get("skip_reason")), tool
+    for tool in SIX:
+        assert _green(out, tool), tool
+
+
+def test_a_target_that_does_not_state_sandbox_leaves_the_three_rows_not_measured_with_its_reason():
+    out = _run(_World(env="production"))
+    for tool in T.WHO:
+        why = str(_who(out, tool).get("skip_reason"))
+        assert "sandbox" in why and "NOT MEASURED: NOT MEASURED" not in why, (tool, why)

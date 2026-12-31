@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { otherParty } from '@/utils/ledgerDirection'
 import { txTypeLabel } from '@/services/txTypeLabel'
 import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
@@ -25,6 +26,8 @@ import { useCurrency } from '@/composables/useCurrency'
 import { useLogger } from '@/composables/useLogger'
 import { useAlive } from '@/composables/useAlive'
 import { tegApi, type TEGTransaction } from '@/services/api/teg'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
+import { SendKey, failedAnswer, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
 import { fxService, type FxQuote, type FxRate } from '@/services/api/fx'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import '@/components/staking/tp-staking.css'
@@ -184,6 +187,15 @@ async function loadRate() {
   finally { rateLoading.value = false }
 }
 
+/** The other side of a recent row, never the agent itself (utils/ledgerDirection). */
+function recentParty(tx: TEGTransaction): string {
+  const other = otherParty(tx, fromDid.value || '')
+  if (other.kind === 'id') return shortDid(other.id)
+  if (other.kind === 'elsewhere') return t('statement.fromElsewhere')
+  if (other.kind === 'returned') return t('statement.cameBack')
+  return other.kind === 'system' ? 'system' : ''      // a row that moved nothing has no other side
+}
+
 async function loadRecent() {
   if (!fromHasCreds.value) { recent.value = []; recentFailed.value = false; return }
   const who = fromDid.value
@@ -251,16 +263,20 @@ function pickRecipient(did: string) { recipient.value = did }
 function openConfirm() { if (canSend.value) step.value = 'confirm' }
 function backToForm() { step.value = 'form' }
 
+// V0691 cut3 point 7: one key per request (sender, recipient, amount, memo), kept until the registry has answered
+const sendKey = new SendKey(newIdempotencyKey, 'desk')
 async function doSend() {
   if (!canSend.value) return
   sending.value = true
   try {
+    const opts = { idempotencyKey: sendKey.for(`${fromDid.value}|${recipientTrim.value}|${amount.value}|${message.value || ''}`) }
     if (transferKind.value === 'local') {
       const r = await tegApi.transfer({
         receiver_agent_id: recipientTrim.value,
         amount: String(amount.value),
         message: message.value || undefined,
-      })
+      }, opts)
+      sendKey.answered()
       resultOk.value = (r.status ?? 'completed') !== 'failed'
       result.value = { transfer_id: r.transaction_id, status: r.status || 'completed', amount: String(amount.value), kind: 'local' }
     } else {
@@ -268,7 +284,16 @@ async function doSend() {
         receiver_did: recipientTrim.value,
         amount: String(amount.value),
         message: message.value || undefined,
-      })
+      }, opts)
+      const failed = failedAnswer(r)
+      if (failed?.outcome === 'unknown') {
+        sendKey.failed('unknown')
+        uiStore.showError(t('keptKey.title', 'Outcome not known'), [t('keptKey.unknown', 'Not known yet. Do not do it again another way. Pressing the button again asks once more with the same request, which never pays twice.'), failed.said].filter(Boolean).join(' '))
+        step.value = 'form'
+        loadRecent()
+        return
+      }
+      sendKey.answered()
       resultOk.value = r.status === 'completed'
       result.value = { ...r, kind: transferKind.value }
     }
@@ -280,8 +305,14 @@ async function doSend() {
     }
     loadRecent()
   } catch (e: any) {
-    const msg = e?.response?.data?.detail || e?.response?.data?.title || e?.message || 'Transfer failed'
-    uiStore.showError('Transfer failed', String(msg))
+    if (sendKey.failed(failedSendOutcome(e)) === 'unknown') {
+      // the units may have moved: the key stays, so sending it again cannot pay twice
+      uiStore.showError(t('keptKey.title', 'Outcome not known'), unknownOutcomeText(t('keptKey.unknown', 'Not known yet. Do not do it again another way. Pressing the button again asks once more with the same request, which never pays twice.'), e))
+      loadRecent()
+    } else {
+      const msg = e?.response?.data?.detail || e?.response?.data?.title || e?.message || 'Transfer failed'
+      uiStore.showError('Transfer failed', String(msg))
+    }
     step.value = 'form'
   } finally {
     sending.value = false
@@ -521,7 +552,7 @@ onUnmounted(() => {
           <tbody>
             <tr v-for="tx in recent" :key="tx.transaction_id">
               <td><span class="fd-tx-type">{{ txTypeLabel(tx.transaction_type) }}</span></td>
-              <td class="fd-mono">{{ shortDid(tx.receiver_agent_id || tx.sender_agent_id || '') }}</td>
+              <td class="fd-mono">{{ recentParty(tx) }}</td>
               <td class="ta-r fd-mono fd-nowrap">{{ fmt(tx.amount) }}</td>
               <td><span class="sk-badge" :class="{ 'sk-badge--distributed': tx.status==='completed', 'sk-badge--pending': tx.status==='pending', 'sk-badge--failed': tx.status==='failed' }">{{ tx.status }}</span></td>
               <td class="ta-r fd-muted fd-nowrap">{{ tx.timestamp ? new Date(tx.timestamp).toLocaleString(appLocale()) : '' }}</td>

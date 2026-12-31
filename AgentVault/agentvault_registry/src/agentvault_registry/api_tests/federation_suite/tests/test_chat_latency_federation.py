@@ -260,6 +260,7 @@ async def _warm_up(rig, A: str, B: str, n: Dict[str, str], w: Dict[str, str], ho
     severity="critical",
     requires=_REQUIRES,
     tags=["chat", "ourchat", "latency", "cross_frame", "guardrail"],
+    alone=True,           # TESTER_NIGHT_20261229.md: eleven lines of other chat rows in its first burst's seconds made it slow
 )
 async def test_chat_latency(rig: FederationTestRig) -> AssertionResult:
     """Cross-frame chat arrives within the limits under simulated traffic (the module docstring has the numbers)."""

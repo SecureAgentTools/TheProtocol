@@ -302,7 +302,7 @@ async def test_an_award_asks_the_posters_policy_about_the_winner(gate, monkeypat
 
     async def _award():
         async with maker() as s:
-            await guild._award_bid("o-1", types.SimpleNamespace(bid_id="bid-1"), types.SimpleNamespace(did=BUYER), _Db(s),
+            await guild._award_bid("o-1", types.SimpleNamespace(bid_id="bid-1", bid_version=1), types.SimpleNamespace(did=BUYER), _Db(s),
                                    actor_did=None, room=_Room())
 
     await _policy(maker, counterparty_mode="allowlist", counterparty_allow=[AUTHOR])

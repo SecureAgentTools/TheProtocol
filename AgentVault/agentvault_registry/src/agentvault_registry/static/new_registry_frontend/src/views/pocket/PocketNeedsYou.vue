@@ -1,7 +1,7 @@
 <!--
-  POCKET · Needs you (V0685 85-PM, design section 5). The ONE place for everything waiting on the person: To decide (the command queue:
-  approvals in rooms, confirmations, contracts, votes, bids, disputes), Notices (notifications and announcements) and History (what
-  was delivered, held back or failed). It replaces the header's clipboard and bell.
+  POCKET · Needs you (V0685 85-PM, design section 5). The ONE place for everything waiting on the person: To decide (91-IN: the one
+  list, components/waiting/WaitingList), Notices (notifications and announcements) and History (what was delivered, held back or
+  failed). It replaces the header's clipboard and bell.
 
   The badge on its tab counts what waits on a DECISION; an unread notice is a dot. The Emergency freeze sits at the foot of To decide,
   set apart: it opens the confirmation that already guards it (Approvals), never freezes on a tap.
@@ -20,8 +20,7 @@
     </div>
 
     <section v-if="view === 'decide'" class="ny-view" data-testid="ny-decide">
-      <BridgeAttention :show="true" :inline="true" :unread-door="true" :decisions-only="true" :console-doors="true"
-                       @count="onCount" @open-work="onWork" @open-lane="onLane" />
+      <WaitingList :in-pocket="true" />
       <!-- sign-ins, spends and permits: their own page keeps its lists until they move here -->
       <router-link to="/pocket/approvals" class="ny-row" data-testid="ny-approvals-door">
         <Icon name="mdi:shield-key" />
@@ -45,14 +44,18 @@
     <section v-else class="ny-view" data-testid="ny-history">
       <PocketNotificationLog :embedded="true" />
     </section>
+
+    <SpendSheet v-if="spendId" :id="spendId" @close="closeSpend" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, inject, ref, type Ref } from 'vue'
+import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
-import BridgeAttention from '@/components/bridge/BridgeAttention.vue'
+import WaitingList from '@/components/waiting/WaitingList.vue'
+import SpendSheet from '@/components/waiting/SpendSheet.vue'
+import { useWaitingStore } from '@/stores/waiting'
 import PocketAlerts from './PocketAlerts.vue'
 import PocketNotificationLog from './PocketNotificationLog.vue'
 import { useNotificationStore } from '@/stores/notifications'
@@ -74,14 +77,17 @@ const view = computed<ViewId>(() => {
   return v === 'notices' || v === 'history' ? v : 'decide'
 })
 function go(v: ViewId) { router.replace({ path: '/pocket/needs-you', query: v === 'decide' ? {} : { view: v } }).catch(() => {}) }
+// 91-IN A7: one spend request, named by a row of the list or by the push, in a sheet over the page
+const spendId = computed(() => String(route.query.spend || ''))
+function closeSpend() {
+  const q = { ...route.query }
+  delete q.spend
+  router.replace({ path: '/pocket/needs-you', query: q }).catch(() => {})
+}
 
-// the shell's tab badge: this page's copy of the queue reports while it is open (the shell's own is not mounted then)
-const shellCount = inject<Ref<number | null> | null>('pocketAttnCount', null)
-const shell = inject<{ openWork: (tab?: 'contracts' | 'guild' | 'disputes', id?: string) => void; openLane: (lane: string, ref?: string) => void } | null>('pocketShellDoors', null)
-const count = ref<number | null>(null)
-function onCount(n: number | null) { count.value = n; if (shellCount) shellCount.value = n }
-function onWork(tab?: 'contracts' | 'guild' | 'disputes') { shell?.openWork(tab) }
-function onLane(lane: string, ref?: string) { shell?.openLane(lane, ref) }
+// the number beside "To decide" is the list's own, as the tab bar's is
+const waiting = useWaitingStore()
+const count = computed(() => waiting.number)
 
 const unread = computed(() => Number((notif as any).unreadCount || 0) > 0)
 </script>

@@ -164,7 +164,7 @@ async def lifecycle_chat_room_roles(rpc: Any, parse: Any, bag: Any, outcomes: Di
             return _nm(outcomes, f"no developer and agent of the run's own: {d.get('why') or a.get('why')}", tools)
         djwt, ajwt = d["access_token"], a["agent_jwt"]
         st, room = await _rest(bag, parse, "POST", "/api/v1/chat/rooms",
-                               {"title": f"mcp-earn room roles {secrets.token_hex(4)}", "join_rule": "invited"},
+                               {"title": f"mcp-fixture room roles {secrets.token_hex(4)}", "join_rule": "invited"},
                                as_jwt=djwt)
         conv = str(_d(room).get("conversation_id") or "")
         if not conv:
@@ -207,14 +207,14 @@ async def lifecycle_agent_presence(rpc: Any, parse: Any, bag: Any, outcomes: Dic
         if d.get("why") or a.get("why"):
             return _nm(outcomes, f"no developer and agent of the run's own: {d.get('why') or a.get('why')}", tools)
         djwt, ajwt = d["access_token"], a["agent_jwt"]
-        text = f"mcp-earn presence {secrets.token_hex(6)}"
+        text = f"mcp-fixture presence {secrets.token_hex(6)}"
         ok, got = await step(rpc, parse, STATUS, "2", {"text": text, "ttl_seconds": STATUS_TTL}, ajwt, outcomes)
         if ok:
             st, own = await _rest(bag, parse, "GET", "/api/v1/agents/me/status", as_jwt=ajwt)
             _check(outcomes, STATUS, status_problem(own, a["did"], text) if st == 200
                    else f"the agent's own status route answered HTTP {st} after the line was set")
         ok_o, org, code = await rpc("theprotocol_createOrganization", {
-            "name": f"mcp-earn-presence-{secrets.token_hex(4)}",
+            "name": f"mcp-fixture-presence-{secrets.token_hex(4)}",
             "description": "The MCP tester's organization: deleted after its run."}, jwt=djwt, timeout=60)
         made = _d(parse(org)) if ok_o else {}
         org_id = str(made.get("id") or "")

@@ -54,6 +54,7 @@ from agentvault_registry.api_tests.contracts.earned_ad_compared_money import _fu
 from agentvault_registry.api_tests.contracts.earned_ad_writes_own import _Run
 from agentvault_registry.api_tests.contracts.earned_agent_public import _db_one, _rest, sandbox_stated
 from agentvault_registry.api_tests.contracts.earned_fixtures import Throwaways, lc, said, unmeasured
+from agentvault_registry.api_tests.contracts.mcp_switches import GUILD_ACCEPTANCE_OFF
 from agentvault_registry.api_tests.fixture_tags import MCP_LIFECYCLE as _FIXTURE_TAGS   # V0681 80-FT: the board leaves the run's orders out
 
 TIER = "v0690"
@@ -61,6 +62,7 @@ RIGHT, REFUSAL, WHO = "the right call", "the refusal", "who may not"
 PARTS = (RIGHT, REFUSAL, WHO)
 INBOX, TEST, KEY = "getChatInbox", "guildPostOrder test", "guildPostOrder key"
 BOARD, FILES, PICTURE = "getGuildNetworkOrder", "listChatRoomFiles", "supportReplyTicket picture"
+BOARD_TRIED = 5                 # tasks of the network board read in the search for one with a text
 OPEN, PUSH = "adminListOpenTransfers", "pushLoginDirect"
 TEMPLATE = "guild from-template award"
 SUBJECTS = (INBOX, TEST, KEY, TEMPLATE, BOARD, FILES, PICTURE, OPEN, PUSH)
@@ -72,6 +74,9 @@ NO_TOOL = (PICTURE, PUSH)                        # routes with no tool by design
 ROUTES_CHANGED = (TEMPLATE,)                     # a route V0690 changes that no tool serves (90-GP: the template's door)
 
 FUND = Decimal("6")
+# 90-MV: what getMyBalance answers for the units an agent may spend (mcp/tools_agent.py get_my_balance); the batch read a
+# field the tool never sends, so every balance read as unread
+BALANCE_FIELD = "liquid_balance"
 BOUNTY = Decimal("1")
 ROOM_MAX = 36
 FILES_MAX = 100
@@ -86,7 +91,9 @@ WORK_TYPE = "data-file-schema"
 WORK_TYPE_TERMS = {"description": "the MCP tester's own records, never delivered", "format": "json"}
 WORK_TYPE_TEST = {"params": {"schema": {"type": "array"}}}
 NEEDS_NAME = "award_to_intended needs intended_worker_did"
-TEMPLATE_CLOSED = ("work_type_not_open", "switched_off")
+TEMPLATE_CLOSED = ("work_type_not_open", "switched_off", "switched off")
+# 90-MV: the door answers "agreed tests are switched off on this registry (GUILD_ACCEPTANCE_MODE)" (services/work_types.SWITCHED_OFF)
+TESTS_OFF = ("switched_off", "agreed tests are switched off")
 AGENTS_ONLY = "this section is an agent's"
 ONLY_PICTURES = "a support thread takes pictures only"
 NEEDS_WORDS = "a reply needs words or a picture"
@@ -133,8 +140,10 @@ def multipart(filename: str, mime: str, data: bytes) -> Tuple[bytes, str]:
 class Batch:
     """The run, its accounts and its rows."""
 
-    def __init__(self, run: _Run, owner: dict, a: dict, b: dict, stranger_dev: dict, stranger: dict):
+    def __init__(self, run: _Run, owner: dict, a: dict, b: dict, stranger_dev: dict, stranger: dict,
+                 config: Optional[Dict[str, Any]] = None):
         self.run, self.owner, self.a, self.b = run, owner, a, b
+        self.config = config if isinstance(config, dict) else {}
         self.stranger_dev, self.stranger = stranger_dev, stranger
         self.outcomes = run.outcomes
 
@@ -191,7 +200,23 @@ class Batch:
 
     async def balance(self, who: dict) -> Optional[Decimal]:
         ok, answer = await self.run.call("getMyBalance", {"agent_jwt": who["agent_jwt"]})
-        return _dec(answer.get("balance") if ok else None)
+        return _dec(answer.get(BALANCE_FIELD) if ok else None)
+
+    def tests_off(self) -> Optional[str]:
+        """Why a post with an agreed test cannot be judged here, or None: the registry states its guild_acceptance_mode and it is
+        not off (90-MV: a registry with the mode off refuses every such post, rightly; that is the switch's row, not this one)."""
+        mode = self.config.get("guild_acceptance_mode")
+        if mode is None:
+            return ("the target's registry-config states no guild_acceptance_mode, so whether agreed tests are on is not guessed "
+                    f"({GUILD_ACCEPTANCE_OFF.key})")
+        if str(mode) == "off":
+            return f"agreed tests are switched off here: the registry-config's {GUILD_ACCEPTANCE_OFF.key} reads off"
+        return None
+
+
+def unread(before: Optional[Decimal], after: Optional[Decimal]) -> str:
+    """90-MV: a balance that could not be read is no move of units; the row is not measured, with what was read."""
+    return f"the agent's balance could not be read before and after the call ({before} -> {after})"
 
 
 def _refused(st: int) -> bool:
@@ -201,7 +226,7 @@ def _refused(st: int) -> bool:
 
 async def _ask(bt: "Batch", tool: str, args: Dict[str, Any], jwt: str = "") -> Tuple[bool, Any, int]:
     """(took, the answer, the HTTP status) of one tool call, the status as the tool carried it (0: none)."""
-    ok, raw, code = await bt.run.rpc(f"theprotocol_{tool}", args, jwt=jwt, timeout=40)
+    ok, raw, code = await bt.run.rpc(f"theprotocol_{tool}", args, jwt=jwt or bt.run.jwt, timeout=40)
     answer = bt.run.parse(raw) if ok and isinstance(raw, dict) else raw
     took = bool(ok) and isinstance(answer, dict) and not (answer.get("error") or answer.get("upstream_error"))
     return took, answer, (200 if took else (int(code) if str(code).isdigit() else 0))
@@ -323,12 +348,16 @@ async def _cancel(bt: Batch, who: dict, oid: str) -> bool:
 async def _test_rows(bt: Batch) -> None:
     run, a = bt.run, bt.a
     t0 = time.time()
-    b0 = await bt.balance(a)
-    took, made, code = await _ask(bt, "guildPostOrder", _order_args(bt, a, f"MCP tester v0690 test {run.tag}",
-                                                                      test=hash_test(run.tag)))
+    off = bt.tests_off()
+    if off:
+        took, made, code = False, {}, 0
+    else:
+        b0 = await bt.balance(a)
+        took, made, code = await _ask(bt, "guildPostOrder", _order_args(bt, a, f"MCP tester v0690 test {run.tag}",
+                                                                          test=hash_test(run.tag)))
     oid = str(made.get("order_id") or "") if took else ""
-    if not took and "switched_off" in _text(made):
-        why = f"tests at a post are switched off here (GUILD_ACCEPTANCE_MODE): {said(made)}"
+    if off or (not took and any(w in _text(made) for w in TESTS_OFF)):
+        why = off or f"tests at a post are switched off here (GUILD_ACCEPTANCE_MODE): {said(made)}"
         bt.unmeasured(TEST, RIGHT, why)
         bt.unmeasured(TEST, REFUSAL, why)
     elif not oid:
@@ -346,9 +375,12 @@ async def _test_rows(bt: Batch) -> None:
                 fail = f"the post answered test {said(made.get('test'))}, not its kind hash_match"
             elif not isinstance(shown, dict) or shown.get("kind") != "hash_match":
                 fail = f"the order read shows test {said(shown)}, not the one posted"
-            elif b0 is None or b1 is None or b0 - b1 != BOUNTY:
+            elif b0 is not None and b1 is not None and b0 - b1 != BOUNTY:
                 fail = f"the poster's balance went {b0} -> {b1}, not down by the bounty {BOUNTY} once"
-            bt.judged(TEST, RIGHT, t0, fail, code)
+            if fail is None and (b0 is None or b1 is None):
+                bt.unmeasured(TEST, RIGHT, "the order and its test are right; " + unread(b0, b1))
+            else:
+                bt.judged(TEST, RIGHT, t0, fail, code)
         finally:
             await _cancel(bt, a, oid)
         t1 = time.time()
@@ -364,7 +396,9 @@ async def _test_rows(bt: Batch) -> None:
             bt.unmeasured(TEST, REFUSAL, f"no refusal and no plain answer came back (HTTP {code})")
         elif "kind" not in _text(answer):
             bt.judged(TEST, REFUSAL, t1, f"refused, but not for the test's kind: {said(answer)}", code)
-        elif b2 is None or b3 != b2:
+        elif b2 is None or b3 is None:
+            bt.unmeasured(TEST, REFUSAL, unread(b2, b3))
+        elif b3 != b2:
             bt.judged(TEST, REFUSAL, t1, f"the refused post moved units: {b2} -> {b3}", code)
         else:
             bt.judged(TEST, REFUSAL, t1, None, code)
@@ -379,7 +413,9 @@ async def _test_rows(bt: Batch) -> None:
         bt.judged(TEST, WHO, t2, f"a developer's token posted an order: {said(answer)}", code)
     elif not _refused(code):
         bt.unmeasured(TEST, WHO, f"no refusal and no plain answer came back (HTTP {code}: {said(answer)})")
-    elif b4 is None or b5 != b4:
+    elif b4 is None or b5 is None:
+        bt.unmeasured(TEST, WHO, unread(b4, b5))
+    elif b5 != b4:
         bt.judged(TEST, WHO, t2, f"the refused post moved units of the run's agent: {b4} -> {b5}", code)
     else:
         bt.judged(TEST, WHO, t2, None, code)
@@ -402,7 +438,7 @@ async def _keyed(bt: Batch, who: dict, key: str, bounty: Decimal) -> Tuple[str, 
     body = {"title": f"MCP tester v0690 key {bt.run.tag}", "bounty": str(bounty), "spec": "The MCP tester's keyed order.",
             "stake_required": "0", "required_skills": _FIXTURE_TAGS}
     ok, raw, code = await bt.run.rpc("theprotocol_guildPostOrder", {**body, "idempotency_key": key,
-                                                                     "agent_jwt": who["agent_jwt"]}, jwt="", timeout=40)
+                                                                     "agent_jwt": who["agent_jwt"]}, jwt=bt.run.jwt, timeout=40)
     if not (not ok and any(w in _text(raw) for w in NOT_TAKEN)):
         answer = bt.run.parse(raw) if ok and isinstance(raw, dict) else raw
         answer = answer if isinstance(answer, dict) else {"error": said(raw)}
@@ -439,7 +475,10 @@ async def _key_rows(bt: Batch) -> None:
                 if again.get("order_id"):
                     made.append((a, str(again["order_id"])))
                 fail = f"the same post sent again under its key answered order {again.get('order_id')!r} (HTTP {st2}), not {oid}"
-            elif b0 is None or b1 is None or b0 - b1 != BOUNTY:
+            elif b0 is None or b1 is None:
+                bt.unmeasured(KEY, RIGHT, "one order for two sends; " + unread(b0, b1))
+                fail = "unread"
+            elif b0 - b1 != BOUNTY:
                 fail = f"the poster's balance went {b0} -> {b1} after two sends, not down by the bounty {BOUNTY} once"
             elif holds is None:
                 bt.unmeasured(KEY, RIGHT, "one order and one bounty taken; the poster's ledger could not be read for the hold")
@@ -457,7 +496,9 @@ async def _key_rows(bt: Batch) -> None:
             bt.judged(KEY, REFUSAL, t1, f"the same key with another bounty posted order {other['order_id']}", st3, via)
         elif not _refused(st3):
             bt.unmeasured(KEY, REFUSAL, f"no refusal and no plain answer came back (HTTP {st3}: {said(other)})")
-        elif b2 is None or b3 != b2:
+        elif b2 is None or b3 is None:
+            bt.unmeasured(KEY, REFUSAL, unread(b2, b3))
+        elif b3 != b2:
             bt.judged(KEY, REFUSAL, t1, f"the refused post moved units: {b2} -> {b3}", st3, via)
         else:
             bt.judged(KEY, REFUSAL, t1, None, st3, via)
@@ -472,7 +513,10 @@ async def _key_rows(bt: Batch) -> None:
             bt.judged(KEY, WHO, t2, f"another agent's post under the same key was refused (HTTP {st4}: {said(theirs)})", st4, via)
         elif oid and toid == oid:
             bt.judged(KEY, WHO, t2, f"another agent's post under the same key answered the first agent's order {oid}", st4, via)
-        elif a4 is None or a5 != a4 or c4 is None or c5 is None or c4 - c5 != BOUNTY:
+        elif None in (a4, a5, c4, c5):
+            bt.unmeasured(KEY, WHO, f"the other agent got its own order; the balances could not be read (first {a4} -> {a5}, "
+                                    f"other {c4} -> {c5})")
+        elif a5 != a4 or c4 - c5 != BOUNTY:
             bt.judged(KEY, WHO, t2, f"the first agent went {a4} -> {a5} and the other {c4} -> {c5}: not the other alone paying "
                                     f"its own bounty", st4, via)
         else:
@@ -493,14 +537,18 @@ def _from_template_body(bt: Batch, title: str, **more: Any) -> Dict[str, Any]:
 async def _template_rows(bt: Batch) -> None:
     run, a, named = bt.run, bt.a, bt.stranger
     t0 = time.time()
-    b0 = await bt.balance(a)
-    st, made = await bt.rest("POST", FROM_TEMPLATE, _from_template_body(bt, f"MCP tester v0690 named award {run.tag}",
-                                                                        intended_worker_did=named["did"], award_to_intended=True),
-                             as_jwt=a["agent_jwt"])
+    off = bt.tests_off()      # the work type's order carries an agreed test: the door asks GUILD_ACCEPTANCE_MODE first
+    if off:
+        st, made = 0, {}
+    else:
+        b0 = await bt.balance(a)
+        st, made = await bt.rest("POST", FROM_TEMPLATE, _from_template_body(bt, f"MCP tester v0690 named award {run.tag}",
+                                                                            intended_worker_did=named["did"], award_to_intended=True),
+                                 as_jwt=a["agent_jwt"])
     made = made if isinstance(made, dict) else {}
     oid = str(made.get("order_id") or "")
-    if not oid and _refused(st) and any(w in _text(made) for w in TEMPLATE_CLOSED):
-        why = f"the work type {WORK_TYPE} does not post here (switched off here): {said(made)}"
+    if off or (not oid and _refused(st) and any(w in _text(made) for w in TEMPLATE_CLOSED)):
+        why = off or f"the work type {WORK_TYPE} does not post here (switched off here): {said(made)}"
         bt.unmeasured(TEMPLATE, RIGHT, why)
         bt.unmeasured(TEMPLATE, REFUSAL, why)
     elif not oid:
@@ -527,9 +575,12 @@ async def _template_rows(bt: Batch) -> None:
             elif not made.get("template_version_id") or row_.get("template_version_id") != made.get("template_version_id"):
                 fail = (f"the order does not name the work type it came from (post {said(made.get('template_version_id'))}, "
                         f"read {said(row_.get('template_version_id'))})")
-            elif b0 is None or b1 is None or b0 - b1 != BOUNTY:
+            elif b0 is not None and b1 is not None and b0 - b1 != BOUNTY:
                 fail = f"the poster's balance went {b0} -> {b1}, not down by the bounty {BOUNTY} once"
-            bt.judged(TEMPLATE, RIGHT, t0, fail, st, TEMPLATE_VIA)
+            if fail is None and (b0 is None or b1 is None):
+                bt.unmeasured(TEMPLATE, RIGHT, "the order names the award and its work type; " + unread(b0, b1))
+            else:
+                bt.judged(TEMPLATE, RIGHT, t0, fail, st, TEMPLATE_VIA)
         finally:
             await _cancel(bt, a, oid)
         t1 = time.time()
@@ -545,7 +596,9 @@ async def _template_rows(bt: Batch) -> None:
             bt.unmeasured(TEMPLATE, REFUSAL, f"no refusal and no plain answer came back (HTTP {st1}: {said(answer)})")
         elif NEEDS_NAME not in _text(answer):
             bt.judged(TEMPLATE, REFUSAL, t1, f"refused, but not for the missing name: {said(answer)}", st1, TEMPLATE_VIA)
-        elif b2 is None or b3 != b2:
+        elif b2 is None or b3 is None:
+            bt.unmeasured(TEMPLATE, REFUSAL, unread(b2, b3))
+        elif b3 != b2:
             bt.judged(TEMPLATE, REFUSAL, t1, f"the refused post moved units: {b2} -> {b3}", st1, TEMPLATE_VIA)
         else:
             bt.judged(TEMPLATE, REFUSAL, t1, None, st1, TEMPLATE_VIA)
@@ -560,7 +613,9 @@ async def _template_rows(bt: Batch) -> None:
         bt.judged(TEMPLATE, WHO, t2, f"a developer's token posted an order at the template's door: {said(answer)}", st2, TEMPLATE_VIA)
     elif not _refused(st2):
         bt.unmeasured(TEMPLATE, WHO, f"no refusal and no plain answer came back (HTTP {st2}: {said(answer)})")
-    elif b4 is None or b5 != b4:
+    elif b4 is None or b5 is None:
+        bt.unmeasured(TEMPLATE, WHO, unread(b4, b5))
+    elif b5 != b4:
         bt.judged(TEMPLATE, WHO, t2, f"the refused post moved units of the run's agent: {b4} -> {b5}", st2, TEMPLATE_VIA)
     else:
         bt.judged(TEMPLATE, WHO, t2, None, st2, TEMPLATE_VIA)
@@ -596,12 +651,19 @@ async def _board_rows(bt: Batch) -> None:
         bt.unmeasured(BOARD, RIGHT, why)
         bt.unmeasured(BOARD, REFUSAL, why)
         return
-    pick = orders[0]
-    at, oid = str(pick["host_registry"]), str(pick.get("id") or pick.get("order_id"))
-    t0 = time.time()
-    via, st, got = await bt.reach("getGuildNetworkOrder", {"target_registry_url": at, "order_id": oid, "agent_jwt": jwt}, "GET",
-                                  "/api/v1/guild/network-board/order", jwt=jwt, params={"at": at, "id": oid})
-    order = got.get("order") if isinstance(got, dict) else None
+    # a task whose poster wrote no text is answered with spec null (the column takes it): it shows nothing of the text, so
+    # the next task of the board is read
+    for pick in orders[:BOARD_TRIED]:
+        at, oid = str(pick["host_registry"]), str(pick.get("id") or pick.get("order_id"))
+        t0 = time.time()
+        via, st, got = await bt.reach("getGuildNetworkOrder", {"target_registry_url": at, "order_id": oid, "agent_jwt": jwt}, "GET",
+                                      "/api/v1/guild/network-board/order", jwt=jwt, params={"at": at, "id": oid})
+        order = got.get("order") if isinstance(got, dict) else None
+        textless = (st == 200 and isinstance(order, dict) and str(order.get("id") or order.get("order_id")) == oid
+                    and order.get("title") == pick.get("title") and "spec" in order and order["spec"] is None
+                    and got.get("host_registry") == at)
+        if not textless:
+            break
     if st != 200 or not isinstance(order, dict):
         bt.judged(BOARD, RIGHT, t0, f"the task {oid} at {at}, shown on the board, could not be read (HTTP {st}: {said(got)})", st, via)
     elif str(order.get("id") or order.get("order_id")) != oid or order.get("title") != pick.get("title"):
@@ -609,6 +671,8 @@ async def _board_rows(bt: Batch) -> None:
                                     f"{oid!r} titled {pick.get('title')!r}", st, via)
     elif "spec" not in order:
         bt.unmeasured(BOARD, RIGHT, f"the task was read, and {at} sends no text yet (a registry before V0690)")
+    elif textless:
+        bt.unmeasured(BOARD, RIGHT, f"none of the {len(orders[:BOARD_TRIED])} task(s) read from the board has a text: their posters wrote none")
     elif not isinstance(order.get("spec"), str) or got.get("host_registry") != at:
         bt.judged(BOARD, RIGHT, t0, f"the text reads {said(order.get('spec'))} and the host {got.get('host_registry')!r}", st, via)
     else:
@@ -884,7 +948,9 @@ async def lifecycle_v0690_tools(rpc: Any, parse: Any, bag: Any, outcomes: Dict[s
             if name not in outcomes:
                 unmeasured(outcomes, name, TIER, why)
     took, body, code = await rpc("theprotocol_getPublicRegistryConfig", {}, jwt=bag.developer_jwt, timeout=30)
-    staged, why = sandbox_stated(bool(took), code, parse(body) if took and isinstance(body, dict) else {})
+    config = parse(body) if took and isinstance(body, dict) else {}
+    config = config if isinstance(config, dict) else {}
+    staged, why = sandbox_stated(bool(took), code, config)
     if not staged:
         return skip_all(f"the run's own people and agents are made only where the target itself states 'sandbox': {why}")
     own = Throwaways(rpc, parse, bag, "v0690")
@@ -894,6 +960,10 @@ async def lifecycle_v0690_tools(rpc: Any, parse: Any, bag: Any, outcomes: Dict[s
         stranger_dev = await own.developer("v0690-stranger")
         if owner.get("why") or stranger_dev.get("why"):
             return skip_all(f"no throwaway person: {owner.get('why') or stranger_dev.get('why')}")
+        if not owner.get("access_token"):
+            return skip_all("no throwaway person: the owner has no sign-in")
+        # 90-MV: the developers' bridge refuses a call with no bearer, whatever agent_jwt rides inline (mcp/server.py)
+        run.jwt = owner["access_token"]
         made = [await own.agent(owner, label) for label in ("a", "b")] + [await own.agent(stranger_dev, "s")]
         bad = next((x["why"] for x in made if x.get("why")), None)
         if bad:
@@ -903,7 +973,7 @@ async def lifecycle_v0690_tools(rpc: Any, parse: Any, bag: Any, outcomes: Dict[s
             funded = await _fund(run, who["did"], FUND)
             if funded:
                 return skip_all(funded)
-        bt = Batch(run, owner, a, b, stranger_dev, stranger)
+        bt = Batch(run, owner, a, b, stranger_dev, stranger, config)
         parts = ((INBOX, _inbox_rows), (TEST, _test_rows), (KEY, _key_rows), (TEMPLATE, _template_rows), (BOARD, _board_rows),
                  (FILES, _files_rows), (PICTURE, _picture_rows), (OPEN, _open_rows), (PUSH, _push_rows))
         for subject, part in parts:

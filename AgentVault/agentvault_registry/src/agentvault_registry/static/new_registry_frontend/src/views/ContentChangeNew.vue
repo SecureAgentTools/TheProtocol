@@ -2,26 +2,35 @@
   V0667 D5 (order gwo_d238dcda72add8e05b6d657b): proposing a content change into an organization's release line, #/contributions/content/new?line=<slug>: the kind (a migration kit, a proxy spec, a
   policy value, a console text, its branding), the target, the content, and why. Our checker reads it before anything is stored, so a refusal here names the rule and the field and wrote nothing. Proposing is
   the selected agent's, the registry decides again; on a registry that does not govern code the page says so and offers nothing (V0666's authority).
+  V0691 91-OL2: #/contributions/content/new?org=<id> proposes a change of that organization's look without a line (its logo, tagline and colour, or a text); its owners and admins
+  decide, on every registry, so the page offers it there too and goes back to the organization's part "Look".
 -->
 <template>
   <div class="cnn" data-testid="cnn-root">
-    <RouterLink :to="{ name: 'contributions', query: { line: d.line || undefined } }" class="cnn-back" data-testid="cnn-back">{{ t('contributions.propose.back', 'Back to the release line') }}</RouterLink>
+    <RouterLink v-if="org" :to="lookPage" class="cnn-back" data-testid="cnn-back">{{ t('contentChanges.look.back', 'Back to the organization') }}</RouterLink>
+    <RouterLink v-else :to="{ name: 'contributions', query: { line: d.line || undefined } }" class="cnn-back" data-testid="cnn-back">{{ t('contributions.propose.back', 'Back to the release line') }}</RouterLink>
     <header class="cnn-hero">
-      <span class="cnn-eyebrow">{{ t('contentChanges.eyebrow', 'The fast lane') }}</span>
-      <h1>{{ t('contentChanges.new.title', 'Propose a content change') }}</h1>
-      <p class="cnn-lede">{{ t('contentChanges.new.lede', 'The organization’s own content, changed after the line’s ballot and our checker, in hours and not in a release. Never code, never another organization’s space, never anything global.') }}</p>
+      <span class="cnn-eyebrow">{{ org ? t('contentChanges.look.eyebrow', 'The organization’s look') : t('contentChanges.eyebrow', 'The fast lane') }}</span>
+      <h1>{{ org ? t('contentChanges.look.propose', 'Propose a change') : t('contentChanges.new.title', 'Propose a content change') }}</h1>
+      <p v-if="org" class="cnn-lede" data-testid="cnn-vote-rule">{{ t('contentChanges.look.voteRule', 'The owners and admins of the organization vote. When all of them have voted, or when the time for the vote is over, it is shown if at least half of them voted and there are more yes than no. Our checker reads it before the vote.') }}</p>
+      <p v-else class="cnn-lede">{{ t('contentChanges.new.lede', 'The organization’s own content, changed after the line’s ballot and our checker, in hours and not in a release. Never code, never another organization’s space, never anything global.') }}</p>
       <p v-if="q('room')" class="cnn-lede" data-testid="cnn-room">{{ t('contentChanges.new.room', 'The change is announced in the room you came from: its live card follows it there, and each step posts one line.') }}</p>
       <p v-if="!canPropose" class="cnn-warn" data-testid="cnn-signin">{{ t('codeChanges.new.signIn', 'Sign in and pick an agent (top right) to propose. You can walk through the steps without.') }}</p>
     </header>
 
-    <GovernedElsewhere v-if="authorityView_.readOnly" :view="authorityView_" />
+    <GovernedElsewhere v-if="!org && authorityView_.readOnly" :view="authorityView_" />
 
     <form v-else class="cnn-card" data-testid="cnn-form" novalidate @submit.prevent="submit">
-      <label class="cnn-f"><span>{{ t('contentChanges.form.line', 'Release line') }}</span>
+      <label v-if="!org" class="cnn-f"><span>{{ t('contentChanges.form.line', 'Release line') }}</span>
         <input v-model.trim="d.line" class="cnn-in" maxlength="40" data-testid="cnn-line" :aria-invalid="touched && has('line') ? 'true' : 'false'" /></label>
       <label class="cnn-f"><span>{{ t('contentChanges.form.kind', 'What changes') }}</span>
-        <select v-model="d.kind" class="cnn-in" data-testid="cnn-kind"><option v-for="k in CONTENT_KINDS" :key="k" :value="k">{{ kindWord(k, tr) }}</option></select></label>
-      <label v-if="d.kind !== 'branding'" class="cnn-f"><span>{{ targetLabel(d.kind, tr) }}</span>
+        <select v-model="d.kind" class="cnn-in" data-testid="cnn-kind"><option v-for="k in kinds" :key="k" :value="k">{{ kindWord(k, tr) }}</option></select></label>
+      <label v-if="d.kind === 'console_text'" class="cnn-f"><span>{{ targetLabel(d.kind, tr) }}</span>
+        <select v-model="d.target" class="cnn-in" data-testid="cnn-target" :aria-invalid="touched && has('target') ? 'true' : 'false'">
+          <option value="" disabled>{{ t('contentChanges.form.placePick', 'Choose a place') }}</option>
+          <option v-for="p in TEXT_PLACES" :key="p" :value="p">{{ placeWord(p, tr) }}</option>
+        </select></label>
+      <label v-else-if="d.kind !== 'branding'" class="cnn-f"><span>{{ targetLabel(d.kind, tr) }}</span>
         <input v-model.trim="d.target" class="cnn-in" maxlength="200" spellcheck="false" data-testid="cnn-target" :aria-invalid="touched && has('target') ? 'true' : 'false'" /></label>
 
       <p v-if="d.kind === 'compliance_pack'" class="cnn-lede" data-testid="cnn-pack-note">{{ t('contentChanges.packNote', 'A pack records the organization’s own policy values: stored, voted on and carried in the signed report. No rail enforces it in this release.') }}</p>
@@ -39,6 +48,11 @@
         <label class="cnn-f"><span>{{ t('contentChanges.form.tagline', 'Tagline') }}</span><input v-model="d.tagline" class="cnn-in" maxlength="200" data-testid="cnn-tagline" /></label>
         <label class="cnn-f"><span>{{ t('contentChanges.form.accent', 'Accent colour (#rrggbb)') }}</span><input v-model.trim="d.accent" class="cnn-in mono" maxlength="7" data-testid="cnn-accent" /></label>
         <label class="cnn-f"><span>{{ t('contentChanges.form.logo', 'Logo address (https)') }}</span><input v-model.trim="d.logo" class="cnn-in mono" maxlength="500" data-testid="cnn-logo" /></label>
+        <!-- V0691 91-OL: or the logo itself; the registry reads either once, when the change is proposed, and the members vote on that picture -->
+        <label class="cnn-f"><span>{{ t('contentChanges.form.logoFile', 'Or the logo itself (PNG or JPEG, up to 256 KB)') }}</span>
+          <input type="file" accept="image/png,image/jpeg" class="cnn-in" data-testid="cnn-logo-file" @change="onLogoFile" /></label>
+        <p v-if="logoFileProblem" class="cnn-problem" role="alert" data-testid="cnn-logo-file-problem">{{ logoFileProblem }}</p>
+        <p class="cnn-lede">{{ t('contentChanges.form.logoNote', 'The registry reads the logo once, now, and keeps it with the change: the members vote on that picture, and it is shown from this registry.') }}</p>
         <p v-if="touched && has('branding')" class="cnn-problem" role="alert">{{ sentenceOf('branding') }}</p>
       </template>
 
@@ -63,10 +77,11 @@ import GovernedElsewhere from '@/components/codeChanges/GovernedElsewhere.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useAuthStore } from '@/stores/auth'
 import { refusalWords } from '@/services/api/codeChanges'
-import { CONTENT_KINDS, checkerReasons, proposeContentChange } from '@/services/api/contentChanges'
+import { CONTENT_KINDS, checkerReasons, proposeContentChange, takenBackOf } from '@/services/api/contentChanges'
 import { authorityView, useCodeAuthority } from '@/services/codeChanges/authority'
 import { useTr } from '@/services/codeChanges/tr'
-import { contentProblems, emptyDraft, isKind, kindWord, proposalOf, targetLabel } from '@/services/contentChanges/words'
+import { formatDate } from '@/i18n'
+import { LOGO_FILE_MAX_BYTES, LOOK_KINDS, TEXT_PLACES, contentProblems, emptyDraft, isKind, isLookKind, kindWord, placeWord, proposalOf, takenBackLine, targetLabel } from '@/services/contentChanges/words'
 
 const { t } = useI18n()
 const tr = useTr()
@@ -77,8 +92,11 @@ const { authority } = useCodeAuthority()
 const authorityView_ = computed(() => authorityView(authority.value))
 
 const q = (k: string) => String(route.query[k] ?? '')
-const d = reactive(emptyDraft(q('line'), q('title')))
-if (isKind(q('kind'))) d.kind = q('kind') as any
+const org = q('org')     // 91-OL2: the organization's own look, without a line
+const d = reactive(emptyDraft(org ? '' : q('line'), q('title'), org))
+if (isKind(q('kind')) && (!org || isLookKind(q('kind')))) d.kind = q('kind') as any
+const kinds = org ? LOOK_KINDS : CONTENT_KINDS
+const lookPage = { name: 'organization', query: { org, tab: 'look' } }
 
 const touched = ref(false)
 const busy = ref(false)
@@ -89,6 +107,22 @@ const problems = computed(() => contentProblems(d, tr))
 const has = (field: string) => problems.value.some((p) => p.field === field)
 const sentenceOf = (field: string) => problems.value.find((p) => p.field === field)?.sentence || ''
 
+// V0691 91-OL: the logo file is read here as base64; its size is said before anything is sent (the registry judges the picture again)
+const logoFileProblem = ref('')
+function onLogoFile(ev: Event) {
+  const file = (ev.target as HTMLInputElement | null)?.files?.[0]
+  logoFileProblem.value = ''
+  d.logoFile = ''
+  if (!file) return
+  if (file.size > LOGO_FILE_MAX_BYTES || !['image/png', 'image/jpeg'].includes(file.type)) {
+    logoFileProblem.value = t('contentChanges.problem.logoFile', 'A logo is a PNG or a JPEG of at most 256 KB.')
+    return
+  }
+  const reader = new FileReader()
+  reader.onload = () => { const url = String(reader.result || ''); d.logoFile = url.includes(',') ? url.slice(url.indexOf(',') + 1) : '' }
+  reader.readAsDataURL(file)
+}
+
 async function submit() {
   touched.value = true; refusal.value = ''; reasons.value = []
   const body = proposalOf(d)
@@ -96,10 +130,12 @@ async function submit() {
   busy.value = true
   try {
     await proposeContentChange(q('room') ? { ...body, room_id: q('room') } : body)
-    await router.push({ name: 'contributions', query: { line: body.code_distribution } })
+    await router.push(org ? lookPage : { name: 'contributions', query: { line: body.code_distribution } })
   } catch (e) {
-    refusal.value = refusalWords(e, t('codeChanges.failed', 'The registry did not take it.'))
-    reasons.value = checkerReasons(e).filter((r) => !refusal.value.includes(r))
+    // 91-OL, decision 6: what the registry took back is refused again, in the reader's language with the day and the reason
+    const back = takenBackLine(takenBackOf(e), tr, formatDate)
+    refusal.value = back || refusalWords(e, t('codeChanges.failed', 'The registry did not take it.'))
+    reasons.value = back ? [] : checkerReasons(e).filter((r) => !refusal.value.includes(r))
   } finally { busy.value = false }
 }
 </script>

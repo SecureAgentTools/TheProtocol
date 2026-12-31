@@ -37,8 +37,8 @@ class _Resp:
 
 
 class _Client:
-    def __init__(self, release_status):
-        self.release_status, self.posts = release_status, []
+    def __init__(self, release_status, settle_status=400):
+        self.release_status, self.settle_status, self.posts, self.said = release_status, settle_status, [], []
 
     async def post(self, url, json=None, headers=None, timeout=None):
         self.posts.append(url)
@@ -47,12 +47,15 @@ class _Client:
                                "amount": "0.500000", "currency": "SBXA"})
         if "/a2a-payment/release-by-id/" in url:
             return _Resp(self.release_status, {"detail": "ok" if self.release_status == 200 else "consumed"})
+        if url.endswith("/a2a-payment/settle"):
+            self.said.append(json)
+            return _Resp(self.settle_status, {"status": "released"} if self.settle_status == 200 else {"detail": "no"})
         raise AssertionError(f"unexpected call {url}")
 
 
 @pytest.fixture
 def buy(monkeypatch):
-    def _go(release_status):
+    def _go(release_status, settle_status=400):
         async def _quote(db, request, did):
             return ap.QuoteResponse(target_agent_did=did, payment_required=True, price="0.5",
                                     price_currency="SBXA", recommended_amount="0.500000", can_buy=True,
@@ -61,7 +64,7 @@ def buy(monkeypatch):
         async def _call(client, endpoint, payload, token, issuer):
             return {"ok": False, "http_status": 404, "body": _NOT_FOUND, "error": "HTTP 404: Not Found"}
 
-        client = _Client(release_status)
+        client = _Client(release_status, settle_status)
         monkeypatch.setattr(ap, "_quote_for", _quote)
         monkeypatch.setattr(ap, "_get_settle_client", lambda: client)
         monkeypatch.setattr(sp, "call_agent", _call)
@@ -84,6 +87,15 @@ def test_a_refused_release_reports_no_payment_either(buy):
     assert resp.settlement_status == "release_refused"
     assert resp.paid_amount is None and resp.paid_currency is None, "no settle ran: nothing was paid"
     assert "You were not charged." not in resp.error, "the reservation was not handed back: nothing claims it was"
+
+
+def test_a_work_that_was_taken_up_is_answered_as_failed_instead(buy):
+    """V0691 91-PC: the service's check had taken the token before the call failed: it is not released, so the buy says
+    "it failed" (/settle) with the token it holds."""
+    resp, client = buy(400, settle_status=200)
+    assert client.said == [{"token": "apt_x", "success": False}]
+    assert resp.settlement_status == "released" and resp.error.endswith("You were not charged.")
+    assert resp.paid_amount is None
 
 
 def _call_with(status, body=None, text=None):

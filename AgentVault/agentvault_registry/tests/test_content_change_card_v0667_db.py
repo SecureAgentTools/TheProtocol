@@ -65,7 +65,7 @@ async def _row(w, cid):
 
 
 async def _propose(w, room=None, **over):
-    body = {**PROP, "kind": "console_text", "target": "landing.tagline", "content": {"text": "Quiet releases."}, **over}
+    body = {**PROP, "kind": "console_text", "target": "about", "content": {"text": "Quiet releases."}, **over}
     if room:
         body["room_id"] = room
     return await w.call("POST", "/api/v1/content-changes", body, as_="member")

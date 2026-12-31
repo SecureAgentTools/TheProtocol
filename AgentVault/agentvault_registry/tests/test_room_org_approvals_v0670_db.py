@@ -268,3 +268,264 @@ async def test_a_seated_decider_finds_the_rooms_request_in_its_waiting_list_and_
         await db.commit()
     gone = await c.as_dev(1).call("GET", "/approvals")
     assert gone.status_code == 200 and gone.json()["items"] == [], gone.text
+
+
+# V0691: the approval requests of a room are read and decided from a seat in it
+
+SHA_A, SHA_B = "a" * 64, "b" * 64
+ROLE_REFUSAL = "only the organization's owner or a named approver decides an amendment"
+NO_SEAT = "you are not a member of this room"
+ENDED = ("removed", "left", "waiting")
+
+
+def _words(state):
+    return cs.JOIN_REQUEST_WAITS if state == "waiting" else cs.ROOM_STOPPED
+
+
+async def _owned_room(maker):
+    cid = await _room(maker)
+    c = Caller(maker)
+    assert (await c.as_agent(LEAD).call("POST", f"/rooms/{cid}/act", {"action": "set_org", "value": ORG_A})).status_code == 200
+    return cid, c
+
+
+async def _end_seat(maker, c, cid, dev_id, state):
+    """The developer's seat ends: the owner removes it, the member leaves, or it is a request to join that waits."""
+    if state == "removed":
+        r = await c.as_agent(LEAD).call("POST", f"/rooms/{cid}/act", {"action": "remove", "member": f"dev:{dev_id}"})
+        assert r.status_code == 200, r.text
+    elif state == "left":
+        r = await c.as_dev(dev_id).call("POST", f"/conversations/{cid}/leave")
+        assert r.status_code == 200, r.text
+    async with maker() as db:
+        row = await cs._my_row(db, cid, cs.Actor("developer", developer_id=dev_id))
+        if state == "waiting":
+            row.state, row.role = "pending", "member"
+            await db.commit()
+        assert row.state == ("pending" if state == "waiting" else "left"), row.state
+
+
+@pytest.mark.parametrize("state", ENDED)
+async def test_the_requests_are_read_from_a_seat_in_the_room(maker, state):
+    cid, c = await _owned_room(maker)
+    first = await c.as_agent(ASKER).call("POST", f"/conversations/{cid}/approvals", _ask("ref-seat-read-0001"))
+    aid = first.json()["approval"]["id"]
+    assert (await c.as_dev(3).call("GET", f"/approvals/{aid}")).status_code == 200        # seated: reads today
+    assert (await c.as_dev(3).call("GET", f"/conversations/{cid}/approvals")).status_code == 200
+    await _end_seat(maker, c, cid, 3, state)
+    for path in (f"/conversations/{cid}/approvals", f"/approvals/{aid}", f"/approvals/{aid}?wait=20"):
+        r = await c.as_dev(3).call("GET", path)
+        assert r.status_code == 403 and _words(state) in r.text, (path, r.status_code, r.text)
+        assert "Roll V0670" not in r.text
+
+
+def _phone(monkeypatch):
+    """Every decision asks for the phone, and each question is recorded."""
+    from agentvault_registry.services import chat_approvals as ca
+    asked = []
+
+    async def ask(*a, **k):
+        asked.append(k.get("decision"))
+        raise cs.ChatError(428, "confirm on your phone")
+
+    monkeypatch.setattr(ca, "presence_required", lambda *a, **k: True)
+    monkeypatch.setattr(ca, "require_device_presence", ask)
+    return asked
+
+
+async def _waiting_things(maker, c, cid):
+    """A request that waits, a plan that is halted, a plan with an amendment that waits."""
+    async def post(path, body, who=ASKER):
+        r = await c.as_agent(who).call("POST", path, body)
+        assert r.status_code in (200, 201), r.text
+        return r.json()
+
+    steps = [{"label": "first", "artifact_sha256": SHA_A}, {"label": "second", "artifact_sha256": SHA_B}]
+    waiting = (await post(f"/conversations/{cid}/approvals", _ask("ref-seat-dec-0001")))["approval"]["id"]
+    plans = []
+    for n in (1, 2):
+        aid = (await post(f"/conversations/{cid}/approvals",
+                          {"client_ref": f"ref-seat-plan-000{n}", "title": "a plan", "steps": steps}))["approval"]["id"]
+        r = await c.as_dev(1).call("POST", f"/conversations/{cid}/approvals/decide",
+                                   {"decision": "approve", "approval_ids": [aid]})
+        assert r.status_code == 200 and r.json()["decided"], r.text
+        plans.append(aid)
+    halted, amended = plans
+    await post(f"/approvals/{halted}/consume", {"act_label": "first", "act_sha256": SHA_A, "production": False, "step": 1})
+    await post(f"/approvals/{halted}/steps/1/fail", {"note": "it failed"})
+    am = (await post(f"/approvals/{amended}/steps/2/amend",
+                     {"client_ref": "ref-seat-amend-01", "artifact_sha256": "c" * 64, "label": "second, mended",
+                      "reason": "a typo"}))["amendment"]["id"]
+    return waiting, halted, amended, am
+
+
+async def _written(maker, waiting, halted, amended, am):
+    async with maker() as db:
+        one = await db.get(models.ChatApproval, waiting)
+        plan = await db.get(models.ChatApproval, halted)
+        change = await db.get(models.ChatApprovalAmendment, am)
+        return (one.status, one.decision_statement is None, plan.plan_halted_step, len(plan.plan_resumes or []), change.status)
+
+
+def _three(cid, waiting, halted, amended, am):
+    return ((f"/conversations/{cid}/approvals/decide", {"decision": "approve", "approval_ids": [waiting]}),
+            (f"/approvals/{halted}/resume", {}),
+            (f"/approvals/{amended}/amendments/{am}/decide", {"decision": "approve"}))
+
+
+@pytest.mark.parametrize("state", ENDED)
+async def test_a_decision_is_taken_from_a_seat_in_the_room(maker, monkeypatch, state):
+    monkeypatch.setenv("CHAT_APPROVAL_PLANS", "on")
+    cid, c = await _owned_room(maker)
+    things = await _waiting_things(maker, c, cid)
+    before = await _written(maker, *things)
+    assert before == ("pending", True, 1, 0, "pending")
+    await _end_seat(maker, c, cid, 1, state)
+    asked = _phone(monkeypatch)
+    for path, body in _three(cid, *things):
+        r = await c.as_dev(1).call("POST", path, body)
+        assert r.status_code == 403 and _words(state) in r.text, (path, r.status_code, r.text)
+    assert await _written(maker, *things) == before and asked == []
+
+
+async def test_a_named_approver_without_a_seat_decides_nothing(maker, monkeypatch):
+    monkeypatch.setenv("CHAT_APPROVAL_PLANS", "on")
+    cid, c = await _owned_room(maker)
+    things = await _waiting_things(maker, c, cid)
+    async with maker() as db:
+        db.add(models.Developer(id=5, name="d5", email="d5@example.org", hashed_password="x", handle="d5", is_verified=True))
+        await db.flush()
+        db.add(models.OrganizationMember(id="om-a-5", organization_id=ORG_A, developer_id=5, role="member", is_active=True,
+                                         can_approve=True))
+        await db.commit()
+    before = await _written(maker, *things)
+    asked = _phone(monkeypatch)
+    for path, body in _three(cid, *things):
+        r = await c.as_dev(5).call("POST", path, body)
+        assert r.status_code == 403 and NO_SEAT in r.text, (path, r.status_code, r.text)
+    assert await _written(maker, *things) == before and asked == []
+
+
+async def test_a_decided_amendment_is_answered_to_a_seated_decider_only(maker, monkeypatch):
+    monkeypatch.setenv("CHAT_APPROVAL_PLANS", "on")
+    cid, c = await _owned_room(maker)
+    _waiting, _halted, amended, am = await _waiting_things(maker, c, cid)
+    path, body = f"/approvals/{amended}/amendments/{am}/decide", {"decision": "approve"}
+    assert (await c.as_dev(1).call("POST", path, body)).status_code == 200
+    assert (await c.as_dev(1).call("POST", path, body)).json()["already"] is True
+    for who in (3, 4):                      # seated here but no decider; another organization's owner
+        r = await c.as_dev(who).call("POST", path, body)
+        assert r.status_code == 403 and ROLE_REFUSAL in r.text and "a plan" not in r.text, (who, r.status_code, r.text)
+    await _end_seat(maker, c, cid, 1, "left")
+    r = await c.as_dev(1).call("POST", path, body)
+    assert r.status_code == 403 and cs.ROOM_STOPPED in r.text, r.text
+
+
+async def test_the_organizations_own_room_reads_by_the_organization(maker):
+    async with maker() as db:
+        conv, _created, _row = await cs.open_org_room(db, cs.Actor("developer", developer_id=1, display_name="d1"), ORG_A)
+        cid = conv.id
+        db.add(models.ConversationParticipant(conversation_id=cid, ptype="agent", agent_did=ASKER, role="member",
+                                              state="active"))
+        await db.commit()
+    c = Caller(maker)
+    aid = (await c.as_agent(ASKER).call("POST", f"/conversations/{cid}/approvals",
+                                        _ask("ref-seat-org-0001"))).json()["approval"]["id"]
+    async with maker() as db:               # the seat is gone, the membership in the organization is not
+        row = await cs._my_row(db, cid, cs.Actor("developer", developer_id=1))
+        row.state = "left"
+        await db.commit()
+    assert (await c.as_dev(1).call("GET", f"/approvals/{aid}")).status_code == 200
+    assert (await c.as_dev(1).call("GET", f"/conversations/{cid}/approvals")).status_code == 200
+
+
+# V0691: asking for a change of a plan's step takes a seat in the room now
+
+def _notices(monkeypatch):
+    """The push notices an act sends, recorded instead of sent."""
+    from agentvault_registry.background_tasks import push_notify
+    sent = []
+
+    async def notify(kind, who, **k):
+        sent.append(kind)
+
+    monkeypatch.setattr(push_notify, "notify", notify)
+    monkeypatch.setattr(push_notify, "spawn_notice", lambda coro: sent.append("spawned") or coro.close())
+    return sent
+
+
+async def _asked_amendments(maker, aid, cid):
+    """The plan's amendments with their states, and how many messages the room holds."""
+    async with maker() as db:
+        rows = (await db.execute(select(models.ChatApprovalAmendment).where(
+            models.ChatApprovalAmendment.approval_id == aid))).scalars().all()
+        lines = (await db.execute(select(models.ChatMessage).where(models.ChatMessage.conversation_id == cid))).scalars().all()
+        return sorted((m.client_ref, m.step, m.status) for m in rows), len(lines)
+
+
+def _amend(ref):
+    return {"client_ref": ref, "artifact_sha256": "d" * 64, "label": "first, mended", "reason": "a typo"}
+
+
+@pytest.mark.parametrize("state", ENDED)
+async def test_a_change_of_a_step_is_asked_from_a_seat_in_the_room(maker, monkeypatch, state):
+    monkeypatch.setenv("CHAT_APPROVAL_PLANS", "on")
+    cid, c = await _owned_room(maker)
+    _waiting, _halted, amended, _am = await _waiting_things(maker, c, cid)   # the seated agent asked one change
+    if state == "removed":
+        r = await c.as_agent(LEAD).call("POST", f"/rooms/{cid}/act", {"action": "remove", "member": f"agt:{ASKER}"})
+        assert r.status_code == 200, r.text
+    elif state == "left":
+        r = await c.as_agent(ASKER).call("POST", f"/conversations/{cid}/leave")
+        assert r.status_code == 200, r.text
+    async with maker() as db:
+        row = await cs._my_row(db, cid, cs.Actor("agent", agent_did=ASKER))
+        if state == "waiting":
+            row.state, row.role = "pending", "member"
+            await db.commit()
+        assert row.state == ("pending" if state == "waiting" else "left"), row.state
+    before = await _asked_amendments(maker, amended, cid)
+    assert before[0] == [("ref-seat-amend-01", 2, "pending")]
+    sent = _notices(monkeypatch)
+    repeat = {"client_ref": "ref-seat-amend-01", "artifact_sha256": "c" * 64, "label": "second, mended", "reason": "a typo"}
+    for step, body in ((1, _amend("ref-seat-amend-02")), (2, repeat)):
+        r = await c.as_agent(ASKER).call("POST", f"/approvals/{amended}/steps/{step}/amend", body)
+        assert r.status_code == 403 and _words(state) in r.text, (step, r.status_code, r.text)
+        assert "a plan" not in r.text and "mended" not in r.text
+    assert await _asked_amendments(maker, amended, cid) == before and sent == []
+
+
+async def test_a_seated_agent_asks_a_change_and_hears_its_repeat(maker, monkeypatch):
+    monkeypatch.setenv("CHAT_APPROVAL_PLANS", "on")
+    cid, c = await _owned_room(maker)
+    _waiting, _halted, amended, _am = await _waiting_things(maker, c, cid)
+    before = await _asked_amendments(maker, amended, cid)
+    sent = _notices(monkeypatch)
+    path = f"/approvals/{amended}/steps/1/amend"
+    r = await c.as_agent(ASKER).call("POST", path, _amend("ref-seat-amend-02"))
+    assert r.status_code == 201, r.text
+    again = await c.as_agent(ASKER).call("POST", path, _amend("ref-seat-amend-02"))
+    assert again.status_code == 201 and again.json()["already"] is True, again.text
+    after = await _asked_amendments(maker, amended, cid)
+    assert after[0] == [("ref-seat-amend-01", 2, "pending"), ("ref-seat-amend-02", 1, "pending")]
+    assert after[1] == before[1] + 1 and sent, (before, after, sent)
+
+
+async def test_the_organizations_own_room_asks_a_change_as_before(maker, monkeypatch):
+    monkeypatch.setenv("CHAT_APPROVAL_PLANS", "on")
+    async with maker() as db:
+        conv, _created, _row = await cs.open_org_room(db, cs.Actor("developer", developer_id=1, display_name="d1"), ORG_A)
+        cid = conv.id
+        db.add(models.ConversationParticipant(conversation_id=cid, ptype="agent", agent_did=ASKER, role="member",
+                                              state="active"))
+        await db.commit()
+    c = Caller(maker)
+    steps = [{"label": "first", "artifact_sha256": SHA_A}, {"label": "second", "artifact_sha256": SHA_B}]
+    r = await c.as_agent(ASKER).call("POST", f"/conversations/{cid}/approvals",
+                                     {"client_ref": "ref-seat-org-plan-1", "title": "a plan", "steps": steps})
+    aid = r.json()["approval"]["id"]
+    r = await c.as_dev(1).call("POST", f"/conversations/{cid}/approvals/decide",
+                               {"decision": "approve", "approval_ids": [aid]})
+    assert r.status_code == 200 and r.json()["decided"], r.text
+    r = await c.as_agent(ASKER).call("POST", f"/approvals/{aid}/steps/1/amend", _amend("ref-seat-org-amend-1"))
+    assert r.status_code == 201, r.text

@@ -54,6 +54,15 @@ describe('the chat delivery panel', () => {
     expect(rows[0].find('[data-testid="cdp-age"]').text()).toMatch(/3\s*h/)
   })
 
+  it('says since when a registry is silent, beside that registry only', async () => {
+    const [lisbon, asia] = ANSWER.peers
+    h.get.mockResolvedValue({ data: { ...ANSWER, peers: [{ ...lisbon, silent_since: '2026-11-13T21:30:00+00:00' }, { ...asia, silent_since: null }] } })
+    const w = await page()
+    const rows = w.findAll('[data-testid="cdp-row"]')
+    expect(rows[0].find('[data-testid="cdp-silent"]').text()).toBe('silent since 2026-11-13 21:30Z')
+    expect(rows[1].find('[data-testid="cdp-silent"]').exists()).toBe(false)
+  })
+
   it('says at the top when something is stuck', async () => {
     h.get.mockResolvedValue({ data: ANSWER })
     const w = await page()

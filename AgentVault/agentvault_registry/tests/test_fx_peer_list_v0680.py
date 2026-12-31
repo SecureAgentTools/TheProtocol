@@ -58,7 +58,7 @@ def fx(monkeypatch):
         else:
             monkeypatch.setenv("FX_ROUTE_PEERS", json.dumps(entries))
 
-    async def _base(teg_id, registry_id):
+    async def _base(teg_id, registry_id, **_):
         state["asked"].append((teg_id, registry_id))
         return f"https://{teg_id}.example:8443"
 

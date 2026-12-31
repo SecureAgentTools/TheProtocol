@@ -13,6 +13,7 @@ import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import type { Organization, Team, OrganizationMember } from '@/services/api/organizationService'
 import { organizationService } from '@/services/api/organizationService'
+import { shortDid } from '@/services/guild/orderView'
 import { saveProcurementLimit } from '@/services/organizations/procurementLimits'
 import { exchangeService } from '@/services/api/exchangeService'
 import { escapeHtml } from '@/utils/escapeHtml'
@@ -33,6 +34,9 @@ import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
 import OrgPolicySettings from '@/components/organizations/OrgPolicySettings.vue'
 import OrgPublicFace from '@/components/organizations/OrgPublicFace.vue'
 import OrgMarkWhy from '@/components/organizations/OrgMarkWhy.vue'
+import OrgLookMark from '@/components/organizations/OrgLookMark.vue'
+import OrgWelcome from '@/components/organizations/OrgWelcome.vue'
+import { readLook } from '@/services/orgLook'
 import OrgBacklog from '@/components/backlog/OrgBacklog.vue'
 import { listBacklog, type BacklogPage } from '@/services/api/backlog'
 import OrgAgentRequests from '@/components/organizations/OrgAgentRequests.vue'
@@ -42,10 +46,12 @@ import OrgRoomModeration from '@/components/organizations/OrgRoomModeration.vue'
 import OrgSetupChecklist from '@/components/organizations/OrgSetupChecklist.vue'
 import OrgWorkOrders from '@/components/organizations/OrgWorkOrders.vue'
 import OrgBooks from '@/components/organizations/OrgBooks.vue'
+import { ARRIVED_KINDS, arrivalMove } from '@/utils/arrivalWords'
 import OrgActivityRollup from '@/components/organizations/OrgActivityRollup.vue'
 import OrgSessionsPanel from '@/components/organizations/OrgSessionsPanel.vue'
 import OrgCompliancePanel from '@/components/organizations/OrgCompliancePanel.vue'   // V0673 73-P8
 import OrgRunsPanel from '@/components/organizations/OrgRunsPanel.vue'   // V0677 77-WF4
+import OrgLookPanel from '@/components/organizations/OrgLookPanel.vue'   // V0691 91-OL2
 import { useI18n } from '@/composables/useI18n'
 
 const { t, tp } = useI18n()
@@ -61,7 +67,7 @@ const uiStore = useUIStore()
 
 // ── UI State ──────────────────────────────────────────────────────────────────
 const selectedOrgId = ref('')
-const activeTab = ref<'teams' | 'activity' | 'sessions' | 'members' | 'agents' | 'room' | 'authority' | 'cicd' | 'treasury' | 'governance' | 'runs' | 'backlog' | 'compliance' | 'settings' | 'audit'>('teams')
+const activeTab = ref<'teams' | 'activity' | 'sessions' | 'members' | 'agents' | 'room' | 'look' | 'authority' | 'cicd' | 'treasury' | 'governance' | 'runs' | 'backlog' | 'compliance' | 'settings' | 'audit'>('teams')
 const showCreateOrgModal = ref(false)
 const showEditOrgModal = ref(false)
 const showCreateTeamModal = ref(false)
@@ -90,8 +96,14 @@ const isSavingSettings = ref(false)
 
 // ── Computed ──────────────────────────────────────────────────────────────────
 const org = computed(() => orgStore.currentOrganization)
+// V0691 91-OL: the organization's own look after its vote (its logo with its colour as a line, its tagline, the members' welcome), read through the console's rules
+const look = computed(() => readLook(org.value as any))
+// V0691 91-OL2: the reader's developer id, for the Look part's withdraw (a proposer withdraws their own change)
+const lookMe = computed<number | null>(() => { const v = Number(orgStore.currentUserId); return Number.isFinite(v) && v > 0 ? v : null })
 // §FESUITE (V0577): Try again on a failed teams / members read
 function retryTeams() { if (org.value) return orgStore.fetchTeams(org.value.id) }
+// V0691 91-OL2: a change of the look was voted on, undone or withdrawn: the organization is read again (a failed read keeps what stands)
+function lookChanged() { if (org.value) orgStore.refreshOrganization(org.value.id).catch(() => {}) }
 function retryMembers() { if (org.value) return orgStore.fetchMembers(org.value.id) }
 /** read the organizations again (the store says whether it failed). The store reads only for a known developer, and a
  *  profile whose read failed is never read again by itself: read it first, as the page's mount does (lifecycle 59). */
@@ -282,6 +294,8 @@ const tabs = computed(() => [
   // §CHATDESK C3 — the org's ROOM: the card (switch/policy/door) + the moderation
   // sheet, administered where the org lives. (Label hardcoded like its siblings.)
   { id: 'room',    label: 'ROOM'                                    },
+  // V0691 91-OL2: the organization's own look, for its members; no release line needed, on every registry (DESIGN_91OL.md, "A look for every organization")
+  ...(myRole.value ? [{ id: 'look', label: 'LOOK' }] : []),
   // Track A2 — org→agent authority (IRONKEY org grants); owner/admin surface
   ...(myRole.value === 'owner' || myRole.value === 'admin'
     ? [{ id: 'authority', label: 'AUTHORITY' }] : []),
@@ -363,12 +377,27 @@ const orgAccountMsg = ref<{ kind: 'ok' | 'err'; text: string } | null>(null)
 const fundAgentDid = ref('')
 const fundAmount = ref('')
 const orgMoneyEvents = ref<{ event_type: string; timestamp: string | null; data: Record<string, any> }[]>([])
+// 90-GD: what the organization's work orders paid out (the books' rows): no treasury event names a payout
+const orgPayouts = ref<any[]>([])
+const PAID_KINDS = ['org.work_order_settled', 'work.commissioned']
+const orgMovements = computed(() => [
+  ...orgMoneyEvents.value.map((e) => ({ way: e.event_type === 'OrganizationTreasuryFunded' ? 'sent' : 'received', amount: e.data?.amount,
+    who: agentNameByDid.value[e.data?.agent_did] || shortDid(e.data?.agent_did), memo: '', at: e.timestamp })),
+  // 91-WP: what reached the treasury from another registry stands there too; only the ledger names it
+  ...orgPayouts.value.map((r) => ARRIVED_KINDS.includes(r.kind)
+    ? arrivalMove(r, r.counterparty_name || agentNameByDid.value[r.counterparty], shortDid, t)
+    : { way: 'paid', amount: r.amount, who: r.counterparty_name || agentNameByDid.value[r.counterparty] || shortDid(r.counterparty), memo: r.memo || '', at: r.at }),
+].sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 25))
 
 const orgAccountLoad = paneLoads()
-async function loadOrgAccount() {
+/* 91-IN: what an act moved must not stay old here. Read again quietly: no "Loading account", and a read that fails takes the old
+   figure away without taking the account, so that an open order's row stays as it is, with what was said in it. */
+const unitsMoved = ref(0)
+async function afterUnitsMoved() { unitsMoved.value++; await loadOrgAccount({ quiet: true }) }
+async function loadOrgAccount(how?: { quiet?: boolean }) {
   const load = orgAccountLoad()
   if (!load.oid) return
-  orgAccountLoading.value = true
+  if (!how?.quiet) orgAccountLoading.value = true
   orgAccountFailed.value = false
   try {
     const r = await organizationService.getOrgTreasuryAccount(load.oid)
@@ -376,8 +405,11 @@ async function loadOrgAccount() {
   } catch (e) {
     if (load.fresh()) {
       console.warn('[OrgDashboard C3] treasury account load failed', e)
-      orgAccount.value = null
-      orgAccountFailed.value = true
+      if (how?.quiet && orgAccount.value) orgAccount.value = { ...orgAccount.value, balance: null }
+      else {
+        orgAccount.value = null
+        orgAccountFailed.value = true
+      }
     }
   } finally {
     if (load.last()) orgAccountLoading.value = false
@@ -391,6 +423,11 @@ async function loadOrgAccount() {
       })
       if (load.fresh()) orgMoneyEvents.value = r.events || []
     } catch { if (load.fresh()) orgMoneyEvents.value = [] }
+    try {
+      const { apiClient } = await import('@/services/api/client')
+      const { data } = await apiClient.get(`/organizations/${load.oid}/statement`, { params: { limit: 100 } })
+      if (load.fresh()) orgPayouts.value = (data?.rows || []).filter((r: any) => PAID_KINDS.includes(r.kind) || ARRIVED_KINDS.includes(r.kind))
+    } catch { if (load.fresh()) orgPayouts.value = [] }
   }
 }
 
@@ -421,10 +458,11 @@ async function submitFund() {
     fundKey.answered()
     orgAccountMsg.value = { kind: 'ok', text: `Sent ${amount} to ${to.slice(0, 28)}…` }
     fundAmount.value = ''
-    await loadOrgAccount()
+    await afterUnitsMoved()
   } catch (e: any) {
     if (fundKey.failed(failedSendOutcome(e)) === 'unknown') {
       // the units may have moved: the key stays, so pressing again cannot send them twice
+      await afterUnitsMoved()
       orgAccountMsg.value = { kind: 'err', text: unknownOutcomeText(t('organizationDashboardView.fundUnknown', 'Not known yet. Do not send it again another way. Pressing Send again asks once more with the same request, which never pays twice.'), e) }
     } else {
       orgAccountMsg.value = { kind: 'err', text: e?.response?.data?.detail || e?.message || 'Transfer failed' }
@@ -452,6 +490,8 @@ async function loadTreasury() {
     if (load.last()) treasuryLoading.value = false
   }
 }
+const moveWord = (way: string) => (way === 'sent' ? t('orgMoves.sent', 'sent') : way === 'paid' ? t('orgMoves.paid', 'paid') : t('orgMoves.received', 'received'))
+
 function fmtAmt(s: string | null): string {
   if (s === null || s === undefined) return '—'
   const n = Number(s)
@@ -743,7 +783,7 @@ watch(() => orgStore.currentOrganization?.id, () => {
   // §FESUITE 135 (2026-10-15): the money account was kept, so after a switch made on another tab the Treasury tab showed
   // the previous organization's account (its load runs only when none is held); an open action or fund form is the
   // previous organization's too, and its confirm would key on this one's id
-  orgAccount.value = null; orgAccountFailed.value = false; orgMoneyEvents.value = []; orgAccountMsg.value = null
+  orgAccount.value = null; orgAccountFailed.value = false; orgMoneyEvents.value = []; orgPayouts.value = []; orgAccountMsg.value = null
   fundAgentDid.value = ''; fundAmount.value = ''
   treasuryActionRow.value = null; treasuryActionKind.value = null; showTreasuryConfirm.value = false
   govProposals.value = []; govDetail.value = null; govSelectedSymbol.value = ''; govFailed.value = false
@@ -998,6 +1038,21 @@ function applyRouteTab(again = false) {
 }
 watch([routeTab, () => tabs.value.map((x: any) => x.id).join(',')], () => applyRouteTab(), { immediate: true })
 
+/* 91-IN: ?order=<id> (the waiting list's door) names an order of the organization the address names. The orders list opens it, and
+   this page takes it out of the address then, so that a second tap on the same row works. It is handed over only once that
+   organization is the one on screen. */
+const routeOrder = () => String((router as any)?.currentRoute?.value?.query?.order || '')
+const askedOrder = computed(() => {
+  const asked = routeOrg()
+  return !asked || asked === org.value?.id ? routeOrder() : ''
+})
+function orderShown() {
+  const query = { ...((router as any)?.currentRoute?.value?.query || {}) }
+  delete query.order
+  void (router as any)?.replace?.({ query })
+}
+watch(routeOrder, (v) => { if (v) applyRouteTab(true) })
+
 onMounted(async () => {
   if (!authStore.user && authStore.token) {
     await authStore.initializeAuth()
@@ -1106,8 +1161,8 @@ async function saveSettings() {
       description: settingsForm.value.description.trim(),
       website:     settingsForm.value.website.trim()
     })
-  } catch (e: any) {
-    uiStore.showError('Save Failed', e?.message || 'Could not save organization settings')
+  } catch (e) {
+    console.error('Failed to save organization settings:', e)   // the store has said why
   } finally {
     isSavingSettings.value = false
   }
@@ -1208,22 +1263,33 @@ async function loadMyAgentOptions() {
   } catch { /* datalist is a convenience; the input still works bare */ }
 }
 
+// V0691 cut3 point 7: the sweep's key is kept until the registry has answered. The balance that the refused deletion named is part of
+// the request: the same sweep asked again keeps it, and units found by a later refusal are a new one
+const sweepKey = new SendKey(newIdempotencyKey, 'org-sweep')
 async function doSweepTreasury() {
   if (!org.value || !sweepDest.value.trim() || sweepBusy.value) return
   sweepBusy.value = true
   try {
+    const dest = sweepDest.value.trim()
     const res = await organizationService.sweepOrgTreasury(
-      org.value.id, sweepDest.value.trim(), crypto.randomUUID())
+      org.value.id, dest, sweepKey.for(`${org.value.id}|${dest}|${deleteBlockers.value.find(b => b?.kind === 'funded_treasury')?.balance ?? ''}`))
+    sweepKey.answered()
     uiStore.showSuccess(
       t('organizationDashboardView.danger.sweptTitle', 'Treasury swept'),
       t('organizationDashboardView.danger.sweptBody', 'Moved {amount} to your agent. You can delete the organization now.')
         .replace('{amount}', String(res?.amount ?? '')))
     deleteBlockers.value = deleteBlockers.value.filter(b => b?.kind !== 'funded_treasury')
     sweepDest.value = ''
+    await afterUnitsMoved()
   } catch (e: any) {
-    uiStore.showError(
-      t('organizationDashboardView.danger.sweepFailed', 'Sweep failed'),
-      e?.response?.data?.detail || e?.message)
+    if (sweepKey.failed(failedSendOutcome(e)) === 'unknown') {
+      await afterUnitsMoved()
+      uiStore.showError(t('keptKey.title', 'Outcome not known'), unknownOutcomeText(t('keptKey.unknown', 'Not known yet. Do not do it again another way. Pressing the button again asks once more with the same request, which never pays twice.'), e))
+    } else {
+      uiStore.showError(
+        t('organizationDashboardView.danger.sweepFailed', 'Sweep failed'),
+        e?.response?.data?.detail || e?.message)
+    }
   } finally {
     sweepBusy.value = false
   }
@@ -1329,6 +1395,8 @@ async function executeDeleteOrg() {
         <!-- ── Identity Panel ───────────────────────────────────────────── -->
         <div class="identity-panel">
           <div class="identity-main">
+            <div class="identity-head">
+            <OrgLookMark v-if="org.logo || look.accentColor" size="lg" :logo="org.logo || null" :color="look.accentColor" />
             <div class="identity-left">
               <div class="identity-name-row">
                 <h1 class="identity-name">{{ org.name }}</h1>
@@ -1343,6 +1411,7 @@ async function executeDeleteOrg() {
               <div class="identity-slug">
                 <span class="slug-prefix">@</span>{{ org.slug }}
               </div>
+              <p v-if="look.tagline" class="identity-tagline" data-testid="org-look-tagline">{{ look.tagline }}</p>
               <div v-if="orgTr && orgTr.verified_jobs > 0" class="identity-tr" data-testid="cd-org-tr">
                 ✓ {{ tp('chatdesk.tr.line', '{n} verified jobs as this firm', { n: orgTr.verified_jobs }) }}<span v-if="orgTr.stars_avg != null" class="tr-star"> · {{ Number(orgTr.stars_avg).toFixed(1) }}★</span>
               </div>
@@ -1351,6 +1420,7 @@ async function executeDeleteOrg() {
                 <svg viewBox="0 0 14 14" fill="none" class="web-icon"><circle cx="7" cy="7" r="5.5" stroke="currentColor" stroke-width="1.2"/><path d="M7 1.5c-2 1.5-2 9 0 11M7 1.5c2 1.5 2 9 0 11M1.5 7h11" stroke="currentColor" stroke-width="1.1"/></svg>
                 {{ org.website }}
               </a>
+            </div>
             </div>
             <div class="identity-actions" v-if="orgStore.canManageOrganization || forgeEnabled">
               <template v-if="orgStore.canManageOrganization">
@@ -1366,6 +1436,8 @@ async function executeDeleteOrg() {
               </button>
             </div>
           </div>
+
+          <OrgWelcome :text="look.welcome" />
 
           <!-- V0658 (r): to the owner and admins, why the organization's mark does not show, each reason with its control.
                On the settings tab it stands in the settings instead (never two on one screen); a member sees nothing. -->
@@ -1451,6 +1523,9 @@ async function executeDeleteOrg() {
           </div>
           <div v-show="activeTab === 'compliance'" class="tab-body">
             <OrgCompliancePanel :org-id="org.id" :active="activeTab === 'compliance'" />
+          </div>
+          <div v-if="myRole" v-show="activeTab === 'look'" class="tab-body" data-testid="org-look-tab">
+            <OrgLookPanel :org-id="org.id" :look="look" :logo="org.logo || null" :role="myRole" :me="lookMe" :agent-did="activeAgentDid || ''" :active="activeTab === 'look'" @changed="lookChanged" />
           </div>
 
           <!-- ══ TEAMS TAB ═══════════════════════════════════════════════ -->
@@ -2022,15 +2097,14 @@ async function executeDeleteOrg() {
                 <p v-if="orgAccountMsg" class="oa-msg" :class="'oa-msg--' + orgAccountMsg.kind">{{ orgAccountMsg.text }}</p>
 
                 <!-- movements, from the org's own audit trail -->
-                <div v-if="canManageTreasury && orgMoneyEvents.length" class="oa-moves">
-                  <div class="oa-k" style="margin-bottom:.35rem">Recent movements</div>
-                  <div v-for="(e, i) in orgMoneyEvents" :key="i" class="oa-move">
-                    <span class="oa-move-kind" :class="e.event_type === 'OrganizationTreasuryFunded' ? 'oa-out' : 'oa-in'">
-                      {{ e.event_type === 'OrganizationTreasuryFunded' ? 'sent' : 'received' }}
-                    </span>
-                    <span class="oa-move-amt">{{ fmtAmt(e.data?.amount) }}</span>
-                    <span class="oa-move-did">{{ (e.data?.agent_did || '').slice(0, 34) }}…</span>
-                    <span class="oa-move-ts">{{ e.timestamp ? new Date(e.timestamp).toLocaleString(appLocale()) : '' }}</span>
+                <div v-if="canManageTreasury && orgMovements.length" class="oa-moves">
+                  <div class="oa-k" style="margin-bottom:.35rem">{{ t('orgMoves.title', 'Recent movements') }}</div>
+                  <div v-for="(m, i) in orgMovements" :key="i" class="oa-move" data-testid="oa-move">
+                    <span class="oa-move-kind" :class="m.way === 'received' ? 'oa-in' : 'oa-out'">{{ moveWord(m.way) }}</span>
+                    <span class="oa-move-amt">{{ fmtAmt(m.amount) }}</span>
+                    <span class="oa-move-did">{{ m.who }}</span>
+                    <span v-if="m.memo" class="oa-move-memo">{{ m.memo }}</span>
+                    <span class="oa-move-ts">{{ m.at ? new Date(m.at).toLocaleString(appLocale()) : '' }}</span>
                   </div>
                 </div>
               </template>
@@ -2043,7 +2117,10 @@ async function executeDeleteOrg() {
               :can-manage="canManageTreasury"
               :my-cap="myProcurementCapText"
               :agent-names="agentNameByDid"
+              :open-order="askedOrder"
               @open-agents="activeTab = 'agents'"
+              @order-opened="orderShown"
+              @units-moved="afterUnitsMoved"
             />
 
             <!-- §CHATPOLISH — §ORGCLIENT's whole surface used to disappear when
@@ -2056,7 +2133,7 @@ async function executeDeleteOrg() {
             </p>
 
             <!-- §FIRMBOOKS (O-F) — the merged statement, admin-only -->
-            <OrgBooks v-if="org && canManageTreasury" :org-id="org.id" />
+            <OrgBooks v-if="org && canManageTreasury" :org-id="org.id" :moved="unitsMoved" />
 
             <h3 class="oa-title" style="margin:1.4rem 0 .5rem">AGORA listings</h3>
             <p v-if="treasuryLoading" style="opacity:.6">Loading treasury…</p>
@@ -2800,6 +2877,8 @@ async function executeDeleteOrg() {
 }
 .identity-main { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 24px; }
 .identity-left { flex: 1; min-width: 0; }
+.identity-head { display: flex; gap: 18px; align-items: flex-start; flex: 1; min-width: 0; }
+.identity-tagline { font-size: 1rem; color: #e2e8f0; margin: 0 0 6px; overflow-wrap: anywhere; }
 .identity-name-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
 .identity-name {
   font-size: 1.65rem; font-weight: 700;
@@ -3117,7 +3196,8 @@ async function executeDeleteOrg() {
 .oa-move-kind.oa-out { color: #d6a44c; }
 .oa-move-kind.oa-in  { color: var(--nc-primary, #4fd1c5); }
 .oa-move-amt { font-weight: 600; }
-.oa-move-did { font-family: var(--font-mono, ui-monospace, monospace); opacity: .6; word-break: break-all; }
+.oa-move-did { opacity: .75; word-break: break-all; }
+.oa-move-memo { opacity: .55; overflow-wrap: anywhere; }
 .oa-move-ts  { margin-left: auto; opacity: .45; font-size: .7rem; }
 
 .tr-card {
@@ -3388,6 +3468,7 @@ async function executeDeleteOrg() {
   .org-selector { max-width: 100%; }
   .org-content { padding: 18px 16px; }
   .identity-panel { padding: 18px 16px; }
+  .identity-head { gap: 12px; }
   /* stack: the actions go BELOW the name instead of riding over it */
   .identity-main { flex-direction: column; align-items: stretch; margin-bottom: 18px; }
   .identity-actions { margin-left: 0; margin-top: 14px; flex-wrap: wrap; }

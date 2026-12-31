@@ -31,7 +31,7 @@ export interface OrderSections {
   handIn: { state: 'none' | 'withheld' | 'present'; deliverable: any | null }
   /** `undecided`: the work was handed in and nobody judged it, as when an administrator ends an order nobody can pay (V0687 87-TG) */
   verification: { state: 'not-yet' | 'waiting' | 'accepted' | 'disputed' | 'ruled' | 'ended' | 'undecided' }
-  money: { outcome: 'held' | 'paid' | 'refunded' | 'ruled'; escrowed: string; fee: string; settledAt: string | null; note: string;
+  money: { outcome: 'held' | 'paid' | 'refunded' | 'ruled' | 'both' | 'given_back'; escrowed: string; fee: string; settledAt: string | null; note: string;
            /** who a paid order paid: the worker, or the organization's treasury on a firm order */ payee: 'worker' | 'firm';
            /** a ruling's split, as the settled event states it; null for any other end */ split: { worker: string; poster: string } | null }
   /** an administrator's act ended the order, with the reason they gave for its history; null for any other end */
@@ -102,6 +102,16 @@ export function orderSections(read: OrderRead, myDid: string | null | undefined)
     money.outcome = 'ruled'
     money.settledAt = o.settled_at ?? null
   }
+  // 91-CP: ended by the two sides, without a ruling: `ended_as` says so, and the split_signed step names the two amounts
+  if (o.ended_as === 'both' || o.ended_as === 'given_back') {
+    verification = 'ended'
+    money.outcome = o.ended_as
+    money.settledAt = o.settled_at ?? null
+    if (o.ended_as === 'both') {
+      const signed: any = [...((read.events || []) as any[])].reverse().find(e => e.event_type === 'split_signed')?.payload
+      if (signed) money.split = { worker: String(signed.to_worker), poster: String(signed.to_payer) }
+    }
+  }
   const events = [...(read.events || [])].sort((a, b) => Number(a.seq) - Number(b.seq))
   return {
     role: roleOn(o, myDid),
@@ -125,4 +135,14 @@ export function orderSections(read: OrderRead, myDid: string | null | undefined)
       actor: (e.actor_did && names[e.actor_did]) || e.actor_did || '',
     })),
   }
+}
+
+/** An order whose work is over: nothing more arrives for it, so its open page need not read it on a timer. */
+export function workEnded(status: unknown): boolean {
+  return ['settled', 'cancelled', 'expired', 'refunded'].includes(String(status || ''))
+}
+
+/** 91-BD: the open bid of one agent on an order, or null. */
+export function openBidOf(bids: Array<{ status?: string; bidder_did?: string }> | null | undefined, did: string | null | undefined): any {
+  return did ? (bids || []).find((b) => b.status === 'open' && b.bidder_did === did) || null : null
 }

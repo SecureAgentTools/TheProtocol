@@ -337,6 +337,76 @@ async def test_after_an_approved_amendment_later_challenges_show_the_steps_curre
     assert {x["step"]: x["sha256_tail"] for x in (await latest_facts())["plan_steps"]}[2] == NEW[-12:]
 
 
+# ── 91-IN: the two lists name the plans that wait for a decision after their first one ──────────────────────────────────────────────
+
+async def _lists(w, dev=1):
+    who = _h(security.create_access_token(data={"sub": str(dev)}))
+    room = await w.c.get(f"/api/v1/chat/conversations/{ROOM}/approvals", headers=who)
+    mine = await w.c.get("/api/v1/chat/approvals", headers=who)
+    return room, mine
+
+
+async def test_a_stopped_plan_is_listed_until_it_is_resumed_and_only_a_decider_finds_it_across_rooms(w):
+    aid = await _plan(w)
+    room, mine = await _lists(w)
+    assert room.json()["plans_waiting"] == [] and mine.json()["plans_waiting"] == []   # approved and running: nothing waits
+    assert (await _use(w, aid, 1)).status_code == 200
+    assert (await w.c.post(f"/api/v1/chat/approvals/{aid}/steps/1/fail", headers=_runner(w),
+                           json={"note": "the window did not open"})).status_code == 200
+    room, mine = await _lists(w)
+    assert room.status_code == 200 and mine.status_code == 200, (room.text, mine.text)
+    assert room.json()["items"] == [] and mine.json()["items"] == [] and mine.json()["count"] == 0
+    for got in (room.json()["plans_waiting"], mine.json()["plans_waiting"]):
+        assert [p["id"] for p in got] == [aid]
+        plan = got[0]["plan"]
+        assert plan["halted"]["step"] == 1 and plan["steps"][0]["failed"]["note"] == "the window did not open"
+        assert [x["state"] for x in plan["steps"]] == ["failed", "waiting", "waiting", "waiting"]
+    assert mine.json()["plans_waiting"][0]["room"]["conversation_id"] == ROOM
+    # a member who decides nothing reads the room's list (the state), never the list of what they decide
+    async with w.mk() as s:
+        s.add(models.ConversationParticipant(conversation_id=ROOM, ptype="developer", developer_id=2, role="member"))
+        await s.commit()
+    room, mine = await _lists(w, 2)
+    assert [p["id"] for p in room.json()["plans_waiting"]] == [aid] and room.json()["can_decide"] is False
+    assert mine.json()["plans_waiting"] == []
+    r = await w.c.post(f"/api/v1/chat/approvals/{aid}/resume", headers=_owner(), json={})
+    assert r.status_code == 200, r.text
+    room, mine = await _lists(w)
+    assert room.json()["plans_waiting"] == [] and mine.json()["plans_waiting"] == []
+
+
+async def test_a_waiting_change_is_listed_with_both_acts_until_it_is_decided_or_runs_out(w):
+    aid = await _plan(w)
+    amid = (await _amend(w, aid)).json()["amendment"]["id"]
+    room, mine = await _lists(w)
+    for got in (room.json()["plans_waiting"], mine.json()["plans_waiting"]):
+        assert [p["id"] for p in got] == [aid] and got[0]["plan"]["halted"] is None
+        am = [x for st in got[0]["plan"]["steps"] for x in st["amendments"] if x["status"] == "pending"]
+        assert [(x["id"], x["step"], x["old"]["artifact_sha256"], x["new"]["artifact_sha256"], x["reason"]) for x in am] == [
+            (amid, 2, SHA[1], NEW, "the script had a typo")]
+    await _set(w, "UPDATE chat_approval_amendments SET expires_at = now() - interval '1 minute' WHERE id = :i", i=amid)
+    room, mine = await _lists(w)
+    assert room.json()["plans_waiting"] == [] and mine.json()["plans_waiting"] == []
+    second = (await _amend(w, aid, n=3, ref="amend-ref-0009")).json()["amendment"]["id"]
+    assert [p["id"] for p in (await _lists(w))[1].json()["plans_waiting"]] == [aid]
+    assert (await _decide(w, aid, second, "deny")).status_code == 200
+    room, mine = await _lists(w)
+    assert room.json()["plans_waiting"] == [] and mine.json()["plans_waiting"] == []
+
+
+async def test_a_plan_its_asker_ended_or_that_expired_waits_for_nobody(w):
+    aid = await _plan(w)
+    assert (await _use(w, aid, 1)).status_code == 200
+    assert (await w.c.post(f"/api/v1/chat/approvals/{aid}/steps/1/fail", headers=_runner(w), json={})).status_code == 200
+    assert [p["id"] for p in (await _lists(w))[1].json()["plans_waiting"]] == [aid]
+    await _set(w, "UPDATE chat_approvals SET plan_withdrawn_at = now() WHERE id = :i", i=aid)
+    room, mine = await _lists(w)
+    assert room.json()["plans_waiting"] == [] and mine.json()["plans_waiting"] == []
+    await _set(w, "UPDATE chat_approvals SET plan_withdrawn_at = NULL, expires_at = now() - interval '1 minute' WHERE id = :i", i=aid)
+    room, mine = await _lists(w)
+    assert room.json()["plans_waiting"] == [] and mine.json()["plans_waiting"] == []
+
+
 def _made_from_a_key() -> dict:
     """The owner's session as the admin tools make one from an API key: no key is presented with it."""
     from agentvault_registry import security
@@ -420,3 +490,42 @@ async def test_a_session_made_from_a_key_creates_no_api_key(w):
             assert r.status_code == made, (path, r.status_code, r.text)
     assert await _value(w, "SELECT count(*) FROM developer_api_keys") == 4
 
+
+
+async def test_a_key_whose_scope_is_off_the_list_opens_nothing_where_it_stands_in_the_table(w):
+    """90-SM3 (DESIGN_90SM.md C19): the scopes of a key are a list. A key written into the table with a scope the registry does not
+    know (as one made before the list could be) opens nothing on the REST API and is no credential on MCP, and the refusal names
+    the scope; a '*' key and a 'keys:manage' key on its own routes stand as they were."""
+    from agentvault_registry.mcp.auth_bridge import authenticate_mcp_token
+    from agentvault_registry.routers import auth_secure
+    app = FastAPI()
+    register_error_handlers(app)
+    app.include_router(auth_secure.router, prefix="/api/v1")
+
+    async def db():
+        async with w.mk() as s:
+            yield s
+    app.dependency_overrides[get_db] = db
+    keys = {}
+    async with w.mk() as s:
+        for name, scopes in (("full", ["*"]), ("keys", ["keys:manage"]), ("old", ["read:public"]), ("mixed", ["mcp:tools", "made:up"])):
+            plain = security.generate_secure_api_key()
+            s.add(models.DeveloperApiKey(developer_id=1, key_prefix="avreg_", hashed_key=security.hash_api_key(plain),
+                                         key_sha256=security.api_key_lookup_hash(plain), description=name, scopes=scopes))
+            keys[name] = plain
+        await s.commit()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://registry.test") as c:
+        for name, want in (("full", 200), ("keys", 200), ("old", 403), ("mixed", 403)):
+            r = await c.get("/api/v1/auth/api-keys", headers=_h(keys[name]))
+            assert r.status_code == want, (name, r.status_code, r.text)
+        r = await c.get("/api/v1/auth/api-keys", headers=_h(keys["old"]))
+        assert "does not know (read:public)" in r.text, r.text
+        r = await c.get("/api/v1/auth/api-keys", headers=_h(keys["mixed"]))
+        assert "does not know (made:up)" in r.text, r.text
+        r = await c.post("/api/v1/auth/api-keys", headers=_h(keys["full"]), json={"key_name": "x", "scopes": ["read:public"]})
+        assert r.status_code == 422 and "does not know the scope read:public" in r.text, r.text
+    async with w.mk() as s:
+        ctx = {name: await authenticate_mcp_token(keys[name], s) for name in keys}
+    assert ctx["full"].auth_type == "developer" and ctx["full"].developer_id == 1
+    assert [ctx[n].auth_type for n in ("keys", "old", "mixed")] == ["anonymous"] * 3
+    assert await _value(w, "SELECT count(*) FROM developer_api_keys") == 4

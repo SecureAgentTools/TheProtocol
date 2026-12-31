@@ -24,7 +24,8 @@ describe('the Federation Test page without a sandbox', () => {
     h.cfg = { sandbox_proxy: [] }
     const w = mount(FederationTestDashboard, { global: { stubs: { Icon: true } } })
     await flushPromises()
-    expect(h.get).not.toHaveBeenCalled()
+    // nothing is asked about a sandbox and nothing stands in for it; the one read is this registry's own "do runs start here" (91-ET)
+    expect(h.get.mock.calls.map((c) => c[0])).toEqual(['/admin/mcp-tester/flows'])
     expect(w.find('[data-testid="ft-no-sandbox"]').exists()).toBe(true)
     const sync = w.findAll('button').find((b) => b.classes().includes('ft-btn-sync'))!
     expect(sync.attributes('disabled')).toBeDefined()

@@ -272,17 +272,83 @@ async def _quarantined_rows(db: AsyncSession) -> list:
     )).all())
 
 
+# the kinds of row that are a network's own: a registry of that network, not somebody hosted in it
+_NETWORKS_OWN_KINDS = ("frame", "partner")
+
+
+async def network_of(db: AsyncSession, peer: "models.PeerRegistry") -> str:
+    """The trust domain the row `peer` stands for as a network's own row, or "": a row of kind frame or partner, and a
+    row of another kind only when the network has no such row. An operator's row never does: its trust domain is its
+    parent's."""
+    td = (peer.trust_domain or "").strip().lower()
+    kind = (peer.peer_type or "").lower()
+    if not td or kind == "cloud_operator":
+        return ""
+    if kind in _NETWORKS_OWN_KINDS:
+        return td
+    own = (await db.execute(select(models.PeerRegistry.id).where(
+        func.lower(models.PeerRegistry.trust_domain) == td,
+        models.PeerRegistry.peer_type.in_(_NETWORKS_OWN_KINDS)).limit(1))).scalar_one_or_none()
+    return "" if own is not None else td
+
+
+async def quarantined_network(db: AsyncSession, trust_domain: str) -> bool:
+    """Whether a registry of the network `trust_domain` itself is in quarantine or blacklisted: a row of kind frame or
+    partner, any of them (some registries hold two rows for one network). A quarantined operator of that network does
+    not count."""
+    want = (trust_domain or "").strip().lower()
+    if not want:
+        return False
+    return any((row_td or "").strip().lower() == want and (row_kind or "").lower() in _NETWORKS_OWN_KINDS
+               for _name, row_td, row_kind, _state in await _quarantined_rows(db))
+
+
+async def licence_withdrawn(db: AsyncSession, peer: "models.PeerRegistry") -> Optional[str]:
+    """The state that ends this peer's licence, or None while it stands. Asked: the state the row carries (every refused
+    one when the licence mode is enforce, a suspension or a revocation always), and the licences made out to it, the
+    newest withdrawn one against the newest standing one. For a row that stands for a network both are asked for the
+    whole network: the state on any of its active own rows, and the licence made out to its identity
+    spiffe://<trust domain>, whatever name it was filed under. Raises when that cannot be read."""
+    from agentvault_registry.services.federation_licence import REFUSED_STATES, licence_mode
+    ended = REFUSED_STATES if licence_mode() == "enforce" else ("suspended", "revoked")
+    if peer.licence_state in ended:
+        return peer.licence_state
+    network = await network_of(db, peer)
+    if network:
+        states = (await db.execute(select(models.PeerRegistry.licence_state).where(
+            func.lower(models.PeerRegistry.trust_domain) == network,
+            models.PeerRegistry.peer_type.in_(_NETWORKS_OWN_KINDS),
+            func.upper(models.PeerRegistry.status) == "ACTIVE"))).scalars().all()
+        for state in states:
+            if state in ended:
+                return state
+    dids = {d for d in (peer.operator_did, await resolve_peer_operator_did(db, peer)) if d}
+    if network:
+        dids.add(f"spiffe://{network}")
+    licences = list((await db.execute(select(models.FederationLicense).where(
+        or_(models.FederationLicense.operator_did.in_(dids), models.FederationLicense.operator_name == peer.name)
+    ))).scalars().all())
+    gone = [lic for lic in licences if lic.status in ("suspended", "revoked")]
+    if not gone:
+        return None
+    newest = max(gone, key=lambda lic: lic.issued_at)
+    standing = [lic.issued_at for lic in licences if lic.status == "active"]
+    return None if standing and max(standing) > newest.issued_at else newest.status
+
+
 async def quarantined_registry(db: AsyncSession, registry_id: Optional[str]) -> Optional[Tuple[str, str]]:
     """(peer name, state) when this registry holds the registry `registry_id` (a peer's name, or the `registry-<slug>`
     id the money paths carry) in quarantine or blacklisted, else None. Read whatever the peer row's own status is, so a
-    blacklisted peer (its row REJECTED) is named too. Raises when the database cannot be read."""
+    blacklisted peer (its row REJECTED) is named too. On an operator also a sibling its parent refuses
+    (services/parent_refusals: the state then carries its mark). Raises when the database cannot be read."""
     want = _registry_key(registry_id)
     if not want:
         return None
     for name, _td, _kind, state in await _quarantined_rows(db):
         if _registry_key(name) == want:
             return name, str(state).lower()
-    return None
+    from agentvault_registry.services.parent_refusals import parent_refusal
+    return await parent_refusal(db, registry_id)
 
 
 async def quarantined_presenter(db: AsyncSession, spiffe_id: Optional[str]) -> Optional[Tuple[str, str]]:
@@ -367,6 +433,9 @@ async def assert_federation_peer_not_quarantined(
 def quarantine_reason(name: str, state: str) -> str:
     """Why a money path refused. It carries no "nothing moved" mark: a caller adds one only where it is true (a refusal
     before the first move); an FX route hop that refuses holds an ingress that has moved."""
+    from agentvault_registry.services.parent_refusals import MARK
+    if str(state).startswith(MARK):
+        return f"registry {name} is refused by this registry's network: no money moves with it while that stands"
     return f"registry {name} is {state} on this registry: no money moves with it while that stands"
 
 

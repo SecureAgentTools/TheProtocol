@@ -341,10 +341,11 @@ def _readers():
     from agentvault_registry.core.registry_environment import registry_environment
     from agentvault_registry.middleware import readonly_mode
     from agentvault_registry.routers import liability, operator_applications, teg_integration
-    from agentvault_registry.services import (audit_grants, chat_approvals, code_distributions, commons, compliance_packs,
+    from agentvault_registry.services import (a2a_collect, audit_grants, chat_approvals, code_distributions, commons, compliance_packs,
                                               exchange_passport, federation_ballot, membership, owner_freeze,
                                               physical_presence, physical_weights, regulator_role,
                                               regulatory_certificates, speech_pack, treaty_acts)
+    from agentvault_registry.services import limit_tests
     from agentvault_registry.services.registry_card_posture import regulation_fields
     from agentvault_registry.core import compute_mode, landing_page, machine_proxy_mode, mtls_auth, physical_mode, regulator_writes
     from agentvault_registry.core.slash_attestation_mode import slash_attestation_mode
@@ -357,6 +358,7 @@ def _readers():
         "EXCHANGE_PASSPORT_ENABLED": exchange_passport.passport_enabled,
         "VOICE_INPUT_MODE": speech_pack.mode,
         "AUDIT_GRANTS_MODE": audit_grants.mode,
+        "LIMIT_TESTS_MODE": limit_tests.on,                                   # V0691 91-GL
         "OPA_ENABLED": opa_client.opa_enabled,
         "OPA_ENFORCE": opa_shadow.opa_enforce,
         "READONLY_MODE": readonly_mode._flag,
@@ -418,6 +420,7 @@ def _readers():
         # V0689 89-LI: a settings bool; the words pydantic refuses stop the boot, so none of them reads on
         "LIABILITY_ABSENT_RING": lambda: _as_settings_bool(settings.LIABILITY_ABSENT_RING),
         "MCP_AUDIT_WORDS_CLEANUP_ENABLED": audit_words_cleanup.enabled,     # V0690 90-ER: the stored tool records, once
+        "A2A_COLLECT_MODE": a2a_collect.mode,                               # V0691 91-PC: a service collects what was promised
     }
 
 

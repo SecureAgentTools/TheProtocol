@@ -1,6 +1,7 @@
 """V0690: an organization's books (GET /organizations/{org_id}/statement), one row per movement.
 
-Two records feed them: the room's receipt cards (services/org_room_events) and the admin audit rows of the two doors that move an
+Three records feed them. The ledger's own list adds what reached the treasury from another registry (V0691 91-AR): no door here
+wrote anything for that. The other two: the room's receipt cards (services/org_room_events) and the admin audit rows of the two doors that move an
 organization's units (routers/organizations.py for a member, routers/org_commission.py for the organization's agent).
 services/admin_audit.log_admin_action stores every action under "admin." and the details as a JSON text.
 
@@ -14,6 +15,7 @@ A posted order is a hold and not a payment: its row says what became of the orde
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,7 +23,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import arrivals
 from .org_room_events import FRAME_CCY
+
+logger = logging.getLogger(__name__)
 
 STORED_PREFIX = "admin."
 _ACTIONS = tuple(STORED_PREFIX + kind for kind in (
@@ -29,6 +34,8 @@ _ACTIONS = tuple(STORED_PREFIX + kind for kind in (
 _SAME_MINUTE = timedelta(minutes=1)
 _REF_KEPT = 80                       # a receipt keeps this much of a reference (org_room_events.post_org_receipt)
 _ENDED_UNPAID = ("cancelled", "expired", "refunded")
+_RETURNS = "teg:system:cross_frame_escrow"      # a payment the other registry did not take comes back from this account
+_LEDGER_PAGE = 1000                             # the most the ledger's list answers in one page
 
 
 def _utc(moment: Optional[datetime]) -> Optional[datetime]:
@@ -138,16 +145,68 @@ async def _say_what_became_of_posted_orders(db: AsyncSession, rows: List[Dict[st
         row["state"] = "returned" if status in _ENDED_UNPAID else "paid" if status == "settled" else "held"
 
 
-async def statement(db: AsyncSession, org_id: str, limit: int) -> Tuple[List[Dict[str, Any]], bool]:
-    """(the newest `limit` movements, whether the organization has a room)."""
+async def _say_names(db: AsyncSession, rows: List[Dict[str, Any]]) -> None:
+    """90-GD: a counterparty is named by its card (`counterparty_name`, None where no card names it), and a row that only knew its order's id
+    takes the task's title as its memo."""
+    from .dispute_parties import names_for
+    names = await names_for(db, [r["counterparty"] for r in rows if str(r["counterparty"] or "").startswith("did:")])
+    untitled = {str(r["ref"]) for r in rows if r["ref"] and r["memo"] == f"order {r['ref']}"}
+    titles = {}
+    if untitled:
+        titles = {str(order): title for order, title in (await db.execute(text(
+            "SELECT id, title FROM guild_work_orders WHERE id IN :ids"
+        ).bindparams(bindparam("ids", expanding=True)), {"ids": sorted(untitled)})).fetchall()}
+    for row in rows:
+        row["counterparty_name"] = names.get(row["counterparty"])
+        if str(row["ref"]) in titles and row["memo"] == f"order {row['ref']}" and titles[str(row["ref"])]:
+            row["memo"] = titles[str(row["ref"])]
+
+
+async def _arrivals(db: AsyncSession, org_id: str, limit: int) -> Optional[List[Dict[str, Any]]]:
+    """What reached the treasury from another registry, from the ledger's own list; None when the ledger cannot be read."""
+    from .org_treasury import resolve_org_treasury_did
+    did = await resolve_org_treasury_did(db, org_id)
+    if not did:
+        return []
+    agent_id = (await db.execute(text("SELECT id FROM agents WHERE did = :d"), {"d": did})).scalar()
+    if agent_id is None:
+        return []
+    try:
+        from ..routers.teg_integration import TOKEN_FOR_BALANCE
+        from .contact_policy import _teg_transactions
+        # a treasury is an account the registry keeps itself: it is given a ledger token only for a read that says it is one
+        found = await _teg_transactions(agent_id, did, min(limit * 3, _LEDGER_PAGE), purpose=TOKEN_FOR_BALANCE)
+        arrived = [tx for tx in found
+                   if str(tx.get("transaction_type") or "").lower() == "cross_teg_receive" and tx.get("receiver_agent_id") == did]
+        said = await arrivals.shown(db, [tx.get("arrival") for tx in arrived])
+        rows = []
+        for tx, who in zip(arrived, said):
+            who = who or {}
+            rows.append({"at": _utc(datetime.fromisoformat(str(tx["timestamp"]).replace("Z", "+00:00"))), "source": "ledger",
+                         "kind": "payment.came_back" if tx.get("sender_agent_id") == _RETURNS else "payment.arrived",
+                         "amount": str(tx["amount"]), "currency": FRAME_CCY, "counterparty": who.get("payer"), "memo": who.get("note"),
+                         "ref": str(tx["transaction_id"]), "actor": None, "state": None, "registry": who.get("registry"),
+                         "work": who.get("work")})
+        return rows
+    except Exception as e:  # noqa: BLE001  the other two records are still the organization's books
+        logger.warning("[org-books] the treasury's list could not be read: %s", type(e).__name__)
+        return None
+
+
+async def statement(db: AsyncSession, org_id: str, limit: int) -> Tuple[List[Dict[str, Any]], bool, bool]:
+    """(the newest `limit` movements, whether the organization has a room, whether the ledger could not be read)."""
     room = (await db.execute(text(
         "SELECT id FROM conversations WHERE kind = 'org' AND org_id = :o LIMIT 1"), {"o": org_id})).first()
     receipts = await _receipts(db, room[0], limit) if room else []
     # more audit rows than asked for: the folded and the repeated ones must not shorten the list
     rows = _fold(receipts, await _audit_rows(db, org_id, limit * 3))
+    arrived = await _arrivals(db, org_id, limit)
+    named = {str(r["ref"]) for r in rows if r["ref"]}
+    rows += [r for r in arrived or [] if r["ref"] not in named]      # never twice: a number the other records name stays theirs
     rows.sort(key=lambda r: r["at"] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     rows = rows[:limit]
     await _say_what_became_of_posted_orders(db, rows)
+    await _say_names(db, rows)
     for row in rows:
         row["at"] = row["at"].isoformat() if row["at"] else None
-    return rows, room is not None
+    return rows, room is not None, arrived is None

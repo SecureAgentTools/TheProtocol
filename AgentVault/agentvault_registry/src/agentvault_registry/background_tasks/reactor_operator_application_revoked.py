@@ -11,7 +11,7 @@ being marked revoked in operator_applications.
 
 This reactor subscribes to the new `OperatorApplicationRevoked` event
 (emitted unconditionally by the revoke endpoint) and:
-  1. Looks up the matching peer_registries row by operator_name
+  1. Looks up the deciding network's peer_registries row of that operator_name
   2. UPDATEs its status to INACTIVE if currently ACTIVE
   3. Emits PeerRegistryDeactivated for downstream consumers
   4. Dispatches a webhook for `operator.application_revoked`
@@ -19,13 +19,11 @@ This reactor subscribes to the new `OperatorApplicationRevoked` event
 Idempotent: if the peer is already INACTIVE, the UPDATE is a no-op and the
 PeerRegistryDeactivated emission is skipped.
 
-Authority safeguards:
-  - Only operates on the central registry (where peer_registries holds
-    the canonical operator-as-peer rows). Operator-side databases have
-    their own peer_registries with the central as a peer; those are not
-    affected by this reactor.
-  - Match by `peer.name == event.operator_name` (1:1 with cloud_provisioner
-    naming). If no match, log + skip — better than touching the wrong row.
+Authority safeguards (V0691 90-SM):
+  - An operator's end is the word of its own network: a row counts only when
+    its name is the event's operator_name, its trust domain is the deciding
+    network's and it is no network's own row. No such row: log + skip, better
+    than touching the wrong row.
 """
 from __future__ import annotations
 
@@ -39,17 +37,28 @@ from ..database import AsyncSessionLocal
 from ..event_emitter import get_event_emitter
 from ..identifiers import without_act_words
 from ..models import PeerRegistry
+from ..services.agent_home import row_trust_domain
+from ..services.federation_license_gate import network_of
+from ..services.federation_licence import local_trust_domain, normalize_trust_domain
 from .reactor_base import EventStoreReactor
 from .reactor_helpers import dispatch_webhook_event
 
 logger = logging.getLogger(__name__)
 
 
+async def _the_operators_row(db, name: str, network: str) -> Optional[PeerRegistry]:
+    """The row under `name` when it stands for an operator of `network`, else None."""
+    row = (await db.execute(select(PeerRegistry).where(PeerRegistry.name == name))).scalar_one_or_none()
+    if row is None or normalize_trust_domain(row_trust_domain(row)) != network or await network_of(db, row):
+        return None
+    return row
+
+
 class OperatorApplicationRevokedReactor(EventStoreReactor):
     event_type = "OperatorApplicationRevoked"
     leader_key = "reactor_operator_application_revoked"
     name = "OperatorApplicationRevoked"
-    reads_foreign = True  # 87-ES2: a revoked operator's peer row is made inactive here by the operator's name
+    reads_foreign = True  # 87-ES2: a revoked operator's peer row is made inactive here, on its own network's word
 
     async def handle_event(self, event_data: dict) -> None:
         operator_name = event_data.get("operator_name")
@@ -73,19 +82,20 @@ class OperatorApplicationRevokedReactor(EventStoreReactor):
             )
             return
 
+        # V0691 90-SM: the deciding network is the copy's sender, else this registry's own (an operator's registry reads
+        # its parent's store and has the parent's trust domain)
+        network = normalize_trust_domain(event_data.get("_foreign_frame_id")) or local_trust_domain()
         async with AsyncSessionLocal() as db:
-            peer = (
-                await db.execute(
-                    select(PeerRegistry).where(PeerRegistry.name == operator_name)
-                )
-            ).scalar_one_or_none()
+            peer = await _the_operators_row(db, operator_name, network)
 
             if peer is None:
                 logger.info(
-                    f"[Reactor:{self.name}] no peer_registries row for operator={operator_name} "
-                    f"(no cascade needed — operator was application-only). "
+                    f"[Reactor:{self.name}] no row of an operator {operator_name} of the network {network} "
+                    f"(no cascade needed). "
                     f"app_id={application_id} had_license={had_license}"
                 )
+                if event_data.get("_foreign_frame_id"):     # V0691 90-SM: such a copy says nothing here, to nobody
+                    return
             elif peer.status == "INACTIVE":
                 logger.info(
                     f"[Reactor:{self.name}] peer={operator_name} already INACTIVE — cascade idempotent."
@@ -133,9 +143,9 @@ class OperatorApplicationRevokedReactor(EventStoreReactor):
                         f"[Reactor:{self.name}] PeerRegistryDeactivated emit failed for {operator_name}: {exc}"
                     )
 
-        # Webhook fan-out for developers subscribed to operator lifecycle.
-        # Runs regardless of peer presence (downstream may want to track
-        # application-only revokes too).
+        # Webhook fan-out for developers subscribed to operator lifecycle. An event
+        # of this registry's own store is sent with or without a row (application-only
+        # revokes too); a copy only where it found its sender's operator.
         await dispatch_webhook_event(
             event_type="operator.application_revoked",
             event_data=without_act_words(self.event_type, event_data),   # V0687 87-EV: to every subscriber

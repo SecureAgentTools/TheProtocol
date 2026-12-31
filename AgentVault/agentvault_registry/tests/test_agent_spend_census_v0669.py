@@ -31,6 +31,8 @@ EXEMPT: Dict[str, str] = {
     "services/reputation_bond.py::deposit": "a self-lock: the reputation bond is the agent's own collateral that comes back",
     "routers/account_deletion.py::_teg_drain_to_treasury": "a system sweep on an account deletion, not the agent's spend",
     "routers/contracts_v2.py::accept_as": "the escrow of an offered contract: its spend check ran when the contract was minted (contracts_v2.mint_contract)",
+    "services/contract_change.py::sign": "V0691 91-CH3: the deposit of a raise: its spend check ran at the client's own signature, as "
+                                         "proposer or signer (routers/contracts_v2._terms_gate)",
     "routers/contracts.py::_do_accept": "the older accept of a draft or an offered contract: its spend check ran when the contract was minted (contracts_v2.mint_contract)",
     # V0669 T1b: the workflow template purchase checks at its first attempt (Library.purchase -> DbStore.spend_check), with the
     # template's other gates, before its record exists; DbStore.deposit also finishes a RECORDED purchase, whose second check

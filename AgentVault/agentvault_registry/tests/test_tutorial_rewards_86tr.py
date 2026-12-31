@@ -23,6 +23,7 @@ R = importlib.import_module("agentvault_registry.services.achievement_rewards")
 adm = importlib.import_module("agentvault_registry.routers.admin_achievement_rewards")
 ach = importlib.import_module("agentvault_registry.routers.achievements")
 funding = importlib.import_module("agentvault_registry.services.reward_funding")
+escrow = importlib.import_module("agentvault_registry.services.escrow")
 rule = importlib.import_module("agentvault_registry.services.admin_route_rule")
 from agentvault_registry.main import app  # noqa: E402
 
@@ -286,6 +287,9 @@ def test_only_a_tutorial_row_that_exists_can_be_set(kind):
 # --------------------------------------------------------------------------------------------- the payout keeps its path
 
 
+async def _nothing_moved(db, refs):
+    return {}
+
 @pytest.fixture
 def paid(monkeypatch):
     calls = []
@@ -294,6 +298,7 @@ def paid(monkeypatch):
         calls.append({"to": target_agent_did, "amount": amount, "reason": reason, "ref": reference_id, "key": idempotency_key})
         return {"status": "completed", "first_transaction_id": f"tx-{len(calls)}", "legs": [{"source": "fee_collector"}], "funded_amount": amount}
     monkeypatch.setattr(funding, "fund_reward_via_waterfall", _fund)
+    monkeypatch.setattr(escrow, "rows_under", _nothing_moved)     # 90-SM C11: the ledger is asked first
     return calls
 
 
@@ -317,7 +322,8 @@ def test_a_record_pays_the_set_amount_once_through_the_waterfall(paid):
     assert first["status"] == "awarded" and first["achievement"]["payout_avt"] == 2.5
     assert second["status"] == "already_earned"
     assert len(paid) == 1
-    assert paid[0] == {"to": MINE, "amount": "2.5", "reason": "achievement", "ref": "tutorial_federation",
+    # 90-SM C11: the reference is the payout's own key, so the ledger's rows can be asked for one person's payout
+    assert paid[0] == {"to": MINE, "amount": "2.5", "reason": "achievement", "ref": f"achievement-{ME}-tutorial_federation",
                        "key": f"achievement-{ME}-tutorial_federation"}
 
 
@@ -400,6 +406,7 @@ def teg_says(monkeypatch):
             raise out
         return out
     monkeypatch.setattr(funding, "fund_reward_via_waterfall", _fund)
+    monkeypatch.setattr(escrow, "rows_under", _nothing_moved)     # 90-SM C11: the ledger is asked first
     return types.SimpleNamespace(calls=calls, queue=queue)
 
 
@@ -518,3 +525,181 @@ def test_the_teg_client_keeps_the_400_and_its_exhausted_body_as_before():
     with pytest.raises(TEGClientError) as e:
         _run(_TegAnswering(400, body).fund_reward("did:x", "2", "achievement"))
     assert e.value.teg_status_code == 400 and e.value.teg_response == body
+
+
+# --- 90-SM C11: a payout that could not be made is said to wait, and what the ledger holds is never paid again --------------------
+# The ledger here keeps its rows by reference, as the real one does, and forgets nothing.
+
+KEY = f"achievement-{ME}-tutorial_federation"
+
+
+@pytest.fixture
+def ledger(monkeypatch):
+    """rows: {reference: [row]}. `next`: what the next sends do, in order: a Decimal/str (that much moves, "exhausted" when
+    short), an exception (nothing moves), "lost" (all of it moves and the answer is lost). Default: all of it moves."""
+    rows, sends, queue, stored = {}, [], [], {}
+    age, lines = {"s": 3600}, []        # how old a row the ledger holds is (seconds), and the history lines written for rows
+
+    def row(ref, amount, tx, target):
+        at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=age["s"])
+        return {"amount": str(amount), "transaction_id": tx, "sender": "did:theprotocol:treasury", "receiver": target,
+                "attached_message": f"ref:{ref}|via:treasury", "at": at.isoformat()}
+
+    async def _lines(target_agent_did, reason, legs, memo=""):
+        lines.extend((target_agent_did, reason, leg["transaction_id"]) for leg in legs)
+        return len(legs)
+    monkeypatch.setattr(funding, "_emit_leg_events", _lines)
+
+    async def _rows(db, refs):
+        if stored.get("unread"):
+            raise escrow_read_failed("TEG rows: no answer")
+        return {r: rows[r] for r in refs if r in rows}
+
+    async def _fund(db, *, target_agent_did, amount, reason, reference_id, idempotency_key):
+        sends.append({"amount": amount, "ref": reference_id, "key": idempotency_key})
+        if idempotency_key in stored:              # in flight under this key: the TEG answers 409
+            raise _teg_error(409)
+        stored[idempotency_key] = True
+        await asyncio.sleep(0)
+        what = queue.pop(0) if queue else amount
+        stored.pop(idempotency_key)
+        if isinstance(what, BaseException):
+            raise what
+        if isinstance(what, tuple):              # two legs, each booked on its own, a pause between them
+            first = what[1]
+            rows.setdefault(reference_id, []).append(row(reference_id, first, f"tx-{len(sends)}a", target_agent_did))
+            await asyncio.sleep(0.05)
+            rows[reference_id].append(row(reference_id, Decimal(amount) - Decimal(first), f"tx-{len(sends)}b", target_agent_did))
+            return {"status": "completed", "funded_amount": str(amount), "first_transaction_id": f"tx-{len(sends)}a",
+                    "legs": [{"source": "fee_collector"}, {"source": "treasury"}]}
+        moves = amount if what == "lost" else what
+        if Decimal(moves):
+            rows.setdefault(reference_id, []).append(row(reference_id, moves, f"tx-{len(sends)}", target_agent_did))
+        if what == "lost":
+            raise _teg_error(None, "Failed to connect to TEG Layer for fund_reward: timed out")
+        done = Decimal(moves) == Decimal(amount)
+        return {"status": "completed" if done else "exhausted", "funded_amount": str(moves),
+                "first_transaction_id": f"tx-{len(sends)}" if Decimal(moves) else None, "legs": [{"source": "treasury"}]}
+    monkeypatch.setattr(funding, "fund_reward_via_waterfall", _fund)
+    monkeypatch.setattr(escrow, "rows_under", _rows)
+    return types.SimpleNamespace(rows=rows, sends=sends, queue=queue, stored=stored, age=age, lines=lines, row=row)
+
+
+def escrow_read_failed(text):
+    return importlib.import_module("agentvault_registry.services.forensic_readers").ReadFailed(text)
+
+
+def _claim(db):
+    return ach.claim_pending_payouts(ach.ClaimPendingRequest(agent_did=MINE), types.SimpleNamespace(id=ME), db)
+
+
+def _pending(db):
+    """A track recorded while its row paid nothing, then set to pay 2: a row to claim."""
+    _record(db)
+    _set(db, "tutorial_federation", {"payout_avt": 2})
+
+
+def test_a_part_stays_pending_with_what_was_paid_and_a_later_claim_sends_only_the_rest(ledger):
+    db = _DB()
+    _set(db, "tutorial_federation", {"payout_avt": 2})
+    ledger.queue.append("0.5")
+    out = _record(db)
+    assert out["achievement"]["payout_avt"] == 0.5 and [a.payout_status for a in db.earned] == ["pending"]
+    out = _run(_claim(db))                                                        # a day later
+    assert out["status"] == "claimed" and out["claimed"] == 1 and out["waiting"] == []
+    assert ledger.sends[1] == {"amount": "1.5", "ref": KEY, "key": f"{KEY}-after-0.5"}
+    assert sum(Decimal(r["amount"]) for r in ledger.rows[KEY]) == 2
+    assert [(a.payout_status, a.payout_avt) for a in db.earned] == [("paid", 2.0)]
+
+
+def test_a_payment_whose_answer_got_lost_is_found_and_nothing_is_sent_again(ledger):
+    db = _DB()
+    _pending(db)
+    ledger.queue.append("lost")
+    out = _run(_claim(db))
+    assert out["status"] == "waiting" and out["claimed"] == 0
+    assert [(w["type"], w["reason"]) for w in out["waiting"]] == [("tutorial_federation", "not_known")]
+    out = _run(_claim(db))                                                        # a day later
+    assert out["status"] == "claimed" and len(ledger.sends) == 1
+    assert [(a.payout_status, a.payout_transaction_id) for a in db.earned] == [("paid", "tx-1")]
+
+
+def test_two_claims_at_once_pay_once(ledger):
+    db = _DB()
+    _pending(db)
+
+    async def _both():
+        return await asyncio.gather(_claim(db), _claim(db))
+    a, b = _run(_both())
+    assert sorted([a["status"], b["status"]]) == ["claimed", "waiting"]
+    assert sum(Decimal(r["amount"]) for r in ledger.rows[KEY]) == 2
+    assert [s["key"] for s in ledger.sends] == [KEY, KEY]
+
+
+@pytest.mark.parametrize("what,reason", [("0", "funds"), (_teg_error(403, "HTTP 403 - suspended"), "refused"),
+                                         (_teg_error(500, "HTTP 500"), "not_known"),
+                                         (_teg_error(503, "HTTP 503 - ledger_unavailable"), "ledger"),
+                                         (None, "not_known")],
+                         ids=["no-funds", "refused", "5xx", "ledger-gate", "rows-unread"])
+def test_nothing_paid_is_never_said_to_be_claimed(ledger, what, reason):
+    marker = importlib.import_module("agentvault_registry.services.ledger_unavailable").MARKER
+    db = _DB()
+    _pending(db)
+    if what is None:
+        ledger.stored["unread"] = True
+    else:
+        if reason == "ledger":
+            what = _teg_error(503, f"HTTP 503 - {marker} the ledger cannot record")
+        ledger.queue.append(what)
+    out = _run(_claim(db))
+    assert out["status"] == "waiting" and out["claimed"] == 0 and out["total_paid"] == 0.0
+    assert [(w["reason"], w["message"]) for w in out["waiting"]] == [(reason, ach.WAITING[reason])]
+    assert [(a.payout_status, a.payout_avt) for a in db.earned] == [("pending", 0.0)]
+    assert len(ledger.sends) == (0 if what is None else 1), "with the rows unread nothing is sent"
+
+
+
+def test_a_second_claim_between_two_legs_of_a_payout_sends_nothing_more(ledger):
+    db = _DB()
+    _pending(db)
+    ledger.age["s"] = 0
+    ledger.queue.append(("two", "0.5"))
+
+    async def both():
+        first = asyncio.create_task(_claim(db))
+        await asyncio.sleep(0.02)
+        second = await _claim(db)
+        return await first, second
+    one, two = _run(both())
+    assert sum(Decimal(r["amount"]) for r in ledger.rows[KEY]) == 2, ledger.rows[KEY]
+    assert len(ledger.sends) == 1 and one["status"] == "claimed"
+    assert two["status"] == "waiting" and two["waiting"][0]["reason"] == "not_known"
+
+
+@pytest.mark.parametrize("age,sends", [(30, 0), (290, 0), (320, 1)])
+def test_the_rest_of_a_payout_waits_until_the_first_try_is_over(ledger, age, sends):
+    db = _DB()
+    _pending(db)
+    ledger.age["s"] = age
+    ledger.rows[KEY] = [ledger.row(KEY, "0.5", "tx-old", MINE)]
+    out = _run(_claim(db))
+    assert len(ledger.sends) == sends and out["status"] == ("claimed" if sends else "waiting")
+
+
+@pytest.mark.parametrize("at", [None, "", "yesterday"])
+def test_a_part_whose_time_cannot_be_read_is_left_alone(ledger, at):
+    db = _DB()
+    _pending(db)
+    ledger.rows[KEY] = [dict(ledger.row(KEY, "0.5", "tx-old", MINE), at=at)]
+    out = _run(_claim(db))
+    assert out["waiting"][0]["reason"] == "not_known" and ledger.sends == []
+
+
+def test_the_rows_the_ledger_holds_get_their_history_line(ledger):
+    db = _DB()
+    _pending(db)
+    ledger.queue.append("lost")
+    assert _run(_claim(db))["status"] == "waiting" and ledger.lines == []
+    out = _run(_claim(db))
+    assert out["status"] == "claimed" and len(ledger.sends) == 1
+    assert ledger.lines == [(MINE, "achievement", "tx-1")]

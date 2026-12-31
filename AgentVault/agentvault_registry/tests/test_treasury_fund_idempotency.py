@@ -45,9 +45,7 @@ KEEPERS = {
     "background_tasks/fx_router_keeper.py": "top-up to a target; no ref, by design",
 }
 # Callers keyed by an enclosing idempotency layer rather than this argument.
-KEYED_ELSEWHERE = {
-    "routers/teg_integration.py": "the admin route wraps idempotency_lookup/store on the header key",
-}
+KEYED_ELSEWHERE: dict = {}
 
 
 def _call_sites():
@@ -111,6 +109,7 @@ def test_the_three_deterministic_callers_are_keyed(sites):
         "services/forge_verify.py",        # R36 as filed
         "background_tasks/eval_runner.py",  # the same class, royalty legs
         "routers/funding_requests.py",      # the same class, approve
+        "routers/teg_integration.py",       # V0691: the admin route hands the header key on; a lost ledger answer stores nothing here
     }
     for rel in must:
         mine = [s for s in sites if s[0] == rel]

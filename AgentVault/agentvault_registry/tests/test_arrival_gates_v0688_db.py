@@ -38,7 +38,7 @@ from agentvault_registry import event_emitter, models  # noqa: E402
 from agentvault_registry.routers import teg_integration as ti  # noqa: E402
 from agentvault_registry.services import forensic_readers  # noqa: E402
 from tests._agent_names import some  # noqa: E402
-from tests._doubles import BackgroundEmitter  # noqa: E402
+from tests._doubles import BackgroundEmitter, keeper_sessions  # noqa: E402
 
 MIGRATION = pathlib.Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0330_fx_route_hop_claims.py"
 ROUTER = "did:theprotocol:gateway-router"
@@ -102,6 +102,7 @@ async def w(monkeypatch):
         await c.run_sync(models.Base.metadata.create_all)
         await c.run_sync(run_migration, "upgrade")
     mk = async_sessionmaker(engine, expire_on_commit=False)
+    keeper_sessions(monkeypatch, mk)
     arrivals, eng, emitter = Arrivals(), Engine(), BackgroundEmitter()
     async def arrived(_frame_readers, **kw):
         return await arrivals.read(**kw)
@@ -296,11 +297,20 @@ async def test_a_repeat_from_the_same_peer_gets_the_first_answer_and_moves_nothi
 
 async def test_a_repeat_of_a_refused_route_gets_the_same_refusal(w):
     w.arrivals.rows = [ingress()]
-    w.engine.raises = HTTPException(status_code=409, detail="FX route egress: cannot resolve the receiver (compensated)")
+    w.engine.raises = HTTPException(status_code=409, detail=f"FX route egress: cannot resolve the receiver {ti._FX_COMPENSATED_MARK}")
     detail = await refused(hop(w), 409)
     again = await refused(hop(w), 409)
     assert again == detail and len(w.engine.calls) == 1, (detail, again)
     assert await claims(w) == [(ROUTE, PEER, 409, True)]
+
+
+async def test_a_refusal_that_does_not_say_the_payment_went_back_ends_nothing(w):
+    w.arrivals.rows = [ingress()]
+    w.engine.raises = HTTPException(status_code=409, detail="FX route egress: cannot resolve the receiver")
+    first = await refused(hop(w), 409)                      # 91-SR: not delivered and not back: the route has not ended
+    again = await refused(hop(w), 409)
+    assert ti.HOP_NOT_ENDED in first and ti.HOP_NOT_ENDED in again and len(w.engine.calls) == 1, (first, again)
+    assert await claims(w) == [(ROUTE, PEER, None, False)]
 
 
 async def test_a_route_that_ended_in_an_error_is_not_run_again(w):
@@ -308,8 +318,9 @@ async def test_a_route_that_ended_in_an_error_is_not_run_again(w):
     w.engine.raises = RuntimeError("the ledger fell over")
     with pytest.raises(RuntimeError):
         await hop(w)
-    await refused(hop(w), 500)
-    assert len(w.engine.calls) == 1 and await claims(w) == [(ROUTE, PEER, 500, True)]
+    # 91-SR: the claim stays unfinished, and the job ends it by what stands here; until then a repeat hears that it has not ended
+    assert ti.HOP_NOT_ENDED in await refused(hop(w), 409)
+    assert len(w.engine.calls) == 1 and await claims(w) == [(ROUTE, PEER, None, False)]
 
 
 async def test_a_repeat_from_another_peer_is_refused_and_told_nothing(w):

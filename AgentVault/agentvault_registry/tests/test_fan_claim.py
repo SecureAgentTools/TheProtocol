@@ -212,30 +212,18 @@ def test_all_twelve_reported_tools_are_now_declared(verdict):
     §MCPTEST30 (V0549): six of them reached a route only a federation peer can call (the request survey's PEER_ROUTE),
     so no MCP caller has a success path to leave unmeasured: their contracts pin the refusal and run it against
     nonexistent targets (`override_coverage_fan`), which IS a measurement. The other six stay NOT MEASURED. V0651 (p)
-    retired the token bridge with its three tools here (bridgeRedeem, bridgeIssueWrapped, bridgeUnlock): nine remain."""
-    import sys
+    retired the token bridge with its three tools here (bridgeRedeem, bridgeIssueWrapped, bridgeUnlock): nine remain.
+    90-TL (V0691): the four peer-only ones left the list: five remain."""
     from agentvault_registry.api_tests.contracts.mcp_contracts import MCP_CONTRACTS
     unmeasured = ["tegSystemTransfer", "claimTegPayouts", "authRefresh", "selectFlare",
                   "requestSelfRevocation"]
     still_silent = [t for t in unmeasured
                     if verdict(_row(), "theprotocol_" + t)["healthy"] is not False]
     assert not still_silent, f"still sold as a pass with nothing measuring them: {still_silent}"
-    peer_only = ["blockFederationAgent", "unblockFederationAgent", "ironhandDeleteAgentProxy",
-                 "getCloudOperatorSelfLogs"]
-    # §MCPTEST30 (V0641): three of them are said by design on their own rows now (ADMIN_PEER_ONLY_TOOLS), their
-    # refusal a refusal row, so their contracts name why and pin nothing; the other keeps the pinned refusal (two
-    # more did until V0651 (p): bridgeIssueWrapped and bridgeUnlock, retired with the token bridge)
-    said_by_design = {"blockFederationAgent", "unblockFederationAgent", "ironhandDeleteAgentProxy"}
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-    import test_mcp_tool_requests_meet_their_routes as gate  # noqa: PLC0415
-    for t in peer_only:
-        c = MCP_CONTRACTS["theprotocol_" + t]
-        assert "theprotocol_" + t in gate.PEER_ROUTE_BASELINE, t
-        assert c.expect_status in ("error_4xx", "error") and c.expect_error_message_contains, t
-        if t in said_by_design:
-            assert not c.override_coverage_fan and c.success_path_unmeasured and not c.skip_reason, t
-        else:
-            assert c.override_coverage_fan and not c.success_path_unmeasured and not c.skip_reason, t
+    # 90-TL (V0691): the four that reached a route only a federation peer can call left the list with their contracts
+    from agentvault_registry.mcp.tools_left import left_sentence
+    for t in ["blockFederationAgent", "unblockFederationAgent", "ironhandDeleteAgentProxy", "getCloudOperatorSelfLogs"]:
+        assert "theprotocol_" + t not in MCP_CONTRACTS and left_sentence(t), t
 
 
 def test_credential_laundering_still_wins(verdict):

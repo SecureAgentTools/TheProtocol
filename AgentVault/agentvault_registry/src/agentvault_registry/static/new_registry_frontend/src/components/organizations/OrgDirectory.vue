@@ -38,6 +38,8 @@ import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { organizationService, type ListedOrganization } from '@/services/api/organizationService'
 import { directoryService, type DirectoryOrganization } from '@/services/api/directory'
 import { byAgentsNotStated, countLine, firmFromDirectory, firmFromListed, settledBlock, type FirmCard } from '@/services/firmCard'
+import OrgLookMark from '@/components/organizations/OrgLookMark.vue'
+import OrgLookTexts from '@/components/organizations/OrgLookTexts.vue'
 
 defineProps<{ highlight?: string | null }>()
 const { t, tp } = useI18n()
@@ -69,21 +71,22 @@ const MEMBER_TIP = () => t('orgDirectory.memberTip', 'Guild work its agents did 
 const OrgCardBody = defineComponent({
   props: { firm: { type: Object, required: true } },
   setup(p) {
-    const broken = ref(false)
     return () => {
       const f = p.firm as FirmCard
       const blk = settledBlock(f)
       const row = (label: string, a: string, b: string, id?: string, title?: string) =>
         h('div', { class: 'odir__srow', ...(id ? { 'data-testid': id } : {}), ...(title ? { title } : {}) }, [h('span', { class: 'odir__slabel' }, label), h('span', null, a), h('span', null, b)])
+      // V0691 91-OL: the organization's own look (drawn as text, its colour only the line beside the logo); an entry without one looks as before
+      const look = f.look
       return h('div', { class: 'odir__body' }, [
-        h('div', { class: 'odir__logo' }, f.logo && !broken.value
-          ? [h('img', { src: f.logo, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onError: () => { broken.value = true } })]
-          : [h('span', { 'aria-hidden': 'true' }, '◈')]),
+        h(OrgLookMark, { class: 'odir__logo', logo: f.logo, color: look?.accentColor || null }),
         h('div', { class: 'odir__text' }, [
           f.pageUrl ? h('a', { class: 'odir__name', href: f.pageUrl, target: '_blank', rel: 'noopener noreferrer' }, f.name)
             : h('span', { class: 'odir__name' }, f.name),
+          look?.tagline ? h('span', { class: 'odir__tagline', 'data-testid': 'org-directory-tagline' }, look.tagline) : null,
           f.description ? h('span', { class: 'odir__desc' }, f.description) : null,
           h('span', { class: 'odir__meta', 'data-testid': 'org-directory-home' }, homeLine(f)),
+          look?.about || look?.workWithUs ? h(OrgLookTexts, { about: look.about, workWithUs: look.workWithUs }) : null,
           (blk.asFirm || blk.byAgents)
             ? h('div', { class: 'odir__settled', 'data-testid': 'org-directory-settled' }, [
               h('div', { class: 'odir__srow odir__shead' }, [h('span', { class: 'odir__slabel' }, t('firmsLane.settled', 'Settled work')),
@@ -145,9 +148,8 @@ defineExpose({ loadLocal, loadFederation })
 :deep(.odir__srow) { display: grid; grid-template-columns: minmax(84px, 1.3fr) 1fr 1fr; gap: 8px; font-size: .72rem; }
 :deep(.odir__shead) { opacity: .75; font-size: .62rem; text-transform: uppercase; letter-spacing: .06em; }
 :deep(.odir__snone) { grid-column: 2 / -1; }
-:deep(.odir__logo) { flex: 0 0 40px; width: 40px; height: 40px; border-radius: 10px; overflow: hidden; display: flex;
-  align-items: center; justify-content: center; background: rgba(128,128,128,.1); }
-:deep(.odir__logo img) { width: 100%; height: 100%; object-fit: cover; }
+:deep(.odir__logo) { flex: 0 0 auto; }
+:deep(.odir__tagline) { font-size: .8rem; color: #e2e8f0; overflow-wrap: anywhere; }
 :deep(.odir__text) { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 :deep(.odir__name) { font-weight: 600; color: inherit; overflow-wrap: anywhere; }
 :deep(.odir__desc) { font-size: .78rem; opacity: .75; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

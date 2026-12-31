@@ -14,7 +14,8 @@ administrator's flag but the route's own (2FA on, REQUIRE_ADMIN_2FA on); a perso
 administrator; an agent's token; a peer registry's certificate; an agent's certificate. Each route refuses every caller but
 its right one, and the right one reaches the sentinel:
 - a route behind require_admin_flag(flag): the administrator and the holder of that flag;
-- a route behind get_federation_identity (with or without require_peer_registry_identity): the peer's certificate;
+- a route behind get_federation_identity (with or without require_peer_registry_identity): the peer's certificate (no public
+  tool since 90-TL, V0691: the four left the list);
 - the sync trigger (require_sync_trigger_identity): the peer's certificate, the administrator, the holder of admin_federation.
 Who the right one is beyond the gate (a peer's own settlement, a proposal's state) is the handler's and not asked here.
 """
@@ -205,11 +206,13 @@ def rig(monkeypatch):
 
 def test_every_route_is_in_the_app_behind_one_of_the_three_gates(rig):
     assert not rig.missing, f"OFFLINE names routes the app does not have: {rig.missing}"
-    assert len(rig.gate) == len(WM.OFFLINE) >= 14
+    assert len(rig.gate) == len(WM.OFFLINE) >= 10    # 14 until 90-TL (V0691) took four peer-only tools off the list
     none = sorted(t for t, (kind, _flag) in rig.gate.items() if kind is None)
     assert not none, f"no administrator's flag, federation identity or sync trigger gate in the route of: {none}"
     kinds = {kind for kind, _flag in rig.gate.values()}
-    assert kinds == {"admin", "peer", "trigger"}, kinds
+    # no public tool stands at a route only a peer can call since 90-TL (V0691) took the four off the list, and
+    # test_mcp_tool_requests_meet_their_routes.py keeps it so; the peer's certificate still opens the sync trigger here
+    assert kinds == {"admin", "trigger"}, kinds
 
 
 @pytest.mark.parametrize("tool", sorted(WM.OFFLINE))

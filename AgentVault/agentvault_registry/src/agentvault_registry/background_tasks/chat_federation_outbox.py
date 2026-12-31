@@ -52,10 +52,15 @@ try:
         multiprocess_mode="livemostrecent")
     OUTBOX_OLDEST_WAITING = Gauge(
         "chat_federation_outbox_oldest_waiting_unixtime",
-        "When the oldest chat federation outbox row still waiting was queued (unix seconds); 0 when none waits.",
+        "When the oldest chat federation outbox row still waiting was queued (unix seconds); 0 when none waits. Rows of a "
+        "registry that has been silent for more than six hours are not looked at.",
+        multiprocess_mode="livemostrecent")
+    OUTBOX_SILENT_ROWS = Gauge(
+        "chat_federation_outbox_silent_waiting_rows",
+        "Waiting chat federation outbox rows whose registry has been silent for more than six hours.",
         multiprocess_mode="livemostrecent")
 except Exception:  # pragma: no cover: the client is optional at import time
-    OUTBOX_WAITING_ROWS = OUTBOX_OLDEST_WAITING = None
+    OUTBOX_WAITING_ROWS = OUTBOX_OLDEST_WAITING = OUTBOX_SILENT_ROWS = None
 
 # The cycle summary lives in REDIS, not in module memory. This registry runs 32
 # gunicorn workers: the leader that drains the outbox is ONE of them, so a
@@ -112,9 +117,12 @@ async def outbox_stats() -> dict:
 
 
 async def publish_waiting(db) -> None:
-    """V0682 82-DP: the waiting rows and the time the oldest was queued, into the two gauges."""
-    from ..services import chat_delivery
-    n, oldest = await chat_delivery.waiting_totals(db)
+    """V0682 82-DP: the waiting rows and the time the oldest was queued, into the gauges. 91-QR: the rows of a registry silent
+    for more than six hours leave the oldest one and are counted apart."""
+    from ..services import chat_delivery, silence
+    n, oldest, waiting_on_silent = await chat_delivery.waiting_totals(db, list(await silence.long_silent()))
+    if OUTBOX_SILENT_ROWS is not None:
+        OUTBOX_SILENT_ROWS.set(waiting_on_silent)
     if OUTBOX_WAITING_ROWS is not None:
         OUTBOX_WAITING_ROWS.set(n)
     if OUTBOX_OLDEST_WAITING is not None:

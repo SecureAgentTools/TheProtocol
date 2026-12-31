@@ -23,6 +23,8 @@
               </button>
             </div>
 
+            <p v-if="notice" class="text-sm text-amber-700 dark:text-amber-300" role="status" data-testid="tf-notice">{{ notice }}</p>
+
             <!-- Tab Selection -->
             <div class="flex rounded-lg bg-gray-100 dark:bg-gray-700 p-1">
               <button
@@ -152,6 +154,7 @@ import { useRouter } from 'vue-router'
 // Props
 const props = defineProps<{
   isOpen: boolean
+  notice?: string      // why the code is asked, when that is not the usual reason
 }>()
 
 // Emits

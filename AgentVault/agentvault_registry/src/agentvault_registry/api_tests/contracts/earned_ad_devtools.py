@@ -57,7 +57,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, MAY_NOT_OR_HIDDEN, NOT_THE_INVITEE
 from agentvault_registry.api_tests.contracts.earned_fixtures import (
-    Throwaways, by_another, ensure_asked, lc, not_reached, refusal_step, said, step, tool_row, unmeasured, zip_answer,
+    Throwaways, by_another, ensure_asked, lc, not_reached, refusal_row, refusal_step, said, step, tool_row, unmeasured,
+    zip_answer,
 )
 
 CICD = ("theprotocol_deleteVersion", "theprotocol_triggerDeployment", "theprotocol_getDeployment",
@@ -128,6 +129,13 @@ CICD_WHO = ("theprotocol_deleteVersion", "theprotocol_triggerDeployment", "thepr
             "theprotocol_updateDeploymentStatus", "theprotocol_purchasePipelineTemplate")
 ORG_BY_MEMBER = ("theprotocol_updateOrganization", "theprotocol_deleteOrganization", "theprotocol_removeOrganizationMember",
                  "theprotocol_unassignAgentFromOrg", "theprotocol_removeTeamMember")
+# 91-MT: an organization's workflow is made by one of its own agents (services/workflows._may_make_org_workflow, through
+# routers/org_commission._door_caller_or_raise, 403). The two switches ahead of it refuse with their own sentences, each naming
+# its setting: a row that meets one is NOT MEASURED, never a refusal for who asked.
+ORG_WORKFLOW = "theprotocol_createWorkflow"
+NOT_ITS_AGENT = "only the organization's own agents commission for it"
+ORG_WORKFLOW_SWITCHES = ("ORG_WORKFLOWS_ENABLED", "ORG_AGENT_COMMISSION_ENABLED")
+BY_NO_AGENT_OF_IT = "by an agent that is not the organization's"
 
 
 # ── CI/CD ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -366,7 +374,35 @@ async def lifecycle_earn_org(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str,
         ensure_asked(outcomes, ("theprotocol_assignAgentToOrg",), BY_AN_ADMIN)
         ensure_asked(outcomes, ORG_BY_MEMBER, BY_A_MEMBER)
         ensure_asked(outcomes, ("theprotocol_withdrawOrganizationInvitation",), BY_AN_OUTSIDER)
+        ensure_asked(outcomes, (ORG_WORKFLOW,), BY_NO_AGENT_OF_IT)
         await t.close()
+
+
+async def _org_workflow_by_outsider(rpc: Any, parse: Any, outcomes: Dict[str, dict], oid: str, outsider: Dict[str, Any],
+                                    agent: Optional[Dict[str, Any]]) -> None:
+    """91-MT: an agent of a developer outside the organization makes a workflow in the organization's name. Refused for who
+    asks, and its own list of workflows holds none of that title afterwards (a workflow made is its maker's own)."""
+    if not (agent or {}).get("agent_jwt"):
+        return ensure_asked(outcomes, (ORG_WORKFLOW,), BY_NO_AGENT_OF_IT,
+                            why=f"no agent of the outsider's: {(agent or {}).get('why')}")
+    ajwt, title = agent["agent_jwt"], f"MCP tester: not this organization's run {secrets.token_hex(3)}"
+
+    async def none_of_theirs() -> Optional[bool]:
+        ok_l, lst, _c = await _call(rpc, parse, "theprotocol_listMyWorkflows", {"agent_jwt": ajwt, "limit": 200},
+                                    outsider["access_token"])
+        return not any(str(w.get("title")) == title for w in _rows(lst, "workflows")) if ok_l else None
+    other = {"access_token": outsider["access_token"], "agent_jwt": ajwt, "did": agent.get("did")}
+    await by_another(rpc, parse, outcomes, ORG_WORKFLOW, {
+        "agent_jwt": ajwt, "organization_id": oid, "title": title, "total_budget": 0.02,
+        "steps": [{"key": "a", "role": "mcp.tester.first", "spec": "MCP tester: never posted", "budget": 0.01}],
+    }, other, MAY_NOT, NOT_ITS_AGENT, none_of_theirs, tier="2", what=BY_NO_AGENT_OF_IT)
+    name = refusal_row(ORG_WORKFLOW, BY_NO_AGENT_OF_IT)
+    excerpt = json.dumps((outcomes.get(name) or {}).get("result_excerpt") or "", default=str)
+    off = next((s for s in ORG_WORKFLOW_SWITCHES if f"({s})" in excerpt), None)
+    if off and not (outcomes.get(name) or {}).get("healthy"):
+        outcomes[name] = lc()._not_measured(name, "2", f"NOT MEASURED: a switch answered first ({off} is off on this "
+                                                       "registry), so who asks was not reached")
+        outcomes[name]["tool_name"] = name
 
 
 def _member_ids(lst: Dict[str, Any]) -> set:
@@ -417,7 +453,7 @@ async def _org_agents_and_team(rpc: Any, parse: Any, outcomes: Dict[str, dict], 
             finally:
                 await _call(rpc, parse, "theprotocol_unassignAgentFromOrg", {"org_id": oid, "agent_did": mdid}, jwt)
     ok_t, team, code_t = await _call(rpc, parse, "theprotocol_createOrganizationTeam",
-                                     {"org_id": oid, "name": f"mcp-earn-team-{secrets.token_hex(2)}",
+                                     {"org_id": oid, "name": f"mcp-fixture-team-{secrets.token_hex(2)}",
                                       "description": "The MCP tester's team: deleted with its organization."}, jwt)
     tid = str(team.get("id")) if ok_t and team.get("id") else None
     ok_m = False
@@ -450,7 +486,7 @@ async def _org(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner:
                theirs: Optional[Dict[str, Any]] = None) -> None:
     jwt = owner["access_token"]
     ok, org, code = await _call(rpc, parse, "theprotocol_createOrganization",
-                                {"name": f"mcp-earn-org-{int(time.time())}-{secrets.token_hex(2)}",
+                                {"name": f"mcp-fixture-org-{int(time.time())}-{secrets.token_hex(2)}",
                                  "description": "The MCP tester's organization: deleted after its run."}, jwt)
     oid = str(org.get("id")) if ok and org.get("id") else None
     if not oid:
@@ -471,6 +507,8 @@ async def _org(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner:
         ok_m, mem, _c = await _call(rpc, parse, "theprotocol_listOrganizationMembers", {"org_id": oid}, jwt)
         return str(owner["developer_id"]) in _member_ids(mem) if ok_m else None
     try:
+        # 91-MT: before the invitation, the member's developer is outside the organization and its agent none of the organization's
+        await _org_workflow_by_outsider(rpc, parse, outcomes, oid, member, theirs)
         ok, inv, code = await _call(rpc, parse, "theprotocol_inviteOrganizationMember",
                                     {"org_id": oid, "email": member["email"], "role": "member"}, jwt)
         token = inv.get("token") if ok else None
@@ -524,7 +562,7 @@ async def _org(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], owner:
                              f"the member list could not be read afterwards (HTTP {code_m})")
                     elif str(member["developer_id"]) in _member_ids(mem):
                         _bug(outcomes, "theprotocol_removeOrganizationMember", "the removed member is still listed")
-        other = f"mcp-earn-invitee-{secrets.token_hex(3)}@throwaway-pl.example.com"
+        other = f"mcp-fixture-invitee-{secrets.token_hex(3)}@throwaway-pl.example.com"
         ok, inv2, code = await _call(rpc, parse, "theprotocol_inviteOrganizationMember",
                                      {"org_id": oid, "email": other, "role": "member"}, jwt)
         iid = (inv2.get("invitation_id") or inv2.get("id")) if ok else None
@@ -579,7 +617,7 @@ async def _support(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], ow
     ok, msg, code = await _call(rpc, parse, "theprotocol_sendChatMessage",
                                 {"body": f"MCP tester: a message of its own ({tag})",
                                  "target_developer_id": int(other["developer_id"]),
-                                 "client_ref": f"mcp-earn-{secrets.token_hex(6)}"}, jwt)
+                                 "client_ref": f"mcp-fixture-{secrets.token_hex(6)}"}, jwt)
     conv = str(msg.get("conversation_id")) if ok and msg.get("conversation_id") else None
     if not conv:
         for tool in SUPPORT:
@@ -727,9 +765,9 @@ async def _dev_agents(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict],
     # the agent builder: a package for a simple wrapper, a zip
     tool = "theprotocol_agentBuilderGenerate"
     ok, pkg = await step(rpc, parse, tool, "3", {"spec": {
-        "agent_name": "MCP Earn Builder", "agent_description": "The MCP tester's generated package, discarded.",
+        "agent_name": "MCP fixture builder", "agent_description": "The MCP tester's generated package, discarded.",
         "agent_builder_type": "simple_wrapper", "wrapper_llm_backend_type": "local_openai_compatible",
-        "wrapper_model_name": "mcp-earn-model", "wrapper_system_prompt": "Answer briefly."}}, jwt, outcomes)
+        "wrapper_model_name": "mcp-fixture-model", "wrapper_system_prompt": "Answer briefly."}}, jwt, outcomes)
     if ok and not zip_answer(pkg)[0]:          # V0640: the PK signature in raw, or the manifest's files
         _bug(outcomes, tool, "answered 2xx without a zip archive")
     # the template bundle for the first agent (its DID and client id; the route leaves the secret out), a zip
@@ -740,8 +778,8 @@ async def _dev_agents(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict],
         _nm(outcomes, tool, f"this frame lists no available agent template (HTTP {code})")
     else:
         ok, pkg = await step(rpc, parse, tool, "3", {"template_spec": {
-            "template_id": str(avail[0]["template_id"]), "agent_name": "MCP Earn Template",
-            "human_readable_id": "mcp-earn-template", "agent_did": a1["did"], "client_id": a1["client_id"]}},
+            "template_id": str(avail[0]["template_id"]), "agent_name": "MCP fixture template",
+            "human_readable_id": "mcp-fixture-template", "agent_did": a1["did"], "client_id": a1["client_id"]}},
             jwt, outcomes)
         if ok and not zip_answer(pkg)[0]:
             _bug(outcomes, tool, "answered 2xx without a zip archive")
@@ -821,7 +859,7 @@ async def lifecycle_earn_onboard_agent_name(rpc: Any, parse: Any, bag: Any, outc
         name = f"MCP tester named card {tag}"
         code, text = await http("POST", "/api/v1/onboard/create_agent", headers={"Bootstrap-Token": token},
                                 body=json.dumps({"agent_did_method": "theprotocol", "agent_name": name,
-                                                 "agent_host": f"https://mcp-earn-{tag}.tester.theprotocol.cloud"}).encode())
+                                                 "agent_host": f"https://mcp-fixture-{tag}.tester.theprotocol.cloud"}).encode())
         try:
             made = json.loads(text) if str(code).startswith("2") else {}
         except ValueError:

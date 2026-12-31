@@ -3,7 +3,7 @@
     <canvas ref="canvasRef" @mousemove="onMouseMove" @click="onClick"></canvas>
     <div v-if="hovered" class="topo-tooltip" :style="{ left: tooltipX + 'px', top: tooltipY + 'px' }">
       <div class="topo-tt-name">{{ hovered.name }}</div>
-      <div class="topo-tt-frame">Frame {{ hovered.frame }} &middot; Hop {{ hovered.hop_depth || 0 }}</div>
+      <div class="topo-tt-frame"><template v-if="hovered.frame">Frame {{ hovered.frame }} &middot; </template>Hop {{ hovered.hop_depth || 0 }}</div>
       <div v-if="hovered.agent_count" class="topo-tt-meta">{{ hovered.agent_count }} agents</div>
       <div v-if="hovered.grade" class="topo-tt-meta">Grade: {{ hovered.grade }} ({{ hovered.boris_score }})</div>
     </div>
@@ -48,7 +48,7 @@ function layout() {
     const isB = reg.frame === 'B'
     const group = isB ? frameB : frameA
     const gi = group.indexOf(reg)
-    const cx = isB ? W * 0.70 : W * 0.30
+    const cx = isB ? W * 0.70 : W * (frameB.length ? 0.30 : 0.50)
     const cy = H * 0.5
     // Spread nodes in a grid-like pattern for better initial positioning
     const cols = Math.ceil(Math.sqrt(group.length))
@@ -99,9 +99,10 @@ function layout() {
       a.vx += fx; a.vy += fy
       b.vx -= fx; b.vy -= fy
     }
-    // Frame gravity: pull A left, B right
+    // Frame gravity: pull A left, B right; with no second group, the middle
+    const two = nodes.some(n => n.frame === 'B')
     for (const n of nodes) {
-      const cx = n.frame === 'B' ? W * 0.72 : W * 0.32
+      const cx = n.frame === 'B' ? W * 0.72 : W * (two ? 0.32 : 0.50)
       n.vx += (cx - n.x) * 0.005
       n.vy += (H * 0.5 - n.y) * 0.003
     }

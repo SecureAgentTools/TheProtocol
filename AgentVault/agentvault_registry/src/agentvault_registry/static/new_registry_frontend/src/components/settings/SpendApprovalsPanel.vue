@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import WaitingPointer from '@/components/waiting/WaitingPointer.vue'
+import { noteWaitingAct } from '@/services/waiting/number'
 import { appLocale } from '@/services/appLocale'
 /**
  * B3 (RBAC plan) — Spend approvals: the human half of the step-up queue.
@@ -71,6 +73,7 @@ async function decide(id: string, decision: 'approve' | 'deny') {
     msg.value = e?.response?.data?.detail || e?.message || 'failed'
   } finally {
     busy.value = ''
+    noteWaitingAct()
     await load()
   }
 }
@@ -122,6 +125,8 @@ onBeforeUnmount(() => { if (timer) window.clearInterval(timer) })
       </div>
     </div>
 
+    <WaitingPointer />
+
     <div v-if="msg" :class="['spa-msg', msgOk ? 'spa-msg--ok' : 'spa-msg--err']">{{ msg }}</div>
 
     <div v-if="listRead === 'loading' && rows.length === 0" class="spa-empty">
@@ -145,6 +150,7 @@ onBeforeUnmount(() => { if (timer) window.clearInterval(timer) })
             → {{ shortDid(r.counterparty_did) }}
           </span>
         </div>
+        <div v-if="r.about" class="spa-about" data-testid="spa-about">{{ r.about }}</div>
         <div class="spa-row-meta">
           <span>{{ t('agentAccess.approvals.asked', 'asked') }} {{ fmtWhen(r.created_at) }}</span>
           <span v-if="r.status === 'pending' || r.status === 'approved'">
@@ -200,6 +206,7 @@ onBeforeUnmount(() => { if (timer) window.clearInterval(timer) })
 .spa-cur { font-size: 10.5px; font-weight: 600; color: var(--cmd-text-muted, #758296); }
 .spa-did, .spa-cpty { font-family: var(--font-mono, monospace); font-size: 10.5px;
   color: var(--cmd-text-muted, #758296); }
+.spa-about { font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
 .spa-row-meta { font-size: 10px; color: var(--cmd-text-muted, #758296); }
 .spa-actions { display: flex; gap: 8px; margin-top: 2px; }
 .spa-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 14px;

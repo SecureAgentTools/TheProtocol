@@ -6,6 +6,7 @@ the run's own two agents.
 """
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Collection, Dict, Iterable, List, Optional, Tuple
@@ -23,6 +24,7 @@ def _tool_named(name: str) -> str:
 PREFS, INVOKE = _tool_named("updateNotificationPrefs"), _tool_named("invokeTool")
 ENABLE, DISABLE, REMOVE_MEMBER = _tool_named("enableToolset"), _tool_named("disableToolset"), _tool_named("removeTeamMember")
 IMPORT, HEARTBEAT, RESTORE = _tool_named("importAgent"), _tool_named("agentHeartbeat"), _tool_named("restoreBundle")
+DOWNLOAD, DELETE_BUNDLE = _tool_named("downloadBundle"), _tool_named("deleteBundle")
 SCHEDULE, UNSCHEDULE = _tool_named("createAttestationSchedule"), _tool_named("disableMyAttestationSchedule")
 SEND, SYSTEM = _tool_named("smartSend"), _tool_named("tegSystemTransfer")
 SIGNAL, TEG_SIGNAL = _tool_named("applyReputationSignal"), _tool_named("tegReputationSignal")
@@ -30,7 +32,7 @@ TEG_LOCK, TEG_UNLOCK, UNLOCK = _tool_named("tegLockDirect"), _tool_named("tegUnl
 WITHDRAW, RELEASE, REVOKE = _tool_named("withdrawTegDispute"), _tool_named("releasePaymentById"), _tool_named("oauthRevoke")
 
 ACCOUNT_TOOLS = (PREFS, INVOKE, ENABLE, DISABLE, REMOVE_MEMBER)
-AGENT_TOOLS = (IMPORT, HEARTBEAT, SCHEDULE, UNSCHEDULE, RESTORE)
+AGENT_TOOLS = (IMPORT, HEARTBEAT, SCHEDULE, UNSCHEDULE, RESTORE, DOWNLOAD, DELETE_BUNDLE)
 MONEY_TOOLS = (SEND, SYSTEM, SIGNAL, TEG_SIGNAL, TEG_LOCK, TEG_UNLOCK, UNLOCK, WITHDRAW, RELEASE, REVOKE)
 
 FUNDS = "40"                        # what the run's agent is given: two stakes of 10 and a few single units
@@ -63,6 +65,12 @@ NOT_THE_SIGNER = frozenset({409})
 # acceptOrgInvitation alone: an invitation sent to another address is refused 400, as a malformed one is
 # (services/organization_service.accept_invitation). Held only with the door's words.
 NOT_THE_INVITEE = frozenset({400})
+# castCommonsBallot alone: a member's ballot for its own developer's submission is refused 422 own_submission, as a ballot
+# that breaks a rule of its shape is (services/commons). 91-MT: held only with the door's word.
+OWN_SUBMISSION = frozenset({422})
+# guildSetOrderRoom alone: the poster naming a room it does not take part in is refused 422 room_id, as a room_id that names no
+# conversation is (routers/guild._name_order_room). 91-MT: held only with the door's words.
+NOT_IN_THE_ROOM = frozenset({422})
 
 
 def who_needs_words(who: Collection[int], words: str) -> None:
@@ -72,14 +80,28 @@ def who_needs_words(who: Collection[int], words: str) -> None:
         raise ValueError("a status set without 401 or 403 is held only with the door's own words")
 
 
-def not_for_who(status: Optional[int], text: str, who: Collection[int], words: str = "") -> Optional[str]:
+def whole_answer(answer: Any) -> str:
+    """90-MV: the whole answer as text, where the door's words are looked for. said() cuts at 160 characters, and an
+    administrator's envelope (status_code, endpoint with an id, method) puts the route's own words past that; said() is
+    kept for the sentence a row writes, the whole answer is never written."""
+    if answer in (None, {}, [], ""):
+        return ""
+    raw = answer.get("_text") if isinstance(answer, dict) else answer
+    parts = (raw if isinstance(raw, str) else "", json.dumps(answer, default=str, ensure_ascii=False), said(answer))
+    return " ".join(p for p in parts if p)
+
+
+def not_for_who(status: Optional[int], text: str, who: Collection[int], words: str = "",
+                whole: Optional[str] = None) -> Optional[str]:
     """90-MZ, the one rule every who-may row keeps (must_refuse here, compared_acts._refused, mcp_lifecycles._not_for_who):
     why a refusal of `status` that said `text` says nothing about who asked, or None when it does. A status outside `who`
     (409 for the state, 402 for the balance, 400) says nothing about who asked; nor does a refusal without `words`, the door's
     own sentence, where a gate ahead of it answers the same status for another reason. A set without 401 or 403 is never
-    held without the door's words (who_needs_words)."""
+    held without the door's words (who_needs_words). 90-MV: the words are looked for in `whole` (whole_answer) where it is
+    given, as well as in `text`, which is the short sentence the row writes."""
     who_needs_words(who, words)
-    if status not in who or (words and words not in text):
+    heard = text if whole is None else f"{text} {whole}"
+    if status not in who or (words and words not in heard):
         return f"refused, but not for who asked (HTTP {status}: {text[:120] or 'no words'})"
     return None
 
@@ -142,7 +164,7 @@ class _Run:
             if status is None:
                 self.unsaid(tool, f"{what} (the refusal named no status)", code)
                 return False
-            why = not_for_who(status, said(answer) if answer else "", who, words)
+            why = not_for_who(status, said(answer) if answer else "", who, words, whole_answer(answer))
             if why:
                 self.fault(tool, why)
                 return False
@@ -198,7 +220,7 @@ async def _toolsets(run: _Run) -> None:
 
 
 async def _team(run: _Run, dev_id: int) -> None:
-    _ok, org = await run.call("createOrganization", {"name": f"mcp-earn-writes-{run.tag}",
+    _ok, org = await run.call("createOrganization", {"name": f"mcp-fixture-writes-{run.tag}",
                                                      "description": "The MCP tester's throwaway organization."})
     org_id = str(org.get("id") or "")                 # the tools take ids as text
     if not org_id:
@@ -206,7 +228,7 @@ async def _team(run: _Run, dev_id: int) -> None:
         return
     team_id = None
     try:
-        _ok, team = await run.call("createOrganizationTeam", {"org_id": org_id, "name": "mcp-earn"})
+        _ok, team = await run.call("createOrganizationTeam", {"org_id": org_id, "name": "mcp-fixture"})
         team_id = str(team.get("id") or "")
         if not team_id:
             run.skip((REMOVE_MEMBER,), f"no team could be made ({said(team)})")
@@ -309,27 +331,79 @@ async def _schedules(run: _Run, agent: dict) -> None:
             run.fault(UNSCHEDULE, "it answered disabled and the agent's list still shows the schedule enabled")
 
 
-async def _restore(run: _Run, agent: dict, dev_id: int) -> None:
-    _ok, bundle = await run.call("createBundle", {"bundle_data": {
-        "agent_dids": [agent["did"]], "kind": "snapshot", "name": f"mcp-earn-writes-{run.tag}",
-        "visibility": "private", "sign": True}})
-    bid = bundle.get("id") or bundle.get("bundle_id")          # the routes take the row's id, not the public bdl_ one
-    if not bid:
-        run.skip((RESTORE,), f"no bundle could be made ({said(bundle)})")
+async def _bundle_row(run: _Run, rid: str) -> Tuple[bool, Optional[dict]]:
+    """(the owner's list was read, the bundle's row in it or None)."""
+    ok, answer = await run.call("getMyAgentBundles", {"limit": 100})
+    rows = answer.get("bundles")
+    if not ok or not isinstance(rows, list):
+        return False, None
+    return True, next((r for r in rows if isinstance(r, dict) and str(r.get("id")) == rid), None)
+
+
+async def _download(run: _Run, rid: str, name: str) -> None:
+    """A download by the public name counts once in the owner's list (services/bundles download_bytes)."""
+    read, row = await _bundle_row(run, rid)
+    before = row.get("download_count") if read and row else None
+    ok, _answer = await run.write(DOWNLOAD, {"bundle_id": name})
+    if not ok:
         return
+    read, row = await _bundle_row(run, rid)
+    after = row.get("download_count") if read and row else None
+    if not isinstance(before, int) or not isinstance(after, int):
+        run.skip((DOWNLOAD,), f"the owner's list did not show the bundle's download count before and after ({before!r}, {after!r})")
+    elif after != before + 1:
+        run.fault(DOWNLOAD, f"a download by the public name {name} answered and the owner's list counts {after} downloads, "
+                            f"not {before + 1}")
+
+
+async def _restored(run: _Run, agent: dict, dev_id: int, name: str) -> None:
+    ok, answer = await run.write(RESTORE, {"bundle_id": name, "conflict_resolution": "rename"})
+    if not ok:
+        return
+    made = [a if isinstance(a, str) else _d(a).get("agent_did") or _d(a).get("did")
+            for a in answer.get("produced_agents") or []]
+    if answer.get("success") is not True or not made or not all(made) or agent["did"] in made:
+        run.fault(RESTORE, f"a restore under new names answers success={answer.get('success')!r} and no new agent")
+        return
+    for did in made:
+        await _stands(run, RESTORE, did, dev_id)
+
+
+async def _deleted(run: _Run, rid: str, name: str) -> bool:
+    """True when a delete by the public name took the bundle out of the owner's list."""
+    ok, _answer = await run.write(DELETE_BUNDLE, {"bundle_id": name})
+    if not ok:
+        return False
+    read, row = await _bundle_row(run, rid)
+    if not read:
+        run.skip((DELETE_BUNDLE,), "the owner's list could not be read after the delete")
+        return False
+    if row is not None:
+        run.fault(DELETE_BUNDLE, f"a delete by the public name {name} answered and the owner's list still shows the bundle")
+        return False
+    return True
+
+
+async def _restore(run: _Run, agent: dict, dev_id: int) -> None:
+    """90-SM C4: a create answers two names, `id` (the row) and `bundle_id` ("bdl_...", what the manifest carries); the
+    download, the restore and the delete are asked by the second, each read back in the owner's list or as agents."""
+    _ok, bundle = await run.call("createBundle", {"bundle_data": {
+        "agent_dids": [agent["did"]], "kind": "snapshot", "name": f"mcp-fixture-writes-{run.tag}",
+        "visibility": "private", "sign": True}})
+    rid, name = str(bundle.get("id") or ""), str(bundle.get("bundle_id") or "")
+    if not rid or not name.startswith("bdl_"):
+        run.skip((RESTORE, DOWNLOAD, DELETE_BUNDLE), f"no bundle with both its names could be made ({said(bundle)})")
+        if rid:
+            await run.call("deleteBundle", {"bundle_id": rid})
+        return
+    gone = False
     try:
-        ok, answer = await run.write(RESTORE, {"bundle_id": str(bid), "conflict_resolution": "rename"})
-        if not ok:
-            return
-        made = [a if isinstance(a, str) else _d(a).get("agent_did") or _d(a).get("did")
-                for a in answer.get("produced_agents") or []]
-        if answer.get("success") is not True or not made or not all(made) or agent["did"] in made:
-            run.fault(RESTORE, f"a restore under new names answers success={answer.get('success')!r} and no new agent")
-            return
-        for did in made:
-            await _stands(run, RESTORE, did, dev_id)
+        await _download(run, rid, name)
+        await _restored(run, agent, dev_id, name)
+        gone = await _deleted(run, rid, name)
     finally:
-        await run.call("deleteBundle", {"bundle_id": str(bid)})
+        if not gone:          # by its row: nothing of the run's is left behind
+            await run.call("deleteBundle", {"bundle_id": rid})
 
 
 async def lifecycle_writes_agent(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
@@ -382,7 +456,11 @@ async def _score(run: _Run, asking: dict, about: dict) -> Optional[float]:
     return _float(answer.get("reputation_score")) if ok else None
 
 
-ONLY_THE_SENDER = "Only the sender can apply reputation signal"     # the TEG's endpoints_token: the transfer's sender only
+# The transfer's sender only. 90-MV: each tool's door says it in its own words.
+ONLY_THE_SENDER = {
+    SIGNAL: "Only the sender can apply reputation signal",              # the TEG's endpoints_token
+    TEG_SIGNAL: "Only the transaction sender can submit signals",       # routers/reputation_signal and the TEG's own
+}
 
 
 async def _receiver_signals(run: _Run, tool: str, txn: str, a: dict, b: dict) -> bool:
@@ -391,7 +469,7 @@ async def _receiver_signals(run: _Run, tool: str, txn: str, a: dict, b: dict) ->
     before = await _score(run, a, b)
     verdict, answer, code = await run.asked(tool, {"agent_jwt": b["agent_jwt"], "transaction_id": txn, "signal_value": 1})
     if not run.must_refuse(tool, verdict, code, "the receiver signalled the transfer it received",
-                           "whether only the transfer's sender may signal it", MAY_NOT, answer, ONLY_THE_SENDER):
+                           "whether only the transfer's sender may signal it", MAY_NOT, answer, ONLY_THE_SENDER[tool]):
         return False
     after = await _score(run, a, b)
     if before is None or after is None:

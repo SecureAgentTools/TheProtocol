@@ -107,3 +107,20 @@ describe('composerLift: how far the thread shrinks so the composer clears the ke
     expect(composerLift(851, 520, 0, Number.NaN, 0)).toBe(0)
   })
 })
+
+// V0691 91-CO (C6): files sent with no words are one message too
+describe('files sent alone', () => {
+  const card = (id: number, ref: string, sender = '6') => ({ id: `m${id}`, seq: id, kind: 'card', sender_ptype: 'developer', sender_id: sender,
+    client_ref: ref, card: { type: 'media', data: {} }, created_at: '2026-12-28T09:00:00Z' })
+  it('of one send fold into the first of them', () => {
+    const f = foldPictures([card(1, 'att-0a0a0a0a-0'), card(2, 'att-0a0a0a0a-1'), card(3, 'att-0a0a0a0a-2')])
+    expect(f.list.map((m: any) => m.id)).toEqual(['m1'])
+    expect(f.pictures.get('m1')!.map((m: any) => m.id)).toEqual(['m2', 'm3'])
+  })
+  it('of two sends stay two messages, and so do cards with no batch or of two senders', () => {
+    const two = foldPictures([card(1, 'att-0a0a0a0a-0'), card(2, 'att-0a0a0a0a-1'), card(3, 'att-0b0b0b0b-0'), card(4, 'att-0b0b0b0b-1')])
+    expect(two.list.map((m: any) => m.id)).toEqual(['m1', 'm3'])
+    expect(foldPictures([card(1, 'x-1'), card(2, 'x-2')]).list).toHaveLength(2)
+    expect(foldPictures([card(1, 'att-0a0a0a0a-0'), card(2, 'att-0a0a0a0a-1', '7')]).list).toHaveLength(2)
+  })
+})

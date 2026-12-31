@@ -93,7 +93,7 @@ CASES = {
     "getApiTestSandboxCredentials": (
         {"sandbox_active": False, "target_url": "http://registry:8000", "admin": {}, "developer": {},
          "agent": {"did": "did:theprotocol:a"}},
-        {"agent_did": "did:theprotocol:a"}, {"agent_did": "did:theprotocol:a"}, put("sandbox_active", True), None),
+        None, 1, put("sandbox_active", True), None),
     "getAttestationsAnalytics": (
         {"stats": {"total": 3, "verified": 2, "revoked": 1, "active": 1}, "by_circuit": []},
         {"total": 3, "verified": 2, "revoked": 1}, {"total": 3, "verified": 2, "revoked": 1}, put("stats.total", 9), None),
@@ -467,3 +467,33 @@ def test_the_metrics_tool_answers_what_its_route_answers(monkeypatch):
     assert got.get("summary") == route["summary"] and got.get("targets") == route["targets"], got
     assert "metric_count_lines" not in got
     assert reads.fields_problem(got, BY_TOOL["getPrometheusMetrics"].fields) is None
+
+
+
+# 90-MV: the sandbox credentials' agent is held to the database. On V0690's pair the row compared it with the flow values,
+# another store (every flow rewrites it), and went red with nothing wrong.
+CREDS = CASES["getApiTestSandboxCredentials"][0]
+
+
+def test_the_credentials_agent_missing_from_the_database_is_red_and_an_unread_lookup_is_not_judged():
+    check = BY_TOOL["getApiTestSandboxCredentials"]
+    assert check.lookup is ops._named_agent and check.second is None
+    found = check.compare(CREDS, None, 0)
+    assert found == "the agent it names is not in the database"
+    assert isinstance(check.compare(CREDS, None, None), reads.Idle)
+    not_yet = put("agent.did", "not yet bootstrapped")(CREDS)
+    assert check.compare(not_yet, None, 0) is None, "credentials that name no agent yet claim none"
+
+
+def test_the_named_agent_is_counted_by_its_whole_did():
+    asked = []
+
+    class Ctx:
+        async def count(self, sql, **params):
+            asked.append((sql, params))
+            return 1
+
+    assert asyncio.run(ops._named_agent(Ctx(), CREDS)) == 1
+    assert asked == [("SELECT count(*) FROM agents WHERE did = :did", {"did": "did:theprotocol:a"})]
+    asked.clear()
+    assert asyncio.run(ops._named_agent(Ctx(), put("agent.did", "not yet bootstrapped")(CREDS))) is None and asked == []

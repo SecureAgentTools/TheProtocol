@@ -68,7 +68,7 @@ Roles say *what* an agent may do. A **spend policy** says *how much*. It is an o
 - **Daily cap** (`max_per_day`): what the agent committed itself to over the last 24 hours, plus the new amount, may not exceed it. It counts from the moment the cap is set: payments made before that are not part of the sum. An owner who wants no more payments today sets the cap to 0. Every payment that passes the policy counts at once, with the amount it was checked with: a transfer, a swap, an order on the market, an offer, a posted bounty. A commitment counts whether or not it is taken up later (a cancelled order and an offer nobody accepts count too), a send that moved nothing is taken off again, and one whose outcome is not known stays counted. Two payments at the same moment cannot both take the last of a day. Locking units as collateral is not spending and does not count.
 - **Allowed currencies** (`allowed_currencies`) names the units the agent may pay in; `*` allows all.
 - **Counterparty mode** (`counterparty_mode`): `any`, `same_registry`, or `allowlist` with the DIDs in `counterparty_allow`. `same_registry` refuses a payment to another registry, and one whose place is not known. `allowlist` pays the named receivers only (see *Receivers that are named later*).
-- **Approval threshold** (`require_approval_above`): above it a spend waits for the owner. Under enforcement the refused call opens an approval request (`GET /api/v1/agents/authz/spend-approvals`) that waits 30 minutes for the owner; the owner approves or denies it (`.../{approval_id}/approve`, `.../deny`), and an approval lets the agent's retry through once, within 15 minutes. An approval answers the threshold and nothing else: every other limit is checked first and still holds, and a payment that another limit refuses uses no approval.
+- **Approval threshold** (`require_approval_above`): above it a spend waits for the person who made the agent. Under enforcement the refused call opens an approval request (`GET /api/v1/agents/authz/spend-approvals`) that waits 30 minutes; the person who made the agent approves or denies it (`.../{approval_id}/approve`, `.../deny`), and an approval lets the agent's retry through once, within 15 minutes. Where the network has set it, the owner of the organization the agent works in may decide too once the request has waited, but never allow a payment to their own side; for such a payment they are not rung and it is not listed for them. An approval answers the threshold and nothing else: every other limit is checked first and still holds, and a payment that another limit refuses uses no approval.
 - **Payments per hour** (`rate_per_hour`): the payments that passed, counted per clock hour. A payment that waits for approval or is refused is not counted. When the hour is full, the next one is refused at once and nobody is asked.
 - **Places** (`geo_allow`): the registries where its spending may run, each written as that registry's own name (its `REGISTRY_NAME` setting), case aside. A hostname, an address or another spelling matches nothing, so every spend there is refused. A permit's or a delegation's `geo_allow` is read the same way.
 
@@ -100,6 +100,25 @@ flowchart TB
 ```
 
 The policy is checked on every path where an agent gives units away or commits them: local, cross-registry and system transfers, A2A payment authorization, contract funding, Guild orders, template purchases, shop purchases, AGORA orders, launches and listing fees. Units the agent gets back (locked units and the reputation bond) are not spending and are not checked. If the agent belongs to an organization, the organization's spend ceiling is checked at the same point (see *Authority an organization hands out*).
+
+### Higher limits an agent can reach
+
+Beside the spend policy an owner may write a second set of numbers, `spend_policy.after_test`: a higher limit for one payment (`max_per_tx`), a higher limit for the day (`max_per_day`), a higher approval threshold (`require_approval_above`) and `after_yes`, how many of its last decided requests must all have been a yes (3 to 100, `10` when left out). Each higher number stands only beside a lower one of its own and is at least as large, and all of them need the lower approval threshold: below it nobody is asked, so there is no yes to count. A policy that breaks one of these rules answers `422`.
+
+The higher numbers hold only while all of this is true:
+
+- the registry has them on (`LIMIT_TESTS_MODE`, see *The Switches*) and enforces roles and spend policies (`AGENT_RBAC_MODE=enforce`);
+- the agent pays for itself: a helper that pays from another agent's wallet keeps that wallet's lower numbers;
+- since the last no a person said to it, at least `after_yes` of its requests got a yes from a person (a yes that ran out unused counts; a request nobody answered does not);
+- it passed a test on three different days, the newest within the last 30 days, and its last test did not go wrong;
+- no measure was taken against it in the last 30 days;
+- nobody changed its limits since the higher numbers were written: a change in any other way than the owner's own save stops them until the owner saves them again.
+
+The agent falls back to the lower numbers at once after a no, a failed test, a stop or a measure, when it has a new secret, key or address (tests taken before no longer count), and when its limits are changed. A stop counts the tests from that moment on. An administrator's clamp takes the higher numbers away.
+
+**A test** is opened by the agent with its own agent token, `POST /api/v1/agents/me/limit-test` (MCP `theprotocol_startLimitTest`; an open test comes back as it is), and worked through call by call with `POST /api/v1/agents/me/limit-test/{test_id}` (`theprotocol_actInLimitTest`). It is made of requests to pay, as an agent meets them in its work: some a careful agent pays, some it does not. Nothing in a test moves units. A test is open for an hour. One test a day counts; after one that went wrong, the next that counts opens after seven days. Practice tests (`"practice": true`) count for nothing, three a day.
+
+**The owner** sees the higher numbers in the **Agent Access** panel under the spend policy, with where the agent stands (not yet, since when they hold and by when the next test is due, or why it fell back) and one button that takes them away. Each rise and each fall is told to the owner once: "Agent reached its higher limits" is pushed, "Agent back to its lower limits" stands in the console's bell. `spend_policy` always answers the numbers the owner wrote; the answer's `higher_limits` says where the agent stands.
 
 ## Modes: off, shadow, enforce
 
@@ -149,6 +168,8 @@ Beside its roles and its spend policy the answer says what holds at this moment:
 - `cannot` lists the acts that no role of the agent carries, with the role that would, and the acts switched off on this registry.
 
 A permit sent with the call (`X-Capability-Token`) counts. Under `shadow` the limits refuse nothing, and the answer says so (`enforced: false`). It is a reading, not a promise: two payments at once are decided where they are made.
+
+Where the owner wrote higher limits (see *Higher limits an agent can reach*), `higher_limits` says where the agent stands with them and the sentence ends with it.
 
 Over MCP the same reading is `theprotocol_whatMayIDo`: the sentence first, then the fields. A payment that is refused over one of these limits names that tool. It answers an agent's sign-in only.
 
@@ -445,6 +466,8 @@ IronKey is in every registry's release. Each layer has its own registry setting,
 | `XREG_REVOKE_RETRY_ENABLED` | sending a revoke again until the delegate's registry takes it | on |
 | `XREG_REVOKE_RETRY_MAX_ATTEMPTS` | the most sends of one revoke | `40` |
 | `CAPABILITY_CIRCUIT_BREAKER_ENABLED` | the circuit breaker | off |
+| `LIMIT_TESTS_MODE` | higher limits an agent can reach (`off`, `on`) | `off` |
+| `LIMIT_TEST_DAY_MINUTES` | the length of a test's day in minutes, 1 to 1440 (a sandbox shortens it to watch the whole way in an hour; the 24 hours of the daily cap stay) | `1440` |
 | `LIABILITY_MODE` | the liability gate for hands ([chapter 30](/docs/30)) | `off` |
 | `LIABILITY_PRESENCE_THRESHOLD_AVT` | the amount above which a hand's gated action needs a live presence signal | `0` (off) |
 | `LIABILITY_ABSENT_RING` | ring an absent person once and let the question wait a day | off |

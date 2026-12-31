@@ -81,11 +81,30 @@
                   { n: String(Object.keys(view.payload).length) }) }}
         </button>
         <dl v-if="payloadOpen" class="osc-payload" data-testid="osc-payload">
-          <template v-for="(val, key) in view.payload" :key="key">
-            <dt>{{ key }}</dt>
-            <dd>{{ typeof val === 'object' && val !== null ? JSON.stringify(val) : String(val) }}</dd>
+          <template v-for="r in payloadTable" :key="r.key">
+            <dt>{{ r.key }}</dt>
+            <dd v-if="r.rows">
+              <dl class="osc-payload osc-payload-in">
+                <template v-for="s in r.rows" :key="s.key"><dt>{{ s.key }}</dt><dd>{{ s.text }}</dd></template>
+              </dl>
+              <p v-if="r.more" class="osc-payload-more">{{ tp('ourstate.card.moreRows', '{n} more in the whole answer', { n: String(r.more) }) }}</p>
+            </dd>
+            <dd v-else>{{ r.text }}</dd>
           </template>
         </dl>
+        <template v-if="payloadOpen">
+          <button class="osc-disclose" data-testid="osc-whole-toggle" :aria-expanded="wholeOpen ? 'true' : 'false'"
+                  @click="wholeOpen = !wholeOpen">
+            <Icon :name="wholeOpen ? 'mdi:chevron-down' : 'mdi:chevron-right'" />
+            {{ wholeOpen ? t('ourstate.card.hideWhole', 'Hide the whole answer') : t('ourstate.card.showWhole', 'Show the whole answer') }}
+          </button>
+          <template v-if="wholeOpen">
+            <pre class="osc-payload-whole" data-testid="osc-payload-whole" tabindex="0">{{ wholeText }}</pre>
+            <button class="osc-btn osc-ghost" data-testid="osc-payload-copy" @click="copyWhole">{{ copied === 'yes'
+              ? t('ourstate.card.copied', 'Copied') : t('common.copy', 'Copy') }}</button>
+            <p v-if="copied === 'no'" class="osc-worknote" role="status">{{ t('ourstate.card.copyByHand', 'Select the text above to copy it.') }}</p>
+          </template>
+        </template>
       </template>
     </template>
 
@@ -325,7 +344,9 @@
       <p v-if="dealOffer.offerExpiresAt" class="osc-worknote" data-testid="osc-offer-ttl">
         {{ t('ourstate.card.dealTtl', 'Silence lets it expire:') }} {{ fmtWhen(dealOffer.offerExpiresAt) }}</p>
       <template v-if="!dealOffer.defanged">
-        <div class="osc-deal-doors">
+        <AskFirst v-if="offerAsk" prefix="osc-offer" :question="offerAsk.question" :yes="offerAsk.yes" :busy="offerAsk.busy"
+                  @yes="emit('accept-yes', { contractId: dealOffer.contractId })" @back="emit('accept-back')" />
+        <div v-else class="osc-deal-doors">
           <button v-if="!dealOffer.providerHome" class="osc-btn" data-testid="osc-offer-accept"
                   @click="emit('accept-offer', { contractId: dealOffer.contractId, providerDid: dealOffer.providerDid })">
             {{ t('ourstate.card.dealAccept', 'Accept (as the provider)') }}</button>
@@ -383,14 +404,32 @@
           · {{ approvalStatusWord }}</span>
       </div>
       <div class="osc-worktitle">{{ approvalRequest.title }}</div>
+      <!-- 91-CA: what the act will do, above the asker's words; a plan states it per step -->
+      <template v-if="!approvalRequest.plan">
+        <ActFacts v-if="actShown" :facts="actShown" :head="t('ourstate.act.head', 'What it will do')"
+                  :only="approvalRequest.artifactSha256 ? t('ourstate.act.only', 'The act can only start with exactly these facts.') : undefined" />
+        <p v-else-if="!actFactsShowable(approvalRequest.actFacts)" class="osc-worknote osc-warn" role="alert" data-testid="osc-act-old">
+          {{ t('ourstate.act.olderPage', 'This page is older than the act’s facts. Reload it, then try again.') }}</p>
+        <p v-else-if="approvalRequest.productionImpact" class="osc-worknote osc-warn" data-testid="osc-act-none">
+          {{ t('ourstate.act.none', 'This act states no facts.') }}</p>
+      </template>
       <div v-if="approvalRequest.unlocks" class="osc-memo">
         {{ tp('ourstate.approvals.unlocks', 'Unlocks: {what}', { what: approvalRequest.unlocks }) }}</div>
       <!-- V0678 77-P4: a plan's card is one live card: its steps, each with its state and the time it was used (the thread reads the
            plan; until it has, the card's own steps read waiting) -->
-      <div v-if="planOnCard" class="osc-plan" data-testid="osc-plan" data-tour="ourchat-plan"><ApprovalPlanSteps :plan="planOnCard" /></div>
-      <div v-if="approvalRequest.artifactSha256" class="osc-ref" :title="approvalRequest.artifactSha256">
-        sha256 {{ shorten(approvalRequest.artifactSha256) }}</div>
-      <p class="osc-worknote">{{ t('ourstate.card.approvalWhere', "Decided in the room's approvals panel.") }}</p>
+      <div v-if="planOnCard" class="osc-plan" data-testid="osc-plan" data-tour="ourchat-plan">
+        <ApprovalPlanSteps :plan="planOnCard" :waits="planWaits" :can-decide="planDecider"
+                           @go-on="emit('plan-go-on', approvalRequest.approvalId)"
+                           @change="(change, decision, shown) => emit('plan-change', approvalRequest!.approvalId, change, decision, ...(shown ? [shown] : []))" /></div>
+      <details v-if="approvalRequest.reason || approvalRequest.artifactSha256" class="osc-why" data-testid="osc-why">
+        <summary>{{ t('ourstate.approvals.why', 'Why') }}</summary>
+        <p v-if="approvalRequest.reason" class="osc-memo">{{ approvalRequest.reason }}</p>
+        <div v-if="approvalRequest.artifactSha256" class="osc-ref" :title="approvalRequest.artifactSha256">
+          sha256 {{ shorten(approvalRequest.artifactSha256) }}</div>
+      </details>
+      <p v-if="saysNobody" class="osc-worknote osc-warn" data-testid="osc-nobody">
+        {{ t('ourstate.approvals.nobodyHere', 'Nobody in this room can decide this') }}</p>
+      <p v-else-if="!(planOnCard && planWaits && planDecider)" class="osc-worknote">{{ t('ourstate.card.approvalWhere', "Decided in the room's approvals panel.") }}</p>
     </template>
 
     <template v-else-if="approvalDecided">
@@ -453,7 +492,9 @@
       <ol class="osc-options" data-testid="osc-choice-options">
         <li v-for="(o, i) in choiceRequest.options" :key="i">{{ o }}</li>
       </ol>
-      <p class="osc-worknote">{{ t('ourstate.card.choiceWhere', 'Chosen in the panel pinned above this thread.') }}</p>
+      <p v-if="saysNobody" class="osc-worknote osc-warn" data-testid="osc-nobody">
+        {{ t('ourstate.approvals.nobodyHere', 'Nobody in this room can decide this') }}</p>
+      <p v-else class="osc-worknote">{{ t('ourstate.card.choiceWhere', 'Chosen in the panel pinned above this thread.') }}</p>
     </template>
 
     <template v-else-if="choiceDecided">
@@ -507,7 +548,11 @@
 </template>
 
 <script setup lang="ts">
+import { payloadRows } from '@/services/chat/payloadRows'
+import AskFirst from '@/components/guild/AskFirst.vue'
 import LiveWorkCard from '@/components/ourstate/LiveWorkCard.vue'   // V0689 89-OC
+import ActFacts from '@/components/chat/ActFacts.vue'   // 91-CA
+import { actFactsShowable, readActFacts } from '@/services/chat/actFacts'
 import { appLocale } from '@/services/appLocale'
 import { computed, reactive, ref, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
@@ -547,21 +592,35 @@ const props = withDefaults(defineProps<{
   liveApproval?: string | null
   /** V0678 77-P4: a plan's live state (GET /chat/approvals/{id}'s plan block), read by the thread */
   livePlan?: PlanBlock | null
+  /** 91-IN: the room's list says this plan waits for a decision, and whether the reader decides it */
+  planWaits?: boolean
+  planDecider?: boolean
+  /** 91-CA: the room's list says nobody of this room can decide this request */
+  nobodyDecides?: boolean
   /** V0689 89-OC, for an order's or a contract's card: the reader's own agents (did to name), whether this thread is a copy of
    *  another registry's and that registry's name, and the answers under the card. */
   myAgents?: Record<string, string>
+  /** 91-CO: this offer is being asked about */
+  offerAsk?: { question: string; yes: string; busy: boolean } | null
   copy?: boolean
   hostName?: string
   answers?: { count: number; unread: number; expanded: boolean } | null
   /** V0652 (aa): how many times the card was updated in place (0: as posted), and when the last update landed. */
   rev?: number
   updatedAt?: string | null
-}>(), { defang: false, mine: false, liveSettlement: null, liveApproval: null, livePlan: null, rev: 0, updatedAt: null })
+}>(), { defang: false, mine: false, liveSettlement: null, liveApproval: null, livePlan: null, planWaits: false, planDecider: false,
+     nobodyDecides: false, rev: 0, updatedAt: null })
 
 /** Closed by default: the thread stays scannable, the answer stays reachable. */
 const payloadOpen = ref(false)
+/* 91-CO: the whole answer as text, and its copy */
+const wholeOpen = ref(false)
+const copied = ref<'' | 'yes' | 'no'>('')
 
 const emit = defineEmits<{
+  /* 91-IN: a plan's later decisions, handed up: the room's panel makes the call and asks for the phone where the room does */
+  (e: 'plan-go-on', approvalId: string): void
+  (e: 'plan-change', approvalId: string, amendmentId: string, decision: 'approve' | 'deny', shown?: string[]): void
   (e: 'answers'): void
   (e: 'pay', p: { amount: string; currency: string; memo: string }): void
   (e: 'open-agent', did: string): void
@@ -586,11 +645,21 @@ const emit = defineEmits<{
                             note: string | null }): void
   (e: 'open-contract', p: { contractId: string }): void
   (e: 'accept-offer', p: { contractId: string; providerDid: string }): void
+  /* 91-CO: the one question under the offer before anything is set aside (the thread words it) */
+  (e: 'accept-yes', p: { contractId: string }): void
+  (e: 'accept-back'): void
   /** V0652 (aa): the card's history was asked for (the thread reads it and shows it) */
   (e: 'history'): void
 }>()
 
 const view = computed(() => cardView(props.card, { defang: props.defang }))
+const payloadTable = computed(() => (view.value.type === 'service.result' && view.value.payload
+  ? payloadRows(view.value.payload, (n) => tp('ourstate.card.partsInside', '{n} parts inside', { n: String(n) })) : []))
+const wholeText = computed(() => (view.value.type === 'service.result' && view.value.payload
+  ? JSON.stringify(view.value.payload, null, 2) : ''))
+async function copyWhole() {
+  try { await navigator.clipboard.writeText(wholeText.value); copied.value = 'yes' } catch { copied.value = 'no' }
+}
 watch(() => props.card?.type === 'agent.card' && !props.defang && chatCardNamesQuantum(props.card?.data),
       (asks) => { if (asks) void loadRegistryConfig() }, { immediate: true })
 
@@ -614,6 +683,7 @@ const dealAccepted = computed(() => (view.value.type === 'engagement.accepted' ?
 const dealMilestone = computed(() => (view.value.type === 'engagement.milestone' ? view.value : null))
 const dealSettled = computed(() => (view.value.type === 'engagement.settled' ? view.value : null))
 const approvalRequest = computed(() => (view.value.type === 'approval.request' ? view.value : null))
+const actShown = computed(() => readActFacts(approvalRequest.value?.actFacts))   // 91-CA
 const approvalDecided = computed(() => (view.value.type === 'approval.decided' ? view.value : null))
 // V0678 77-P4: the plan the card shows: the thread's read of it, else the card's own steps, each waiting until a read says otherwise
 const planOnCard = computed<PlanBlock | null>(() => {
@@ -624,6 +694,7 @@ const planOnCard = computed<PlanBlock | null>(() => {
            steps: req.plan.steps.map((s) => ({ ...s, state: 'waiting' })) }
 })
 const choiceRequest = computed(() => (view.value.type === 'choice.request' ? view.value : null))   // V0652 (ab)
+const saysNobody = computed(() => props.nobodyDecides && (props.liveApproval || 'pending') === 'pending')   // 91-CA
 const choiceDecided = computed(() => (view.value.type === 'choice.decided' ? view.value : null))
 const approvalStatusWord = computed(() => ({
   approved: t('ourstate.card.approvalApproved', 'Approved'),
@@ -845,6 +916,9 @@ const shorten = (s: string) => !s ? '' : s.length > 18 ? s.slice(0, 8) + '…' +
 .osc-certsig { font-family: ui-monospace, monospace; font-size: 10.5px; margin-top: 3px;
   color: var(--nc-primary, #4fd1c5); word-break: break-all; }
 .osc-worknote { font-size: .68rem; opacity: .5; margin: 0; }
+.osc-worknote.osc-warn { opacity: 1; font-size: .78rem; }
+.osc-why summary { cursor: pointer; font-size: .8rem; opacity: .8; }
+.osc-why p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .osc-options { margin: 4px 0 6px; padding-left: 20px; font-size: .9rem; }   /* V0652 (ab) */
 /* §DEALTHREADS — negotiation + transition cards */
 .osc-deal-kind { font-weight: 600; }
@@ -863,6 +937,10 @@ const shorten = (s: string) => !s ? '' : s.length > 18 ? s.slice(0, 8) + '…' +
   gap: 2px 10px; font-size: .74rem; }
 .osc-payload dt { opacity: .6; white-space: nowrap; }
 .osc-payload dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.osc-payload-in { margin: 0; padding-left: 8px; border-left: 1px solid rgba(var(--nc-primary-rgb, 0, 210, 210), .25); }
+.osc-payload-more { margin: 2px 0 0 8px; opacity: .7; }
+.osc-payload-whole { max-height: 240px; overflow: auto; margin: 4px 0; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere;
+  border: 1px solid rgba(var(--nc-primary-rgb, 0, 210, 210), .25); border-radius: 4px; font-size: 11px; user-select: text; }
 /* V0652 (aa): cards that live. A step's state reads by its shape (hollow waiting, half running, filled done, a
    diamond failed, a dash skipped) as well as its word; the order's stages are a segmented line, lit as reached. */
 .osc-used { display: flex; align-items: flex-start; gap: 6px; font-size: .82rem; color: var(--nc-success, #2fb36d); }

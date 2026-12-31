@@ -11,7 +11,8 @@
       <span class="ctl-state" :data-state="view.state" data-testid="osc-ct-state">{{ stateWord(view.state, tr) }}</span>
     </div>
     <div class="ctl-title">{{ view.title }}</div>
-    <div class="ctl-line" data-testid="osc-ct-line"><code>{{ view.line.releaseName }}</code><template v-if="view.line.organizationName"> · {{ view.line.organizationName }}</template></div>
+    <div v-if="view.line.slug" class="ctl-line" data-testid="osc-ct-line"><code>{{ view.line.releaseName }}</code><template v-if="view.line.organizationName"> · {{ view.line.organizationName }}</template></div>
+    <div v-else-if="view.line.organizationName" class="ctl-line" data-testid="osc-ct-line">{{ view.line.organizationName }}</div>
     <p v-if="view.line.paused" class="ctl-small ctl-warn" data-testid="osc-ct-paused">{{ t('contentChanges.card.paused', 'The line is paused: no vote and no apply until it resumes.') }}</p>
     <p class="ctl-small" :data-checker="view.checker.state" data-testid="osc-ct-checker">{{ checkerText }}</p>
     <p v-if="ballotText" class="ctl-small" data-testid="osc-ct-ballot">{{ ballotText }}</p>
@@ -34,7 +35,9 @@
       </div>
     </template>
     <p v-if="refusal" class="ctl-small ctl-refusal" role="alert" data-testid="osc-ct-refusal">{{ refusal }}</p>
-    <RouterLink :to="{ name: 'contributions', query: { line: view.line.slug } }" class="ctl-open" data-testid="osc-ct-open">{{ t('contentChanges.card.open', 'Open it under Contributions') }}</RouterLink>
+    <RouterLink v-if="view.line.slug" :to="{ name: 'contributions', query: { line: view.line.slug } }" class="ctl-open" data-testid="osc-ct-open">{{ t('contentChanges.card.open', 'Open it under Contributions') }}</RouterLink>
+    <!-- 91-OL2: a look change without a line is the organization's own: its card leads to the organization's part "Look" -->
+    <RouterLink v-else-if="view.organizationId" :to="{ name: 'organization', query: { org: view.organizationId, tab: 'look' } }" class="ctl-open" data-testid="osc-ct-open">{{ t('contentChanges.card.openLook', 'Open it on the organization’s page') }}</RouterLink>
   </div>
 </template>
 
@@ -50,6 +53,7 @@ import { kindWord, stateWord } from '@/services/contentChanges/words'
 type LiveView = {
   changeId: string; kind: string; title: string; state: string; applied: boolean
   line: { slug: string; title: string; releaseName: string; organizationName: string; paused: boolean }
+  organizationId?: string
   checker: { state: 'none' | 'ok'; rules: string[] }
   ballot: { votes: number; deciders: number; ends: string | null; result: string | null; sentence: string | null }
 }

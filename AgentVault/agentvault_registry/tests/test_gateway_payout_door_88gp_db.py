@@ -30,6 +30,7 @@ from agentvault_registry.routers import agent_locations, teg_send  # noqa: E402
 from agentvault_registry.routers import teg_integration as ti  # noqa: E402
 from agentvault_registry.services import exchange_service as svc  # noqa: E402
 from agentvault_registry.services import federation_license_gate, spawn_anchor, spiffe_canonical  # noqa: E402
+from tests.peer_address_stub import address_is_shown  # noqa: E402
 
 CREDITS_SQL = """
 CREATE TABLE exchange_gateway_credits (
@@ -141,12 +142,13 @@ async def world(monkeypatch):
     async def _no_partner():
         return False
 
-    async def _url(registry_id):
+    async def _url(registry_id, **kw):
         return "http://away-teg:8080"
 
     monkeypatch.setattr(ti, "_resolve_receiver_registry", _where)
     monkeypatch.setattr(ti, "_resolve_peer_currency", _same_unit)
     monkeypatch.setattr(ti, "_resolve_target_teg_url", _url)
+    address_is_shown(monkeypatch, ti)
     monkeypatch.setattr(ti, "_partner_rows_held", _no_partner)
     monkeypatch.setattr(federation_license_gate, "assert_registry_not_quarantined", _nothing)
     monkeypatch.setattr(agent_locations, "_compute_trusted_registries", _in_federation)

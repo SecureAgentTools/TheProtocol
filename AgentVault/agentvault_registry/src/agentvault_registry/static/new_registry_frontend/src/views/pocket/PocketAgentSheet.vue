@@ -154,6 +154,7 @@ import { agentCredentialsStore } from '@/services/agentCredentialsStore'
 import { credentialVault } from '@/services/credentialVault'
 import { normalizeEntries, classifyEntries, mergeCredDocs, MAX_IMPORT_ENTRIES, type ParsedCredEntry } from '@/services/credImport'
 import { useI18n } from '@/composables/useI18n'
+import { useSheetNotice } from '@/composables/useNoticeFloor'
 
 const props = defineProps<{ open: boolean; initialTab?: 'switch' | 'import' | 'adopt' }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'switched', did: string): void; (e: 'create'): void }>()
@@ -345,6 +346,8 @@ watch(() => props.open, (o) => {
   impStage.value = 'paste'; impRaw.value = ''; impErr.value = ''; impFileReport.value = []; impDupNote.value = ''; impParsed.value = []
   adStage.value = 'search'; adQ.value = ''; adRows.value = []; adSearched.value = false; adErr.value = ''; adPick.value = null; adAck.value = false; adPw.value = ''
 }, { immediate: true })
+
+useSheetNotice(() => props.open)
 </script>
 
 <style scoped>

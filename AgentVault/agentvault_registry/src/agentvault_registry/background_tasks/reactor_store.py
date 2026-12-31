@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy import text
 
@@ -30,11 +30,26 @@ _waiting: Dict[str, Dict[str, None]] = {}
 _caps: Dict[str, int] = {}
 _timers: Dict[str, asyncio.Task] = {}
 
+# V0691: about sixty listeners start in the same second in every worker process, and each question to the database takes a
+# connection of its own, so a registry with several workers and no pool setting filled its database at its start. Every read and
+# write here passes one gate, so the store needs at most this many connections per process however many listeners there are.
+_AT_ONCE = 4
+_gate_of: Optional[Tuple[asyncio.AbstractEventLoop, asyncio.Semaphore]] = None
+
+
+def _gate() -> asyncio.Semaphore:
+    """The gate of the running loop: a semaphore serves only the loop it was first made to wait in."""
+    global _gate_of
+    loop = asyncio.get_running_loop()
+    if _gate_of is None or _gate_of[0] is not loop:
+        _gate_of = (loop, asyncio.Semaphore(_AT_ONCE))
+    return _gate_of[1]
+
 
 async def load_place(reactor: str) -> Optional[datetime]:
     """Up to where this reactor has read; None when nothing is kept or it cannot be asked."""
     try:
-        async with database.AsyncSessionLocal() as db:
+        async with _gate(), database.AsyncSessionLocal() as db:
             return (await db.execute(text("SELECT read_to FROM reactor_places WHERE reactor = :r"),
                                      {"r": reactor})).scalar_one_or_none()
     except Exception as exc:  # noqa: BLE001
@@ -45,7 +60,7 @@ async def load_place(reactor: str) -> Optional[datetime]:
 async def save_place(reactor: str, read_to: datetime) -> None:
     """Keep the place. The later one stands: a worker that is behind never moves it back."""
     try:
-        async with database.AsyncSessionLocal() as db:
+        async with _gate(), database.AsyncSessionLocal() as db:
             await db.execute(text(
                 "INSERT INTO reactor_places (reactor, read_to) VALUES (:r, :t) ON CONFLICT (reactor) DO UPDATE "
                 "SET read_to = GREATEST(reactor_places.read_to, EXCLUDED.read_to), updated_at = now()"),
@@ -58,7 +73,7 @@ async def save_place(reactor: str, read_to: datetime) -> None:
 async def load_seen(reactor: str, cap: int) -> Optional[List[str]]:
     """The handled ids, newest first, at most `cap`; None when it cannot be asked."""
     try:
-        async with database.AsyncSessionLocal() as db:
+        async with _gate(), database.AsyncSessionLocal() as db:
             rows = await db.execute(text(
                 "SELECT event_id FROM reactor_seen WHERE reactor = :r ORDER BY seen_at DESC, event_id DESC LIMIT :n"),
                 {"r": reactor, "n": int(cap)})
@@ -98,7 +113,7 @@ async def note_seen(reactor: str, event_ids: Iterable[str], cap: int) -> None:
     if not ids:
         return
     try:
-        async with database.AsyncSessionLocal() as db:
+        async with _gate(), database.AsyncSessionLocal() as db:
             await db.execute(text(
                 "INSERT INTO reactor_seen (reactor, event_id) VALUES (:r, :e) "
                 "ON CONFLICT (reactor, event_id) DO UPDATE SET seen_at = now()"),

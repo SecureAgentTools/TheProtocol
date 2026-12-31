@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import fx from '@/components/quantum/__fixtures__/quantumWorkload.json'
 
 /**
@@ -52,7 +52,6 @@ const agentWith = (cardData: Record<string, any>) => ({ id: 'a1', did: fx.did, n
   reputation_score: 50, card_data: cardData })
 const quantumCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes('/api/v1/quantum/'))
 
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   _resetQuantumReads()

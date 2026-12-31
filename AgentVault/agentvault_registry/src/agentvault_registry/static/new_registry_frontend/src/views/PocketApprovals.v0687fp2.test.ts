@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { ref } from 'vue'
 
 /**
  * V0687 87-FP2, points 2 and 3 on Pocket's Approvals.
@@ -11,6 +10,7 @@ import { ref } from 'vue'
  * Point 3: the page's queue said "Nothing is waiting on you." while the tab bar showed a number at Needs you. The page now says what
  * it covers (confirmations and permits) and, when the badge counts more than the queue holds, says so and leads to Needs you.
  * BASE (cbf2f5eb0): the old sentence; the queue's own "Nothing is waiting on you."; no door.
+ * 91-IN: what waits anywhere is one list, and this page points at it with its number ("3 wait for you"), whatever its own queue holds.
  */
 const h = vi.hoisted(() => ({
   localCred: null as string | null,
@@ -47,18 +47,18 @@ vi.mock('@/composables/useDeviceSigner', () => ({
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {}, path: '/pocket/approvals' }), useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }))
 vi.mock('@/composables/useRegistryConfig', () => ({ loadRegistryConfig: vi.fn(async () => ({})) }))
 vi.mock('@/composables/useCockpitBus', () => ({ useCockpitBus: () => {} }))
+import { waitingNumber } from '@/services/waiting/number'
 import PocketApprovals from './PocketApprovals.vue'
 
 const DecisionQueueStub = { name: 'DecisionQueue', props: ['variant', 'signWith', 'signReady', 'signBlocked', 'ownDeviceRef',
   'ownDeviceCode', 'approvers', 'removals', 'emptyText'], emits: ['count'], template: '<div data-testid="dq-stub" />' }
-function opts(attn: number | null | 'none') {
-  return { global: {
-    stubs: { Icon: true, DecisionQueue: DecisionQueueStub, ConfirmActionModal: true, Teleport: true, teleport: true, RouterLink: true, PocketChatApprovals: true },
-    provide: attn === 'none' ? {} : { pocketAttnCount: ref(attn) },
-  } }
-}
-async function open(attn: number | null | 'none' = 'none') {
-  const w = mount(PocketApprovals, opts(attn))
+const opts = { global: {
+  stubs: { Icon: true, DecisionQueue: DecisionQueueStub, ConfirmActionModal: true, Teleport: true, teleport: true, RouterLink: true, PocketChatApprovals: true },
+} }
+/** `waits`: the number the list has read (the store writes it; the page only reads it) */
+async function open(waits: number | null = null) {
+  waitingNumber.value = waits
+  const w = mount(PocketApprovals, opts)
   await flushPromises()
   await new Promise((r) => setTimeout(r, 0))
   await flushPromises()
@@ -68,6 +68,7 @@ const queue = (w: ReturnType<typeof mount>) => w.findComponent(DecisionQueueStub
 
 beforeEach(() => {
   h.localCred = null
+  waitingNumber.value = null
   h.devices = []
   h.pending.mockReset().mockResolvedValue({ challenges: [], count: 0 })
   h.enroll.mockReset().mockResolvedValue(true)
@@ -106,38 +107,33 @@ describe('point 3: what the page covers, and the door to Needs you', () => {
     w.unmount()
   })
 
-  it('when the tab bar counts more than the queue holds, the page says so and leads to Needs you', async () => {
+  it('when something waits, the page says how much and leads to the list', async () => {
     const w = await open(6)
     queue(w).vm.$emit('count', 0)
     await flushPromises()
-    const door = w.find('[data-testid="pa-needs-door"]')
-    expect(door.exists()).toBe(true)
-    expect(door.text()).toContain('6')
-    expect(w.find('[data-testid="pa-needs-door-link"]').attributes('href')).toBe('#/pocket/needs-you')
+    const line = w.find('[data-testid="waiting-line"]')
+    expect(line.exists()).toBe(true)
+    expect(line.text()).toContain('6')
+    expect(w.find('[data-testid="waiting-line-link"]').attributes('href')).toBe('#/pocket/needs-you')
     w.unmount()
   })
 
   it('V0688 87-FU: the line stands under the Emergency control, never above it, so it cannot push the button under the tab bar', async () => {
     const w = await open(6)
-    queue(w).vm.$emit('count', 0)
-    await flushPromises()
     const html = w.html()
     const button = html.indexOf('pa-btn-panic')
-    const door = html.indexOf('data-testid="pa-needs-door"')
+    const line = html.indexOf('data-testid="waiting-line"')
     expect(button, 'the Emergency control is on the page').toBeGreaterThan(-1)
-    expect(door, 'the line is on the page').toBeGreaterThan(-1)
-    expect(door, 'the line comes after the button in the page').toBeGreaterThan(button)
-    // nothing that can wrap stands between the top of the page and the button except the key note and the queue, as before
-    expect(html.slice(0, button)).not.toContain('pa-needs-door')
+    expect(line, 'the line is on the page').toBeGreaterThan(-1)
+    expect(line, 'the line comes after the button in the page').toBeGreaterThan(button)
+    expect(html.slice(0, button)).not.toContain('waiting-line')
     w.unmount()
   })
 
-  it('control: no door where the badge counts nothing, only what the queue holds, or is not provided', async () => {
-    for (const [attn, held] of [[0, 0], [2, 2], [null, 0], ['none', 0]] as Array<[number | null | 'none', number]>) {
-      const w = await open(attn)
-      queue(w).vm.$emit('count', held)
-      await flushPromises()
-      expect(w.find('[data-testid="pa-needs-door"]').exists(), `badge ${attn}, queue ${held}`).toBe(false)
+  it('control: no line where nothing waits, or the list has not been read', async () => {
+    for (const waits of [0, null]) {
+      const w = await open(waits)
+      expect(w.find('[data-testid="waiting-line"]').exists(), `number ${waits}`).toBe(false)
       w.unmount()
     }
   })

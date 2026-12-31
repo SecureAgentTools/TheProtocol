@@ -381,7 +381,7 @@ async def _write_notification_log(rows: list) -> None:
 
 async def _deliver_non_device_channels(entry, dev_ids: list, ctxs: dict, mode: str,
                                        title: str, message: str, click, amount,
-                                       rec) -> None:
+                                       rec, bell_written: bool = False) -> None:
     """Serve the `inapp` and `email` channels — the two the catalog has always declared and the
     delivery loop never served.
 
@@ -402,6 +402,8 @@ async def _deliver_non_device_channels(entry, dev_ids: list, ctxs: dict, mode: s
     for dev_id in dev_ids:
         ctx = ctxs.get(dev_id) or np.DevCtx(dev_id=dev_id)
         for channel, bucket in (("inapp", want_inapp), ("email", want_email)):
+            if channel == "inapp" and bell_written:
+                continue   # 91-PD: its caller wrote the row itself (write_bell)
             if channel == "email" and getattr(entry, "mail_by_emitter", False):
                 continue   # V0683 83-DW: its emitter mails it (with what only the emitter holds); never a second mail
             send, reason, _thr = np.decide(entry, channel, ctx=ctx, device_prefs=None, amount=amount)
@@ -482,8 +484,10 @@ async def notify(
     priority: str = "default",
     amount: Optional[float] = None,
     click: Optional[str] = None,
+    bell_written: bool = False,
 ) -> int:
-    """Catalog-validated notification fan-out. Never raises in production."""
+    """Catalog-validated notification fan-out. Never raises in production. `bell_written`: the caller has written the bell row
+    already (write_bell); the other channels go as ever."""
     from agentvault_registry.services import notification_prefs as np
     from agentvault_registry.services.notification_catalog import get_type
 
@@ -597,7 +601,7 @@ async def notify(
     # its history once.
     try:
         await _deliver_non_device_channels(
-            entry, dev_ids, ctxs, mode, title, message, click, amount, _rec,
+            entry, dev_ids, ctxs, mode, title, message, click, amount, _rec, bell_written,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("[NOTIFY] non-device channels failed for %s: %s", entry.key, exc)
@@ -647,6 +651,26 @@ async def durable_claim(once_key: str, ttl_s: int) -> Optional[bool]:
     except Exception as exc:  # noqa: BLE001
         logger.debug("[NOTIFY] the mark for %s could not be kept: %s", once_key, exc)
         return None
+
+
+async def claim_in(db, once_key: str, ttl_s: int) -> bool:
+    """91-PD: the same mark in the caller's own transaction, for a notice whose bell row is written with what it reports: True for
+    the first within `ttl_s`; rolled back with everything else."""
+    return (await db.execute(text(_SAID_SQL), {"k": once_key, "s": int(ttl_s)})).first() is not None
+
+
+async def write_bell(db, developer_id: int, type_key: str, *, title: str, message: str, click: Optional[str] = None) -> None:
+    """91-PD: one row in a developer's bell, in the caller's own transaction: what is paid by silence counts as told only with
+    this row. Written whatever the notice settings say (notify() then with bell_written=True for push)."""
+    from agentvault_registry.services.notification_catalog import get_type
+    entry = get_type(type_key)
+    if entry is None:
+        raise KeyError(f"unregistered notification type: {type_key}")
+    await db.execute(text("""
+        INSERT INTO notification_feed (developer_id, type_key, category, severity, title, body, click)
+        VALUES (:d, :k, :c, :s, :t, :b, :u)
+    """), {"d": developer_id, "k": entry.key, "c": entry.category, "s": entry.severity, "t": title[:500], "b": message[:2000],
+           "u": (click or None) and str(click)[:500]})
 
 
 async def claim_once(once_key: str, ttl_s: int) -> bool:

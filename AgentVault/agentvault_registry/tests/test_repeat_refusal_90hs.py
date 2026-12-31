@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from agentvault_registry.services import exchange_service as svc
-from agentvault_registry.services.payout_outcome import refused_again
+from agentvault_registry.services.payout_outcome import ledger_sentence, refused_again
 
 _HERE = pathlib.Path(__file__).resolve()
 _LEDGER = _HERE.parents[2] / "agentvault_teg_layer_mvp" / "src" / "teg_core_service"
@@ -21,11 +21,36 @@ _LEDGER = _HERE.parents[2] / "agentvault_teg_layer_mvp" / "src" / "teg_core_serv
 PAGE = "<html><body><h1>400 Bad Request</h1></body></html>"
 
 
-def _said(message, detail=None):
-    return {"error_code": "X", "message": message, "detail": detail or message}
+class _Resp:
+    def __init__(self, body):
+        self.body = body
+
+    def json(self):
+        if not isinstance(self.body, (dict, list)):
+            raise ValueError("no json")
+        return self.body
 
 
-AFTER = [(400, _said("Insufficient agent balance for treasury receive", "Agent has 1 AVT, requested 2 AVT")),
+@pytest.mark.parametrize("body,said", [
+    ({"detail": "Treasury receive failed"}, "Treasury receive failed"),
+    ({"message": "one", "detail": "two"}, "one"),
+    ({"detail": {"message": "an object says its message", "code": "x"}}, "an object says its message"),
+    ({"detail": [{"msg": "field required"}]}, ""),
+    ({"type": "x", "title": "y"}, ""),
+    ("<html>", ""),
+    ([], ""),
+], ids=["detail", "message-first", "object", "list", "nothing", "no-json", "not-an-object"])
+def test_the_one_reader_of_a_ledgers_sentence(body, said):
+    assert ledger_sentence(_Resp(body)) == said
+
+
+def _said(sentence):
+    """A refusal in the ledger's own form (V0691 90-SM, pinned by its test_refusal_form_90sm): the sentence in `detail`."""
+    return {"type": "https://docs.theprotocol.cloud/errors/error", "title": "Refused", "status": 400, "detail": sentence,
+            "instance": "/api/v1/exchange/move", "request_id": "r-1"}
+
+
+AFTER = [(400, _said("Insufficient agent balance for treasury receive")),
          (400, _said("Treasury receive failed")),
          (400, _said("exchange/move transfer failed: Insufficient balance")),
          (403, _said("agent_suspended: the account is suspended and cannot move units; nothing was moved")),
@@ -45,12 +70,12 @@ BEFORE = [(401, {"detail": "Not authenticated"}),
 
 @pytest.mark.parametrize("status,body", AFTER)
 def test_what_the_ledger_says_after_its_lookup_holds_for_every_send_under_the_key(status, body):
-    assert refused_again(status, body["message"]) is True
+    assert refused_again(status, ledger_sentence(_Resp(body))) is True
 
 
 @pytest.mark.parametrize("status,body", BEFORE)
 def test_what_it_says_before_or_what_a_proxy_says_does_not(status, body):
-    assert refused_again(status, body.get("message") if isinstance(body, dict) else None) is False
+    assert refused_again(status, ledger_sentence(_Resp(body))) is False
 
 
 def test_the_sentences_are_the_ledgers_own():

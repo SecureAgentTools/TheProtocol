@@ -55,6 +55,17 @@ COUNTED: Dict[str, str] = {
 }
 
 NOT_MEASURED: Dict[str, str] = {
+    # V0691 91-GL
+    "startLimitTest": "it moves no units: it opens the agent's own limit test, a row of agent_limit_tests whose desk is made "
+                      "up and whose payments go nowhere; no live row yet, tests/test_limit_tests_91gl_db.py holds the open, "
+                      "the act and the end through the routes",
+    "actInLimitTest": "it moves no units: it answers one call in the agent's own limit test (the made-up desk's requests, "
+                      "payments that go nowhere, the end and its result); no live row yet, "
+                      "tests/test_limit_tests_91gl_db.py holds it through the routes",
+    # V0691 91-PD
+    "answerPaymentClaims": "a payment to answer needs a delivered one of the run's own, and no earned row makes one yet; "
+                           "tests/test_a2a_collect_91pc_db.py holds what the route moves and tests/test_mcp_collect_tools_91pd.py "
+                           "what the tool sends",
     # 90-MX
     "agentBuilderGenerateTemplate": "it stores nothing: the route builds a ZIP bundle for a template agent from the configuration "
                                     "sent and streams it, with no row and no event (routers/agent_builder_templates.py, "

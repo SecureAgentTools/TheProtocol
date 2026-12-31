@@ -37,7 +37,8 @@ export const rowKey = (r: { id: string; host_registry: string }): string => `${h
 
 /** My bid on a row, of the given agent (any of mine when none is named). */
 export function myBidOn(row: NetworkRow, bids: RelayedWork[], agent?: string): RelayedWork | null {
-  return bids.find(b => b.order_id === row.id && b.host_key === hostKey(row.host_registry) && (!agent || b.bidder_did === agent)) || null
+  // 91-BD: a bid that was taken back is none: its row stays for the record, and the task is open to a new bid
+  return bids.find(b => b.order_id === row.id && b.state !== 'withdrawn' && b.host_key === hostKey(row.host_registry) && (!agent || b.bidder_did === agent)) || null
 }
 
 export type Thing =

@@ -49,12 +49,18 @@ def _eta(seconds: Any) -> str:
 
 
 def bid_sentence(*, order_id: str, title: Optional[str], bid_id: Any, bidder_did: str, price: Any,
-                 currency: Optional[str], eta_seconds: Any) -> str:
-    """The row's body: one English sentence with the ids an agent needs (`order <id> (bid <n>)`)."""
+                 currency: Optional[str], eta_seconds: Any, version: int = 1, what: str = "placed", price_before: Any = None) -> str:
+    """The row's body: one English sentence with the ids an agent needs (`order <id> (bid <n>)`). 91-BD: a changed bid (`what`="changed")
+    names its version, which the award sends back; a bid that was taken back says so."""
     t = " ".join(str(title or "").split())
     named = f' "{t[:80]}{"..." if len(t) > 80 else ""}"' if t else ""
-    return (f"New bid on order {order_id} (bid {bid_id}){named}: {price} {currency or ''}".rstrip()
-            + f", ready in {_eta(eta_seconds)}, from {bidder_did}.")
+    if what == "taken_back":
+        return f"Bid taken back on order {order_id} (bid {bid_id}){named}: {price} {currency or ''}".rstrip() + f", from {bidder_did}."
+    head = "Bid changed" if what == "changed" else "New bid"
+    number = f", version {version}" if version > 1 else ""
+    was = "" if price_before is None or str(price_before) == str(price) else f", before {price_before}"
+    return (f"{head} on order {order_id} (bid {bid_id}{number}){named}: {price} {currency or ''}".rstrip()
+            + f"{was}, ready in {_eta(eta_seconds)}, from {bidder_did}.")
 
 
 async def ensure_thread(db: AsyncSession, agent_did: str) -> Optional[Conversation]:
@@ -82,7 +88,8 @@ async def ensure_thread(db: AsyncSession, agent_did: str) -> Optional[Conversati
 
 
 async def post_bid(db: AsyncSession, *, poster_did: str, order_id: str, title: Optional[str], bid_id: Any,
-                   bidder_did: str, price: Any, currency: Optional[str], eta_seconds: Any) -> Optional[dict]:
+                   bidder_did: str, price: Any, currency: Optional[str], eta_seconds: Any, version: int = 1, what: str = "placed",
+                   price_before: Any = None) -> Optional[dict]:
     """Write the bid's row in the poster agent's Guild thread and fan it out (post-commit: insert_message commits).
     Returns the message as served, or None (a poster this registry does not host; the same bid noticed twice)."""
     conv = await ensure_thread(db, poster_did)
@@ -92,9 +99,10 @@ async def post_bid(db: AsyncSession, *, poster_did: str, order_id: str, title: O
     from . import step_notices               # V0689 89-ES: the bidder's name instead of its long id, where it has one
     body = bid_sentence(order_id=order_id, title=title, bid_id=bid_id,
                         bidder_did=await step_notices.agent_name(db, bidder_did, otherwise=bidder_did), price=price,
-                        currency=currency, eta_seconds=eta_seconds)
+                        currency=currency, eta_seconds=eta_seconds, version=version, what=what, price_before=price_before)
+    ref = f"gbid-{order_id}-{bid_id}" + (f"-v{version}" if version > 1 else "") + ("-back" if what == "taken_back" else "")   # one row per thing said
     msg, dup = await cs.insert_message(db, conv, None, sender, "system", body, None,
-                                       client_ref=f"gbid-{order_id}-{bid_id}"[:64], rail_author=True,
+                                       client_ref=ref[:64], rail_author=True,
                                        mark_read=False)
     if dup:
         return None

@@ -40,6 +40,10 @@ const ORDERS: Row[] = [
   ['cancelled_after_a_stopped_payment', "The 35 SBXA go back to Mara's Stall."],
   ['expired', 'Nobody took it in time. The 35 SBXA go back.'],
   ['lapsed', "No work came. The 35 SBXA go back to Mara's Stall."],
+  ['proposal_waits', "A proposal waits for Mara's Stall to answer.", [MARA, 'A proposal waits for your answer.']],
+  ['proposal_waits_in_dispute', 'A proposal waits for Harbor Texts to answer.', [TEXTS, 'A proposal waits for your answer.']],
+  ['signed_split', "Both sides agreed on a split: 25 to Harbor Texts, 10 back to Mara's Stall."],
+  ['given_back', "Harbor Texts gave the work back. The 35 SBXA go back to Mara's Stall."],
 ]
 const CONTRACTS: Row[] = [
   ['offered', 'Quill and Bench answers by 12-27.', [QUILL, 'An offer for you. Answer by 12-27.']],
@@ -64,6 +68,10 @@ const CONTRACTS: Row[] = [
   ['withdrawn', "Mara's Stall withdrew it."],
   ['expired', 'Nobody answered in time. Nothing was set aside.'],
   ['long_contract', 'Quill and Bench works on part 23, until 12-30.', [QUILL, 'Your work: part 23, Chapter 23, by 12-30.']],
+  ['proposal_waits', 'A proposal waits for Quill and Bench to answer.', [QUILL, 'A proposal waits for your answer.']],
+  ['signed_split', "Both sides agreed on a split: 120 to Quill and Bench, 40 back to Mara's Stall."],
+  ['given_back', "Quill and Bench gave the work back. 240 go back to Mara's Stall."],
+  ['given_back_split', "Quill and Bench gave the work back. 80 are paid, 160 go back to Mara's Stall."],
 ]
 const order = (name: keyof typeof cards.order) => cards.order[name] as any
 const contract = (name: keyof typeof cards.contract) => cards.contract[name] as any
@@ -98,6 +106,14 @@ describe('an order', () => {
     const v = view(order('stopped_admin'))
     expect([v.word.fallback, v.tone, v.shape, say(tp, v.steps[3].note!)]).toEqual(['On hold', 'orange', 'three_quarters', 'since 11:30'])
     expect(view(order('waits_for_admin')).word.fallback).toBe('On hold')
+  })
+
+  it('a proposal that waits gives its side the button, and the new endings have their own word', () => {
+    const v = view(order('proposal_waits'), [MARA])
+    expect([v.word.fallback, v.tone, v.act?.kind, v.act?.label.fallback]).toEqual(['Handed in', 'accent', 'answer_proposal', 'Answer the proposal'])
+    expect(view(order('proposal_waits_in_dispute')).word.fallback).toBe('In dispute')
+    const split = view(order('signed_split')), back = view(order('given_back'))
+    expect([split.word.fallback, split.shape, back.word.fallback, back.shape]).toEqual(['Split agreed', 'full', 'Given back', 'square'])
   })
 
   it('counts the bids under the second step', () => {
@@ -158,6 +174,13 @@ describe('a contract', () => {
     }
     expect(view(contract('part_on_hold')).word.fallback).toBe('Payment on hold')
     expect([view(contract('setting_aside')).word.fallback, view(contract('setting_aside')).shape]).toEqual(['Being set aside', 'half'])
+  })
+
+  it('a proposal that waits gives its side the button, and the new endings have their own word', () => {
+    const v = view(contract('proposal_waits'), [QUILL])
+    expect([v.word.fallback, v.act?.label.fallback]).toEqual(['In work', 'Answer the proposal'])
+    const split = view(contract('signed_split')), back = view(contract('given_back_split'))
+    expect([split.word.fallback, split.shape, back.word.fallback, back.shape]).toEqual(['Split agreed', 'full', 'Given back', 'square'])
   })
 
   it('a step that was taken back is not counted', () => {

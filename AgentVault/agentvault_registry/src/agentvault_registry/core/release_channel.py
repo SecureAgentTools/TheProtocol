@@ -51,6 +51,8 @@ logger = logging.getLogger(__name__)
 # in any repository; the CLI (tools/operator-cli/tp_operator/release_channel.py) and the kit
 # (scripts/distribution/release_channel.py) carry the same value, pinned identical by tests/test_release_channel.py.
 RELEASE_PUBKEY_B64 = "uo4QBdIX1BlSn3Kq08My/ba0+ZLroVWWz/vqnJliVIQ="
+# Every key a document may be signed with. One today; a second key joins this list a release before it is used alone.
+RELEASE_PUBKEYS_B64 = (RELEASE_PUBKEY_B64,)
 RELEASE_KID = "051f2f9b99798ca9"
 SCHEMA = "theprotocol-release/1"
 DEFAULT_URL = "https://theprotocol.cloud/downloads/frame-kit/latest.json"
@@ -106,37 +108,67 @@ def canonical(doc: Dict[str, Any]) -> bytes:
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def pubkey_bytes(pubkey_b64: Optional[str] = None) -> bytes:
-    """The baked key, unless RELEASE_CHANNEL_PUBKEY_B64 names another (an operator running a private channel for
-    frames of their own, and the tests, which sign with a key of their own)."""
-    raw = base64.b64decode(pubkey_b64 or (os.getenv("RELEASE_CHANNEL_PUBKEY_B64") or "").strip() or RELEASE_PUBKEY_B64)
-    if len(raw) != 32:
+def keys_that_count(pubkey_b64: Optional[str] = None) -> List[bytes]:
+    """Every key of the baked list, unless the caller or RELEASE_CHANNEL_PUBKEY_B64 names one, which then counts alone (an
+    operator running a private channel for frames of their own, and the tests, which sign with a key of their own)."""
+    named = pubkey_b64 or (os.getenv("RELEASE_CHANNEL_PUBKEY_B64") or "").strip()
+    keys = [base64.b64decode(v) for v in ([named] if named else RELEASE_PUBKEYS_B64)]
+    if not keys or any(len(k) != 32 for k in keys):
         raise ValueError("the release public key is not a 32-byte Ed25519 key")
-    return raw
+    return keys
 
 
 def kid_of(pub: bytes) -> str:
     return hashlib.sha256(pub).hexdigest()[:16]
 
 
+SIGNATURE_FIELDS = ("signature", "signature_next")
+
+
+def signed_bytes(doc: Dict[str, Any], field: str) -> bytes:
+    """What a signature field is made over: `signature_next` over the document without either field, `signature` over the
+    document with `signature_next` in it, so a reader that knows only `signature` goes on verifying."""
+    if field == "signature_next":
+        doc = {k: v for k, v in doc.items() if k != "signature_next"}
+    return canonical(doc)
+
+
+def check_signature(doc: Dict[str, Any], pubkey_b64: Optional[str] = None) -> Tuple[bool, str]:
+    """(ok, reason): `signature` or `signature_next` was made by a key that counts. The key is the one the field's `kid`
+    names; each is tried when it names none. Never raises."""
+    why = ""
+    try:
+        keys = keys_that_count(pubkey_b64)
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        for field in SIGNATURE_FIELDS:
+            sig = doc.get(field)
+            if not isinstance(sig, dict):
+                continue
+            if sig.get("alg") != "Ed25519":
+                why = why or f"unsupported signature algorithm {sig.get('alg')!r}"
+                continue
+            named = [k for k in keys if not sig.get("kid") or sig.get("kid") == kid_of(k)]
+            if not named:
+                why = why or "signed by a key this reader does not carry"
+                continue
+            for pub in named:
+                try:
+                    Ed25519PublicKey.from_public_bytes(pub).verify(base64.b64decode(str(sig.get("sig") or "")), signed_bytes(doc, field))
+                    return True, "ok"
+                except Exception as exc:  # noqa: BLE001 — every failure is one answer: not verified
+                    why = why or f"signature does not verify ({type(exc).__name__})"
+    except Exception as exc:  # noqa: BLE001
+        why = why or f"signature does not verify ({type(exc).__name__})"
+    return False, why or "unsigned"
+
+
 def verify(doc: Any, pubkey_b64: Optional[str] = None) -> Tuple[bool, str]:
     """(ok, reason). Never raises: a document that cannot be verified is reported, not trusted."""
     if not isinstance(doc, dict):
         return False, "not a JSON object"
-    sig = doc.get("signature")
-    if not isinstance(sig, dict):
-        return False, "unsigned"
-    if sig.get("alg") != "Ed25519":
-        return False, f"unsupported signature algorithm {sig.get('alg')!r}"
-    try:
-        pub = pubkey_bytes(pubkey_b64)
-        if sig.get("kid") and sig.get("kid") != kid_of(pub):
-            return False, "signed by a key this reader does not carry"
-        raw_sig = base64.b64decode(str(sig.get("sig") or ""))
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-        Ed25519PublicKey.from_public_bytes(pub).verify(raw_sig, canonical(doc))
-    except Exception as exc:  # noqa: BLE001 — every failure is one answer: not verified
-        return False, f"signature does not verify ({type(exc).__name__})"
+    ok, why = check_signature(doc, pubkey_b64)
+    if not ok:
+        return False, why
     if doc.get("schema") != SCHEMA:
         return False, f"unknown schema {doc.get('schema')!r}"
     rels = doc.get("releases")
@@ -148,17 +180,22 @@ def verify(doc: Any, pubkey_b64: Optional[str] = None) -> Tuple[bool, str]:
     return True, "ok"
 
 
-def sign(doc: Dict[str, Any], private_key_pem: bytes) -> Dict[str, Any]:
-    """The writer's half (publish.py). Returns a copy carrying `signature`."""
+def sign(doc: Dict[str, Any], private_key_pem: bytes, next_private_key_pem: Optional[bytes] = None) -> Dict[str, Any]:
+    """The writer's half (publish.py). Returns a copy carrying `signature`, and `signature_next` when a second key is given."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    key = serialization.load_pem_private_key(private_key_pem, password=None)
-    if not isinstance(key, Ed25519PrivateKey):
-        raise ValueError("the release signing key is not an Ed25519 key")
-    body = {k: v for k, v in doc.items() if k != "signature"}
-    pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    sig = key.sign(canonical(body))
-    body["signature"] = {"alg": "Ed25519", "kid": kid_of(pub), "sig": base64.b64encode(sig).decode("ascii")}
+
+    def _field(pem: bytes, body: Dict[str, Any]) -> Dict[str, str]:
+        key = serialization.load_pem_private_key(pem, password=None)
+        if not isinstance(key, Ed25519PrivateKey):
+            raise ValueError("the release signing key is not an Ed25519 key")
+        pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        return {"alg": "Ed25519", "kid": kid_of(pub), "sig": base64.b64encode(key.sign(canonical(body))).decode("ascii")}
+
+    body = {k: v for k, v in doc.items() if k not in SIGNATURE_FIELDS}
+    if next_private_key_pem:
+        body["signature_next"] = _field(next_private_key_pem, body)
+    body["signature"] = _field(private_key_pem, body)
     return body
 
 

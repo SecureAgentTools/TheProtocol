@@ -39,6 +39,8 @@ def _seed():
                    "event_type TEXT, actor_did TEXT, payload TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)"))
     # V0663: a bid asks whether its order is a workflow step (an empty table here: this order is not one)
     s.execute(text("CREATE TABLE agent_workflow_steps (workflow_id TEXT, step_key TEXT, order_id TEXT)"))
+    # 91-BD: placing is one upsert, which names every column of a bid, the one a migration added too (0119, not in the model)
+    s.execute(text("ALTER TABLE guild_bids ADD COLUMN payee_did_hint VARCHAR(120)"))
     s.add(models.Developer(id=1, name="d", email="d@example.org", hashed_password="x"))
     s.add(models.Developer(id=2, name="p", email="p@example.org", hashed_password="x"))   # V0664: the poster is another developer's (no self-dealing)
     s.add(models.Organization(id="org-o", name="Org O", slug="o", owner_id=1, settings={},

@@ -27,14 +27,14 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 from agentvault_registry.api_tests.contracts import unit_moves as um
 from agentvault_registry.api_tests.contracts.earned_ad_compared_private import _private, events_of
 from agentvault_registry.api_tests.contracts.earned_ad_compared_rights import refused
-from agentvault_registry.api_tests.contracts.earned_ad_ephemeral import _admin, _held, ephemeral_target
+from agentvault_registry.api_tests.contracts.earned_ad_ephemeral import ES_QUERY, _admin, _held, ephemeral_target
 from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, _Run
 from agentvault_registry.api_tests.contracts.earned_agent_public import (
     _backstop, _org_treasury_balance, _rest, sandbox_stated,
 )
 from agentvault_registry.api_tests.fixture_tags import MCP_LIFECYCLE as _FIXTURE_TAGS   # V0681 80-FT: the test reads this import
-from agentvault_registry.api_tests.contracts.earned_fixtures import (DONE, UNKNOWN, Throwaways, call_verdict, effect_name, lc,
-                                                                    said)
+from agentvault_registry.api_tests.contracts.earned_fixtures import (DONE, UNKNOWN, Throwaways, by_another, call_verdict, effect_name,
+                                                                    ensure_asked, lc, said)
 from agentvault_registry.api_tests.contracts.earned_template_library import PRICE, _bonded_seller, _create_and_publish
 
 
@@ -65,6 +65,14 @@ DOOR_SAYS = {AWARD: "Only the poster can award", VERIFY: "Only the poster can ve
              ACCEPT: "This offer names a different provider", DELIVER: "Only the provider can submit",
              DELIVER_STEP: "Only the provider can submit"}
 
+# 91-MT group 1: the three tools that act on a contract wherever it lives (mcp/tools_agent) post to the same routes as acceptContract
+# and submitContractWork (routers/contracts_v2), so on one registry they meet the same doors. Each asks in a row of its own, beside
+# the tool's row: the backed stranger at the offer made to the provider, the client at the provider's delivery.
+ACCEPT_FED, DELIVER_FED, PROXY = _t("acceptContractFederated"), _t("submitContractWorkFederated"), _t("crossRegistryContractProxy")
+BY_STRANGER = "by a backed agent on an offer to another provider"
+BY_CLIENT = "by the contract's client"
+FED_ROWS = ((ACCEPT_FED, BY_STRANGER), (PROXY, BY_STRANGER), (DELIVER_FED, BY_CLIENT), (PROXY, BY_CLIENT))
+
 TREASURY_DID = "did:theprotocol:teg_system_treasury"
 BOUNTY, STAKE, TOTAL, CROSS_AMOUNT = Decimal("2"), Decimal("1"), Decimal("2"), Decimal("0.01")
 NOT_EPHEMERAL = "it changes something for good, so the run does it only on a target that is torn down after its run"
@@ -93,13 +101,13 @@ async def snapshot(run: Any, parties: Sequence[Mapping[str, Any]]) -> um.Snapsho
     return snap
 
 
-async def resting(run: Any, tool: str, parties: Sequence[Mapping[str, Any]]) -> Optional[um.Snapshot]:
+async def resting(run: Any, tool: str, parties: Sequence[Mapping[str, Any]], read: Any = None) -> Optional[um.Snapshot]:
     """The reading a move is measured from: registry and ledger agree for every party and two readings in a row name the
     same events, so the funding before a step cannot arrive inside the step's own window. None, with the tool's row saying
     so, when the books never come to rest."""
     last = snap = None
     for attempt in range(_TRIES):
-        snap = await snapshot(run, parties)
+        snap = await (read or snapshot)(run, parties)
         if (not snap.unread() and last is not None and not last.unread() and snap.events.keys() == last.events.keys()
                 and all(abs(snap.registry[d] - snap.ledger[d]) <= _SAME for d in snap.registry)):
             return snap
@@ -562,6 +570,39 @@ async def _contract_read(run: _Run, cid: str, jwt: str) -> Dict[str, Any]:
             "step": steps[0].get("status") if steps else None}
 
 
+def _fed_owed(run: _Run, why: str, rows: Sequence[tuple] = FED_ROWS) -> None:
+    """91-MT group 1: every row of the three tools stands, NOT MEASURED with the reason where the flow never asked."""
+    for tool, what in rows:
+        ensure_asked(run.outcomes, (tool,), what, tier="2", why=why)
+
+
+async def _fed_refused(run: _Run, tool: str, what: str, args: Dict[str, Any], asker: dict, words: str,
+                       parties: Sequence[Mapping[str, Any]], still: Any) -> bool:
+    """91-MT group 1: `asker` asks `tool` on the run's own contract: refused for who asks (MAY_NOT, with the door's own
+    words), and right after nothing moved (every party reads as right before the call) and `still()` reads the contract as
+    it was. Its row is `refusal: <tool> <what>`. Returns by_another's answer: False where the call went through or the
+    contract changed, so the right one's own step is no longer judged."""
+    before = await snapshot(run, parties)
+
+    async def stands() -> Optional[bool]:
+        await asyncio.sleep(_PAUSE)            # anything late arrives before the books are read again
+        after = await snapshot(run, parties)
+        if before.unread() or after.unread():
+            return None
+        if um.judge(before, after, moves={}) is not None:
+            return False
+        return await still()
+    return await by_another(run.rpc, run.parse, run.outcomes, tool, {**args, "agent_jwt": asker["agent_jwt"]},
+                            {"access_token": run.jwt, "agent_jwt": asker["agent_jwt"], "did": asker["did"]}, MAY_NOT, words,
+                            stands, tier="2", what=what)
+
+
+def _not_reached(run: _Run, tool: str, which: str) -> None:
+    """91-MT group 1: the right one's own step after a door let the wrong one through: not reached, as by_another's rows say."""
+    run.skip((tool,), f"not reached: {which} went through or changed the contract (its refusal row says which); the right "
+                      "one's own step is not judged on what another agent did")
+
+
 async def _accepted(run: _Run, cid: str, args: Dict[str, Any], client: dict, provider: dict, stranger: dict,
                     before: um.Snapshot) -> Any:
     """90-MZ: another agent, backed like a provider, accepts the offer made to the provider: refused, nothing moved, the
@@ -579,7 +620,22 @@ async def _accepted(run: _Run, cid: str, args: Dict[str, Any], client: dict, pro
             run.fault(ACCEPT, f"the refused acceptance left the contract {seen.get('status')!r} with the provider "
                               f"{'unchanged' if seen.get('provider') == provider['did'] else 'changed or unread'}")
     if not held:                       # accepted all the same, so the way goes on; the row keeps what it found
+        _fed_owed(run, "the stranger's acceptContract was not refused first, so the offer no longer stands as it was",
+                  FED_ROWS[:2])
         return await run.call("acceptContract", args)
+
+    async def still_offered() -> Optional[bool]:
+        seen = await _contract_read(run, cid, client["agent_jwt"])
+        return None if not seen else seen.get("status") == "offered" and seen.get("provider") == provider["did"]
+    mine = {"contract_id": cid, "upgrader_agent_did": stranger["did"]}       # the stranger acts as itself (tools_agent._not_yourself)
+    kept = [await _fed_refused(run, ACCEPT_FED, BY_STRANGER, mine, stranger, DOOR_SAYS[ACCEPT], [client, provider], still_offered),
+            await _fed_refused(run, PROXY, BY_STRANGER, {"action_data": {**mine, "action": "accept"}}, stranger,
+                               DOOR_SAYS[ACCEPT], [client, provider], still_offered)]
+    if not all(kept):
+        _not_reached(run, ACCEPT, "a stranger's acceptance through a tool that acts wherever the contract lives")
+        # the books or the contract are no longer what the steps after it are judged against: they are not asked
+        return False, {"error": "not reached: a stranger's acceptance through a tool that acts wherever the contract lives went "
+                                "through or changed the contract (its refusal rows say which)"}
     took, answer = await _private(run, ACCEPT, args)
     if took:
         seen = await _contract_read(run, cid, client["agent_jwt"])
@@ -600,7 +656,25 @@ async def _contract_delivered(run: _Run, row: str, name: str, cid: str, args: Di
             held = False
             run.fault(row, f"the refused delivery left the milestone {seen.get('step')!r}, not pending")
     if not held:                       # delivered all the same, so the release below can be judged
+        if row == DELIVER:
+            _fed_owed(run, "the client's delivery was not refused first, so the milestone no longer stands as it was",
+                      FED_ROWS[2:])
         return await run.call(name, args)
+    if row == DELIVER:                 # 91-MT group 1: the first contract also asks the two tools that deliver wherever it lives
+        async def still_pending() -> Optional[bool]:
+            seen = await _contract_read(run, cid, client["agent_jwt"])
+            return None if not seen else seen.get("step") == "pending"
+        work = {"contract_id": cid, "pr_url": f"https://example.invalid/mcp-tester/{run.tag}", "seq": 1}
+        provider_side = [client]
+        kept = [await _fed_refused(run, DELIVER_FED, BY_CLIENT, work, client, DOOR_SAYS[DELIVER], provider_side, still_pending),
+                await _fed_refused(run, PROXY, BY_CLIENT, {"action_data": {**work, "action": "submit"}}, client,
+                                   DOOR_SAYS[DELIVER], provider_side, still_pending)]
+        if not all(kept):
+            _not_reached(run, row, "the client's delivery through a tool that acts wherever the contract lives")
+            seen = await _contract_read(run, cid, client["agent_jwt"])
+            if seen.get("step") == "pending":      # nothing delivered after all: the provider delivers, so the release is judged
+                return await run.call(name, args)
+            return True, {"status": seen.get("step")}
     took, answer = await _private(run, row, args)
     if took:
         seen = await _contract_read(run, cid, client["agent_jwt"])
@@ -835,19 +909,47 @@ async def _admin_private(run: _Run, tool: str, args: Dict[str, Any]) -> bool:
     return ok
 
 
+# 91-MT: the TEG records a treasury's cross-TEG send as this event on the aggregate "treasury" (amount, target_url, correlation_id),
+# not as a transfer that names the treasury's DID
+XTEG_FUNDED = "CrossTEGTreasuryFunded"
+
+
+async def _xteg_sent(run: _Run) -> Optional[Dict[str, dict]]:
+    """{event id: data} of the newest cross-TEG treasury sends this registry's event store holds; None when it was not read."""
+    ok, answer, _code = await _admin(run.bag, run.parse, ES_QUERY, {"path": "/api/v1/events/",
+                                                                    "params": {"event_type": XTEG_FUNDED, "limit": 50}})
+    if not ok or not isinstance(answer, dict) or answer.get("ok") is not True:
+        return None
+    got = answer.get("response")
+    rows = got if isinstance(got, list) else (got or {}).get("events") or []
+    return {str(r.get("id") or r.get("event_id")): (r.get("data") if isinstance(r.get("data"), dict) else {})
+            for r in rows if isinstance(r, dict) and r.get("event_type") == XTEG_FUNDED and (r.get("id") or r.get("event_id"))}
+
+
 async def _cross(run: _Run, own: Throwaways) -> None:
     if not ephemeral_target():
         return run.skip((CROSS,), f"a capital move to another ledger is one way: {NOT_EPHEMERAL}")
+    # 91-MT: a treasury takes a cross-TEG fund only from its configured sources, by default its own trust domain (the TEG's
+    # CROSS_TEG_TREASURY_FUND_SOURCES): the capital goes to an active peer of this registry's own trust domain (its operator, or
+    # an operator's frame). Another frame refuses it by that rule (403 treasury_fund_source_refused), which says nothing of the tool.
+    took, cfg = await run.call("getPublicRegistryConfig", {})
+    domain = str(cfg.get("trust_domain") or "") if took else ""
     took, peers = await run.call("listFederationPeers", {})
     listed = peers.get("peers") if isinstance(peers.get("peers"), list) else []
-    partner = next((str(p.get("name")) for p in listed if str(p.get("status", "")).lower() == "active" and p.get("name")), "")
+    peer = next((p for p in listed if str(p.get("status", "")).lower() == "active" and p.get("name")
+                 and domain and str(p.get("trust_domain") or "") == domain), {})
+    partner, address = str(peer.get("name") or ""), str(peer.get("base_url") or "").rstrip("/")
     if not partner:
-        return run.skip((CROSS,), "this target lists no active partner to move capital to")
+        return run.skip((CROSS,), f"this target lists no active peer of its own trust domain ({domain or 'its registry-config names '
+                                  f'none'}) to move capital to: another frame's treasury takes funds only from its own sources")
     reader = await _party(own, "reader-r")
     if reader.get("why"):
         return run.skip((CROSS,), reader["why"])
     args = {"target_registry": partner, "amount": str(CROSS_AMOUNT), "reason": "mcp_tester_compared"}
     before = await _treasury_book(run, reader)
+    sent_before = await _xteg_sent(run)
+    if sent_before is None:
+        return run.skip((CROSS,), f"the event store's {XTEG_FUNDED} events could not be read")
     took, answer, code = await _admin(run.bag, run.parse, CROSS, {**args, "target_registry": "mcp-mt6-no-such-registry"})
     verdict = call_verdict(took, None, answer if isinstance(answer, dict) else {}, code)
     if not run.must_refuse(CROSS, verdict, code, "a move to a registry that does not exist was answered as done",
@@ -865,6 +967,9 @@ async def _cross(run: _Run, own: Throwaways) -> None:
         got = None if after.unread() else after.registry[TREASURY_DID] - before.registry[TREASURY_DID]
         said_so = not after.unread() and any(e["amount"] == CROSS_AMOUNT and e["source"] == TREASURY_DID
                                              for k, e in after.events.items() if k not in before.events)
+        sent = await _xteg_sent(run)
+        said_so = said_so or any(k not in sent_before and um.dec(d.get("amount")) == CROSS_AMOUNT and address
+                                 and str(d.get("target_url") or "").rstrip("/") == address for k, d in (sent or {}).items())
         if got == -CROSS_AMOUNT and said_so:
             return
         if attempt < _TRIES - 1:
@@ -874,7 +979,8 @@ async def _cross(run: _Run, own: Throwaways) -> None:
     elif got != -CROSS_AMOUNT:
         run.fault(CROSS, f"it answered 2xx and this treasury moved {got}, not -{CROSS_AMOUNT}")
     else:
-        run.fault(CROSS, "it answered 2xx and no event says that the treasury sent the amount")
+        run.fault(CROSS, f"it answered 2xx and no event says that the treasury sent the amount to {partner} ({XTEG_FUNDED} "
+                         f"naming {address or 'its address'}, or a transfer from the treasury)")
 
 
 async def lifecycle_compared_money(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict]) -> None:
@@ -882,6 +988,7 @@ async def lifecycle_compared_money(rpc: Any, parse: Any, bag: Any, outcomes: Dic
     took, body, code = await rpc(_t("getPublicRegistryConfig"), {}, jwt=bag.developer_jwt, timeout=30)
     staged, why = sandbox_stated(bool(took), code, parse(body) if took and isinstance(body, dict) else {})
     if not staged:
+        _fed_owed(run, f"units of the run's own are moved only where the target itself states 'sandbox': {why}")
         return run.skip(MONEY_TOOLS, f"units of the run's own are moved only where the target itself states 'sandbox': {why}")
     own = Throwaways(rpc, parse, bag, "compared")
     run.own = own
@@ -897,6 +1004,7 @@ async def lifecycle_compared_money(rpc: Any, parse: Any, bag: Any, outcomes: Dic
                 run.skip(tools, f"the flow broke before it could judge ({type(e).__name__})")
         await _cross(run, own)
     finally:
+        _fed_owed(run, "the contract flow ended before it asked (an earlier step failed or was not measured)")
         await own.close()
 
 

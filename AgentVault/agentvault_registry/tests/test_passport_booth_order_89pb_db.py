@@ -35,6 +35,7 @@ from agentvault_registry.services import forensic_readers as fr  # noqa: E402
 from agentvault_registry.services import fx_held_close  # noqa: E402
 from agentvault_registry.services.forensic_outflow import FX_RESERVE  # noqa: E402
 from agentvault_registry.services.fx_leg_keys import leg_key  # noqa: E402
+from tests._doubles import no_open_transfers  # noqa: E402
 from test_passport_funding_f8_v0688_db import (  # noqa: E402,F401
     BUYER, age, credits, enforce, expire, funded, late, put, status, sweep, world,
 )
@@ -186,6 +187,8 @@ class Ledger:
                            "in_flight": any(x["status"] == "pending" for x in got)})
 
     async def post(self, url, json=None, headers=None, timeout=None):
+        if url.endswith("/admin/fx/move/outcome"):     # 91-SI: what became of one key is asked so
+            return await self.get(f"{url}/{json['idempotency_key']}", headers=headers, timeout=timeout)
         leg, key = json["reason"], json["idempotency_key"]
         if self.hold is not None and leg == "fx_swap_lock":
             self.locking.set()
@@ -220,6 +223,7 @@ def booth(monkeypatch, no_wait, _nobody_in_quarantine):  # noqa: F811
     monkeypatch.setattr(ti, "_emit_fx_event", lambda kind, **k: state.events.append(kind))
     real_dead_letter = ti._record_fx_dead_letter
     monkeypatch.setattr(ti, "_record_fx_dead_letter", _dl)
+    no_open_transfers(monkeypatch)      # 91-SI: the exchange's row; its own database tests are in test_exchange_row_91si_db.py
     state = SimpleNamespace(ledger=Ledger(), events=[], held=[], real_dead_letter=real_dead_letter)
     monkeypatch.setattr(ti, "_get_teg_client", lambda: state.ledger)
 

@@ -6,7 +6,7 @@
  * RED on fe0bba062 (BASE): every test but the two controls at the end.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { computed, ref } from 'vue'
 
 const h = vi.hoisted(() => ({ receipts: vi.fn(), pending: vi.fn(), intents: vi.fn() }))
@@ -41,7 +41,6 @@ vi.mock('@/composables/useDeviceSigner', () => ({
 
 import DecisionQueue from './DecisionQueue.vue'
 
-enableAutoUnmount(afterEach)
 
 const COMPARABLE = ['verb', 'action_ref', 'mandate_id', 'agent_did', 'amount', 'currency', 'counterparty_did',
   'counterparty_home_registry']

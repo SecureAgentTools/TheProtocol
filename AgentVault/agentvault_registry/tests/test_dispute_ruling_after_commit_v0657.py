@@ -82,7 +82,7 @@ def ruled(monkeypatch):
         def isoformat(self):
             return "2026-11-07T12:03:56+00:00"
     dispute = _Expiring(id=1, status="OPEN", ruling=None, complainant_did=POSTER, defendant_did=WORKER, evidence=[],
-                        contract_id=None, contract_ref=None, guild_order_id=None, reason="quality", filed_by=None,
+                        contract_id=None, contract_ref=None, guild_order_id=None, payment_token_id=None, reason="quality", filed_by=None,
                         amount_claimed=None, outcome=None, ruled_by=None, ruled_at=None, ruling_note=None,
                         created_at=None, updated_at=_T())
     session = _Session([dispute])

@@ -17,6 +17,7 @@
 import PaneShell from './PaneShell.vue'
 import RecordLink from './RecordLink.vue'
 import DecisionQueue from './DecisionQueue.vue'
+import WaitingList from '@/components/waiting/WaitingList.vue'
 import { useI18n } from '@/composables/useI18n'
 import { PANES } from './paneRegistry'
 
@@ -30,6 +31,8 @@ const def = PANES.decisions
     :refresh-mode="def.refreshMode" :poll-seconds="def.pollSeconds" :wide="def.wide"
     :loading="false" :error="''" :empty="false"
   >
+    <!-- 91-IN: everything that waits for the person stands first, then the queue, which is where this pane signs -->
+    <WaitingList />
     <!-- The queue owns loading / error / empty: one implementation of those states,
          so the desk and the phone cannot describe the same situation differently. -->
     <DecisionQueue variant="desk" :poll-seconds="def.pollSeconds ?? 20" />

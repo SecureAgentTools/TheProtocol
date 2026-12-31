@@ -18,17 +18,31 @@ def valid(key: object) -> bool:
     return isinstance(key, str) and key in VOCAB
 
 
-def summarize(rows: Iterable[Tuple[str, str]], my_keys: Set[str]) -> List[Dict[str, object]]:
-    """[(word, reactor_key)] -> [{key, count, mine}] in VOCAB order, only the words someone chose."""
-    counts: Dict[str, int] = {}
+WHO_MAX = 20   # 91-CO: names listed per word; the rest is a number
+
+
+def summarize(rows: Iterable[Tuple[str, str]], my_keys: Set[str],
+              names: Optional[Dict[str, str]] = None) -> List[Dict[str, object]]:
+    """[(word, reactor_key)], in the order they came -> [{key, count, mine}] in VOCAB order, only the words someone
+    chose. With `names` (reactor_key -> display name) each also says `who` (the first WHO_MAX names) and `more`."""
+    said: Dict[str, List[str]] = {}
     mine: Set[str] = set()
     for word, who in rows:
         if word not in VOCAB:
             continue
-        counts[word] = counts.get(word, 0) + 1
+        said.setdefault(word, []).append(who)
         if who in my_keys:
             mine.add(word)
-    return [{"key": w, "count": counts[w], "mine": w in mine} for w in VOCAB if w in counts]
+    out: List[Dict[str, object]] = []
+    for w in VOCAB:
+        if w not in said:
+            continue
+        row: Dict[str, object] = {"key": w, "count": len(said[w]), "mine": w in mine}
+        if names is not None:
+            shown = [names[k] for k in said[w][:WHO_MAX] if names.get(k)]
+            row["who"], row["more"] = shown, len(said[w]) - len(shown)
+        out.append(row)
+    return out
 
 
 def refusal(kind: str, *, deleted: bool) -> Optional[str]:

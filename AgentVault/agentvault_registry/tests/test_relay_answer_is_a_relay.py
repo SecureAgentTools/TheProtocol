@@ -13,13 +13,16 @@ import json
 import socket
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
 from agentvault_registry.api_tests.categories.flow_mcp_lifecycle.test_flow_mcp_lifecycle import _evaluate_contract
 from agentvault_registry.api_tests.contracts.mcp_contracts import McpContract, McpFixtureBag, get_contract
+from agentvault_registry.core import peer_reader
 from agentvault_registry.routers import agent_cicd
 from agentvault_registry.services import service_purchase
+from tests import _peer_reader_fakes as fakes
 
 OWNER = SimpleNamespace(id=7)
 DID = "did:theprotocol:sandbox-a.theprotocol.cloud:00000000-0000-4000-8000-000000000002"
@@ -28,35 +31,26 @@ DID = "did:theprotocol:sandbox-a.theprotocol.cloud:00000000-0000-4000-8000-00000
 @pytest.fixture
 def answer(monkeypatch):
     """The address's answer to the relay call: (HTTP status, JSON body); `None` for an address that does not answer."""
-    import httpx
-
     state = {"answer": (200, {"result": {"content": [{"text": '{"running": true}'}]}}), "posted": []}
 
-    class _Client:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def post(self, url, json=None):
-            state["posted"].append(url)
-            if state["answer"] is None:
-                raise ConnectionError("connect to 10.1.2.3:8000 refused")
-            code, body = state["answer"]
-            return SimpleNamespace(status_code=code, json=lambda: body)
+    def address(request: httpx.Request) -> httpx.Response:
+        state["posted"].append(str(request.url))
+        if state["answer"] is None:
+            raise httpx.ConnectError("connect to 10.1.2.3:8000 refused", request=request)
+        code, body = state["answer"]
+        return httpx.Response(code, json=body)
 
     async def permission(db, agent_did, developer_id):
         return None
 
     async def relay_url(agent_did, db):
-        return "https://sbxalphaop.op.example.test/agents/cloudop-sentinel-1790903738-bc1dfc"
+        return "https://sbxalphaop.op.example.org/agents/cloudop-sentinel-1790903738-bc1dfc"
 
     monkeypatch.setattr(agent_cicd.agent_cicd_service, "_get_agent_with_permission", permission)
     monkeypatch.setattr(agent_cicd, "_get_relay_url", relay_url)
     monkeypatch.setattr(service_purchase.socket, "getaddrinfo",
                         lambda host, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))])
-    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: _Client())
+    monkeypatch.setattr(peer_reader, "client", fakes.stand_in(address))
     return state
 
 

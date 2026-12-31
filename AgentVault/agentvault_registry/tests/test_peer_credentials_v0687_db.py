@@ -42,7 +42,9 @@ THEIRS = f"https://{HOSTS[PARTNER]}:8443"
 
 KEY = {"x-federation-license": "the-licence-key"}
 PAIR = {"x-federation-secret": "the-internal-secret", "x-federation-spiffe-id": "spiffe://registry.our.test/service/registry"}
-BOTH = {**KEY, **PAIR}
+BOTH = {**KEY, **PAIR}      # every internal header there is: what a fake peer records of a call
+# V0691 90-SM: the internal secret and its paired id go to no registry of the list, so a sister gets the licence where a caller asks for
+# it and else the certificate alone
 
 
 def _did(frame: str, name: str = "agent") -> str:
@@ -203,7 +205,7 @@ async def test_the_board_of_the_network_asks_the_registries_of_this_network(net,
     await guild.network_board(net.db)
     guild._net_cache.update(at=None, data=None)
     assert net.wire.hosts() == OURS
-    assert all(c.carried == PAIR and c.cert == "svid" for c in net.wire.calls)
+    assert all(c.carried == {} and c.cert == "svid" for c in net.wire.calls)
 
 
 @pytest.mark.parametrize("named", [THEIRS, f"https://{HOSTS[PARTNER]}", PARTNER])
@@ -226,7 +228,7 @@ async def test_a_bid_for_a_sister_registry_goes_out_as_before(net, monkeypatch):
     body = guild.GuildCrossRegistryProxyIn(target_registry_url=f"https://{HOSTS[SISTER]}", order_id="gwo_" + "0" * 24, action="bid", price=3)
     await guild.guild_cross_registry_proxy(body, net.agent, net.db)
     assert [(c.method, c.host) for c in net.wire.calls] == [("GET", HOSTS[SISTER]), ("POST", HOSTS[SISTER])]
-    assert all(c.carried == PAIR and c.cert == "svid" for c in net.wire.calls)
+    assert all(c.carried == {} and c.cert == "svid" for c in net.wire.calls)
 
 
 async def test_a_target_is_the_row_it_names_and_at_a_shared_host_the_partners(net):
@@ -262,7 +264,7 @@ async def test_a_delegation_is_not_signed_for_an_agent_of_a_partner_registry(net
         return api.XRegDelegateIn(delegate_did=_did(frame), delegate_registry_url=f"https://{HOSTS[frame]}", permissions=[sorted(api.ALL_PERMISSIONS)[0]])
     await api.delegate_cross_registry(ask(SISTER), net.agent, net.db)
     assert len(signed) == 1 and recorded == [("xreg_delegation_issue", "success")]
-    assert [(c.host, c.carried) for c in net.wire.calls] == [(HOSTS[SISTER], PAIR)]
+    assert [(c.host, c.carried) for c in net.wire.calls] == [(HOSTS[SISTER], {})]
     net.wire.fresh()
     with pytest.raises(HTTPException) as caught:
         await api.delegate_cross_registry(ask(PARTNER), net.agent, net.db)
@@ -277,7 +279,7 @@ async def test_a_delegation_is_not_signed_for_an_agent_of_a_partner_registry(net
                                   "/api/v1/federation/audit-read"])
 async def test_the_shared_channel_carries_to_a_partner_only_what_the_treaty_names(net, path):
     await xp.peer_request(net.db, SISTER, "POST", path, {"a": 1})
-    assert [(c.host, c.carried, c.cert) for c in net.wire.calls] == [(HOSTS[SISTER], BOTH, "svid")]
+    assert [(c.host, c.carried, c.cert) for c in net.wire.calls] == [(HOSTS[SISTER], KEY, "svid")]
     net.wire.fresh()
     with pytest.raises(xp.PassportError) as caught:
         await xp.peer_request(net.db, PARTNER, "POST", path, {"a": 1})
@@ -311,7 +313,7 @@ async def test_an_audit_read_at_a_partner_carries_the_certificate_alone(net, mon
 async def test_the_public_keys_and_the_picture_of_a_partner_are_read_with_the_certificate_alone(net):
     from agentvault_registry.services import federation_ballot, registry_logos
     net.wire.fresh({"keys": [{"kid": "k1", "kty": "OKP"}]})
-    for name, carried in ((SISTER, BOTH), (PARTNER, {})):
+    for name, carried in ((SISTER, KEY), (PARTNER, {})):
         net.wire.calls.clear()
         assert await xp.fetch_home_jwks(net.db, name, force=True) == [{"kid": "k1", "kty": "OKP"}]
         assert await federation_ballot.fetch_peer_jwks(await _row(net, name)) == {"keys": [{"kid": "k1", "kty": "OKP"}]}
@@ -365,7 +367,7 @@ async def test_the_contract_pull_asks_the_registries_of_this_network(net):
     assert await contract_xframe.active_peer_names(net.db) == [ELDER, SISTER]
     net.wire.fresh({"contracts": []})
     await worker._bootstrap_from_peers(net.db)
-    assert net.wire.hosts() == OURS and all(c.carried == BOTH for c in net.wire.calls)
+    assert net.wire.hosts() == OURS and all(c.carried == KEY for c in net.wire.calls)
 
 
 async def test_the_list_of_markets_names_this_network(net, monkeypatch):
@@ -389,7 +391,7 @@ async def test_chat_is_not_carried_to_a_partner_registry(net):
     assert await cf.assert_peer_allowed(net.db, ours) == SISTER
     _target, config, headers = await cf.federation_target(net.db, ours)
     low = {k.lower(): v for k, v in headers.items()}
-    assert config["cert"] == "svid" and {k: low.get(k) for k in BOTH} == {**BOTH, "x-federation-secret": None}
+    assert config["cert"] == "svid" and {k: low.get(k) for k in BOTH} == {**BOTH, "x-federation-secret": None, "x-federation-spiffe-id": None}
     for beside in (False, True):
         if beside:
             await _beside_the_partner(net)          # chat knows an address by its host
@@ -409,7 +411,7 @@ async def test_a_freeze_is_told_to_the_registries_of_this_network(net, monkeypat
         net.wire.fresh({"status": "ok"})
         said = await tell("did:theprotocol:registry.our.test:frozen", reason="a reason")
         assert said["attempted"] == said["successful"] == 2 and net.wire.hosts() == OURS
-        assert all(c.carried == PAIR and "a reason" in c.body for c in net.wire.calls)
+        assert all(c.carried == {} and "a reason" in c.body for c in net.wire.calls)
 
 
 async def test_a_new_name_of_an_operator_is_told_to_the_registries_of_this_network(net):
@@ -594,7 +596,7 @@ async def _origin(net, monkeypatch, url, registry_id="the-gateway"):
 async def test_an_exchange_route_never_goes_through_a_partner_registry(net, monkeypatch):
     """By its row, or by its address when only the environment names the gateway."""
     said = await _origin(net, monkeypatch, f"https://{HOSTS[SISTER]}:8443")
-    assert said.status_code == 400 and [(c.host, c.carried) for c in net.wire.calls] == [(HOSTS[SISTER], BOTH)]
+    assert said.status_code == 400 and [(c.host, c.carried) for c in net.wire.calls] == [(HOSTS[SISTER], KEY)]
     for name, url in ((PARTNER, THEIRS), ("the-gateway", THEIRS), ("the-gateway", f"https://{HOSTS[PARTNER]}:31443")):
         said = await _origin(net, monkeypatch, url, name)
         assert said.status_code == 403 and "an FX route never goes through one" in said.detail and net.wire.calls == []
@@ -603,7 +605,7 @@ async def test_an_exchange_route_never_goes_through_a_partner_registry(net, monk
 async def test_the_exchange_channel_carries_the_internal_headers_to_this_network_alone(net):
     """The route hop and the read of the receiving ledger, by the row each address carries."""
     from agentvault_registry.core.peer_credentials import PeerAddress
-    for name, carried in ((SISTER, BOTH), (PARTNER, {})):
+    for name, carried in ((SISTER, KEY), (PARTNER, {})):
         row = await _row(net, name)
         net.wire.fresh({"status": "settled"})
         await ti._fx_route_delegate(PeerAddress(row.base_url, row), {"dry_run": True})
@@ -653,7 +655,7 @@ async def test_the_policy_of_a_partner_registry_is_not_polled(net):
     await _plain(net)
     net.wire.fresh({"policy_hash": "a" * 64})
     assert (await poller._fetch_policy_compliance(await _row(net, SISTER)))[0] == {"policy_hash": "a" * 64}
-    assert [(c.host, c.carried) for c in net.wire.calls] == [(HOSTS[SISTER], PAIR)]
+    assert [(c.host, c.carried) for c in net.wire.calls] == [(HOSTS[SISTER], {})]
     net.wire.fresh()
     with pytest.raises(HTTPException) as caught:
         await consul_admin.accept_peer_baseline(theirs.id, consul_admin.AcceptBaselineRequest(expected_hash="a" * 64, reason="as reviewed"),
@@ -716,8 +718,8 @@ async def _registry_cards(net, row, monkeypatch):
     await federation_sync.FederationSyncWorker()._pull_registry_cards_via_fanout([row], PAIR["x-federation-spiffe-id"])
 
 
-@pytest.mark.parametrize("call, ours", [(_card_query, PAIR), (_sync_read, KEY), (_sync_read_again, KEY), (_agent_cards, KEY), (_registry_card, KEY),
-                                        (_registry_cards, KEY), (_router_keeper, KEY), (_relayed_key, BOTH)], ids=lambda v: getattr(v, "__name__", ""))
+@pytest.mark.parametrize("call, ours", [(_card_query, {}), (_sync_read, KEY), (_sync_read_again, KEY), (_agent_cards, KEY), (_registry_card, KEY),
+                                        (_registry_cards, KEY), (_router_keeper, KEY), (_relayed_key, KEY)], ids=lambda v: getattr(v, "__name__", ""))
 async def test_a_plain_call_carries_the_internal_headers_to_this_network_alone(net, monkeypatch, call, ours):
     await _plain(net)
     for name, carried in ((SISTER, ours), (PARTNER, {})):
@@ -727,10 +729,10 @@ async def test_a_plain_call_carries_the_internal_headers_to_this_network_alone(n
 
 
 @pytest.mark.parametrize("call", [_sync_read, _agent_cards, _registry_card, _router_keeper])
-async def test_a_sync_without_a_licence_key_carries_the_secret_as_before(net, monkeypatch, call):
+async def test_a_sync_without_a_licence_key_carries_the_certificate_alone(net, monkeypatch, call):
     monkeypatch.delenv("FEDERATION_LICENSE_KEY")
     await _plain(net)
-    for name, carried in ((SISTER, PAIR), (PARTNER, {})):
+    for name, carried in ((SISTER, {}), (PARTNER, {})):
         net.wire.fresh({})
         await call(net, await _row(net, name), monkeypatch)
         assert net.wire.calls and all((c.host, c.carried) == (HOSTS[name], carried) for c in net.wire.calls), name
@@ -759,7 +761,7 @@ async def test_a_federated_registrys_policy_is_read_by_the_row_behind_its_addres
     await _plain(net)
     net.wire.fresh({"policy_hash": "b" * 64})
     reactor = rr.RegistryFederatedReactor.__new__(rr.RegistryFederatedReactor)
-    for name, carried in ((SISTER, [(HOSTS[SISTER], PAIR)]), (PARTNER, [])):
+    for name, carried in ((SISTER, [(HOSTS[SISTER], {})]), (PARTNER, [])):
         net.wire.calls.clear()
         row = await _row(net, name)
         await reactor.handle_event({"peer_registry_id": row.id, "peer_url": row.base_url, "peer_name": name})

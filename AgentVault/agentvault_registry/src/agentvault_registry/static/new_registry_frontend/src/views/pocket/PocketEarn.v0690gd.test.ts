@@ -117,18 +117,18 @@ describe('the whole task before the bid', () => {
     h.guild.bid = vi.fn().mockResolvedValue({ ok: true })
     const w = await sheet()
     expect(id(w, 'pe-bid-pitch').attributes('maxlength')).toBe('2000')
-    expect(id(w, 'pe-no-change').text()).toBe('A bid cannot be changed or taken back.')
+    expect(id(w, 'pe-may-change').text()).toBe('While the task is open you can change your bid or take it back.')
     expect(id(w, 'pe-pays').text()).toBe('You get 39 ECU: 40 less 2.5 % for the Guild.')
     await id(w, 'pe-bid-price').setValue('30')
     await id(w, 'pe-bid-eta').setValue('86400')
     await id(w, 'pe-bid-pitch').setValue('I have checked sheets like this.')
-    await w.find('[data-testid="pe-bid-sheet"] form').trigger('submit'); await flushPromises()
+    await w.find('[data-testid="pe-bid-form"]').trigger('submit'); await flushPromises()
     expect(h.guild.bid).not.toHaveBeenCalled()                                   // the bond is asked for first
     expect(id(w, 'pe-bond-ask').text()).toContain('A bid locks 5 ECU of yours')
-    await w.find('[data-testid="pe-bid-sheet"] form').trigger('submit'); await flushPromises()
+    await w.find('[data-testid="pe-bid-form"]').trigger('submit'); await flushPromises()
     expect(h.guild.bid).toHaveBeenCalledWith('gwo_here', { price: 30, eta_seconds: 86400, pitch: 'I have checked sheets like this.' }, expect.anything())
     expect(id(w, 'pe-bid-done').text()).toContain('You bid 30 ECU, done in 1 day.')
-    expect(id(w, 'pe-bid-done').text()).toContain('A bid cannot be changed or taken back.')
+    expect(id(w, 'pe-bid-done').text()).toContain('While the task is open you can change your bid or take it back.')
     expect(id(w, 'pe-bid-sheet').exists()).toBe(true)
   })
 
@@ -137,13 +137,13 @@ describe('the whole task before the bid', () => {
     h.verify = vi.fn().mockResolvedValue(false)
     h.guild.bid = vi.fn().mockResolvedValue({ ok: true })
     const w = await sheet()
-    await w.find('[data-testid="pe-bid-sheet"] form').trigger('submit'); await flushPromises()
-    await w.find('[data-testid="pe-bid-sheet"] form').trigger('submit'); await flushPromises()
+    await w.find('[data-testid="pe-bid-form"]').trigger('submit'); await flushPromises()
+    await w.find('[data-testid="pe-bid-form"]').trigger('submit'); await flushPromises()
     expect(h.verify).toHaveBeenCalledTimes(1)
     expect(h.guild.bid).not.toHaveBeenCalled()
     expect(id(w, 'pe-bid-stopped').text()).toContain('nothing moved')
     const free = await sheet({ ...FULL, order: { ...FULL.order, stake_required: null } })
-    await free.find('[data-testid="pe-bid-sheet"] form').trigger('submit'); await flushPromises()
+    await free.find('[data-testid="pe-bid-form"]').trigger('submit'); await flushPromises()
     expect(h.verify).toHaveBeenCalledTimes(1)
     expect(h.guild.bid).toHaveBeenCalledTimes(1)
   })
@@ -289,7 +289,7 @@ describe('the order: no star for anybody, and one question before an act', () =>
     expect(h.guild.award).not.toHaveBeenCalled()
     expect(id(w, 'pe-question').text()).toBe('Give the work to Harbor Clerk for 18 ECU? 2 ECU come back to you now, 18 stay set aside until you accept the work.')
     await id(w, 'pe-ask-yes').trigger('click'); await flushPromises()
-    expect(h.guild.award).toHaveBeenCalledWith('gwo_o', 5)
+    expect(h.guild.award).toHaveBeenCalledWith('gwo_o', 5, 1)
     await id(w, 'pe-cancel').trigger('click')
     expect(h.guild.cancel).not.toHaveBeenCalled()
     expect(id(w, 'pe-question').text()).toBe('Take the task back? 20 ECU come back to you.')
@@ -308,8 +308,8 @@ describe('what the page says after a bid, and about a task before it', () => {
     return w
   }
   const send = async (w: any) => {
-    await w.find('[data-testid="pe-bid-sheet"] form').trigger('submit'); await flushPromises()
-    if (id(w, 'pe-bond-ask').exists()) { await w.find('[data-testid="pe-bid-sheet"] form').trigger('submit'); await flushPromises() }
+    await w.find('[data-testid="pe-bid-form"]').trigger('submit'); await flushPromises()
+    if (id(w, 'pe-bond-ask').exists()) { await w.find('[data-testid="pe-bid-form"]').trigger('submit'); await flushPromises() }
   }
 
   it('a bid that is the award says the task is yours, not that somebody will choose', async () => {
@@ -419,6 +419,36 @@ describe('a yes asked about one delivery', () => {
   })
 })
 
+describe('the sheet keeps what a person needs to read (90-GD)', () => {
+  const sheet = async (over: Record<string, any>, me = 'poster') => {
+    const order = { id: 'gwo_s', title: 'Notes', bounty: '11', currency: 'ECU', spec: 'Twelve short notes, one file.', poster_did: me === 'poster' ? ME : WORKER,
+      worker_did: me === 'poster' ? WORKER : ME, my_parties: [{ role: me, agent_did: ME, via: 'agent' }], ...over }
+    h.guild.owned = vi.fn().mockResolvedValue({ orders: [order], bids: [] })
+    h.guild.detail = vi.fn().mockResolvedValue({ order, bids: [], events: [], names: { [WORKER]: 'Harbor Clerk' } })
+    const w = await open()
+    await w.findAll('.pe-tab')[1].trigger('click'); await flushPromises()
+    await id(w, 'pe-my-order').trigger('click'); await flushPromises()
+    return w
+  }
+
+  it('says the task where the work is handed in', async () => {
+    const w = await sheet({ status: 'awarded' }, 'worker')
+    expect(id(w, 'pe-ord-spec').text()).toBe('Twelve short notes, one file.')
+  })
+
+  it('keeps the delivery after the payment and names a later one', async () => {
+    const w = await sheet({ status: 'settled', delivery_no: 2, deliverable: { text: 'the second file' } })
+    expect(id(w, 'pe-ord-deliv-read').text()).toContain('Delivery 2')
+    expect(id(w, 'pe-ord-deliv-read').text()).toContain('the second file')
+  })
+
+  it('names the unit on the accept, and which delivery it pays', async () => {
+    const w = await sheet({ status: 'submitted', delivery_no: 2, deliverable: { text: 'the second file' } })
+    expect(id(w, 'pe-accept').text()).toBe('Accept & pay 11 ECU')
+    expect(w.find('[data-testid="pe-order-sheet"]').text()).toContain('Delivery 2')
+  })
+})
+
 describe('the sum as the order stands', () => {
   it('after an award under the amount the head, the accept and the question say the new sum', async () => {
     h.guild.owned = vi.fn().mockResolvedValue({ orders: [{ id: 'gwo_p', title: 'Under the amount', bounty: '20', currency: 'ECU', status: 'submitted', poster_did: ME }], bids: [] })
@@ -428,7 +458,7 @@ describe('the sum as the order stands', () => {
     await w.findAll('.pe-tab')[1].trigger('click'); await flushPromises()
     await id(w, 'pe-my-order').trigger('click'); await flushPromises()
     expect(w.find('[data-testid="pe-order-sheet"] .pe-bounty').text()).toContain('18')
-    expect(id(w, 'pe-accept').text()).toBe('Accept & pay 18')
+    expect(id(w, 'pe-accept').text()).toBe('Accept & pay 18 ECU')
     await w.findAll('.pe-star')[4].trigger('click')
     await id(w, 'pe-accept').trigger('click')
     expect(id(w, 'pe-question').text()).toBe('Pay 18 ECU to Harbor Clerk, with 5 stars?')

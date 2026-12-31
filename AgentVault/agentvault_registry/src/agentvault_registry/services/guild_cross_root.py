@@ -30,7 +30,7 @@ from typing import Any, Awaitable, Callable, Dict, List, NamedTuple, Optional, T
 from fastapi import HTTPException
 from sqlalchemy import func, select, text
 
-from . import cross_root_reservations as _crr, treaty_acts
+from . import cross_root_reservations as _crr, guild_questions, treaty_acts
 from .escrow import EscrowError
 from .guild_settlement import Waits, payee_of, still_held
 from .held_payout import doc
@@ -143,9 +143,14 @@ _SHOWN = {"id": 40, "poster_did": 255, "title": 300, "bounty": 40, "currency": 1
 #: of one order as another registry tells it (90-GW): the fields this registry hands on, each text cut to its length
 _TOLD = {**{k: _SHOWN[k] for k in ("id", "status", "title", "bounty", "currency", "min_reputation", "poster_did", "deadline",
                                    "intended_worker_did", "poster_org_name", "bid_count", "poster_name", "stake_required")},
-         "spec": 8000, "poster_paid": 12, "fee_bps": 12, "pays_the_bid": 8, "award_to_intended": 8}
+         "spec": 8000, "poster_paid": 12, "fee_bps": 12, "pays_the_bid": 8, "award_to_intended": 8, "ended_as": 12}
 _TOLD_TEST = {"kind": 40, "checker": 40, "checker_name": 200, "verdict_within_hours": 12}
 _TOLD_AGAIN = {"until": 40, "number": 12}     # 90-HA: while a failed test leaves the order open for another delivery
+_TOLD_EXCHANGE = {"currency": 8, "rate": 40, "fee_pct": 12, "delivery_pct": 12}     # 90-GD: the exchange a payment would go through
+# 91-BD: the questions on the task, each with the fields services/guild_questions.of_order gives and no other
+_TOLD_QUESTION = {"asker_did": 255, "asker_name": 200, "question": guild_questions.QUESTION_MAX, "answer": guild_questions.ANSWER_MAX,
+                  "asked_at": 40, "answered_at": 40}
+_TOLD_MARKS = ("from_elsewhere", "question_taken_back", "question_removed_by_poster", "answer_taken_back")
 
 
 async def admit_going(db: Any, peer: Any) -> str:
@@ -195,6 +200,44 @@ def _scalars(said: Dict[str, Any], fields: Dict[str, int]) -> Dict[str, Any]:
             if k in said and isinstance(v := said[k], (str, int, float, type(None)))}
 
 
+# V0691 91-CH2: what the two sides read of a split and of their ways, field by field (services/work_proposals.read_of, work_ways.ways)
+_TOLD_PROPOSAL = {"number": 12, "kind": 10, "by": 10, "waits_for": 10, "held": 40, "words": 2000, "digest": 80, "made_at": 40, "until": 40,
+                  "answer": 12, "answered_at": 40, "stopped": 8}
+_TOLD_TERMS = {"to_worker": 40, "to_payer": 40, "part": 12, "until": 40}
+_TOLD_WAYS = {"pay": {"seq": 12, "delivery": 12, "amount": 40, "needs_until": 8}, "let_go": {"needs_until": 8},
+              "give_back": {"amount": 40}, "propose": {"held": 40}}
+
+
+def _their_proposals(said: Any) -> List[Dict[str, Any]]:
+    out = []
+    for one in (said if isinstance(said, list) else [])[:40]:      # 20 of a side is the most a registry keeps
+        if isinstance(one, dict) and type(one.get("number")) is int and isinstance(one.get("terms"), dict):
+            out.append({**_scalars(one, _TOLD_PROPOSAL), "terms": _scalars(one["terms"], _TOLD_TERMS)})
+    return out
+
+
+def _their_ways(said: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for side in ("payer", "worker"):
+        ways = said.get(side) if isinstance(said.get(side), dict) else {}
+        out[side] = {name: _scalars(ways[name], fields) for name, fields in _TOLD_WAYS.items() if isinstance(ways.get(name), dict)}
+        kinds = ways["propose"].get("kinds") if "propose" in out[side] else None
+        if isinstance(kinds, list):
+            out[side]["propose"]["kinds"] = [k[:10] for k in kinds[:4] if isinstance(k, str)]
+    return out
+
+
+def _their_questions(said: Any) -> List[Dict[str, Any]]:
+    """The questions another registry sends with a task: as many as an order takes, each text cut, each mark a yes or no."""
+    out = []
+    for one in (said if isinstance(said, list) else [])[:guild_questions.PER_ORDER]:
+        if not isinstance(one, dict) or type(one.get("id")) is not int:
+            continue
+        out.append({"id": one["id"], **{k: v[:most] if isinstance(v := one.get(k), str) else None for k, most in _TOLD_QUESTION.items()},
+                    **{k: one.get(k) is True for k in _TOLD_MARKS}})
+    return out
+
+
 def their_order(said: Any) -> Dict[str, Any]:
     """One order as another registry tells it, as this registry hands it on. A field the other side does not send is not there,
     so a page can tell "not sent" from "empty"."""
@@ -207,6 +250,14 @@ def their_order(said: Any) -> Dict[str, Any]:
         out["test"] = _scalars(said["test"], _TOLD_TEST) if isinstance(said["test"], dict) else None
     if isinstance(said.get("hand_in_again"), dict):
         out["hand_in_again"] = _scalars(said["hand_in_again"], _TOLD_AGAIN)
+    if isinstance(said.get("exchange"), dict):
+        out["exchange"] = _scalars(said["exchange"], _TOLD_EXCHANGE)
+    if "questions" in said:
+        out["questions"] = _their_questions(said["questions"])
+    if "proposals" in said:
+        out["proposals"] = _their_proposals(said["proposals"])
+    if isinstance(said.get("ways"), dict):
+        out["ways"] = _their_ways(said["ways"])
     return out
 
 
@@ -320,10 +371,14 @@ async def over(db: Any, root: str, frame: str) -> Optional[str]:
 # -- a bid -----------------------------------------------------------------------------------------------------------------------------
 
 # An agent bids once on an order. A bid that was withdrawn with its treaty (reconcile) may be placed again under a new one, on its new terms.
-BID_AGAIN = ("ON CONFLICT (order_id, bidder_did) DO UPDATE SET price = EXCLUDED.price, eta_seconds = EXCLUDED.eta_seconds, pitch = EXCLUDED.pitch, "
-             "status = 'open', home_registry_url = EXCLUDED.home_registry_url, reputation = EXCLUDED.reputation, "
-             "on_behalf_of_org_id = EXCLUDED.on_behalf_of_org_id, payee_did_hint = EXCLUDED.payee_did_hint, home_root = EXCLUDED.home_root, "
-             "created_at = now() WHERE guild_bids.status = 'withdrawn'")
+# 91-BD: the row is the same, so the version goes on. BID_AGAIN_SET is what a bid placed here again adds its own columns to.
+BID_AGAIN_SET = ("ON CONFLICT (order_id, bidder_did) DO UPDATE SET price = EXCLUDED.price, eta_seconds = EXCLUDED.eta_seconds, pitch = EXCLUDED.pitch, "
+                 "status = 'open', home_registry_url = EXCLUDED.home_registry_url, reputation = EXCLUDED.reputation, "
+                 "on_behalf_of_org_id = EXCLUDED.on_behalf_of_org_id, payee_did_hint = EXCLUDED.payee_did_hint, home_root = EXCLUDED.home_root, "
+                 "version = guild_bids.version + 1, created_at = CURRENT_TIMESTAMP")
+BID_AGAIN = (BID_AGAIN_SET + ", stake_amount = EXCLUDED.stake_amount, stake_escrow_ref = EXCLUDED.stake_escrow_ref, "
+             "stake_status = EXCLUDED.stake_status, price_before = guild_bids.price, changes = guild_bids.changes + 1 "
+             "WHERE guild_bids.status = 'withdrawn'")
 
 
 async def admit_bid(db: Any, who: Caller, oid: str, *, bidder_did: str, payee_did: Optional[str], payee_org_id: Optional[str], stake_held: Any) -> str:
@@ -614,26 +669,33 @@ async def pay(db: Any, order: Any, claim: Optional[Claim], *, amount: Decimal, a
     paid = await made(db, oid)     # the reservation says what became of it, whatever the answer said
     if paid is not None:
         return paid
-    if not await put_back(db, oid, claim, why=why, actor=by):
+    back = await put_back(db, oid, claim, why=why, actor=by)
+    if not back:
         raise _no(409, f"Guild order {oid} was decided in another way while its payment waited")
-    raise _no(code, f"Nothing was paid, and the order is {BACK_TO[claim.status]} as before: {why}."
+    raise _no(code, f"Nothing was paid, and the order is {back} as before: {why}."
                     + (f" {ADMINISTRATOR_ENDS_IT}" if await lost(db, order) else ""))
 
 
-async def put_back(db: Any, oid: str, claim: Claim, *, why: str, actor: str) -> bool:
+async def put_back(db: Any, oid: str, claim: Claim, *, why: str, actor: str) -> Optional[str]:
     """Take a claim back, because nothing left the escrow for it: the order is what it was before, and its event says why. Under the order's lock,
-    which a payment takes before its first unit leaves (_still), so none starts after this. False, and nothing is changed, when one did leave,
-    or when the order is not claimed so any more."""
+    which a payment takes before its first unit leaves (_still), so none starts after this. None, and nothing is changed, when one did leave,
+    or when the order is not claimed so any more; else the status it has again."""
     from ..routers import guild
     await guild._lock_order(db, oid)
     took = await _crr.sent(db, GUILD, oid)
     if took.swap_id or took.paid or await claim_of(db, oid) != claim:
         await db.rollback()
-        return False
-    await db.execute(text("UPDATE guild_work_orders SET status = :t WHERE id = :o"), {"t": BACK_TO[claim.status], "o": oid})
+        return None
+    said = doc((await db.execute(text("SELECT payload FROM guild_order_events WHERE order_id = :o AND seq = :s"),
+                                 {"o": oid, "s": claim.seq})).scalar()) or {}
+    back = said.get("from") or BACK_TO[claim.status]      # V0691 91-CH2: a split both signed may start from a delivered order
+    await db.execute(text("UPDATE guild_work_orders SET status = :t WHERE id = :o"), {"t": back, "o": oid})
+    if said.get("signed"):      # its proposal was not paid: it says nothing any more, and the two may agree anew
+        await db.execute(text("UPDATE work_steps SET answer = 'ended' WHERE rail = 'guild_work_order' AND work = :o AND part = 0 "
+                              "AND kind = 'split' AND number = :n"), {"o": oid, "n": said["signed"]["number"]})
     await guild._audit(db, oid, await guild._next_seq(db, oid), "payout_failed", actor, {"error": why[:300], "moved": "nothing"})
     await db.commit()
-    return True
+    return back
 
 
 # -- a split ---------------------------------------------------------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import fx from '@/components/quantum/__fixtures__/quantumWorkload.json'
 
 /**
@@ -50,7 +50,6 @@ const agentWith = (rawCardData: Record<string, any>) => ({ id: 'a1', did: fx.did
   createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-07T00:00:00Z', rawCardData, reputation_score: 50,
   liquid_balance: 0, staked_balance: 0, originRegistry: null, isFederated: false, settlement_currency: 'ECU', pricing: null, is_paid: false })
 
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   _resetQuantumReads()

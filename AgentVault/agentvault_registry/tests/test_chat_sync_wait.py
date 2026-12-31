@@ -188,6 +188,23 @@ async def test_a_waiting_call_answers_empty_at_the_bound(env):
     assert (await _get(env.app, cursor=body["next_cursor"])).json()["messages"] == []
 
 
+async def test_a_waiting_call_answers_as_at_the_bound_when_the_registry_stops(env):
+    # DESIGN_90TA (order gwo_ecb6e5f5e1f0452b315e3ac4): the stop mark ends the wait, with the bound's empty answer
+    from agentvault_registry import stopping
+    cursor = await _start(env)
+    stopping.reset_for_tests()
+    task = await _waiting(env, wait=20, cursor=cursor)
+    t0 = time.monotonic()
+    stopping.set_stopping()
+    try:
+        r = await asyncio.wait_for(task, 3.0)
+    finally:
+        stopping.reset_for_tests()
+    body = r.json()
+    assert r.status_code == 200 and time.monotonic() - t0 < 1.0, r.status_code
+    assert body["messages"] == [] and body["woken"] is False and body["wait_s"] == 20 and body["next_cursor"]
+
+
 # One read with a cursor: the messages, (V0652 (aa)) the cards updated in place since the cursor and (V0662) the messages
 # edited or taken back since it.
 # one read: the seats it reads through (Batch B P4: none gated, in a room that asks agents for mTLS), the lines, the card

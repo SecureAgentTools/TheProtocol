@@ -126,6 +126,8 @@ async def test_the_leaders_cycle_publishes_them_after_its_drain(two, monkeypatch
     finally:
         WHO.reset(token)
     row = await _row(two, line)
-    assert row.attempts == 1 and row.delivered_at is None, "the drain tried it once and it backs off"
+    # 91-QR: a 503 is silence: no try is counted, the line waits and comes again later
+    assert row.attempts == 0 and row.delivered_at is None and row.last_error == "HTTP 503", row.last_error
+    assert row.next_attempt_at > row.created_at, "the drain tried it once and it backs off"
     assert _gauge("chat_federation_outbox_waiting_rows") == 1
     assert _gauge("chat_federation_outbox_oldest_waiting_unixtime") == pytest.approx(row.created_at.timestamp(), abs=0.001)

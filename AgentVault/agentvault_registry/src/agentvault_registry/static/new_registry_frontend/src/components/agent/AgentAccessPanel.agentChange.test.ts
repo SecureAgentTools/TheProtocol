@@ -65,6 +65,24 @@ describe("the Access panel shows and saves the agent it shows, never the previou
     w.unmount()
   })
 
+  it('Save sends the higher numbers back as they were read, and B never gets those of A (91-GL)', async () => {
+    const higher = { max_per_tx: 200, max_per_day: 900, require_approval_above: null, after_yes: 10 }
+    h.authz.get.mockImplementation(async (did: string) => did === A ? answer(['trader'], { ...A_SPEND, after_test: higher })
+      : answer(['client'], null))
+    const w = mount(AgentAccessPanel, { props: { agentDid: A, mode: 'owner' }, global: { stubs: { AgentLineageTree: true } } })
+    await flushPromises()
+    const [, sent] = await saveBody(w)
+    expect(sent.spend_policy.after_test).toEqual(higher)
+    h.authz.get.mockImplementation(async (did: string) => did === A ? answer(['trader'], { ...A_SPEND, after_test: higher })
+      : answer(['client'], null))
+    await w.setProps({ agentDid: B })
+    await flushPromises()
+    const [did, body] = await saveBody(w)
+    expect(did).toBe(B)
+    expect(body.spend_policy.after_test).toBeNull()
+    w.unmount()
+  })
+
   it("A's answer landing after the page moved to B is dropped; Save sends B's", async () => {
     const slowA = deferred<unknown>()
     h.authz.get.mockImplementation((did: string) => did === A ? slowA.promise : Promise.resolve(answer(['client'], null)))

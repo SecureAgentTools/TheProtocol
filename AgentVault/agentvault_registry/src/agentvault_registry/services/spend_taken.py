@@ -117,19 +117,27 @@ async def day_oldest(db: AsyncSession, agent_did: str) -> Optional[Tuple[Any, De
     return None if row is None else (row[0], Decimal(str(row[1])))
 
 
-async def take_day(db: AsyncSession, agent_dids: Iterable[str], amount: Any, *, refuse: bool) -> Tuple[List[int], Optional[str]]:
+async def take_day(db: AsyncSession, agent_dids: Iterable[str], amount: Any, *, refuse: bool,
+                   own: Optional[str] = None) -> Tuple[List[int], Optional[str]]:
     """Count the payment into the day of each of these agents whose policy bounds the day: (the rows written, None), or ([...], why) when
     a day has no room for it (`refuse`). Each policy row is locked until the caller's transaction ends, in DID order, so two payments at
-    once cannot both take the last of a day. It rides the caller's transaction; a refusal is undone by the caller's savepoint."""
+    once cannot both take the last of a day. It rides the caller's transaction; a refusal is undone by the caller's savepoint.
+
+    `own` (V0691 91-GL): the agent that pays for itself; its day is the higher one where it earned it, read again here under the lock
+    (services/limit_tests.limits_in_force). Every other agent's day is its lower one."""
     amt = _amount(amount)
     rows: List[int] = []
     if amt is None or amt <= 0:
         return rows, None
     for did in sorted(set(agent_dids)):
-        cap = (await db.execute(text(
-            "SELECT max_per_day FROM agent_spend_policies WHERE agent_did = :d FOR NO KEY UPDATE"), {"d": did})).scalar()
+        locked = (await db.execute(text(
+            "SELECT max_per_day, tested_max_per_day FROM agent_spend_policies WHERE agent_did = :d FOR NO KEY UPDATE"), {"d": did})).first()
+        cap = locked[0] if locked is not None else None
         if cap is None:
             continue
+        if did == own and locked[1] is not None:
+            from agentvault_registry.services.limit_tests import limits_in_force
+            cap = (await limits_in_force(db, did, True))["max_per_day"]
         await db.execute(text("DELETE FROM agent_spend_admitted WHERE agent_did = :d "
                               "AND admitted_at < now() - make_interval(hours => :h)"), {"d": did, "h": _KEPT_HOURS})
         if refuse:

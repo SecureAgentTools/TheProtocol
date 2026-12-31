@@ -119,7 +119,7 @@ describe('classifyEventType', () => {
   it('matches the census the ledger caption is derived from', () => {
     const c = eventTypeCensus()
     // The numbers in BRIDGE_R11_TAXONOMY.md, asserted rather than trusted.
-    expect(c.drawn).toBe(115)
+    expect(c.drawn).toBe(116)
     expect(c.counted).toBe(81)
   })
 

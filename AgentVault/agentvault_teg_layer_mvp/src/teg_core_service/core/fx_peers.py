@@ -37,7 +37,7 @@ from typing import Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-FX_ROUTES = frozenset({("GET", "/api/v1/admin/fx/reserve"), ("POST", "/api/v1/admin/fx/move"),
+FX_ROUTES = frozenset({("GET", "/api/v1/admin/fx/reserve"), ("POST", "/api/v1/admin/fx/move"), ("POST", "/api/v1/admin/fx/move/outcome"),
                        ("POST", "/api/v1/admin/fx/reservation"), ("POST", "/api/v1/admin/fx/reservations")})   # V0686 86-TX
 WINDOW_HOURS = 24
 

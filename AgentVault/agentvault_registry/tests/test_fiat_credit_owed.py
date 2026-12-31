@@ -228,7 +228,7 @@ def test_the_instruments_the_worker_and_the_migration():
     assert "failure_reason LIKE 'reward_fund_partial:%'" in board and 'cls="paid_credit_owed"' in board
     from agentvault_registry import main
     m = inspect.getsource(main)
-    assert "await get_fiat_credit_retry().start()" in m and "await get_fiat_credit_retry().stop()" in m
+    assert "await get_fiat_credit_retry().start()" in m and "lambda: get_fiat_credit_retry().stop()" in m
     text = (SRC / "alembic" / "versions" / "0189_fiat_credit_owed.py").read_text()
     assert 'revision = "0189_fiat_credit_owed"' in text and 'down_revision = "0188_genesis_grant_owed"' in text
     assert "SET status = 'failed', failure_reason = 'reward_fund_failed'" in text and len("0189_fiat_credit_owed") <= 32

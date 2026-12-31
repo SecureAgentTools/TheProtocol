@@ -52,6 +52,7 @@
       :sandbox-active="sandboxActive"
       :sandbox-credentials="sandboxCredentials"
       :resetting-sandbox="resettingSandbox"
+      :no-runs-here="!engine.runsHere.value"
       @select-category="selectCategory"
       @test-endpoint="testEndpoint"
       @test-category="testAllInCategory"
@@ -146,6 +147,12 @@ function selectCategory(category: string) {
   selectedCategory.value = category
 }
 
+/** 91-ET: the server's own words where it sent some. */
+function said(error: any): string {
+  const detail = error?.response?.data?.detail
+  return typeof detail === 'string' && detail ? detail : error?.message
+}
+
 async function testEndpoint(endpoint: Endpoint) {
   try {
     const result = await engine.testEndpoint(endpoint, developerToken.value, agentToken.value)
@@ -156,7 +163,7 @@ async function testEndpoint(endpoint: Endpoint) {
       uiStore.showWarning('Test Failed', `${endpoint.method} ${endpoint.path}: ${result.error}`)
     }
   } catch (error: any) {
-    uiStore.showError('Test Error', error.message)
+    uiStore.showError('Test Error', said(error))
   }
 }
 
@@ -174,7 +181,7 @@ async function testAllInCategory() {
       `${result.healthy}/${result.total} endpoints healthy (${Math.round((result.healthy / result.total * 100))}%)`
     )
   } catch (error: any) {
-    uiStore.showError('Test Failed', error.message)
+    uiStore.showError('Test Failed', said(error))
   } finally {
     testingAll.value = false
   }
@@ -211,7 +218,7 @@ async function testVisualGroup(categories: string[]) {
       `${totalHealthy}/${totalEndpoints} endpoints healthy (${successRate}%)`
     )
   } catch (error: any) {
-    uiStore.showError('Test Failed', error.message)
+    uiStore.showError('Test Failed', said(error))
   } finally {
     testingAll.value = false
   }
@@ -228,7 +235,7 @@ async function runAllTests() {
       `${totalHealthy.value}/${totalTested.value} endpoints healthy (${successRate.value}%)`
     )
   } catch (error: any) {
-    uiStore.showError('Test Run Failed', error.message)
+    uiStore.showError('Test Run Failed', said(error))
   } finally {
     runningAllTests.value = false
   }

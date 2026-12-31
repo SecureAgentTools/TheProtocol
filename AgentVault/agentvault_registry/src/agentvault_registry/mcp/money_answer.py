@@ -28,7 +28,7 @@ _UNITS = re.compile(
     r"|^/api/v1/contracts/v2$")
 # the writes under them that move nothing
 _MOVES_NOTHING = re.compile(r"^/api/v1/(teg/(policies|attestations|reputation|transactions/[^/]+/reputation-signal)|staking/rewards/agents/"
-                            r"|a2a-payment/verify)")
+                            r"|a2a-payment/(verify|delivered))")
 
 # those of them whose 2xx answer is a payment's own, so that its status "failed" is the payment's
 _PAYS = re.compile(r"^/api/v1/(teg/(send|transfer|cross-registry-transfer|system-transfer)|a2a-payment/(authorize|settle))$")

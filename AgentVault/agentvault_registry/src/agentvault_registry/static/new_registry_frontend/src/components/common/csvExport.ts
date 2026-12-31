@@ -21,10 +21,17 @@ export interface CsvColumn<T> {
   value: (row: T) => string | number | boolean | null | undefined
 }
 
+/** A spreadsheet reads a cell that begins with one of these as a formula, and titles, notes and names are other
+ *  people's words: such a text gets a leading apostrophe, a plain number stays (V0691 90-SM C16; the registry's
+ *  core/csv_text.py has the same rule). */
+export function textCell(s: string): string {
+  return /^[=+\-@\t\r]/.test(s) && !/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(s) ? `'${s}` : s
+}
+
 /** Serialize a single field according to RFC 4180. */
 function escapeField(v: string | number | boolean | null | undefined): string {
   if (v === null || v === undefined) return ''
-  const s = typeof v === 'string' ? v : String(v)
+  const s = textCell(typeof v === 'string' ? v : String(v))
   // Quote if it contains a delimiter, quote, or newline.
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`

@@ -22,6 +22,7 @@ import os
 import pytest
 
 from agentvault_registry.background_tasks import fx_router_keeper as krp
+from tests._doubles import no_open_transfers
 
 
 # ── fakes ────────────────────────────────────────────────────────────────────────────
@@ -150,13 +151,18 @@ def _wire(monkeypatch, keeper, *, rows, redis, delivered=None, deliver_result=No
 
     monkeypatch.setattr(ti, "_fx_route_already_delivered", _already, raising=False)
     monkeypatch.setattr(ti, "_fx_route_held_here", _held, raising=False)
+
+    async def _nothing_open(db, rid):     # 91-SR: no claim, row or held exchange of this route here (test_route_rows_91sr_db.py)
+        return False
+    monkeypatch.setattr(ti, "_fx_route_unfinished_here", _nothing_open, raising=False)
+    no_open_transfers(monkeypatch)
     monkeypatch.setattr(ti, "_record_fx_dead_letter", _hold, raising=False)
     monkeypatch.setattr(ti, "_record_fx_delivery", _record, raising=False)
     monkeypatch.setattr(ti, "_fx_route_local_router_did",
                         lambda: "did:theprotocol:router-local", raising=False)
     monkeypatch.setattr(ti, "_local_frame_currency", lambda: "BVT", raising=False)
 
-    async def _deliver(self, db, router_agent, router_did, rid, receiver, amount, memo=""):
+    async def _deliver(self, db, router_agent, router_did, rid, receiver, amount, memo="", origin=""):
         if deliver_result is not None:
             return deliver_result
         return (True, None, amount, f"tx-{rid[:6]}")
@@ -322,7 +328,7 @@ async def test_a_re_delivery_whose_outcome_is_not_known_is_held_here_and_never_s
     pay twice. This frame holds the route (redelivery_unknown, the transfer named) and the next pass skips it."""
     sends: list = []
 
-    async def _deliver(self, db, router_agent, router_did, rid, receiver, amount, memo=""):
+    async def _deliver(self, db, router_agent, router_did, rid, receiver, amount, memo="", origin=""):
         sends.append(rid)
         return (False, err(), "0", "tid-redeliver-1")
 

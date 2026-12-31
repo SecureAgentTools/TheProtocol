@@ -7,6 +7,8 @@ Skipped unless ORGS_TEST_DB names a throwaway database it may WIPE.
 """
 from __future__ import annotations
 
+import csv
+import io
 import os
 import subprocess
 import sys
@@ -24,7 +26,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # no
 
 from agentvault_registry import database, models  # noqa: E402
 from agentvault_registry.routers import organizations as orgs  # noqa: E402
-from agentvault_registry.services import chat_service, org_treasury  # noqa: E402
+from agentvault_registry.services import arrivals, chat_service, contact_policy, org_treasury  # noqa: E402
 from agentvault_registry.services.admin_audit import log_admin_action  # noqa: E402
 from agentvault_registry.services.org_room_events import FRAME_CCY, post_org_receipt  # noqa: E402
 
@@ -101,6 +103,19 @@ async def test_an_organization_without_a_room_sees_what_its_doors_recorded(w):
     assert all(r["source"] == "audit" and r["at"].endswith("+00:00") for r in rows)
 
 
+async def test_a_row_names_its_counterparty_by_card_and_its_order_by_the_task(w):
+    """90-GD: the statement says names. A payment's audit row knows only the order and the DID."""
+    await w.order("gwo_s", "settled")
+    await w.wrote("org.work_order_settled", order_id="gwo_s", payout="5", worker_did="did:theprotocol:w")
+    async with w.sessions() as db:
+        await db.execute(text("INSERT INTO agent_cards (id, developer_id, agent_did, name, card_data, is_active, created_at, updated_at) "
+                              "VALUES (gen_random_uuid(), :o, 'did:theprotocol:w', 'Harbor Clerk', '{}'::jsonb, true, now(), now())"),
+                         {"o": w.owner.id})
+        await db.commit()
+    rows = await w.books()
+    assert [(r["memo"], r["counterparty_name"], r["counterparty"]) for r in rows] == [("a task", "Harbor Clerk", "did:theprotocol:w")]
+
+
 async def test_a_posted_order_says_what_became_of_it(w):
     for oid, status in (("gwo_c", "cancelled"), ("gwo_e", "expired"), ("gwo_s", "settled"), ("gwo_a", "awarded")):
         await w.order(oid, status)
@@ -164,3 +179,92 @@ async def test_the_fund_door_writes_the_reference_its_receipt_carries(w, monkeyp
                                       current_developer=w.owner, db=db)
     rows = await w.books()
     assert [(r["kind"], r["source"], r["actor"]) for r in rows] == [("treasury.fund", "receipt", str(w.owner.id))]
+
+
+async def test_the_saved_file_keeps_a_title_as_text(w):
+    """V0691 90-SM C16: a title somebody chose is text in the saved file, an amount stays a number."""
+    await w.order("gwo_one", "open")
+    await w.wrote("org.work_order_posted", order_id="gwo_one", bounty="-5.25", title="=1+1")
+    async with w.sessions() as db:
+        saved = await orgs.get_org_statement(org_id=ORG, limit=200, format="csv", current_developer=w.owner, db=db)
+    (line,) = list(csv.DictReader(io.StringIO(saved.body.decode())))
+    assert (line["memo"], line["amount"], line["ref"]) == ("'=1+1", "-5.25", "gwo_one")
+
+
+# ── V0691 91-AR: what reached the treasury from another registry ───────────────────────────────────
+
+TREASURY = "did:theprotocol:test:treasury"
+FAR = "did:theprotocol:far.test:client"
+
+
+def _arrival(n, amount, **more):
+    return {"transaction_id": f"tr-{n}", "transaction_type": "cross_teg_receive", "sender_agent_id": TREASURY,
+            "receiver_agent_id": TREASURY, "amount": amount, "fee_amount": "0.1", "timestamp": f"2027-01-0{n}T10:00:00Z", **more}
+
+
+async def _treasury(w, monkeypatch, listed):
+    """The organization's money account and what the ledger answers for it (the ledger itself is not here)."""
+    async with w.sessions() as db:
+        db.add(models.Agent(did=TREASURY, client_id="books-treasury", hashed_client_secret="x", creator_developer_id=w.owner.id))
+        await db.execute(text("UPDATE organizations SET treasury_agent_did = :d WHERE id = :o"), {"d": TREASURY, "o": ORG})
+        await db.commit()
+
+    async def answer(agent_id, did, limit=200, purpose=None):
+        assert did == TREASURY and purpose == "read_balance"
+        if isinstance(listed, Exception):
+            raise listed
+        return listed
+
+    monkeypatch.setattr(contact_policy, "_teg_transactions", answer)
+
+
+async def test_a_payment_from_another_registry_stands_in_the_books_with_its_payer_and_order(w, monkeypatch):
+    record = {"payer": FAR, "source_teg_id": "teg-layer", "note": "guildref:gwo_0123456789abcdef01234567:xf"}
+    await _treasury(w, monkeypatch, [
+        _arrival(3, "4", sender_agent_id="teg:system:cross_frame_escrow"),
+        _arrival(2, "9.5", arrival=record),
+        {**_arrival(1, "1"), "transaction_type": "transfer", "sender_agent_id": AGENT},        # a local payment: not this list's
+    ])
+    back, came = await w.books()
+    assert (came["source"], came["kind"], came["amount"], came["counterparty"], came["ref"]) == ("ledger", "payment.arrived", "9.5", FAR, "tr-2")
+    assert came["memo"] == record["note"] and came["registry"] == "far.test" and came["work"]["here"] is False
+    assert (back["kind"], back["counterparty"], back["memo"]) == ("payment.came_back", None, None)
+
+
+async def test_a_number_the_other_records_name_is_listed_once(w, monkeypatch):
+    await w.wrote("org.treasury_fund", agent_did=AGENT, amount="9.5", ref="tr-2")
+    await _treasury(w, monkeypatch, [_arrival(2, "9.5")])
+    rows = await w.books()
+    assert [(r["source"], r["ref"]) for r in rows] == [("audit", "tr-2")]
+
+
+async def test_a_ledger_that_cannot_be_read_leaves_the_rest_and_says_so(w, monkeypatch):
+    await w.wrote("org.treasury_fund", agent_did=AGENT, amount="1", ref="orgfund.a")
+    await _treasury(w, monkeypatch, RuntimeError("teg transactions 503"))
+    async with w.sessions() as db:
+        answer = await orgs.get_org_statement(org_id=ORG, limit=200, format=None, current_developer=w.owner, db=db)
+        table = await orgs.get_org_statement(org_id=ORG, limit=200, format="csv", current_developer=w.owner, db=db)
+    assert answer["ledger_unread"] is True and [r["ref"] for r in answer["rows"]] == ["orgfund.a"]
+    assert "are missing from this table" in table.body.decode()
+
+
+async def test_the_saved_table_ends_with_the_registry_column(w, monkeypatch):
+    await _treasury(w, monkeypatch, [_arrival(2, "9.5", arrival={"payer": FAR, "source_teg_id": "teg-layer", "note": "=1+1"})])
+    async with w.sessions() as db:
+        table = await orgs.get_org_statement(org_id=ORG, limit=200, format="csv", current_developer=w.owner, db=db)
+    header, row = list(csv.reader(io.StringIO(table.body.decode())))[:2]
+    assert header[-1] == "registry" and row[header.index("registry")] == "far.test"
+    assert row[header.index("memo")] == "'=1+1", "a payer's note is another person's word: never a formula"
+
+
+async def test_names_that_cannot_be_read_never_fail_the_books(w, monkeypatch):
+    """A failed statement leaves Postgres's transaction unusable unless it ran under a savepoint of its own."""
+    async def broken(db):
+        await db.execute(text("SELECT nothing FROM no_such_table"))
+
+    monkeypatch.setattr(arrivals.peer_identity, "peer_rows", broken)
+    await w.wrote("org.treasury_fund", agent_did=AGENT, amount="1", ref="orgfund.a")
+    await _treasury(w, monkeypatch, [_arrival(2, "9.5", arrival={"payer": FAR, "source_teg_id": "teg-layer", "note": "hello"})])
+    rows = await w.books()
+    assert sorted(r["ref"] for r in rows) == ["orgfund.a", "tr-2"]
+    assert [r["registry"] for r in rows if r["source"] == "ledger"] == ["far.test"]      # the domain stands for the name

@@ -65,5 +65,8 @@ def test_an_explicit_port_is_kept_where_the_main_lookup_keeps_it(public_dns):
 
 def test_both_fallbacks_use_it_and_none_dials_the_raw_cached_url():
     text = SRC.read_text(encoding="utf-8")
-    assert text.count("teg_url = _teg_dial_url(fed_url)") == 2, "the transfer's add-partner and the FX 1:1 leg"
+    # V0691 90-SM: every door that needs another ledger's address (the two transfers with their add-partner, the FX route and
+    # the FX 1:1 leg) asks one function, and its two ways to a cached url go through the rule
+    assert text.count("await _peer_ledger_address(db, target_registry_id") == 4
+    assert text.count("_teg_dial_url(hits[0].base_url.strip())") == 1 and text.count("address = _teg_dial_url(url) if url else") == 1
     assert "_to_internal_mtls_url(fed_url)" not in text

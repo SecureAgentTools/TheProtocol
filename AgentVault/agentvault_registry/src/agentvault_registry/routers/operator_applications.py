@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status, Security
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,6 +47,7 @@ from agentvault_registry.services import act_words
 from agentvault_registry.services.cloud_provisioner import _safe_name
 from agentvault_registry.core.mainframe_gate import require_mainframe_only
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
+from agentvault_registry.middleware.rate_limiter import shared_limiter as limiter
 
 logger = logging.getLogger(__name__)
 
@@ -564,16 +565,8 @@ async def reject_operator_application(
 # Operator bundle download (authenticated operator)
 # ---------------------------------------------------------------------------
 
-@router.get("/operators/my-bundle")
-async def download_operator_bundle(
-    developer: models.Developer = Security(get_current_developer),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Download the provisioned operator bundle (tar.gz).
-    Requires the caller to be an approved federation operator.
-    Limited to 3 downloads; after that, ask an administrator to provision it again.
-    """
+async def _provisioned_operator(developer: models.Developer, db: AsyncSession) -> models.OperatorApplication:
+    """The signed-in operator's approved and provisioned application, or the refusal that says what is missing."""
     if not developer.is_federation_operator:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -600,6 +593,62 @@ async def download_operator_bundle(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Bundle has not been provisioned yet. Contact admin.",
         )
+
+    return app_record
+
+
+# V0691 91-PA: an operator that was off for long holds an identity of its parent that has ended, and its agent cannot sign
+# in with it. This is that one file as it is today: the parent's certificates and nothing else, so no limit and no end.
+@router.get("/operators/my-trust-bundle", summary="Download your parent registry's current identity (trust-bundle.crt)")
+@limiter.limit("60/hour")
+async def download_parent_trust_bundle(
+    request: Request,
+    developer: models.Developer = Security(get_current_developer),
+    db: AsyncSession = Depends(get_db),
+):
+    from ..services.frame_trust_manager import get_frame_trust_manager
+    from ..services.partner_identity import TrustDocumentError, ends_at, same_certificates, trust_check_code
+
+    app_record = await _provisioned_operator(developer, db)
+    mgr = get_frame_trust_manager()
+    try:
+        # the file and its code are two readings: they have to be of one identity, so a change between them is read again
+        for _attempt in range(2):
+            pem, why = await mgr.read_own_bundle("pem")
+            document, why_document = await mgr.read_own_bundle("spiffe")
+            if pem is None or document is None:
+                raise TrustDocumentError(why or why_document)
+            if same_certificates(pem, document):
+                break
+        else:
+            raise TrustDocumentError("the certificates and the document differ, twice")
+        code, ends = trust_check_code(document), ends_at(document)
+    except TrustDocumentError as exc:
+        logger.warning("operator trust file: our own identity is unreadable: %s", exc)
+        raise HTTPException(status_code=503, detail="This registry cannot read its own identity right now.")
+    logger.info("operator trust file downloaded by developer %s (application=%s)", developer.id, app_record.id)
+    return Response(
+        content=pem,
+        media_type="application/x-pem-file",
+        headers={
+            "Content-Disposition": 'attachment; filename="trust-bundle.crt"',
+            "X-Trust-Check-Code": code,
+            "X-Trust-Ends-At": ends.isoformat(),
+        },
+    )
+
+
+@router.get("/operators/my-bundle")
+async def download_operator_bundle(
+    developer: models.Developer = Security(get_current_developer),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Download the provisioned operator bundle (tar.gz).
+    Requires the caller to be an approved federation operator.
+    Limited to 3 downloads; after that, ask an administrator to provision it again.
+    """
+    app_record = await _provisioned_operator(developer, db)
 
     bundle_file = Path(app_record.bundle_path)
     if not bundle_file.exists():

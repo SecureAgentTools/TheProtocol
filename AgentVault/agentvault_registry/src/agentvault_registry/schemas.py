@@ -320,6 +320,18 @@ class RegistrationResponse(BaseModel):
     message: str
     recovery_keys: List[str] = Field(..., description="Generated recovery keys. Store these securely!")
 
+class PasswordChanged(BaseModel):
+    """The answer to a password change (90-KY)."""
+    status: str
+    recovery_keys: List[str] = Field(default_factory=list, description="The new recovery keys, shown here once and kept nowhere. "
+                                     "The earlier ones no longer work. Empty when the call asked for none.")
+
+class PasswordSet(BaseModel):
+    """The answer to a password set by a reset link or after a recovery key (90-KY)."""
+    message: str
+    recovery_keys: List[str] = Field(..., description="The new recovery keys, shown here once and kept nowhere. The earlier ones "
+                                     "no longer work.")
+
 class PasswordResetRequest(BaseModel):
     """Schema for requesting a password reset email."""
     email: EmailStr

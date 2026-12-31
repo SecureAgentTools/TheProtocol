@@ -79,6 +79,7 @@ async def reg(monkeypatch):
         monkeypatch.setenv(k, v)
     engine = await _fresh(URL)
     mk = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", mk)      # 91-SI: what runs in a session of its own
     async with mk() as s:
         for i, name in PEOPLE.items():
             s.add(models.Developer(id=i, name=name, email=f"{name}@example.org", hashed_password="x", handle=name, is_verified=True,

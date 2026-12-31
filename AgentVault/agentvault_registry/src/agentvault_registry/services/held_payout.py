@@ -71,6 +71,7 @@ class Told(held_ending.Told):
     proven: bool                            # its transfer was answered, and the answer proves that it moved nothing
     converted: bool                         # or that its units were converted for the worker
     again: Tuple[datetime, ...]             # when it was sent on once more
+    noted: bool = False                     # 91-AR: its transfer carries the order's note
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,24 @@ def doc(payload: Any) -> Dict[str, Any]:
     return payload if isinstance(payload, dict) else json.loads(payload or "{}")
 
 
+def note_of(oid: str) -> str:
+    """91-AR: the note on an order's payment to a worker at another registry. It names the order, so that both sides can tell two
+    payments apart. No "ref:" in front: that mark belongs to the ledger's own accounts."""
+    return f"guildref:{oid}:xf"
+
+
+async def claim_note(db: AsyncSession, oid: str, leg: str) -> Dict[str, Any]:
+    """91-AR: what the claim of such a payment says about the note: {"note": True}, or nothing where an earlier claim of this leg says
+    nothing. The note is part of the body that the transfer's key keeps, so every try of one order sends the same body: a try after
+    one without the note goes without it."""
+    silent = (await db.execute(text(       # a split's claim is a "resolving" too, and sends nothing under this leg's key: `via` leaves it out
+        "SELECT count(*) FROM guild_order_events WHERE order_id = :o AND event_type = :t "
+        "AND (CAST(:via AS TEXT) IS NULL OR payload->>'via' = :via) AND COALESCE(payload->>'note', '') <> 'true'"),
+        {"o": oid, "t": "settling" if leg == SETTLE else "resolving",
+         "via": DISPUTE_PAYOUT if leg == DISPUTE_PAYOUT else None})).scalar()
+    return {} if silent else {"note": True}
+
+
 async def read(db: AsyncSession, oid: str) -> Optional[Told]:
     """The payout of this order that is held, or None. One is, from the event that says so, or from the reaper's word that the order's
     cross-registry payout stopped half-way, until an event says how it ended."""
@@ -103,11 +122,13 @@ async def read(db: AsyncSession, oid: str) -> Optional[Told]:
     leg = since = amount = agent = chosen = None
     held = refused = converted = False      # refused: its transfer was, and that is proven
     newest, quiet, unclear, again = 0, True, 0, []
+    noted: Dict[str, bool] = {}
     for row in rows:
         kind, said, at = row["event_type"], doc(row["payload"]), row["created_at"]
         over = False        # its request has ended, with everything it had asked for
         if kind == "settling" or (kind == "resolving" and said.get("via") == DISPUTE_PAYOUT):
             leg, since = SETTLE if kind == "settling" else DISPUTE_PAYOUT, at
+            noted[leg] = bool(said.get("note"))
         elif kind == RETAINED:
             leg, since, held = DISPUTE_PAYOUT if said.get("leg") == DISPUTE_PAYOUT else SETTLE, since or at, True
             amount, agent, refused = said.get("amount"), said.get("stage_agent"), not said.get("outcome_unknown")
@@ -133,7 +154,7 @@ async def read(db: AsyncSession, oid: str) -> Optional[Told]:
     if chosen in (REPLAY, RETURN) and quiet:      # an attempt binds nobody longer than its request can run: what came of it, the records say
         chosen = None
     return Told(since=since, newest=newest, quiet=quiet, chosen=chosen, amount=None if amount is None else str(amount), leg=leg, agent=agent,
-                proven=refused and not unclear, converted=converted, again=tuple(again))
+                proven=refused and not unclear, converted=converted, again=tuple(again), noted=noted.get(leg, False))
 
 
 def waits(oid: str) -> str:
@@ -253,7 +274,8 @@ class Payout(held_ending.Held):
         elif ruled:
             said = Said(True, "The poster's part of the ruling was paid, and that only follows the worker's.")
         else:
-            said = await transfer_said(db, payer=holder, payee=payee_of(o), amount=moved[out], written=str(self.due(told)), message=None,
+            said = await transfer_said(db, payer=holder, payee=payee_of(o), amount=moved[out], written=str(self.due(told)),
+                                        message=note_of(self.oid) if told.noted else None,
                                        key=KEYS[told.leg].format(oid), since=told.since, again=told.again)
             if told.converted and said.left is not True:
                 said = Said(True, "Its transfer was answered: the units were converted for the worker. They are delivered from the gateway of the "
@@ -323,7 +345,7 @@ async def _rest_goes_out(payout: Payout, told: Told, ending: str, rest: Decimal,
                 raise
             rest = e.moved
         if told.leg == SETTLE:      # a ruling has decided about the stake before
-            await guild._resolve_worker_stake(db, oid, o["worker_did"], o["worker_did"], "release", ask_first=True)
+            await guild._resolve_worker_stake(db, oid, o["worker_did"], o["worker_did"], "release")
     except Exception as e:  # noqa: BLE001 — whatever stopped it, this ending is the order's and goes on where it stopped
         await _not_confirmed(payout, ending, "what else the order's escrow owes", e)
     return rest
@@ -403,8 +425,9 @@ async def _not_paid(payout: Payout, told: Told, found: Found, ending: str, reaso
 
 # ── the organization's agent it is held with ends it ──────────────────────────────────────────
 
-# Sends this much to the worker from the agent's own account, with the agent's own token, under this key: the transfer's answer.
-Send = Callable[[str, str, str], Awaitable[Any]]
+# Sends this much to the worker from the agent's own account, with the agent's own token, under this key and with this note (or
+# none): the transfer's answer.
+Send = Callable[[str, str, str, Optional[str]], Awaitable[Any]]
 
 
 class AgentsPayout(Payout):
@@ -499,7 +522,8 @@ async def _sent_on(payout: AgentsPayout, told: Told, send: Send) -> Said:
     from .payout_ties import transfer_id_of
     answer = error = None
     try:
-        answer = await send(payee_of(payout.order), str(payout.due(told)), KEYS[told.leg].format(payout.oid))
+        answer = await send(payee_of(payout.order), str(payout.due(told)), KEYS[told.leg].format(payout.oid),
+                            note_of(payout.oid) if told.noted else None)
         if guild._xf_answer(answer)[0]:
             transfer = transfer_id_of(answer)
             return Said(True, "The units were sent on now" + (f", with transfer {transfer}." if transfer else "."), transfer_id=transfer)

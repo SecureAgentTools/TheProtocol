@@ -92,10 +92,103 @@ async def _finish_unsent_stakes(db) -> int:
     return n
 
 
+# 91-BD: a bidder's registry gives back by itself, after 14 days, a deposit its host never settled (below). The record here is closed a
+# day later. Until then that registry is asked a few records at a time, each again only after a while.
+_FAR_STAKE_CLOSE_DAYS = 15
+_FAR_STAKE_AGAIN_MINUTES = 30
+_FAR_STAKES_A_CYCLE = 5
+
+
+async def _finish_returning_stakes(db) -> int:
+    """91-BD: the collateral of a bid that ended and is not back yet (the ledger, or the bidder's registry, did not answer). What lies
+    here goes first. What lies with a bidder's registry (`remote:`) follows, at most five a cycle, so that one that is not reached holds
+    nothing up; a record older than 15 days is closed without asking, its registry has given the deposit back by itself."""
+    from agentvault_registry.routers.guild import finish_returned_stake
+    closed = await db.execute(text(
+        "UPDATE guild_bids SET stake_status = 'released', stake_returning_at = NULL WHERE stake_status = 'returning' "
+        "AND stake_escrow_ref LIKE 'remote:%' AND created_at <= now() - make_interval(days => :d)"), {"d": _FAR_STAKE_CLOSE_DAYS})
+    await db.commit()
+    n = getattr(closed, "rowcount", 0) or 0
+    for which, minutes, most in (("COALESCE(stake_escrow_ref, '') NOT LIKE 'remote:%'", 2, 20),
+                                 ("stake_escrow_ref LIKE 'remote:%'", _FAR_STAKE_AGAIN_MINUTES, _FAR_STAKES_A_CYCLE)):
+        due = f"stake_status = 'returning' AND {which} AND stake_returning_at <= now() - make_interval(mins => :m)"
+        rows = (await db.execute(text(f"SELECT id FROM guild_bids WHERE {due} ORDER BY stake_returning_at LIMIT :n"),
+                                 {"m": minutes, "n": most})).mappings().all()      # oldest first: each takes its turn
+        for r in rows:
+            claimed = (await db.execute(text(
+                f"UPDATE guild_bids SET stake_returning_at = clock_timestamp() WHERE id = :b AND {due} RETURNING id"),
+                {"b": r["id"], "m": minutes})).first()
+            await db.commit()
+            if claimed and await finish_returned_stake(db, r["id"]) == "returned":
+                n += 1
+    return n
+
+
+async def _finish_raises(db) -> int:
+    """91-BD: a raise the request left behind: one on the way whose ledger answer was lost, or one that goes back and is not back yet.
+    The ledger is asked after two minutes; what it holds is counted or sent back, and only after ten minutes with nothing under the
+    deposit's name is the raise closed."""
+    from agentvault_registry.routers.guild import _audit, _count_raise, _lock_order, _next_seq, finish_returned_raise
+    from agentvault_registry.services import escrow as _rail
+    due = "state IN ('sent', 'returning') AND COALESCE(checked_at, created_at) <= now() - interval '2 minutes'"
+    rows = (await db.execute(text(f"SELECT order_id, raise_no, amount, state FROM guild_order_raises WHERE {due} LIMIT 20"))).mappings().all()
+    n = 0
+    for r in rows:
+        key = {"o": r["order_id"], "n": r["raise_no"]}
+        claimed = (await db.execute(text(
+            f"UPDATE guild_order_raises SET checked_at = clock_timestamp() WHERE order_id=:o AND raise_no=:n AND {due} RETURNING state"), key)).first()
+        await db.commit()
+        if not claimed:
+            continue
+        try:
+            if claimed[0] == "returning":
+                n += int(await finish_returned_raise(db, r["order_id"], r["raise_no"], ask_first=True) == "returned")
+                continue
+            ref = f"guildref:{r['order_id']}:raise:{r['raise_no']}"
+            moved = await _rail.moved_under(db, [ref])
+            if ref in moved:
+                if moved[ref] != Decimal(str(r["amount"])):
+                    logger.error("[GUILD-REAPER] the ledger holds %s under %s, the raise says %s", moved[ref], ref, r["amount"])
+                    continue
+                n += int(await _count_raise(db, r["order_id"], r["raise_no"]) in ("counted", "returned"))
+                continue
+            closed = (await db.execute(text(
+                "UPDATE guild_order_raises SET state='closed', why='the ledger has no such deposit', resolved_at=now() "
+                "WHERE order_id=:o AND raise_no=:n AND state='sent' AND created_at <= now() - interval '10 minutes' RETURNING order_id"),
+                key)).first()
+            if closed:
+                await _lock_order(db, r["order_id"])
+                await _audit(db, r["order_id"], await _next_seq(db, r["order_id"]), "raise_ended", "reaper",
+                             {"added": str(r["amount"]), "why": "not_taken", "back": False})
+                n += 1
+            await db.commit()
+        except Exception as e:  # noqa: BLE001 - it is asked again
+            await db.rollback()
+            logger.warning("[GUILD-REAPER] the raise of %s is not settled yet: %s: %s", r["order_id"], type(e).__name__, e)
+    return n
+
+
+async def _settle_remote_asks(db) -> int:
+    """91-BD: a request to another registry about a bid that had no answer: its host is asked whether the bid stands."""
+    from agentvault_registry.routers.guild import settle_remote_ask
+    from agentvault_registry.services import guild_remote_work
+    n = 0
+    for ask in await guild_remote_work.asks_due(db):
+        try:
+            n += int(await settle_remote_ask(db, ask))
+        except Exception as e:  # noqa: BLE001 - it is asked again
+            await db.rollback()
+            logger.warning("[GUILD-REAPER] the bid on %s elsewhere is not settled yet: %s: %s", ask["order_id"], type(e).__name__, e)
+    return n
+
+
 async def _sweep_once() -> int:
     n = 0
     async with AsyncSessionLocal() as db:
         n += await _finish_unsent_stakes(db)
+        n += await _finish_returning_stakes(db)
+        n += await _finish_raises(db)
+        n += await _settle_remote_asks(db)
         # v2 (0119) SAFETY NET: home-held remote stakes whose host never sent release/slash
         # (host crash, peer unreachable) go back to the bidder after 14 days. Deterrent intact
         # for the normal path; nobody's collateral is ever stranded. Δ-neutral.
@@ -132,10 +225,14 @@ async def _sweep_once() -> int:
             try:
                 # 1) CLAIM: only one actor transitions open→expired (kills the loop + cancel/reaper race).
                 claimed = await db.execute(text(
-                    "UPDATE guild_work_orders SET status='expired', settled_at=now() WHERE id=:o AND status='open'"
+                    "UPDATE guild_work_orders SET status='expired', settled_at=now() WHERE id=:o AND status='open' "
+                    "AND deadline IS NOT NULL AND deadline <= now() RETURNING bounty"
                 ), {"o": o["id"]})
                 if getattr(claimed, "rowcount", 0) == 0:
-                    continue  # a cancel / another sweep already transitioned it
+                    continue  # a cancel / another sweep already transitioned it, or its date was moved (91-BD)
+                counted = claimed.first() if hasattr(claimed, "first") else None
+                if counted is not None and counted[0] is not None:     # 91-BD: a raise counted after the order was read goes back too
+                    o = {**o, "bounty": counted[0]}
                 seq = (await db.execute(text("SELECT COALESCE(MAX(seq),0)+1 FROM guild_order_events WHERE order_id=:o"), {"o": o["id"]})).scalar()
                 # payload as a BOUND param (json.dumps) — never an inline literal: `:true` in a text()
                 # literal is parsed as a bind parameter. Matches routers/guild.py::_audit.
@@ -144,16 +241,13 @@ async def _sweep_once() -> int:
                     "VALUES (:o,:q,'expired','reaper', CAST(:p AS JSONB))"
                 ), {"o": o["id"], "q": int(seq or 1), "p": json.dumps({"auto_refund": True})})
                 await _write_notices(db, o["id"], seq, "expired", {"auto_refund": True})
+                from agentvault_registry.routers.guild import _claim_stakes, _refund_all_stakes
+                ended = await _claim_stakes(db, o["id"])     # 91-BD: the one way back, for what lies here and at a bidder's home
                 await db.commit()  # claim durable BEFORE any money moves → refund can never re-run
                 _card_follows(o["id"], seq, "expired")
                 # 2) MONEY (exactly once, post-claim): refund the bounty + every held bidder stake.
                 await guild_escrow.escrow_payout(db, o["poster_did"], Decimal(str(o["bounty"])), o["id"], "refund")
-                held = (await db.execute(text(
-                    "SELECT bidder_did, stake_amount FROM guild_bids WHERE order_id=:o AND stake_status='held'"
-                ), {"o": o["id"]})).mappings().all()
-                for b in held:
-                    await guild_escrow.escrow_payout(db, b["bidder_did"], Decimal(str(b["stake_amount"])), o["id"], f"stake_refund:{b['bidder_did'][-12:]}")
-                    await db.execute(text("UPDATE guild_bids SET stake_status='released' WHERE order_id=:o AND bidder_did=:d"), {"o": o["id"], "d": b["bidder_did"]})
+                await _refund_all_stakes(ended)
                 await db.commit()
                 # V0677 77-B2: the record that the bounty is back (the expired event above came before the money)
                 from agentvault_registry.routers.guild import _refunded
@@ -224,6 +318,8 @@ async def _flag_disputed(db, oid: str, poster_did: str, worker_did: str, note: d
         _test = None
     if _test is not None:
         note = {**(note or {}), "agreed_test": _test}
+    from agentvault_registry.services import work_steps     # V0691 91-CH: a dispute takes no further delivery
+    await work_steps.end_for_dispute(db, work_steps.ORDER, oid, "reaper")
     seq = (await db.execute(text("SELECT COALESCE(MAX(seq),0)+1 FROM guild_order_events WHERE order_id=:o"), {"o": oid})).scalar()
     await db.execute(text(
         "INSERT INTO guild_order_events (order_id, seq, event_type, actor_did, payload) "
@@ -236,9 +332,10 @@ async def _flag_disputed(db, oid: str, poster_did: str, worker_did: str, note: d
         from agentvault_registry.crud import crud_disputes
         d = await crud_disputes.create_dispute(db, complainant_did=poster_did, defendant_did=worker_did or poster_did,
                                                guild_order_id=oid, reason=_reason_of(note), filed_by="system")
-        await db.execute(text("UPDATE guild_work_orders SET dispute_id=COALESCE(dispute_id, :d) WHERE id=:o"),
-                         {"d": str(getattr(d, "id", None)), "o": oid})
+        from agentvault_registry.services import contract_ways
+        closed = await contract_ways.attach_record(db, "guild", oid, d.id)
         await db.commit()
+        await contract_ways.told(closed)
     except Exception as e:  # noqa: BLE001 — dispute filing must not block the flag
         await db.rollback()
         logger.warning("[GUILD-REAPER] DDR filing failed for %s: %s", oid, e)
@@ -393,7 +490,7 @@ async def _sweep_stuck_money_states(db) -> int:
             # V0688 87-TC: the worker's stake may have been sent by the attempt that stopped, days ago: the ledger is asked as for the payout above,
             # and the order waits, as it does there, while the ledger gives no clear answer
             try:
-                await _resolve_worker_stake(db, oid, o["worker_did"], o["worker_did"], "release", ask_first=True)
+                await _resolve_worker_stake(db, oid, o["worker_did"], o["worker_did"], "release")
             except Exception as e:  # noqa: BLE001
                 if getattr(e, "status_code", None) in (403, 404, 422):
                     raise
@@ -524,11 +621,16 @@ async def _sweep_owed_price_rests(db) -> int:
     return n
 
 
+def submitted_timeout_days() -> int:
+    """How long a handed-in order waits for its poster's answer before it becomes a dispute."""
+    return int(os.getenv("GUILD_SUBMITTED_TIMEOUT_DAYS", "7"))
+
+
 async def _sweep_abandoned_submitted(db) -> int:
     """GA2 (2026-07-24): a poster who ghosts after the worker submits must not freeze the bounty in
     escrow forever. 'submitted' with no verify for GUILD_SUBMITTED_TIMEOUT_DAYS → 'disputed' + DDR
     (mirrors the awarded-past-ETA policy: never auto-paid, surfaced for admin_resolve). Moves no money."""
-    days = int(os.getenv("GUILD_SUBMITTED_TIMEOUT_DAYS", "7"))
+    days = submitted_timeout_days()
     swept = 0
     # V0663 governed code: a code change still in review or ballot outlasts these days by design; it is not
     # abandoned. V0666 (gwo_b4ab7b9b): nor is a failed one, whose bounty the code-change sweep returns or holds for the
@@ -544,6 +646,7 @@ async def _sweep_abandoned_submitted(db) -> int:
     # .redrive_waiting). Their orders are passed over in the query and the sweep pages on (oldest first), so they never
     # fill its batch; the holds are read once per sweep, and an unreadable read disputes nothing.
     from agentvault_registry.services import funds_hold as _fh, guild_cross_root as _gcr
+    from agentvault_registry.services.asleep import off_since_sql
     from agentvault_registry.services.deadline_grace import grace_hours
     waiting = await _fh.waiting_purses(db, grace=timedelta(hours=grace_hours()))
     if waiting is None:
@@ -553,10 +656,11 @@ async def _sweep_abandoned_submitted(db) -> int:
         rows = (await db.execute(text(
             "SELECT id, poster_did, worker_did, cross_root, submitted_at FROM guild_work_orders "
             "WHERE status='submitted' AND submitted_at IS NOT NULL "
-            "AND submitted_at <= now() - (:d * interval '1 day') "
+            # V0691 91-SC: a day this network was off is not a day the poster was silent
+            f"AND submitted_at <= now() - (:d * interval '1 day') - {off_since_sql('guild_work_orders.submitted_at')} "
             # 90-HA: while a failed test left the worker time to hand in again, the poster was not the one to act: its days count from
             # the later of the delivery and the end of that time (services/hand_again)
-            "AND (again_until IS NULL OR again_until <= now() - (:d * interval '1 day')) "
+            f"AND (again_until IS NULL OR again_until <= now() - (:d * interval '1 day') - {off_since_sql('guild_work_orders.again_until')}) "
             "AND NOT EXISTS (SELECT 1 FROM code_changes c WHERE c.order_id = guild_work_orders.id "
             f"AND c.state IN ({_cc_states})){_waiting} "
             "AND NOT (poster_did = ANY(:w) AND worker_did IS DISTINCT FROM poster_did) "
@@ -611,7 +715,7 @@ async def remind_deadlines() -> int:
     try:
         async with AsyncSessionLocal() as db:
             rows = (await db.execute(text(
-                "SELECT id, title, status, poster_did, worker_did, "
+                "SELECT id, title, status, poster_did, worker_did, again_by, "
                 "CASE WHEN status = 'submitted' THEN again_until ELSE deadline END AS deadline FROM guild_work_orders "
                 "WHERE ((status IN ('open', 'awarded') AND deadline IS NOT NULL AND deadline > now() "
                 "        AND deadline <= now() + make_interval(secs => :w)) "
@@ -628,6 +732,8 @@ async def remind_deadlines() -> int:
             when = o["deadline"].strftime("%Y-%m-%d %H:%M UTC") if hasattr(o["deadline"], "strftime") else str(o["deadline"])
             if o["status"] == "open":
                 message = f"\u201c{title}\u201d expires at its deadline, {when}, unless you award it."
+            elif o["status"] == "submitted" and o["again_by"] == "payer":        # V0691 91-CH
+                message = f"\u201c{title}\u201d: changes are asked. Hand it in again until {when}, or say that it stays."
             elif o["status"] == "submitted":
                 message = f"\u201c{title}\u201d did not pass its test: it can be handed in again until {when}."
             else:
@@ -657,6 +763,19 @@ async def close_code_changes() -> int:
         return 0
 
 
+async def close_content_changes() -> int:
+    """91-OL2: a content change whose vote has ended is counted even when nobody reads it (services/content_changes.close_ended): those
+    without a line on every registry, a line's where the lines are on and this registry governs code. Errors are logged; the reaper goes on."""
+    try:
+        from agentvault_registry.services import code_authority as _ca
+        from agentvault_registry.services import code_distributions as _cd
+        from agentvault_registry.services import content_changes as _ct
+        return await _ct.close_ended(AsyncSessionLocal, lines=_cd.enabled() and _ca.is_governing())
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[GUILD-REAPER] content-change sweep skipped: %s", exc)
+        return 0
+
+
 # V0689 89-OC: how far back the cards are asked for again (minutes): a day in the first round after a start, then five minutes
 _CARDS_SINCE_FIRST, _CARDS_SINCE = 24 * 60, 5
 
@@ -683,21 +802,25 @@ async def _loop():
     global _stop
     from .leader import try_acquire_leadership
     from . import vitals as _vitals
-    from ..services import step_notices
+    from ..services import asleep, spend_approvals, step_notices
     await _vitals.register("guild_order_reaper", module=__name__,
                            pattern="hand-rolled", interval_sec=_INTERVAL, enabled=True)
     cards_since = _CARDS_SINCE_FIRST
     while not _stop:
         try:
-            if await try_acquire_leadership("guild_order_reaper"):
+            # V0691 91-SC: first the time the network was off; while that cannot be told, nothing lapses
+            if await asleep.awake() and await try_acquire_leadership("guild_order_reaper"):
                 async with _vitals.cycle("guild_order_reaper") as _ctx:
                     swept = await _sweep_once()
                     _ctx.note(swept=swept)
                 await remind_deadlines()   # V0652 (af)
                 await _resend_notices()    # V0689 89-ES
                 await step_notices.sweep_spend()    # V0689 89-ES: spend requests that ran out (the contract reaper asks too)
+                await spend_approvals.ring_owners()   # 91-IN A7: the organization's owner, once the maker has had their time
                 cards_since = await _mend_cards(cards_since)
                 closed = await close_code_changes()   # V0663 governed code slice 2
+                if await close_content_changes():      # 91-OL2: an ended vote is counted with nobody reading it
+                    logger.info("[GUILD-REAPER] closed ended content change ballots")
                 if closed:
                     logger.info("[GUILD-REAPER] closed the money of %s code change(s)", closed)
                 if swept:

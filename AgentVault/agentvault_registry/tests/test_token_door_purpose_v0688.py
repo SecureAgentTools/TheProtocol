@@ -11,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 
 from agentvault_registry.routers import teg_integration as ti
+from agentvault_registry.services import contact_policy, org_books
 
 SRC = pathlib.Path(ti.__file__).resolve().parents[1]
 ORG_TREASURY = "did:theprotocol:orgtreasury-meridian"
@@ -89,6 +90,64 @@ async def test_a_name_of_the_ledger_and_a_developers_wallet_get_none_whatever_th
             with pytest.raises(HTTPException) as e:
                 await ti.get_teg_token_for_agent(1, did, purpose=purpose)
             assert e.value.status_code == 403, (did, purpose)
+
+
+class _LedgerList:
+    status_code = 200
+
+    def json(self):
+        return {"transactions": [{"transaction_id": "tr-1", "transaction_type": "cross_teg_receive", "receiver_agent_id": ORG_TREASURY,
+                                  "sender_agent_id": "did:theprotocol:far.test:someone", "amount": "4", "timestamp": "2027-01-03T10:00:00Z"}]}
+
+
+class _Found:
+    def __init__(self, value):
+        self.value = value
+
+    def first(self):
+        return (self.value,)
+
+    def scalar(self):
+        return self.value
+
+
+class _Books:
+    """The two rows the books' read asks the database for."""
+
+    async def execute(self, statement, params=None):
+        return _Found(ORG_TREASURY if "treasury_agent_did" in str(statement) else 7)
+
+
+async def test_the_books_of_an_organization_read_their_treasurys_list(monkeypatch):
+    """91-WP: the list of what reached a treasury from another registry is read as a reading. Everything up to the network is the
+    real thing, the door included: the books' own test stands in for the read and so never met the refusal."""
+    async def listed(self, url, params=None, headers=None, timeout=None):
+        return _LedgerList()
+
+    monkeypatch.setattr(_Client, "get", listed, raising=False)
+    rows = await org_books._arrivals(_Books(), "org-meridian", 50)
+    assert rows is not None, "the books could not read the treasury's list"
+    assert [(r["ref"], r["kind"], r["amount"]) for r in rows] == [("tr-1", "payment.arrived", "4")]
+    assert _Client.asked == [ORG_TREASURY]
+
+
+async def test_the_list_is_no_way_round_the_door_for_a_reader_that_says_nothing():
+    ti._teg_token_cache.clear()
+    with pytest.raises(HTTPException) as e:
+        await contact_policy._teg_transactions(7, ORG_TREASURY)
+    assert e.value.status_code == 403 and _Client.asked == []
+
+
+def test_only_the_books_name_a_purpose_for_the_ledgers_list():
+    seen = set()
+    for path in SRC.rglob("*.py"):
+        tree = ast.parse(path.read_text())
+        for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+            for call in [n for n in ast.walk(fn) if isinstance(n, ast.Call)]:
+                if getattr(call.func, "id", getattr(call.func, "attr", "")) == "_teg_transactions" and any(
+                        k.arg == "purpose" for k in call.keywords):
+                    seen.add((path.name, fn.name))
+    assert seen == {("org_books.py", "_arrivals")}
 
 
 def test_the_doors_that_read_a_balance_say_so_and_no_other_door_says_anything():

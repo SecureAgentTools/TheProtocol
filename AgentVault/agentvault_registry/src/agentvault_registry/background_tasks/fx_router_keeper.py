@@ -23,11 +23,13 @@ Config is read every cycle so the FX Desk can enable/retune live without a redep
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
+import time
 import uuid
-from datetime import timedelta
+from datetime import timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Optional
 
@@ -35,6 +37,7 @@ from sqlalchemy import select, text
 
 from ..core.peer_credentials import EITHER, PeerAddress, is_partner, peer_headers
 from ..database import get_db_context
+from ..services import open_transfers, silence
 from ._worker_base import BackgroundWorker
 
 logger = logging.getLogger(__name__)
@@ -121,6 +124,94 @@ def _D(v, default="0") -> Decimal:
         return Decimal(default)
 
 
+async def peer_client(peer):
+    """Outbound peer-authenticated client + base URL, mirroring federation_sync's
+    contract exactly (mTLS SVID for https, license/internal-secret headers for http)."""
+    import httpx
+    from ..identity import svid_client
+    from ..routers.teg_integration import _to_internal_mtls_url
+    base = _to_internal_mtls_url((peer.base_url or "").rstrip("/"))
+    if not base:
+        return None, "no base_url"
+    cfg: Dict[str, Any] = {"timeout": 20.0}
+    headers = {}
+    if base.startswith("https://"):
+        cert_config = svid_client.get_client_cert_config(target_url=base)
+        if not cert_config:
+            # Return a REASON, never a silent skip: an inert keeper that cannot
+            # authenticate must not be indistinguishable from a healthy idle one.
+            # (Observed 2026-08-10 in a cold one-shot process, where the SVID cache
+            # the running app warms at startup is empty.)
+            return None, "no mTLS client cert available"
+        cfg.update(cert_config)
+    else:
+        headers = peer_headers(PeerAddress(base, peer), EITHER, blanks=True)
+    if headers:
+        cfg["headers"] = headers
+    from ..core import peer_reader
+    return peer_reader.client("fx_router_keeper_peer", cls="A1", mode="row", **cfg), base
+
+
+async def end_not_sent(db, route_id: str, tx: str) -> None:
+    """90-HS: the route's units have gone out: the record that stood open for them since its own transfer moved nothing ends,
+    with the transfer that carried them. Best effort, as the delivery record written beside it."""
+    from ..routers.teg_integration import EGRESS_NOT_SENT_PHASE
+    try:
+        await db.execute(text(
+            "UPDATE fx_route_dead_letters SET status = 'delivered', resolution_tx = :tx, resolved_at = now(), last_error = NULL "
+            "WHERE route_id = :rid AND status = 'pending' AND phase = :phase"),
+            {"rid": route_id, "tx": tx or None, "phase": EGRESS_NOT_SENT_PHASE})
+        await db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"[fxselfheal] route={route_id}: its open record could not be ended: {type(e).__name__}: {e}")
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def resolve_at_origin(client, base: str, body: Dict[str, Any], errors: Optional[list] = None) -> bool:
+    """Tell a paying frame what became of its parked route. True: it took it, or its row no longer waits for this (409). False: it has to
+    be told again."""
+    rid = str(body.get("route_id") or "")
+    try:
+        r = await client.post(f"{base}/api/v1/federation/fx/parked-resolve", json=body)
+        if r.status_code != 200 and errors is not None:
+            errors.append(f"{rid[:8]}: resolve HTTP {r.status_code}")
+        return r.status_code in (200, 409)
+    except Exception as e:  # noqa: BLE001
+        if errors is not None:
+            errors.append(f"{rid[:8]}: resolve {str(e)[:80]}")
+        return False
+
+
+def resolution(router_did: str, rid: str, outcome: str, tx: str = "", err: str = "", credited: str = "") -> Dict[str, Any]:
+    """The body of /fx/parked-resolve."""
+    body: Dict[str, Any] = {"route_id": rid, "router_did": router_did, "outcome": outcome}
+    if outcome in ("swept", "delivered"):
+        body["resolution_tx"] = tx
+        if credited:
+            body["credited"] = credited      # an older paying frame ignores it
+    if err:
+        body["error"] = err[:480]
+    return body
+
+
+async def tell_origin(db, peer_name: str, router_did: str, rid: str, outcome: str, *, tx: str = "", err: str = "",
+                      credited: str = "") -> bool:
+    """91-SR: what became of a second delivery whose request is gone, told to the paying frame it was for (by its ACTIVE peer row)."""
+    from .. import models
+    peer = (await db.execute(select(models.PeerRegistry).where(models.PeerRegistry.name == peer_name,
+                                                              models.PeerRegistry.status == "ACTIVE"))).scalars().first()
+    if peer is None:
+        return False
+    client, base = await peer_client(peer)
+    if client is None:
+        return False
+    async with client:
+        return await resolve_at_origin(client, base, resolution(router_did, rid, outcome, tx=tx, err=err, credited=credited))
+
+
 class FxRouterKeeper(BackgroundWorker):
     worker_id = "fx_router_keeper"
     leader_key = "fx_router_keeper:leader"
@@ -131,6 +222,9 @@ class FxRouterKeeper(BackgroundWorker):
         super().__init__()
         self._frame = os.getenv("REGISTRY_NAME", "registry-a")
         self._last_action: Dict[str, Any] = {}
+        # 91-QR: the returns that wait for a silent registry, by route: (next try, last try, its address); this worker's
+        # memory only, so after a restart each is tried at once
+        self._waits: Dict[str, tuple] = {}
 
     # ── gating ────────────────────────────────────────────────────────────────
     def _should_run(self) -> bool:
@@ -319,7 +413,7 @@ class FxRouterKeeper(BackgroundWorker):
         from ..routers.teg_integration import (
             _fx_route_1to1_2pc, _fx_route_find_active_peer, _resolve_receiver_registry, _fx_teg_move,
             _resolve_peer_currency, _fx_dead_letter_refund_amounts, _fee_collector_distribute, _leg_moved_nothing,
-            _LegError,
+            _LegError, _leg_not_this_trys, FX_FEES_NOT_BACK,
         )
         # cfg may be None (no config row) — the drain is reachable without one since §FXSTRAND-2,
         # and the model's own default for this column is 8.
@@ -338,13 +432,14 @@ class FxRouterKeeper(BackgroundWorker):
         # §REPATLANE-2 (V0603): an ALLOWLIST. `pre_conversion` rows are refunded; `egress_unknown` rows (a local egress
         # whose outcome was not known) are finished forward under the egress's own idempotency key; every other phase
         # (post_conversion*, swap_unknown, egress_2pc_unknown, anything newer) is never refunded from here.
-        rows = (await db.execute(
-            select(models.FxRouteDeadLetter)
+        # 91-SR: a pass knows the letters by their ids only and reads each one when its turn comes
+        refs = (await db.execute(
+            select(models.FxRouteDeadLetter.id)
             .where(models.FxRouteDeadLetter.status == "pending")
             .where(models.FxRouteDeadLetter.phase.in_(("pre_conversion", "egress_unknown")))
-            .order_by(models.FxRouteDeadLetter.created_at).limit(20)
+            .order_by(models.FxRouteDeadLetter.created_at).limit(200)
         )).scalars().all()
-        if not rows:
+        if not refs:
             return {"pending": 0}
 
         router_did = (os.getenv("FX_ROUTER_DID", "") or "").strip()
@@ -352,111 +447,225 @@ class FxRouterKeeper(BackgroundWorker):
             select(models.Agent).where(models.Agent.did == router_did)
         )).scalar_one_or_none()
         if router_agent is None:
-            return {"pending": len(rows), "reason": "router agent missing"}
+            return {"pending": len(refs), "reason": "router agent missing"}
 
         teg_base = os.environ.get("TEG_API_BASE_URL", "http://teg-layer:8080")
         admin_key = os.environ.get("TEG_ADMIN_API_KEY", "")
-        refunded = swept = failed = delivered = held = 0
-        for dl in rows:
+        refunded = swept = failed = delivered = held = taken = 0
+        silent_now: set = set()      # 91-QR: the registries that gave no answer in this pass: each is asked once
+        for ref in refs:
+            # 91-QR: a return that waits for a silent registry does not stand in the way of the others: 20 are taken
+            if taken >= 20:
+                break
             try:
-                if dl.phase == "egress_unknown":
-                    outcome = await self._finish_unknown_egress(db, dl, router_agent, router_did, max_retries)
-                    delivered += outcome == "delivered"
-                    failed += outcome == "failed"
-                    await db.commit()
-                    continue
-                # resolve the original sender's home TEG (refund target)
-                rtid = dl.origin_teg_id; rrid = dl.origin_registry_id
-                if not rtid:
-                    rtid, rrid = await _resolve_receiver_registry(db, dl.origin_did)
-                recv_peer = await _fx_route_find_active_peer(db, rrid) if rrid else None
-                ok = err = None
-                # §FXPOSTCONV (2026-09-26): the refund is 1:1 in THIS row's currency. An origin whose home holds
-                # another currency cannot take it (its TEG refuses: measured on the sandbox pair every night since
-                # 09-23, one row a night, 8 retries refused, then 'failed'). Such a row is money an older far frame
-                # parked AFTER a conversion; it needs re-delivery to its receiver, never this refund. So no leg is
-                # attempted and the row says why, once.
-                try:
-                    o_ccy = await _resolve_peer_currency(db, target_peer=recv_peer) if recv_peer is not None else None
-                except Exception:  # noqa: BLE001 — unknown currency: the refund decides as before
-                    o_ccy = None
-                if o_ccy and dl.currency and str(o_ccy).upper() != str(dl.currency).upper():
-                    dl.status = "failed"
-                    dl.last_error = (f"not refundable here: the origin's home holds {o_ccy} and this row {dl.currency} "
-                                     f"(money parked after a conversion: re-deliver to the receiver)")[:480]
-                    failed += 1
-                    logger.error(f"[fx_router_keeper] dead-letter route={dl.route_id}: {dl.last_error}")
-                    await db.commit()
-                    if FXK_REFUNDS is not None:
-                        try: FXK_REFUNDS.labels(frame=self._frame, result="cross_currency").inc()
-                        except Exception: pass
-                    continue
-                # §REPATLANE-6 (V0606): the payer is made whole. What the router holds is what the ingress leg
-                # credited of the payer's payment, and the refund leg costs a fee too: this frame's fee collector pays
-                # the router the difference first (fee-free, under the route's own key, so a pass that sends again
-                # never pays it twice), and the refund sends enough for the payer's TEG to credit the whole payment.
-                # A top-up whose outcome is not known is asked again next pass before anything is sent; one the TEG
-                # refused leaves the refund as it was (the money, without its fees).
-                send_amount, top_up = _fx_dead_letter_refund_amounts(dl.amount)
-                fees_note = ""
-                if rtid and top_up > 0:
-                    t_tx, t_refused, t_why = await _fee_collector_distribute(
-                        f"fxroute:{dl.route_id}:dead-letter-fees", router_did, top_up,
-                        f"dead-letter-fees:route-{dl.route_id}")
-                    if not t_tx and not t_refused:
-                        dl.last_error = (f"the fees' top-up ({top_up}) for this refund was not answered ({t_why}): "
-                                         f"asked again next pass under fxroute:{dl.route_id}:dead-letter-fees")[:480]
-                        logger.warning(f"[fx_router_keeper] dead-letter route={dl.route_id}: {dl.last_error}")
+                async with self._at_its_turn(ref) as (db, dl):      # the letter's own session
+                    if dl is None or dl.status != "pending" or dl.phase not in ("pre_conversion", "egress_unknown"):
+                        continue
+                    if await self._still_waits(dl.route_id):
+                        continue
+                    taken += 1
+                    if dl.phase == "egress_unknown":
+                        # the letter stays locked while the ledger is asked and the send is made (both under one key): another
+                        # keeper passes it by
+                        dl = await self._letter(db, ref, lock=True)
+                        if dl is None or dl.status != "pending" or dl.phase != "egress_unknown":
+                            continue
+                        outcome = await self._finish_unknown_egress(db, dl, router_agent, router_did, max_retries)
+                        delivered += outcome == "delivered"
+                        failed += outcome == "failed"
                         await db.commit()
                         continue
-                    if not t_tx:
-                        send_amount = Decimal(str(dl.amount))
-                        fees_note = f" (its fees did not go back: {t_why})"
-                if rtid:
-                    ok, err, _credited, tx = await _fx_route_1to1_2pc(
-                        db, sender_agent=router_agent, sender_did=router_did, receiver_did=dl.origin_did,
-                        amount=str(send_amount), target_teg_id=rtid, target_registry_id=rrid,
-                        target_peer=recv_peer, memo=f"fxroute:{dl.route_id}:dead-letter-refund")
-                else:
-                    ok, err = False, _LegError(f"cannot resolve origin {dl.origin_did}", nothing_moved=True)
-                if ok:
-                    dl.status = "refunded"; dl.resolution_tx = tx; dl.resolved_at = _now()
-                    dl.last_error = fees_note.strip(" ()")[:480] or None
-                    refunded += 1
-                    logger.info(f"[fx_router_keeper] dead-letter REFUNDED route={dl.route_id} "
-                                f"{send_amount} {dl.currency} → {dl.origin_did} (tx={tx}){fees_note}")
-                elif not _leg_moved_nothing(err):
-                    # §REPATLANE-6 (V0606): a refund leg whose outcome is not known may have refunded the origin;
-                    # sending it again next pass could refund twice. It holds for a read of the leg.
-                    dl.phase = "refund_unknown"
-                    dl.last_error = (f"the refund leg fxroute:{dl.route_id}:dead-letter-refund ({send_amount}) ended "
-                                     f"(outcome not known): {err}; read the origin's ledger before refunding again")[:480]
-                    held += 1
-                    logger.error(f"[fx_router_keeper] dead-letter route={dl.route_id}: {dl.last_error}")
-                else:
-                    dl.retries = (dl.retries or 0) + 1
-                    dl.last_error = (err or "refund failed")[:480]
-                    if dl.retries >= max_retries:
-                        # Exhausted auto-refund retries → escalate for MANUAL review (FX Desk). Do NOT
-                        # auto-move the funds: pre-conversion residue is the ORIGINAL SENDER's money, not
-                        # pool capital — an admin decides (re-refund / pool-return / treasury). The funds
-                        # remain safely parked at @fx_router; the residue-sweep button can place them.
-                        dl.status = "failed"
-                        failed += 1
-                        logger.error(f"[fx_router_keeper] dead-letter FAILED after {dl.retries} retries "
-                                     f"route={dl.route_id} {dl.amount} {dl.currency} — funds remain at "
-                                     f"{router_did}; escalate to FX Desk manual sweep")
-                await db.commit()
-                if FXK_REFUNDS is not None:
+                    # 91-SR: a return that left and whose end nobody wrote down is still out (its row), and the job reads what became of
+                    # it. While anything of the route is open the letter is left alone
+                    if await open_transfers.open_for_route(db, dl.route_id, router_did):
+                        continue
+                    # resolve the original sender's home TEG (refund target)
+                    rtid = dl.origin_teg_id; rrid = dl.origin_registry_id
+                    if not rtid:
+                        rtid, rrid = await _resolve_receiver_registry(db, dl.origin_did)
+                    recv_peer = await _fx_route_find_active_peer(db, rrid) if rrid else None
+                    from ..services.chat_federation import public_form
+                    base = public_form(str(getattr(recv_peer, "base_url", "") or ""))      # the key the room lines use too
+                    if rrid and rrid in silent_now:
+                        self._wait(dl, base)      # this pass has asked its registry already
+                        continue
+                    ok = err = None
+                    # §FXPOSTCONV (2026-09-26): the refund is 1:1 in THIS row's currency. An origin whose home holds
+                    # another currency cannot take it (its TEG refuses: measured on the sandbox pair every night since
+                    # 09-23, one row a night, 8 retries refused, then 'failed'). Such a row is money an older far frame
+                    # parked AFTER a conversion; it needs re-delivery to its receiver, never this refund. So no leg is
+                    # attempted and the row says why, once.
                     try:
-                        FXK_REFUNDS.labels(frame=self._frame,
-                                           result=dl.status if dl.status in ("refunded", "swept", "failed") else "retry").inc()
-                    except Exception: pass
-            except Exception as e:
-                await db.rollback()
-                logger.error(f"[fx_router_keeper] dead-letter error route={getattr(dl,'route_id','?')}: {e}")
-        return {"pending": len(rows), "refunded": refunded, "swept": swept, "failed": failed,
+                        o_ccy = await _resolve_peer_currency(db, target_peer=recv_peer) if recv_peer is not None else None
+                    except Exception:  # noqa: BLE001 (unknown currency: the refund decides as before)
+                        o_ccy = None
+                    if o_ccy and dl.currency and str(o_ccy).upper() != str(dl.currency).upper():
+                        if not await self._still_as_read(db, dl):
+                            continue
+                        dl.status = "failed"
+                        dl.last_error = (f"not refundable here: the origin's home holds {o_ccy} and this row {dl.currency} "
+                                         f"(money parked after a conversion: re-deliver to the receiver)")[:480]
+                        failed += 1
+                        logger.error(f"[fx_router_keeper] dead-letter route={dl.route_id}: {dl.last_error}")
+                        await db.commit()
+                        if FXK_REFUNDS is not None:
+                            try: FXK_REFUNDS.labels(frame=self._frame, result="cross_currency").inc()
+                            except Exception: pass
+                        continue
+                    # §REPATLANE-6 (V0606): the payer is made whole. What the router holds is what the ingress leg
+                    # credited of the payer's payment, and the refund leg costs a fee too: this frame's fee collector pays
+                    # the router the difference first (fee-free, under the route's own key, so a pass that sends again
+                    # never pays it twice), and the refund sends enough for the payer's TEG to credit the whole payment.
+                    # A top-up whose outcome is not known is asked again next pass before anything is sent; one the TEG
+                    # refused leaves the refund as it was (the money, without its fees).
+                    send_amount, top_up = _fx_dead_letter_refund_amounts(dl.amount)
+                    fees_note = ""
+                    if rtid and top_up > 0:
+                        t_tx, t_refused, t_why = await _fee_collector_distribute(
+                            f"fxroute:{dl.route_id}:dead-letter-fees", router_did, top_up,
+                            f"dead-letter-fees:route-{dl.route_id}")
+                        if not t_tx and not t_refused:
+                            if not await self._still_as_read(db, dl):
+                                continue
+                            dl.last_error = (f"the fees' top-up ({top_up}) for this refund was not answered ({t_why}): "
+                                             f"asked again next pass under fxroute:{dl.route_id}:dead-letter-fees")[:480]
+                            logger.warning(f"[fx_router_keeper] dead-letter route={dl.route_id}: {dl.last_error}")
+                            await db.commit()
+                            continue
+                        if not t_tx:
+                            send_amount = Decimal(str(dl.amount))
+                            fees_note = f" ({FX_FEES_NOT_BACK}: {t_why})"
+                    row_id = None
+                    if rtid:
+                        # 91-SR: its row stands before it leaves, as before a second delivery
+                        row_id = open_transfers.route_row_id(dl.route_id, "dead-letter-refund")
+                        ok, err, _credited, tx = await _fx_route_1to1_2pc(
+                            db, sender_agent=router_agent, sender_did=router_did, receiver_did=dl.origin_did,
+                            amount=str(send_amount), target_teg_id=rtid, target_registry_id=rrid,
+                            target_peer=recv_peer, memo=f"fxroute:{dl.route_id}:dead-letter-refund",
+                            listed={"rail": open_transfers.RAIL_DELIVERY, "row_id": row_id, "letter": dl.id,
+                                    "send": {"route_id": dl.route_id, "kind": "dead-letter-refund"}})
+                    else:
+                        ok, err = False, _LegError(f"cannot resolve origin {dl.origin_did}", nothing_moved=True)
+                    if not ok and _leg_not_this_trys(err):
+                        continue      # 91-SR: another try's return is out, or the letter has ended: nothing is touched or counted
+                    if not ok and _leg_moved_nothing(err) and silence.LEDGER_NO_ANSWER in str(err):
+                        # 91-QR: nobody answered. Silence is no try: it does not count, the return waits, longer the older it is
+                        if row_id:
+                            await open_transfers.close_nothing_moved(row_id, leg=tx)
+                        silent_now.add(rrid)
+                        if base:
+                            await silence.heard_nothing(base)
+                        if not await self._still_as_read(db, dl):
+                            continue
+                        age = (_now() - _aware(dl.created_at)).total_seconds()
+                        if age >= silence.days() * 86400:
+                            dl.status = "failed"
+                            dl.last_error = (f"the other registry has not answered for {silence.days():g} days: {err}")[:480]
+                            self._waits.pop(dl.route_id, None)
+                            failed += 1
+                            logger.error(f"[fx_router_keeper] dead-letter route={dl.route_id}: {dl.last_error}; funds remain at "
+                                         f"{router_did}; escalate to FX Desk manual sweep")
+                        else:
+                            dl.last_error = (f"the other registry does not answer; the return waits and is tried again: {err}")[:480]
+                            self._wait(dl, base)
+                            logger.warning(f"[fx_router_keeper] dead-letter route={dl.route_id}: {dl.last_error}")
+                        await db.commit()
+                        if FXK_REFUNDS is not None:
+                            try: FXK_REFUNDS.labels(frame=self._frame, result="failed" if dl.status == "failed" else "retry").inc()
+                            except Exception: pass
+                        continue
+                    self._waits.pop(dl.route_id, None)
+                    if ok or (_leg_moved_nothing(err) and base):
+                        await self._answered(db, base)      # an answer, whatever it says
+                    if ok:
+                        await open_transfers.end_within(db, row_id)     # the row goes as the letter ends, in one transaction
+                    elif row_id and _leg_moved_nothing(err):
+                        await open_transfers.close_nothing_moved(row_id, leg=tx)     # nothing left: the letter waits for its next pass
+                    if not await self._still_as_read(db, dl):
+                        await db.rollback()      # somebody else ended the letter: this pass writes nothing
+                        continue
+                    if ok:
+                        dl.status = "refunded"; dl.resolution_tx = tx; dl.resolved_at = _now()
+                        dl.last_error = fees_note.strip(" ()")[:480] or None
+                        refunded += 1
+                        logger.info(f"[fx_router_keeper] dead-letter REFUNDED route={dl.route_id} "
+                                    f"{send_amount} {dl.currency} → {dl.origin_did} (tx={tx}){fees_note}")
+                    elif not _leg_moved_nothing(err):
+                        # §REPATLANE-6 (V0606): a refund leg whose outcome is not known may have refunded the origin;
+                        # sending it again next pass could refund twice. 91-SR: its row stays, and the job reads what became of it
+                        dl.last_error = (f"the refund leg fxroute:{dl.route_id}:dead-letter-refund ({send_amount}) ended "
+                                         f"(outcome not known): {err}; its row is read before it is sent again")[:480]
+                        held += 1
+                        logger.error(f"[fx_router_keeper] dead-letter route={dl.route_id}: {dl.last_error}")
+                    else:
+                        dl.retries = (dl.retries or 0) + 1
+                        dl.last_error = (err or "refund failed")[:480]
+                        if dl.retries >= max_retries:
+                            # Exhausted auto-refund retries → escalate for MANUAL review (FX Desk). Do NOT
+                            # auto-move the funds: pre-conversion residue is the ORIGINAL SENDER's money, not
+                            # pool capital: an admin decides (re-refund / pool-return / treasury). The funds
+                            # remain safely parked at @fx_router; the residue-sweep button can place them.
+                            dl.status = "failed"
+                            failed += 1
+                            logger.error(f"[fx_router_keeper] dead-letter FAILED after {dl.retries} retries "
+                                         f"route={dl.route_id} {dl.amount} {dl.currency}; funds remain at "
+                                         f"{router_did}; escalate to FX Desk manual sweep")
+                    await db.commit()
+                    if FXK_REFUNDS is not None:
+                        try:
+                            FXK_REFUNDS.labels(frame=self._frame,
+                                               result=dl.status if dl.status in ("refunded", "swept", "failed") else "retry").inc()
+                        except Exception: pass
+            except Exception as e:  # noqa: BLE001 (the letter's session is closed and rolled back)
+                logger.error(f"[fx_router_keeper] dead-letter error letter={getattr(ref, 'route_id', ref)}: {e}")
+        return {"pending": len(refs), "refunded": refunded, "swept": swept, "failed": failed,
                 "delivered": delivered, "held": held}
+
+    @contextlib.asynccontextmanager
+    async def _at_its_turn(self, ref):
+        """91-SR: one letter of a pass, read when its turn comes and in a session of its own: what another keeper or the job did
+        to it since the pass began is seen, and an error at one letter never reaches the next."""
+        async with get_db_context() as own:
+            yield own, await self._letter(own, ref)
+
+    async def _letter(self, db, ref, *, lock: bool = False):
+        """The letter as it stands now, or None. With `lock` it stays locked to the next commit, and is None where another holds it."""
+        from .. import models
+        q = select(models.FxRouteDeadLetter).where(models.FxRouteDeadLetter.id == ref).execution_options(populate_existing=True)
+        if lock:
+            q = q.with_for_update(skip_locked=True)
+        return (await db.execute(q)).scalar_one_or_none()
+
+    async def _still_as_read(self, db, dl) -> bool:
+        """91-SR: a letter is written only while it still has the status and phase it was read with: no such row means that somebody
+        else ended it or gave it another way. Asked before the object is changed; the letter stays locked to the writer's commit."""
+        from .. import models
+        D = models.FxRouteDeadLetter
+        now = (await db.execute(select(D.status, D.phase).where(D.id == dl.id).with_for_update())).first()
+        return now is not None and now.status == dl.status and now.phase == dl.phase
+
+    async def _still_waits(self, route_id: str) -> bool:
+        """91-QR: is this return waiting for a silent registry? Its wait ends with its time, or when the registry answered
+        or called since the last try (silence.woke_at)."""
+        wait = self._waits.get(route_id)
+        if wait is None:
+            return False
+        next_at, tried_at, base = wait
+        if time.time() >= next_at:
+            return False
+        return not (base and await silence.woke_at(base) > tried_at)
+
+    def _wait(self, dl, base: str) -> None:
+        age = (_now() - _aware(dl.created_at)).total_seconds()
+        now = time.time()
+        self._waits[dl.route_id] = (now + silence.gap_s(age), now, base)
+
+    async def _answered(self, db, base: str) -> None:
+        """91-QR: a registry that answers after silence: what waits for it is due at once."""
+        if base and await silence.heard(base):
+            from ..services.chat_federation import due_now
+            await due_now(db, base)
 
     async def _held_egress_step(self, db) -> Dict[str, Any]:
         """90-HS: the routes held because a two-phase egress's answer, or a re-delivery's, was lost. No money moves here, so no
@@ -480,38 +689,46 @@ class FxRouterKeeper(BackgroundWorker):
         one whose reading fails); a pass stops at the first one the ledger's record could not be read for."""
         from .. import models
         from ..routers.teg_integration import ledger_record, record_outcome
-        rows = (await db.execute(
-            select(models.FxRouteDeadLetter)
+        refs = (await db.execute(
+            select(models.FxRouteDeadLetter.id)
             .where(models.FxRouteDeadLetter.status == "pending")
             .where(models.FxRouteDeadLetter.phase.in_(_HELD_EGRESS_PHASES))
             .order_by(models.FxRouteDeadLetter.retries, models.FxRouteDeadLetter.created_at).limit(20)
         )).scalars().all()
-        rows = [r for r in rows if getattr(r, "phase", None) in _HELD_EGRESS_PHASES and getattr(r, "status", None) == "pending"]
-        if not rows:
+        if not refs:
             return {}
         out = {"arrived": 0, "not_sent": 0, "waiting": 0}
-        for dl in rows:
-            dl.retries = (dl.retries or 0) + 1      # never its note: the note names the transfer
-            await db.commit()
-            held = _held_transfer(dl.phase, dl.last_error or "")
-            if held is None:
-                out["waiting"] += 1      # it names no transfer (or a key): read by a person
-                continue
-            transfer_id, target, converted = held
-            record = await ledger_record(transfer_id)
-            # the leg was built to end five minutes after it was sent, and the letter is written after the send
-            born = dl.created_at if dl.created_at.tzinfo else dl.created_at.replace(tzinfo=_now().tzinfo)
-            outcome = record_outcome(record, (born + timedelta(minutes=5)).isoformat())
-            done = None
-            if outcome == "arrived":
-                done = await self._held_egress_arrived(db, dl, record, transfer_id, target)
-            elif outcome == "nothing_moved" and converted is not None:
-                done = await self._held_egress_not_sent(db, dl, transfer_id, converted)
-            if done:
-                out[done] += 1
-                continue
-            out["waiting"] += 1
-            if not record:
+        for ref in refs:
+            silent = False
+            try:
+                async with self._at_its_turn(ref) as (own, dl):     # 91-SR: read at its turn
+                    if dl is None or dl.status != "pending" or dl.phase not in _HELD_EGRESS_PHASES:
+                        continue
+                    dl.retries = (dl.retries or 0) + 1      # never its note: the note names the transfer
+                    await own.commit()
+                    held = _held_transfer(dl.phase, dl.last_error or "")
+                    if held is None:
+                        out["waiting"] += 1      # it names no transfer (or a key): read by a person
+                        continue
+                    transfer_id, target, converted = held
+                    record = await ledger_record(transfer_id)
+                    # the leg was built to end five minutes after it was sent, and the letter is written after the send
+                    born = dl.created_at if dl.created_at.tzinfo else dl.created_at.replace(tzinfo=_now().tzinfo)
+                    outcome = record_outcome(record, (born + timedelta(minutes=5)).isoformat())
+                    done = None
+                    if outcome == "arrived":
+                        done = await self._held_egress_arrived(own, dl, record, transfer_id, target)
+                    elif outcome == "nothing_moved" and converted is not None:
+                        done = await self._held_egress_not_sent(own, dl, transfer_id, converted)
+                    if done:
+                        out[done] += 1
+                    else:
+                        out["waiting"] += 1
+                        silent = not record
+            except Exception as e:  # noqa: BLE001 (the letter's session is closed and rolled back; the next one is read)
+                logger.error(f"[fx_router_keeper] held egress error letter={getattr(ref, 'route_id', ref)}: {type(e).__name__}: {e}")
+                out["error"] = str(e)[:200]
+            if silent:
                 break
         return out
 
@@ -534,6 +751,8 @@ class FxRouterKeeper(BackgroundWorker):
         await _emit_cross_registry_events(dl.parked_at_did, dl.receiver_did, units, memo, transfer_id, transfer_id,
                                           _get_local_teg_id(), target)
         fee = (amount * Decimal("0.5") / Decimal("100")).quantize(Decimal("0.000001"))     # 0.5 %, as booked
+        if not await self._still_as_read(db, dl):
+            return None
         await db.execute(text(
             "INSERT INTO fx_route_deliveries (route_id, receiver_did, amount, currency, kind, tx_id, delivered_at) "
             "VALUES (:rid, :rcv, :amt, :ccy, :kind, :tx, now()) ON CONFLICT (route_id) DO NOTHING"),
@@ -552,6 +771,8 @@ class FxRouterKeeper(BackgroundWorker):
         """The held transfer moved nothing and never will: the units are still at this @fx_router."""
         from ..routers.teg_integration import EGRESS_NOT_SENT_PHASE
         said = f"the two-phase transfer {transfer_id} moved nothing"
+        if not await self._still_as_read(db, dl):
+            return None
         if converted:
             dl.phase, dl.retries = EGRESS_NOT_SENT_PHASE, 0
             dl.last_error = f"{said}: waits for its delivery from the paying network's record of the route"
@@ -564,21 +785,7 @@ class FxRouterKeeper(BackgroundWorker):
         return "not_sent"
 
     async def _end_not_sent(self, db, route_id: str, tx: str) -> None:
-        """90-HS: the route's units have gone out: the record that stood open for them since its own transfer moved nothing ends,
-        with the transfer that carried them. Best effort, as the delivery record written beside it."""
-        from ..routers.teg_integration import EGRESS_NOT_SENT_PHASE
-        try:
-            await db.execute(text(
-                "UPDATE fx_route_dead_letters SET status = 'delivered', resolution_tx = :tx, resolved_at = now(), last_error = NULL "
-                "WHERE route_id = :rid AND status = 'pending' AND phase = :phase"),
-                {"rid": route_id, "tx": tx or None, "phase": EGRESS_NOT_SENT_PHASE})
-            await db.commit()
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"[fxselfheal] route={route_id}: its open record could not be ended: {type(e).__name__}: {e}")
-            try:
-                await db.rollback()
-            except Exception:  # noqa: BLE001
-                pass
+        await end_not_sent(db, route_id, tx)
 
     async def _held_swaps_step(self, db, cfg) -> Dict[str, Any]:
         """V0679 78-HS: the refund of the held swaps an admin closed as refundable, under the dead-letter drain's own switch (it returns a
@@ -601,56 +808,76 @@ class FxRouterKeeper(BackgroundWorker):
         often come last, and a pass stops at the first one left without an answer."""
         from .. import models
         from ..routers.teg_integration import _fx_move_until_known, swap_leg_keys
-        rows = (await db.execute(
-            select(models.FxRouteDeadLetter)
+        refs = (await db.execute(
+            select(models.FxRouteDeadLetter.id)
             .where(models.FxRouteDeadLetter.status == "pending")
             .where(models.FxRouteDeadLetter.phase == "swap_refundable")
             .order_by(models.FxRouteDeadLetter.retries, models.FxRouteDeadLetter.created_at).limit(20)
         )).scalars().all()
-        rows = [r for r in rows if getattr(r, "phase", None) == "swap_refundable" and getattr(r, "status", None) == "pending"]
         out = {"refunded": 0, "held": 0, "retry": 0}
-        if not rows:
+        if not refs:
             return {}
         teg_base = os.environ.get("TEG_API_BASE_URL", "http://teg-layer:8080")
         admin_key = os.environ.get("TEG_ADMIN_API_KEY", "")
-        for dl in rows:
-            key = swap_leg_keys(str(dl.route_id))["refund"]
+        for ref in refs:
+            st = None
             try:
-                st, resp, why = await _fx_move_until_known(teg_base, admin_key, from_did="@fx_reserve", to_did=dl.origin_did,
-                                                           amount=dl.amount, reason="fx_swap_refund", idem_key=key)
-            except Exception as e:  # noqa: BLE001 — one row's error never stops the pass; asked again next pass under the same key
-                st, resp, why = "unknown", None, f"{type(e).__name__}: {e}"
-            if st == "moved":
-                tx = None
-                try:
-                    tx = (resp.json() or {}).get("transaction_id") if resp is not None else None
-                except Exception:  # noqa: BLE001
-                    tx = None
-                dl.status, dl.resolution_tx, dl.resolved_at = "refunded", tx, _now()
-                dl.last_error = f"refunded on the swap's own refund leg (key={key})"[:480]
-                out["refunded"] += 1
-                logger.info(f"[fx_router_keeper] held swap {dl.route_id} REFUNDED {dl.amount} {dl.currency} -> {dl.origin_did} (tx={tx})")
-            else:
-                unknown = st == "unknown"
-                dl.retries = (dl.retries or 0) + 1
-                dl.last_error = (f"the swap's refund leg {'ended with its outcome not known' if unknown else 'was refused'} ({why}); asked "
-                                 f"again next pass under key={key}")[:480]
-                out["held" if unknown else "retry"] += 1
-                if unknown or dl.retries % max_retries == 0:
-                    logger.error(f"[fx_router_keeper] held swap {dl.route_id}, asked {dl.retries} time(s): the sender's {dl.amount} "
-                                 f"{dl.currency} is not returned yet: {dl.last_error}")
-            await db.commit()
+                async with self._at_its_turn(ref) as (db, _unlocked):
+                    # 91-SR: read at its turn and locked while its one leg is asked (one key): another keeper passes it by
+                    dl = await self._letter(db, ref, lock=True)
+                    if dl is None or dl.status != "pending" or dl.phase != "swap_refundable":
+                        continue
+                    told = None
+                    key = swap_leg_keys(str(dl.route_id))["refund"]
+                    try:
+                        st, resp, why = await _fx_move_until_known(teg_base, admin_key, from_did="@fx_reserve", to_did=dl.origin_did,
+                                                                   amount=dl.amount, reason="fx_swap_refund", idem_key=key)
+                    except Exception as e:  # noqa: BLE001 (one row's error never stops the pass; asked again next pass under the same key)
+                        st, resp, why = "unknown", None, f"{type(e).__name__}: {e}"
+                    if st == "moved":
+                        tx = None
+                        try:
+                            tx = (resp.json() or {}).get("transaction_id") if resp is not None else None
+                        except Exception:  # noqa: BLE001
+                            tx = None
+                        dl.status, dl.resolution_tx, dl.resolved_at = "refunded", tx, _now()
+                        dl.last_error = f"refunded on the swap's own refund leg (key={key})"[:480]
+                        out["refunded"] += 1
+                        logger.info(f"[fx_router_keeper] held swap {dl.route_id} REFUNDED {dl.amount} {dl.currency} -> {dl.origin_did} (tx={tx})")
+                        # 91-SI: a letter the registry itself made of a cut exchange names who hears of it, once, now that the units are back
+                        who = (getattr(dl, "close_evidence", None) or {}).get("tell")
+                        if who:
+                            told = (who, str(dl.amount), dl.currency, dl.receiver_did)
+                    else:
+                        unknown = st == "unknown"
+                        dl.retries = (dl.retries or 0) + 1
+                        dl.last_error = (f"the swap's refund leg {'ended with its outcome not known' if unknown else 'was refused'} ({why}); asked "
+                                         f"again next pass under key={key}")[:480]
+                        out["held" if unknown else "retry"] += 1
+                        if unknown or dl.retries % max_retries == 0:
+                            logger.error(f"[fx_router_keeper] held swap {dl.route_id}, asked {dl.retries} time(s): the sender's {dl.amount} "
+                                         f"{dl.currency} is not returned yet: {dl.last_error}")
+                    await db.commit()
+                    if told:
+                        from .open_transfer_sweeper import _tell
+                        who, amount, currency, receiver = told
+                        await _tell("money.send_not_sent", who, title="Your send did not arrive",
+                                    message=f"{amount} {currency} to {receiver}: it did not arrive, the units are back with you.")
+            except Exception as e:  # noqa: BLE001 (the letter's session is closed and rolled back; the next one is read)
+                logger.error(f"[fx_router_keeper] held swap error letter={getattr(ref, 'route_id', ref)}: {type(e).__name__}: {e}")
             if st == "unknown":
                 break
         return out
 
     async def _finish_unknown_egress(self, db, dl, router_agent, router_did: str, max_retries: int) -> str:
-        """§REPATLANE-2 (V0603): a local egress whose outcome the hop could not learn (phase egress_unknown). It is asked
-        again under its own Idempotency-Key (fxroute:<route>:egress-local), so it can never pay twice: a 200 is the
-        delivery (made then or now); a refusal that proves the egress never ran returns the row to the refund path (the
-        money is still at this @fx_router); anything else waits for the next pass. The TEG keeps the key for 24 h, so a
+        """§REPATLANE-2 (V0603): a local egress whose outcome the hop could not learn (phase egress_unknown).
+        91-SR: what one send says about itself says nothing about an earlier one, which may have paid the receiver. So the ledger is
+        asked about the move's id first. Moved: delivered. Nothing under it: it is sent again under the same key and id (a 200 is
+        the delivery, made then or now). Only where that is refused is the id closed, and only the ledger's "never" returns the row
+        to the refund path. Anything else waits, and a ledger that gives no answer is no try. The TEG keeps the key for 24 h, so a
         row older than FX_EGRESS_UNKNOWN_MAX_AGE_HOURS (default 20) is no longer asked: it holds for a ledger read."""
-        from ..routers.teg_integration import _fx_route_local_egress, _leg_moved_nothing, _record_fx_delivery
+        from ..routers.teg_integration import (_canonical_amount, _fx_route_local_egress, _leg_moved_nothing, _record_fx_delivery,
+                                               ledger_move_outcome, ledger_takes_ids, move_id_of)
         max_age_h = float(os.getenv("FX_EGRESS_UNKNOWN_MAX_AGE_HOURS", "20"))
         created = dl.created_at
         if created is not None and created.tzinfo is None:
@@ -664,60 +891,55 @@ class FxRouterKeeper(BackgroundWorker):
                              f"re-delivering")[:480]
             logger.error(f"[fx_router_keeper] egress_unknown route={dl.route_id}: {dl.last_error}")
             return "failed"
-        ok, err, credited, tx = await _fx_route_local_egress(db, router_agent, router_did, dl.receiver_did,
-                                                             str(dl.amount), dl.route_id, dl.memo or "")
-        if ok:
-            await _record_fx_delivery(db, route_id=dl.route_id, receiver_did=dl.receiver_did,
-                                      amount=credited or dl.amount, currency=dl.currency,
-                                      kind="egress-local", tx_id=tx)
+        route_id, receiver, amount, currency, memo = dl.route_id, dl.receiver_did, str(dl.amount), dl.currency, dl.memo or ""
+        move_id, asked_as = move_id_of(f"fxroute:{route_id}:egress-local"), _canonical_amount(amount)
+
+        async def _word(close: bool) -> str:
+            return (await ledger_move_outcome(move_id, router_did, receiver, asked_as, None, close=close))[0]
+
+        ids = await ledger_takes_ids()      # only a ledger that books under our id can say that nothing moved under it
+        word = "unread" if ids is None else await _word(False)
+        why, credited, tx = "", asked_as, move_id
+        if word == "none":
+            ok, err, sent, sent_tx = await _fx_route_local_egress(db, router_agent, router_did, receiver, amount, route_id, memo)
+            if ok:
+                word, credited, tx = "moved", sent or asked_as, sent_tx
+            else:
+                why = str(err)
+                if ids and _leg_moved_nothing(err):
+                    word = await _word(True)      # closing: from here on no late try moves under this id
+        if word == "moved":
             dl.status = "delivered"
             dl.resolution_tx = tx
             dl.resolved_at = _now()
             dl.last_error = None
-            logger.info(f"[fx_router_keeper] egress_unknown route={dl.route_id} DELIVERED under its own key "
-                        f"{dl.amount} {dl.currency} -> {dl.receiver_did} (tx={tx})")
+            # the record of the delivery and the letter's end in one commit; where that fails, the next pass reads the ledger again
+            if await _record_fx_delivery(db, route_id=route_id, receiver_did=receiver, amount=credited, currency=currency,
+                                         kind="egress-local", tx_id=tx) is False:
+                return "retry"
+            logger.info(f"[fx_router_keeper] egress_unknown route={route_id} DELIVERED under its own key "
+                        f"{amount} {currency} -> {receiver} (tx={tx})")
             return "delivered"
-        if _leg_moved_nothing(err):
+        if word == "never" and ids:
             dl.phase = "pre_conversion"
-            dl.last_error = f"the egress provably never ran ({err}): returned to the refund path"[:480]
-            logger.warning(f"[fx_router_keeper] egress_unknown route={dl.route_id}: {dl.last_error}")
+            dl.last_error = f"the ledger says the egress never ran and never will{f' ({why})' if why else ''}: returned to the refund path"[:480]
+            logger.warning(f"[fx_router_keeper] egress_unknown route={route_id}: {dl.last_error}")
             return "to_refund"
+        if word == "unread":
+            dl.last_error = f"the ledger gives no answer about the egress: asked again{f' ({why})' if why else ''}"[:480]
+            return "waiting"
         dl.retries = (dl.retries or 0) + 1
-        dl.last_error = (err or "egress outcome still not known")[:480]
+        dl.last_error = (why or f"egress outcome still not known (the ledger says {word})")[:480]
         if dl.retries >= max_retries:
             dl.status = "failed"
-            logger.error(f"[fx_router_keeper] egress_unknown route={dl.route_id} still not known after {dl.retries} "
-                         f"passes: held for a ledger read (fxroute:{dl.route_id}:egress-local)")
+            logger.error(f"[fx_router_keeper] egress_unknown route={route_id} still not known after {dl.retries} "
+                         f"passes: held for a ledger read (fxroute:{route_id}:egress-local)")
             return "failed"
         return "retry"
 
     # ── PART 3: §FXSELFHEAL — recover routes parked HERE by remote origins ───────────
     async def _peer_client(self, peer):
-        """Outbound peer-authenticated client + base URL, mirroring federation_sync's
-        contract exactly (mTLS SVID for https, license/internal-secret headers for http)."""
-        import httpx
-        from ..identity import svid_client
-        from ..routers.teg_integration import _to_internal_mtls_url
-        base = _to_internal_mtls_url((peer.base_url or "").rstrip("/"))
-        if not base:
-            return None, "no base_url"
-        cfg: Dict[str, Any] = {"timeout": 20.0}
-        headers = {}
-        if base.startswith("https://"):
-            cert_config = svid_client.get_client_cert_config(target_url=base)
-            if not cert_config:
-                # Return a REASON, never a silent skip: an inert keeper that cannot
-                # authenticate must not be indistinguishable from a healthy idle one.
-                # (Observed 2026-08-10 in a cold one-shot process, where the SVID cache
-                # the running app warms at startup is empty.)
-                return None, "no mTLS client cert available"
-            cfg.update(cert_config)
-        else:
-            headers = peer_headers(PeerAddress(base, peer), EITHER, blanks=True)
-        if headers:
-            cfg["headers"] = headers
-        from ..core import peer_reader
-        return peer_reader.client("fx_router_keeper_peer", cls="A1", mode="row", **cfg), base
+        return await peer_client(peer)
 
     async def _origin_peers(self, db):
         """The bounded set of frames that can park at MY router: the configured FX gateway
@@ -737,14 +959,18 @@ class FxRouterKeeper(BackgroundWorker):
         return peers
 
     async def _deliver_one(self, db, router_agent, router_did: str, rid: str,
-                           receiver_did: str, amount: str, memo: str = ""):
+                           receiver_did: str, amount: str, memo: str = "", origin: str = ""):
         """Deliver a recovered route to its intended receiver, local or remote. `memo` is the deposit reference the route carried (F8):
-        the delivery names it as the route's own legs do."""
+        the delivery names it as the route's own legs do. 91-SR: it stands in the list of the sends that are out before it leaves
+        (`origin`: the paying frame's peer name, for the job that ends it when this process does not)."""
         from ..routers.teg_integration import (
             _fx_route_1to1_2pc, _fx_route_find_active_peer, _resolve_receiver_registry,
-            _fx_route_local_egress, _LegError, route_leg_memo,
+            _fx_route_local_egress, _LegError, route_leg_memo, _local_frame_currency,
         )
         from .. import models
+        listed = {"rail": open_transfers.RAIL_DELIVERY, "row_id": open_transfers.route_row_id(rid, "recovery"),
+                  # `again`: a second delivery is made again under the same id, so the job never closes it
+                  "send": {"route_id": rid, "kind": "recovery", "origin_peer": origin, "currency": _local_frame_currency(), "again": True}}
         rtid, rrid = await _resolve_receiver_registry(db, receiver_did)
         if not rtid:
             local_rcv = (await db.execute(
@@ -754,19 +980,19 @@ class FxRouterKeeper(BackgroundWorker):
                 # nothing was posted: a refusal that proves nothing moved (§REPATLANE-3)
                 return False, _LegError(f"cannot resolve receiver {receiver_did}", nothing_moved=True), None, None
             return await _fx_route_local_egress(db, router_agent, router_did, receiver_did,
-                                                amount, rid, memo)
+                                                amount, rid, memo, listed=listed)
         recv_peer = await _fx_route_find_active_peer(db, rrid) if rrid else None
         return await _fx_route_1to1_2pc(
             db, sender_agent=router_agent, sender_did=router_did, receiver_did=receiver_did,
             amount=amount, target_teg_id=rtid, target_registry_id=rrid, target_peer=recv_peer,
-            memo=route_leg_memo(rid, "recovery", memo))
+            memo=route_leg_memo(rid, "recovery", memo), listed=listed)
 
     async def _process_remote_parked(self, db, cfg) -> Dict[str, Any]:
         from .. import models
         from ..routers.teg_integration import (
             _fx_route_local_router_did, _fx_route_already_delivered, _record_fx_delivery,
             _local_frame_currency, _fx_route_held_here, _leg_moved_nothing, _record_fx_dead_letter,
-            deposit_reference as _deposit_reference,
+            deposit_reference as _deposit_reference, _fx_route_unfinished_here, _leg_not_this_trys,
         )
         if not _rr_keeper_enabled():
             return {"enabled": False, "mode": _rr_mode()}
@@ -842,6 +1068,16 @@ class FxRouterKeeper(BackgroundWorker):
                             skipped += 1
                             continue
 
+                        # GUARD 2c (91-SR), read FIRST: is this frame still at the route: a claim on it that has not ended, a delivery or
+                        # an exchange of it that is still out, or its exchange held? What ends a leg of a route writes its end before the
+                        # leg's row goes, so what is read after this has that end. Raises => fail closed => skip.
+                        try:
+                            unfinished = await _fx_route_unfinished_here(db, rid)
+                        except Exception:
+                            skipped += 1
+                            errors.append(f"{rid[:8]}: unfinished-route guard unavailable (fail closed)")
+                            continue
+
                         # GUARD 2 — already delivered? Checked BEFORE the claim so a paid
                         # route is never even claimed. Raises ⇒ fail closed ⇒ skip.
                         try:
@@ -868,6 +1104,13 @@ class FxRouterKeeper(BackgroundWorker):
                                     f"[fxselfheal] route={rid} is HELD here ({held_here['phase']}, "
                                     f"{held_here['status']}): not re-delivered; read the ledger first")
                                 continue
+
+                        # GUARD 2c, the decision: units of a route still in hand here are not delivered a second time from the paying
+                        # frame's record. Skipped before the claim.
+                        if prior is None and unfinished:
+                            skipped += 1
+                            logger.info(f"[fxselfheal] route={rid} is still in hand here: not re-delivered")
+                            continue
 
                         # GUARD 1 — claim CAS on the ORIGIN row.
                         try:
@@ -898,17 +1141,23 @@ class FxRouterKeeper(BackgroundWorker):
 
                         ok, err, credited, tx = await self._deliver_one(
                             db, router_agent, router_did, rid, receiver, amount,
-                            _deposit_reference(row.get("memo")))
+                            _deposit_reference(row.get("memo")), origin=peer.name)
+                        row_id = open_transfers.route_row_id(rid, "recovery")
+                        if not ok and _leg_not_this_trys(err):
+                            skipped += 1      # 91-SR: another delivery of this route is out: its row and the claim on it stand
+                            continue
                         if ok:
                             # Record BEFORE resolving: if the resolve ack is lost, the origin
                             # row stays 'sweeping' (never auto-released) and this ledger row
                             # makes the next pass mark it delivered instead of paying twice.
-                            await _record_fx_delivery(db, route_id=rid, receiver_did=receiver,
-                                                      amount=credited or amount, currency=ccy,
-                                                      kind="recovery", tx_id=tx)
+                            recorded = await _record_fx_delivery(db, route_id=rid, receiver_did=receiver,
+                                                                 amount=credited or amount, currency=ccy,
+                                                                 kind="recovery", tx_id=tx)
                             await self._end_not_sent(db, rid, str(tx or ""))
-                            await self._resolve(client, base, router_did, rid, "swept",
-                                                tx=str(tx or ""), errors=errors, credited=_units(credited or amount))
+                            told = await self._resolve(client, base, router_did, rid, "swept",
+                                                       tx=str(tx or ""), errors=errors, credited=_units(credited or amount))
+                            if recorded is not False and told is not False:
+                                await open_transfers.close(row_id)
                             recovered += 1
                             if FXK_REFUNDS is not None:
                                 try: FXK_REFUNDS.labels(frame=self._frame, result="remote_recovered").inc()
@@ -926,7 +1175,7 @@ class FxRouterKeeper(BackgroundWorker):
                                 await _record_fx_dead_letter(
                                     db, route_id=rid, origin_did=str(row.get("origin_did") or f"remote:{peer.name}"),
                                     amount=amount, currency=str(row.get("currency") or ccy), parked_at_did=router_did,
-                                    phase="redelivery_unknown", receiver_did=receiver,
+                                    phase="redelivery_unknown", receiver_did=receiver, ends_row=row_id,
                                     note=f"the re-delivery's outcome is not known ({_ref}): {err}")
                                 # read the hold back: without it the next pass would send the route again, so a hold
                                 # that did not land leaves the origin row claimed (sweeping, never auto-released)
@@ -944,8 +1193,9 @@ class FxRouterKeeper(BackgroundWorker):
                                     continue
                                 held_now += 1
                                 err = f"held at the delivering frame, outcome not known ({_ref}): {err}"
-                            await self._resolve(client, base, router_did, rid, "released",
-                                                err=(err or "delivery failed"), errors=errors)
+                            if await self._resolve(client, base, router_did, rid, "released",
+                                                   err=(err or "delivery failed"), errors=errors) is not False:
+                                await open_transfers.close(row_id)
                             released += 1
                             logger.warning(f"[fxselfheal] release route={rid}: {err}")
         finally:
@@ -971,21 +1221,8 @@ class FxRouterKeeper(BackgroundWorker):
                 "skipped": skipped, "held": held, "held_now": held_now, "errors": errors[:5]}
 
     async def _resolve(self, client, base: str, router_did: str, rid: str, outcome: str,
-                       tx: str = "", err: str = "", errors: Optional[list] = None, credited: str = "") -> None:
-        body: Dict[str, Any] = {"route_id": rid, "router_did": router_did, "outcome": outcome}
-        if outcome in ("swept", "delivered"):
-            body["resolution_tx"] = tx
-            if credited:
-                body["credited"] = credited      # an older paying frame ignores it
-        if err:
-            body["error"] = err[:480]
-        try:
-            r = await client.post(f"{base}/api/v1/federation/fx/parked-resolve", json=body)
-            if r.status_code != 200 and errors is not None:
-                errors.append(f"{rid[:8]}: resolve HTTP {r.status_code}")
-        except Exception as e:  # noqa: BLE001
-            if errors is not None:
-                errors.append(f"{rid[:8]}: resolve {str(e)[:80]}")
+                       tx: str = "", err: str = "", errors: Optional[list] = None, credited: str = "") -> bool:
+        return await resolve_at_origin(client, base, resolution(router_did, rid, outcome, tx=tx, err=err, credited=credited), errors)
 
     def _last_stats(self) -> Dict[str, Any]:
         return self._stats or {"enabled": self._should_run()}
@@ -997,6 +1234,10 @@ def _units(value) -> str:
         return format(Decimal(str(value)).normalize(), "f")
     except (InvalidOperation, ValueError, TypeError):
         return ""
+
+
+def _aware(at):
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
 def _now():

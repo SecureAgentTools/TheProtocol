@@ -332,7 +332,7 @@ describe('a file going up', () => {
     await send(w)
     expect(chips(w)).toHaveLength(1)
     expect(chips(w)[0].attributes('data-state')).toBe('failed')
-    expect(chips(w)[0].find('[data-testid="ost-chip-failed"]').text()).toBe('files are limited here')
+    expect(w.find('[data-testid="ost-hint"]').text()).toContain('a.png: files are limited here')     // 91-CO: said once, above
     expect(box(w).value).toBe('caption')
     let n = 0
     h.chat.uploadAttachment = vi.fn().mockImplementation(async (_t: string, _c: string, file: File) =>
@@ -342,12 +342,13 @@ describe('a file going up', () => {
     expect(bodies().map((b: any) => b.kind)).toEqual(['card', 'text'])
   })
 
-  it('an offline failure says offline on the chip, and keeps the file', async () => {
+  it('an offline failure says offline above the box, and keeps the file', async () => {
     const w = await open()
     paste(w, [png('a.png')])
     await type(w, 'caption')
     h.chat.uploadAttachment = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
     await send(w)
-    expect(chips(w)[0].find('[data-testid="ost-chip-failed"]').text()).toBe('offline')
+    expect(chips(w)[0].attributes('data-state')).toBe('failed')
+    expect(w.find('[data-testid="ost-hint"]').text()).toContain('Offline')
   })
 })

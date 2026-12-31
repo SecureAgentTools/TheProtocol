@@ -86,7 +86,8 @@ describe('Settings, Approvals: the device confirmations', () => {
     const tail = await deviceAddTail('MINE')
     h.pending.mockReset().mockResolvedValue({ challenges: [prompt('ch-own', 'device_add', `device_add:wreg_1:${tail}`)] })
     const w = await open()
-    expect(w.find('[data-testid="dcp-row-ch-own"]').text()).toContain('This device asks to be added to your account.')
+    // the panel knows its own request once the digest of this device's key has answered: wait for the words, not for a moment
+    await vi.waitFor(() => expect(w.find('[data-testid="dcp-row-ch-own"]').text()).toContain('This device asks to be added to your account.'))
     expect(w.find('[data-testid="dcp-door-ch-own"]').exists()).toBe(false)
     w.unmount()
   })

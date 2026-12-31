@@ -14,6 +14,9 @@
         <p v-else class="owo-hint">{{ t('guildOrderPage.noSpec', 'No spec was written.') }}</p>
         <router-link class="owo-link" data-testid="owo-task-link" :to="`/guild/orders/${order.id}`">{{ t('orgWork.taskLink', 'Open the task') }}</router-link>
         <OtherNetworkWork :order="read.order" :events="read.events" />
+        <!-- 91-BD: an administrator raises and extends the open order, answers its questions and may remove one, at the organization's doors -->
+        <OrderRaise :order="read.order" :may="canManage" prefix="owo" :api="raiseDoors" @acted="afterWordsOrRaise" @stale="load" />
+        <OrderQuestions :order="read.order" :names="read.names || {}" :did="null" :poster="canManage" prefix="owo" :api="questionDoors" @acted="afterWordsOrRaise" @stale="load" />
       </div>
 
       <template v-if="status === 'open'">
@@ -41,18 +44,24 @@
           <DeliveryFields v-if="read.order.deliverable" :deliverable="read.order.deliverable" />
           <p v-else class="owo-hint">{{ t('guildOrderPage.withheld', 'The hand-in belongs to the parties of this order.') }}</p>
         </section>
-        <p v-if="status === 'submitted' && againLine" class="owo-hint" data-testid="owo-hand-again">{{ againLine }}</p>
-        <template v-if="status === 'submitted' && canManage">
+        <p v-if="status === 'submitted' && againLine && !(canManage && testWhy)" class="owo-hint" data-testid="owo-hand-again">{{ againLine }}</p>
+        <template v-if="(status === 'submitted' || pay.lost.value) && canManage">
           <OrgDoorNote v-if="payBlocked" prefix="owo-pay" :door="payDoor" :name="doorName(payDoor)" :busy="actBusy" :written="written.pay"
                        @write="write(payDoor)" @agents="emit('open-agents')" />
-          <AcceptActs :key="order.id" prefix="owo" :amount="fmt(order.bounty)" :unit="order.currency" :worker="workerName" :busy="actBusy"
+          <AcceptActs :key="order.id" :gate="testWhy" :refused="refused" :lost="pay.lost.value" @read-again="readAgain" prefix="owo" :amount="fmt(order.bounty)" :unit="order.currency" :worker="workerName" :busy="actBusy"
                       :blocked="payBlocked || !!read.order.waits_for_administrator" :delivery="read.order.delivery_no || 1" :note="payNote"
-                      @accept="accept" @reject="reject" />
+                      :round="round" @accept="accept" @reject="reject" @ask="ask" @more-time="moreTime" />
         </template>
-        <p v-else-if="status === 'settled'" class="owo-hint" data-testid="owo-settled-note">
-          {{ t('orgWork.settledLine', 'Settled — the receipt is in the org room and on the public feed when transparency is on.') }}
-        </p>
+        <p v-else-if="status === 'settled'" class="owo-hint" data-testid="owo-settled-note">{{ settledWords }}</p>
+        <p v-else-if="workingLine" class="owo-hint" data-testid="owo-working">{{ workingLine }}</p>
         <p v-else class="owo-hint">{{ t('orgWork.statusLine', 'Status:') }} {{ status }}</p>
+        <!-- 91-CP: the organization is the payer; its administrator ends a dispute without a ruling and answers proposals here -->
+        <WorkWays :work-ref="{ rail: 'order', id: order.id, org: orgId }" :read="read.order" :side="canManage ? 'payer' : null" :currency="order.currency"
+          :payer-name="t('ways.thePayer', 'the payer')" :worker-name="read.names?.[read.order.worker_did] || t('ways.theWorker', 'the worker')" @changed="readAgain" />
+        <section v-if="round.rows.length" data-testid="owo-rounds">
+          <h4 class="owo-sub">{{ t('guildOrderPage.roundsTitle', 'What was asked') }}</h4>
+          <RoundList :rows="round.rows" />
+        </section>
       </template>
     </template>
   </div>
@@ -63,16 +72,25 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import BidsSideBySide from '@/components/guild/BidsSideBySide.vue'
 import AcceptActs from '@/components/guild/AcceptActs.vue'
+import RoundList from '@/components/guild/RoundList.vue'
+import { orderRound, shortWhen } from '@/services/guild/rounds'
 import AskFirst from '@/components/guild/AskFirst.vue'
 import DeliveryFields from '@/components/guild/DeliveryFields.vue'
 import OtherNetworkWork from '@/components/guild/OtherNetworkWork.vue'
+import OrderQuestions from '@/components/guild/OrderQuestions.vue'
+import OrderRaise from '@/components/guild/OrderRaise.vue'
 import OrgDoorNote from '@/components/organizations/OrgDoorNote.vue'
+import WorkWays from '@/components/work/WorkWays.vue'
 import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
 import { guildApi } from '@/services/api/guild'
 import { organizationService } from '@/services/api/organizationService'
 import { chatApi } from '@/services/api/chat'
 import { refusalMessage } from '@/services/api/refusal'
+import { gateRefusal } from '@/services/guild/testGate'
+import { useTestGate } from '@/composables/useTestGate'
+import { useOrderOpen } from '@/composables/useOrderOpen'
+import { answerLost, useLostPayment } from '@/composables/useLostPayment'
 import { newIdempotencyKey } from '@/services/api/idempotencyKey'
 import { useAuthStore } from '@/stores/auth'
 import { useUIStore } from '@/stores/ui'
@@ -92,6 +110,7 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'changed'): void; (e: 'open-agents'): void }>()
 const { t, tp } = useI18n()
 
+useOrderOpen()
 const read = ref<any | null>(null)
 const busy = ref(true)
 const failed = ref(false)
@@ -109,13 +128,33 @@ async function load() {
   finally { busy.value = false }
 }
 onMounted(load)
+// 90-GD: a receipt is posted only into an organization's room that exists and is on; where none is, no sentence claims one
+const hasRoom = ref(false)
+onMounted(async () => {
+  try {
+    const r: any = await chatApi.orgRooms(useAuthStore().token || '')
+    hasRoom.value = (r?.rooms || []).some((x: any) => String(x.org_id) === String(props.orgId) && !!x.conversation_id)
+  } catch { /* not read: no receipt is claimed */ }
+})
+
+const raiseDoors = {
+  raise: (bounty: number) => organizationService.raiseOrgWorkOrder(props.orgId, props.order.id, bounty),
+  extend: (until: string) => organizationService.extendOrgWorkOrder(props.orgId, props.order.id, until),
+}
+const questionDoors = {
+  answer: (qid: number, text: string) => organizationService.answerOrgQuestion(props.orgId, props.order.id, qid, text),
+  remove: (qid: number, what: 'question' | 'answer') => organizationService.removeOrgWords(props.orgId, props.order.id, qid, what),
+}
+// the order and the organization's list are read again: a raise changes the amount the row shows
+async function afterWordsOrRaise() { await load(); emit('changed') }
 
 const fmt = (n: unknown): string => { const v = Number(n); return Number.isNaN(v) ? String(n ?? '') : v.toLocaleString(appLocale(), { maximumFractionDigits: 6 }) }
 const status = computed<string>(() => String(read.value?.order?.status || props.order.status || ''))
-/** 90-HA: after a failed test the order takes another delivery, until the date it names. */
+const round = computed(() => orderRound(read.value?.order))
+/** 90-HA: after a failed test the order takes another delivery, until the date it names. A round of changes says so where the answer is given. */
 const againLine = computed(() => {
   const until = read.value?.order?.hand_in_again?.until
-  return until ? tp('guildOrderPage.againOther', 'The test failed. The worker can hand in again until {date}.', { date: new Date(until).toLocaleString(appLocale()) }) : ''
+  return until && !round.value.open ? tp('guildOrderPage.againOther', 'The test failed. The worker can hand in again until {date}.', { date: shortWhen(until) }) : ''
 })
 const openBids = computed(() => (read.value?.bids || []).filter((b: any) => b.status === 'open'))
 const orgName = computed(() => read.value?.order?.poster_org_name || t('orgWork.theOrg', 'the organization'))
@@ -135,15 +174,40 @@ const payNote = computed(() => (payAbroad.value && payDoor.value.kind === 'mine'
   ? tp('orgWork.paysFor', '{agent} pays it for {org}.', { agent: doorName(payDoor.value), org: orgName.value }) : ''))
 const workerName = computed(() => onNetwork(partyLabel(read.value?.order?.worker_did || props.order.worker_did, read.value?.names || {}, false, t),
   read.value?.order?.cross_root?.home_root, tp))
+// 90-GD: where the agreed test would refuse an accept, the row says so in the button's place; a refusal of a press is said there too
+const testWhy = useTestGate(() => read.value?.order, () => workerName.value, t, tp)
+const refused = ref('')
+const pay = useLostPayment(() => read.value?.order)
+const readAgain = async () => { await load(); emit('changed') }
 const cancelQuestion = computed(() => tp('orgWork.askCancel', 'Take the task back? {amount} {unit} go back to the organization\'s account.',
   { amount: fmt(props.order.bounty), unit: props.order.currency }))
+
+// 90-GD: who was paid and how much, as the settlement wrote it (a ruling may give nothing); who works on it and until when
+const paidName = computed(() => onNetwork(partyLabel(read.value?.order?.payee_did || read.value?.order?.worker_did || props.order.worker_did, read.value?.names || {}, false, t),
+  read.value?.order?.cross_root?.home_root, tp))
+const settledWords = computed(() => {
+  const got = props.order.worker_paid
+  const paid = got == null ? t('orgWork.settledPlain', 'Settled.')
+    : Number(got) === 0 ? tp('orgWork.paidNothing', 'Nothing was paid to {name}.', { name: paidName.value })
+      : tp('orgWork.paidLine', '{name} was paid {amount} {unit}.', { name: paidName.value, amount: fmt(got), unit: props.order.currency })
+  return hasRoom.value ? `${paid} ${t('orgWork.receiptRoom', 'The receipt is in the organization\'s room and on the public feed when transparency is on.')}` : paid
+})
+const workingLine = computed(() => {
+  if (!['awarded', 'in_progress'].includes(status.value) || !(read.value?.order?.worker_did || props.order.worker_did)) return ''
+  const until = read.value?.order?.deadline || props.order.deadline
+  return until ? tp('orgWork.workingUntil', '{name} is working on it, until {date}.', { name: workerName.value, date: new Date(until).toLocaleString(appLocale()) })
+    : tp('orgWork.working', '{name} is working on it.', { name: workerName.value })
+})
 
 // ── the acts ──
 async function run(act: () => Promise<unknown>) {
   if (actBusy.value) return
-  actBusy.value = true; actErr.value = ''
+  actBusy.value = true; actErr.value = ''; refused.value = ''
   try { await act() }
-  catch (e: any) { actErr.value = refusalMessage(e, t('orgWork.actFailed', 'The registry did not do it.')) }
+  catch (e: any) {
+    refused.value = gateRefusal(e, t)
+    if (!refused.value) actErr.value = refusalMessage(e, t('orgWork.actFailed', 'The registry did not do it.'))
+  }
   finally {
     // read again after a refusal too: what stands now is what the next act is asked about; the sentence stays
     await load()
@@ -157,9 +221,10 @@ const tokenOf = (d: Door & { kind: 'mine' }) => organizationService.agentSession
 function award(bidId: number) {
   const bid = openBids.value.find((b: any) => b.id === bidId)
   if (!bid) return
-  if (!bid.home_registry_url) return void run(() => organizationService.awardOrgWorkOrder(props.orgId, props.order.id, bidId))
+  const version = bid.version ?? 1   // 91-BD: as the list shows it
+  if (!bid.home_registry_url) return void run(() => organizationService.awardOrgWorkOrder(props.orgId, props.order.id, bidId, version))
   const door = doorOfBid(bid)
-  if (door.kind === 'mine') void run(async () => organizationService.awardAsAgent(props.orgId, props.order.id, bidId, await tokenOf(door as Door & { kind: 'mine' })))
+  if (door.kind === 'mine') void run(async () => organizationService.awardAsAgent(props.orgId, props.order.id, bidId, version, await tokenOf(door as Door & { kind: 'mine' })))
 }
 
 /** 90-HA: an answer names the delivery that was looked at (the order's delivery_no); one to an older delivery is refused */
@@ -170,10 +235,19 @@ function accept(stars: number | undefined) {
   if (payAbroad.value && door.kind !== 'mine') return
   const meant = shownDelivery()                                   // taken now: what was on the screen at the press
   void run(async () => {
-    const r: any = payAbroad.value
-      ? await organizationService.verifyAsAgent(props.orgId, props.order.id, { accept: true, stars, ...meant }, await tokenOf(door as Door & { kind: 'mine' }))
-      : await organizationService.verifyOrgWorkOrder(props.orgId, props.order.id, { accept: true, stars, ...meant })
-    if (r?.status === 'settled') useUIStore().showSuccess(t('orgWork.settledTitle', 'Work settled'), t('orgWork.settledBody', 'The worker is paid; the receipt is in the org room.'))
+    const token = payAbroad.value ? await tokenOf(door as Door & { kind: 'mine' }) : ''
+    let r: any
+    try {
+      r = payAbroad.value
+        ? await organizationService.verifyAsAgent(props.orgId, props.order.id, { accept: true, stars, ...meant }, token)
+        : await organizationService.verifyOrgWorkOrder(props.orgId, props.order.id, { accept: true, stars, ...meant })
+    } catch (e) {
+      // 90-GD: whether it is paid is not known until the order is read again (the run reads it right after)
+      if (answerLost(e)) { pay.mark(); return }
+      throw e
+    }
+    if (r?.status === 'settled') useUIStore().showSuccess(t('orgWork.settledTitle', 'Work settled'),
+      hasRoom.value ? t('orgWork.settledBody', 'The worker is paid; the receipt is in the org room.') : t('orgWork.settledBodyNoRoom', 'The worker is paid.'))
   })
 }
 
@@ -182,6 +256,13 @@ function reject(reason: string, stars: number | undefined) {
   const meant = shownDelivery()
   void run(() => organizationService.verifyOrgWorkOrder(props.orgId, props.order.id, { accept: false, stars, feedback: reason, ...meant }))
 }
+
+/* 91-CH: the firm asks for changes, or gives more time: nothing moves, so no agent of another registry is needed for it */
+function ask(words: string, until: string) {
+  const meant = shownDelivery()
+  void run(() => organizationService.askOrgChanges(props.orgId, props.order.id, { words, until, ...meant }))
+}
+function moreTime(until: string) { void run(() => organizationService.orgMoreTime(props.orgId, props.order.id, until)) }
 
 function cancel() {
   askingCancel.value = false

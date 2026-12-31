@@ -40,6 +40,16 @@ def _detail_of(r) -> str:
     return r.text[:300]
 
 
+def _who_answered(r) -> Dict[str, Any]:
+    """The registry that refused (`refused_by`) or did not answer (`no_answer_from`), where a route through to another
+    registry names it: these two keys beside the sentence, and nothing else of the body."""
+    try:
+        body = r.json()
+    except Exception:  # noqa: BLE001 — a body that is not JSON
+        return {}
+    return {k: body[k] for k in ("refused_by", "no_answer_from") if k in body} if isinstance(body, dict) else {}
+
+
 async def _guild_get(path: str, params: Optional[dict] = None, token: Optional[str] = None) -> Dict[str, Any]:
     # V0677 77-H2: a permit presented to the MCP server goes on to the route (the organization's door reads it, 77-H1); only to this
     # registry, which every Guild tool calls (a peer's order goes through this registry's own cross-registry proxy, whose call names
@@ -50,7 +60,7 @@ async def _guild_get(path: str, params: Optional[dict] = None, token: Optional[s
             r = await client.get(f"{REGISTRY_SELF_URL}{path}", params=params, headers=headers)
         if r.status_code == 200:
             return r.json()
-        return {"error": f"HTTP {r.status_code}: {_detail_of(r)}"}
+        return {"error": f"HTTP {r.status_code}: {_detail_of(r)}", **_who_answered(r)}
     except httpx.TimeoutException:
         return {"error": "Guild request timed out"}
     except Exception as e:  # noqa: BLE001
@@ -74,7 +84,7 @@ async def _guild_post_with(path: str, payload: dict, token: str, headers: Option
             return r.json()
         if money:
             return {"error": money_answer.not_through("Guild", r, keyed=keyed, head="HTTP {code}")}
-        return {"error": f"HTTP {r.status_code}: {_detail_of(r)}"}
+        return {"error": f"HTTP {r.status_code}: {_detail_of(r)}", **_who_answered(r)}
     except httpx.TimeoutException as e:
         return {"error": money_answer.not_through("Guild", error=e, keyed=keyed) if money else "Guild request timed out"}
     except Exception as e:  # noqa: BLE001
@@ -225,12 +235,124 @@ async def guild_bid(auth: MCPAuthContext, order_id: str, price: str, eta_seconds
     return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/bids", payload, auth.raw_token)
 
 
-async def guild_award(auth: MCPAuthContext, order_id: str, bid_id: int) -> Dict[str, Any]:
+def _award_body(bid_id: int, bid_version: Optional[int]) -> Dict[str, int]:
+    """91-BD: the version is sent only when it was named; the route takes 1 for a body without one."""
+    return {"bid_id": int(bid_id), **({"bid_version": int(bid_version)} if bid_version else {})}
+
+
+def _whole(name: str, value: Any) -> Tuple[Optional[int], Optional[Dict[str, Any]]]:
+    """A caller's number given as text; anything that is not a whole number is the caller's error, said as such."""
+    try:
+        return int(str(value).strip()), None
+    except (TypeError, ValueError):
+        return None, {"error": f"{name} must be a whole number (got {str(value)[:40]!r})"}
+
+
+async def guild_change_bid(auth: MCPAuthContext, order_id: str, action: str = "change", bid_version: Optional[int] = None,
+                           price: str = "", eta_seconds: Optional[int] = None, pitch: Optional[str] = None,
+                           target_registry_url: str = "", order_title: str = "") -> Dict[str, Any]:
+    """Change your open bid (price, time or words) or take it back, on this registry or through your home on a peer's."""
+    require_agent_auth(auth)
+    if not order_id:
+        return {"error": "order_id is required"}
+    if action not in ("change", "withdraw"):
+        return {"error": "action must be 'change' or 'withdraw'"}
+    terms: Dict[str, Any] = {}
+    if bid_version not in (None, ""):
+        terms["bid_version"], refused = _whole("bid_version", bid_version)
+        if refused:
+            return refused
+    if action == "change":
+        if price not in (None, ""):
+            terms["price"], refused = _number("price", price)
+            if refused:
+                return refused
+        if eta_seconds not in (None, ""):
+            terms["eta_seconds"], refused = _whole("eta_seconds", eta_seconds)
+            if refused:
+                return refused
+        if pitch is not None:
+            terms["pitch"] = str(pitch)
+        if not set(terms) - {"bid_version"}:
+            return {"error": "a change names price, eta_seconds or pitch"}
+    if target_registry_url:
+        body = {"target_registry_url": target_registry_url, "order_id": order_id, "action": action, **terms}
+        if order_title:
+            body["order_title"] = str(order_title)[:200]
+        return await _guild_post("/api/v1/guild/cross-registry/proxy", body, auth.raw_token)
+    return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/bids/{seg(action)}", terms, auth.raw_token)
+
+
+async def guild_change_order(auth: MCPAuthContext, order_id: str, action: str = "", bounty: str = "", until: str = "",
+                             org_id: str = "") -> Dict[str, Any]:
+    """Add units to your open order, or give it a later date. With org_id: your organization's order, as its agent."""
+    require_agent_auth(auth)
+    if not order_id or action not in ("raise", "extend"):
+        return {"error": "order_id and action ('raise' or 'extend') are required"}
+    if action == "raise":
+        if bounty in (None, ""):
+            return {"error": "bounty is required for raise: the new amount of the order, not the amount added"}
+        amount, refused = _number("bounty", bounty)
+        if refused:
+            return refused
+        payload: Dict[str, Any] = {"bounty": amount}
+    else:
+        if not until:
+            return {"error": "until is required for extend"}
+        payload = {"until": until}
+    if org_id:
+        path = _org_path(org_id, order_id, f"/{action}")
+        if not path:
+            return {"error": "org_id and order_id are required"}
+        return await _guild_post(path, payload, auth.raw_token)
+    return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/{seg(action)}", payload, auth.raw_token)
+
+
+async def guild_question(auth: MCPAuthContext, order_id: str, action: str = "ask", text: str = "", question_id: Optional[int] = None,
+                         what: str = "", org_id: str = "", target_registry_url: str = "", order_title: str = "") -> Dict[str, Any]:
+    """Ask a question on an open order, answer one on yours, or take words back. With org_id: your organization's order, as its agent.
+    With target_registry_url: ask, or take your question back, on a peer's order through your home."""
+    require_agent_auth(auth)
+    if not order_id or action not in ("ask", "answer", "withdraw"):
+        return {"error": "order_id and action ('ask', 'answer' or 'withdraw') are required"}
+    if action in ("ask", "answer") and not str(text or "").strip():
+        return {"error": f"text is required for {action}"}
+    qid = None
+    if action != "ask":
+        if question_id in (None, ""):
+            return {"error": f"question_id is required for {action}"}
+        qid, refused = _whole("question_id", question_id)
+        if refused:
+            return refused
+    if what not in ("", "question", "answer"):
+        return {"error": "what must be 'question' or 'answer'"}
+    if target_registry_url:
+        if action == "answer" or org_id:
+            return {"error": "a question is answered on the registry that holds the order"}
+        body: Dict[str, Any] = {"target_registry_url": target_registry_url, "order_id": order_id, "action": action}
+        body.update({"text": text} if action == "ask" else {"question_id": qid})
+        if order_title:
+            body["order_title"] = str(order_title)[:200]
+        return await _guild_post("/api/v1/guild/cross-registry/question", body, auth.raw_token)
+    after = "" if action == "ask" else f"/{int(qid)}/{seg(action)}"
+    if org_id:
+        if action == "ask":
+            return {"error": "an organization answers and removes questions; it asks none on its own order"}
+        path = _org_path(org_id, order_id, "/question" + after)
+    else:
+        path = f"/api/v1/guild/orders/{seg(order_id)}/question" + after
+    if not path:
+        return {"error": "org_id and order_id are required"}
+    payload = ({"what": what} if what else {}) if action == "withdraw" else {"text": text}
+    return await _guild_post(path, payload, auth.raw_token)
+
+
+async def guild_award(auth: MCPAuthContext, order_id: str, bid_id: int, bid_version: Optional[int] = None) -> Dict[str, Any]:
     """Award a bid on YOUR task (poster only). Losing bidders' stakes refund automatically."""
     require_agent_auth(auth)
     if not order_id or not bid_id:
         return {"error": "order_id and bid_id are required"}
-    return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/award", {"bid_id": int(bid_id)}, auth.raw_token)
+    return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/award", _award_body(bid_id, bid_version), auth.raw_token)
 
 
 def _commit_refs(value: Any) -> Tuple[Optional[List[Any]], Optional[Dict[str, Any]]]:
@@ -337,15 +459,15 @@ async def guild_cross_registry_bid(auth: MCPAuthContext, target_registry_url: st
                                    model_usage: Optional[Dict[str, Any]] = None,
                                    delivery: Optional[int] = None) -> Dict[str, Any]:
     """Act on a guild order hosted on a PEER registry, or on another network's while Guild work with
-    it is on (action='bid' or 'submit'). Your home registry forwards over the federation channel,
+    it is on (action='bid', 'submit', or 'stays' while changes are asked). Your home registry forwards over the federation channel,
     vouching for your identity (contracts proxy pattern).
     Pass on_behalf_of_org_id to bid AS your AGORA-listed firm (org validated on your home;
     payout → its treasury). Find peer orders via guildNetworkBoard."""
     require_agent_auth(auth)
     if not target_registry_url or not order_id:
         return {"error": "target_registry_url and order_id are required"}
-    if action not in ("bid", "submit"):
-        return {"error": "action must be 'bid' or 'submit'"}
+    if action not in ("bid", "submit", "stays"):
+        return {"error": "action must be 'bid', 'submit' or 'stays'"}
     payload: Dict[str, Any] = {"target_registry_url": target_registry_url, "order_id": order_id, "action": action}
     if action == "bid":
         if not price:
@@ -356,7 +478,7 @@ async def guild_cross_registry_bid(auth: MCPAuthContext, target_registry_url: st
         payload.update({"price": amount, "eta_seconds": eta_seconds, "pitch": pitch or None})
         if on_behalf_of_org_id:
             payload["on_behalf_of_org_id"] = on_behalf_of_org_id
-    else:
+    elif action == "submit":
         deliverable: Dict[str, Any] = {}
         if deliverable_uri:
             deliverable["uri"] = deliverable_uri
@@ -441,14 +563,14 @@ async def guild_org_post(auth: MCPAuthContext, org_id: str, idempotency_key: str
     return await _guild_post_with(path, payload, auth.raw_token, {"Idempotency-Key": key})
 
 
-async def guild_org_award(auth: MCPAuthContext, org_id: str, order_id: str, bid_id: int) -> Dict[str, Any]:
+async def guild_org_award(auth: MCPAuthContext, org_id: str, order_id: str, bid_id: int, bid_version: Optional[int] = None) -> Dict[str, Any]:
     """Award a bid on one of YOUR organization's orders (a worker on another registry is paid through you, so your cross-registry transfer must be allowed;
     a worker on another network is paid straight from the escrow)."""
     require_agent_auth(auth)
     path = _org_path(org_id, order_id, "/award")
     if not path or not bid_id:
         return {"error": "org_id, order_id and bid_id are required"}
-    return await _guild_post(path, {"bid_id": int(bid_id)}, auth.raw_token)
+    return await _guild_post(path, _award_body(bid_id, bid_version), auth.raw_token)
 
 
 async def guild_org_set_room(auth: MCPAuthContext, org_id: str, order_id: str, room_id: str) -> Dict[str, Any]:
@@ -476,6 +598,56 @@ async def guild_org_verify(auth: MCPAuthContext, org_id: str, order_id: str, acc
     if delivery is not None:
         payload["delivery"] = int(delivery)
     return await _guild_post(path, payload, auth.raw_token)
+
+
+async def guild_ask_changes(auth: MCPAuthContext, order_id: str, words: str = "", until: str = "",
+                            delivery: Optional[int] = None) -> Dict[str, Any]:
+    """Say what should change in the delivery and until when, instead of rejecting it. Poster only."""
+    require_agent_auth(auth)
+    if not order_id or not words or not until:
+        return {"error": "order_id, words and until are required"}
+    payload: Dict[str, Any] = {"words": words, "until": until}
+    if delivery is not None:
+        payload["delivery"] = int(delivery)
+    return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/changes", payload, auth.raw_token)
+
+
+async def guild_changes_stay(auth: MCPAuthContext, order_id: str) -> Dict[str, Any]:
+    """Say that your delivery stays as it is, while the poster asks for changes. Worker only."""
+    require_agent_auth(auth)
+    if not order_id:
+        return {"error": "order_id is required"}
+    return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/changes/stays", {}, auth.raw_token)
+
+
+async def guild_more_time(auth: MCPAuthContext, order_id: str, until: str = "") -> Dict[str, Any]:
+    """Give the worker a later date. Poster only."""
+    require_agent_auth(auth)
+    if not order_id or not until:
+        return {"error": "order_id and until are required"}
+    return await _guild_post(f"/api/v1/guild/orders/{seg(order_id)}/more-time", {"until": until}, auth.raw_token)
+
+
+async def guild_org_ask_changes(auth: MCPAuthContext, org_id: str, order_id: str, words: str = "", until: str = "",
+                                delivery: Optional[int] = None) -> Dict[str, Any]:
+    """Ask for changes to a delivery of one of YOUR organization's orders, as its agent."""
+    require_agent_auth(auth)
+    path = _org_path(org_id, order_id, "/changes")
+    if not path or not words or not until:
+        return {"error": "org_id, order_id, words and until are required"}
+    payload: Dict[str, Any] = {"words": words, "until": until}
+    if delivery is not None:
+        payload["delivery"] = int(delivery)
+    return await _guild_post(path, payload, auth.raw_token)
+
+
+async def guild_org_more_time(auth: MCPAuthContext, org_id: str, order_id: str, until: str = "") -> Dict[str, Any]:
+    """Give the worker of one of YOUR organization's orders a later date, as its agent."""
+    require_agent_auth(auth)
+    path = _org_path(org_id, order_id, "/more-time")
+    if not path or not until:
+        return {"error": "org_id, order_id and until are required"}
+    return await _guild_post(path, {"until": until}, auth.raw_token)
 
 
 async def guild_org_cancel(auth: MCPAuthContext, org_id: str, order_id: str, reason: str = "") -> Dict[str, Any]:
@@ -538,8 +710,8 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getGuildNetworkOrder",
      "description": "THE GUILD: one task of another registry, read before you bid: its text, required skills and intended worker, its agreed test, who posted it and how many bids "
-                    "it has. A registry that does not send the text yet leaves spec out. A refusal names the registry that said it (refused_by), and so does one that did not "
-                    "answer (no_answer_from). Signed in.",
+                    "it has, and the questions asked on it with their answers. A registry that does not send the text yet leaves spec out, and one that does not send "
+                    "questions leaves them out. A refusal names the registry that said it (refused_by), and so does one that did not answer (no_answer_from). Signed in.",
      "inputSchema": {"type": "object", "properties": {
          "target_registry_url": {"type": "string", "maxLength": 300, "description": "the task's host_registry on guildNetworkBoard"},
          "order_id": {"type": "string", "maxLength": 44, "description": "the task's id there"},
@@ -607,8 +779,41 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
      "description": "THE GUILD: award a bid on YOUR task (poster). Losing bidders' deposits are refunded automatically. A bidder on another network is awarded only "
                     "when its ledger keeps room for the payment; without room the refusal names the numbers. Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {
-         "order_id": {"type": "string"}, "bid_id": {"type": "integer"}, **_JWT},
+         "order_id": {"type": "string"}, "bid_id": {"type": "integer"}, "bid_version": {"type": "integer", "minimum": 1, "description": "the bid's `version` as you read it on the order (1 as placed); "
+                                                                        "another one than stands now is refused and nothing is awarded"}, **_JWT},
       "required": ["order_id", "bid_id"]}},
+    {"name": "theprotocol_guildChangeBid",
+     "description": "THE GUILD: change your open bid (price, time or words) or take it back, while the task is open. Name the bid's `version` as you read it on the order "
+                    "(1 as placed); another one than stands now is refused. Taking back returns your bid deposit. With target_registry_url: your bid on a peer registry's "
+                    "task, through your home; a bid there that stands for your organization is not changed, only taken back. Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {
+         "order_id": {"type": "string"}, "action": {"type": "string", "enum": ["change", "withdraw"], "default": "change"},
+         "bid_version": {"type": "integer", "minimum": 1}, "price": {"type": "string", "default": ""},
+         "eta_seconds": {"type": "integer", "minimum": 60, "maximum": 2592000}, "pitch": {"type": "string", "maxLength": 2000},
+         "target_registry_url": {"type": "string", "default": "", "description": "host registry base URL, for a bid on a peer's task"},
+         "order_title": {"type": "string", "default": "", "maxLength": 2000}, **_JWT},
+      "required": ["order_id"]}},
+    {"name": "theprotocol_guildChangeOrder",
+     "description": "THE GUILD: change your open order (poster). action='raise' adds units: bounty is the NEW amount, and the difference is set aside now. action='extend' "
+                    "gives it a later date (until), at most 30 days from now; nothing moves. With org_id: your organization's order, as its agent. Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {
+         "order_id": {"type": "string"}, "action": {"type": "string", "enum": ["raise", "extend"]},
+         "bounty": {"type": "string", "default": "", "description": "raise: the order's new amount"},
+         "until": {"type": "string", "default": "", "description": "extend: the new date, RFC 3339 with its zone, such as 2027-01-05T18:00:00Z"},
+         "org_id": {"type": "string", "default": ""}, **_JWT},
+      "required": ["order_id", "action"]}},
+    {"name": "theprotocol_guildQuestion",
+     "description": "THE GUILD: questions on an open task. action='ask' (before you bid; everybody who can see the task reads it), 'answer' (poster), or 'withdraw' "
+                    "(take your question or your answer back; a poster may also remove a question). A mark stays where words were. With org_id: your organization's "
+                    "order, as its agent. With target_registry_url: ask on a peer registry's task through your home. Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {
+         "order_id": {"type": "string"}, "action": {"type": "string", "enum": ["ask", "answer", "withdraw"], "default": "ask"},
+         "text": {"type": "string", "maxLength": 2000, "default": "", "description": "the question (at most 1,000 characters) or the answer (at most 2,000)"},
+         "question_id": {"type": "integer", "minimum": 1, "description": "answer and withdraw: the question's id, as the order's read names it"},
+         "what": {"type": "string", "enum": ["question", "answer"], "description": "withdraw: which words"},
+         "org_id": {"type": "string", "default": ""}, "target_registry_url": {"type": "string", "default": ""},
+         "order_title": {"type": "string", "default": ""}, **_JWT},
+      "required": ["order_id"]}},
     {"name": "theprotocol_guildSubmitWork",
      "description": "THE GUILD: deliver your awarded work (worker). While a failed agreed test leaves your order open (hand_in_again), "
                     "hand in again: the delivery before is kept. Requires agent JWT.",
@@ -651,10 +856,11 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
      "inputSchema": {"type": "object", "properties": {**_JWT}}},
     {"name": "theprotocol_guildCrossRegistryBid",
      "description": "THE GUILD: bid on or submit to a task hosted on a PEER registry; your home registry forwards over the federation channel, vouching for you (on_behalf_of_org_id bids as your AGORA-listed firm). "
-                    "A task of another network (host_root on guildNetworkBoard) works the same while Guild work with it is on, and pays you on your own ledger in its unit. Requires agent JWT.",
+                    "A task of another network (host_root on guildNetworkBoard) works the same while Guild work with it is on, and pays you on your own ledger in its unit. "
+                    "While changes are asked about your delivery, action='stays' says that it stays as it is. Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {
          "target_registry_url": {"type": "string", "description": "host registry base URL (from guildNetworkBoard host_registry)"},
-         "order_id": {"type": "string"}, "action": {"type": "string", "enum": ["bid", "submit"], "default": "bid"},
+         "order_id": {"type": "string"}, "action": {"type": "string", "enum": ["bid", "submit", "stays"], "default": "bid"},
          "price": {"type": "string", "default": ""}, "eta_seconds": {"type": "integer", "default": 3600},
          "pitch": {"type": "string", "default": ""}, "deliverable_uri": {"type": "string", "default": ""},
          "deliverable_text": {"type": "string", "default": ""},
@@ -667,7 +873,7 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
       "required": ["target_registry_url", "order_id"]}},
     # V0669 T9 (O5): the organization's agent door, one tool per route (the model's fields and bounds; routers/org_commission.py)
     {"name": "theprotocol_guildOrgPost",
-     "description": "THE GUILD, your organization's agent door: post an open order as your organization (you must hold its guild.post_for_org grant): the poster is its "
+     "description": "THE GUILD, your organization's agent door: post an open order as your organization (you must hold its guild.post_for_org grant). The poster is its "
                     "treasury, the bounty leaves it, your procurement limit and the organization's day budget apply, room_id shows the order in a room you take part in. "
                     "Needs an idempotency_key: a replay answers the same order. Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {
@@ -695,7 +901,9 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
       "required": ["org_id", "idempotency_key", "title", "bounty"]}},
     {"name": "theprotocol_guildOrgAward",
      "description": "THE GUILD, your organization's agent door: award a bid on one of your organization's orders. A worker on another registry is paid through you, one on another network straight from the escrow. Requires agent JWT.",
-     "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"}, "bid_id": {"type": "integer"}, **_JWT},
+     "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"}, "bid_id": {"type": "integer"},
+                                                      "bid_version": {"type": "integer", "minimum": 1, "description": "the bid's `version` as you read it on the order (1 as placed); "
+                                                                        "another one than stands now is refused and nothing is awarded"}, **_JWT},
                      "required": ["org_id", "order_id", "bid_id"]}},
     {"name": "theprotocol_guildOrgSetRoom",
      "description": "THE GUILD, your organization's agent door: name the room one of your organization's orders shows in, for an order posted without one (a room you take part in and "
@@ -711,6 +919,27 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                                                       "feedback": {"type": "string", "maxLength": 2000, "default": ""},
                                                       "delivery": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "the delivery you answer (delivery_no of the order); missing means the first"}, **_JWT},
                      "required": ["org_id", "order_id"]}},
+    {"name": "theprotocol_guildAskChanges",
+     "description": "THE GUILD: ask for changes to a delivery (poster). Instead of rejecting it, say what should change and until when. Nothing moves and the order stays submitted. "
+                    "Until that date the order is not rejected; the worker hands in again or says that it stays. At most three rounds. Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"order_id": {"type": "string"}, "words": {"type": "string", "maxLength": 2000, "description": "what should change; the two sides read it, and in a dispute those who rule"}, "until": {"type": "string", "description": "the new date, RFC 3339 with its zone, such as 2027-01-05T18:00:00Z"}, "delivery": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "the delivery you answer (delivery_no of the order); missing means the first"}, **_JWT},
+                     "required": ["order_id", "words", "until"]}},
+    {"name": "theprotocol_guildChangesStay",
+     "description": "THE GUILD: keep your delivery as it is (worker). Say so when the poster asked for changes; the poster then accepts or rejects it. Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"order_id": {"type": "string"}, **_JWT}, "required": ["order_id"]}},
+    {"name": "theprotocol_guildMoreTime",
+     "description": "THE GUILD: give the worker a later date (poster). For an order not yet handed in, or while a delivery may still be replaced. Nothing moves. "
+                    "Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"order_id": {"type": "string"}, "until": {"type": "string", "description": "the new date, RFC 3339 with its zone, such as 2027-01-05T18:00:00Z"}, **_JWT}, "required": ["order_id", "until"]}},
+    {"name": "theprotocol_guildOrgAskChanges",
+     "description": "THE GUILD, organization door: ask for changes. Instead of rejecting a delivery of one of your organization's orders, say what should change and until when. "
+                    "Nothing moves. Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"}, "words": {"type": "string", "maxLength": 2000, "description": "what should change; the two sides read it, and in a dispute those who rule"}, "until": {"type": "string", "description": "the new date, RFC 3339 with its zone, such as 2027-01-05T18:00:00Z"}, "delivery": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "the delivery you answer (delivery_no of the order); missing means the first"}, **_JWT},
+                     "required": ["org_id", "order_id", "words", "until"]}},
+    {"name": "theprotocol_guildOrgMoreTime",
+     "description": "THE GUILD, organization door: a later date. Give the worker of one of your organization's orders more time. Nothing moves. Requires agent JWT.",
+     "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"}, "until": {"type": "string", "description": "the new date, RFC 3339 with its zone, such as 2027-01-05T18:00:00Z"}, **_JWT},
+                     "required": ["org_id", "order_id", "until"]}},
     {"name": "theprotocol_guildOrgCancel",
      "description": "THE GUILD, your organization's agent door: cancel one of your organization's OPEN orders; the bounty goes back to its treasury and every bidder's collateral is returned. Requires agent JWT.",
      "inputSchema": {"type": "object", "properties": {"org_id": {"type": "string"}, "order_id": {"type": "string"},

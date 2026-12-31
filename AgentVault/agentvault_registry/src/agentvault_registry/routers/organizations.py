@@ -31,6 +31,7 @@ from agentvault_registry.services import org_actor
 from agentvault_registry.services.org_audit import audited, body_names, names_of, result_id   # V0669 T6: the organization's audit trail at every door
 from agentvault_registry.services import org_mark
 from agentvault_registry.services import org_books
+from agentvault_registry.services import guild_questions, work_proposals, work_steps
 from agentvault_registry.services import work_types as _work_types   # V0677 77-A10: an organization's order names its test at the door
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
@@ -100,6 +101,8 @@ class OrganizationResponse(BaseModel):
     logo: Optional[str] = None
     # V0657 (b), item 2: whether the organization is listed (its name in public, its mark on its agents' cards)
     listed: bool = False
+    # V0691 91-OL: its own look after its vote, as its members read it (services/org_look.look: only what the checker accepts today; the welcome is theirs)
+    look: Optional[Dict[str, Any]] = None
 
 
 class TeamCreate(BaseModel):
@@ -241,6 +244,13 @@ def _sql_transparent(alias: str) -> str:
 def _listed(org) -> bool:
     from agentvault_registry.services.org_policy import listed_public
     return listed_public(getattr(org, "settings", None))
+
+
+def _look(org, *, members: bool) -> Dict[str, Any]:
+    """V0691 91-OL: the organization's own look after its vote, as the checker accepts it today (services/org_look). `members`: the reader is one
+    of its members, the only readers of its welcome."""
+    from agentvault_registry.services import org_look
+    return org_look.look(getattr(org, "settings", None), members=members, own=org_look.own_names(), org_name=getattr(org, "name", None))
 
 
 # The caller of a route an agent may use as well (V0657 (b), item 8): a person's login or key, or an agent's token. What
@@ -398,6 +408,7 @@ async def list_organizations(
             pending_owner_is_me=(getattr(org, "pending_owner_id", None) == current_developer.id),
             logo=logos.get(str(org.id)),
             listed=_listed(org),
+            look=_look(org, members=True),
         )
         for org in orgs
     ]
@@ -437,6 +448,7 @@ async def get_organization(
         agent_count=(await _agent_counts(db, [str(org.id)])).get(str(org.id), 0),
         logo=(await _logo_paths(db, [org.id])).get(str(org.id)),
         listed=_listed(org),
+        look=_look(org, members=True),
     )
 
 
@@ -2410,6 +2422,7 @@ class OrgWorkRoomIn(BaseModel):
 
 class OrgWorkAwardIn(BaseModel):
     bid_id: int
+    bid_version: int = Field(1, ge=1, description="The version of the bid as you read it (1 as placed); another one than stands now is refused.")
 
 
 class OrgWorkVerifyIn(BaseModel):
@@ -2420,6 +2433,15 @@ class OrgWorkVerifyIn(BaseModel):
     feedback: Optional[str] = Field(None, max_length=2000)
     delivery: Optional[int] = Field(None, ge=1, le=1000,     # 90-HA: as on the Guild's own verify
                                     description="The delivery this answer is for; missing means the first. After a new one it must be named.")
+
+
+class OrgDisputePayIn(BaseModel):    # V0691 91-CH2: as on the Guild's own dispute/pay
+    delivery: Optional[int] = Field(None, ge=1, le=1000, description="The delivery that is paid; missing means the first.")
+    stars: Optional[int] = Field(None, ge=1, le=5, description="1 to 5 rates the work, as at an accept")
+
+
+class OrgLetGoIn(BaseModel):
+    until: Optional[str] = Field(None, max_length=40, description="The new date, where the old one has passed")
 
 
 async def _org_poster_or_raise(db: AsyncSession, org_id: str):
@@ -2588,11 +2610,15 @@ async def list_org_work_orders(
     if await org_treasury_source(db, org_id) != "org":
         return {"orders": [], "total": 0, "treasury_agent_did": None}
     treasury = await resolve_org_treasury_did(db, org_id)
+    from agentvault_registry.routers import guild as _guild
     # V0669 T17: the commissioner (the agent that posted: the `posted` event's actor when it is not the treasury itself, which the developer door's orders have) and
     # a payout HELD with the commissioning agent (an xf_stage_retained event no settle or return followed, the order in a state that waits on it): what the
     # organization's console shows beside each order. Reads only.
     rows = (await db.execute(sa_text(
         "SELECT id, title, bounty, currency, status, worker_did, deadline, created_at, settled_at, "
+        # 90-GD: what the work was paid (the worker, or the organization of a firm bid), from the order's own "settled" event (null while it
+        # is not settled; a ruling may give 0)
+        + _guild._WORKER_PAID + " AS worker_paid, "
         "(SELECT count(*) FROM guild_bids b WHERE b.order_id = o.id AND b.status = 'open') AS bid_count, "
         "(SELECT e.actor_did FROM guild_order_events e WHERE e.order_id = o.id AND e.event_type = 'posted' "
         "   AND e.actor_did IS NOT NULL AND e.actor_did <> o.poster_did ORDER BY e.seq LIMIT 1) AS commissioner_did, "
@@ -2606,7 +2632,16 @@ async def list_org_work_orders(
         "   ORDER BY x.seq DESC LIMIT 1) h ON true "
         "WHERE poster_did = :p ORDER BY created_at DESC LIMIT :n"
     ), {"p": treasury, "n": limit})).mappings().all()
-    answer = {"orders": [dict(r) for r in rows], "total": len(rows),
+    orders = [dict(r) for r in rows]
+    from agentvault_registry.services import order_ways, work_steps
+    # V0691 91-CH2: the organization is the order's poster: what waits for a signature and what it can do
+    live = {one["id"]: await _guild._load(db, one["id"]) for one in orders if one["status"] in ("awarded", "submitted", "disputed")}
+    said = await work_steps.steps_for_read(o.get("worker_home_registry") for o in live.values())     # all homes at once, briefly
+    for one in orders:
+        o = live.get(one["id"], one)
+        one.update(await order_ways.read(db, o, steps=said.get(str(o.get("worker_home_registry")), ())))
+        one["ended_as"] = await order_ways.ended_as(db, one)
+    answer = {"orders": orders, "total": len(rows),
               "treasury_agent_did": treasury}
     # 90-GD: a bid from another registry is awarded and paid through one of the organization's agents: an administrator is told which
     if await OrganizationService.check_member_permission(db, org_id, current_developer.id, "admin"):
@@ -2642,7 +2677,7 @@ async def award_org_work_order(
                    "guild.post_for_org grant awards and pays such a bid (POST /api/v1/org-orders/{org_id}/{oid}/award, "
                    "where the registry opens that door).")
     from agentvault_registry.routers import guild as _guild
-    return await _guild.award(oid, _guild.AwardIn(bid_id=body.bid_id), treasury_agent, db)
+    return await _guild.award(oid, _guild.AwardIn(bid_id=body.bid_id, bid_version=body.bid_version), treasury_agent, db)
 
 
 @router.post("/{org_id}/work-orders/{oid}/verify",
@@ -2671,24 +2706,278 @@ async def verify_org_work_order(
         request, treasury_agent, db,
     )
     if body.accept and res.get("status") == "settled":
-        # §ORGCLIENT — the CLIENT-side room receipt, mirror of guild.settled:
-        # post-commit, best-effort, exactly-once by deterministic client_ref.
-        from agentvault_registry.services.org_room_events import post_org_receipt
-        await post_org_receipt(db, org_id, kind="work.commissioned",
-                               amount=str(res.get("payout")), currency=o.get("currency"),
-                               ref=f"orgwork-{oid}", memo=(o.get("title") or "")[:120],
-                               counterparty=o.get("worker_did"))
-        try:
-            from agentvault_registry.services.admin_audit import log_admin_action
-            await log_admin_action(
-                db, action="org.work_order_settled", actor_id=str(current_developer.id),
-                target_type="organization", target_id=str(org_id), outcome="success",
-                details={"order_id": oid, "payout": str(res.get("payout")),
-                         "worker_did": o.get("worker_did")},
-            )
-        except Exception:  # noqa: BLE001
-            logger.warning("[ORGCLIENT] settle audit row failed org=%s", org_id, exc_info=True)
+        await _org_work_paid(db, org_id, oid, o, res, current_developer)
     return res
+
+
+async def _org_work_paid(db: AsyncSession, org_id: str, oid: str, o: dict, res: dict, current_developer: Developer) -> None:
+    """§ORGCLIENT — the CLIENT-side room receipt, mirror of guild.settled: post-commit, best-effort, exactly-once by deterministic
+    client_ref. And the platform's audit row."""
+    from agentvault_registry.services.org_room_events import post_org_receipt
+    await post_org_receipt(db, org_id, kind="work.commissioned",
+                           amount=str(res.get("payout")), currency=o.get("currency"),
+                           ref=f"orgwork-{oid}", memo=(o.get("title") or "")[:120],
+                           counterparty=o.get("worker_did"))
+    try:
+        from agentvault_registry.services.admin_audit import log_admin_action
+        await log_admin_action(
+            db, action="org.work_order_settled", actor_id=str(current_developer.id),
+            target_type="organization", target_id=str(org_id), outcome="success",
+            details={"order_id": oid, "payout": str(res.get("payout")),
+                     "worker_did": o.get("worker_did")},
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("[ORGCLIENT] settle audit row failed org=%s", org_id, exc_info=True)
+
+
+@router.post("/{org_id}/work-orders/{oid}/dispute/pay",
+             summary="Pay after all: the delivery of the organization's work order, out of a dispute (org admin)")
+@audited("OrganizationWorkOrderVerified")
+async def pay_org_work_order_after_dispute(
+    body: OrgDisputePayIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-CH2: while the order is in a dispute that is not ruled, pay what was handed in, as an accept would."""
+    await get_organization_with_permission(org_id, current_developer, db, "admin")
+    treasury_agent = await _org_poster_or_raise(db, org_id)
+    o = await _org_order_or_404(db, oid, treasury_agent.did)
+    if o.get("worker_home_registry"):
+        raise HTTPException(
+            status_code=409,
+            detail="a worker on another registry is paid through the organization's agent: pay it there "
+                   f"(POST /api/v1/org-orders/{org_id}/{oid}/dispute/pay)")
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._pay_after_all(oid, _guild.DisputePayIn(delivery=body.delivery, stars=body.stars), request, treasury_agent, db)
+    if res.get("status") == "settled":
+        await _org_work_paid(db, org_id, oid, o, res, current_developer)
+    return res
+
+
+@router.post("/{org_id}/work-orders/{oid}/dispute/let-go",
+             summary="Let a dispute of the organization's work order go (org admin)")
+@audited("OrganizationWorkOrderLetGo")
+async def let_org_work_order_dispute_go(
+    body: OrgLetGoIn,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-CH2: the organization drops its own rejection, or a date the worker missed; nothing moves."""
+    await get_organization_with_permission(org_id, current_developer, db, "admin")
+    treasury_agent = await _org_poster_or_raise(db, org_id)
+    await _org_order_or_404(db, oid, treasury_agent.did)
+    from agentvault_registry.routers import guild as _guild
+    return await _guild._let_go(db, oid, side="payer", actor=treasury_agent.did, until=body.until)
+
+
+async def _org_payer(db: AsyncSession, org_id: str, oid: str, current_developer: Developer):
+    """(the organization's account, its order): the developer is an admin of the organization and the order is one it posted."""
+    await get_organization_with_permission(org_id, current_developer, db, "admin")
+    treasury_agent = await _org_poster_or_raise(db, org_id)
+    return treasury_agent, await _org_order_or_404(db, oid, treasury_agent.did)
+
+
+@router.post("/{org_id}/work-orders/{oid}/proposals",
+             summary="Propose to end a work order of the organization together (org admin)")
+@audited("OrganizationWorkOrderProposed")
+async def propose_org_work_order(
+    body: work_proposals.ProposeIn,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-CH2: propose a split of what is held; the worker signs it or not. Nothing moves. A later date the organization gives
+    by itself (`more-time`)."""
+    treasury_agent, _o = await _org_payer(db, org_id, oid, current_developer)
+    from agentvault_registry.routers import guild as _guild
+    return await _guild._propose(db, oid, body, side="payer", actor=treasury_agent.did)
+
+
+@router.post("/{org_id}/work-orders/{oid}/proposals/{n}/sign",
+             summary="Sign the worker's proposal on a work order of the organization: it is paid (org admin)")
+@audited("OrganizationWorkOrderProposalSigned")
+async def sign_org_work_order_proposal(
+    body: work_proposals.SignIn,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    n: int = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-CH2: the order ends and both amounts are paid out of what is held, as the proposal says. A later date the worker asks
+    for holds from this signature, and nothing moves."""
+    from decimal import Decimal
+    treasury_agent, o = await _org_payer(db, org_id, oid, current_developer)
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._sign(db, oid, n, body.digest, side="payer", actor=treasury_agent.did, booked=True)
+    if "to_worker" in res:      # a later date pays nothing
+        await _org_work_paid(db, org_id, oid, o, {**res, "payout": Decimal(res["to_worker"]) - Decimal(res["fee"])}, current_developer)
+    return res
+
+
+@router.post("/{org_id}/work-orders/{oid}/proposals/{n}/decline",
+             summary="Decline the worker's proposal on a work order of the organization (org admin)")
+@audited("OrganizationWorkOrderProposalEnded")
+async def decline_org_work_order_proposal(
+    body: work_proposals.DeclineIn,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    n: int = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-CH2: the proposal ends; nothing moves."""
+    treasury_agent, _o = await _org_payer(db, org_id, oid, current_developer)
+    from agentvault_registry.routers import guild as _guild
+    return await _guild._answer_proposal(db, oid, n, side="payer", actor=treasury_agent.did, said="declined", words=body.words)
+
+
+@router.post("/{org_id}/work-orders/{oid}/proposals/{n}/take-back",
+             summary="Take back the organization's proposal on its work order (org admin)")
+@audited("OrganizationWorkOrderProposalEnded")
+async def take_back_org_work_order_proposal(
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    n: int = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-CH2: the proposal ends; nothing moves."""
+    treasury_agent, _o = await _org_payer(db, org_id, oid, current_developer)
+    from agentvault_registry.routers import guild as _guild
+    return await _guild._answer_proposal(db, oid, n, side="payer", actor=treasury_agent.did, said="taken_back")
+
+
+@router.post("/{org_id}/work-orders/{oid}/changes",
+             summary="Ask for changes to a delivery of the organization's work order (org admin)")
+@audited("OrganizationWorkOrderChangesAsked")
+async def ask_changes_org_work_order(
+    body: work_steps.ChangesIn,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-CH: instead of rejecting the delivery, say what should change and until when. Nothing moves."""
+    await get_organization_with_permission(org_id, current_developer, db, "admin")
+    treasury_agent = await _org_poster_or_raise(db, org_id)
+    await _org_order_or_404(db, oid, treasury_agent.did)
+    from agentvault_registry.routers import guild as _guild
+    return await _guild._ask_changes(oid, body, treasury_agent, db)
+
+
+@router.post("/{org_id}/work-orders/{oid}/more-time",
+             summary="Give the worker of the organization's work order more time (org admin)")
+@audited("OrganizationWorkOrderMoreTime")
+async def more_time_org_work_order(
+    body: work_steps.UntilIn,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-CH: a later date for work not yet handed in, or while a delivery may still be replaced. Nothing moves."""
+    await get_organization_with_permission(org_id, current_developer, db, "admin")
+    treasury_agent = await _org_poster_or_raise(db, org_id)
+    await _org_order_or_404(db, oid, treasury_agent.did)
+    from agentvault_registry.routers import guild as _guild
+    return await _guild._more_time(oid, body, treasury_agent, db)
+
+
+@router.post("/{org_id}/work-orders/{oid}/raise",
+             summary="Add units to the organization's open work order (org admin)")
+@audited("OrganizationWorkOrderRaised")
+async def raise_org_work_order(
+    body: work_steps.RaiseIn,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-BD: the order pays more, from the organization's treasury, under its limits for you: the limit per order for the
+    new amount, the day's budget for what is added."""
+    await get_organization_with_permission(org_id, current_developer, db, "admin")
+    treasury_agent = await _org_poster_or_raise(db, org_id)
+    await _org_order_or_404(db, oid, treasury_agent.did)
+    from decimal import Decimal
+    from agentvault_registry.routers import guild as _guild
+    from agentvault_registry.services.exchange_service import mover
+    from agentvault_registry.services.org_treasury import ProcurementCapExceeded, _procurement_cap_or_raise
+
+    async def limits(o: dict, added: Decimal, total: Decimal) -> None:
+        try:
+            await _procurement_cap_or_raise(db, org_id, current_developer.id, added, commissioning_poster=treasury_agent.did,
+                                            per_order=total)
+        except ProcurementCapExceeded as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        bal = await mover.agent_balance(treasury_agent.did)
+        if bal < added:
+            raise HTTPException(status_code=409, detail=f"insufficient treasury balance: has {bal}, needs {added}")
+
+    return await _guild._raise_order(db, oid, body.bounty, treasury_agent.did, actor_did=treasury_agent.did, by_did=None,
+                                     org_limits=limits)
+
+
+@router.post("/{org_id}/work-orders/{oid}/extend",
+             summary="Give the organization's open work order a later date (org admin)")
+@audited("OrganizationWorkOrderExtended")
+async def extend_org_work_order(
+    body: work_steps.ExtendIn,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-BD: a later date for an open order, at most 30 days from now. Nothing moves."""
+    await get_organization_with_permission(org_id, current_developer, db, "admin")
+    treasury_agent = await _org_poster_or_raise(db, org_id)
+    await _org_order_or_404(db, oid, treasury_agent.did)
+    from agentvault_registry.routers import guild as _guild
+    return await _guild._extend_order(db, oid, body.until, treasury_agent.did, actor_did=treasury_agent.did)
+
+
+@router.post("/{org_id}/work-orders/{oid}/question/{qid}/answer",
+             summary="Answer a question on the organization's open work order (org admin)")
+@audited("OrganizationWorkOrderAnswered")
+async def answer_org_work_order_question(
+    body: guild_questions.AnswerIn,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    qid: int = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-BD: everybody who can see the task reads the answer."""
+    await get_organization_with_permission(org_id, current_developer, db, "admin")
+    treasury_agent = await _org_poster_or_raise(db, org_id)
+    await _org_order_or_404(db, oid, treasury_agent.did)
+    from agentvault_registry.routers import guild as _guild
+    return await _guild._answer_question(db, oid, qid, body.text, treasury_agent.did, by_did=treasury_agent.did)
+
+
+@router.post("/{org_id}/work-orders/{oid}/question/{qid}/withdraw",
+             summary="Take the organization's answer back, or remove a question from its order (org admin)")
+@audited("OrganizationWorkOrderWordsRemoved")
+async def withdraw_org_work_order_answer(
+    body: guild_questions.PosterBackIn,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    qid: int = Path(...),
+    current_developer: Annotated[Developer, Security(get_current_developer)] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """V0691 91-BD: the words of the answer, or of a question on the organization's order, are removed; that there were some stays."""
+    await get_organization_with_permission(org_id, current_developer, db, "admin")
+    treasury_agent = await _org_poster_or_raise(db, org_id)
+    await _org_order_or_404(db, oid, treasury_agent.did)
+    from agentvault_registry.routers import guild as _guild
+    return await _guild._take_words_back(db, oid, qid, body.what, by_did=treasury_agent.did, poster_did=treasury_agent.did)
 
 
 @router.post("/{org_id}/work-orders/{oid}/cancel",
@@ -2950,9 +3239,10 @@ async def list_org_spend_approvals(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    The spend approvals of this organization's agents, read-only, for an org admin or owner. Deciding a spend stays
-    with the agent's owning developer (Settings, Approvals), the liable party behind the agent: an org admin sees
-    the queue but cannot decide it.
+    The spend approvals of this organization's agents, read-only, for an org admin or owner. A spend is decided by the
+    agent's owning developer, the liable party behind the agent; an org admin sees the queue but cannot decide it.
+    91-IN: the organization's OWNER can too, once a request has waited SPEND_ASK_OWNER_AFTER_MINUTES for its maker
+    (their own list and the sheet of one request, never a payment to their own side).
     """
     from sqlalchemy import text
 
@@ -2963,7 +3253,7 @@ async def list_org_spend_approvals(
     q = ("SELECT sa.id, sa.agent_did, "
          "(SELECT c.name FROM agent_cards c WHERE c.agent_did = sa.agent_did LIMIT 1) AS agent_name, "
          "a.creator_developer_id AS owner_developer_id, sa.action, sa.amount, "
-         "sa.currency, sa.counterparty_did, sa.status, sa.reason, "
+         "sa.currency, sa.counterparty_did, sa.status, sa.reason, sa.about, sa.resolved_as, "
          "sa.created_at, sa.expires_at, sa.resolved_at, sa.consumed_at "
          "FROM agent_spend_approvals sa JOIN agents a ON a.did = sa.agent_did "
          "WHERE a.organization_id = :org ")
@@ -3638,25 +3928,28 @@ async def get_org_statement(
 ):
     await get_organization_with_permission(org_id, current_developer, db, "admin")
 
-    rows, room_exists = await org_books.statement(db, str(org_id), limit)
+    rows, room_exists, ledger_unread = await org_books.statement(db, str(org_id), limit)
 
     if (format or "").lower() == "csv":
         import csv as _csv
         import io as _io
+        from agentvault_registry.core.csv_text import text_cell
         buf = _io.StringIO()
-        w = _csv.DictWriter(buf, fieldnames=[
-            "at", "source", "kind", "amount", "currency", "counterparty",
-            "memo", "ref", "actor", "state"])
+        columns = ["at", "source", "kind", "amount", "currency", "counterparty",
+                   "memo", "ref", "actor", "state", "counterparty_name", "registry"]
+        w = _csv.DictWriter(buf, fieldnames=columns)
         w.writeheader()
         for r in rows:
-            w.writerow(r)
+            w.writerow({name: text_cell(r.get(name)) for name in columns})
+        if ledger_unread:      # a saved table says what it misses
+            w.writerow({"source": "ledger", "memo": "not read: payments from another registry are missing from this table"})
         from fastapi.responses import Response as _Resp
         return _Resp(content=buf.getvalue(), media_type="text/csv",
                      headers={"Content-Disposition":
                               f"attachment; filename=org-{str(org_id)[:8]}-statement.csv"})
 
     return {"org_id": org_id, "rows": rows, "total": len(rows),
-            "room_exists": room_exists,
+            "room_exists": room_exists, "ledger_unread": ledger_unread,
             "note": (None if room_exists else
                      "This organization has no room, so no receipt cards exist — "
                      "the statement shows the audit half only.")}
@@ -3854,8 +4147,7 @@ async def list_transparent_organizations(
 # orgs_v2_discovery_2026-11-06.md; the Commander's answer: seq 1482.
 # ---------------------------------------------------------------------------
 
-_LOGO_MAX_BYTES = 256 * 1024
-_LOGO_TYPES = {"png": "image/png", "jpeg": "image/jpeg"}
+_LOGO_MAX_BYTES = 256 * 1024          # services/org_logo.MAX_BYTES: the read stops one byte past it
 
 
 @router.put("/{org_id}/logo", summary="Upload the organization's logo, hosted by this registry")
@@ -3870,28 +4162,19 @@ async def upload_organization_logo(
     browser calls a third party; it replaces any earlier upload. PNG or JPEG, at most 256 KB, the type read from the
     bytes (SVG is refused: it can carry script). An org admin, or an agent holding the organization's owner authority.
     The agents' cards move, so every peer shows the new logo with their organization's mark."""
-    import hashlib
-    from agentvault_registry.core.image_sniff import sniff_image_format
-    from agentvault_registry.models import OrganizationLogo
+    # 91-OL: what a logo is and how it is written live in services/org_logo, which a look the members voted for writes through too
+    from agentvault_registry.services import org_logo
     org, who = await _authority(db, org_id, actor, "admin", "owner")
     raw = await file.read(_LOGO_MAX_BYTES + 1)
-    if len(raw) > _LOGO_MAX_BYTES:
-        raise HTTPException(status_code=413, detail=f"A logo is at most {_LOGO_MAX_BYTES // 1024} KB")
-    fmt = sniff_image_format(raw[:64]) if raw else None
-    if fmt not in _LOGO_TYPES:
-        raise HTTPException(status_code=415, detail=f"A logo is a PNG or a JPEG (this file reads as {fmt or 'neither'})")
-    digest = hashlib.sha256(raw).hexdigest()
-    row = (await db.execute(select(OrganizationLogo).where(OrganizationLogo.organization_id == org.id))).scalar_one_or_none()
-    if row is None:
-        db.add(OrganizationLogo(organization_id=org.id, content_type=_LOGO_TYPES[fmt], data=raw, sha256=digest,
-                                size=len(raw)))
-    else:
-        row.content_type, row.data, row.sha256, row.size = _LOGO_TYPES[fmt], raw, digest, len(raw)
-    await org_mark.touch_org_cards_no_commit(db, org.id)
+    try:
+        content_type, digest = org_logo.judge(raw)
+    except org_logo.LogoRefused as e:
+        raise HTTPException(status_code=e.status, detail=e.sentence)
+    await org_logo.write(db, org.id, raw, content_type, digest)
     await db.commit()
     await org_actor.audit(db, who, "logo", org.id, details={"sha256": digest, "size": len(raw)})
     return {"org_id": org.id, "logo": org_mark.logo_path(org.id, digest), "size": len(raw),
-            "content_type": _LOGO_TYPES[fmt]}
+            "content_type": content_type}
 
 
 @router.delete("/{org_id}/logo", summary="Remove the organization's hosted logo")
@@ -3902,11 +4185,9 @@ async def delete_organization_logo(
     db: AsyncSession = Depends(get_db),
 ):
     """An org admin, or an agent holding the organization's owner authority. The agents' cards move."""
+    from agentvault_registry.services import org_logo
     org, who = await _authority(db, org_id, actor, "admin", "owner")
-    n = (await db.execute(sa_text("DELETE FROM organization_logos WHERE organization_id = :o"),
-                          {"o": str(org.id)})).rowcount or 0
-    if n:
-        await org_mark.touch_org_cards_no_commit(db, org.id)
+    n = await org_logo.remove(db, org.id)
     await db.commit()
     if n:
         await org_actor.audit(db, who, "logo_removed", org.id)
@@ -4290,6 +4571,16 @@ async def list_listed_organizations(
         + "FROM organizations o LEFT JOIN organization_logos l ON l.organization_id = o.id "
         "WHERE o.is_active = TRUE AND " + sql_listed_public("o") + " ORDER BY lower(o.name), o.id "
         "LIMIT :n OFFSET :off"), {"n": limit, "off": offset})).fetchall()
+    # V0691 91-OL: each organization's own look after its vote, its public part (the tagline, the colour, who it is, how to work with it), read by the
+    # rules the checker reads; a registry before V0691 sends none of the four, and a peer reads them through its own rules. Read before the two reads
+    # below, which may fail and leave the transaction unusable
+    looks: Dict[str, Dict[str, Any]] = {}
+    if rows:
+        from agentvault_registry.services import org_look
+        own = org_look.own_names()
+        for oid, name_, st_ in (await db.execute(sa_text("SELECT o.id, o.name, o.settings FROM organizations o WHERE o.id = ANY(:ids) AND "
+                                                         + sql_listed_public("o")), {"ids": [str(r[0]) for r in rows]})).all():
+            looks[str(oid)] = org_look.look(st_, members=False, own=own, org_name=name_)
     # V0658 (v), item 6: settled_work is the work settled AS the firm; the work its agents settled on their own is its
     # own field, never added in (its statement carries the listing rule too). Read last: a failure leaves the field out
     # (unknown is not zero).
@@ -4317,7 +4608,8 @@ async def list_listed_organizations(
                     "settled_work_remote": int((remote_work.get(str(r[0])) or {}).get("jobs") or 0),
                     "created_at": r[6].isoformat() if r[6] else None,
                     # V0674 74-X5: whether, never where (the federated index rebuilds the feed's address from this registry's own)
-                    "open_books": bool(r[10])})
+                    "open_books": bool(r[10]),
+                    **{k: (looks.get(str(r[0])) or {}).get(k) for k in ("tagline", "accent_color", "about", "work_with_us")}})
         if _on:   # V0677 77-R2: each group beside settled_work, in its own words (under off no split, as before)
             rsplit = (remote_work.get(str(r[0])) or {}).get("split") or {}
             local = {"for_others": int(r[9] or 0), "in_house": int(r[11] or 0), "not_stated": int(r[12] or 0)}

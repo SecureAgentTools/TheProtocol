@@ -15,6 +15,18 @@ export function hashPath(hash: string): string {
   return String(hash || '').replace(/^#/, '') || '/'
 }
 
+/* 91-CO: "Connected" is news only after a real break, not at every load of a page */
+export const BREAK_MS = 10_000
+let brokeAt = 0
+/** The socket dropped. */
+export function noteBreak(now = Date.now()): void { if (!brokeAt) brokeAt = now }
+/** The socket is back: was it away for more than BREAK_MS? Forgets the break either way. */
+export function breakEnded(now = Date.now()): boolean {
+  const was = brokeAt
+  brokeAt = 0
+  return was > 0 && now - was > BREAK_MS
+}
+
 /** Whether the socket's "Connected" toast shows on the page this hash names. */
 export function connectedToastWanted(hash: string): boolean {
   return !isChatPath(hashPath(hash))

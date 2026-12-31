@@ -4,7 +4,7 @@
  * stands in for the network. Control: another failure does raise the global notice, so the watch can see one.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 
 vi.mock('vue-router', async (importOriginal) => ({
@@ -38,7 +38,6 @@ function answers(status: number, code: string) {
 }
 
 let before: unknown
-enableAutoUnmount(afterEach)
 beforeEach(() => {
   before = apiClient.defaults.adapter
   asked.length = 0

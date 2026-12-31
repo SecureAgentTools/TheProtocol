@@ -8,10 +8,29 @@
   empty promise), and who is present (V0650 (a)'s presence: each agent's live status line; since V0655 (ay) its logo with
   a ring for its state, and Message, Mention and Profile beside its wake switch). Each section folds; its
   state is kept per person on this device. A read that failed says so; it never reads as an empty room. Under the
-  breakpoint the thread draws without it, as before.
+  breakpoint the thread draws without it, as before. The whole side also folds to a narrow edge, one icon per section
+  (approvals and mentions keep their number there); an icon opens the side with that section open. The thread keeps that
+  fold per person on this device and it is open until the person folds it.
 -->
 <template>
-  <aside class="csp" data-testid="ost-side" :aria-label="t('ourstate.side.aria', 'This room, at a glance')">
+  <aside v-if="folded" class="csp csp--folded" data-testid="ost-side" data-folded="1" :aria-label="t('ourstate.side.aria', 'This room, at a glance')">
+    <button type="button" class="csp-edge" aria-expanded="false" :aria-label="t('ourstate.side.unfold', 'Show the side panel')"
+            :title="t('ourstate.side.unfold', 'Show the side panel')" data-testid="csp-unfold" @click="unfold()">
+      <Icon name="mdi:chevron-left" aria-hidden="true" />
+    </button>
+    <button v-for="s in sections()" :key="s.key" type="button" class="csp-edge" :data-testid="`csp-edge-${s.key}`"
+            :aria-label="edgeCount(s) ? `${s.label}: ${s.count}` : s.label" :title="s.label" @click="unfold(s.key)">
+      <Icon :name="EDGE_ICON[s.key]" aria-hidden="true" />
+      <span v-if="edgeCount(s)" class="csp-edge-count" :data-testid="`csp-edge-${s.key}-count`">{{ s.count }}</span>
+    </button>
+  </aside>
+  <aside v-else class="csp" data-testid="ost-side" :aria-label="t('ourstate.side.aria', 'This room, at a glance')">
+    <div class="csp-top">
+      <button ref="foldEl" type="button" class="csp-fold" aria-expanded="true" :aria-label="t('ourstate.side.fold', 'Fold the side panel')"
+              :title="t('ourstate.side.fold', 'Fold the side panel')" data-testid="csp-fold" @click="fold">
+        <Icon name="mdi:chevron-right" aria-hidden="true" />
+      </button>
+    </div>
     <section v-for="s in sections()" :key="s.key" class="csp-sec" :data-testid="`csp-${s.key}`" :data-open="open[s.key] ? '1' : '0'">
       <h3 class="csp-h">
         <button type="button" class="csp-head" :aria-expanded="open[s.key] ? 'true' : 'false'" :aria-controls="`${uid}-${s.key}`"
@@ -140,7 +159,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, useSlots, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useSlots, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import WakeModeSwitch from '@/components/ourstate/WakeModeSwitch.vue'
@@ -182,14 +201,18 @@ const props = withDefaults(defineProps<{
   roomId?: string
   token?: string
   showApprovals?: boolean
+  /** the whole side folded to its edge (the thread keeps this) */
+  folded?: boolean
 }>(), { approvalsCount: null, focusApprovals: false, wakeModes: null, canSetWake: false, wakeBusy: null, boardFirstLine: '', mentionsCount: 0,
-  roomId: '', token: '', showApprovals: true })
+  roomId: '', token: '', showApprovals: true, folded: false })
 const emit = defineEmits<{
   (e: 'set-wake', key: string, mode: WakeMode): void
   /** V0655 (ay): open a direct message to this agent over the room; V0672 72-W2: or to a room's member, here or elsewhere */
   (e: 'message', target: DmTarget): void
   /** V0655 (ay): put "@<label>" into the room's composer */
   (e: 'mention', label: string): void
+  /** the person folded the side to its edge, or opened it again */
+  (e: 'fold', folded: boolean): void
 }>()
 const agentKey = (did: string) => `agt:${String(did || '').toLowerCase()}`
 /** A member's wake mode here, or '' for an agent of the organization that is not a member of this room. */
@@ -207,6 +230,36 @@ function toggle(s: SideSection) {
   if (s === 'present' && open.present) void loadPresence()
   if (s === 'room' && open.room) void loadRoom()
 }
+
+/* the folded edge: one icon per section, with a number only where something waits for this person */
+const EDGE_ICON: Record<SideSection, string> = {
+  approvals: 'mdi:check-circle-outline', board: 'mdi:clipboard', live: 'mdi:pulse', agentstatus: 'mdi:robot-outline', mentions: 'mdi:at',
+  room: 'mdi:account-group', present: 'mdi:account-multiple-outline',
+}
+const edgeCount = (s: { key: SideSection; count: string }) => (s.key === 'approvals' || s.key === 'mentions') && !!s.count
+const foldEl = ref<HTMLButtonElement | null>(null)
+function fold() {
+  emit('fold', true)
+  void nextTick(() => document.querySelector<HTMLElement>('[data-testid="csp-unfold"]')?.focus())
+}
+/** Open the side again; from a section's icon, with that section open and its head focused. */
+function unfold(s?: SideSection) {
+  if (s && !open[s]) {
+    open[s] = true
+    saveSidePanelOpen(props.viewerKey, { ...open })
+  }
+  emit('fold', false)
+  void nextTick(() => {
+    if (s) document.querySelector<HTMLElement>(`[data-testid="csp-${s}-toggle"]`)?.focus()
+    else foldEl.value?.focus()
+  })
+}
+/* nothing is read for a folded side; opened, what its open sections show is read */
+watch(() => props.folded, (v) => {
+  if (v) return
+  if (open.present) void loadPresence()
+  if (open.room) void loadRoom()
+})
 
 /* V0670 70-C6: a cross-frame room's facts and members, read from the room as its members see it */
 type SideRoomMember = RoomMember
@@ -229,7 +282,7 @@ async function loadRoom() {
     if (id === props.roomId) roomFailed.value = true
   }
 }
-watch(() => props.roomId, () => { roomInfo.value = null; roomFailed.value = false; if (props.roomId && open.room) void loadRoom() })
+watch(() => props.roomId, () => { roomInfo.value = null; roomFailed.value = false; if (!props.folded && props.roomId && open.room) void loadRoom() })
 /* the seated members (a pending request is the operators' business, in the room's panel), the owner first, then by name */
 const roomMembers = computed(() => (roomInfo.value?.members || [])
   .filter((m) => m.state === 'active')
@@ -255,7 +308,7 @@ async function loadPresence() {
     if (org === props.orgId) presenceFailed.value = true
   }
 }
-watch(() => props.orgId, () => { presence.value = null; presenceFailed.value = false; if (open.present) void loadPresence() })
+watch(() => props.orgId, () => { presence.value = null; presenceFailed.value = false; if (!props.folded && open.present) void loadPresence() })
 const liveCount = computed(() => (presence.value?.agents || []).filter((a) => !!a.status).length)
 /* who has a live status line first, then by name */
 const sortedAgents = computed(() => [...(presence.value?.agents || [])].sort((a, b) =>
@@ -311,13 +364,17 @@ function sections() {
 
 /* presence moves: read again when the window comes back to it, and every two minutes while it shows */
 let timer: ReturnType<typeof setInterval> | null = null
-const onFocus = () => { if (props.roomId) { if (open.room) void loadRoom() } else if (open.present) void loadPresence() }
-onMounted(() => {
+const readShown = () => {
+  if (props.folded) return
   if (props.roomId) { if (open.room) void loadRoom() } else if (open.present) void loadPresence()
+}
+const onFocus = () => readShown()
+onMounted(() => {
+  readShown()
   window.addEventListener('focus', onFocus)
   timer = setInterval(() => {
     if (document.visibilityState !== 'visible') return
-    if (props.roomId) { if (open.room) void loadRoom() } else if (open.present) void loadPresence()
+    readShown()
   }, 120000)
 })
 onBeforeUnmount(() => { window.removeEventListener('focus', onFocus); if (timer) clearInterval(timer) })
@@ -326,6 +383,17 @@ onBeforeUnmount(() => { window.removeEventListener('focus', onFocus); if (timer)
 <style scoped>
 .csp { flex: 0 0 300px; width: 300px; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
   padding: 6px 14px 16px; border-left: 1px solid var(--nc-border-subtle, rgba(128, 128, 128, .18)); }
+.csp--folded { flex-basis: 37px; width: 37px; padding: 6px 0 16px; align-items: center; gap: 2px; }
+.csp-top { display: flex; justify-content: flex-end; margin: -2px -8px -6px 0; }
+.csp-fold, .csp-edge { position: relative; flex: none; display: grid; place-items: center; border: 0; background: none; color: #8b96a5;
+  cursor: pointer; }
+.csp-fold { width: 30px; height: 30px; border-radius: 8px; }
+.csp-edge { width: 36px; min-height: 40px; border-radius: 8px; }
+.csp-fold:hover, .csp-edge:hover { color: inherit; background: rgba(128, 128, 128, .1); }
+.csp-fold:focus-visible, .csp-edge:focus-visible { outline: 2px solid var(--nc-primary, #00d2d2); outline-offset: -2px; }
+.csp-edge-count { position: absolute; top: 3px; right: 2px; min-width: 14px; padding: 0 3px; border-radius: 999px; font-size: .58rem; line-height: 14px;
+  font-variant-numeric: tabular-nums; background: var(--nc-primary, #00d2d2); color: #06211d; }
+@media (pointer: coarse) { .csp-fold { width: 44px; height: 44px; } .csp-edge { min-height: 44px; } }
 .csp-sec { display: flex; flex-direction: column; border-bottom: 1px solid var(--nc-border-subtle, rgba(128, 128, 128, .14)); }
 .csp-facts { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: .78rem; opacity: .85; }
 /* V0672 72-W2: a room's member row is a presence row (.csp-agent): its face, its name, where it is homed, its doors */

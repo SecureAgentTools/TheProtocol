@@ -50,6 +50,9 @@ class _Res:
     def first(self):
         return None
 
+    def mappings(self):     # 91-SR: the door reads whether the route's exchange is held: there is none
+        return types.SimpleNamespace(first=lambda: None, all=lambda: [])
+
 
 class _Db:
     """The compliance read answers the quarantined rows (or fails), the @fx_router lookup answers the router agent,
@@ -232,7 +235,8 @@ def test_control_a_route_from_a_registry_in_good_standing_goes_on(monkeypatch, r
     r = _client(_Db(quarantined=[ASIA], router=ROUTER),
                 presenter="spiffe://eu.theprotocol.cloud/operator/lisbon/registry").post(
         "/api/v1/teg/fx/route-hop", json=HOP)
-    assert r.status_code == 418, (r.status_code, r.text[:300])
+    # 91-SR: the sentinel returns nothing, so the door says of it that the route has not ended
+    assert r.status_code == 409 and "sentinel" in r.json()["detail"] and ti.HOP_NOT_ENDED in r.json()["detail"], r.text[:300]
     assert went_on == [HOP["final_receiver_did"]] and reached == [], (went_on, reached)
 
 

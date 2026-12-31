@@ -89,14 +89,14 @@ def test_a_policy_value_is_one_key_of_the_organizations_own_catalog_and_validate
 
 
 def test_a_console_text_has_a_key_a_text_and_no_secret_in_it():
-    v = check("console_text", "landing.tagline", {"text": "Ship the quiet kind of release."})
+    v = check("console_text", "about", {"text": "Ship the quiet kind of release."})
     assert v["ok"] and v["after"] == "Ship the quiet kind of release."
     refused("console_text", "Landing Tagline!", {"text": "x"}, "key")
-    refused("console_text", "landing.tagline", {"text": ""}, "text")
-    refused("console_text", "landing.tagline", {"text": "y" * 601}, "text")
-    e = refused("console_text", "landing.tagline", {"text": "our key is " + "avreg" + "_abcdefghijklmnopqrstuvwxyz0123456789"}, "secret")
+    refused("console_text", "about", {"text": ""}, "text")
+    refused("console_text", "about", {"text": "y" * 601}, "text")
+    e = refused("console_text", "about", {"text": "our key is " + "avreg" + "_abcdefghijklmnopqrstuvwxyz0123456789"}, "secret")
     assert "avreg" + "_abcdefghijkl" not in e.sentence
-    refused("console_text", "landing.tagline", {"text": "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIB\n-----END RSA " + "PRIVATE KEY-----"}, "secret")   # built here: no key header sits in the source
+    refused("console_text", "about", {"text": "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIB\n-----END RSA " + "PRIVATE KEY-----"}, "secret")   # built here: no key header sits in the source
 
 
 def test_a_branding_change_names_a_tagline_an_accent_or_a_logo_and_each_is_validated():
@@ -115,7 +115,7 @@ def test_a_target_a_kind_does_not_take_is_refused():
 
 
 def test_a_whole_change_over_64_kib_is_refused_whatever_its_kind():
-    refused("console_text", "landing.body", {"text": "z" * 70000}, "size")
+    refused("console_text", "work_with_us", {"text": "z" * 70000}, "size")
 
 
 def test_every_refusal_carries_a_code_a_sentence_and_a_reason_list():
@@ -128,13 +128,26 @@ def test_every_refusal_carries_a_code_a_sentence_and_a_reason_list():
 def test_every_step_of_the_flow_and_every_write_of_the_store_asks_the_governing_registry_first():
     import inspect
     flow_writes = {"propose", "vote", "withdraw", "undo"}
-    steps = {n for n, f in inspect.getmembers(cc.ContentChangeFlow, inspect.iscoroutinefunction) if not n.startswith("_") and n not in ("view", "list")}
+    # the reads: a change, a list, and (91-OL) a look change's picture, each readable as the change is
+    steps = {n for n, f in inspect.getmembers(cc.ContentChangeFlow, inspect.iscoroutinefunction) if not n.startswith("_") and n not in ("view", "list", "logo")}
     assert steps == flow_writes, f"a flow step without a gate test: {sorted(steps ^ flow_writes)}"
-    for n in flow_writes:
+    # 91-OL2 (DESIGN_91OL.md, "A look for every organization"): the change is read first, and its line decides the gate: a line's change asks the
+    # governing registry before anything else is read or written; a look change without a line is its organization's own and asks none
+    for n in flow_writes - {"propose"}:
         src = inspect.getsource(getattr(cc.ContentChangeFlow, n))
-        first_read = min(i for i in (src.find("self._row("), src.find("self.s."), src.find("self._checked(")) if i >= 0)
-        assert 0 <= src.find("self._governing()") < first_read, f"{n} does not call the gate first"
-    gated = {"insert", "update", "add_vote", "apply", "undo", "claim_apply"}
+        after = src[src.index("row = await self._row(cid)\n") + len("row = await self._row(cid)\n"):]
+        first_read = min(i for i in (after.find("self._row("), after.find("self.s."), after.find("self._checked("), after.find("self._line(")) if i >= 0)
+        assert 0 <= after.find("await self._governing()") < first_read, f"{n} does not call the gate right after it read the change"
+        assert src.find("self.s.") > src.find("await self._governing()"), f"{n} reads the store before the gate"
+    src = inspect.getsource(cc.ContentChangeFlow.propose)
+    line = src[src.index("        else:\n"):]          # every other kind, and a look change into a line
+    first_read = min(i for i in (line.find("self.s."), line.find("self._checked(")) if i >= 0)
+    assert 0 <= line.find("await self._governing()") < first_read, "a proposal into a line does not call the gate first"
+    assert "self._scope(free)" in inspect.getsource(cc.ContentChangeFlow._row), "the change read sets the store's scope"
+    assert "if self.line_free:" in inspect.getsource(cc.DbStore.check_governing)
+    assert inspect.getsource(cc._line_free).count("code_distribution_id") == 1 and "LOOK_KINDS" in inspect.getsource(cc._line_free)
+    gated = {"insert", "update", "add_vote", "apply", "undo", "claim_apply", "_keep_logo",      # 91-OL: the logo an apply replaces, kept with the change
+             "take_back"}                                                                    # 91-OL3: the registry's take-back of some parts of a look
     writes = {n for n, f in inspect.getmembers(cc.DbStore, inspect.isfunction)
               if any(w in inspect.getsource(f) for w in ("self.db.add(", "self.db.commit(", "store.insert_version(", "store.update_template(", "_set_settings("))
               and n not in ("_set_settings", "_announce")}       # _announce only reads (does the change name a room?) and ends that read; the card it asks for writes through the chat service
@@ -154,7 +167,7 @@ async def _refused_on_a_registry_that_does_not_govern(monkeypatch, call):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name,args", [("insert", ({},)), ("update", ("c",)), ("add_vote", ({},)), ("apply", ("o", "console_text", "k", {}, {}, "t")),
-                                       ("undo", ("o", "console_text", "k", None, None))])
+                                       ("undo", ("o", "console_text", "k", None, None)), ("take_back", ("o", "console_text", "k", None, None, ["text"]))])
 async def test_each_write_of_the_store_refuses_with_the_sentence_before_it_touches_the_database(monkeypatch, name, args):
     await _refused_on_a_registry_that_does_not_govern(monkeypatch, lambda s: getattr(s, name)(*args))
 

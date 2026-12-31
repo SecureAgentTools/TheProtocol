@@ -185,8 +185,9 @@ _REGULATOR_MAX = 512
 
 
 async def caller_is_regulator(db, trust_domain: str) -> bool:
-    """O2: does the caller's VERIFIED licence carry the regulator role? Among this registry's ACTIVE frame rows of the caller's trust domain,
-    a row whose licence verdict passes and whose card carries that very certificate (its hash equal to the verdict's), a frame licence whose
+    """O2: does the caller's licence carry the regulator role? Asked to LIMIT a caller, never to give it something, so the verdict's state is
+    not asked (V0691 90-SM C13): an old list, a licence run out or revoked loosens nothing. Among this registry's ACTIVE frame rows of the
+    caller's trust domain, a row whose card carries that very certificate (its hash equal to the verdict's), a frame licence whose
     payload holds a regulator claim. Read from the peer row the federation sync verified, never from anything the request says."""
     from sqlalchemy import func, select
     from agentvault_registry import models
@@ -200,7 +201,7 @@ async def caller_is_regulator(db, trust_domain: str) -> bool:
         func.lower(models.PeerRegistry.trust_domain) == td, models.PeerRegistry.status == "ACTIVE",
         func.lower(models.PeerRegistry.peer_type) == "frame"))).scalars().all()
     for p in rows:
-        if str(p.licence_state or "") not in fl.PASSING_STATES or not p.licence_hash:
+        if not p.licence_hash:
             continue
         card = p.cached_registry_card if isinstance(p.cached_registry_card, dict) else {}
         lic = (card.get("federation") or {}).get("licence") or {}

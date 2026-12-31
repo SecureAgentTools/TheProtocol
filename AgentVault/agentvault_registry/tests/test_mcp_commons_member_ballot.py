@@ -167,9 +167,10 @@ def test_a_runner_that_is_no_member_measures_nothing_and_mints_nobody():
     assert minted == [] and "theprotocol_createAgent" not in [t for t, _a, _j in seen]
     assert not rows[VOTE]["healthy"] and "not a member" in rows[VOTE]["skip_reason"]
     assert rows[TALLY]["skip_reason"] == rows[VOTE]["skip_reason"]
-    # §MCPTEST30 (V0636): the refusal is held as before, on its own row; the tool's own row (the member's ballot) says
-    # why it was not measured
-    assert rows["refusal: castCommonsBallot a ballot for its own developer's submission"]["healthy"]
+    # §MCPTEST30 (V0636): the refusal stands on its own row; the tool's own row (the member's ballot) says why it was not
+    # measured. 91-MT: not_a_member is no answer to the rule on its own submission: that row says it was not reached
+    own = rows["refusal: castCommonsBallot a ballot for its own developer's submission"]
+    assert not own["healthy"] and "was not reached" in own["skip_reason"], own
     assert not rows["theprotocol_castCommonsBallot"]["healthy"]
     assert "not a member" in rows["theprotocol_castCommonsBallot"]["skip_reason"]
 

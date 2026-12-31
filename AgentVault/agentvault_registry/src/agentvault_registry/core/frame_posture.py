@@ -34,6 +34,23 @@ def test_execution_refusal(env: Optional[Mapping[str, str]] = None) -> Optional[
     return None
 
 
+#: 91-ET: what a tester door answers, and a tester page says, where no run starts. The log line names the setting.
+NOT_FROM_HERE = "Tests do not run from this registry. Start them in its sandbox's own console."
+
+
+def why_no_tests(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """91-ET: the one question of every tester door and page, "do tests run from this registry?". None when they do, else the reason
+    for the log. A console that aims its tester at another registry is asked too."""
+    if ((env if env is not None else os.environ).get("API_TEST_EXECUTION_ENABLED") or "false").lower() != "true":
+        return "API_TEST_EXECUTION_ENABLED=false"
+    return test_execution_refusal(env)
+
+
+def where_tests_run() -> dict:
+    """What the two lists a tester page reads say about it: `runs_here`, and where it is false the sentence in `runs_where`."""
+    return {"runs_here": True} if why_no_tests() is None else {"runs_here": False, "runs_where": NOT_FROM_HERE}
+
+
 def targets_itself(target_url: str) -> bool:
     """True when a console's tester target is its own registry (the kit default: its `registry-test` alias)."""
     host = (urlparse(target_url or "").hostname or "").lower()

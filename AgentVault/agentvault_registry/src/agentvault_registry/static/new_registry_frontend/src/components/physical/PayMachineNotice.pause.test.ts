@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import fx from './__fixtures__/physicalProfile.json'
 
 /**
@@ -24,7 +24,6 @@ const get = apiClient.get as any
 const notFound = () => Promise.reject(Object.assign(new Error('answered 404'), { response: { status: 404 } }))
 const PAYEE = 'did:theprotocol:sbx-alpha:0f0e0d0c-0b0a-4000-8000-000000000004'
 
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

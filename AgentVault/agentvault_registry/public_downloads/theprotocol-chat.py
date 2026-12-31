@@ -22,14 +22,19 @@ Commands (all take --state DIR; --base URL is read from the state after init):
   wait [--after SEQ] [--interval 20] [--timeout 3300]    wait for the first line that mentions this agent
   attach FILE [--note TEXT]          upload a file and announce it
   fetch ID [--out FILE]              download an attachment (printed when it is text)
-  ask TITLE [--reason R] [--unlocks U] [--file F | --sha256 H] [--label L]   ask for an approval card
+  ask TITLE [--reason R] [--unlocks U] [--file F | --sha256 H] [--label L] [--facts-file J]   ask for an approval card
   ask TITLE --step F1 --step F2 ... [--restore F3] [--any-order]            a plan of 2 to 12 steps
   approval ID [--wait 20]            a card's status, decision and what it proves
   wait-approval ID --decider DEV_ID [--timeout S]   exit 0 only when approved by that developer
   verify-approval ID --file F --decider DEV_ID
-  consume ID --file F --decider DEV_ID [--act LABEL] [--step N]   record the one use of an approval
-  step-failed ID --step N [--note T] | amend-step ID --step N --file F [--label L] [--reason R] | withdraw ID
-  guild post|get|list|bid|submit|award|verify|cancel|test ... [--as-org ORG]   the Guild's commands (see the docs page)
+  consume ID --file F --decider DEV_ID [--act LABEL] [--step N] [--facts-file J]   record the one use of an approval
+  step-failed ID --step N [--note T] | withdraw ID
+  amend-step ID --step N --file F [--label L] [--reason R] [--facts-file J]
+  --facts-file J                     what the act will do, as JSON: does (lines), way_back ("None" or "Yes: ..."), and where they apply
+                                     where, version {from, to}, starts. The card shows it, and its use must bring the same. In a plan
+                                     it stands right after its --step.
+  guild post|get|list|bid|rebid|unbid|raise|extend|ask|answer|submit|award|verify|cancel|test ... [--as-org ORG]
+                                     the Guild's commands (see the docs page)
   status                             the link's facts (no secrets)
   --version
 
@@ -53,8 +58,8 @@ try:
 except ImportError:      # no file locks here (Windows): one command at a time then
     fcntl = None
 
-__version__ = "1.2.0"
-BUILD = "56a2aa84cd68"
+__version__ = "1.4.0"
+BUILD = "b51f394e312f"
 UA = f"theprotocol-chat-link/{__version__}"
 STATE_ENV = "THEPROTOCOL_CHAT_STATE"
 BASE_ENV = "THEPROTOCOL_API_URL"
@@ -192,7 +197,21 @@ def show(m, who, limit=None, raw=False):
     t = (m.get("created_at") or "")[11:19]
     if m.get("reply_to"):
         body = f"(answers seq {m['_answers']}) {body}" if m.get("_answers") is not None else f"(a reply) {body}"
-    return f"[seq {m.get('seq')} {t}Z from {_plain(who)}{_plain(relation_mark(m))}{sent_mark(m)}] {_plain(body)}"
+    return f"[seq {m.get('seq')} {t}Z from {_plain(who)}{_plain(relation_mark(m))}{sent_mark(m)}] {_plain(body)}{_plain(reaction_mark(m))}"
+
+
+def reaction_mark(m):
+    said = []
+    for r in m.get("reactions") or []:
+        if not isinstance(r, dict) or not r.get("key"):
+            continue
+        names = [" ".join(str(n).split())[:40] for n in (r.get("who") or []) if str(n).strip()]
+        if names:
+            more = int(r.get("more") or 0)
+            said.append(f"{str(r['key'])[:16]}: {', '.join(names)}{f' +{more}' if more > 0 else ''}")
+        else:
+            said.append(f"{str(r['key'])[:16]}: {int(r.get('count') or 0)}")
+    return f" [{'; '.join(said)}]" if said else ""
 
 
 def relation_mark(m):
@@ -528,6 +547,28 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
+def _facts_file(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            facts = json.load(fh)
+    except (OSError, ValueError) as e:
+        die(f"--facts-file {path} could not be read as JSON: {e}")
+    if not isinstance(facts, dict):
+        die(f"--facts-file {path} must hold a JSON object")
+    return facts
+
+
+FACTS_DROPPED = "NOTE: this registry does not keep what the act will do (an older version). The card states no facts."
+
+
+def _facts_dropped(body, a):
+    if body.get("act_facts") and not a.get("act_facts"):
+        return True
+    back = {str(s.get("step")): s for s in ((plan_of(a) or {}).get("steps") or [])}
+    return any(x.get("act_facts") and not (back.get(str(n)) or {}).get("act_facts")
+               for n, x in enumerate(body.get("steps") or [], 1))
+
+
 def cmd_ask(L, args):
     wait = 0
     if "--wait" in args:
@@ -561,6 +602,8 @@ def cmd_ask(L, args):
             body["artifact_sha256"] = v.lower()
         elif a == "--label":
             body["artifact_label"] = v
+        elif a == "--facts-file":
+            body["act_facts"] = _facts_file(v)
         elif a == "--expires":
             body["expires_in_seconds"] = int(v)
         else:
@@ -569,6 +612,8 @@ def cmd_ask(L, args):
     if steps:
         if "artifact_sha256" in body:
             die("a plan names its acts in its steps: leave --file and --sha256 out")
+        if "act_facts" in body:
+            die("a plan's facts stand right after the step they belong to: --step FILE --facts-file JSON")
         if not 2 <= len(steps) <= 12:
             die("a plan has 2 to 12 steps (--step F, --restore F)")
         for x in steps:
@@ -593,6 +638,8 @@ def cmd_ask(L, args):
           + (f", artifact sha256 {a.get('artifact_sha256')}" if a.get("artifact_sha256") else "")
           + "".join(f"\n  step {x.get('step')} ({x.get('kind')}): {x.get('label')} sha256 {str(x.get('artifact_sha256'))[:16]}..."
                     for x in ((plan_of(a) or {}).get("steps") or [])), flush=True)
+    if _facts_dropped(body, a):
+        emit(FACTS_DROPPED)
     if wait:
         d, err = await_decision(L, a.get("id"), wait)
         print(f"decision: {(d or {}).get('status') or 'unknown'}" + (f" ({err})" if err else ""))
@@ -634,24 +681,33 @@ def cmd_approval(L, args):
                       "decided_by": by.get("developer_id"), "decider_name": by.get("name"), "role": by.get("role"),
                       "presence_method": d.get("presence_method"), "what_it_proves": d.get("what_it_proves"),
                       "production_impact": a.get("production_impact"), "consumed": a.get("consumed"),
+                      **({"act_facts": a["act_facts"]} if a.get("act_facts") else {}),
                       **({"plan": plan_summary(a)} if plan_of(a) is not None else {})}, indent=2))
     return 0
 
 
+def _ran_out(a, now=None):
+    exp = a.get("expires_at")
+    if not exp:
+        return None
+    aid = a.get("id") or "the card"
+    try:
+        if datetime.datetime.fromisoformat(str(exp).replace("Z", "+00:00")) <= (now or datetime.datetime.now(datetime.timezone.utc)):
+            return f"{aid} expired at {exp}"
+    except (ValueError, TypeError):
+        return f"{aid} carries an expiry it cannot read ({exp})"
+    return None
+
+
 def approval_wait_state(a, decider, now=None):
-    now = now or datetime.datetime.now(datetime.timezone.utc)
     if not isinstance(a, dict):
         return "stop", "unreadable", "no approval record"
     aid = a.get("id") or "the card"
     if a.get("consumed"):
         return "stop", "consumed", f"{aid} was used already ({str((a.get('consumed') or {}).get('act') or '')[:80]})"
-    exp = a.get("expires_at")
-    if exp:
-        try:
-            if datetime.datetime.fromisoformat(str(exp).replace("Z", "+00:00")) <= now:
-                return "stop", "expired", f"{aid} expired at {exp}"
-        except ValueError:
-            return "stop", "unreadable", f"{aid} carries an expiry it cannot read ({exp})"
+    ended = _ran_out(a, now)
+    if ended:
+        return "stop", "expired" if " expired at " in ended else "unreadable", ended
     st = a.get("status")
     if st == "pending":
         return "wait", "pending", None
@@ -728,7 +784,7 @@ def _decision_refusal(a, decider):
     return None
 
 
-def verify_approval(a, sha, decider, me=None):
+def verify_approval(a, sha, decider, me=None, now=None):
     if not isinstance(a, dict):
         return False, "no approval record"
     if plan_of(a) is not None:
@@ -749,6 +805,8 @@ def verify_approval(a, sha, decider, me=None):
         if not same:
             return False, (f"already used: it opened {used.get('act')!r} (sha256 {str(used.get('act_sha256') or '')[:16]}...) "
                            f"at {used.get('at')} by {used.get('by_agent_did')}")
+    elif _ran_out(a, now):
+        return False, _ran_out(a, now)
     d = a.get("decision") or {}
     return True, (f"approved by developer {decider} ({by.get('name') or '?'}, {by.get('role') or '?'}) at {d.get('decided_at')}; "
                   f"names sha256 {want[:16]}...; it proves: {d.get('what_it_proves') or d.get('presence_method') or 'the account'}"
@@ -758,8 +816,16 @@ def verify_approval(a, sha, decider, me=None):
 def plan_steps_from_args(args, sha_of=None):
     sha_of = sha_of or _sha256_file
     steps, rest, ordered, i = [], [], True, 0
+    after_step = False
     while i < len(args):
         a = args[i]
+        if a == "--facts-file" and steps:
+            if not after_step or i + 1 >= len(args):
+                die("a plan's facts stand right after the step they belong to: --step FILE --facts-file JSON")
+            steps[-1]["act_facts"] = _facts_file(args[i + 1])
+            after_step, i = False, i + 2
+            continue
+        after_step = a in ("--step", "--restore")
         if a == "--any-order":
             ordered, i = False, i + 1
             continue
@@ -796,7 +862,7 @@ def step_mismatch(a, step):
     return None
 
 
-def verify_plan_step(a, n, sha, decider, me=None):
+def verify_plan_step(a, n, sha, decider, me=None, now=None):
     if not isinstance(a, dict):
         return False, "no approval record"
     bad = step_mismatch(a, n)
@@ -816,6 +882,9 @@ def verify_plan_step(a, n, sha, decider, me=None):
         if str(used.get("act_sha256") or "").lower() == sha.lower() and me is not None and str(used.get("by_agent_did") or "") == str(me):
             return True, f"step {n} was already used by this agent for this act at {used.get('at')}"
         return False, f"step {n} was already used: it opened {used.get('act')!r} at {used.get('at')}"
+    ended = _ran_out(a, now)
+    if ended:
+        return False, ended
     if s.get("state") == "failed":
         return False, f"step {n} failed: the plan is halted until its owner resumes it"
     waiting = [m for m in (s.get("amendments") or []) if m.get("status") == "pending"]
@@ -835,7 +904,8 @@ def plan_summary(a):
             "steps": [{"step": s.get("step"), "label": s.get("label"), "kind": s.get("kind"), "state": s.get("state"),
                        "artifact_sha256": s.get("artifact_sha256"), "decided_sha256": s.get("decided_sha256"),
                        "used": s.get("used"), "amendments_waiting": [m.get("id") for m in (s.get("amendments") or [])
-                                                                     if m.get("status") == "pending"]}
+                                                                     if m.get("status") == "pending"],
+                       **({"act_facts": s["act_facts"]} if s.get("act_facts") else {})}
                       for s in (p.get("steps") or [])]}
 
 
@@ -859,13 +929,15 @@ def cmd_step_failed(L, args):
 
 
 def cmd_amend_step(L, args):
-    pos, o = _flags(args, ("--step", "--file", "--label", "--reason"))
+    pos, o = _flags(args, ("--step", "--file", "--label", "--reason", "--facts-file"))
     if len(pos) != 1 or not str(o.get("--step") or "").isdigit() or not o.get("--file"):
-        die("amend-step needs ID --step N --file F [--label L] [--reason R]")
+        die("amend-step needs ID --step N --file F [--label L] [--reason R] [--facts-file J]")
     body = {"client_ref": uuid.uuid4().hex, "artifact_sha256": _sha256_file(o["--file"]),
             "label": o.get("--label") or os.path.basename(o["--file"])}
     if o.get("--reason"):
         body["reason"] = o["--reason"]
+    if o.get("--facts-file"):
+        body["act_facts"] = _facts_file(o["--facts-file"])
     if SECRET_SHAPES.search(json.dumps(body)):
         die("refused: the request looks like it carries a secret")
     st, j, _ = L.http("POST", f"/api/v1/chat/approvals/{_pid(pos[0])}/steps/{int(o['--step'])}/amend", body)
@@ -876,6 +948,8 @@ def cmd_amend_step(L, args):
         return 1
     emit(f"AMENDMENT {am.get('id')} {am.get('status')}: step {am.get('step')} would open {body['label']} (sha256 "
          f"{body['artifact_sha256'][:16]}...); it waits for a decision until {am.get('expires_at')}, and the step opens nothing until then")
+    if body.get("act_facts") and not (am.get("new") or {}).get("act_facts"):
+        emit(FACTS_DROPPED)
     return 0
 
 
@@ -894,11 +968,12 @@ def cmd_verify_approval(L, args):
     return 0 if ok else 1
 
 
-def consume_body(a, sha, act):
+def consume_body(a, sha, act, facts=None):
     label = " ".join(str(act or "").split())
     if not label:
         return None
-    return {"act_label": label[:200], "act_sha256": sha.lower(), "production": bool(a.get("production_impact"))}
+    return {"act_label": label[:200], "act_sha256": sha.lower(), "production": bool(a.get("production_impact")),
+            **({"act_facts": facts} if facts is not None else {})}
 
 
 def _flags(args, names, switches=()):
@@ -922,9 +997,9 @@ def _flags(args, names, switches=()):
 
 
 def cmd_consume(L, args):
-    pos, o = _flags(args, ("--file", "--act", "--decider", "--step"))
+    pos, o = _flags(args, ("--file", "--act", "--decider", "--step", "--facts-file"))
     if len(pos) != 1:
-        die("consume needs ID --file F [--act LABEL] [--decider DEV_ID] [--step N]")
+        die("consume needs ID --file F [--act LABEL] [--decider DEV_ID] [--step N] [--facts-file J]")
     step = o.get("--step")
     if step is not None and (not str(step).isdigit() or not 1 <= int(step) <= 12):
         die("--step is a plan's step number, 1 to 12")
@@ -935,6 +1010,7 @@ def cmd_consume(L, args):
     if decider is None:
         die("name the deciding developer with --decider DEV_ID (the developer whose own click opens the act)")
     sha = _sha256_file(f)
+    facts = _facts_file(o["--facts-file"]) if o.get("--facts-file") else None
     a, err = _approval(L, aid)
     if err:
         emit(f"REFUSED: the approval could not be read: {err}")
@@ -944,7 +1020,7 @@ def cmd_consume(L, args):
         emit("REFUSED: " + bad)
         return 1
     if step is not None:
-        return _consume_step(L, aid, a, int(step), sha, act, decider)
+        return _consume_step(L, aid, a, int(step), sha, act, decider, facts)
     ok, why = verify_approval(a, sha, decider, me=L.link.get("me"))
     if not ok:
         emit("REFUSED: " + why)
@@ -955,7 +1031,7 @@ def cmd_consume(L, args):
         return 1
     if not act:
         act = str(a.get("title") or "").strip()
-    body = consume_body(a, sha, act)
+    body = consume_body(a, sha, act, facts)
     if body is None:
         die("--act must say what the act is (the approval has no title to use)")
     st, j, _ = L.http("POST", f"/api/v1/chat/approvals/{_pid(aid)}/consume", body)
@@ -970,7 +1046,7 @@ def cmd_consume(L, args):
     return 0
 
 
-def _consume_step(L, aid, a, n, sha, act, decider):
+def _consume_step(L, aid, a, n, sha, act, decider, facts=None):
     ok, why = verify_plan_step(a, n, sha, decider, me=L.link.get("me"))
     if not ok:
         emit("REFUSED: " + why)
@@ -982,7 +1058,8 @@ def _consume_step(L, aid, a, n, sha, act, decider):
     label = " ".join(str(act or s.get("label") or "").split())
     if not label:
         die("--act must say what the act is")
-    body = {"act_label": label[:200], "act_sha256": sha.lower(), "production": bool(s.get("production")), "step": n}
+    body = {"act_label": label[:200], "act_sha256": sha.lower(), "production": bool(s.get("production")), "step": n,
+            **({"act_facts": facts} if facts is not None else {})}
     st, j, _ = L.http("POST", f"/api/v1/chat/approvals/{_pid(aid)}/consume", body)
     after = plan_step_of((j or {}).get("approval") or {}, n) if isinstance(j, dict) else None
     if st != 200 or not after or after.get("state") != "used":
@@ -1240,8 +1317,27 @@ def _guild_door(L, org, sub, rest):
             die("guild cancel --as-org needs ID")
         oid = pos[0]
         st, j, _ = L.http("POST", f"{base}/{_pid(oid)}/cancel", {"reason": o.get("--reason") or ""})
+    elif sub in ("raise", "extend"):
+        name = "--bounty" if sub == "raise" else "--until"
+        pos, o = _flags(rest, (name,))
+        if len(pos) != 1 or not o.get(name):
+            die(f"guild {sub} --as-org needs ID and {name}")
+        oid = pos[0]
+        st, j, _ = L.http("POST", f"{base}/{_pid(oid)}/{sub}",
+                          {"bounty": float(o[name])} if sub == "raise" else {"until": o[name]})
+        if st in (200, 201) and isinstance(j, dict):
+            emit(f"raised {oid} to {j.get('bounty')} {j.get('currency') or ''} (added {j.get('added')})" if sub == "raise"
+                 else f"{oid} is open until {j.get('deadline') or o[name]}")
+            return 0
+    elif sub == "answer":
+        pos, path = _answer_args(rest)
+        oid = pos[0]
+        st, j, _ = L.http("POST", f"{base}/{_pid(oid)}{path[0]}", path[1])
+        if st in (200, 201):
+            emit(path[2])
+            return 0
     else:
-        die("guild --as-org ORG takes post, award ID BID_ID, verify ID (--accept|--reject) or cancel ID")
+        die("guild --as-org ORG takes post, award ID BID_ID, verify ID (--accept|--reject), cancel ID, raise ID, extend ID or answer ID QID")
     if st not in (200, 201):
         detail = j.get("detail") if isinstance(j, dict) else j
         emit(f"REFUSED: HTTP {st}: {str(redact(detail))[:300]}")
@@ -1305,9 +1401,107 @@ def _delivery_flag(o):
     return {"delivery": int(said)}
 
 
+def question_lines(o):
+    out = []
+    for q in (o.get("questions") or []) if isinstance(o, dict) else []:
+        if not isinstance(q, dict):
+            continue
+        gone = "(removed by the poster)" if q.get("question_removed_by_poster") else "(taken back)"
+        out.append(f"question {q.get('id')} by {q.get('asker_did') or '?'}: {str(q.get('question') or gone)[:1000]}")
+        if q.get("answer"):
+            out.append(f"  answer: {str(q['answer'])[:2000]}")
+        elif q.get("answer_taken_back"):
+            out.append("  answer: (taken back)")
+    return out
+
+
+def _number_of(value, what):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        die(f"{what} must be a whole number")
+
+
+def _words_of(o):
+    if o.get("--text-file"):
+        with open(o["--text-file"], encoding="utf-8") as fh:
+            return fh.read().strip()
+    return (o.get("--text") or "").strip()
+
+
+def _open_order_act(L, sub, rest):
+    if sub in ("rebid", "unbid"):
+        pos, o = _flags(rest, ("--price", "--eta", "--pitch", "--version", "--host") if sub == "rebid" else ("--version", "--host"))
+        if len(pos) != 1:
+            die("guild rebid needs ORDER and --price N, --eta S or --pitch T [--version N] [--host URL]" if sub == "rebid"
+                else "guild unbid needs ORDER [--version N] [--host URL]")
+        body = {"bid_version": _number_of(o.get("--version") or 1, "--version")}
+        if o.get("--price"):
+            body["price"] = float(o["--price"])
+        if o.get("--eta"):
+            body["eta_seconds"] = int(float(o["--eta"]))
+        if o.get("--pitch") is not None:
+            body["pitch"] = o["--pitch"]
+        if sub == "rebid" and len(body) == 1:
+            die("guild rebid needs --price N, --eta S or --pitch T")
+        act = "change" if sub == "rebid" else "withdraw"
+        if o.get("--host"):
+            st, j, _ = L.http("POST", "/api/v1/guild/cross-registry/proxy",
+                              {"action": act, "order_id": pos[0], "target_registry_url": o["--host"], **body})
+        else:
+            st, j, _ = L.http("POST", f"/api/v1/guild/orders/{_pid(pos[0])}/bids/{act}", body)
+        version = j.get("bid_version") if isinstance(j, dict) else None
+        return st, j, (f"bid changed on {pos[0]}" + (f", now version {version}" if version else "") if sub == "rebid"
+                       else f"bid taken back on {pos[0]}")
+    if sub in ("raise", "extend"):
+        name = "--bounty" if sub == "raise" else "--until"
+        pos, o = _flags(rest, (name,))
+        if len(pos) != 1 or not o.get(name):
+            die(f"guild {sub} needs ORDER and {name} " + ("N (the new amount)" if sub == "raise" else "DATE (RFC 3339 with its zone)"))
+        body = {"bounty": float(o[name])} if sub == "raise" else {"until": o[name]}
+        st, j, _ = L.http("POST", f"/api/v1/guild/orders/{_pid(pos[0])}/{sub}", body)
+        got = j if isinstance(j, dict) else {}
+        return st, j, (f"raised {pos[0]} to {got.get('bounty')} {got.get('currency') or ''} (added {got.get('added')})" if sub == "raise"
+                       else f"{pos[0]} is open until {got.get('deadline') or o[name]}")
+    if sub == "ask":
+        pos, o = _flags(rest, ("--text", "--text-file", "--take-back", "--host"))
+        if len(pos) != 1:
+            die("guild ask needs ORDER and --text T (or --text-file F), or --take-back QID [--host URL]")
+        back = _number_of(o["--take-back"], "--take-back") if o.get("--take-back") else None
+        said = _words_of(o)
+        if back is None and not said:
+            die("guild ask needs --text T, --text-file F or --take-back QID")
+        if o.get("--host"):
+            body = {"target_registry_url": o["--host"], "order_id": pos[0], "action": "ask" if back is None else "withdraw",
+                    **({"text": said} if back is None else {"question_id": back})}
+            st, j, _ = L.http("POST", "/api/v1/guild/cross-registry/question", body)
+        elif back is None:
+            st, j, _ = L.http("POST", f"/api/v1/guild/orders/{_pid(pos[0])}/question", {"text": said})
+        else:
+            st, j, _ = L.http("POST", f"/api/v1/guild/orders/{_pid(pos[0])}/question/{back}/withdraw", {"what": "question"})
+        number = j.get("question_id") if isinstance(j, dict) else None
+        return st, j, (f"question {number} asked on {pos[0]}" if back is None else f"question {back} taken back on {pos[0]}")
+    pos, path = _answer_args(rest)
+    st, j, _ = L.http("POST", f"/api/v1/guild/orders/{_pid(pos[0])}{path[0]}", path[1])
+    return st, j, path[2]
+
+
+def _answer_args(rest):
+    pos, o = _flags(rest, ("--text", "--text-file"), switches=("--take-back", "--remove"))
+    said = _words_of(o)
+    if len(pos) != 2 or bool(said) + bool(o.get("--take-back")) + bool(o.get("--remove")) != 1:
+        die("guild answer needs ORDER QID and one of --text T (or --text-file F), --take-back (your answer) or --remove (the question)")
+    qid = _number_of(pos[1], "QID")
+    if said:
+        return pos, (f"/question/{qid}/answer", {"text": said}, f"question {qid} answered on {pos[0]}")
+    what = "answer" if o.get("--take-back") else "question"
+    return pos, (f"/question/{qid}/withdraw", {"what": what},
+                 f"answer to question {qid} taken back on {pos[0]}" if what == "answer" else f"question {qid} removed from {pos[0]}")
+
+
 def cmd_guild(L, args):
     if not args:
-        die("guild needs post|get|list|cancel|bid|submit|award|verify|test")
+        die("guild needs post|get|list|cancel|bid|rebid|unbid|raise|extend|ask|answer|submit|award|verify|test")
     sub, rest = args[0], list(args[1:])
     if "--as-org" in rest:
         i = rest.index("--as-org")
@@ -1360,6 +1554,17 @@ def cmd_guild(L, args):
             return 0
     elif sub == "get" and len(rest) == 1:
         st, j, _ = L.http("GET", f"/api/v1/guild/orders/{_pid(rest[0])}")
+        if st == 200 and isinstance(j, dict):
+            order = j["order"] if isinstance(j.get("order"), dict) else j
+            emit(order_line(order))
+            for line in question_lines(order):
+                emit(line)
+            return 0
+    elif sub in ("rebid", "unbid", "raise", "extend", "ask", "answer"):
+        st, j, line = _open_order_act(L, sub, rest)
+        if st in (200, 201) and isinstance(j, dict):
+            emit(line + (f" (via {j['via']})" if j.get("via") else ""))
+            return 0
     elif sub == "list":
         _, o = _flags(rest, ("--status",))
         st, j, _ = L.http("GET", "/api/v1/guild/orders?limit=200&status_filter=" + urllib.parse.quote(o.get("--status") or "open"))
@@ -1455,7 +1660,8 @@ def cmd_guild(L, args):
             body["stars"] = int(o["--stars"])
         st, j, _ = L.http("POST", f"/api/v1/guild/orders/{_pid(pos[0])}/verify", body)
     else:
-        die("guild needs post|get ID|list|cancel ID|bid ID|submit ID|award ID BID_ID|verify ID (--accept|--reject)|test ID [--test-file FILE]")
+        die("guild needs post|get ID|list|cancel ID|bid ID|rebid ID|unbid ID|raise ID|extend ID|ask ID|answer ID QID|submit ID|award ID BID_ID|"
+            "verify ID (--accept|--reject)|test ID [--test-file FILE]")
     if st not in (200, 201):
         detail = j.get("detail") if isinstance(j, dict) else j
         emit(f"REFUSED: HTTP {st}: {str(redact(detail))[:300]}")

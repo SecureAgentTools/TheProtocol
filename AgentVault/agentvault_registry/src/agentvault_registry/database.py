@@ -43,6 +43,8 @@ def pool_settings(env=None) -> tuple:
     registry and was idle, and the database refused 10 to 28 new connections a minute ("too many clients"; JWT decode,
     governance, the guild reaper and others failed with it). The defaults stay what they were, so nothing changes until a
     frame sets them; size them so that workers x (pool_size + max_overflow) stays under the database's max_connections.
+    A second reason since V0690: every worker's listeners read their places in the same second at its start. That burst passes
+    a gate of its own (background_tasks/reactor_store.py), so it takes a few connections per worker; the rule above still holds.
     A value that is not a whole number >= 0 falls back to the default, loudly."""
     env = os.environ if env is None else env
     out = []

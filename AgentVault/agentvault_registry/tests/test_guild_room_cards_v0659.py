@@ -61,6 +61,7 @@ from agentvault_registry.routers import guild
 from agentvault_registry.services import chat_service as cs
 from agentvault_registry.services import guild_live_card as glc
 from tests._sqlite_db import sqlite_db
+from tests._doubles import no_open_transfers
 
 POSTER = "did:theprotocol:eu.test:session-lead"
 OTHER = "did:theprotocol:eu.test:session-code"
@@ -169,6 +170,7 @@ def env(monkeypatch):
     async def _deposit(did, amount, oid, *a, **k):
         escrow.append((did, str(amount), oid))
     monkeypatch.setattr(jurisdiction, "check_jurisdiction", _nothing)
+    no_open_transfers(monkeypatch)      # 91-SI: no database behind the deposit's row
     monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _deposit)
     monkeypatch.setattr(guild, "_emit", lambda *a, **k: None)
     app = FastAPI()

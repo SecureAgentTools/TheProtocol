@@ -30,6 +30,11 @@ PROVIDER = "did:theprotocol:provider-0669"
 CANNOT = "The client cannot commit units at the moment"
 NOW = dt.datetime.now(dt.timezone.utc)
 
+# 91-MT: a deadline is read at its use, so a run longer than its offset cannot outlive it (NOW stays the one instant of the past rows)
+def _now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
 
 async def _do(maker, sql, **params):
     async with maker() as s:
@@ -60,7 +65,7 @@ async def _permit(maker, status="active", issuer=BUYER, holder=BUYER, tag="a"):
     async with maker() as s:
         row = models.AgentCapabilityToken(token_hash=f"h-{tag}", token_prefix=f"ct_{tag}", issuer_agent_did=issuer, holder_agent_did=holder,
                                           depth=0, caveats={}, budget_spent=Decimal("0"), uses=0, status=status,
-                                          expires_at=NOW + dt.timedelta(hours=1))
+                                          expires_at=_now() + dt.timedelta(hours=1))
         s.add(row)
         await s.commit()
         return row.id

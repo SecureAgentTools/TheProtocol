@@ -41,6 +41,8 @@ ORG_SETTING_CATALOG = [
     # never below the frame's floor (routers/organizations._refuse_presence_write); the read takes the stricter of the two either way.
     {"key": "chat_approvals.presence", "type": "enum", "values": ["", "off", "production", "all"],
      "label": "Presence for approval cards", "tighten_only": True,
+     # 90-SM: only the organization's owner changes it (routers/organizations.py), so no vote does (services/content_changes.py)
+     "owner_only": True,
      "help": "Ask the decider's presence (a fingerprint on an enrolled phone) before an approval card is approved: off, for cards "
              "that touch production, or for every card. The stricter of this and the registry's own floor applies, so an "
              "organization can ask for more presence than the registry, never less. Only the organization's owner sets it."},

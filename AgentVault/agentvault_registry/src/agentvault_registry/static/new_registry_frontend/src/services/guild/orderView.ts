@@ -80,6 +80,14 @@ const EVENT_WORDS: Record<string, [string, string]> = {
   posted: ['guild.ev.posted', 'Posted'],
   bid: ['guild.ev.bid', 'Bid placed'],
   bid_withdrawn: ['guild.ev.bidWithdrawn', 'Bid withdrawn'],
+  bid_changed: ['guild.ev.bidChanged', 'Bid changed'],
+  raised: ['guild.ev.raised', 'Amount raised'],
+  extended: ['guild.ev.extended', 'Date moved'],
+  dates_moved: ['guild.ev.datesMovedWord', 'Date moved: the network was off'],
+  raise_ended: ['guild.ev.raiseEnded', 'Raise not added'],
+  question: ['guild.ev.question', 'Question asked'],
+  answered: ['guild.ev.answered', 'Question answered'],
+  question_withdrawn: ['guild.ev.questionWithdrawn', 'Words taken back'],
   awarded: ['guild.ev.awarded', 'Awarded'],
   submitted: ['guild.ev.submitted', 'Work submitted'],
   settling: ['guild.ev.settling', 'Paying out'],
@@ -100,6 +108,21 @@ const EVENT_WORDS: Record<string, [string, string]> = {
   stage_returned: ['guild.ev.stageReturned', 'Held payout returned'],
   quantum_test_agreed: ['guild.ev.quantumAgreed', 'Acceptance test agreed'],
   quantum_verdict: ['guild.ev.quantumVerdict', 'Acceptance test verdict'],
+  price_returned: ['guild.ev.priceReturned', 'Rest of the bounty returned'],
+  test_agreed: ['guild.ev.testAgreed', 'Test agreed'],
+  test_verdict: ['guild.ev.testVerdict', 'Test result'],
+  test_not_measured: ['guild.ev.testNotMeasured', 'Test not measured'],
+}
+
+/** 90-GD: the registry's own steps are written under these words, not under a party's DID */
+const REGISTRY_ACTORS = new Set(['award', 'reaper', 'auto', 'system', 'registry'])
+
+/** Who did a step, as a history names them: a party by name, "the registry" where it acted by itself (a sweep, a test it checked). */
+export function eventActor(e: { actor?: string | null; type?: string | null }, party: (did: string) => string, t: T): string {
+  const a = String(e.actor || '')
+  if (a.startsWith('did:')) return party(a)
+  if (!a) return String(e.type || '').startsWith('test_') ? t('guild.ev.byRegistry', 'the registry') : ''
+  return REGISTRY_ACTORS.has(a) ? t('guild.ev.byRegistry', 'the registry') : a
 }
 
 // V0688 88-TD part 5: the contract events a registry writes when a provider's act was relayed over a treaty (routers/contract_federation.py, RELAYABLE)
@@ -107,6 +130,23 @@ const CONTRACT_EVENT_WORDS: Record<string, [string, string]> = {
   xframe_offer_accept: ['guild.cev.offerAccept', 'Offer accepted from another registry'],
   xframe_milestone_submit: ['guild.cev.milestoneSubmit', 'Milestone handed in from another registry'],
   xframe_contract_cancel: ['guild.cev.contractCancel', 'Contract cancelled from another registry'],
+  dates_moved: ['guild.ev.datesMovedWord', 'Date moved: the network was off'],
+}
+
+/** V0691 91-SC: what a history says under a date that moved because the network was off: the old and the new date, and from when to
+ *  when it was off. Empty for every other step. `when` writes a moment as the page writes its times. */
+export function datesMovedLine(e: { type?: string | null; event_type?: string | null; payload?: any } | null | undefined,
+  tp: (key: string, fallback: string, params: Record<string, any>) => string, when: (iso: string) => string): string {
+  if ((e?.type || e?.event_type) !== 'dates_moved') return ''
+  const p = payloadOf(e as OrderEvent)
+  if (!p.before || !p.until || !p.off_from || !p.off_until) return ''
+  const said = { old: when(p.before), new: when(p.until), from: when(p.off_from), until: when(p.off_until) }
+  if (p.before === p.until) {
+    return tp('guild.ev.datesStayed', 'The date stays {old}: this network was off from {from} to {until}, and the treaty with the other network ends then.', said)
+  }
+  return p.capped
+    ? tp('guild.ev.datesCapped', 'The date moved from {old} to {new}, not past the end of the treaty with the other network: this network was off from {from} to {until}.', said)
+    : tp('guild.ev.datesMoved', 'The date moved from {old} to {new}: this network was off from {from} to {until}.', said)
 }
 
 /** A contract's event as the timeline words it: the relayed acts say what happened and where; every other type reads as its words, as before. */

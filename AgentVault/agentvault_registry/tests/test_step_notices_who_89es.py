@@ -43,6 +43,15 @@ def contract(event_type, actor, payload=None, parts=("released",)):
     ("settling", P, {}, []),
     ("stuck_reverted", "reaper", {}, []),
     ("an_event_a_later_release_adds", P, {}, []),
+    ("cancelled", W, {"given_back": True}, [("O25", P), ("O8", L)]),         # V0691 91-CH2: the worker gave it back
+    ("let_go", P, {"by": "payer"}, [("O24", W)]),
+    ("let_go", W, {"by": "worker"}, [("O24", P)]),
+    ("proposed", W, {"by": "worker"}, [("O26", P)]),                          # V0691 91-CH2: the side that has to sign
+    ("proposed", P, {"by": "payer"}, [("O26", W)]),
+    ("proposed", W, {"by": "worker", "kind": "date"}, [("O29", P)]),           # V0691 91-CH3: a later date has its own words
+    ("proposal_declined", P, {"by": "payer"}, [("O27", W)]),                  # its maker
+    ("settled", P, {"resolution": "signed_split"}, [("O28", W)]),             # who did not sign
+    ("settled", "reaper", {"resolution": "signed_split"}, [("O28", W), ("O28", P)]),
 ])
 def test_an_orders_step(event_type, actor, payload, told):
     assert order(event_type, actor, payload) == told
@@ -56,6 +65,19 @@ def test_an_orders_step(event_type, actor, payload, told):
     ("disputed", P, {}, [("C6", W)]),
     ("disputed", "reaper", {}, [("C6", P), ("C6", W)]),
     ("cancelled", P, {}, [("C7", W)]),
+    ("cancelled", W, {"given_back": True}, [("C20", P)]),
+    ("let_go", P, {"by": "payer"}, [("C19", W)]),
+    ("let_go", W, {"by": "worker"}, [("C19", P)]),
+    ("proposed", W, {"by": "worker"}, [("C21", P)]),
+    ("proposed", P, {"by": "payer"}, [("C21", W)]),
+    ("proposed", W, {"by": "worker", "kind": "date"}, [("C24", P)]),
+    # V0691 91-CH3: new terms, and how a signed change of them ends
+    ("proposed", P, {"by": "payer", "kind": "terms"}, [("C25", W)]),
+    ("proposed", W, {"by": "worker", "kind": "terms"}, [("C25", P)]),
+    ("terms_changed", W, {"number": 1}, [("C26", P)]),
+    ("terms_changed", P, {"number": 1}, [("C26", W)]),
+    ("terms_not_set_aside", "registry", {"number": 1}, [("C27", P), ("C27", W)]),
+    ("proposal_declined", P, {"by": "payer"}, [("C22", W)]),
     ("expired", None, {}, [("C7e", P), ("C7e", W)]),
     ("escrow_held", "reaper", {}, [("C9", P), ("C9", W)]),
     ("release_held", P, {}, [("C9", W)]),
@@ -76,6 +98,7 @@ def test_a_contracts_step(event_type, actor, payload, told):
     (P, ["released"], [("C5", W)]),                                       # the client's own call paid the last part
     ("reaper", ["released"], [("C5", W), ("C8", P)]),                      # paid without the client's call: it hears it is over
     ("reaper", ["released", "submitted"], [("C5", W)]),                    # not the last part
+    ("reaper", ["released", "cancelled"], [("C5", W), ("C8", P)]),         # 91-CH3: a part both dropped is no part to wait for
 ])
 def test_the_last_part_is_one_line_each(actor, parts, told):
     assert contract("milestone_released", actor, {"seq": 1}, parts) == told
@@ -103,3 +126,33 @@ def test_each_new_hook_has_a_name_in_the_catalogue():
     from agentvault_registry.services.webhook_service import WebhookService
     names = {row.hook for row in sn.ROWS.values() if row.hook}
     assert names and names <= set(WebhookService.SUPPORTED_EVENTS), sorted(names - set(WebhookService.SUPPORTED_EVENTS))
+
+
+def _signed(kind, by, answer):
+    return {"number": 1, "kind": kind, "by": by, "answer": answer}
+
+
+@pytest.mark.parametrize("proposals, events, told", [
+    ([_signed("split", "payer", None)], [], [("C21", "proposal1")]),
+    ([_signed("terms", "payer", None)], [], [("C25", "proposal1")]),
+    ([_signed("split", "worker", "signed")], [], [("C23", "signed1")]),
+    ([_signed("date", "worker", "signed")], [], [("C17", "signed1")]),        # the date moved: nothing ended
+    ([_signed("terms", "worker", "signed")], [], []),                         # what holds is said by the contract's own record
+    ([_signed("terms", "worker", "declined")], [], [("C22", "declined1")]),
+    ([], [{"seq": 7, "event_type": "terms_changed", "actor_did": P, "payload": {"number": 1}}], [("C26", "terms7")]),
+    ([], [{"seq": 7, "event_type": "terms_changed", "actor_did": W, "payload": {"number": 1}}], []),      # the worker signed it
+    ([], [{"seq": 8, "event_type": "terms_not_set_aside", "actor_did": "registry", "payload": {"number": 1}}], [("C27", "terms8")]),
+])
+def test_the_copy_elsewhere_hears_of_a_proposal_by_its_kind(monkeypatch, proposals, events, told):
+    from agentvault_registry.services import contract_xframe as xframe
+    said = []
+    monkeypatch.setattr(sn, "copy_event", lambda payload, **k: said.append(k["way"]))
+    xframe._notify_ways({"cid": "ctr_1", "provider_did": W, xframe.AGREED: {"proposals": proposals, "events": events}}, "agreed")
+    assert said == told
+
+
+def test_the_card_reads_paid_when_the_parts_that_were_dropped_are_all_that_is_left():
+    from agentvault_registry.services import contract_live_card as card
+    parts = [{"seq": 1, "status": "released"}, {"seq": 2, "status": "cancelled"}]
+    assert card.step_of("milestone_released", {"seq": 1}, parts) == ("paid", None)
+    assert card.step_of("milestone_released", {"seq": 1}, parts + [{"seq": 3, "status": "pending"}])[1] == "provider"

@@ -50,6 +50,12 @@ async def end_what_the_old_owner_holds(db: Any, agent: Any, *, new_developer_id:
     did = agent.did
     report: Dict[str, Any] = {"secret": False, "permits": 0, "grants": 0, "organization": False}
 
+    # V0691 91-PC: the services the old owner let collect from this agent (a claim that is open stays, and is the new owner's to
+    # refuse). The agent's row is held first: a permission the old owner is giving at this moment is written before or not at all
+    await db.execute(text("SELECT 1 FROM agents WHERE did = :d FOR UPDATE"), {"d": did})
+    from agentvault_registry.services import a2a_collect
+    report["collect_permits"] = await a2a_collect.end_all_permits_of(db, did)
+
     # the secret: nobody knows the new one; the new owner resets it
     agent.hashed_client_secret = security.hash_password(secrets.token_urlsafe(32))
     report["secret"] = True
@@ -83,6 +89,13 @@ async def end_what_the_old_owner_holds(db: Any, agent: Any, *, new_developer_id:
         "((delegate_agent_did = :d AND NOT (principal_type = 'org' AND principal_ref = ANY(CAST(:keep AS text[])))) "
         "OR (principal_type = 'agent' AND principal_ref = :d))"), {"r": REASON_GRANTS, "d": did, "keep": kept_refs})
     report["grants"] = int(res.rowcount or 0)
+
+    # V0691 91-GL: the higher numbers the old owner wrote are gone with them (services/limit_tests); the new owner writes their own
+    res = await db.execute(text(
+        "UPDATE agent_spend_policies SET tested_max_per_tx = NULL, tested_max_per_day = NULL, tested_approval_above = NULL, "
+        "tested_after_yes = NULL, tested_set_at = NULL WHERE agent_did = :d AND (tested_max_per_tx IS NOT NULL OR "
+        "tested_max_per_day IS NOT NULL OR tested_approval_above IS NOT NULL)"), {"d": did})
+    report["higher_limits"] = bool(res.rowcount)
 
     # the cut that holds an agent's own key (services/agent_own_key) ends it with the owner, and with it every token the agent has
     try:

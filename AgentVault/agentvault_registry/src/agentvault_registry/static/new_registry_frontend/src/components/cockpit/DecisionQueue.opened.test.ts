@@ -3,7 +3,7 @@
  * starts on a touch, a key or a pointer while the page is visible, or on coming in through the push notification.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { computed, ref } from 'vue'
 
 const h = vi.hoisted(() => ({ pending: vi.fn(), ack: vi.fn() }))
@@ -29,7 +29,6 @@ vi.mock('@/composables/useDeviceSigner', () => ({
 
 import DecisionQueue from './DecisionQueue.vue'
 
-enableAutoUnmount(afterEach)
 
 const iso = (ms: number) => new Date(Date.now() + ms).toISOString()
 // each case asks under its own number: an opening still on its way from the case before is never counted here

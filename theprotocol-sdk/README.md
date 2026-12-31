@@ -192,6 +192,11 @@ Connectors are plugins on a published interface (`theprotocol.proxy.plugins`) wi
 
 ## Changelog
 
+**0.16.0** (V0691)
+- Collecting, the service's half: `theprotocol.payment.DeliveryReporter`. `create_a2a_router` takes `delivery_reporter`, builds one by itself when `AGENT_CLIENT_ID` and `AGENT_CLIENT_SECRET` are set, and says "delivered" after the answer has gone out. `PaymentVerifier(require_collect=True)` takes work only from a payer that lets the agent collect.
+- Collecting, the payer's half: `PaymentClient.claimed`, `answer` and `answer_claims` list and answer claimed payments, page by page to the end of the list, and `token_id` names a payment. Collecting works where a registry has it switched on.
+- `theprotocol.registry.distribution_report` also verifies the periodic report of an organization's compliance pack (`compliance.pack.report`).
+
 **0.15.0** (V0689)
 - `AuthzClient.attenuate` takes `holder_agent_did` (who holds the derived permit) and `parent_token` (the parent permit's plain token, sent as `X-Capability-Token`).
 

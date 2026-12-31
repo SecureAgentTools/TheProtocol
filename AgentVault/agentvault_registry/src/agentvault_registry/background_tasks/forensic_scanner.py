@@ -49,7 +49,7 @@ _RAILS: List[Tuple[str, str, str, str, str]] = [
      "high", "Cross-frame transfers locked past timeout",
      "saga_timeout_checker should auto-refund; persistence = wedged loop / unreachable counterparty TEG."),
     ("a2a_settling_stale",
-     "SELECT count(*), coalesce(sum(amount),0) FROM a2a_payment_authorizations WHERE status='settling' AND coalesce(consumed_at, created_at) < now() - interval '90 seconds'",
+     "SELECT count(*), coalesce(sum(amount),0) FROM a2a_payment_authorizations WHERE status='settling' AND coalesce(settling_at, consumed_at, created_at) < now() - interval '90 seconds'",
      "warn", "A2A payments stuck in SETTLING",
      "a2a_payment_expiry asks each one's settlement record: a kept success settles it, a failure or nothing fails it, "
      "and a claim still held (a transfer whose answer was lost: up to 24 h) leaves it SETTLING. A row that persists "
@@ -58,6 +58,10 @@ _RAILS: List[Tuple[str, str, str, str, str]] = [
      "SELECT count(*), coalesce(sum(amount),0) FROM a2a_payment_authorizations WHERE status='consumed' AND expires_at < now()",
      "warn", "A2A CONSUMED but never settled",
      "service did paid work, payer never settled; expiry worker does not sweep CONSUMED."),
+    ("a2a_claim_past_its_date",
+     "SELECT count(*), coalesce(sum(amount),0) FROM a2a_payment_authorizations WHERE status='claimed' AND collect_at < now() - interval '2 hours'",
+     "warn", "A2A claimed payments past their date",
+     "A payment to be collected stands more than two hours past its date; a2a_payment_expiry should have paid, ended or moved it."),
     ("bridge_locked",
      "SELECT count(*), coalesce(sum(amount),0) FROM bridge_transactions WHERE status='LOCKED' AND expires_at < now()",
      "high", "Bridge transfers locked past expiry",

@@ -19,10 +19,12 @@ Every string of every file is masked for credential shapes before it reaches the
 import argparse
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # `python3 -I` leaves the script's own folder off the path
 from treaty_mask import mask_secrets, mask_tree  # noqa: E402
+import treaty_sleep as sleep_rows  # noqa: E402
 
 WORKS, REFUSED, ONE_NETWORK, FAILED, NOT_MEASURED = "works", "refused_as_expected", "one_network", "failed", "not_measured"
 ORDER = (WORKS, REFUSED, ONE_NETWORK, FAILED, NOT_MEASURED)
@@ -61,6 +63,18 @@ def console_verdicts(rec):
     return out
 
 
+# a door's variable parts as the doors part fills them before it asks (treaty_doors.py: every {..} of a route's path becomes this); a mark
+# names a door by its route ("registry POST /api/v1/federation/admin/agents/{did}/block") and is looked up filled the same way (90-MV)
+DOOR_FILLER = "treatysuite0"
+_PLACEHOLDER = re.compile(r"\{[^}]+\}")
+
+
+def door_key(name):
+    """(lane, method, path) of a door a mark names, its {..} parts filled as the doors part fills them; None for a name of another shape."""
+    parts = name.split(" ", 2)
+    return (parts[0], parts[1], _PLACEHOLDER.sub(DOOR_FILLER, parts[2])) if len(parts) == 3 else None
+
+
 def door_index(doors):
     """{(lane, method, path): {caller: verdict}} of the doors file."""
     idx = {}
@@ -82,8 +96,8 @@ def resolve_one_network(verdicts, doors):
         names = x.get("door_names") or []
         seen, bad, missing = [], [], []
         for name in names:
-            parts = name.split(" ", 2)
-            got = idx.get((parts[0], parts[1], parts[2])) if len(parts) == 3 else None
+            key = door_key(name)
+            got = idx.get(key) if key else None
             if not got:
                 missing.append(name)
                 continue
@@ -192,6 +206,7 @@ def collect(folder):
                 verdicts.append(v("stays", f"the public events of {e.get('network')} could not be read", NOT_MEASURED,
                                   reason=f"GET {e.get('url')} answered {e.get('status')}"))
     notes["reach"], _ = load(folder, "reach.json")
+    notes["sleep"], _ = load(folder, "look.json")          # 90-SL: only a run that looked after a sleep has it
     for d, label in (("ab", f"what {a}'s calls left at {b}"), ("ba", f"what {b}'s calls left at {a}")):
         t, _ = load(folder, f"tables_{d}.json")
         val, _ = load(folder, f"values_{d}.json")
@@ -210,9 +225,57 @@ def counts(verdicts):
     return c
 
 
-def exit_code(verdicts):
+def sleep_failing(notes):
+    """90-SL: the rows of the sleep that fail the run: every RED one, and after a real sleep of this leave every NOT MEASURED one, as in
+    the rest of the suite (else a meanwhile that never starts stays silent for ever). Without a sleep of this leave (the first run, or none
+    in between) NOT MEASURED is stated and does not count. OPEN (a repair not built yet, named) and NOT PART OF THIS RUN never count."""
+    s = (notes or {}).get("sleep") or {}
+    failing = (sleep_rows.RED, sleep_rows.NOT_MEASURED) if s.get("sleep") else (sleep_rows.RED,)
+    return [r for r in s.get("rows") or [] if r.get("verdict") in failing]
+
+
+def exit_code(verdicts, notes=None):
     c = counts(verdicts)
-    return 0 if verdicts and c[FAILED] == 0 and c[NOT_MEASURED] == 0 else 1
+    return 0 if verdicts and c[FAILED] == 0 and c[NOT_MEASURED] == 0 and not sleep_failing(notes) else 1
+
+
+def sleep_lines(notes, a):
+    """90-SL: what was under way while the partner slept, from look.json; nothing when the run did not look."""
+    s = (notes or {}).get("sleep")
+    if s is None:
+        return []
+    lines = ["WHAT WAS UNDER WAY WHILE THE PARTNER SLEPT (90-SL)"]
+    sl = s.get("sleep")
+    if sl:
+        lines.append(f"the sleep: stopped {sl.get('stopped_at')}, started {sl.get('start_at')} ({int(sl.get('slept_s') or 0) // 60} min asleep), "
+                     f"the doors answered {sl.get('doors_at')}; each row's time counts from then")
+    else:
+        lines.append(f"no sleep measured: {one_line(s.get('why_not'), 260)}")
+    mw = s.get("meanwhile") or {}
+    done = ", ".join(mw.get("acts_done") or []) or "nothing"
+    why = mw.get("ended_because")
+    lines.append(f"done on {a} while it slept: {done}" + (f" ({one_line(why, 200)})" if why and why != "done" else ""))
+    tally, elsewhere = {}, []
+    for r in s.get("rows") or []:
+        tally[r.get("verdict")] = tally.get(r.get("verdict"), 0) + 1
+        if r.get("verdict") == sleep_rows.NOT_PART:
+            elsewhere.append(r)
+            continue
+        lines.append(f"  - {r.get('verdict')}: {r.get('row')} ({r.get('left')}): {one_line(r.get('said'), 260)}")
+    lines.append("counts: " + " | ".join(f"{k} {tally.get(k, 0)}" for k in (sleep_rows.GREEN, sleep_rows.OPEN, sleep_rows.RED, sleep_rows.NOT_MEASURED))
+                 + (" (NOT MEASURED counts: the partner slept after this leave)" if sl and tally.get(sleep_rows.NOT_MEASURED) else ""))
+    if elsewhere:
+        lines.append(f"not part of this run ({len(elsewhere)}; never counted):")
+        lines += [f"  - {r.get('row')} ({r.get('left')}): {one_line(r.get('said'), 260)}" for r in elsewhere]
+    ended = s.get("ended")
+    if isinstance(ended, dict) and ended.get("failed"):
+        failed = ended["failed"]
+        words = "; ".join(f"{k}: {v}" for k, v in failed.items()) if isinstance(failed, dict) else str(failed)
+        lines.append(f"what the leave left under way could NOT be ended: {one_line(words, 260)} (the next look or leave tries again)")
+    elif ended is not None:
+        lines.append("what the leave left under way: ended")
+    lines.append("")
+    return lines
 
 
 def _by_source(verdicts):
@@ -366,6 +429,7 @@ def render(meta, verdicts, notes):
             for name, got in x["doors_seen"]:
                 lines.append(f"      {name}: {got.get(a, '?')} | {got.get(b, '?')}")
         lines.append("")
+    lines += sleep_lines(notes, a)
     failed = [x for x in verdicts if x["outcome"] == FAILED]
     if failed:
         lines.append(f"FAILURES ({len(failed)}), each with what was expected and what came:")
@@ -379,7 +443,7 @@ def render(meta, verdicts, notes):
         lines.append(f"NOT MEASURED ({len(nm)}), each by name:")
         lines += [f"  - [{x['source']}] {x['id']}: {one_line(x['reason'] or x['got'], 260)}" for x in nm]
         lines.append("")
-    lines.append(f"exit code {exit_code(verdicts)}")
+    lines.append(f"exit code {exit_code(verdicts, notes)}")
     return "\n".join(lines) + "\n"
 
 
@@ -393,7 +457,7 @@ def main(argv=None):
     print(text, end="")
     if a.out:
         open(a.out, "w").write(text)
-    return exit_code(verdicts)
+    return exit_code(verdicts, notes)
 
 
 if __name__ == "__main__":

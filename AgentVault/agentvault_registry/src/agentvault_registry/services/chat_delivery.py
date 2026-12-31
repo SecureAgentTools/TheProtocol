@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 DEFAULT_LATE_SECONDS = 120
 _RANK = {"given_up": 0, "late": 1, "waiting": 2, "clear": 3}
@@ -99,7 +99,8 @@ def _verdict(waiting: int, given_up: int, age: Optional[int]) -> str:
     return "waiting" if waiting else "clear"
 
 
-def delivery_view(rows: List[Dict[str, Any]], peers: Dict[str, str], *, now: dt.datetime) -> List[Dict[str, Any]]:
+def delivery_view(rows: List[Dict[str, Any]], peers: Dict[str, str], *, now: dt.datetime,
+                  silent: Optional[Dict[str, dt.datetime]] = None) -> List[Dict[str, Any]]:
     """A line per active peer and per address with rows, with its verdict; the worst first, then by name."""
     by = {r["peer_base_url"]: r for r in rows}
     out = []
@@ -118,6 +119,7 @@ def delivery_view(rows: List[Dict[str, Any]], peers: Dict[str, str], *, now: dt.
             "last_error": (str(r["last_error"])[:500] if r.get("last_error") else None),
             "last_delivered_at": _iso(r.get("last_delivered_at")), "dropped": int(r.get("dropped") or 0),
             "dead": int(r.get("dead") or 0),      # V0671 71-RM3: of those, the ones the worker set aside as refused for good
+            "silent_since": _iso((silent or {}).get(url)),      # 91-QR: since when it has given no answer, else null
             "verdict": _verdict(waiting, given_up, age)})
     out.sort(key=lambda p: (_RANK[p["verdict"]], -(p["oldest_age_seconds"] or 0), p["name"] or p["peer_base_url"]))
     return out
@@ -125,7 +127,8 @@ def delivery_view(rows: List[Dict[str, Any]], peers: Dict[str, str], *, now: dt.
 
 async def delivery_by_peer(db: Any, *, now: dt.datetime) -> List[Dict[str, Any]]:
     """The panel's lines: the grouped read and the active peers, as delivery_view words them."""
-    return delivery_view(await read_rows(db), await active_peers(db), now=now)
+    from . import silence
+    return delivery_view(await read_rows(db), await active_peers(db), now=now, silent=await silence.silent_since())
 
 
 # --- V0682 82-DP: what still waits, for a line's sender and for the stack's alert -------------------------------------
@@ -157,18 +160,21 @@ async def waiting_by_line(db: Any, conversation_id: str, seqs: List[int]) -> Dic
     return {n: sorted(v) for n, v in out.items()}
 
 
-def waiting_totals_stmt():
-    """How many rows still wait (any kind, given up included: each is something that has not arrived) and when the oldest
-    of them was queued."""
-    from sqlalchemy import text
-    return text(f"SELECT count(*), min(created_at) FILTER (WHERE NOT {_daily_erase_sql()}) FROM chat_federation_outbox WHERE {_WAITS}"
-                ).bindparams(m=max_attempts())
+def waiting_totals_stmt(long_silent: Sequence[str] = ()):
+    """How many rows still wait (any kind, given up included: each is something that has not arrived), when the oldest of
+    them was queued, and how many wait for a registry that has been silent for more than six hours (`long_silent`, their
+    addresses): those do not make the oldest one old (91-QR: a sleeping registry has its own alarm)."""
+    from sqlalchemy import bindparam, text
+    mine = "peer_base_url IN :silent" if long_silent else "false"
+    q = text(f"SELECT count(*), min(created_at) FILTER (WHERE NOT {_daily_erase_sql()} AND NOT ({mine})), "
+             f"count(*) FILTER (WHERE {mine}) FROM chat_federation_outbox WHERE {_WAITS}").bindparams(m=max_attempts())
+    return q.bindparams(bindparam("silent", value=list(long_silent), expanding=True)) if long_silent else q
 
 
-async def waiting_totals(db: Any) -> Tuple[int, Optional[dt.datetime]]:
-    row = (await db.execute(waiting_totals_stmt())).first()
+async def waiting_totals(db: Any, long_silent: Sequence[str] = ()) -> Tuple[int, Optional[dt.datetime], int]:
+    row = (await db.execute(waiting_totals_stmt(long_silent))).first()
     n = int(row[0] or 0) if row else 0
-    return n, (_aware(row[1]) if row and n else None)
+    return n, (_aware(row[1]) if row and n else None), int(row[2] or 0) if row else 0
 
 
 # --- V0664: one row at a time (order gwo_efdd53bd198423a5ec2b742d) ----------------------------------------------------

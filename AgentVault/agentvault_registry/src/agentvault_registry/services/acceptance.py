@@ -401,27 +401,9 @@ async def independent_of_work(db, attestor: str, rail: str, row: Mapping[str, An
     return True
 
 
-async def agree(db, *, rail: str, ref: str, seq: Optional[int], actor_did: str, doc: Dict[str, Any]) -> Dict[str, Any]:
-    """Record the agreement. The poster of an open order with no bid yet, or the client of a contract not yet accepted with the milestone
-    pending; once, never changed after. Raises AcceptanceRefusal. The caller commits."""
-    if mode() == "off":
-        raise AcceptanceRefusal(403, "switched_off", "agreed tests are switched off on this registry (GUILD_ACCEPTANCE_MODE)")
-    row = await work_row(db, rail, ref, seq, lock=True)
-    payer, _worker = parties(rail, row)
-    if actor_did != payer:
-        raise AcceptanceRefusal(403, "not_the_payer", "only the poster of the order (the client of the contract) names its test")
-    if rail == "guild_work_order":
-        if row.get("status") != "open":
-            raise AcceptanceRefusal(409, "too_late", f"the order is {row.get('status')}: a test is named while it is open, before the first bid")
-        bids = (await db.execute(text("SELECT count(*) FROM guild_bids WHERE order_id = :o"), {"o": ref})).scalar() or 0
-        if bids:
-            raise AcceptanceRefusal(409, "too_late", "the order has a bid: its test was to be named before the first bid, and is not changed after")
-    else:
-        if row.get("status") not in ("draft", "offered") or (row.get("_milestone") or {}).get("status") != "pending":
-            raise AcceptanceRefusal(409, "too_late", "a milestone's test is named before the contract is accepted, while the milestone is pending")
-    agreement, _v = await recorded(db, rail, ref, seq)
-    if agreement is not None:
-        raise AcceptanceRefusal(409, "already_agreed", "this work already has its agreed test; it is never changed after")
+async def check_for(db, rail: str, row: Mapping[str, Any], doc: Dict[str, Any], *, ref: str = "", seq: Optional[int] = None
+                    ) -> Dict[str, Any]:
+    """The agreement as it would be recorded for the work `row`, or AcceptanceRefusal. Writes nothing."""
     problems = check_agreement(doc)
     if problems:
         raise AcceptanceRefusal(422, "invalid", "; ".join(problems))
@@ -450,6 +432,33 @@ async def agree(db, *, rail: str, ref: str, seq: Optional[int], actor_did: str, 
         if ccc.public_key() is None:
             raise AcceptanceRefusal(409, "no_host_checker", "no host checker key is configured on this registry "
                                                             "(CODE_CHANGES_CHECKER_PUBLIC_KEY)")
+    return rec
+
+
+async def agree(db, *, rail: str, ref: str, seq: Optional[int], actor_did: str, doc: Dict[str, Any], added: bool = False
+                ) -> Dict[str, Any]:
+    """Record the agreement. The poster of an open order with no bid yet, or the client of a contract not yet accepted with the milestone
+    pending; once, never changed after. Raises AcceptanceRefusal. The caller commits.
+    `added` (V0691 91-CH3): a part that a change both sides signed adds, so the contract is in work already."""
+    if mode() == "off":
+        raise AcceptanceRefusal(403, "switched_off", "agreed tests are switched off on this registry (GUILD_ACCEPTANCE_MODE)")
+    row = await work_row(db, rail, ref, seq, lock=True)
+    payer, _worker = parties(rail, row)
+    if actor_did != payer:
+        raise AcceptanceRefusal(403, "not_the_payer", "only the poster of the order (the client of the contract) names its test")
+    if rail == "guild_work_order":
+        if row.get("status") != "open":
+            raise AcceptanceRefusal(409, "too_late", f"the order is {row.get('status')}: a test is named while it is open, before the first bid")
+        bids = (await db.execute(text("SELECT count(*) FROM guild_bids WHERE order_id = :o"), {"o": ref})).scalar() or 0
+        if bids:
+            raise AcceptanceRefusal(409, "too_late", "the order has a bid: its test was to be named before the first bid, and is not changed after")
+    else:
+        if (not added and row.get("status") not in ("draft", "offered")) or (row.get("_milestone") or {}).get("status") != "pending":
+            raise AcceptanceRefusal(409, "too_late", "a milestone's test is named before the contract is accepted, while the milestone is pending")
+    agreement, _v = await recorded(db, rail, ref, seq)
+    if agreement is not None:
+        raise AcceptanceRefusal(409, "already_agreed", "this work already has its agreed test; it is never changed after")
+    rec = await check_for(db, rail, row, doc, ref=ref, seq=seq)
     digest = qr.digest_of(rec)
     await _record(db, rail, ref, seq, AGREED_EVENT, actor_did, {"agreement": rec, "agreement_digest": digest})
     await _copy_state(db, rail, ref, kind=rec["kind"], state="agreed")
@@ -612,7 +621,7 @@ async def record_registry_verdict(db, *, rail: str, ref: str, seq: Optional[int]
 
 
 async def state_of(db, rail: str, ref: str, seq: Optional[int] = None) -> Dict[str, Any]:
-    """The agreement and the verdicts as recorded, for a read (public, as the rail's events are)."""
+    """The agreement and the verdicts as recorded, for a read. An order's is public; who reads a contract's: services/contract_test_read."""
     agreement, verdicts = await recorded(db, rail, ref, seq)
     out = {"mode": mode(), "agreement": agreement, "verdicts": verdicts}
     if agreement is not None:   # 77-A3: the delivery standing by its digest (a ci test: its commit's digest), so a checker finds what it judges
@@ -622,6 +631,55 @@ async def state_of(db, rail: str, ref: str, seq: Optional[int] = None) -> Dict[s
 
 
 # ── the gate at the steps that pay ────────────────────────────────────────────────────────────────────────────────────────
+
+def _gate_mode(kind: str) -> str:
+    """The mode the gate holds a kind to. V0683 83-PH: a tolerance test gates a payout only where the registry serves compute
+    workloads in earnest (COMPUTE_WORKLOADS_MODE on), and (83-PB) a witnessed test only where it serves physical profiles in
+    earnest (PHYSICAL_PROFILES_MODE on): under shadow, off or any other value, the gate logs what on would refuse."""
+    m = mode()
+    return "shadow" if m == "on" and kind in SWITCHED_KINDS and switch_of(kind) != "on" else m
+
+
+async def _verdict_on(db, rail: str, row: Mapping[str, Any], agreement: Mapping[str, Any], verdicts: List[Dict[str, Any]],
+                      current: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The verdict that stands on this delivery, or None."""
+    if agreement["agreement"]["kind"] == "witnessed":   # V0683 83-PB: k of n witnesses, each counted only while it may still witness
+        from . import acceptance_witness as aw
+        return aw.as_verdict(await aw.tally(db, rail, row, agreement["agreement"], verdicts, current))
+    return verdict_for(verdicts, current)
+
+
+def _says_failed(v: Optional[Mapping[str, Any]]) -> bool:
+    """A verdict that is neither a pass nor "could not be checked": the gate refuses the payment on it."""
+    return v is not None and v.get("outcome") not in ("passed", "could_not_check")
+
+
+async def pay_refused(db, rail: str, ref: str, seq: Optional[int] = None) -> Optional[Dict[str, str]]:
+    """V0691 91-CH: {"code": "test_failed"} where an accept or release of the delivery that stands would be refused because a
+    test failed, else None, so that no page offers a payment the registry refuses. It judges as the gate does and writes
+    nothing; a test that cannot be read says nothing here (the act itself answers then)."""
+    from . import quantum_acceptance as qa
+    try:
+        if qa.quantum_workloads_mode() == "on":
+            agreed, verdict = await qa.recorded(db, rail, ref, seq)
+            if agreed is not None and verdict is not None and verdict.get("passed") is not True:
+                return {"code": "test_failed"}
+        if mode() != "on":
+            return None
+        agreement, verdicts = await recorded(db, rail, ref, seq)
+        if agreement is None or _gate_mode(agreement["agreement"]["kind"]) != "on":
+            return None
+        row = await work_row(db, rail, ref, seq)
+        from . import acceptance_recompute as rc
+        current, no_form = rc.digest_or_problem(rail, row)
+        if no_form or current is None:
+            return None
+        failed = _says_failed(await _verdict_on(db, rail, row, agreement, verdicts, current))
+    except Exception:  # noqa: BLE001: a read stays a read
+        logger.warning("[ACCEPTANCE] %s %s: whether its payment is refused could not be read", rail, ref, exc_info=True)
+        return None
+    return {"code": "test_failed"} if failed else None
+
 
 async def settlement_gate(db, rail: str, ref: str, seq: Optional[int] = None) -> None:
     """Before the verify or release step claims the money: quantum's acceptance test and (an order) governed code's merge, exactly as
@@ -656,20 +714,12 @@ async def settlement_gate(db, rail: str, ref: str, seq: Optional[int] = None) ->
         rc.not_canonical(m, where, no_form)
         return
     kind = agreement["agreement"]["kind"]
-    if kind == "witnessed":   # V0683 83-PB: k of n witnesses, each counted only while it may still witness
-        from . import acceptance_witness as aw
-        v = aw.as_verdict(await aw.tally(db, rail, row, agreement["agreement"], verdicts, current))
-    else:
-        v = verdict_for(verdicts, current)
+    v = await _verdict_on(db, rail, row, agreement, verdicts, current)
     registry_checks = agreement["agreement"]["checker"]["kind"] == "registry"
     if v is None and registry_checks and current is not None:   # the registry recomputes its own kinds, once per delivery
         v = await rc.verdict_now(db, rail, ref, seq)
-    if kind in SWITCHED_KINDS and m == "on":
-        # V0683 83-PH: a tolerance test gates a payout only where the registry serves compute workloads in earnest
-        # (COMPUTE_WORKLOADS_MODE on), and (83-PB) a witnessed test only where it serves physical profiles in earnest
-        # (PHYSICAL_PROFILES_MODE on): under shadow, off or any other value, the gate logs what on would refuse
-        if switch_of(kind) != "on":
-            m = "shadow"
+    if m == "on":
+        m = _gate_mode(kind)
     if v is not None and v.get("outcome") == "passed":
         _count(rail, m, "passed")
         return
@@ -758,3 +808,42 @@ REAPER_WAITING_SQL = (
     "AND NOT EXISTS (SELECT 1 FROM guild_order_events v WHERE v.order_id = a.order_id AND v.event_type IN ('test_verdict', 'test_not_measured') "
     "AND COALESCE(v.payload->'verdict'->'checker'->>'kind', '') <> 'witness' "
     "AND v.created_at >= guild_work_orders.submitted_at))")
+
+
+# ── the payer's own list (91-IN) ──────────────────────────────────────────────────────────────────────────────────────────
+
+def payer_waits_sql(rail: str, ref: str, submitted: str, seq: Optional[str] = None) -> str:
+    """settlement_gate's refusals for a verdict still to come, as one SQL condition for a read of many rows: true while the payer's
+    yes to this delivery would not be taken. `ref` (the order's or contract's id), `submitted` (this delivery's time) and, on a
+    contract, `seq` (its part) are column names of the caller's own query, never input. A tolerance test does not count (the payer
+    shows its opening), nor a kind whose own switch is not on (the gate only logs it). A verdict that failed does not count either:
+    the delivery then waits for the payer's decision."""
+    events, key = ("guild_order_events", "order_id") if rail == "guild_work_order" else ("contract_events", "contract_id")
+
+    def of(alias: str, event: str) -> str:
+        part = "" if rail == "guild_work_order" else f" AND {alias}.payload ->> 'milestone' = CAST({seq} AS TEXT)"
+        return f"{alias}.{key} = {ref} AND {alias}.event_type = '{event}'{part}"
+
+    waits: List[str] = []
+    if mode() == "on":
+        quiet = ", ".join(f"'{k}'" for k in ("tolerance", *(k for k in SWITCHED_KINDS if k != "tolerance" and switch_of(k) != "on")))
+        part = "" if rail == "guild_work_order" else f" AND v.payload ->> 'milestone' = CAST({seq} AS TEXT)"
+        waits.append(
+            f"EXISTS (SELECT 1 FROM {events} a WHERE {of('a', AGREED_EVENT)} "
+            f"AND COALESCE(a.payload -> 'agreement' ->> 'kind', '') NOT IN ({quiet}) "
+            f"AND {submitted} + make_interval(hours => COALESCE(CAST(a.payload -> 'agreement' ->> 'verdict_within_hours' AS INTEGER), "
+            f"{int(DEFAULT_VERDICT_HOURS)})) > now() "
+            f"AND NOT EXISTS (SELECT 1 FROM {events} v WHERE v.{key} = a.{key} AND v.event_type IN ('{VERDICT_EVENT}', "
+            f"'{NOT_MEASURED_EVENT}'){part} AND COALESCE(v.payload -> 'verdict' -> 'checker' ->> 'kind', '') <> 'witness' "
+            f"AND v.created_at >= {submitted}) "
+            # witnesses: the yes is taken once the agreed number of them have passed it
+            f"AND (SELECT count(DISTINCT w.payload -> 'verdict' -> 'checker' ->> 'did') FROM {events} w WHERE {of('w', VERDICT_EVENT)} "
+            "AND w.payload -> 'verdict' -> 'checker' ->> 'kind' = 'witness' AND w.payload -> 'verdict' ->> 'outcome' = 'passed' "
+            f"AND w.created_at >= {submitted}) < COALESCE(CAST(a.payload -> 'agreement' -> 'params' ->> 'k' AS INTEGER), 2147483647))")
+    from ..core.quantum_mode import quantum_workloads_mode
+    if quantum_workloads_mode() == "on":
+        from . import quantum_acceptance as qa
+        waits.append(
+            f"EXISTS (SELECT 1 FROM {events} q WHERE {of('q', qa.AGREED_EVENT)} AND NOT EXISTS (SELECT 1 FROM {events} qv "
+            f"WHERE {of('qv', qa.VERDICT_EVENT)} AND qv.payload ->> 'acceptance_digest' = q.payload ->> 'acceptance_digest'))")
+    return " OR ".join(waits) if waits else "FALSE"

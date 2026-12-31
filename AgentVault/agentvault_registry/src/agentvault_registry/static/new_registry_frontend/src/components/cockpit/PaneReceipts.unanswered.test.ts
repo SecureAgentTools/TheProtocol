@@ -1,6 +1,6 @@
 /** V0689 89-LI: a question that lapsed unopened is not a "no" anybody said. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ receipts: vi.fn() }))
 vi.mock('@/services/api/liability', () => ({ liabilityApi: { receipts: h.receipts } }))
@@ -8,7 +8,6 @@ vi.mock('@/composables/useCockpitBus', () => ({ useCockpitBus: () => {} }))
 
 import PaneReceipts from './PaneReceipts.vue'
 
-enableAutoUnmount(afterEach)
 
 const row = (event_type: string, status: string, n: number) => ({
   evidence_id: `lev_${n}`, mandate_id: 'm-1', event_type, at: new Date().toISOString(), action_ref: `ref-${n}`, payload: {},

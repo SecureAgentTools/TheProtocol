@@ -121,7 +121,8 @@ SWEEPS = {"background_tasks/contract_reaper.py::_sweep_stuck_releasing", "backgr
           "background_tasks/contract_reaper.py::_sweep_owed_payouts", "services/funds_hold.py::_redrive_ruling_splits"}
 # the escrow's own rail and what else it pays (an order, a template, a bond, a workflow); anywhere else a payout is taken for a contract's
 PAYS_MORE = {"services/escrow.py", "services/escrow_end.py", "services/guild_escrow.py", "services/reputation_bond.py", "services/workflow_templates.py",
-             "services/held_payout.py", "routers/guild.py", "routers/contract_templates.py", "background_tasks/guild_order_reaper.py"}
+             "services/held_payout.py", "routers/guild.py", "routers/contract_templates.py", "background_tasks/guild_order_reaper.py",
+             "background_tasks/open_transfer_sweeper.py"}
 
 VALUE = "\x00"                             # stands where a value is put into a string
 TABLE = r'(?:ONLY )?(?:public\.)?"?(contracts|contract_milestones|contract_events)"?(?![\w.])'
@@ -139,8 +140,15 @@ EXEMPT = {
         "writes a new contract with its own escrow", "insert into contract_milestones, insert into contracts, 2 trail"),
     "routers/quantum_acceptance.py::_record": ("a contract takes its test as a draft or an open offer, and a verdict only with a test", "trail"),
     "services/acceptance.py::_record": ("a contract takes its test as a draft or an open offer, and a verdict only with a test", "trail"),
-    "services/physical_weights.py::release_gate": ("release_milestone runs it, behind its check", "trail"),
-    "services/contract_settlement.py::audit": ("writes the trail for its callers, which are read here", "insert into contract_events"),
+    "services/physical_weights.py::release_gate": ("_release_part runs it, behind its check", "trail"),
+    "services/asleep_moves.py::note": (
+        "writes the history line of the dates _contracts moved, whose own read passes mirrored contracts over", "trail"),
+    "services/contract_settlement.py::audit": ("writes the trail for its callers, which are read here", "trail"),
+    "services/contract_change.py::_over": (
+        "V0691 91-CH3: notes a signed change that does not hold; a mirrored contract has none (may_change refuses it)", "trail"),
+    "services/contract_change.py::finish_returned": (
+        "V0691 91-CH3: pays back what a signed change owes; a mirrored contract has none (may_change refuses it)", "_pay_legs"),
+    "services/contract_settlement.py::write_step": ("V0691 91-CH2: the step alone, for its callers, which are read here", "insert into contract_events"),
     # what the settlement's acts share: HELPERS below names who runs each one
     "services/contract_settlement.py::units_set_aside": ("ends an accept, whose callers are read here", "contracts.escrow_ref, trail"),
     "services/contract_settlement.py::accept_unconfirmed": ("notes an accept that did not end, whose callers are read here", "trail"),
@@ -152,11 +160,16 @@ EXEMPT = {
         "the legs of the three that pay, behind their check", "2 a leg"),
     "services/contract_settlement.py::_release_stopped": ("the end of a release that stopped, behind its check", "contract_milestones.status, trail"),
     "services/contract_settlement.py::_pay_end": ("the refund's and the split's payout, behind their check", "_pay_legs, contract_milestones.status, 2 trail"),
+    "services/contract_settlement.py::_pay_signed": ("V0691 91-CH2: the legs of a split both sides signed, behind resolve_split's check", "_pay_end"),
     "services/guild_contract_mirror.py::_ensure_contract": (
         "the contract is made from its order here",
         "delete from contracts, insert into contract_events, insert into contract_milestones, insert into contracts"),
     "services/guild_contract_mirror.py::sync_from_order": (
         "the contract follows its order here", "contract_milestones.a value.status, contracts.a value.status, insert into contract_events"),
+    "services/work_steps.py::_mirror": (
+        "the part that shows an order takes the order's round: its dates and its number, no state and no units", "contract_milestones.a value"),
+    "services/work_steps.py::_update": (
+        "the statement of a round's values, for an order's row or a part's: the three routes of a contract ask before they run it", "a table.a value"),
     "services/spend_doors.py::<module>": ("a table that names functions for the walk of 89-LH; it runs none of them", "drive_release, handed on"),
 }
 
@@ -165,14 +178,17 @@ HOME_OF = HOME + "::"
 HELPERS = {                                # a helper of the settlement that asks nothing itself, and every function that runs it
     "units_set_aside": {"routers/contracts_v2.py::accept_as", "routers/contracts.py::_do_accept", "background_tasks/contract_reaper.py::_end_accept"},
     "accept_unconfirmed": {"routers/contracts_v2.py::accept_as", "routers/contracts.py::_do_accept"},
-    "claim_release": {"routers/contracts_v2.py::release_milestone", "routers/contracts.py::approve_contract_completion",
-                      "services/contract_cross_root.py::pay_handed_in"},
+    "claim_release": {"routers/contracts_v2.py::_release_part", "routers/contracts.py::approve_contract_completion",
+                      "services/contract_cross_root.py::pay_handed_in", HOME_OF + "_go_on"},
     "claim_end": {"routers/contracts_v2.py::cancel_as", "routers/contracts_v2.py::admin_resolve_contract", "routers/contracts.py::mark_contract_failed",
+                  "services/contract_ways.py::split_claim",
                   HOME_OF + "settle_linked_contract_for_ruling", "services/contract_cross_root.py::cancel_whole",
                   "services/contract_cross_root.py::return_all"},
     "_release_stopped": {HOME_OF + "drive_release"},
-    "_pay_legs": {HOME_OF + "drive_release", HOME_OF + "_pay_end", "services/contract_cross_root.py::finish_return"},
-    "_pay_end": {HOME_OF + "refund_remainder", HOME_OF + "resolve_split"},
+    "_pay_legs": {HOME_OF + "drive_release", HOME_OF + "_pay_end", "services/contract_cross_root.py::finish_return",
+                  "services/contract_change.py::finish_returned"},
+    "_pay_end": {HOME_OF + "refund_remainder", HOME_OF + "resolve_split", HOME_OF + "_pay_signed"},
+    "_pay_signed": {HOME_OF + "resolve_split"},          # V0691 91-CH2: the legs of a split both sides signed
 }
 
 
@@ -252,7 +268,7 @@ def scan(source: str, rel: str) -> Dict[str, dict]:
             return ast.dump(call.args[place]) if place is not None and len(call.args) > place else None
         for n, way in nodes:
             if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[-1] == "contract_settlement":
-                acts += [Act(n.lineno, f"{a.name} by name", way) for a in n.names if a.name in {*SETTLES, "audit"}]
+                acts += [Act(n.lineno, f"{a.name} by name", way) for a in n.names if a.name in {*SETTLES, "audit", "write_step"}]
             if not isinstance(n, ast.Call):
                 continue
             name = _name(n.func)
@@ -262,7 +278,7 @@ def scan(source: str, rel: str) -> Dict[str, dict]:
                 acts.append(Act(n.lineno, name, way, row(n, SETTLES[name])))
             elif name in ASKS:
                 asks.append(Act(n.lineno, name, way, row(n, ASKS[name])))
-            elif name == "audit" and (receiver in spine or (rel == HOME and receiver is None)):
+            elif name in ("audit", "write_step") and (receiver in spine or (rel == HOME and receiver is None)):     # 91-CH2: its half
                 acts.append(Act(n.lineno, "trail", way))
             elif name in ("escrow_payout", "pay_legs") and a_contracts:
                 acts.append(Act(n.lineno, "a leg", way))
@@ -345,7 +361,7 @@ def test_the_reasons_of_the_exempt_hold():
         assert (taken and taken <= {"draft", "offered"}) or "escrow_ref IS NULL" in where, (name, where)
     runs = [f"{rel}:{n.lineno}" for rel, source in SOURCES.items() if "release_gate" in source
             for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call) and _name(n.func) == "release_gate"]
-    release = TREE["routers/contracts_v2.py::release_milestone"]
+    release = TREE["routers/contracts_v2.py::_release_part"]
     (only,) = runs
     assert only.startswith("routers/contracts_v2.py:") and min(q.line for q in release["asks"]) < int(only.split(":")[1]) <= release["span"][1]
 

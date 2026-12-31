@@ -3,7 +3,8 @@
        Drop-in panel for MyAgents.vue. Mirrors funding-section's collapsible
        header pattern so the visual rhythm of the page is preserved.
        Strategy doc §4 Build #2 — first frontend integration of f045 protocol. -->
-  <div class="pt-section">
+  <div ref="root" class="pt-section">
+    <ClaimSheet v-if="claimSheet" :service="claimSheet.service" :refusing="claimSheet.refusing" @close="claimSheet = null" @done="refresh" />
 
     <!-- Collapsible header — pattern matches funding-section -->
     <div class="pt-header" @click="expanded = !expanded">
@@ -216,7 +217,7 @@
 
               <span class="pt-row-target" :title="t.target_agent_did">{{ shortDid(t.target_agent_did) }}</span>
 
-              <span class="pt-pill" :class="pillClass(t)">{{ (t.status || '').toUpperCase() }}</span>
+              <span class="pt-pill" :class="pillClass(t)" data-testid="pt-state">{{ stateWord(t) }}</span>
 
               <span v-if="t.contract_id" class="pt-pill pt-pill--soft" :title="`Linked to contract #${t.contract_id}`">CONTRACT #{{ t.contract_id }}</span>
 
@@ -273,6 +274,11 @@
                   <span class="pt-meta-key">Status</span>
                   <span class="pt-meta-val">{{ t.status }}</span>
                 </div>
+                <div v-if="t.status?.toUpperCase() === 'CLAIMED' && t.collect_at" class="pt-meta-pair">
+                  <span class="pt-meta-key">{{ collectState('claimed') }}</span>
+                  <span class="pt-meta-val" data-testid="pt-collect-at">{{ tp('collect.sheet.leadOne', 'One payment of {sum} {unit}. It is paid on {date} if nobody answers.',
+                    { sum: formatAmount(t.amount), unit: localCurrency, date: formatAbs(t.collect_at) }) }}</span>
+                </div>
                 <div v-if="t.end_reason === 'payer_revoked'" class="pt-meta-pair">
                   <span class="pt-meta-key">{{ endedWords.key }}</span>
                   <span class="pt-meta-val">{{ endedWords.payerRevoked }}</span>
@@ -299,8 +305,12 @@
 
               <!-- Actions -->
               <div class="pt-detail-actions">
+                <template v-if="t.status?.toUpperCase() === 'CLAIMED'">
+                  <button type="button" class="pt-btn pt-btn--ghost" data-testid="pt-claim-refuse" @click="claimSheet = { service: t.target_agent_did, refusing: true }">{{ words.doNotPay }}</button>
+                  <button type="button" class="pt-btn pt-btn--ghost" data-testid="pt-claim-pay" @click="claimSheet = { service: t.target_agent_did, refusing: false }">{{ words.pay }}</button>
+                </template>
                 <button
-                  v-if="t.status?.toUpperCase() === 'AUTHORIZED'"
+                  v-else-if="t.status?.toUpperCase() === 'AUTHORIZED'"
                   class="pt-btn pt-btn--danger"
                   :disabled="releasingId === t.token_id"
                   @click="confirmRelease(t)"
@@ -387,7 +397,7 @@ import Icon from '@/components/Icon.vue'
  * Build #2 (2026-05-07) — first frontend surface for f045.
  * Strategy doc: STRATEGY_2026-05-07_FRONTEND_BUILD_ROADMAP.md §4 Build #2.
  */
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 dayjs.extend(relativeTime)
@@ -403,17 +413,24 @@ import { useUIStore } from '@/stores/ui'
 import { useRouter } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
 import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
+import ClaimSheet from '@/components/payments/ClaimSheet.vue'
+import { useCollectWords } from '@/composables/useCollectWords'
 
 const props = defineProps<{
   /** The selected agent's DID. Required to scope token list. */
   agentDid: string | null | undefined
   /** Whether the agent JWT is currently active for this agent. */
   hasAgentToken: boolean
+  /** 91-PD: counted up where the page was opened for the payments (a notice, the desk): the panel opens and is brought in view. */
+  openSignal?: number
 }>()
 
 const uiStore = useUIStore()
 const router = useRouter()
-const { t } = useI18n()
+const { t, tp } = useI18n()
+const { state: collectState } = useCollectWords()
+const words = computed(() => ({ pay: t('waiting.pay', 'Pay'), doNotPay: t('waiting.doNotPay', 'Do not pay') }))
+const claimSheet = ref<{ service: string; refusing: boolean } | null>(null)
 // (the token rows below are named `t` too, so their words are read here)
 const endedWords = computed(() => ({
   key: t('paymentEnd.key', 'Ended'),
@@ -431,6 +448,7 @@ const listUnread = computed(() => !!error.value && tokens.value.length === 0)
 const lastRefreshAt = ref<string>('')
 const autoRefresh = ref(true)
 const expandedId = ref<string | null>(null)
+const root = ref<HTMLElement | null>(null)
 
 const releaseModalOpen = ref(false)
 const releasingToken = ref<A2APaymentTokenItem | null>(null)
@@ -528,10 +546,20 @@ async function doSettle() {
   }
 }
 
+// 91-PD: the word of a state a collected payment can be in; the others are the registry's own codes
+function stateWord(tok: A2APaymentTokenItem): string {
+  const s = (tok.status || '').toUpperCase()
+  if (s === 'CLAIMED') return collectState('claimed')
+  if (s === 'RELEASED' && tok.refused_at) return collectState('refused')
+  if (s === 'EXPIRED' && tok.end_reason === 'not_paid') return collectState('unpaid')
+  return s
+}
+
 const FILTERS: { id: TokenStatusFilter; label: string; title: string }[] = [
   { id: null,           label: 'All',         title: 'All recent authorizations' },
   { id: 'AUTHORIZED',   label: 'Authorized',  title: 'Holds awaiting settlement' },
   { id: 'CONSUMED',     label: 'Consumed',    title: 'Verified — pending settle' },
+  { id: 'CLAIMED',      label: t('collect.panel.filter', 'Being collected'), title: t('collect.panel.filterTitle', 'Paid if nobody answers') },
   { id: 'SETTLED',      label: 'Settled',     title: 'Paid to the target' },
   { id: 'RELEASED',     label: 'Released',    title: 'Caller cancelled the hold' },
   { id: 'EXPIRED',      label: 'Expired',     title: 'TTL elapsed without settle' },
@@ -585,6 +613,13 @@ watch(
     }
   },
 )
+
+// 91-PD: the page was opened for the payments. After the watcher above, so that opening here reads the list too.
+watch(() => props.openSignal, (n) => {
+  if (!n) return
+  expanded.value = true
+  void nextTick(() => root.value?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }))
+}, { immediate: true })
 
 async function refresh() {
   if (!props.agentDid) return
@@ -727,7 +762,7 @@ function isExpiringSoon(t: A2APaymentTokenItem): boolean {
 function rowClass(t: A2APaymentTokenItem): string[] {
   const out: string[] = ['pt-row']
   const s = (t.status || '').toUpperCase()
-  if (s === 'AUTHORIZED') out.push('pt-row--auth')
+  if (s === 'AUTHORIZED' || s === 'CLAIMED') out.push('pt-row--auth')
   else if (s === 'SETTLED') out.push('pt-row--ok')
   else if (s === 'CONSUMED' || s === 'SETTLING') out.push('pt-row--in-flight')
   else if (s === 'RELEASED' || s === 'EXPIRED') out.push('pt-row--done')
@@ -738,7 +773,7 @@ function rowClass(t: A2APaymentTokenItem): string[] {
 
 function dotClass(t: A2APaymentTokenItem): string {
   const s = (t.status || '').toUpperCase()
-  if (s === 'AUTHORIZED') return 'pt-status-dot--amber'
+  if (s === 'AUTHORIZED' || s === 'CLAIMED') return 'pt-status-dot--amber'
   if (s === 'CONSUMED' || s === 'SETTLING') return 'pt-status-dot--cyan'
   if (s === 'SETTLED') return 'pt-status-dot--ok'
   if (s === 'FAILED') return 'pt-status-dot--err'
@@ -747,7 +782,7 @@ function dotClass(t: A2APaymentTokenItem): string {
 
 function pillClass(t: A2APaymentTokenItem): string {
   const s = (t.status || '').toUpperCase()
-  if (s === 'AUTHORIZED') return 'pt-pill--amber'
+  if (s === 'AUTHORIZED' || s === 'CLAIMED') return 'pt-pill--amber'
   if (s === 'CONSUMED' || s === 'SETTLING') return 'pt-pill--cyan'
   if (s === 'SETTLED') return 'pt-pill--ok'
   if (s === 'FAILED') return 'pt-pill--err'

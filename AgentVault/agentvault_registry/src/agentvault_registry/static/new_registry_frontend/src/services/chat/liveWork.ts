@@ -61,6 +61,12 @@ export const isLiveCard = (card: any): boolean => !!card && LIVE_TYPES.includes(
 const ACT_LABEL: Record<string, Phrase> = {
   choose: p('act.choose', 'Choose a bid'), hand_in: p('act.handIn', 'Hand it in'), check: p('act.check', 'Look at the work'),
   approve: p('act.approve', 'Say yes'), pay_out: p('act.payOut', 'Pay it out'), answer: p('act.answer', 'Answer the offer'),
+  answer_proposal: p('act.answerProposal', 'Answer the proposal'),
+}
+
+/** 91-CH2: a proposal that waits comes before what the status says; `acts` names the side that has to answer. */
+function proposalWaits(mine: boolean, who: string): Phrase {
+  return mine ? p('proposalMine', '**A proposal waits for your answer.**') : p('proposalOther', 'A proposal waits for {who} to answer.', { who })
 }
 
 /** How long past its date, in the words of the contracts pages. */
@@ -131,9 +137,15 @@ function orderView(d: any, r: LiveReader): LiveCardView {
       if (ended.to_worker != null && ended.to_poster != null) {
         sentence = p('order.decided', '{a} went to {worker}, {b} back to {poster}.', { a: f.num(ended.to_worker), worker, b: f.num(ended.to_poster), poster })
       }
+    } else if (ended.as === 'both') {
+      word = p('word.splitAgreed', 'Split agreed'); shape = 'full'; fourth = step('fourth', word, at, null, 1)
+      if (ended.to_worker != null && ended.to_poster != null) {
+        sentence = p('order.both', 'Both sides agreed on a split: {a} to {worker}, {b} back to {poster}.', { a: f.num(ended.to_worker), worker, b: f.num(ended.to_poster), poster })
+      }
     } else {
       shape = 'square'
       if (ended.as === 'cancelled') { word = p('word.cancelled', 'Cancelled'); sentence = p('order.cancelled', 'The {sum} go back to {poster}.', { sum, poster }) }
+      else if (ended.as === 'given_back') { word = p('word.givenBack', 'Given back'); sentence = p('order.givenBack', '{worker} gave the work back. The {sum} go back to {poster}.', { worker, sum, poster }) }
       else if (ended.as === 'expired') { word = p('word.expired', 'Expired'); sentence = p('order.expired', 'Nobody took it in time. The {sum} go back.', { sum }) }
       else { word = p('word.givenBack', 'Given back'); sentence = p('order.lapsed', 'No work came. The {sum} go back to {poster}.', { sum, poster }) }
       fourth = step('fourth', word, at, null, 1)
@@ -162,6 +174,11 @@ function orderView(d: any, r: LiveReader): LiveCardView {
   } else if (d.status === 'settling') {
     word = p('word.beingPaid', 'Being paid'); shape = 'three_quarters'
     sentence = p('beingPaid', 'The payment is on its way.')
+  } else if (d.status === 'submitted' && d.again && !againOver && d.again.by === 'payer') {
+    // 91-CH: the time that runs is the poster's round of changes, not a failed test
+    word = p('word.changesAsked', 'Changes asked'); shape = 'half'; tone = 'orange'
+    sentence = mine ? p('order.askedMine', '**{poster} asks for changes.** Hand it in again by {date} {time}, or say that it stays.', { poster, ...when(d.again.until) })
+      : p('order.askedOther', 'Changes are asked. {worker} has until {date} {time}.', { worker, ...when(d.again.until) })
   } else if (d.status === 'submitted' && d.again && !againOver) {
     word = p('word.testFailed', 'Test failed'); shape = 'half'; tone = 'orange'
     sentence = mine ? p('order.againMine', '**The test failed.** Hand it in again by {date} {time}.', when(d.again.until))
@@ -193,6 +210,7 @@ function orderView(d: any, r: LiveReader): LiveCardView {
         : p('order.chooseOther', '{poster} chooses a bid.', { poster })
     } else sentence = d.deadline ? p('order.openUntil', 'Open for bids until {date}.', { date: f.day(d.deadline) }) : p('order.open', 'Open for bids.')
   }
+  if (!ended && acts?.what === 'answer_proposal') sentence = proposalWaits(mine, acts.did === d.poster_did ? poster : worker)
   if (mine && tone === 'grey') tone = 'accent'
 
   const bids = num(d.bids)
@@ -238,11 +256,24 @@ function contractView(d: any, r: LiveReader): LiveCardView {
   if (ended) {
     if (ended.as === 'paid') { word = p('word.paid', 'Paid'); shape = 'full' }
     else if (ended.as === 'decided') { word = p('word.decided', 'Decided'); shape = 'full'; fourthLabel = word }
+    else if (ended.as === 'both') {
+      word = p('word.splitAgreed', 'Split agreed'); shape = 'full'; fourthLabel = word
+      if (ended.to_worker != null && ended.to_poster != null) {
+        sentence = p('contract.both', 'Both sides agreed on a split: {a} to {provider}, {b} back to {client}.', { a: f.num(ended.to_worker), provider, b: f.num(ended.to_poster), client })
+      }
+    }
     else {
       shape = 'square'
       if (ended.as === 'refused') { word = p('word.refused', 'Refused'); sentence = p('contract.refused', '{provider} refused it. Nothing was set aside.', { provider }) }
       else if (ended.as === 'withdrawn') { word = p('word.withdrawn', 'Withdrawn'); sentence = p('contract.withdrawn', '{client} withdrew it.', { client }) }
       else if (ended.as === 'expired') { word = p('word.expired', 'Expired'); sentence = p('contract.expired', 'Nobody answered in time. Nothing was set aside.') }
+      else if (ended.as === 'given_back') {
+        word = p('word.givenBack', 'Given back')
+        const a = ended.to_worker != null ? f.num(ended.to_worker) : '', b = ended.to_poster != null ? f.num(ended.to_poster) : ''
+        sentence = a && b ? p('contract.givenBackSplit', '{provider} gave the work back. {a} are paid, {b} go back to {client}.', { provider, a, b, client })
+          : b ? p('contract.givenBackSum', '{provider} gave the work back. {b} go back to {client}.', { provider, b, client })
+            : p('contract.givenBack', '{provider} gave the work back.', { provider })
+      }
       else {
         word = p('word.cancelled', 'Cancelled')
         if (ended.to_worker != null && ended.to_poster != null) {
@@ -278,6 +309,15 @@ function contractView(d: any, r: LiveReader): LiveCardView {
     sentence = !mine ? p('contract.checkOther', '{client} looks at part {k}.', { client, k: part.seq })
       : d.again_delivery ? p('contract.checkAgainMine', '**Part {k} is here again: {title}.** Look at it, then release or reject.', { k: part.seq, title: part.title })
         : p('contract.checkMine', '**Part {k} is here: {title}.** Look at it, then release or reject.', { k: part.seq, title: part.title })
+  } else if (acts?.what === 'hand_in' && part && d.again && d.again.by === 'payer') {
+    // 91-CH: the client's round of changes on that part
+    word = p('word.changesAsked', 'Changes asked'); shape = 'half'; tone = 'orange'
+    const at = { date: f.day(d.again.until), time: f.clock(d.again.until) }
+    sentence = mine
+      ? (many ? p('contract.askedMinePart', '**{client} asks for changes.** Hand part {k} in again by {date} {time}, or say that it stays.', { client, k: part.seq, ...at })
+        : p('contract.askedMine', '**{client} asks for changes.** Hand it in again by {date} {time}, or say that it stays.', { client, ...at }))
+      : (many ? p('contract.askedOtherPart', 'Changes are asked on part {k}. {provider} has until {date} {time}.', { provider, k: part.seq, ...at })
+        : p('contract.askedOther', 'Changes are asked. {provider} has until {date} {time}.', { provider, ...at }))
   } else if (acts?.what === 'hand_in' && part && d.again) {
     word = p('word.testFailed', 'Test failed'); shape = 'half'; tone = 'orange'
     const at = { date: f.day(d.again.until), time: f.clock(d.again.until) }
@@ -317,6 +357,7 @@ function contractView(d: any, r: LiveReader): LiveCardView {
     }
     else { word = p('word.inWork', 'In work'); shape = 'half' }
   }
+  if (!ended && acts?.what === 'answer_proposal') sentence = proposalWaits(mine, acts.did === d.client_did ? client : provider)
   if (mine && tone === 'grey') tone = 'accent'
 
   const count = (states: string[]) => parts.filter((x) => states.includes(x.status)).length

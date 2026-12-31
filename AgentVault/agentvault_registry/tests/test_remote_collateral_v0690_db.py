@@ -7,6 +7,7 @@ ledger is a double that remembers a deposit's key as the real one does: the same
 Two REAL Postgres databases it may wipe (ORGS_TEST_DB, ORGS_TEST_PEER_DB); skipped without them."""
 import asyncio
 import json
+import os
 import types
 from decimal import Decimal
 
@@ -15,9 +16,15 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import text
 
-from tests.test_declared_links_v0677_db import (ASIA_WORKER, EU_POSTER, SPIFFE, URL, _agent, homes)  # noqa: F401
-from agentvault_registry import models
-from agentvault_registry.background_tasks import guild_order_reaper as reaper
+# The skip stands here, before the harness is imported: the harness skips itself at import, and pytest would count that skip
+# under the harness's name, one more than ci.yml allows it.
+if not (os.environ.get("ORGS_TEST_DB") and os.environ.get("ORGS_TEST_PEER_DB")):
+    pytest.skip("needs two REAL Postgres databases it may wipe: set ORGS_TEST_DB and ORGS_TEST_PEER_DB. Skipped, never silently passed.",
+                allow_module_level=True)
+
+from tests.test_declared_links_v0677_db import (ASIA_WORKER, EU_POSTER, SPIFFE, URL, _agent, homes)  # noqa: F401,E402
+from agentvault_registry import models  # noqa: E402
+from agentvault_registry.background_tasks import guild_order_reaper as reaper  # noqa: E402
 
 OID = "gwo_collateral01"
 

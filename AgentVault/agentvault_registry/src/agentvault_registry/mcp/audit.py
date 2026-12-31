@@ -167,9 +167,6 @@ _TIER_1_TOOLS = {
     "theprotocol_getFederationHealthCheck",
     "theprotocol_getFederationNetworkStats",
     "theprotocol_listFederationRegistries",
-    "theprotocol_listFederationAgentCards",
-    "theprotocol_listFederationRegistryCards",
-    "theprotocol_getFederationPolicyCompliance",
     "theprotocol_getFederationRegistryHealthProfile",
     "theprotocol_getSpireJWKS",
     # Sprint 17 (Tier 1 — 8 new)
@@ -188,7 +185,6 @@ _TIER_1_TOOLS = {
     # Sprint 20 (Tier 1 — 5 new)
     "theprotocol_getPublicShowcaseCall",
     "theprotocol_authRecover2FA",
-    "theprotocol_listPublicOperatorApplications",
     "theprotocol_getAgentByDIDAlt",
     # Sprint 18 (Tier 1 — 21 new)
     "theprotocol_getAgentLocationsOperator",
@@ -216,7 +212,6 @@ _TIER_1_TOOLS = {
 _TIER_2_TOOLS = {
     "theprotocol_getMyBalance",
     "theprotocol_getTegDisputeDetail",  # §MCPTEST30 2026-10-01: GET /teg/disputes/{id} is agent-authed (a party check); as T3 every call was a 401
-    "theprotocol_resolveTegDispute",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates an agent)
     "theprotocol_getAgentReputation",  # §pass73.3.19: agent-authed endpoint (was mis-tiered T3)
     "theprotocol_deleteMyAgent",  # §pass73.3.19: agent self-delete — was mis-tiered T3
     "theprotocol_transferUnits",
@@ -225,6 +220,9 @@ _TIER_2_TOOLS = {
     "theprotocol_guildPostOrder",
     "theprotocol_guildBid",
     "theprotocol_guildAward",
+    "theprotocol_guildChangeBid",
+    "theprotocol_guildChangeOrder",
+    "theprotocol_guildQuestion",
     "theprotocol_guildSubmitWork",
     "theprotocol_guildVerify",
     # GÖDEL FORGE agent-triggered eval run (2026-07-19 batch-3)
@@ -237,6 +235,11 @@ _TIER_2_TOOLS = {
     "theprotocol_guildOrgAward",  # V0669 T9 (O5): the organization's agent door
     "theprotocol_guildOrgSetRoom",  # V0669 T9 (O5): the organization's agent door
     "theprotocol_guildOrgVerify",  # V0669 T9 (O5): the organization's agent door
+    "theprotocol_guildAskChanges",
+    "theprotocol_guildChangesStay",
+    "theprotocol_guildMoreTime",
+    "theprotocol_guildOrgAskChanges",
+    "theprotocol_guildOrgMoreTime",
     "theprotocol_guildOrgCancel",  # V0669 T9 (O5): the organization's agent door
     "theprotocol_guildOrgDisputePayout",  # V0669 T9 (O5): the organization's agent door
     "theprotocol_guildOrgEndHeldPayout",  # V0669 T9 (O5): the organization's agent door
@@ -276,6 +279,14 @@ _TIER_2_TOOLS = {
     "theprotocol_getAgentContracts",
     "theprotocol_getMyVoteOnProposal",
     "theprotocol_getMyPaymentAuthorizations",
+    "theprotocol_sayPaymentDelivered",   # V0691 91-PD
+    "theprotocol_getMyPaymentClaims",
+    "theprotocol_answerPaymentClaims",
+    "theprotocol_payAfterDispute",       # V0691 91-CP
+    "theprotocol_letDisputeGo",
+    "theprotocol_giveWorkBack",
+    "theprotocol_proposeWorkChange",
+    "theprotocol_answerWorkProposal",
     # Sprint 6 (Tier 2 — 2 new)
     "theprotocol_getMyAgentDisputes",
     "theprotocol_estimateMyLockPayouts",
@@ -305,7 +316,6 @@ _TIER_2_TOOLS = {
     "theprotocol_tegSystemTransfer",
     "theprotocol_logTegDispute",
     "theprotocol_withdrawTegDispute",
-    "theprotocol_crossTegBalanceSync",
     "theprotocol_applyReputationSignal",
     # Sprint 17 (Tier 2 — 8 new)
     "theprotocol_getMyMtlsStatus",
@@ -318,6 +328,9 @@ _TIER_2_TOOLS = {
     "theprotocol_createContract",
     "theprotocol_refuseContract",
     "theprotocol_rejectContractMilestone",
+    "theprotocol_askContractChanges",
+    "theprotocol_contractChangesStay",
+    "theprotocol_contractMoreTime",
     "theprotocol_cancelContract",
     "theprotocol_listContracts",
     "theprotocol_instantiateContractTemplate",
@@ -341,9 +354,7 @@ _TIER_2_TOOLS = {
     "theprotocol_tegUnlockDirect",
     "theprotocol_tegCrossRegistryTransferDirect",
     # Sprint 20 (Tier 2 — 3 new)
-    "theprotocol_submitOnboardRegister",
     "theprotocol_tegReputationSignal",
-    "theprotocol_federationSyncRequest",
 }
 _TIER_3_TOOLS = {
     "theprotocol_getOrgTreasury",           # V0690 90-MY
@@ -365,6 +376,7 @@ _TIER_3_TOOLS = {
     "theprotocol_getMyApiKeys",
     "theprotocol_createApiKey",
     "theprotocol_getMyOrganizations",
+    "theprotocol_getWhatWaits",             # 91-IN
     "theprotocol_getMyAgentBundles",
     # Sprint 3 Wave 4 (Tier 3)
     "theprotocol_submitSupportTicket",
@@ -458,7 +470,6 @@ _TIER_3_TOOLS = {
     "theprotocol_listFederationPeers",
     "theprotocol_getMyFederationRegistrations",
     "theprotocol_triggerFederationSync",
-    "theprotocol_getFederationSyncStatusDev",
     "theprotocol_rotateFederationLicenseSelf",
     "theprotocol_logoutSession",
     "theprotocol_getAuthProfile",
@@ -497,8 +508,6 @@ _TIER_3_TOOLS = {
     "theprotocol_updateFederationPeer",
     "theprotocol_deleteFederationPeerSelf",
     "theprotocol_createFederationPeer",
-    "theprotocol_federationSlashRequest",
-    "theprotocol_federationSlashConfirmation",
     # Sprint 15 (Tier 3 — 12 new)
     "theprotocol_setFlareCornerVariant",
     "theprotocol_setFlareOverlay",
@@ -931,6 +940,8 @@ _TIER_2_TOOLS.update({
     "theprotocol_getChatInbox",             # V0677 77-L4
     "theprotocol_getChatRoomRoles",         # V0678 77-L5
     "theprotocol_whatMayIDo",               # V0690 90-MY
+    "theprotocol_startLimitTest",           # V0691 91-GL
+    "theprotocol_actInLimitTest",           # V0691 91-GL
     "theprotocol_listChatPins",
     "theprotocol_searchChat",
     "theprotocol_getChatRoom",
@@ -1046,9 +1057,11 @@ _TIER_2_TOOLS.update({
     "theprotocol_requestChatApproval",
     "theprotocol_getChatApprovalStatus",
     "theprotocol_consumeChatApproval",      # V0651 (o): open one act with an approval
+    "theprotocol_changeChatApproval",       # 91-IN: the asker's own changes of a request or plan
 })
 _TIER_3_TOOLS.update({
     "theprotocol_decideChatApproval",
+    "theprotocol_decideChatPlan",           # 91-IN
     "theprotocol_listWaitingChatApprovals",  # V0652 (w): a decider's read across rooms
 })
 

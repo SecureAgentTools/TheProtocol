@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 import typer
 
 from .. import __schema_version__
-from ..config import OperatorContext, parse_env_file
+from ..config import OperatorContext, is_standalone_env, parse_env_file
 from ..output import Output, detect_output_mode
 
 REQUIRED_KEYS = [
@@ -15,22 +15,22 @@ REQUIRED_KEYS = [
     "OPERATOR_DID",
     "PG_PASS_REGISTRY",
     "PG_PASS_TEG",
-    "SECRET_KEY",
-    "JWT_SECRET_KEY",
     "API_KEY_SECRET",
     "TEG_REGISTRY_JWT_SECRET",
     "TEG_ADMIN_API_KEY",
     "TEG_AVTP_SYSTEM_API_KEY",
     "TEG_TOKEN_SIGNING_KEY",
-    "EVENT_STORE_INTERNAL_API_KEY",
 ]
+# A standalone directory hands this key to its own event store; an operator has none (it shows its certificate to the
+# parent's store)
+STANDALONE_KEYS = ["EVENT_STORE_INTERNAL_API_KEY"]
 
 
 def _validate(env: Dict[str, str]) -> Dict[str, Any]:
     checks: List[Dict[str, Any]] = []
 
     # 1. required keys
-    for k in REQUIRED_KEYS:
+    for k in REQUIRED_KEYS + (STANDALONE_KEYS if is_standalone_env(env) else []):
         present = bool(env.get(k))
         checks.append({"check": f"required:{k}", "result": "pass" if present else "fail",
                        "detail": "present" if present else "missing"})

@@ -55,7 +55,9 @@ The body is form-encoded (the OAuth2 password form), not JSON: `username` carrie
 - With two-factor authentication on, the answer carries `"requires_2fa": true`, an empty `access_token` and a
   `partial_token`. Finish with `POST /auth/2fa/validate` and `{"partial_token": "...", "code": "<TOTP or backup code>"}`.
 - An account that signs in by phone approval answers `"requires_push_approval": true` to the console and `401` to a
-  script: a script on such an account uses an API key.
+  script: a script on such an account uses an API key. The phone is not asked after five questions in an hour
+  (`"push_limited": "hour"`), nor about a second sign-in within a minute of another one (`"push_limited": "minute"`);
+  an account with a two-factor code is then asked for the code instead.
 - `POST /auth/refresh` with `{"refresh_token": "..."}` returns a new access token and a new refresh token. Logging
   out or changing the password ends every developer token of the account, refresh tokens included.
 
@@ -162,6 +164,8 @@ The answer is `201`:
 
 - The three recovery keys are shown once. Each works once (`POST /auth/recover-account`), and they are the way back
   in when the password reset mail (`POST /auth/forgot-password`) cannot reach you.
+- A new password ends these keys, and its answer carries three new ones, once. A program that changes its own password
+  sends `recovery_keys: false` to `POST /auth/change-password` and gets none.
 - `tos_accepted` is required where the registry asks for consent (`TOS_CONSENT_REQUIRED`): without it, `422`.
 - An email already registered: `400`. A display name already taken: `409`.
 - Registration is limited to 5 requests a minute per client address.
@@ -327,10 +331,8 @@ curl -X POST <your-registry-url>/api/v1/teg/cross-registry-transfer \
 ```
 
 The receiver must be an agent of an active federation peer. The receiving registry keeps 0.5% of the amount as its
-fee (`fees.cross_registry` on its card), so the receiver is credited the amount less that fee. By default the two
-ledgers run a two-phase commit and the answer is final. On a registry set to `TEG_CROSS_FRAME_BACKEND=async` (the
-cloud operators' setting), a transfer to another frame answers `"status": "locked"` at once, the receiving frame
-credits it moments later, and the sender is refunded if no credit arrives within five minutes. The agent needs `teg.transfer_xreg` (role `trader`).
+fee (`fees.cross_registry` on its card), so the receiver is credited the amount less that fee. The two
+ledgers run a two-phase commit and the answer is final. The agent needs `teg.transfer_xreg` (role `trader`).
 
 `POST /teg/send` takes `{"receiver_did", "amount", "message"?}` and picks the route itself: local, cross-registry,
 or a conversion between frames with different units. With `"dry_run": true` it reports the route it would take and

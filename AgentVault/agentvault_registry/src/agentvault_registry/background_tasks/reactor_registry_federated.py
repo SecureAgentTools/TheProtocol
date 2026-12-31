@@ -91,9 +91,8 @@ async def _fetch_peer_policy_hash(peer_url: str) -> Tuple[Optional[str], Optiona
     if url.startswith("https://"):
         ssl_ctx = _build_mtls_ssl_context()
     else:
-        # Internal HTTP — use Mode 2 federation auth headers (mirrors
-        # compliance_poller's pattern: shared secret from env + this
-        # registry's SPIFFE ID from svid_client).
+        # Internal HTTP: no certificate to present, and the internal secret goes to no peer
+        # (V0691 90-SM: peer_headers gives nothing for SECRET).
         if os.getenv("FEDERATION_INTERNAL_SECRET", ""):
             try:
                 from agentvault_registry.identity.svid_client import svid_client

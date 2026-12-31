@@ -202,6 +202,15 @@ class AdminTokenIssuanceResponse(BaseModel):
         }
 
 
+class ArrivalInfo(BaseModel):
+    """V0691 91-AR: what the record of a payment from another registry holds, as the ledger has it. The account of the row stays
+    its own sender: a payer named here never stands in sender_agent_id, which the registry reads as the proof of a payment."""
+    payer: Optional[str] = None
+    source_identity: Optional[str] = None
+    source_teg_id: Optional[str] = None
+    note: Optional[str] = None
+
+
 class TransactionInfo(BaseModel):
     """Transaction information model"""
     transaction_id: str
@@ -215,6 +224,7 @@ class TransactionInfo(BaseModel):
     error_message: Optional[str] = None
     attached_message: Optional[str] = None
     reputation_signal_applied: Optional[bool] = False
+    arrival: Optional[ArrivalInfo] = None      # only on a payment from another registry that has its record
     
     class Config:
         json_encoders = {

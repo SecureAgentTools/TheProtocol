@@ -93,13 +93,13 @@ test('contract_propose_accept_deliver_pay', async ({ page, context, steps, api, 
     await expect(milestone(page)).toHaveText(/^Handed in/, { timeout: 30_000 })
     // a reject says what it does before anything is sent, and a person can step back from it
     await page.locator('[data-testid="cn-reject"]').click()
-    await expect(page.locator('[data-testid="cn-ask"]'), 'a reject opens a dispute').toContainText(/dispute/i)
+    await expect(page.locator('form[data-testid="cn-ask"]'), 'a reject opens a dispute').toContainText(/dispute/i)
     await expect(page.locator('[data-testid="cn-confirm"]'), 'no reason, no reject').toBeDisabled()
     await page.locator('[data-testid="cn-back"]').click()
-    await expect(page.locator('[data-testid="cn-ask"]')).toHaveCount(0)
+    await expect(page.locator('form[data-testid="cn-ask"]')).toHaveCount(0)
     // release asks first: it moves money
     await page.locator('[data-testid="cn-release"]').click()
-    await expect(page.locator('[data-testid="cn-ask"]'), 'the question names the amount').toContainText(`${AMOUNT} `)
+    await expect(page.locator('form[data-testid="cn-ask"]'), 'the question names the amount').toContainText(`${AMOUNT} `)
     await stillFrame(page)
     await a11y(page, 'contract-release')
     await page.locator('[data-testid="cn-confirm"]').click()

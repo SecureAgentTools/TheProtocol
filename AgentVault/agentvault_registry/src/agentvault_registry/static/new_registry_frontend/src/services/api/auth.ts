@@ -242,18 +242,12 @@ export const authApi = {
     return data && typeof data === 'object' ? (data as { message?: string }) : {}
   },
 
-  async resetPassword(token: string, password: string): Promise<void> {
-    await apiClient.post('/auth/reset-password', {
+  async resetPassword(token: string, password: string): Promise<string[]> {
+    const { data } = await apiClient.post('/auth/reset-password', {
       token,
       new_password: password
     })
-  },
-
-  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
-    await apiClient.post('/auth/change-password', {
-      current_password: currentPassword,
-      new_password: newPassword
-    })
+    return data?.recovery_keys || []
   },
 
   async enableTwoFactor(): Promise<TwoFactorSetup> {

@@ -394,6 +394,8 @@ async def set_new_password_after_recovery(
         db.add(developer)
         await db.commit()
         logger.info(f"Successfully set new password and invalidated recovery key for developer {developer_id}.")
+        from agentvault_registry.routers.push_login import forget_pushes        # 90-SM
+        await forget_pushes(developer_id)
         return {"message": "Password updated successfully."}
     except Exception as e:
         await db.rollback()

@@ -166,8 +166,9 @@ async def test_the_callers_role_is_read_from_its_verified_peer_row():
     plain = _licence("frame")
     assert await oi.caller_is_regulator(_PeerDB([_peer(reg)]), "sandbox-r.theprotocol.cloud") is True
     assert await oi.caller_is_regulator(_PeerDB([_peer(plain)]), "sandbox-r.theprotocol.cloud") is False
-    assert await oi.caller_is_regulator(_PeerDB([_peer(reg, state="revoked")]), "sandbox-r.theprotocol.cloud") is False, \
-        "a licence this registry has not verified is not a role"
+    for state in ("genesis", "unverified", "expired", "revoked", "suspended", "invalid"):      # V0691 90-SM C13: the limit holds in each
+        assert await oi.caller_is_regulator(_PeerDB([_peer(reg, state=state)]), "sandbox-r.theprotocol.cloud") is True, state
+        assert await oi.caller_is_regulator(_PeerDB([_peer(plain, state=state)]), "sandbox-r.theprotocol.cloud") is False, state
     assert await oi.caller_is_regulator(_PeerDB([_peer(reg, hash_="0" * 64)]), "sandbox-r.theprotocol.cloud") is False, \
         "the card's certificate must be the one the verdict is about"
     assert await oi.caller_is_regulator(_PeerDB([_peer(_licence("operator", {"regulator": {}}))]), "sandbox-r.theprotocol.cloud") is False

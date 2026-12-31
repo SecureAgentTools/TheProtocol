@@ -24,8 +24,17 @@ from fastapi import HTTPException
 
 from agentvault_registry.routers import teg_integration as ti
 from agentvault_registry.services import payout_outcome as po
+from tests.peer_address_stub import address_is_shown
 from tests.test_funds_hold_xreg_held_v0683 import HELD
 from tests.test_payout_outcome import _TegClient, _booth, _leg, _nobody_in_quarantine, no_wait  # noqa: F401
+from tests._doubles import no_open_transfers
+
+
+@pytest.fixture(autouse=True)
+def _no_list_of_sends(monkeypatch):
+    """91-SI: an exchange writes its row before its first leg. This rig has no database behind that list; the list and what ends a row are
+    proven on a real one in tests/test_exchange_row_91si_db.py."""
+    no_open_transfers(monkeypatch)
 
 
 # ------------------------------------------------------------------------------------------------ the booth
@@ -139,6 +148,7 @@ def _origin(monkeypatch, cross_teg):
     monkeypatch.setattr(ti, "_fx_route_delegate", _delegate)
     monkeypatch.setattr(ti, "get_teg_token_for_agent", _token)
     monkeypatch.setattr(ti, "_resolve_target_teg_url", _url)
+    address_is_shown(monkeypatch, ti)
     monkeypatch.setattr(ti, "_emit_cross_registry_events", _none)
     monkeypatch.setattr(ti, "_emit_fx_route_event", lambda *a, **k: None)
     client = _TegClient({"add-partner": [200], "transfer": list(cross_teg)})

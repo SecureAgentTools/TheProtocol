@@ -105,9 +105,10 @@ class FeeCollectorAdminService {
     }
   }
 
-  async distribute(req: FeeDistributeRequest): Promise<FeeDistributeResponse> {
+  /** `key`: one per opened form (idempotencyKey.ts), sent with every press of it (V0691 90-SM). */
+  async distribute(req: FeeDistributeRequest, key: string): Promise<FeeDistributeResponse> {
     try {
-      const resp = await apiClient.post(`${this.base}/distribute`, req)
+      const resp = await apiClient.post(`${this.base}/distribute`, req, { headers: { 'Idempotency-Key': key } })
       return resp.data
     } catch (err) {
       console.error('Failed to distribute from fee_collector:', err)

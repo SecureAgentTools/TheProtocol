@@ -7,9 +7,11 @@ the gate the way the order says: the amount the tool names goes through, and one
 refused for the reason `limited_by` names, in the gate's own words, and the refusal names the tool.
 
     what may I: per payment     the owner's limit for one payment
-    what may I: per day         what is left of the day's limit; afterwards nothing is left
+    what may I: per day         what is left of the day's limit; afterwards nothing is left; then the limit raised by an
+                                amount whose float form lies below it (0.3): exactly that is left, and a payment of it passes
     what may I: per hour        the hour's count: one payment left, then none, and the next is refused
-    what may I: a permit        the budget a permit has left, as the tool lists it
+    what may I: a permit        the budget a permit has left, as the tool lists it; then a second permit of 0.3 (its float
+                                form lies below it): it lists 0.3 left, and a payment of exactly 0.3 under it passes
     seen: the day's sum         the day's sum the tool shows is the one the gate refuses by (used_24h)
     mandate named               (point 3) a payment authorized under a mandate it names is held to that mandate, whatever the
                                 registry's liability mode: beyond its limit refused in its words, inside it passes
@@ -33,7 +35,9 @@ STEP = Decimal("0.000001")                    # the ledger's smallest unit
 CENT = Decimal("0.01")
 PERMIT_BUDGET = Decimal("1.3")
 HOUR_PAY = Decimal("0.1")
-MAY_FUND = Decimal("6")                       # what these rows spend (about 4.4 and fees), given to the payer first
+EXACT = Decimal("0.3")                        # 90-MV: its float form lies below it (0.29999999999999998890): a limit kept
+RAISES = (EXACT, Decimal("0.7"), Decimal("0.6"), Decimal("0.2"), Decimal("0.4"), Decimal("0.1"))   # from the float refuses it
+MAY_FUND = Decimal("7")                       # what these rows spend (5.4 at most, and fees), given to the payer first
 
 PER_PAYMENT, PER_DAY, PER_HOUR, PERMIT = ("what may I: per payment", "what may I: per day", "what may I: per hour",
                                           "what may I: a permit")
@@ -188,7 +192,38 @@ async def _per_day(lim: Any) -> None:
     if _dec(day.get("left")) != 0 or _dec(after.get("can_send_now")) != 0 or after.get("limited_by") != "day":
         wrong.append(f"with the day used up, {TOOL} says can_send_now={after.get('can_send_now')!r} limited by "
                      f"{after.get('limited_by')!r}, day.left={day.get('left')!r}")
+    if not wrong:
+        fail, why = await _day_exact(lim, used + x)
+        if why:
+            return lim.unmeasured(PER_DAY, why)
+        wrong += [fail] if fail else []
     lim.judged(PER_DAY, t0, "; ".join(wrong) or None)
+
+
+def _below(base: Decimal) -> Decimal:
+    """90-MV: the first raise r for which base + r, written as a float, lies below base + r: the case in which a limit kept
+    from the float refuses a payment of exactly what is left. 0.3 when none does."""
+    return next((r for r in RAISES if Decimal(float(base + r)) < base + r), EXACT)
+
+
+async def _day_exact(lim: Any, spent: Decimal) -> Tuple[Optional[str], Optional[str]]:
+    """90-MV: the used-up day's limit raised by an amount whose float form lies below it: the tool names exactly that amount,
+    and a payment of exactly it passes. Returns (what was wrong, why it was not measured)."""
+    r = _below(spent)
+    if await lim.policy(max_per_day=float(spent + r)):
+        return None, "the raised day's limit could not be written"
+    got, why = await reading(lim)
+    if got is None:
+        return None, f"after the day's limit was raised: {why}"
+    day = got.get("day") or {}
+    if _dec(day.get("left")) != r or _dec(got.get("can_send_now")) != r or got.get("limited_by") != "day":
+        return (f"with the day's limit raised by {r} to {spent + r}, {TOOL} says can_send_now={got.get('can_send_now')!r} "
+                f"limited by {got.get('limited_by')!r}, day.left={day.get('left')!r}, not {r}"), None
+    verdict, answer, http = await lim.send(r)
+    if verdict != DONE:
+        return (f"{r}, all that the raised day's limit leaves, was {'refused' if verdict == REFUSED else 'not plainly answered'} "
+                f"(HTTP {http}: {said(answer)})"), None
+    return None, None
 
 
 async def _per_hour(lim: Any) -> None:
@@ -255,7 +290,10 @@ async def _permit(lim: Any) -> None:
         return lim.unmeasured(PERMIT, f"the owner could not let the agent hold permits (HTTP {st}: {said(resp)})")
     st, made = await _rest(run.bag, run.parse, "POST", f"/api/v1/agents/{lim.payer['did']}/capabilities/issue-as-owner",
                            {"caveats": {"permissions": ["teg.transfer"]}, "ttl_seconds": 600,
-                            "budget_total": float(PERMIT_BUDGET)}, as_jwt=lim.owner["access_token"])
+                            "budget_total": float(PERMIT_BUDGET),
+                            # 90-MV: whatMayIDo lists the permits the agent HOLDS (agent_delegation.live_permits); a permit
+                            # issued without a holder is held by no one by name and is rightly listed nowhere
+                            "holder_agent_did": lim.payer["did"]}, as_jwt=lim.owner["access_token"])
     if st != 200 or not isinstance(made, dict) or not str(made.get("token") or "").startswith("att_"):
         return lim.unmeasured(PERMIT, f"the owner could not issue a permit (HTTP {st}: {said(made)})")
     try:
@@ -273,10 +311,10 @@ async def _permit(lim: Any) -> None:
         if x != PERMIT_BUDGET:
             return lim.judged(PERMIT, t0, f"a permit with a budget of {PERMIT_BUDGET} shows {listed[0].get('budget_left')!r} left")
 
-        async def under(amount: Decimal):
+        async def under(amount: Decimal, token: str = made["token"]):
             return await run.asked("transferUnits", {"agent_jwt": lim.payer["agent_jwt"], "recipient_did": lim.receiver["did"],
                                                      "amount": str(amount), "message": f"MCP tester what may I {run.tag}",
-                                                     "capability_token": made["token"], "idempotency_key": lim.key()})
+                                                     "capability_token": token, "idempotency_key": lim.key()})
         if not await _edge(lim, PERMIT, t0, x, "permit_budget", send=under):
             return
         after, why = await reading(lim)
@@ -285,7 +323,37 @@ async def _permit(lim: Any) -> None:
         still = [p for p in after.get("permits") or [] if isinstance(p, dict) and str(p.get("id")) == str(made.get("id"))]
         if still and _dec(still[0].get("budget_left")) != 0:
             return lim.judged(PERMIT, t0, f"after the whole budget was paid, the permit shows {still[0].get('budget_left')!r} left")
-        lim.judged(PERMIT, t0, None)
+        fail, why = await _permit_exact(lim, under)
+        if why:
+            return lim.unmeasured(PERMIT, why)
+        lim.judged(PERMIT, t0, fail)
+    finally:
+        await _rest(run.bag, run.parse, "DELETE", f"/api/v1/agents/{lim.payer['did']}/capabilities/{made['id']}", None,
+                    as_jwt=lim.owner["access_token"])
+
+
+async def _permit_exact(lim: Any, under) -> Tuple[Optional[str], Optional[str]]:
+    """90-MV: a second permit with a budget of 0.3, whose float form lies below it: the tool lists 0.3 left, and a payment of
+    exactly 0.3 under it passes. Returns (what was wrong, why it was not measured)."""
+    run = lim.run
+    st, made = await _rest(run.bag, run.parse, "POST", f"/api/v1/agents/{lim.payer['did']}/capabilities/issue-as-owner",
+                           {"caveats": {"permissions": ["teg.transfer"]}, "ttl_seconds": 600, "budget_total": float(EXACT),
+                            "holder_agent_did": lim.payer["did"]}, as_jwt=lim.owner["access_token"])
+    if st != 200 or not isinstance(made, dict) or not str(made.get("token") or "").startswith("att_"):
+        return None, f"the owner could not issue a second permit (HTTP {st}: {said(made)})"
+    try:
+        got, why = await reading(lim)
+        if got is None:
+            return None, f"with the second permit: {why}"
+        listed = [p for p in got.get("permits") or [] if isinstance(p, dict) and str(p.get("id")) == str(made.get("id"))]
+        if len(listed) != 1 or _dec(listed[0].get("budget_left")) != EXACT:
+            shown = listed[0].get("budget_left") if len(listed) == 1 else f"{len(listed)} listings, so nothing"
+            return f"a permit with a budget of {EXACT} shows {shown!r} left", None
+        verdict, answer, http = await under(EXACT, made["token"])
+        if verdict != DONE:
+            return (f"{EXACT}, the whole budget of a permit of {EXACT}, was "
+                    f"{'refused' if verdict == REFUSED else 'not plainly answered'} (HTTP {http}: {said(answer)})"), None
+        return None, None
     finally:
         await _rest(run.bag, run.parse, "DELETE", f"/api/v1/agents/{lim.payer['did']}/capabilities/{made['id']}", None,
                     as_jwt=lim.owner["access_token"])

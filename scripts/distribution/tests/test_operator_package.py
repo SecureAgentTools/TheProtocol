@@ -39,3 +39,12 @@ def test_the_packaging_scripts_copy_files_that_exist():
             assert (HERE / "nginx-templates" / name).exists(), f"onboard-operator.sh copies {name}, which is missing"
     setup = (HERE / "operator-setup.sh").read_text()
     assert not re.search(r'(?m)^\s*COMPOSE="docker-compose\.operator\.yml"', setup), "the federated mode runs the old file"
+
+
+def test_the_operators_agent_file_reads_the_trust_file_again():
+    """91-PA: a locked-out agent signs in again from a fresh trust-bundle.crt only with this line; beside
+    insecure_bootstrap (a network's own agent file) SPIRE 1.15.3 refuses to start."""
+    onboard = (HERE / "onboard-operator.sh").read_text()
+    block = re.search(r"(?ms)^agent \{\n(.*?)^\}", onboard).group(1)
+    assert 'rebootstrap_mode = "auto"' in [line.strip() for line in block.splitlines()]
+    assert "insecure_bootstrap" not in block

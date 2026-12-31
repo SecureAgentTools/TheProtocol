@@ -2,7 +2,7 @@
  * V0687 87-TG: the order page when the worker is on another network. Every answer is the registry's own, recorded (otherNetwork.fixture.ts).
  */
 import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest'
-import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ guild: {} as Record<string, any> }))
 vi.mock('vue-router', async () => {
@@ -24,7 +24,6 @@ vi.mock('@/services/api/guild', () => ({
 
 import GuildOrderPage from './GuildOrderPage.vue'
 
-enableAutoUnmount(afterEach)   // an answer that comes after its test finds no page to draw
 import { ACCEPT_REFUSED, DISPUTE_PAID, DISPUTE_RETURNED, OPEN, PAID, RETURNED, SUBMITTED, WAITS } from '@/services/guild/otherNetwork.fixture'
 
 const THERE = 'on another network (partner.example.net)'

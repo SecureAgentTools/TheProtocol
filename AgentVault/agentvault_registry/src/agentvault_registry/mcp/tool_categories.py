@@ -114,8 +114,10 @@ PUBLIC_OVERLAY_BUCKETS: Dict[str, Tuple[str, FrozenSet[str]]] = {
             # approval requests (a room's, those waiting on you, one's status and its decision)
             "markChatRead", "getChatUnreadCount", "getChatAttachment", "listChatApprovals",
             "getChatInbox",   # V0677 77-L4: what waits on me in one read
+            "getWhatWaits",   # 91-IN: everything that waits for a person, in one read
             "getChatRoomRoles",   # V0678 77-L5: a room's roles and whom each reaches
             "listWaitingChatApprovals", "getChatApprovalStatus", "decideChatApproval",
+            "changeChatApproval", "decideChatPlan",   # 91-IN: the asker's own changes, and a plan's later decisions
             # V0652 (aa): a progress card kept current in place, and a card's history
             "postChatProgress", "updateChatProgress", "getChatCardHistory",
             # V0652 (ac): the room's status board
@@ -194,13 +196,18 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "requestChatApproval": "chat",
     "getChatApprovalStatus": "chat",
     "consumeChatApproval": "chat",     # V0651 (o)
+    "changeChatApproval": "chat",      # 91-IN
+    "decideChatPlan": "chat",          # 91-IN
     "decideChatApproval": "chat",
     # V0652 (w) (2026-10-31) — OurChat for a phone client
     "markChatRead": "chat",
     "getChatUnreadCount": "chat",
     "getChatInbox": "chat",   # V0677 77-L4
+    "getWhatWaits": "notifications-support",   # 91-IN
     "getChatRoomRoles": "chat",   # V0678 77-L5
     "whatMayIDo": "wallet",       # V0690 90-MY
+    "startLimitTest": "wallet",   # V0691 91-GL
+    "actInLimitTest": "wallet",   # V0691 91-GL
     "listChatPins": "chat",
     "searchChat": "chat",
     "getChatRoom": "chat",
@@ -260,7 +267,6 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "createVersion": "cicd-bundles",
     "createWebhook": "webhooks",
     "crossRegistryContractProxy": "contracts",
-    "crossTegBalanceSync": "wallet",
     "customizeFlare": "flares-achievements",
     "declareAgoraDistribution": "exchange",
     "deleteBundle": "cicd-bundles",
@@ -290,9 +296,6 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "exportAgentDev": "agents",
     "exportTegTransactions": "wallet",
     "federationProposeRaise": "governance",
-    "federationSlashConfirmation": "governance",
-    "federationSlashRequest": "governance",
-    "federationSyncRequest": "operators-frames",
     "federationVetoProposal": "governance",
     "federationVoteProposal": "governance",
     "finalizeFrameInvitation": "operators-frames",
@@ -370,9 +373,7 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "getFederationInfo": "operators-frames",
     "getFederationNetworkStats": "operators-frames",
     "getFederationPeerByID": "operators-frames",
-    "getFederationPolicyCompliance": "operators-frames",
     "getFederationRegistryHealthProfile": "operators-frames",
-    "getFederationSyncStatusDev": "operators-frames",
     "getFeeCurrentRate": "wallet",
     "getFiatProviders": "fiat",
     "getFiatPurchaseSession": "fiat",
@@ -384,6 +385,14 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "getMcpStdioBridgeJs": "discovery",
     "getMy2FAStatus": "account-security",
     "getMyPaymentAuthorizations": "payments-a2a",
+    "sayPaymentDelivered": "payments-a2a",
+    "getMyPaymentClaims": "payments-a2a",
+    "answerPaymentClaims": "payments-a2a",
+    "payAfterDispute": "contracts",
+    "letDisputeGo": "contracts",
+    "giveWorkBack": "contracts",
+    "proposeWorkChange": "contracts",
+    "answerWorkProposal": "contracts",
     "getMyAchievements": "flares-achievements",
     "getMyAgentBalance": "wallet",
     "getMyAgentBundles": "cicd-bundles",
@@ -493,6 +502,9 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "getWellKnownRegistryCard": "discovery",
     "guildAward": "guild",
     "guildBid": "guild",
+    "guildChangeBid": "guild",
+    "guildChangeOrder": "guild",
+    "guildQuestion": "guild",
     "guildCancelOrder": "guild",
     "guildCrossRegistryBid": "guild",
     "guildGetOrder": "guild",
@@ -509,6 +521,11 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "guildOrgCancel": "guild",
     "guildOrgDisputePayout": "guild",
     "guildOrgEndHeldPayout": "guild",
+    "guildAskChanges": "guild",
+    "guildChangesStay": "guild",
+    "guildMoreTime": "guild",
+    "guildOrgAskChanges": "guild",
+    "guildOrgMoreTime": "guild",
     "guildSubmitWork": "guild",
     "guildVerify": "guild",
     # V0677 77-A7: agreed tests on Guild orders and contract milestones (mcp/tools_acceptance.py), beside the Guild loop they gate
@@ -522,16 +539,13 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "listAgentTemplates": "agents",
     "listDeveloperApikeysMe": "account-security",
     "listDeveloperWebhooks": "webhooks",
-    "listFederationAgentCards": "operators-frames",
     "listFederationPeers": "operators-frames",
     "listFederationRegistries": "operators-frames",
-    "listFederationRegistryCards": "operators-frames",
     "listMyAttestationSchedules": "zkp-attestations",
     "listMyAttestations": "zkp-attestations",
     "listOrganizationAgents": "organizations",
     "listOrganizationMembers": "organizations",
     "listOrganizationTeams": "organizations",
-    "listPublicOperatorApplications": "operators-frames",
     "listTegPolicies": "wallet",
     "logEnhancedDispute": "disputes",
     "logTegDispute": "disputes",
@@ -569,7 +583,6 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "requestSelfRevocation": "identity-keys",
     "resetAgentCredentialsOnboard": "agents",
     "signOutAgentEverywhere": "agents",
-    "resolveTegDispute": "disputes",
     "restoreBundle": "cicd-bundles",
     "restoreFromUpload": "agents",
     "reverifyAttestation": "zkp-attestations",
@@ -593,7 +606,6 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "submitDispute": "disputes",
     "submitDisputeEvidence": "disputes",
     "submitFundingRequest": "wallet",
-    "submitOnboardRegister": "agents",
     "submitSupportTicket": "notifications-support",
     "submitTegAttestation": "zkp-attestations",
     "tallyProposal": "governance",
@@ -675,6 +687,9 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "createContract": "contracts",
     "refuseContract": "contracts",
     "rejectContractMilestone": "contracts",
+    "askContractChanges": "contracts",
+    "contractChangesStay": "contracts",
+    "contractMoreTime": "contracts",
     "cancelContract": "contracts",
     "listContracts": "contracts",
     "getForgeStatus": "cicd-bundles",
@@ -722,11 +737,9 @@ ADMIN_TOOL_CATEGORIES: Dict[str, str] = {
     "approvePendingEnforcement": "enforcement-security",
     "backfillPullTokens": "treasury-economy",
     "blacklistRegistry": "enforcement-security",
-    "blockFederationAgent": "enforcement-security",
     "bulkRefreshAgentCards": "fleet-ops",
     "bulkReinstateAgents": "fleet-ops",
     "bulkSuspendAgents": "fleet-ops",
-    "cloudOperatorSelfRestart": "federation-admin",
     "completeAdmission": "federation-admin",
     "composeBroadcast": "broadcast",
     "compositeHealthCheck": "core",
@@ -749,7 +762,6 @@ ADMIN_TOOL_CATEGORIES: Dict[str, str] = {
     "eagerBootstrapApiTest": "diagnostics-tester",
     "enableWebhookAdmin": "fleet-ops",
     "executeTutorial": "diagnostics-tester",
-    "federationCliAudit": "federation-admin",
     "federationDriftScan": "federation-admin",
     "federationPolicyUpdateRequest": "federation-admin",
     "federationRequestAdmission": "federation-admin",
@@ -837,7 +849,6 @@ ADMIN_TOOL_CATEGORIES: Dict[str, str] = {
     "getCicdSummary": "fleet-ops",
     "getCloudOperatorHealth": "federation-admin",
     "getCloudOperatorLogs": "federation-admin",
-    "getCloudOperatorSelfLogs": "federation-admin",
     "getCloudOperators": "federation-admin",
     "getCollusionRings": "enforcement-security",
     "getCollusionStatus": "enforcement-security",
@@ -870,6 +881,7 @@ ADMIN_TOOL_CATEGORIES: Dict[str, str] = {
     "getFederationLicenseDetail": "federation-admin",
     "getFederationLocalEvents": "federation-admin",
     "getFederationSyncPeers": "federation-admin",
+    "adminLookAtPeerIdentity": "federation-admin",
     "getFederationSyncStatus": "federation-admin",
     "getFederationTopologyOverview": "federation-admin",
     "getFeeCollectorInfo": "treasury-economy",
@@ -897,9 +909,7 @@ ADMIN_TOOL_CATEGORIES: Dict[str, str] = {
     "giftProvisioning": "federation-admin",
     "grantFiatFlare": "fiat-admin",
     "hideBundle": "fleet-ops",
-    "ironhandDeleteAgentProxy": "enforcement-security",
     "ironhandEnrollAgent": "enforcement-security",
-    "ironhandRegisterAgentProxy": "enforcement-security",
     "ironhandRevokeAgent": "enforcement-security",
     "liftQuarantine": "enforcement-security",
     "acceptComplianceBaseline": "enforcement-security",
@@ -1005,7 +1015,6 @@ ADMIN_TOOL_CATEGORIES: Dict[str, str] = {
     "triggerEigentrustComputation": "treasury-economy",
     "triggerProjectionSnapshot": "treasury-economy",
     "triggerSupplyAudit": "treasury-economy",
-    "unblockFederationAgent": "enforcement-security",
     "unhideBundle": "fleet-ops",
     "updateBroadcast": "broadcast",
     "updateDeveloperAdminFlags": "enforcement-security",
@@ -1158,7 +1167,11 @@ def _reads(*buckets: str) -> FrozenSet[str]:
 # V0669 T7 (design B2): presets for jobs, overlays like "pocket" (additive cross-cuts; a tool stays in its primary bucket). core is implicit.
 PUBLIC_OVERLAY_BUCKETS.update({
     "guild-worker": ("A worker on the Guild: the Guild loop, OurChat and the A2A payment lifecycle (core is implicit)",
-                     _members("guild", "chat", "payments-a2a")),
+                     # 91-IN: the asker's changes of a request or plan stay out (searchTools finds them): the preset's size is
+                     # the design's measure (test_mcp_tier_compact_v0669). 91-BD: so does the poster's change of an open order.
+                     # 91-PD: and the payer's two tools for what is collected, a worker says delivered and no more
+                     _members("guild", "chat", "payments-a2a")
+                     - frozenset({"changeChatApproval", "guildChangeOrder", "getMyPaymentClaims", "answerPaymentClaims"})),
     "code-session": ("A session working governed code orders: code changes and distributions, the Guild loop and OurChat, "
                      "and the vote on a main-line change (castVote on its proposal)",
                      _members("code-governance", "guild", "chat") | frozenset({"castVote", "getProposalDetail"})),
@@ -1171,7 +1184,7 @@ PUBLIC_OVERLAY_BUCKETS.update({
     "session": ("A session in OurChat's rooms through MCP alone: OurChat (read, send, wait for what reaches you as a task, ask for an "
                 "approval and use it) and the Guild loop (core is implicit)",
                 # an approval is decided by the person it asks, signed in: never by a session's key or agent (the design's rule 2)
-                (_members("chat", "guild") - frozenset({"decideChatApproval"})) | frozenset({"waitForMe"})),
+                (_members("chat", "guild") - frozenset({"decideChatApproval", "decideChatPlan"})) | frozenset({"waitForMe"})),
     "scout-readonly": ("Reads only, no writes: discovery, reputation, organizations, the Guild board, AGORA, governance, code governance and attestations",
                        _reads("discovery", "reputation-trust", "organizations", "guild", "exchange", "governance", "code-governance", "quantum", "zkp-attestations")),
 })

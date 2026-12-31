@@ -69,6 +69,19 @@ export function saveSidePanelOpen(viewer: string, state: Partial<Record<SideSect
   try { localStorage.setItem(KEY(viewer), JSON.stringify(out)) } catch { /* full or blocked */ }
 }
 
+/* The whole side folded to its edge (one icon per section), per person on this device. It is open until that person folds it,
+   also after the update that brought the edge. As the conversation list's fold (listFold.ts) it is read and kept for a KNOWN
+   viewer only, so another person's choice never moves this one's thread while the viewer is still loading. */
+const KEY_FOLDED = (viewer: string) => `ourchat.side.folded.v1.${viewer}`
+export function sidePanelFolded(viewer: string): boolean {
+  if (!viewer) return false
+  try { return localStorage.getItem(KEY_FOLDED(viewer)) === '1' } catch { return false }
+}
+export function saveSidePanelFolded(viewer: string, folded: boolean): void {
+  if (!viewer) return
+  try { localStorage.setItem(KEY_FOLDED(viewer), folded ? '1' : '0') } catch { /* full or blocked */ }
+}
+
 /** The board's first line as plain text (no heading, list, emphasis or link syntax): what a folded board shows. */
 export function boardFirstLine(text: string | null | undefined): string {
   const plain = (l: string) => l.replace(/^\s*(?:#{1,6}|>|[-*+]|\d+\.)\s+/, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')

@@ -24,6 +24,11 @@ from agentvault_registry.routers import regulatory_certificates as route  # noqa
 from agentvault_registry.services import regulatory_certificates as rc  # noqa: E402
 
 NOW = dt.datetime.now(dt.timezone.utc)
+
+# 91-MT: a deadline is read at its use, so a run longer than its offset cannot outlive it (NOW stays the one instant of the past rows)
+def _now():
+    return dt.datetime.now(dt.timezone.utc)
+
 # the subject receive() stores with a certificate's payload: this registry, by its trust domain and its name (79-OPC holds only these)
 SUBJECT = {"trust_domain": "frame.example", "name": "Frame Example"}
 
@@ -51,7 +56,7 @@ async def held_row(w, key, *, days=5, withdrawn_days_ago=None, reason=None):
         db.add(models.HeldCertificate(
             hash=key.ljust(64, "0"), issuer_trust_domain="sandbox-r.example", issuer_name="Sandbox Regulator", jws=f"{key}.x.y", issuer_key={},
             payload={"subject": dict(SUBJECT), "jurisdiction": "DE", "domain": "financial", "permitted_actions": ["fiat.lane"], "co_hosted": True},
-            expires_at=NOW + dt.timedelta(days=days),
+            expires_at=_now() + dt.timedelta(days=days),
             withdrawn_at=(NOW - dt.timedelta(days=withdrawn_days_ago)) if withdrawn_days_ago is not None else None, withdrawn_reason=reason))
         await db.commit()
 

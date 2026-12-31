@@ -49,7 +49,7 @@ from agentvault_registry.models import (
     ExchangeParticipant,
 )
 from agentvault_registry.core import peer_reader
-from agentvault_registry.core.peer_credentials import BOTH, LICENCE, PeerAddress, address_for, partner_refusal, peer_headers
+from agentvault_registry.core.peer_credentials import BOTH, PeerAddress, address_for, partner_refusal, peer_headers
 from agentvault_registry.services import exchange_service as svc
 from agentvault_registry.services import passport_sizing as sizing
 from agentvault_registry.services.fx_leg_keys import leg_key
@@ -144,17 +144,15 @@ async def assert_carried(db: AsyncSession, registry_name: str, method: str, path
         _refuse_partner(await _peer_base(db, registry_name), method, path)
 
 
-def _client_config_for(url: str, *, internal_secret: bool = True) -> Tuple[Optional[dict], Optional[str]]:
-    """Attach the license/secret headers for a registry of this network (they
-    authenticate at the app layer regardless of transport — public 443 does not
+def _client_config_for(url: str) -> Tuple[Optional[dict], Optional[str]]:
+    """Attach the license header for a registry of this network (it
+    authenticates at the app layer regardless of transport — public 443 does not
     terminate client certs; `url` carries the peer row, core/peer_credentials);
-    add the SVID client cert too when talking to an mTLS gateway.
-    V0679 79-SY: `internal_secret=False` leaves out this registry's FEDERATION_INTERNAL_SECRET and the SPIFFE id that pairs with it, for a
-    call that authenticates by its SVID alone: the secret is this host's internal lane, and each frame holds its own."""
+    add the SVID client cert too when talking to an mTLS gateway. The internal secret goes to no peer (V0691 90-SM)."""
     from agentvault_registry.identity import svid_client
 
     cfg: dict = {"timeout": PEER_TIMEOUT}
-    headers = peer_headers(url, BOTH if internal_secret else LICENCE)
+    headers = peer_headers(url, BOTH)
     if headers:
         cfg["headers"] = headers
     if url.startswith("https://"):
@@ -212,7 +210,7 @@ def read_seconds(reads: str) -> float:
 
 
 async def peer_request(
-    db: AsyncSession, registry_name: str, method: str, path: str, json_body: Optional[dict] = None, *, internal_secret: bool = True,
+    db: AsyncSession, registry_name: str, method: str, path: str, json_body: Optional[dict] = None, *,
     reads: Optional[str] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """A call to a peer registry of this network. `reads` is the page (core/peer_reader.PAGES) of a call that fetches data by
@@ -225,7 +223,7 @@ async def peer_request(
         raise PassportError(502, f"no ACTIVE peer registry '{registry_name}'")
     _refuse_partner(base, method, path)                # V0687 87-TG: before any call leaves
     url = PeerAddress(_to_internal_mtls_url(base) + path, base)
-    cfg, err = _client_config_for(url, internal_secret=internal_secret)
+    cfg, err = _client_config_for(url)
     if err:
         raise PassportError(502, err)
     try:

@@ -252,9 +252,10 @@ Where the gate is enforced, an agent without the permission gets `403` before an
 | `AGENT_RBAC_MODE` | `off` / `shadow` / `enforce` | roles, permissions, spend policy |
 | `AGENT_DELEGATION_MODE` | `off` / `shadow` / `enforce` | delegation grants and capability permits |
 | `CAPABILITY_CIRCUIT_BREAKER_ENABLED` | `false` / `true` | revoking a capability permit that is being misused |
+| `LIMIT_TESTS_MODE` | `off` / `on` | higher limits an owner may write for an agent, reached with tests and a run of yes |
 
-All three are off in the code. The frame kit's template sets both modes to `enforce` and the breaker to `true`. A
-cloud operator copies all three from its frame when it is provisioned. The Configuration chapter of this guide lists the neighbouring settings under Agent Authorization,
+All four are off in the code. The frame kit's template sets both modes to `enforce` and the breaker to `true`. `LIMIT_TESTS_MODE` is `on` for operators as at the networks: nothing rises without the higher numbers an owner writes, and it does nothing unless `AGENT_RBAC_MODE` is `enforce`. A
+cloud operator copies the first three from its frame when it is provisioned. The Configuration chapter of this guide lists the neighbouring settings under Agent Authorization,
 Liability and Policy.
 
 > **Move the two modes together.** They are independent in the allow direction, but with

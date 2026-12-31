@@ -104,6 +104,7 @@ from agentvault_registry.mcp.oauth import router as mcp_oauth_router
 # from agentvault_registry.routers.beta_access import router as beta_access_router, beta_access_worker  # DEPRECATED
 from agentvault_registry.routers.funding_requests import agent_router as funding_agent_router, admin_router as funding_admin_router
 from agentvault_registry.routers.a2a_payment import router as a2a_payment_router
+from agentvault_registry.routers.a2a_collect import router as a2a_collect_router   # V0691 91-PC
 from agentvault_registry.routers.teg_send import router as teg_send_router
 from agentvault_registry.routers.exchange import router as exchange_router  # AGORA (2026-06-12)
 from agentvault_registry.routers.dev_card import dev_router as dev_card_dev_router  # §V0064 Settings: preview/disclosures/consent
@@ -1365,6 +1366,9 @@ def create_app() -> FastAPI:
     # documented only where it serves (routers/work_items.py)
     from agentvault_registry.routers import work_items as _work_items_router
     app.include_router(_work_items_router.router, include_in_schema=_work_items_router.work_items_served())
+    # 91-IN: the one list of what waits for a person (routers/waiting.py)
+    from agentvault_registry.routers import waiting as _waiting_router
+    app.include_router(_waiting_router.router)
     logger.info("Enforcement agent endpoints enabled")
 
     # ANP (Agent Network Protocol) discovery endpoints
@@ -1544,6 +1548,7 @@ def create_app() -> FastAPI:
     app.include_router(funding_agent_router)
     app.include_router(funding_admin_router)
     app.include_router(a2a_payment_router)
+    app.include_router(a2a_collect_router)
     app.include_router(teg_send_router)
     logger.info("AVT Funding Request system enabled (/api/v1/funding/*, /api/v1/admin/funding/*) + TEG smart send (/api/v1/teg/send)")
 
@@ -5050,7 +5055,7 @@ def create_app() -> FastAPI:
             logger.warning(f"Redis init failed: {e} — single-worker mode")
 
         # Phase 12.1 (2026-04-28): initialize svid_client before reactors start.
-        # The reactor's _ws_url() may call svid_client.get_jwt_svid() during the
+        # The reactors' store_ws_headers() may call svid_client.get_jwt_svid() during the
         # JWT-SVID handshake mode; that codepath needs SPIFFE_ENDPOINT_SOCKET
         # normalized, which is only done inside svid_client.initialize().
         # Federation_sync used to lazy-init it, but reactors run earlier.
@@ -5942,8 +5947,11 @@ def create_app() -> FastAPI:
             else:
                 logger.info("Contract spine DISABLED (CONTRACTS_V2_ENABLED=false)")
 
+            if os.getenv("TEG_CROSS_FRAME_BACKEND"):      # 91-QR: the setting of the older one-way path, which is gone
+                logger.warning("TEG_CROSS_FRAME_BACKEND is set and no longer read: every payment between networks is sent in two phases")
+
             # 2026-05-03: Async cross-frame transfer reactors (3 total).
-            # Triggered when TEG_CROSS_FRAME_BACKEND=async on any registry.
+            # The receiving side: they act on one-way payments that a registry of an older release still sends.
             # All three subscribe to local ES; SF-4 + foreign_events Pub/Sub
             # bridge ensures cross-frame events propagate to local WS within
             # ~500ms. See plans/snappy-stirring-wreath.md.
@@ -6053,6 +6061,10 @@ def create_app() -> FastAPI:
         from agentvault_registry.background_tasks.a2a_payment_expiry import a2a_payment_expiry_loop
         asyncio.create_task(a2a_payment_expiry_loop())
         logger.info("Started A2A payment token expiry worker")
+
+        # 91-AO: the day an organization's record names, into the first rows of the list of who belonged when (once)
+        from agentvault_registry.services.org_times import first_days_once
+        asyncio.create_task(first_days_once())
 
         # 90-HS: a two-phase send whose answer was lost ends by itself (services/open_transfers)
         from agentvault_registry.background_tasks.open_transfer_sweeper import open_transfer_sweep_loop
@@ -6244,162 +6256,71 @@ def create_app() -> FastAPI:
 
     @app.on_event("shutdown")
     async def shutdown_event():
-        """Clean up resources on shutdown."""
+        """The registry's ending (DESIGN_90TA): the jobs side by side, then the payments, then the sends still open, then
+        the clients, 8 s in all. It runs after the requests under way (gunicorn_worker.py cuts them after 20 s)."""
         logger.info("Shutting down AgentVault Registry...")
-        
-        await stop_federation_sync()
-        
-        logger.info("Stopping algorithmic auditor worker")
-        auditor_worker.stop()
-        
-        logger.info("Stopping staking rewards distributor")
-        await stop_staking_distributor()
+        from agentvault_registry.ending import run_ending
 
-        logger.info("Stopping AGORA exchange settlement worker")
-        try:
-            from agentvault_registry.background_tasks.exchange_settlement import stop_exchange_settlement
-            await stop_exchange_settlement()
-        except Exception as _agora_stop_err:
-            logger.warning(f"AGORA settlement stop: {_agora_stop_err}")
-        
-        logger.info("Stopping saga timeout checker")
-        await stop_saga_timeout_checker()
+        async def _lazy(module: str, name: str):
+            import importlib
+            await getattr(importlib.import_module(f"agentvault_registry.background_tasks.{module}"), name)()
 
-        logger.info("Stopping peer activation keeper")
-        await stop_peer_activation_keeper()
+        jobs = [
+            ("federation sync", stop_federation_sync),
+            ("algorithmic auditor", auditor_worker.stop),
+            ("staking distributor", stop_staking_distributor),
+            ("AGORA settlement", lambda: _lazy("exchange_settlement", "stop_exchange_settlement")),
+            ("saga timeout checker", stop_saga_timeout_checker),
+            ("peer activation keeper", stop_peer_activation_keeper),
+            ("agent_card_pullsync", stop_agent_card_pullsync),
+            ("broadcast scheduler", lambda: get_broadcast_scheduler().stop()),
+            ("es_emit_outbox drainer", lambda: get_es_emit_outbox_drainer().stop()),
+            ("genesis grant retry", lambda: get_genesis_grant_retry().stop()),
+            ("fiat credit retry", lambda: get_fiat_credit_retry().stop()),
+            ("forfeiture retry", lambda: get_forfeiture_retry().stop()),
+            ("xreg revoke retry", lambda: get_xreg_revoke_retry().stop()),
+            ("idempotency kept sweeper", lambda: get_idempotency_kept_sweeper().stop()),
+            ("org workflow sweeper", lambda: get_org_workflow_sweeper().stop()),
+            ("broadcast email retry", lambda: get_broadcast_email_retry_worker().stop()),
+            ("canary runner", stop_canary_runner),
+            ("revocation drill", stop_revocation_drill),
+            ("canary judge", stop_canary_judge),
+            ("canary rebalancer", stop_canary_rebalancer),
+            ("FX router keeper", stop_fx_router_keeper),
+            ("FX reserve keeper", stop_fx_reserve_keeper),
+            ("gateway float keeper", stop_gateway_float_keeper),
+            ("treasury market maker", stop_treasury_market_maker),
+            ("forensic scanner", stop_forensic_scanner),
+            ("swarm scanner", stop_swarm_scanner),
+            ("canary validator reactors", lambda: _lazy("reactor_canary_validator", "stop_all")),
+            ("event store balance sync", stop_balance_sync),
+            ("liquid balance reconciler", stop_liquid_balance_reconciler),
+            ("EigenTrust++ worker", stop_eigentrust_worker),
+            ("velocity snapshot", stop_velocity_snapshot),
+            ("collusion worker", stop_collusion_worker),
+            ("compliance poller", stop_compliance_poller),
+            ("license drift monitor", stop_license_drift_monitor),
+            ("supply auditor", stop_supply_auditor),
+            ("balance reconciliation guard", stop_balance_reconciliation_guard),
+            ("auto tally", stop_auto_tally),
+            ("account deletion", stop_account_deletion_worker),
+            ("audit retention", lambda: _lazy("audit_retention_worker", "stop_audit_retention_worker")),
+            ("agent request rollup", lambda: _lazy("agent_request_rollup", "stop_agent_request_rollup_worker")),
+            ("routed-fiat mainframe reconciler", stop_fiat_routed_reconciler),
+            ("routed-fiat provider reconciler", stop_fiat_provider_reconciler),
+            ("routed-fiat operator reconciler", stop_fiat_routed_local_reconciler),
+        ]
+        payments = [("TEG stream proxy", stop_teg_stream_proxy), ("TEG bulk proxy", stop_teg_bulk_proxy)]
 
-        logger.info("Stopping agent_card_pullsync worker")
-        await stop_agent_card_pullsync()
+        async def _close_opa():
+            from agentvault_registry.opa_client import close_client
+            await close_client()
 
-        logger.info("Stopping broadcast_scheduler worker")
-        try:
-            await get_broadcast_scheduler().stop()
-        except Exception as e:
-            logger.warning(f"broadcast_scheduler stop error: {e}")
-
-        logger.info("Stopping es_emit_outbox drainer")
-        try:
-            await get_es_emit_outbox_drainer().stop()
-            await get_genesis_grant_retry().stop()
-            await get_fiat_credit_retry().stop()
-            await get_forfeiture_retry().stop()
-            await get_xreg_revoke_retry().stop()
-            await get_idempotency_kept_sweeper().stop()
-            await get_org_workflow_sweeper().stop()
-        except Exception as e:
-            logger.warning(f"es_emit_outbox drainer stop error: {e}")
-        logger.info("Stopping broadcast_email_retry worker")
-        try:
-            await get_broadcast_email_retry_worker().stop()
-        except Exception as e:
-            logger.warning(f"broadcast_email_retry stop error: {e}")
-
-        logger.info("Stopping canary runner")
-        await stop_canary_runner()
-        await stop_revocation_drill()
-
-        logger.info("Stopping canary judge")
-        await stop_canary_judge()
-
-        logger.info("Stopping canary rebalancer")
-        await stop_canary_rebalancer()
-
-        logger.info("Stopping FX router keeper")
-        await stop_fx_router_keeper()
-
-        logger.info("Stopping FX reserve peg keeper")
-        await stop_fx_reserve_keeper()
-
-        logger.info("Stopping AGORA gateway-float keeper")
-        await stop_gateway_float_keeper()
-        await stop_treasury_market_maker()
-
-        logger.info("Stopping Ledger Forensics scanner")
-        await stop_forensic_scanner()
-        await stop_swarm_scanner()
-
-        logger.info("Stopping canary validator reactors")
-        try:
-            from agentvault_registry.background_tasks.reactor_canary_validator import stop_all as stop_canary_validator
-            await stop_canary_validator()
-        except Exception as e:
-            logger.warning(f"Canary validator stop error: {e}")
-
-        logger.info("Stopping EventStore balance sync")
-        await stop_balance_sync()
-
-        logger.info("Stopping liquid balance reconciler")
-        await stop_liquid_balance_reconciler()
-
-        logger.info("Stopping EigenTrust++ worker")
-        await stop_eigentrust_worker()
-
-        logger.info("Stopping velocity snapshot worker")
-        await stop_velocity_snapshot()
-
-        logger.info("Stopping collusion/Bayesian worker")
-        await stop_collusion_worker()
-
-        # Phase 2a/2b: Stop compliance poller + supply auditor
-        logger.info("Stopping compliance poller")
-        await stop_compliance_poller()
-
-        # Option D-light Phase D4: Stop license drift monitor
-        logger.info("Stopping license drift monitor")
-        await stop_license_drift_monitor()
-
-        logger.info("Stopping supply auditor")
-        await stop_supply_auditor()
-
-        logger.info("Stopping balance reconciliation guard")
-        await stop_balance_reconciliation_guard()
-
-        logger.info("Stopping auto-tally worker")
-        await stop_auto_tally()
-
-        logger.info("Stopping account-deletion worker")
-        await stop_account_deletion_worker()
-
-        from agentvault_registry.background_tasks.audit_retention_worker import stop_audit_retention_worker
-        logger.info("Stopping audit-retention worker")
-        await stop_audit_retention_worker()
-
-        from agentvault_registry.background_tasks.agent_request_rollup import stop_agent_request_rollup_worker
-        logger.info("Stopping agent-request rollup worker")
-        await stop_agent_request_rollup_worker()
-
-        # PB-2 (2026-05-09): stop both routed-fiat reconcilers
-        logger.info("Stopping routed-fiat mainframe reconciler")
-        await stop_fiat_routed_reconciler()
-        await stop_fiat_provider_reconciler()
-        logger.info("Stopping routed-fiat operator reconciler")
-        await stop_fiat_routed_local_reconciler()
-
-        # Phase 1 Scaling: Stop TEG Bulk Proxy
-        logger.info("Stopping TEG Bulk Proxy")
-        await stop_teg_bulk_proxy()
-
-        # LIGHTNING-2: Stop TEG Stream Proxy (no-op when never started)
-        logger.info("Stopping TEG Stream Proxy")
-        await stop_teg_stream_proxy()
-
-        # Phase 1 Scaling: Shutdown Kafka producer
-        try:
+        async def _shutdown_kafka():
             from agentvault_registry.event_emitter import shutdown_kafka
             await shutdown_kafka()
-        except Exception as e:
-            logger.warning(f"Kafka shutdown error: {e}")
 
-        # OPA shadow-mode httpx client (sandbox-only, no-op when never instantiated)
-        try:
-            from agentvault_registry.opa_client import close_client as close_opa_client
-            await close_opa_client()
-        except Exception as e:
-            logger.debug(f"OPA client close error (non-fatal): {e}")
-
-        # Close Redis connection
-        await close_redis()
-
+        await run_ending(jobs, payments, [("Kafka", _shutdown_kafka), ("OPA client", _close_opa), ("Redis", close_redis)])
         logger.info("Shutdown complete")
 
     logger.info(f"{settings.PROJECT_NAME} application initialized.")

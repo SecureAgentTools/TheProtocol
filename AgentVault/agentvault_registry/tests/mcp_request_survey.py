@@ -368,7 +368,8 @@ async def validate(method: str, url: str, headers: Dict[str, str], content: byte
     # §MCPTEST30 (V0547): a route that authenticates only a federation PEER. A tool that sends a developer's, an agent's
     # or no credential there can never succeed; three turned the 401 into an empty list and read as passes on round 14
     # (listFederationAgentCards, listFederationRegistryCards, getFederationPolicyCompliance: {"agent_cards": [],
-    # "total": 0} for every caller). Reported; its census may only shrink (the gate's PEER_ROUTE_BASELINE).
+    # "total": 0} for every caller; 90-TL, V0691: they left the list). Gated: a tool here stays only by name with its
+    # reason (the gate's PEER_ROUTE_ALLOWED).
     peer = route_peer_auth(route.dependant)
     if peer and sent in ("developer", "agent", "none"):
         out.append(("PEER_ROUTE", f"{method} {path} authenticates only a federation peer ({where}: {', '.join(peer)})"))

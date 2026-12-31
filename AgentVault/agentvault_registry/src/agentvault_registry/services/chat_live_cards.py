@@ -84,8 +84,8 @@ def validate_progress(data: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-ACTS = ("choose", "hand_in", "check", "approve", "pay_out")
-ENDINGS = ("paid", "decided", "cancelled", "expired", "lapsed")
+ACTS = ("choose", "hand_in", "check", "approve", "pay_out", "answer_proposal")
+ENDINGS = ("paid", "decided", "cancelled", "expired", "lapsed", "both", "given_back")     # the last two: V0691 91-CH2
 DISPUTE_REASONS = ("deadline_missed", "poster_silent", "stuck_payout")   # why the registry itself brought a dispute
 STEPS = ("posted", "awarded", "submitted", "paid")
 
@@ -151,8 +151,8 @@ def validate_guild_live(data: Dict[str, Any]) -> Optional[str]:
 
 
 CONTRACT_STATES = ("offered", "agreed", "in_progress", "disputed", "completed", "cancelled", "expired", "settled", "failed")
-CONTRACT_ACTS = ("answer", "hand_in", "check")
-CONTRACT_ENDINGS = ("paid", "decided", "cancelled", "withdrawn", "refused", "expired")
+CONTRACT_ACTS = ("answer", "hand_in", "check", "answer_proposal")
+CONTRACT_ENDINGS = ("paid", "decided", "cancelled", "withdrawn", "refused", "expired", "both", "given_back")
 
 
 def validate_contract_live(data: Dict[str, Any]) -> Optional[str]:
@@ -446,6 +446,8 @@ def content_change_card(view: Dict[str, Any]) -> Dict[str, Any]:
         "ballot": {"votes": int(b.get("cast") or 0), "deciders": int(b.get("deciders") or 0), "ends": b.get("ends"),
                    "result": res.get("status") if res else None, "sentence": _clip(res.get("sentence"), SENTENCE_MAX) if res else None},
         "applied": state == "applied",
+        # 91-OL2: the organization, so the card of a look change without a line leads to its page
+        "organization_id": str(view.get("organization_id") or "") or None,
     }
     return {"v": 1, "type": "content.change.live", "data": data, "refs": {"content_change_id": str(view.get("id"))}}
 

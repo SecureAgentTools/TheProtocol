@@ -23,7 +23,7 @@
     <template v-else-if="s">
       <header class="gop-head">
         <h1 class="gop-title" data-testid="gop-title">{{ s.title }}</h1>
-        <span class="gop-st" :class="'st-' + s.status" data-testid="gop-status">{{ s.status }}</span>
+        <span class="gop-st" :class="'st-' + s.status" data-testid="gop-status">{{ chip }}</span>
         <CopyButton :value="consoleLink(orderPagePath(id))" :what="t('guild.linkWhat', 'the link to this order')" icon-only quiet data-testid="gop-copy-link" />
       </header>
       <div class="gop-bounty">{{ fmt(order.bounty) }} <small>{{ order.currency }}</small>
@@ -55,7 +55,11 @@
           <span v-if="s.skills.length"> · {{ t('guildOrderPage.skills', 'Skills') }}: {{ s.skills.join(', ') }}</span>
           <span v-if="s.deadline"> · {{ t('guildOrderPage.deadline', 'Deadline') }}: {{ when(s.deadline) }}</span>
         </p>
+        <!-- 91-BD: the poster adds units to the open order or gives it a later date -->
+        <OrderRaise :order="order" :may="s.role === 'poster'" prefix="gop" @acted="reload" @stale="reload" />
       </section>
+
+      <OrderQuestions :order="order" :names="names" :did="myDid" :poster="s.role === 'poster'" prefix="gop" class="gop-sec" @acted="reload" @stale="reload" />
 
       <!-- V0677 77-A6: the order's agreed test (77-A1's read): where it stands on the delivery standing; its poster may name one while the
            order is open and has no bid (a test is named before the first bid and never changed after) -->
@@ -80,15 +84,19 @@
         <template v-if="sideBySide">
           <div class="gop-choose">
             <p data-testid="gop-choose-line">{{ chooseLine }}</p>
-            <button v-if="offered('cancel')" class="gop-btn gop-btn--danger" data-testid="gop-cancel" :disabled="busy" @click="asking = { kind: 'takeBack' }">{{ t('guildOrderPage.takeBack', 'Take the task back') }}</button>
           </div>
-          <AskFirst v-if="asking?.kind === 'takeBack'" prefix="gop" :question="question" :yes="yesWords('takeBack', t)" :busy="busy" @yes="yes" @back="asking = null" />
           <BidsSideBySide :bids="s.bids.open" :records="read.records || {}" :names="names" :bounty="order.bounty" :unit="order.currency" :bonded="Number(order.stake_required) > 0"
                           :may-award="offered('award')" :busy="busy" @award="award" />
+          <!-- 90-GD: taking it back stands under the choice, not between the sentence and the bids -->
+          <p v-if="offered('cancel')" class="gop-doors">
+            <button class="gop-btn gop-btn--danger" data-testid="gop-cancel" :disabled="busy" @click="asking = { kind: 'takeBack' }">{{ t('guildOrderPage.takeBack', 'Take the task back') }}</button>
+          </p>
+          <AskFirst v-if="asking?.kind === 'takeBack'" prefix="gop" :question="question" :yes="yesWords('takeBack', t)" :busy="busy" @yes="yes" @back="asking = null" />
         </template>
         <ul v-else-if="s.bids.open.length" class="gop-list">
           <li v-for="b in s.bids.open" :key="b.id" class="gop-bid">
-            <span>{{ bidder(b) }} · {{ fmt(b.price) }} {{ order.currency }}<template v-if="b.pitch"> · {{ b.pitch }}</template></span>
+            <span>{{ bidder(b) }} · {{ fmt(b.price) }} {{ order.currency }}<template v-if="b.pitch"> · {{ b.pitch }}</template>
+              <small v-if="b.version > 1" class="gop-muted gop-changed" :data-testid="'gop-changed-' + b.id">{{ t('guildBids.changed', 'changed') }}</small></span>
             <button v-if="offered('award')" class="gop-btn" :data-testid="'gop-award-' + b.id" :disabled="busy" @click="asking = { kind: 'award', bid: b }">{{ t('guildOrderPage.award', 'Award') }}</button>
           </li>
           <li v-if="asking?.kind === 'award'"><AskFirst prefix="gop" :question="question" :yes="yesWords('award', t)" :busy="busy" @yes="yes" @back="asking = null" /></li>
@@ -102,10 +110,11 @@
           <AskFirst v-if="asking?.kind === 'takeBack'" prefix="gop" :question="question" :yes="yesWords('takeBack', t)" :busy="busy" @yes="yes" @back="asking = null" />
         </template>
         <p v-else-if="!s.bids.awarded" class="gop-muted">{{ t('guildOrderPage.noBids', 'No open bids.') }}</p>
-        <p v-if="Number(order.stake_required) > 0" class="gop-note" data-testid="gop-bond">{{ tp('guildOrderPage.bond', 'Bond required: {amount} {ccy}. Bidding locks it. It comes back when another bid is chosen, when your work is accepted, and when the task ends without you. It is gone only if a dispute is ruled against you.', { amount: fmt(order.stake_required), ccy: order.currency }) }}</p>
-        <p v-if="offered('bid') && otherOwn" class="gop-named" data-testid="gop-other-own">{{ tp('guildNet.otherAgentPosted', '{name}, another agent of yours, posted this task. The registry may refuse this bid.', { name: otherOwn.name || otherOwn.agent_did }) }}</p>
-        <p v-if="offered('bid') && namedAward" class="gop-named" data-testid="gop-named-award">{{ tp('guildBids.namedAward', 'This task names {name}: your bid is the award, and the work is yours at once.', { name: myName }) }}</p>
-        <div v-if="offered('bid')" class="gop-form" data-testid="gop-bid-form">
+        <OrderMyBid :order="order" :bid="myBid" prefix="gop" @acted="reload" @stale="reload" />
+        <p v-if="bondLine" class="gop-note" data-testid="gop-bond">{{ bondLine }}</p>
+        <p v-if="mayBid && otherOwn" class="gop-named" data-testid="gop-other-own">{{ tp('guildNet.otherAgentPosted', '{name}, another agent of yours, posted this task. The registry may refuse this bid.', { name: otherOwn.name || otherOwn.agent_did }) }}</p>
+        <p v-if="mayBid && namedAward" class="gop-named" data-testid="gop-named-award">{{ tp('guildBids.namedAward', 'This task names {name}: your bid is the award, and the work is yours at once.', { name: myName }) }}</p>
+        <div v-if="mayBid" class="gop-form" data-testid="gop-bid-form">
           <input v-model="form.price" type="number" min="0" class="gop-in" data-testid="gop-bid-price" :placeholder="t('guildOrderPage.price', 'price')" />
           <button class="gop-btn" data-testid="gop-bid" :disabled="busy || !!bidProblem" @click="placeBid">{{ t('guildOrderPage.bid', 'Place a bid') }}</button>
           <p v-if="bidProblem" class="gop-err" data-testid="gop-bid-problem">{{ bidProblem }}</p>
@@ -114,16 +123,20 @@
 
       <section class="gop-sec" data-testid="gop-handin" :data-state="s.handIn.state">
         <h2>{{ t('guildOrderPage.handIn', 'The hand-in') }}</h2>
-        <!-- 90-HA: after a failed test the order can be handed in again; the deliveries it replaced stay readable -->
-        <p v-if="order.hand_in_again" class="gop-muted" data-testid="gop-hand-again">{{ againLine }}</p>
+        <!-- 90-HA: after a failed test the order can be handed in again; the deliveries it replaced stay readable. 91-CH: or a round of
+             changes leaves it open: the worker reads what is asked; the poster reads it where the answer is given -->
+        <p v-if="order.hand_in_again && againLine && !(offered('verify') && testWhy && !round.payRefused)" class="gop-muted" data-testid="gop-hand-again">{{ againLine }}</p>
+        <p v-if="round.open && s.role === 'worker'" class="gop-asked" data-testid="gop-asked">{{ round.words }}</p>
         <p v-if="s.handIn.state === 'present' && order.delivery_no > 1" class="gop-muted" data-testid="gop-delivery-no">{{ tp('guildOrderPage.deliveryNo', 'Delivery {n}', { n: order.delivery_no }) }}</p>
         <DeliveryFields v-if="s.handIn.state === 'present'" :deliverable="s.handIn.deliverable" />
         <p v-else-if="s.handIn.state === 'withheld'" class="gop-muted">{{ t('guildOrderPage.withheld', 'The hand-in belongs to the parties of this order.') }}</p>
         <p v-else class="gop-muted">{{ t('guildOrderPage.noHandIn', 'Nothing has been handed in yet.') }}</p>
         <div v-if="offered('submit')" class="gop-form">
           <textarea v-model="form.text" class="gop-in gop-area" data-testid="gop-submit-text" :placeholder="t('guildOrderPage.deliverable', 'Describe or link the deliverable')" />
-          <button class="gop-btn" data-testid="gop-submit" :disabled="busy" @click="submitWork">{{ t('guildOrderPage.submit', 'Hand in the work') }}</button>
+          <button class="gop-btn" data-testid="gop-submit" :disabled="busy" @click="submitWork">{{ order.hand_in_again ? t('guildOrderPage.submitAgain', 'Hand in again') : t('guildOrderPage.submit', 'Hand in the work') }}</button>
+          <button v-if="round.open" class="gop-btn" data-testid="gop-stays" :disabled="busy" @click="stays">{{ t('guildOrderPage.stays', 'It stays as it is') }}</button>
         </div>
+        <p v-if="round.open && s.role === 'worker'" class="gop-note" data-testid="gop-if-nothing">{{ t('guildOrderPage.ifNothing', 'If nothing comes by then, what you handed in counts, and the poster decides.') }}</p>
         <details v-if="order.earlier_deliveries?.length" data-testid="gop-earlier">
           <summary class="gop-muted">{{ tp('guildOrderPage.earlier', 'Earlier deliveries: {n}', { n: order.earlier_deliveries.length }) }}</summary>
           <div v-for="d in order.earlier_deliveries" :key="d.number">
@@ -133,13 +146,23 @@
         </details>
       </section>
 
-      <section v-if="verificationLine || s.endedBy || offered('verify')" class="gop-sec" data-testid="gop-verification" :data-state="s.verification.state">
+      <WorkWays :work-ref="{ rail: 'order', id: order.id }" :read="(order as any)" :side="s.role === 'poster' ? 'payer' : s.role === 'worker' ? 'worker' : null"
+        :currency="order.currency" :payer-name="party(order.poster_did) || t('ways.thePayer', 'the payer')"
+        :worker-name="party(order.worker_did) || t('ways.theWorker', 'the worker')" @changed="reload" />
+
+      <section v-if="verificationLine || s.endedBy || offered('verify') || pay.lost.value" class="gop-sec" data-testid="gop-verification" :data-state="s.verification.state">
         <h2>{{ t('guildOrderPage.verification', 'Verification') }}</h2>
         <p v-if="verificationLine" class="gop-muted">{{ verificationLine }}</p>
         <p v-if="s.endedBy" class="gop-muted" data-testid="gop-ended-by">{{ tp('guildOrderPage.endedBy', 'An administrator of this registry ended the order: {reason}', { reason: s.endedBy.reason }) }}</p>
-        <AcceptActs v-if="offered('verify')" :key="order.id" prefix="gop" :amount="fmt(order.bounty)" :unit="order.currency"
+        <AcceptActs v-if="offered('verify') || pay.lost.value" :key="order.id" prefix="gop" :amount="fmt(order.bounty)" :unit="order.currency"
                     :worker="onNetwork(party(order.worker_did), order.cross_root?.home_root, tp)" :busy="busy" :blocked="!!order.waits_for_administrator" :delivery="order.delivery_no || 1"
-                    @accept="(n) => verify(true, n)" @reject="(why, n) => verify(false, n, why)" />
+                    :round="round" :gate="testWhy" :refused="refused" :lost="pay.lost.value" @read-again="reload"
+                    @accept="(n) => verify(true, n)" @reject="(why, n) => verify(false, n, why)" @ask="ask" @more-time="moreTime" />
+      </section>
+
+      <section v-if="listed.length" class="gop-sec" data-testid="gop-rounds">
+        <h2>{{ t('guildOrderPage.roundsTitle', 'What was asked') }}</h2>
+        <RoundList :rows="listed" />
       </section>
 
       <section class="gop-sec" data-testid="gop-money" :data-outcome="s.money.outcome">
@@ -147,6 +170,9 @@
         <p v-if="s.money.outcome === 'held'">{{ fmt(s.money.escrowed) }} {{ order.currency }} {{ s.money.note === 'dispute' ? t('guildOrderPage.heldDispute', 'is held in escrow until the dispute is ruled') : t('guildOrderPage.held', 'is held in escrow') }}.</p>
         <p v-else-if="s.money.outcome === 'paid'">{{ s.money.payee === 'firm' ? t('guildOrderPage.paidFirm', 'Paid to the organization\'s treasury') : t('guildOrderPage.paid', 'Paid to the worker') }}<template v-if="s.money.fee"> ({{ t('guildOrderPage.fee', 'fee') }} {{ fmt(s.money.fee) }})</template><template v-if="s.money.settledAt"> · {{ when(s.money.settledAt) }}</template>.</p>
         <p v-else-if="s.money.outcome === 'refunded'">{{ t('guildOrderPage.refunded', 'The bounty went back to the poster.') }}</p>
+        <p v-else-if="s.money.outcome === 'given_back'" data-testid="gop-given-back">{{ t('ways.orderGivenBack', 'The worker gave the work back. The bounty went back to the poster.') }}</p>
+        <p v-else-if="s.money.outcome === 'both' && s.money.split" data-testid="gop-both">{{ tp('ways.orderBoth', 'Both sides ended it: {worker} {ccy} to the worker, {poster} {ccy} back to the poster.', { worker: fmt(s.money.split.worker), poster: fmt(s.money.split.poster), ccy: order.currency }) }}</p>
+        <p v-else-if="s.money.outcome === 'both'">{{ t('ways.orderBothBare', 'Both sides ended it.') }}</p>
         <p v-else-if="s.money.split" data-testid="gop-split">{{ tp('guildOrderPage.ruledSplit', 'A ruling split the bounty: {worker} {ccy} to the worker, {poster} {ccy} back to the poster.', { worker: fmt(s.money.split.worker), poster: fmt(s.money.split.poster), ccy: order.currency }) }}</p>
         <p v-else>{{ t('guildOrderPage.ruled', 'A ruling split the bounty.') }}</p>
       </section>
@@ -176,8 +202,9 @@
         <ol class="gop-events">
           <li v-for="e in s.history" :key="e.seq" class="gop-event" data-testid="gop-event" :data-seq="e.seq">
             <span class="gop-ev-t">{{ eventWord(e.type, t) }}</span>
-            <span class="gop-ev-a">{{ e.actor ? (e.actor.startsWith('did:') ? shortDid(e.actor) : e.actor) : '' }}</span>
+            <span class="gop-ev-a">{{ eventActor(e, party, t) }}</span>
             <time class="gop-ev-w">{{ when(e.at) }}</time>
+            <span v-if="datesMovedLine(e, tp, when)" class="gop-ev-note" data-testid="gop-event-note">{{ datesMovedLine(e, tp, when) }}</span>
           </li>
         </ol>
       </section>
@@ -200,6 +227,9 @@ import DeliveryFields from '@/components/guild/DeliveryFields.vue'
 import AgreedTest from '@/components/guild/AgreedTest.vue'
 import OtherNetworkWork from '@/components/guild/OtherNetworkWork.vue'
 import BidsSideBySide from '@/components/guild/BidsSideBySide.vue'
+import OrderMyBid from '@/components/guild/OrderMyBid.vue'
+import OrderQuestions from '@/components/guild/OrderQuestions.vue'
+import OrderRaise from '@/components/guild/OrderRaise.vue'
 import { oneStop } from '@/services/guild/sentence'
 import { chatApi } from '@/services/api/chat'
 import RelayedHandIn from '@/components/guild/RelayedHandIn.vue'
@@ -208,17 +238,24 @@ import AcceptanceFields from '@/components/guild/AcceptanceFields.vue'
 import { acceptanceApi } from '@/services/api/acceptance'
 import { emptyForm, type AcceptanceRead } from '@/services/guild/acceptanceView'
 import { useI18n } from '@/composables/useI18n'
+import { useReadAgain } from '@/composables/useReadAgain'
 import { useAuthStore } from '@/stores/auth'
 import { useUIStore } from '@/stores/ui'
 import { guildApi } from '@/services/api/guild'
 import { actionsFor, type GuildActionOffer } from '@/services/guildActions'
 import { useGuildLabels } from '@/composables/useGuildLabels'
-import { orderSections, orderPagePath, bidPriceProblem } from '@/services/guildOrderPage'
-import { eventWord, partyLabel, shortDid } from '@/services/guild/orderView'
+import { orderSections, orderPagePath, bidPriceProblem, workEnded, openBidOf } from '@/services/guildOrderPage'
+import { datesMovedLine, eventActor, eventWord, partyLabel } from '@/services/guild/orderView'
 import { onNetwork } from '@/services/guild/otherNetwork'
 import { refusalMessage, isConflict } from '@/services/api/refusal'
+import { testGate, gateRefusal } from '@/services/guild/testGate'
+import { answerLost, useLostPayment } from '@/composables/useLostPayment'
+import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { verifyFeedback } from '@/services/guild/rejectReason'
 import AcceptActs from '@/components/guild/AcceptActs.vue'
+import WorkWays from '@/components/work/WorkWays.vue'
+import RoundList from '@/components/guild/RoundList.vue'
+import { listedRounds, orderRound, shortWhen } from '@/services/guild/rounds'
 import AskFirst from '@/components/guild/AskFirst.vue'
 import { awardQuestion, askTakeBack, yesWords } from '@/services/guild/askWords'
 import { myParties, ownerParty, partyName } from '@/services/ownerParties'
@@ -265,16 +302,34 @@ const namedAward = computed(() => order.value.award_to_intended === true && !!my
 // V0677 77-MU: the model usage the worker reported at delivery, beside the bounty (none: no line)
 const usage = computed(() => readModelUsage((order.value as Record<string, unknown>).model_usage))
 const bids = computed<any[]>(() => read.value?.bids || [])
+const myBid = computed(() => openBidOf(bids.value, myDid.value))
 const names = computed(() => read.value?.names || {})
 const s = computed(() => (read.value ? orderSections(read.value, myDid.value) : null))
+const round = computed(() => orderRound(read.value?.order))
+const listed = computed(() => listedRounds(round.value.rows, round.value.open, s.value?.role === 'worker'))
+/* 91-CH: while changes are asked, the chip says whose turn it is, as a contract's page does */
+const chip = computed(() => (!round.value.open ? s.value?.status
+  : s.value?.role === 'worker' ? t('contracts.label.yourTurn', 'Your turn') : t('contracts.label.changesAsked', 'Changes asked')))
 const gate = computed(() => actionsFor(
   read.value?.order ? { ...read.value.order, bid_count: (read.value.bids || []).filter((b: any) => b.status === 'open').length } : null, myDid.value))
 const offered = (k: GuildActionOffer['key']) => gate.value.actions.some((a) => a.key === k)
+/* 91-BD: a second bid beside an open one is refused; with one open, its own block changes it or takes it back */
+const mayBid = computed(() => offered('bid') && !myBid.value)
 
 /* 90-GW: what the poster's side of the page asks: their own order (the acting agent, or a party the developer owns) shows its bids side by side,
    and an order that ended without a worker, or settled, can be posted again */
 const mineAsPoster = computed(() => s.value?.role === 'poster' || myParties(read.value?.order).some((p) => p.role === 'poster'))
 const openBids = computed<any[]>(() => s.value?.bids.open || [])
+// 90-GD: the bond in the reader's own words: the poster reads about the bidders and the worker, a bidder about themself
+const bondLine = computed(() => {
+  const o = order.value
+  if (!(Number(o.stake_required) > 0)) return ''
+  const sum = { amount: fmt(o.stake_required), ccy: o.currency }
+  if (!mineAsPoster.value) return tp('guildOrderPage.bond', 'Bond required: {amount} {ccy}. Bidding locks it. It comes back when another bid is chosen, when your work is accepted, and when the task ends without you. It is gone only if a dispute is ruled against you.', sum)
+  if (o.status === 'open') return tp('guildOrderPage.bondPoster', 'Each bidder locks a bond of {amount} {ccy}. It comes back when you choose another bid, when you accept the work, and when the task ends without them. It is gone only if a dispute is ruled against the worker.', sum)
+  return ['awarded', 'in_progress', 'submitted'].includes(o.status)
+    ? tp('guildOrderPage.bondWorker', "The worker's bond of {amount} {ccy} comes back when you accept the work. It is gone only if a dispute is ruled against them.", sum) : ''
+})
 const sideBySide = computed(() => mineAsPoster.value && order.value.status === 'open' && openBids.value.length > 0)
 const day = (iso?: string | null): string => (iso ? new Intl.DateTimeFormat(appLocale(), { day: 'numeric', month: 'short' }).format(new Date(iso)) : '—')
 const chooseLine = computed(() => oneStop(chooseWords()))
@@ -315,6 +370,12 @@ const fmt = (n: any): string => { const v = Number(n); return Number.isNaN(v) ? 
 const when = (iso?: string | null): string => (iso ? new Date(iso).toLocaleString(appLocale()) : '—')
 const party = (did?: string | null): string => partyLabel(did, names.value, !!did && did === myDid.value, t)
 const bidder = (b: any): string => onNetwork(party(b.bidder_did), b.home_root, tp)
+// 90-GD: where the agreed test would refuse an accept, the page says so in the button's place; a refusal of a press is said there too
+const { config: regConfig } = useRegistryConfig()
+const testWhy = computed(() => testGate(testRead.value, order.value, regConfig.value.guild_acceptance_kinds,
+  onNetwork(party(order.value.worker_did), order.value.cross_root?.home_root, tp), t, tp))
+const refused = ref('')
+const pay = useLostPayment(() => order.value)
 
 const roleLine = computed(() => {
   const r = s.value?.role
@@ -328,12 +389,14 @@ const roleLine = computed(() => {
       ? tp('guildOrderPage.ownerOrg', '{name}, an agent of your organization {org}, is the {role} on this order. Acting on it needs that agent.', { name: partyName(p), org: p.organization_name || '', role: roleLabel(p.role) })
       : tp('guildOrderPage.ownerAgent', 'Your agent {name} is the {role} on this order. Select it in the agent switcher (top right) to act on it.', { name: partyName(p), role: roleLabel(p.role) })
   }
+  // 91-BD: somebody with a bid on an open order is told so
+  if (myBid.value && read.value?.order?.status === 'open') return t('guildOrderPage.roleBidder', 'Your bid stands on this task.')
   return myDid.value ? t('guildOrderPage.youObserver', 'You are neither the poster nor the worker.') : t('guildOrderPage.noAgent', 'Pick an acting agent (top right) to act on this order.')
 })
 const verificationLine = computed(() => {
   switch (s.value?.verification.state) {
     // 90-HA: while a failed test leaves the order open, the line about it says where things stand
-    case 'waiting': return order.value.hand_in_again ? '' : t('guildOrderPage.vWaiting', 'The hand-in waits for the poster to accept or reject it.')
+    case 'waiting': return order.value.hand_in_again || round.value.after ? '' : t('guildOrderPage.vWaiting', 'The hand-in waits for the poster to accept or reject it.')
     case 'accepted': return t('guildOrderPage.vAccepted', 'The poster accepted the work.')
     case 'disputed': return t('guildOrderPage.vDisputed', 'The work was rejected into a dispute; a ruling decides it.')
     case 'ruled': return t('guildOrderPage.vRuled', 'A ruling decided this order.')
@@ -355,7 +418,12 @@ async function loadTest() {
     testServed.value = got.served
   } catch { testRead.value = null; testServed.value = false; testFailed.value = true }
 }
+// counts the readings the page asks for itself: a quiet one that comes back after a newer one is dropped
+let asked = 0
+let shownId = ''
 async function load() {
+  asked++
+  shownId = id.value
   state.value = 'loading'
   try {
     read.value = await guildApi.detail(id.value)
@@ -377,30 +445,63 @@ async function loadRelayed() {
   try { relayed.value = (await guildApi.relayedWork(id.value)).orders || [] } catch { relayedFailed.value = true }
 }
 async function reload() {
+  asked++
   try { read.value = await guildApi.detail(id.value) } catch { /* the page keeps what it had; the next read says if it failed */ }
   await loadTest()
 }
+// V0691: the open page reads again (a bid that arrives shows without a press). Nothing blinks, what is typed and a question
+// that stands open stay, and a reading that fails leaves what is shown.
+async function reread() {
+  const oid = id.value
+  if (!oid || busy.value || state.value === 'loading' || state.value === 'notfound') return
+  const mine = asked
+  const stillWanted = () => mine === asked && oid === id.value && !busy.value
+  let got: any
+  try { got = await guildApi.detail(oid) } catch { return }
+  if (!stillWanted()) return
+  read.value = got
+  state.value = 'ok'
+  try {
+    const test = await acceptanceApi.read(oid)
+    if (stillWanted()) { testRead.value = test.read; testServed.value = test.served; testFailed.value = false }
+  } catch { /* the test shown stays */ }
+}
+const readAgain = useReadAgain(reread, () => !workEnded(order.value.status))
+// the same order's address opened again (a notice pressed, with another query or none)
+const pageName = route.name
+watch(() => route.fullPath, () => { if (route.name === pageName && id.value === shownId) void readAgain() })
 const nameTest = () => run(() => acceptanceApi.agree(id.value, testBuilt.value.agreement as Record<string, any>),
   t('agreedTest.named', 'Its test is named: it judges every delivery'))
-async function run(fn: () => Promise<any>, ok: string) {
+async function run(fn: () => Promise<any>, ok: string, pays = false) {
   if (busy.value) return
   busy.value = true
   actErr.value = ''
+  refused.value = ''
   try {
     await fn()
     ;(ui as any).showSuccess?.(t('guildOrderPage.title', 'The Guild'), ok)
     await reload()
   } catch (e: any) {
-    actErr.value = refusalMessage(e, t('guildOrderPage.actFailed', 'The act failed'))
+    if (pays && answerLost(e)) { pay.mark(); await reload(); return }
+    refused.value = gateRefusal(e, t)
+    if (!refused.value) actErr.value = refusalMessage(e, t('guildOrderPage.actFailed', 'The act failed'))
     if (isConflict(e)) await reload()
   } finally { busy.value = false }
 }
-const award = (bidId: number) => run(() => guildApi.award(id.value, bidId), t('guildOrderPage.awarded', 'Bid awarded'))
+/** 91-BD: the award names the version of the bid the person read: the open list's, or the one the question was asked about */
+const versionOf = (bidId: number): number => openBids.value.find((b: any) => b.id === bidId)?.version ?? 1
+const award = (bidId: number, version = versionOf(bidId)) => run(() => guildApi.award(id.value, bidId, version), t('guildOrderPage.awarded', 'Bid awarded'))
 const cancel = () => run(() => guildApi.cancel(id.value), t('guildOrderPage.cancelled', 'Cancelled and refunded'))
 const nameRoom = () => run(() => guildApi.nameRoom(id.value, roomPick.value), t('guildOrderPage.roomNamed', 'The room shows the task now'))
 const againLine = computed(() => {
-  const date = when(order.value.hand_in_again?.until)
-  return s.value?.role === 'worker' ? tp('guildOrderPage.againMine', 'The test failed. Hand it in again by {date}.', { date })
+  const until = order.value.hand_in_again?.until
+  const date = until ? shortWhen(until) : ''
+  const role = s.value?.role
+  if (round.value.open) {
+    if (role === 'worker') return tp('guildOrderPage.askedOfYou', 'The poster asks for changes. Hand it in again by {date}, or say that it stays.', { date })
+    return role === 'poster' ? '' : tp('guildOrderPage.askedOther', 'Changes are asked. The worker has until {date}.', { date })
+  }
+  return role === 'worker' ? tp('guildOrderPage.againMine', 'The test failed. Hand it in again by {date}.', { date })
     : tp('guildOrderPage.againOther', 'The test failed. The worker can hand in again until {date}.', { date })
 })
 const question = computed(() => {
@@ -414,11 +515,15 @@ const question = computed(() => {
 function yes() {
   const q = asking.value
   asking.value = null
-  if (q?.kind === 'award') void award(q.bid.id)
+  if (q?.kind === 'award') void award(q.bid.id, q.bid.version ?? 1)
   else if (q) void cancel()
 }
-watch(id, () => { asking.value = null })
-const verify = (accept: boolean, stars?: number, reason = '') => run(() => guildApi.verify(id.value, accept, stars, verifyFeedback(accept, reason), order.value.delivery_no), accept ? t('guildOrderPage.paidOk', 'Accepted: the worker is paid') : t('guildOrderPage.toDispute', 'Sent into a dispute'))
+watch(id, () => { asking.value = null; refused.value = '' })
+const verify = (accept: boolean, stars?: number, reason = '') => run(() => guildApi.verify(id.value, accept, stars, verifyFeedback(accept, reason), order.value.delivery_no), accept ? t('guildOrderPage.paidOk', 'Accepted: the worker is paid') : t('guildOrderPage.toDispute', 'Sent into a dispute'), accept)
+const ask = (words: string, until: string) => run(() => guildApi.askChanges(id.value, { words, until, delivery: order.value.delivery_no || 1 }),
+  t('guildOrderPage.asked', 'Changes asked'))
+const moreTime = (until: string) => run(() => guildApi.moreTime(id.value, until), t('guildOrderPage.timeGiven', 'The date is moved'))
+const stays = () => run(() => guildApi.changesStay(id.value), t('guildOrderPage.staysSent', 'Said that it stays'))
 async function placeBid() {
   const p = Number(form.value.price)
   if (!Number.isFinite(p) || p <= 0) { actErr.value = t('guildOrderPage.needPrice', 'Enter a bid price first.'); return }
@@ -459,6 +564,7 @@ watch(id, () => { void load() })
 .gop-awarded { margin: 0 0 6px; }
 .gop-spec { white-space: pre-wrap; margin: 0 0 6px; }
 .gop-meta, .gop-muted, .gop-note { font-size: .85rem; opacity: .75; margin: 4px 0; }
+.gop-changed { margin-left: .4rem; }
 .gop-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .gop-bid { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .gop-form { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; margin-top: 8px; }
@@ -474,8 +580,10 @@ watch(id, () => { void load() })
 /* a narrow window drops the time under the row instead of squeezing the name or pushing the time past the edge */
 .gop-ev-a { opacity: .75; flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
 .gop-ev-w { opacity: .6; }
+.gop-ev-note { flex-basis: 100%; opacity: .75; overflow-wrap: anywhere; }
 .gop-link { color: var(--nc-primary, #00d2d2); }
 .gop-err { color: #e08080; margin: 0; }
 .gop-named { margin: 10px 0 0; }
 .gop-foot { border-top: 1px solid var(--border-color, rgba(128,128,128,.2)); padding-top: 10px; }
+.gop-asked { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; padding: 8px 12px; border: 1px solid rgba(128,128,128,.3); border-radius: 6px; }
 </style>

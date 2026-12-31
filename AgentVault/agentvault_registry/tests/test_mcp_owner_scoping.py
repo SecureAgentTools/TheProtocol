@@ -9,6 +9,7 @@ row may carry one of the owner's values.
 from __future__ import annotations
 
 import asyncio
+import re
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -18,6 +19,7 @@ from agentvault_registry.api_tests.contracts import mcp_lifecycles as L
 from agentvault_registry.api_tests.categories.flow_mcp_lifecycle.test_flow_mcp_lifecycle import _parse_rpc_result
 
 OWNER, OTHER, SENT, SECOND = "owner-dev-jwt", "other-dev-jwt", "sentinel-agent-jwt", "second-agent-jwt"
+TEST_KIND = {"testWebhook": "webhook.test", "testDeveloperWebhookAlt": "test.ping"}   # the kinds the two doors record
 SENTINEL_DID = "did:theprotocol:sentinel-0000-1111-2222"
 NOW = datetime.now(timezone.utc).isoformat()
 OLD = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
@@ -57,8 +59,10 @@ def _refuse(code, msg="Not found"):
 class FakeRegistry:
     """Ownership modeled per object; `broken` names the tools whose ownership check is missing."""
 
-    def __init__(self, broken=(), owner_fails=(), mint_fails=False, refuse_as=None, sneak=()):
+    def __init__(self, broken=(), owner_fails=(), mint_fails=False, refuse_as=None, sneak=(), noise=(), kindless=False):
         self.broken, self.owner_fails, self.mint_fails = set(broken), set(owner_fails), mint_fails
+        self.noise = set(noise)    # TESTER_NIGHT_20261229.md: the run's own agent fires agent.created between the reads
+        self.kindless = kindless   # the deliveries read names no kind
         self.sneak = set(sneak)                  # 90-MZ: refused to the other developer, and done all the same
         self.refuse_as = dict(refuse_as or {})   # 90-MZ: the other developer's first call of a tool refused, for another reason
         self.webhooks, self.keys, self.n = {}, {}, 500
@@ -152,14 +156,21 @@ class FakeRegistry:
                 return _refuse(404, "Webhook not found")
             if jwt != w["owner"] and name not in self.broken:
                 if name in self.sneak:
-                    w["deliveries"].append({"id": "dlv-sneaked", "url": w["url"], "status": "failed"})
+                    w["deliveries"].append({"id": "dlv-sneaked", "url": w["url"], "status": "failed",
+                                            "event_type": TEST_KIND[name]})
+                if name in self.noise:
+                    w["deliveries"].append({"id": "dlv-agent", "url": w["url"], "status": "failed",
+                                            "event_type": "agent.created"})
                 return _refuse(404, "Webhook not found")
             if name == "getWebhook":   # the real read: id, url, events, is_active, ... and no description
                 return _ok({k: v for k, v in w.items() if k not in ("owner", "deliveries", "description", "secret")})
             if name == "getWebhookDeliveries":
-                return _ok({"deliveries": w["deliveries"], "total": len(w["deliveries"])})
+                rows = [{k: v for k, v in d.items() if k != "event_type"} if self.kindless else d
+                        for d in w["deliveries"]]
+                return _ok({"deliveries": rows, "total": len(rows)})
             if name in ("testWebhook", "testDeveloperWebhookAlt"):
-                w["deliveries"].append({"id": "dlv-1700000008", "url": w["url"], "status": "failed"})
+                w["deliveries"].append({"id": "dlv-1700000008", "url": w["url"], "status": "failed",
+                                        "event_type": TEST_KIND[name]})
                 return _ok({"delivered": False})
             if name == "updateWebhook":
                 for k in ("description", "events"):
@@ -432,6 +443,35 @@ def test_a_test_event_refused_but_delivered_is_a_finding(tool):
     row = f"{tool} (another developer's)"
     assert sorted(k for k, v in st.items() if v == "red") == [row], st
     assert "deliveries" in outcomes[L._OWN + row]["fail_reason"]
+
+
+@pytest.mark.parametrize("tool", ["testWebhook", "testDeveloperWebhookAlt"])
+def test_an_agent_made_by_the_run_between_the_two_reads_is_no_finding(tool):
+    """TESTER_NIGHT_20261229.md: the owner's webhook listens to agent.created, and the run's own owner made an agent
+    between the two reads. Only the test doors' own kinds count: the row stays green, and every other row too."""
+    outcomes = _run(FakeRegistry(noise={tool}))
+    st = _state(outcomes)
+    assert sorted(k for k, v in st.items() if v != "ok") == [], st
+
+
+@pytest.mark.parametrize("tool", ["testWebhook", "testDeveloperWebhookAlt"])
+def test_a_sneaked_test_event_beside_an_agent_of_the_run_is_still_a_finding(tool):
+    """The run's own agent.created delivery does not hide the other developer's test event."""
+    outcomes = _run(FakeRegistry(sneak={tool}, noise={tool}))
+    st = _state(outcomes)
+    row = f"{tool} (another developer's)"
+    assert sorted(k for k, v in st.items() if v == "red") == [row], st
+    m = re.search(r"holds (\d+) deliveries, not (\d+)", outcomes[L._OWN + row]["fail_reason"])
+    assert m and int(m.group(1)) == int(m.group(2)) + 1, outcomes[L._OWN + row]["fail_reason"]   # the test event alone
+
+
+def test_a_deliveries_read_that_names_no_kind_is_not_measured():
+    """Without the kind the check cannot tell a test event from the run's own traffic: NOT MEASURED, never green."""
+    outcomes = _run(FakeRegistry(kindless=True))
+    st = _state(outcomes)
+    for row in L._WEBHOOK_TESTS:
+        assert st[row] == "skip", st
+        assert "NOT MEASURED" in outcomes[L._OWN + row]["skip_reason"]
 
 
 def test_a_key_deleted_although_refused_is_a_finding():

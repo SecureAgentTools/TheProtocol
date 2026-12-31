@@ -1,7 +1,8 @@
-"""Public operator applications + agent templates tests (§pass73.3.12 Batch 55).
+"""Agent templates tests (§pass73.3.12 Batch 55).
 
-3 read-only tests probing seldom-touched public surfaces — operator
-application directory + agent builder template catalog.
+2 read-only tests probing seldom-touched public surfaces: the agent builder template catalog and the classic one.
+90-TL (V0691): the row that listed operator applications through listPublicOperatorApplications left with the tool
+(this registry keeps no public list of them).
 """
 from __future__ import annotations
 
@@ -20,44 +21,6 @@ def _is_silent_or_error(r):
         if "_text" in r:
             return isinstance(r["_text"], str)
     return False
-
-
-@federation_test(
-    name="public_operator_applications_listing",
-    category="public_operator_apps",
-    budget_sec=15.0,
-    severity="medium",
-    requires=["sandbox-A"],
-    tags=["operator", "applications", "public"],
-)
-async def test_public_operator_applications(
-    rig: FederationTestRig,
-) -> AssertionResult:
-    """listPublicOperatorApplications returns public-visible operator
-    applications (approved + activated cloud-ops). Sandbox-A federates
-    sandboxalpha + sandboxdelta → expect ≥0 (may be empty in sandbox)."""
-    state: dict = {}
-
-    async def predicate():
-        try:
-            r = await rig.mcp("sandbox-A").call("listPublicOperatorApplications")
-            if _is_silent_or_error(r):
-                state["silent"] = True
-                return True
-            items = r if isinstance(r, list) else (
-                r.get("applications") or r.get("items") or r.get("data") or []
-            ) if isinstance(r, dict) else []
-            state["count"] = len(items)
-            return isinstance(state.get("count"), int)
-        except Exception as e:
-            state["error"] = repr(e)
-            return False
-
-    return await rig.assert_within(
-        budget_sec=15.0, predicate=predicate,
-        description="public operator applications listing reachable",
-        capture_state=lambda: state,
-    )
 
 
 @federation_test(

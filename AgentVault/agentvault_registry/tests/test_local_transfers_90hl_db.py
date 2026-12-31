@@ -31,7 +31,7 @@ from agentvault_registry import database, event_emitter, models  # noqa: E402
 from agentvault_registry.background_tasks import a2a_payment_expiry, leader  # noqa: E402
 from agentvault_registry.background_tasks import open_transfer_sweeper as sweeper, push_notify  # noqa: E402
 from agentvault_registry.routers import a2a_payment, teg_integration as ti  # noqa: E402
-from agentvault_registry.services import spawn_anchor, spend_taken, transaction_fee_service  # noqa: E402
+from agentvault_registry.services import regulated_transfers, spawn_anchor, spend_taken, transaction_fee_service  # noqa: E402
 from agentvault_registry.services import payout_outcome as po  # noqa: E402
 from agentvault_registry.services.idempotency import cache  # noqa: E402
 from tests._doubles import BackgroundEmitter  # noqa: E402
@@ -248,9 +248,15 @@ async def rig(monkeypatch, world):
     await proxy.stop()
 
 
-async def press(rig, key="key-1", amount=AMOUNT, message="hello", receiver=RECEIVER):
-    """One press of the sender on POST /transfer, as the route runs it."""
+async def press(rig, key="key-1", amount=AMOUNT, message="hello", receiver=RECEIVER, settles=False):
+    """One press of the sender on POST /transfer, as the route runs it. `settles`: as a payment's settlement sends it, with its marker."""
     request = types.SimpleNamespace(state=types.SimpleNamespace(), headers={})
+    if settles:
+        raw, headers = regulated_transfers.settlement_request({"receiver_agent_id": receiver, "amount": str(amount), "message": message}, key)
+
+        async def body():
+            return raw
+        request = types.SimpleNamespace(state=types.SimpleNamespace(), headers=headers, body=body)
     route = inspect.unwrap(ti.transfer_teg_tokens)
     async with rig.maker() as db:
         sender = (await db.execute(select(models.Agent).where(models.Agent.did == SENDER))).scalar_one()
@@ -721,6 +727,7 @@ async def test_a_press_that_finds_no_row_asks_the_ledger_how_the_send_ended(rig,
 
 async def test_an_agent_payment_waits_while_its_send_is_out_and_reads_paid_afterwards(rig, monkeypatch):
     monkeypatch.setenv("REDIS_URL", "redis://test")
+    monkeypatch.setenv("API_KEY_SECRET", "a-strong-test-secret-0123456789abcdef")     # V0691 91-PC: the settlement's key is its alone
     token_id, token_hash = "tok-90hl", "h" * 64
     key, message = a2a_payment._settlement_key(token_id, token_hash), a2a_payment._settlement_message(token_id, "task-1")
     callers = (cache.agent_caller(SENDER),)
@@ -729,7 +736,7 @@ async def test_an_agent_payment_waits_while_its_send_is_out_and_reads_paid_after
     async def state():
         return await a2a_payment_expiry._settlement_outcome(token_id, token_hash, SCOPE, callers, bodies=bodies)
     rig.ledger.next = ["lost"]
-    await refused(rig, key=key, message=message)
+    await refused(rig, key=key, message=message, settles=True)
     assert await state() == ("wait", None)
     await sweep(rig)
     assert await state() == ("paid", rig.ledger.made()[0])

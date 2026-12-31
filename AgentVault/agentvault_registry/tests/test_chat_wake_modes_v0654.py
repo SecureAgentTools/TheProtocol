@@ -195,8 +195,10 @@ def test_a_change_writes_the_mode_and_one_line_and_only_the_owner_signed_in_sets
         maker = async_sessionmaker(engine, expire_on_commit=False)
         out = {}
         async with maker() as s:
-            owner = Developer(name="maintainer", email="owner@test.local", hashed_password="x", is_verified=True)
-            other = Developer(name="reader", email="reader@test.local", hashed_password="x", is_verified=True)
+            owner = Developer(name="maintainer", email="owner@test.local", hashed_password="x", is_verified=True,
+                              handle="maintainer_h")
+            other = Developer(name="reader", email="reader@test.local", hashed_password="x", is_verified=True,
+                              handle="reader_h", is_suspended=True)
             s.add_all([owner, other])
             await s.flush()
             holder["owner"] = owner.id
@@ -242,10 +244,13 @@ def test_a_change_writes_the_mode_and_one_line_and_only_the_owner_signed_in_sets
             members = await cs.room_members(s, cid, signed_in)
             out["sheet"] = ({m["key"]: m["wake_mode"] for m in members["members"] if m["ptype"] == "agent"},
                             members["can_set_wake"])
+            # 91-CO: the sheet names the handle a person is called by (none for an account no mention reaches)
+            out["handles"] = [m["handle"] for m in members["members"] if m["ptype"] == "developer"]
         await engine.dispose()
         return out
 
     out = asyncio.run(go())
+    assert sorted(out["handles"], key=str) == [None, "maintainer_h"]
     changed, previous, mode, has_line, card = out["first"]
     assert (changed, previous, mode, has_line) == (True, "listen", "on-call", True)
     assert card["action"] == "wake" and card["value"] == "on-call" and card["target"] == KEY

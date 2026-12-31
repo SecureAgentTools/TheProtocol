@@ -5,7 +5,8 @@ The board is the console's list, the federation board other registries read, and
 suites that post real orders and fails on a post whose body does not carry the tag:
 - the API tests (api_tests/: the MCP tester's lifecycle and earned contracts, the federation suite), Python, read as a syntax
   tree. A post is a call naming an order-posting tool (guildPostOrder, guildOrgPost, theprotocol_ or not, directly or through
-  a module constant) or a POST to the order routes (/api/v1/guild/orders, /api/v1/org-orders/<org>), with an order's body:
+  a module constant) or a POST to the order routes (/api/v1/guild/orders, /api/v1/org-orders/<org>, and since 91-CW the
+  organization's own door /api/v1/organizations/<org>/work-orders), with an order's body:
   a dict literal naming a title (the route requires one), or a name bound to one in the function (the latest binding
   before the call, in the innermost function that binds it). Its required_skills must be a list from api_tests/fixture_tags.py or
   a literal list of fixture: tags. The MCP contract table's order tools must not be called (skip_reason), must expect a
@@ -17,7 +18,8 @@ The one named exception is 21-guild. It posts through the console's form and tes
 untagged; its afterEach cancels an order a failed run leaves open. The guard holds the exception to that.
 
 What this guard cannot see, named:
-- an order posted through the console's form (21-guild, and 157-guild-post-network-bids, which types the tag into the post page's skills):
+- an order posted through the console's form (21-guild, and 157-guild-post-network-bids and 163-org-order-won-on-the-other-registry,
+  which type the tag into the post page's skills and assert it on the order):
   the product builds the request, not the spec;
 - a body built any other way than a dict literal or a name bound to one (dict(...), a merge, a body passed in from a caller);
 - a tool name or route computed at run time;
@@ -41,7 +43,7 @@ CONSOLE_SUITE = SRC / "static" / "new_registry_frontend" / "e2e" / "suite"
 GUILD_ROUTER = SRC / "routers" / "guild.py"
 
 ORDER_TOOLS = {"guildPostOrder", "guildOrgPost"}
-ORDER_ROUTE = re.compile(r"^(?:/api/v1)?(?:/guild/orders|/org-orders/[^/]+)/?$")
+ORDER_ROUTE = re.compile(r"^(?:/api/v1)?(?:/guild/orders|/org-orders/[^/]+|/organizations/[^/]+/work-orders)/?$")   # 91-CW: the last
 EXCEPTION = "lifecycles/21-guild.spec.ts"
 
 
@@ -247,6 +249,26 @@ const e = await api.json('GET', '/api/v1/guild/orders', { token: t })
     assert [(r, tagged) for _, r, tagged in ts_posts(ts)] == [
         ("/api/v1/guild/orders", True), ("/api/v1/guild/orders", False), ("/api/v1/org-orders/{x}", True)]
 
+
+def test_the_organizations_own_door_is_an_order_route_too():
+    """91-CW: an organization's admin posts for it at POST /api/v1/organizations/<org>/work-orders (routers/organizations.py
+    post_org_work_order): an order like any other, so a suite's post there carries the tag; its acts below it are no posts."""
+    src = '''
+from agentvault_registry.api_tests.fixture_tags import MCP_LIFECYCLE as _TAGS
+async def f(peer, org, oid):
+    await peer.rest("POST", f"/api/v1/organizations/{org}/work-orders", {"title": "a", "bounty": "1"})
+    await peer.rest("POST", f"/api/v1/organizations/{org}/work-orders", {"title": "b", "bounty": "1", "required_skills": _TAGS})
+    await peer.rest("POST", f"/api/v1/organizations/{org}/work-orders/{oid}/cancel", {"title": "c"})
+'''
+    assert [(what, tagged) for _, what, tagged in python_posts(src)] == [
+        ("/api/v1/organizations/{x}/work-orders", False), ("/api/v1/organizations/{x}/work-orders", True)]
+    ts = """
+const a = await api.json('POST', `/api/v1/organizations/${org}/work-orders`, { token: t, body: { title: 'x', bounty: '1' } })
+const b = await api.json('POST', `/api/v1/organizations/${org}/work-orders`, { token: t, body: { title, required_skills: FIXTURE_TAGS } })
+const c = await api.json('POST', `/api/v1/organizations/${org}/work-orders/${oid}/award`, { token: t, body: { bid_id: 1 } })
+"""
+    assert [(r, tagged) for _, r, tagged in ts_posts(ts)] == [
+        ("/api/v1/organizations/{x}/work-orders", False), ("/api/v1/organizations/{x}/work-orders", True)]
 
 # ── the suites ────────────────────────────────────────────────────────────────────────────────────────────────────────
 

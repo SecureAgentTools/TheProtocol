@@ -15,12 +15,17 @@ from agentvault_registry.routers import agent_delegation_api as ada
 
 NOW = dt.datetime.now(dt.timezone.utc)
 
+# 91-MT: a deadline is read at its use, so a run longer than its offset cannot outlive it (NOW stays the one instant of the past rows)
+def _now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
 
 def _issue(cid, outcome="success", hours=24, delegate="did:theprotocol:far1"):
     return {"timestamp": NOW, "action": "ironkey.xreg_delegation_issue", "outcome": outcome, "target_id": delegate,
             "details": json.dumps({"credential_id": cid, "delegate_registry": "https://sandbox-a.theprotocol.cloud",
                                    "permissions": ["transfer.local"], "caveats": {},
-                                   "expires_at": (NOW + dt.timedelta(hours=hours)).isoformat()})}
+                                   "expires_at": (_now() + dt.timedelta(hours=hours)).isoformat()})}
 
 
 def _revoke(cid, outcome="success"):
@@ -62,7 +67,7 @@ def test_a_revoke_their_registry_has_not_taken_yet_is_revoked_and_says_its_deliv
     monkeypatch.setenv("AGENT_XREG_DELEGATION_ENABLED", "true")
     owed = models.XRegRevokeOwed(credential_id="c1", issuer_did="did:theprotocol:me",
                                  delegate_registry="https://sandbox-a.theprotocol.cloud", attempts=2,
-                                 next_attempt_at=NOW + dt.timedelta(minutes=5), created_at=NOW, last_status=503,
+                                 next_attempt_at=_now() + dt.timedelta(minutes=5), created_at=NOW, last_status=503,
                                  last_error="HTTP 503: unavailable", credential_expires_at=None, done_at=None,
                                  dead_at=None)
     db = _Db([_revoke("c1", outcome="ship_failed"), _revoke("c2", outcome="ship_failed"), _issue("c1"), _issue("c2")],

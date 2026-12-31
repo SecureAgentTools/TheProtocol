@@ -6,6 +6,7 @@ import NotificationSystem from '@/components/common/NotificationSystem.vue'
 import CommandPalette from '@/components/common/CommandPalette.vue'
 import ConsoleMovesBanner from '@/components/common/ConsoleMovesBanner.vue'
 import LegalReconsentModal from '@/components/common/LegalReconsentModal.vue'
+import RecoveryKeysHandover from '@/components/auth/RecoveryKeysHandover.vue'
 import { useUIStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
 import { loadFrameManifest } from '@/composables/useFrameManifest'
@@ -100,6 +101,9 @@ onMounted(() => {
       </main>
       <RouterView v-else />
     </ErrorBoundary>
+
+    <!-- V0691 90-KY: outside the boundary, so that a page that fails beneath cannot take the keys away -->
+    <RecoveryKeysHandover />
   </div>
 </template>
 

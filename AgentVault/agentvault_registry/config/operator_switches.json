@@ -562,6 +562,18 @@
    ],
    "added": "V0689",
    "note": "An operator takes no projection snapshot: the runbook says never, and the store ignores an operator's."
+  },
+  {
+   "key": "LIMIT_TESTS_MODE",
+   "value": "on",
+   "profiles": [
+    "production",
+    "sandbox-parity",
+    "sandbox-membership",
+    "own-root"
+   ],
+   "added": "V0691",
+   "note": "On as at the networks: nothing rises without an owner's higher numbers (services/limit_tests)."
   }
  ],
  "derived": [

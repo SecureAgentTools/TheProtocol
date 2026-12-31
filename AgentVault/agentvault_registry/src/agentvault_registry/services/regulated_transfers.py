@@ -27,6 +27,8 @@ import os
 from decimal import Decimal
 from typing import Any, Dict, Optional, Tuple
 
+from fastapi import HTTPException
+
 logger = logging.getLogger(__name__)
 
 FX_ACT = "fx.conversion"
@@ -104,6 +106,19 @@ async def request_settles(request: Any, idempotency_key: Optional[str]) -> bool:
         logger.warning("[REGAUTH] a settlement marker that does not match its request (forged, or replayed on another key or body): the "
                        "request is checked as a commitment")
     return ok
+
+
+# ---- the settlement's own key ----------------------------------------------------------------------------------------------------
+
+SETTLEMENT_KEY_PREFIX = "a2a-settle-"       # routers/a2a_payment._settlement_key
+
+
+def check_settlement_key(idempotency_key: Optional[str], settles: bool) -> None:
+    """A payment's settlement keeps its answer under a key of its own, and a transfer endpoint keeps a key for whoever sends it
+    first: where this registry can mark its settlements, such a key is taken only from one of them (422)."""
+    if idempotency_key and idempotency_key.startswith(SETTLEMENT_KEY_PREFIX) and not settles and can_mark():
+        raise HTTPException(status_code=422,
+                            detail="This Idempotency-Key belongs to the settlement of a payment. Choose another.")
 
 
 # ---- the gates -------------------------------------------------------------------------------------------------------------------

@@ -10,7 +10,7 @@ import { appLocale } from '@/services/appLocale'
 // refusal you can predict is better than one that surprises.
 // 90-GD: a row opens the order's task, delivery, bids and acts (OrgWorkOrderDetail).
 // ─────────────────────────────────────────────────────────────────────────────
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import OrgWorkOrderDetail from '@/components/organizations/OrgWorkOrderDetail.vue'
 import { useI18n } from '@/composables/useI18n'
@@ -21,7 +21,7 @@ import { refusalMessage } from '@/services/api/refusal'
 import { newIdempotencyKey } from '@/services/api/idempotencyKey'
 import { SendKey, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
 
-const { t } = useI18n()
+const { t, tp } = useI18n()
 const uiStore = useUIStore()
 
 const props = defineProps<{
@@ -31,8 +31,10 @@ const props = defineProps<{
   myCap?: string
   /** the organization's agents by DID: the commissioner and the agent a payout is held with are shown by name where the page knows it */
   agentNames?: Record<string, string>
+  /** 91-IN: an order a link named (?order=): opened and scrolled to once the list is read; `order-opened` says it was taken */
+  openOrder?: string
 }>()
-const emit = defineEmits<{ (e: 'open-agents'): void }>()
+const emit = defineEmits<{ (e: 'open-agents'): void; (e: 'order-opened'): void; (e: 'units-moved'): void }>()
 const agentLabel = (did: string): string => (props.agentNames && props.agentNames[did]) || '…' + did.slice(-8)
 
 const loading = ref(true)
@@ -58,11 +60,35 @@ async function load() {
   catch (e: any) { listErr.value = refusalMessage(e, 'Failed to load work orders') }
   finally { loading.value = false }
 }
+// 91-IN: after an act in an open row the page reads its figures again: an award below the price, an accept or a task taken back moves units
+function rowActed() { emit('units-moved'); void reread() }
 // after an act in an open row: the list is read again in place, so the row stays open with what was said in it
 async function reread() {
   try { take(await organizationService.listOrgWorkOrders(props.orgId)) } catch { /* the rows stay as they were */ }
 }
 const toggle = (oid: string) => { openOid.value = openOid.value === oid ? '' : oid }
+
+/* 91-IN: the order a link named is opened in its row and scrolled to. The list holds the newest orders, so one that is not in it is
+   read again with as many as the registry answers; still not there, the page says so and offers the order's own page. */
+const root = ref<HTMLElement | null>(null)
+const notListed = ref('')
+async function openAsked() {
+  const oid = String(props.openOrder || '')
+  if (!oid || loading.value || listErr.value) return
+  notListed.value = ''
+  if (!orders.value.some((o) => o.id === oid)) {
+    try { take(await organizationService.listOrgWorkOrders(props.orgId, 200)) } catch { /* said below */ }
+    if (props.openOrder !== oid) return
+  }
+  if (orders.value.some((o) => o.id === oid)) {
+    openOid.value = oid
+    await nextTick()
+    const safe = oid.replace(/[^A-Za-z0-9_-]/g, '')   // a gwo_<hex> id; nothing else reaches a selector
+    root.value?.querySelector<HTMLElement>(`[data-testid="owo-row-${safe}"]`)?.scrollIntoView?.({ block: 'center' })
+  } else notListed.value = oid
+  emit('order-opened')
+}
+watch([() => props.openOrder, loading], () => { void openAsked() }, { immediate: true })
 
 // V0689 89-NT: one key per filled form (the bounty is escrowed from the organization's treasury): a second press of the same form is the
 // same order until the server has answered it with a success or a refusal; a changed form is a new one
@@ -77,12 +103,14 @@ async function post() {
     if (!Number.isNaN(dl) && dl > 0) body.deadline_seconds = dl * 3600
     await organizationService.postOrgWorkOrder(props.orgId, body, postKey.for(`${props.orgId}|${JSON.stringify(body)}`))
     postKey.answered()
+    emit('units-moved')
     uiStore.showSuccess(t('orgWork.postedTitle', 'Work order posted'),
       t('orgWork.postedBody', 'The bounty is escrowed from the org treasury.'))
     showForm.value = false; fTitle.value = ''; fSpec.value = ''; fBounty.value = ''; fDeadline.value = ''
     await load()
   } catch (e: any) {
     if (postKey.failed(failedSendOutcome(e)) === 'unknown') {
+      emit('units-moved')
       // the order may have been posted and its bounty escrowed: the key stays, so pressing again cannot post it twice
       postErr.value = unknownOutcomeText(t('orgWork.unknownOutcome', 'Not known yet. Do not post it again another way. Pressing the button again asks once more with the same request, which never posts or pays twice.'), e)
     } else {
@@ -92,12 +120,12 @@ async function post() {
 }
 
 function fmt(n: any): string { const v = Number(n); return Number.isNaN(v) ? String(n ?? '') : v.toLocaleString(appLocale(), { maximumFractionDigits: 6 }) }
-watch(() => props.orgId, () => { openOid.value = ''; load() })
+watch(() => props.orgId, () => { openOid.value = ''; notListed.value = ''; load() })
 onMounted(load)
 </script>
 
 <template>
-  <section class="owo-root" data-testid="org-work-orders" data-tour="org-work-orders">
+  <section ref="root" class="owo-root" data-testid="org-work-orders" data-tour="org-work-orders">
     <div class="owo-head">
       <h3 class="owo-title">
         <Icon name="mdi:briefcase" class="owo-title-ic" />
@@ -136,6 +164,10 @@ onMounted(load)
       <p v-if="postErr" class="owo-err" role="alert" data-testid="owo-post-err">{{ postErr }}</p>
     </div>
 
+    <p v-if="notListed" class="owo-err" role="status" data-testid="owo-not-listed">
+      {{ t('orgWork.notListed', 'The order the link named is not in this list.') }}
+      <router-link :to="`/guild/orders/${encodeURIComponent(notListed)}`">{{ t('orgWork.openOrder', 'Open the order') }}</router-link>
+    </p>
     <!-- List -->
     <div v-if="loading" class="owo-state">{{ t('orgWork.loading', 'Loading…') }}</div>
     <p v-else-if="listErr" class="owo-err" role="alert">{{ listErr }}</p>
@@ -149,7 +181,7 @@ onMounted(load)
           <span class="owo-row-meta">
             <span class="owo-chip" :class="'owo-chip--' + o.status">{{ o.status }}</span>
             <span class="owo-bounty">{{ fmt(o.bounty) }} {{ o.currency }}</span>
-            <span v-if="o.status === 'open'" class="owo-bids">{{ o.bid_count }} {{ t('orgWork.bids', 'bids') }}</span>
+            <span v-if="o.status === 'open'" class="owo-bids">{{ o.bid_count === 1 ? t('guildDesk.party.oneBid', '1 bid') : tp('guildDesk.party.bids', '{n} bids', { n: o.bid_count }) }}</span>
             <!-- V0669 T17: the agent that commissioned the order (the developer door's orders have none) and a payout held with it for an administrator -->
             <span v-if="commissionerOf(o)" class="owo-commissioner" :data-testid="'owo-commissioner-' + o.id"
                   :title="t('orgWork.commissionerTip', 'Posted by this agent, with the organization\'s commissioning grant') + ': ' + commissionerOf(o)">
@@ -163,7 +195,7 @@ onMounted(load)
         </button>
 
         <OrgWorkOrderDetail v-if="openOid === o.id" :key="o.id" :org-id="orgId" :order="o" :can-manage="canManage" :remote-bids="remoteBids"
-                            @changed="reread" @open-agents="emit('open-agents')" />
+                            @changed="rowActed" @open-agents="emit('open-agents')" />
       </li>
     </ul>
   </section>

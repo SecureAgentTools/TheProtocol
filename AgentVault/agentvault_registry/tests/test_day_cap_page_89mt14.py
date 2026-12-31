@@ -53,8 +53,8 @@ class _DayDb:
     async def execute(self, statement, params=None):
         sql = str(statement)
         self.ran.append(sql)
-        if "SELECT max_per_day" in sql:
-            return types.SimpleNamespace(scalar=lambda: self.cap)
+        if "SELECT max_per_day" in sql:    # V0691 91-GL: the row with the lower day and the higher one an owner may have written (none here)
+            return types.SimpleNamespace(scalar=lambda: self.cap, first=lambda: (self.cap, None))
         if "SUM(amount)" in sql:
             return types.SimpleNamespace(scalar=lambda: self.used)
         if "INSERT INTO agent_spend_admitted" in sql:

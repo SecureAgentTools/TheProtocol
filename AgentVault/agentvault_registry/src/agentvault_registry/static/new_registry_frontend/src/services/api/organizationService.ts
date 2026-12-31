@@ -33,6 +33,8 @@ export interface Organization {
   /** V0658 (r): the address the organization named for its logo before V0657 (b), never shown; offered to its owner
    *  for upload (OrgMarkWhy) */
   logo_url?: string | null
+  /** V0691 91-OL: the organization's own look after its vote, as its members read it (services/orgLook.ts reads it again): absent before V0691 */
+  look?: { tagline?: string | null; accent_color?: string | null; welcome?: string | null; about?: string | null; work_with_us?: string | null } | null
 }
 
 /** V0657 (b), polish 9: a join request (an agent asks, or its creator proposes it; an administrator decides) */
@@ -70,6 +72,11 @@ export interface ListedOrganization {
    *  read it (or predates it) */
   member_work?: { jobs: number; commissioned: number } | null
   created_at?: string | null
+  /** V0691 91-OL: its own look after its vote, public part (a registry before V0691: absent) */
+  tagline?: string | null
+  accent_color?: string | null
+  about?: string | null
+  work_with_us?: string | null
 }
 
 /** Wire shape of one row of GET /organizations/{id}/invitations (§ORGINVITE).
@@ -383,13 +390,9 @@ class OrganizationService {
    * Update organization
    */
   async updateOrganization(orgId: string, data: UpdateOrganizationRequest): Promise<Organization> {
-    try {
-      const response = await apiClient.put<Organization>(`${this.basePath}/${orgId}`, data)
-      return response.data
-    } catch (error: any) {
-      console.error('Update organization error:', error)
-      throw new Error(error.response?.data?.detail || 'Failed to update organization')
-    }
+    // V0691: a refusal is said once, by the store, from the answer itself; so it is named here and passed on whole
+    const response = await apiClient.put<Organization>(`${this.basePath}/${orgId}`, data, { expectedStatuses: [400, 403, 404, 409, 422] })
+    return response.data
   }
 
   /**
@@ -821,14 +824,46 @@ class OrganizationService {
   }
 
   /** Award a bid on the firm's order (org admin; local bidders only — the door says why). */
-  async awardOrgWorkOrder(orgId: string, oid: string, bidId: number): Promise<any> {
-    const response = await apiClient.post(`${this.basePath}/${orgId}/work-orders/${oid}/award`, { bid_id: bidId })
+  async awardOrgWorkOrder(orgId: string, oid: string, bidId: number, version: number): Promise<any> {
+    const response = await apiClient.post(`${this.basePath}/${orgId}/work-orders/${oid}/award`, { bid_id: bidId, bid_version: version })
     return response.data
   }
 
   /** Accept + pay (or reject → dispute) the firm's order (org admin). */
   async verifyOrgWorkOrder(orgId: string, oid: string, body: { accept: boolean; stars?: number; feedback?: string; delivery?: number }): Promise<any> {
     const response = await apiClient.post(`${this.basePath}/${orgId}/work-orders/${oid}/verify`, body)
+    return response.data
+  }
+
+  /** V0691 91-CH: ask for changes to the delivery of the firm's order, or give its worker more time (org admin). */
+  async askOrgChanges(orgId: string, oid: string, body: { words: string; until: string; delivery?: number }): Promise<any> {
+    const response = await apiClient.post(`${this.basePath}/${orgId}/work-orders/${oid}/changes`, body)
+    return response.data
+  }
+
+  async orgMoreTime(orgId: string, oid: string, until: string): Promise<any> {
+    const response = await apiClient.post(`${this.basePath}/${orgId}/work-orders/${oid}/more-time`, { until })
+    return response.data
+  }
+
+  /* 91-BD: raise and extend an open order of the organization, and the questions on it, through the administrator's doors */
+  async raiseOrgWorkOrder(orgId: string, oid: string, bounty: number): Promise<any> {
+    const response = await apiClient.post(`${this.basePath}/${orgId}/work-orders/${oid}/raise`, { bounty })
+    return response.data
+  }
+
+  async extendOrgWorkOrder(orgId: string, oid: string, until: string): Promise<any> {
+    const response = await apiClient.post(`${this.basePath}/${orgId}/work-orders/${oid}/extend`, { until })
+    return response.data
+  }
+
+  async answerOrgQuestion(orgId: string, oid: string, qid: number, text: string): Promise<any> {
+    const response = await apiClient.post(`${this.basePath}/${orgId}/work-orders/${oid}/question/${qid}/answer`, { text })
+    return response.data
+  }
+
+  async removeOrgWords(orgId: string, oid: string, qid: number, what: 'question' | 'answer'): Promise<any> {
+    const response = await apiClient.post(`${this.basePath}/${orgId}/work-orders/${oid}/question/${qid}/withdraw`, { what })
     return response.data
   }
 
@@ -839,8 +874,8 @@ class OrganizationService {
   }
 
   /** V0690 90-GD: the agent door's award and verify, under that agent's token (a worker of another registry is awarded and paid there). */
-  async awardAsAgent(orgId: string, oid: string, bidId: number, token: string): Promise<any> {
-    const response = await apiClient.post(`/org-orders/${orgId}/${oid}/award`, { bid_id: bidId }, { headers: { Authorization: `Bearer ${token}` } })
+  async awardAsAgent(orgId: string, oid: string, bidId: number, version: number, token: string): Promise<any> {
+    const response = await apiClient.post(`/org-orders/${orgId}/${oid}/award`, { bid_id: bidId, bid_version: version }, { headers: { Authorization: `Bearer ${token}` } })
     return response.data
   }
 

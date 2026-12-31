@@ -18,6 +18,7 @@ Payment enforcement (f045):
     cannot obtain a token for a price of 0
 """
 
+import hashlib
 import json
 import inspect
 import logging
@@ -28,6 +29,7 @@ import pydantic
 from pydantic_core import ValidationError
 from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import StreamingResponse, JSONResponse
+from starlette.background import BackgroundTask
 
 from .base import BaseA2AAgent
 from .task_store import BaseTaskStore, InMemoryTaskStore, TaskContext
@@ -101,6 +103,29 @@ async def _sse_wrapper(task_id: str, gen: AsyncGenerator[A2AEvent, None]) -> Asy
         yield f'event: error\ndata: {json.dumps({"error": "stream_error", "message": caller_message(e, "Error generating events", logger)})}\n\n'.encode()
 
 
+async def _watched(gen: AsyncGenerator[A2AEvent, None], seen: Dict[str, Any]) -> AsyncGenerator[A2AEvent, None]:
+    """The stream's events as they come, noting the last state of the task."""
+    async for event in gen:
+        if isinstance(event, TaskStatusUpdateEvent):
+            seen["state"] = event.state
+        yield event
+
+
+async def _hashed(chunks: AsyncGenerator[bytes, None], seen: Dict[str, Any]) -> AsyncGenerator[bytes, None]:
+    """The stream as it is sent, noting the fingerprint of every byte and that it was sent to its end."""
+    digest = hashlib.sha256()
+    async for chunk in chunks:
+        digest.update(chunk)
+        yield chunk
+    seen["digest"] = digest.hexdigest()
+
+
+async def _report_stream(seen: Dict[str, Any], reporter: Any, payment: dict, task_id: str) -> None:
+    """After a stream: one that was sent whole and ended with the task completed is a delivery."""
+    if seen.get("state") == TaskState.COMPLETED and seen.get("digest"):
+        await reporter.report(payment, digest=seen["digest"], task_id=task_id)
+
+
 def create_a2a_router(
     agent: BaseA2AAgent,
     prefix: str = "",
@@ -110,6 +135,7 @@ def create_a2a_router(
     payment_required: Optional[bool] = None,
     ready: Optional[ReadyHook] = None,
     payment_verifier: Any = None,
+    delivery_reporter: Any = None,
 ) -> APIRouter:
     """
     Create a FastAPI router that exposes an A2A agent via JSON-RPC 2.0.
@@ -136,6 +162,13 @@ def create_a2a_router(
     charged while the agent cannot take work. Not ready answers 503 with
     Retry-After and the token is not sent to the registry. Without it the
     dependencies run as they always did.
+
+    delivery_reporter: where a payer lets this agent collect what it promised,
+    the router says "delivered" after the answer went out: for a task that is
+    completed, and for what a method of the agent returned. It needs the agent's
+    own sign-in: pass a theprotocol.payment.DeliveryReporter, or set
+    AGENT_CLIENT_ID and AGENT_CLIENT_SECRET. False switches it off.
+    PAYMENT_REQUIRE_COLLECT=true takes work only from payers that let it collect.
 
     Example::
 
@@ -184,6 +217,7 @@ def create_a2a_router(
                 agent_did=_agent_did,
                 required=bool(_pay_required),
                 trusted_registries=_trusted,
+                require_collect=os.environ.get("PAYMENT_REQUIRE_COLLECT", "").lower() == "true",
             )
             _paid.append(_verifier)
             logger.info(
@@ -225,6 +259,20 @@ def create_a2a_router(
         all_deps.append(Depends(ReadyThenPay(ready, _paid[0] if _paid else None)))
 
     router = APIRouter(prefix=prefix, tags=tags, dependencies=all_deps)
+
+    reporter = delivery_reporter
+    if reporter is None and _paid:
+        from ..payment.collect import DeliveryReporter
+        reporter = DeliveryReporter.from_env(_registry_url)
+
+    def _answered(request: Request, req_id: Any, result: Any, *, finished: bool, task_id: Any = None) -> Response:
+        """The answer; and after it has gone out, "delivered" where the work is finished and may be collected."""
+        response = JSONResponse(_jsonrpc_success(req_id, result))
+        payment = getattr(request.state, "payment", None)
+        if reporter and finished and isinstance(payment, dict) and payment.get("collect"):
+            response.background = BackgroundTask(reporter.report, payment, body=response.body,
+                                                 task_id=None if task_id is None else str(task_id))
+        return response
 
     # Discover @a2a_method decorated handlers
     decorated: Dict[str, Callable] = {}
@@ -286,7 +334,7 @@ def create_a2a_router(
                 ParamsModel = pydantic.create_model(f'{handler.__name__}Params', **param_fields)
                 validated = ParamsModel.model_validate(mapped).model_dump()
                 result = await handler(**validated)
-                return JSONResponse(_jsonrpc_success(req_id, result))
+                return _answered(request, req_id, result, finished=True)
 
             elif method == "tasks/send":
                 vp = TaskSendParams.model_validate(params)
@@ -294,14 +342,15 @@ def create_a2a_router(
                 # v1.0: try to return full task with v1.0 state format
                 try:
                     task = await agent.handle_task_get(task_id)
-                    return JSONResponse(_jsonrpc_success(req_id, task_to_v1(task)))
+                    return _answered(request, req_id, task_to_v1(task), finished=task.state == TaskState.COMPLETED,
+                                     task_id=task_id)
                 except Exception:
                     return JSONResponse(_jsonrpc_success(req_id, {"id": task_id}))
 
             elif method == "tasks/get":
                 vp = TaskGetParams.model_validate(params)
                 task = await agent.handle_task_get(task_id=vp.id)
-                return JSONResponse(_jsonrpc_success(req_id, task_to_v1(task)))
+                return _answered(request, req_id, task_to_v1(task), finished=task.state == TaskState.COMPLETED, task_id=vp.id)
 
             elif method == "tasks/cancel":
                 vp = TaskCancelParams.model_validate(params)
@@ -316,6 +365,12 @@ def create_a2a_router(
                 if not task_id:
                     return JSONResponse(_jsonrpc_error(req_id, JSONRPC_INVALID_PARAMS, "'id' is required"))
                 gen = agent.handle_subscribe_request(task_id=task_id)
+                payment = getattr(request.state, "payment", None)
+                if reporter and isinstance(payment, dict) and payment.get("collect"):
+                    seen: Dict[str, Any] = {}
+                    return StreamingResponse(
+                        content=_hashed(_sse_wrapper(task_id, _watched(gen, seen)), seen), media_type="text/event-stream",
+                        background=BackgroundTask(_report_stream, seen, reporter, payment, task_id))
                 return StreamingResponse(content=_sse_wrapper(task_id, gen), media_type="text/event-stream")
 
             else:

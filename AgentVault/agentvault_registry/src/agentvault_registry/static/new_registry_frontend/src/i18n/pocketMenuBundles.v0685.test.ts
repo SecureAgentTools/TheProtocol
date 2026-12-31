@@ -35,7 +35,7 @@ const sameInEnglish = (s: string) => s.split(', ').every((part) => SAME.has(part
 describe('the Pocket menu keys in the eight other bundles', () => {
   it('the scope is real: the menu, the tabs, Needs you, Settings and the new Home keys', () => {
     expect(keys.length).toBeGreaterThan(200)
-    for (const k of ['pocket.menu.cap.send', 'pocket.tabs.needsYou', 'pocket.home.recentActivity', 'pocket.send.askRegistry', 'bridge.attention.codeVote']) expect(keys).toContain(k)
+    for (const k of ['pocket.menu.cap.send', 'pocket.tabs.needsYou', 'pocket.home.recentActivity', 'pocket.send.askRegistry']) expect(keys).toContain(k)
   })
 
   for (const [loc, raw] of Object.entries(LOCALES)) {

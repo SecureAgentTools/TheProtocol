@@ -199,7 +199,7 @@ export const mcpTesterApi = {
 
   /** §pass73.3.19 — list the suites runnable from this view (for the selector). */
   // §MCPTEST30 (V0541): `target` and `is_sandbox` are this console's own posture (absent from a backend before V0541)
-  async listFlows(): Promise<{ flows: { flow_name: string; label: string; needs?: string; needs_sentence?: string }[]; default: string; target?: string; is_sandbox?: boolean }> {
+  async listFlows(): Promise<{ flows: { flow_name: string; label: string; needs?: string; needs_sentence?: string }[]; default: string; target?: string; is_sandbox?: boolean; runs_here?: boolean; runs_where?: string }> {
     const { data } = await apiClient.get('/admin/mcp-tester/flows')
     return data
   },

@@ -76,24 +76,18 @@ def _sent(which, row=OURS, **kw):
     return pc.peer_headers(pc.PeerAddress(row.base_url, row), which, **kw)
 
 
-def test_a_registry_of_this_network_gets_what_its_caller_names(monkeypatch):
-    pair = {SECRET: "secret", SPIFFE: "spiffe://us/registry"}
-    assert _sent(pc.LICENCE) == {LICENCE: "key"}
-    assert _sent(pc.SECRET) == pair
-    assert _sent(pc.EITHER) == {LICENCE: "key"}
-    assert _sent(pc.BOTH) == {LICENCE: "key", **pair}
-    assert _sent(pc.SECRET, spiffe_id="spiffe://us/other") == {SECRET: "secret", SPIFFE: "spiffe://us/other"}
+def test_a_registry_of_this_network_gets_the_licence_where_its_caller_names_it(monkeypatch):
+    assert _sent(pc.LICENCE) == _sent(pc.EITHER) == _sent(pc.BOTH) == {LICENCE: "key"}
+    assert _sent(pc.SECRET) == {}
     monkeypatch.delenv("FEDERATION_LICENSE_KEY")
-    assert _sent(pc.EITHER) == pair and _sent(pc.BOTH) == pair and _sent(pc.LICENCE) == {}
+    assert _sent(pc.LICENCE) == _sent(pc.EITHER) == _sent(pc.BOTH) == {}
 
 
-def test_an_unset_value_is_left_out_or_sent_empty(monkeypatch):
-    for name in ("FEDERATION_LICENSE_KEY", "FEDERATION_INTERNAL_SECRET"):
-        monkeypatch.delenv(name)
-    monkeypatch.setattr(svid_client, "get_spiffe_id", lambda: None)
-    for which in (pc.SECRET, pc.EITHER, pc.BOTH):
-        assert _sent(which) == {} and _sent(which, blanks=True) == {SECRET: "", SPIFFE: ""}
-    assert _sent(pc.LICENCE, blanks=True) == {}, "the licence key is never sent empty"
+@pytest.mark.parametrize("which", [pc.LICENCE, pc.SECRET, pc.EITHER, pc.BOTH])
+def test_the_internal_secret_goes_to_no_registry_of_the_list(which, monkeypatch):
+    """V0691 90-SM: set and asked for, with a paired id and empty values allowed: the secret and its id still do not leave."""
+    for sent in (_sent(which), _sent(which, blanks=True), _sent(which, spiffe_id="spiffe://us/other")):
+        assert SECRET not in sent and SPIFFE not in sent and "secret" not in sent.values(), sent
 
 
 @pytest.mark.parametrize("which", [pc.LICENCE, pc.SECRET, pc.EITHER, pc.BOTH])

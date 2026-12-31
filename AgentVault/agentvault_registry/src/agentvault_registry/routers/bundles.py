@@ -218,12 +218,21 @@ async def featured_bundles(
     return {"featured": items, "total": len(items)}
 
 
+async def row_of(db: AsyncSession, name: str) -> str:
+    """The row id behind the name a by-id door was given, `id` or `bundle_id` (90-SM C4); 404 when it is neither."""
+    row_id = await bundles_svc.row_id_of(db, name)
+    if row_id is None:
+        raise HTTPException(status_code=404, detail="Bundle not found")
+    return row_id
+
+
 @router.get("/bundles/{bundle_id}/manifest")
 async def get_manifest(
     bundle_id: Annotated[str, Path()],
     current_developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    bundle_id = await row_of(db, bundle_id)
     manifest = await bundles_svc.get_manifest(db, bundle_id, current_developer.id)
     if not manifest:
         raise HTTPException(status_code=404, detail="Bundle not found")
@@ -236,6 +245,7 @@ async def download_bundle(
     current_developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
+    bundle_id = await row_of(db, bundle_id)
     data = await bundles_svc.download_bytes(db, bundle_id, current_developer.id)
     if data is None:
         raise HTTPException(status_code=404, detail="Bundle not found or not accessible")
@@ -263,6 +273,7 @@ async def restore_bundle(
     current_developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    bundle_id = await row_of(db, bundle_id)
     # §pass51 P41 — Idempotency-Key support per PLAN §16.3
     body_dict = {"bundle_id": bundle_id, **body.model_dump(), "dev_id": current_developer.id}
     from agentvault_registry.services.idempotency.cache import developer_caller
@@ -355,6 +366,7 @@ async def fork_bundle(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Convenience: restore a bundle with conflict=rename + optional name override."""
+    bundle_id = await row_of(db, bundle_id)
     result = await _restored(
         db=db,
         installer_dev_id=current_developer.id,
@@ -442,6 +454,7 @@ async def fork_bundle_as_agent(
     (birth-token attenuable). The child is owned by the agent's creator developer (spawn inherits
     it), and the fork lineage is recorded. Under ``AGENT_RBAC_MODE=off`` the permission gate is
     byte-inert (any agent may fork); under enforce it requires the delegated/granted perm."""
+    bundle_id = await row_of(db, bundle_id)
     dev_id = agent.creator_developer_id
     result = await _restored(
         db=db, installer_dev_id=dev_id, bundle_row_id=bundle_id,
@@ -465,6 +478,7 @@ async def patch_bundle(
     current_developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    bundle_id = await row_of(db, bundle_id)
     # Owner check
     row = (await db.execute(text("""
         SELECT source_dev_id, visibility FROM agent_bundles WHERE id = CAST(:id AS UUID)
@@ -523,6 +537,7 @@ async def delete_bundle(
     current_developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
+    bundle_id = await row_of(db, bundle_id)
     ok = await bundles_svc.delete_bundle(
         db, bundle_id, current_developer.id, is_admin=admin_credential(current_developer)
     )
@@ -557,6 +572,7 @@ async def rate_bundle(
     current_developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    bundle_id = await row_of(db, bundle_id)
     await _readable_bundle(db, bundle_id, current_developer.id)
     # Upsert one-per-dev-per-bundle
     await db.execute(text("""
@@ -592,6 +608,7 @@ async def report_bundle(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Any logged-in dev can report a bundle they may read to the moderation queue."""
+    bundle_id = await row_of(db, bundle_id)
     if body.reason_code not in REPORT_REASON_CODES:
         raise HTTPException(
             status_code=400,

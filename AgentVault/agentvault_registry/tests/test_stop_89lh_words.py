@@ -11,11 +11,13 @@ import agentvault_registry
 from agentvault_registry.services import escrow, guild_escrow
 
 
+# the ledger's own form (V0691 90-SM): the sentence in `detail`
 @pytest.mark.parametrize("status,body,stopped", [
-    (403, {"error_code": "AUTH_004", "message": "agent_suspended: the account is suspended and cannot move units; nothing was moved",
-           "detail": "Reason: under investigation"}, True),
-    (403, {"error_code": "AUTH_005", "message": "not allowed", "detail": "agent_suspended: named in the detail only"}, False),
-    (402, {"message": "agent_suspended: under another status", "detail": "x"}, False),
+    (403, {"type": "x", "title": "Forbidden", "status": 403,
+           "detail": "agent_suspended: the account is suspended and cannot move units; nothing was moved"}, True),
+    (403, {"type": "x", "title": "Forbidden", "status": 403, "detail": "not allowed"}, False),
+    (403, {"detail": {"message": "agent_suspended: named by an object", "code": "x"}}, True),
+    (402, {"type": "x", "title": "Error", "status": 402, "detail": "agent_suspended: under another status"}, False),
     (403, "not a body", False),
 ])
 async def test_only_the_ledgers_suspension_refusal_marks_the_error(monkeypatch, status, body, stopped):

@@ -810,12 +810,13 @@ async def test_the_search_word_is_a_word_and_not_a_pattern(w):
 
 
 # ── 11. while the owner is away ──────────────────────────────────────────────────────────────────────────────────────
-@pytest.mark.parametrize("way", ["here", "a link", "another registry", "an invitation taken", "asks", "withdraws"])
+@pytest.mark.parametrize("way", ["here", "a link", "another registry", "an invitation taken", "an invitation accepted in the requests",
+                                 "an invitation answered by writing", "asks", "withdraws"])
 async def test_people_come_in_while_the_owner_is_away(w, way):
     if way in ("here", "another registry"):
         assert (await _act(w, LEAD, "rule", value="anyone")).status_code == 200
     link = await _link(w, MOD) if way == "a link" else None
-    if way == "an invitation taken":
+    if way in ("an invitation taken", "an invitation accepted in the requests", "an invitation answered by writing"):
         assert (await _act(w, MOD, "invite", "dev:4")).status_code == 200
     if way == "withdraws":
         r = await _call(w, "host", EVE, "POST", f"/api/v1/chat/rooms/{w.room}/join")
@@ -827,6 +828,20 @@ async def test_people_come_in_while_the_owner_is_away(w, way):
         r = await _press(w, EVE, link["secret"])
     elif way == "another registry":
         r = await _call(w, "home", ADA, "POST", "/api/v1/chat/rooms/join", json={"address": f"room:{w.room}@{HOST}"})
+    elif way == "an invitation accepted in the requests":
+        r = await _call(w, "host", EVE, "POST", f"/api/v1/chat/conversations/{w.room}/accept")
+        assert r.status_code == 200 and r.json() == {"conversation_id": w.room, "my_state": "active"}, r.text
+        seat = await _seat(w.host, w.room, developer_id=4)
+        assert (seat.state, seat.role) == ("active", "member")
+    elif way == "an invitation answered by writing":
+        r = await _call(w, "host", EVE, "POST", f"/api/v1/chat/conversations/{w.room}/messages",
+                        json={"kind": "text", "body": "here I am", "client_ref": f"ref-{uuid.uuid4().hex}"})
+        assert r.status_code == 201, r.text
+        seat = await _seat(w.host, w.room, developer_id=4)
+        assert (seat.state, seat.role) == ("active", "member")
+        # the room's line that they joined stands before their own
+        assert [m.body for m in await _lines(w.host, w.room)][-2:] == ["room.join", "here I am"]
+        return
     else:
         r = await _call(w, "host", EVE, "POST", f"/api/v1/chat/conversations/{w.room}/leave")
     assert r.status_code == 200, (way, r.status_code, r.text)

@@ -186,7 +186,8 @@ def test_the_courier_capability_answers(monkeypatch):
     monkeypatch.setattr(xf, "enabled", lambda: True)
     out = _run(cf.contract_courier(peer_spiffe=ASIA_SVID))
     assert out["relay"] is True and set(out["actions"]) == {"offer.accept", "offer.refuse", "milestone.submit", "contract.cancel",
-                                                         "contract.dispute"}
+                                                         "contract.dispute", "changes.stays", "contract.let_go", "contract.propose",
+                                                         "contract.sign", "contract.decline", "contract.take_back"}
 
 
 # ── the courier (the provider's own registry) ─────────────────────────────────────────────────────────────────

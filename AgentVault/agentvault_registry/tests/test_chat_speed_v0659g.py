@@ -130,7 +130,7 @@ class _Row(SimpleNamespace):
 
 def _row(conv, seq, peer):
     return _Row(id=f"{conv}-{seq}-{peer}", conversation_id=conv, seq=seq, peer_base_url=peer, payload={"seq": seq},
-                attempts=0, delivered_at=None, next_attempt_at=None, last_error=None)
+                attempts=0, delivered_at=None, next_attempt_at=None, last_error=None, created_at=datetime.datetime.now(datetime.timezone.utc))
 
 
 class _DB:
@@ -160,8 +160,10 @@ def peers(monkeypatch):
             if "slow" in url:
                 await asyncio.sleep(0.4)
             posts.append((url.split("/api/")[0], json["seq"], t0, time.monotonic()))
-            if "down" in url or (json.get("fail")):
+            if "down" in url:
                 return SimpleNamespace(status_code=503, text="busy")
+            if json.get("fail"):
+                return SimpleNamespace(status_code=500, text="broke")      # 91-QR: an answer: a 503 would be silence
             return SimpleNamespace(status_code=201, text="")
 
         async def aclose(self):

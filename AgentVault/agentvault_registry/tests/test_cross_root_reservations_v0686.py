@@ -161,9 +161,10 @@ async def test_how_long_a_call_may_take_with_its_whole_answer(monkeypatch):
     for name in ("_teg_post_with_retry", "_teg_get_with_retry"):
         monkeypatch.setattr(ti, name, _call)
     monkeypatch.setattr(ti, "_get_teg_client", lambda: None)
-    for key in ("", "own-key"):
-        assert await ti._fx_read_reserve("https://ledger.example.net", key) == Decimal("7")
-        await ti._fx_teg_move("https://ledger.example.net", key, from_did="a", to_did="b", amount=Decimal("1"), reason="r", idem_key="key-1", timeout=20.0)
+    monkeypatch.setenv("TEG_API_BASE_URL", "http://own-ledger:8080")          # V0691 90-SM: own is told by the address
+    for base, key in (("https://ledger.example.net", ""), ("http://own-ledger:8080", "own-key")):
+        assert await ti._fx_read_reserve(base, key) == Decimal("7")
+        await ti._fx_teg_move(base, key, from_did="a", to_did="b", amount=Decimal("1"), reason="r", idem_key="key-1", timeout=20.0)
     await ti._partner_teg_post("https://ledger.example.net", "/list", {}, timeout=15.0)
     assert asked == [(10.0, 15.0), (20.0, 25.0), (10.0, None), (20.0, None), (15.0, 20.0)]
 

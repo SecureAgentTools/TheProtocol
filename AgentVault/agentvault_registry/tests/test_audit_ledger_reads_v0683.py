@@ -66,9 +66,13 @@ class _Session:
     """The registry's tables (the agents; the organizations and the exchange listings, for who owns an organization and its treasury now): a
     select of columns WHERE one column equals one value or is in a list, answered with the matching rows' columns. And the read log."""
 
-    def __init__(self, agents=AGENTS, commit_fails=False, orgs=ORGS, listings=()):
+    def __init__(self, agents=AGENTS, commit_fails=False, orgs=ORGS, listings=(), times=None):
         self.agents, self.commit_fails, self.added, self.committed = agents, commit_fails, [], 0
-        self.tables = {"agents": agents, "organizations": list(orgs), "exchange_listings": list(listings)}
+        if times is None:   # 91-AO: each agent of an organization was there for the whole time
+            times = [{"agent_did": a["did"], "organization_id": a["organization_id"], "since": None, "until": None}
+                     for a in agents if a.get("organization_id")]
+        self.tables = {"agents": agents, "organizations": list(orgs), "exchange_listings": list(listings),
+                       "agent_organization_times": list(times)}
 
     async def execute(self, stmt):
         from sqlalchemy.sql import operators
@@ -595,3 +599,56 @@ import pytest as _pytest_88wa  # noqa: E402
 @_pytest_88wa.fixture(autouse=True)
 def _home_rule_in_shadow_88wa(monkeypatch):
     monkeypatch.setenv("AGENT_HOME_MODE", "shadow")
+
+
+# ---- 91-AO: an organization's grant covers each agent for its own time there ----------------------------------------------------------------
+
+def _times(*rows):
+    return [{"agent_did": did, "organization_id": org, "since": since, "until": until} for did, org, since, until in rows]
+
+
+async def _organization_search(monkeypatch, events, times, **question):
+    from agentvault_registry.services import org_treasury
+
+    async def treasury(db, org_id):
+        return TREASURY
+    monkeypatch.setattr(org_treasury, "resolve_org_treasury_did", treasury)
+    monkeypatch.setattr(tt, "_es_get", _Ledger(events).get)
+    asked = {"start": (NOW - 30 * DAY).isoformat(), "end": NOW.isoformat(), **question}
+    return await al.search(_Session(times=times), _grant("organization", ORG), ISSUER, al.validate("ledger_search", asked, NOW))
+
+
+async def test_an_agent_that_joined_shows_nothing_of_before_in_no_answer_and_no_page(monkeypatch):
+    events = [_evt("before", NOW - 20 * DAY, A, Y), _evt("also-before", NOW - 11 * DAY, Y, A), _evt("after", NOW - 9 * DAY, A, Y),
+              _evt("treasury", NOW - 25 * DAY, TREASURY, Y)]
+    times = _times((A, ORG, NOW - 10 * DAY, None))
+    body = await _organization_search(monkeypatch, events, times)
+    assert [e["id"] for e in body["events"]] == ["after", "treasury"], "the treasury is the organization's for the whole time"
+    assert (body["count"], body["truncated"]) == (2, False)
+    body = await _organization_search(monkeypatch, events, times, limit=2)
+    assert [e["id"] for e in body["events"]] == ["after", "treasury"] and body["truncated"] is False, "no page is counted from before"
+
+
+async def test_an_agent_that_left_counts_for_its_time_and_one_that_moved_until_and_from(monkeypatch):
+    events = [_evt("in", NOW - 25 * DAY, A, Y), _evt("gone", NOW - 15 * DAY, A, Y),
+              _evt("theirs-early", NOW - 25 * DAY, THEIRS, Y), _evt("theirs-late", NOW - 5 * DAY, THEIRS, Y)]
+    times = _times((A, ORG, None, NOW - 20 * DAY), (A, "org-2", NOW - 20 * DAY, None),        # moved from here to another
+                   (THEIRS, "org-2", None, NOW - 10 * DAY), (THEIRS, ORG, NOW - 10 * DAY, None))      # and one the other way
+    body = await _organization_search(monkeypatch, events, times)
+    assert [e["id"] for e in body["events"]] == ["theirs-late", "in"]
+
+
+async def test_a_partner_that_is_not_yet_in_is_outside_at_that_moment(monkeypatch):
+    events = [_evt("early", NOW - 15 * DAY, TREASURY, A), _evt("late", NOW - 5 * DAY, TREASURY, A)]
+    body = await _organization_search(monkeypatch, events, _times((A, ORG, NOW - 10 * DAY, None)))
+    late, early = body["events"]
+    assert late["data"]["to"] == A and early["data"]["to"] == "outside party 1"
+
+
+async def test_an_agent_outside_the_window_is_not_asked_for_and_not_to_be_named(monkeypatch):
+    times = _times((A, ORG, None, NOW - 90 * DAY), (THEIRS, ORG, None, None))
+    with pytest.raises(ag.AuditRefusal) as refused_:
+        await _organization_search(monkeypatch, [], times, party=A)
+    assert refused_.value.code == "party_outside_grant"
+    assert (await al.scope_parties(_Session(times=times), _grant("developer", "1"), ISSUER)) == sorted([A, B])
+

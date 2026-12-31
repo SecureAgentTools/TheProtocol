@@ -38,8 +38,6 @@ def _run(config, vote=("400", 'HTTP 400: EventStore: {"detail":"Federation propo
             return False, _error(vote[1]), vote[0]
         if tool == "theprotocol_guildCrossRegistryBid":
             return False, _error("HTTP 400: price is required"), "400"
-        if tool in EAP.PEER_ONLY_READS or tool in {n for n, _ in getattr(EAP, "PEER_ONLY_DEV_TOOLS", ())}:
-            return False, _error("HTTP 401: Federation authentication required"), "401"
         if tool in {t for t, _, _ in getattr(EAP, "NOT_DRIVEN", ())}:   # §MCPTEST30 (V0641)
             return False, _error("HTTP 404: not found"), "404"
         raise AssertionError(tool)

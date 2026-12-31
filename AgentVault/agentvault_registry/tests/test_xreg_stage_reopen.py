@@ -56,6 +56,21 @@ def _compensated_guard_line_ranges(tree: ast.AST) -> list[tuple[int, int]]:
     return out
 
 
+# V0691 91-CH2: a claim that is taken back before any unit has left. The function makes no payment and stages nothing, which is checked.
+_BEFORE_ANY_MOVE = {("routers/guild.py", "SET status='submitted' WHERE id=:o AND status='settling'"): "_test_reached_the_gateway"}
+_MOVES = {"escrow_deposit", "escrow_payout", "cross_registry_transfer", "_pay_crossing", "_pay_split", "post"}
+
+
+def _before_any_move(tree: ast.AST, relpath: str, fragment: str) -> set[int]:
+    name = _BEFORE_ANY_MOVE.get((relpath, fragment))
+    if name is None:
+        return set()
+    (fn,) = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == name]
+    called = {getattr(c.func, "attr", getattr(c.func, "id", None)) for c in ast.walk(fn) if isinstance(c, ast.Call)}
+    assert not called & _MOVES, f"{name} moves units now ({sorted(called & _MOVES)}): its reopen is no longer before any move"
+    return set(range(fn.lineno, fn.end_lineno + 1))
+
+
 def _string_literal_lines(tree: ast.AST, fragment: str) -> list[int]:
     return [
         n.lineno for n in ast.walk(tree)
@@ -66,7 +81,8 @@ def _string_literal_lines(tree: ast.AST, fragment: str) -> list[int]:
 @pytest.mark.parametrize("relpath,fragment,expected", _REOPENS)
 def test_stage_reopen_is_conditional_on_compensation(relpath, fragment, expected):
     tree = ast.parse((_ROOT / relpath).read_text())
-    lines = _string_literal_lines(tree, fragment)
+    early = _before_any_move(tree, relpath, fragment)
+    lines = [ln for ln in _string_literal_lines(tree, fragment) if ln not in early]
 
     # Population check: a ratchet that finds nothing passes by measuring nothing.
     assert len(lines) == expected, (

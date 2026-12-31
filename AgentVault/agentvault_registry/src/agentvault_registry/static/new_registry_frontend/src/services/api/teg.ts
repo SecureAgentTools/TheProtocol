@@ -15,6 +15,9 @@ const oneSend = (key?: string) => ({ headers: { 'Idempotency-Key': key || newIde
  * `transaction_type` values seen in production:
  *   transfer | stake | unstake | reward | mint | funding | system | dispute_compensation
  */
+/** The order or contract part a payment's note names; `here`: this registry has it. */
+export interface ArrivalWork { kind: string; id: string; seq?: number | null; here?: boolean }
+
 export interface TEGTransaction {
   transaction_id: string
   sender_agent_id: string | null
@@ -29,6 +32,8 @@ export interface TEGTransaction {
   error_message?: string | null
   // Some legacy responses use 'message' — kept for compatibility
   message?: string
+  /** 91-AR: a payment from another registry names its payer and that registry here */
+  arrival?: { payer: string | null; registry?: string | null; note?: string | null; work?: ArrivalWork | null } | null
 }
 
 export interface CrossRegistryBalance {
@@ -116,12 +121,12 @@ export class TegApi {
     receiver_agent_id: string
     amount: string
     message?: string
-  }): Promise<{
+  }, opts: { idempotencyKey?: string } = {}): Promise<{
     transaction_id: string
     status?: string
     timestamp?: string
   }> {
-    const { data } = await this.client.post('/teg/transfer', params, oneSend())
+    const { data } = await this.client.post('/teg/transfer', params, oneSend(opts.idempotencyKey))
     return data
   }
 
@@ -321,10 +326,11 @@ export class TegApi {
    * Proxies to TEG Layer's cross-TEG 2PC protocol
    */
   async transferCrossRegistry(
-    transfer: CrossRegistryTransfer
+    transfer: CrossRegistryTransfer,
+    opts: { idempotencyKey?: string } = {}
   ): Promise<CrossRegistryTransferResponse> {
     try {
-      const { data } = await this.client.post('/teg/cross-registry-transfer', transfer, oneSend())
+      const { data } = await this.client.post('/teg/cross-registry-transfer', transfer, oneSend(opts.idempotencyKey))
       return data
     } catch (error: any) {
       console.error('Failed to initiate cross-registry transfer:', error)

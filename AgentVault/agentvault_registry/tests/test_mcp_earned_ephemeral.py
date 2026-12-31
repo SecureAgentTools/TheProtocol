@@ -126,7 +126,7 @@ def test_an_ephemeral_target_earns_all_five_and_leaves_nothing(monkeypatch):
     order = [t for t, _a in bridge.calls if t in eph.LICENCE_TOOLS]
     assert order == list(eph.LICENCE_TOOLS)
     gen = next(a for t, a in bridge.calls if t == eph.GENERATE)
-    assert gen["operator_did"].startswith("did:theprotocol:mcp-earn-licence-")
+    assert gen["operator_did"].startswith("did:theprotocol:mcp-fixture-licence-")
     # the key is in the answer once and never in a row
     assert "avfl_secret_never_kept" not in repr(out)
 

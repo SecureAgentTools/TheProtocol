@@ -357,9 +357,10 @@ async def test_a_row_of_another_act_or_of_another_subject_gives_a_reactor_nothin
 MEANT = {
     "the memo of a transfer, by its sender or by the registry (the privacy policy names it)": """
         background_tasks/fx_router_keeper.py _held_egress_arrived TokensTransferred.memo
+        background_tasks/open_transfer_sweeper.py _one_delivery TokensTransferred.memo
+        background_tasks/open_transfer_sweeper.py _one_ingress TokensTransferred.memo
         background_tasks/reactor_cross_frame_initiated.py handle_event CrossFrameTransferSettled.memo
-        routers/teg_integration.py _cross_registry_transfer_async CrossFrameTransferInitiated.memo
-        routers/teg_integration.py _cross_registry_transfer_async TokensTransferred.memo
+        routers/achievements.py _history_lines TokensTransferred.memo
         routers/teg_integration.py _emit_bulk_transfer_events TokensTransferred.memo
         routers/teg_integration.py _two_phase_send CrossFrameTransferSettled.memo
         routers/teg_integration.py _two_phase_send TokensTransferred.memo
@@ -377,7 +378,6 @@ MEANT = {
         background_tasks/guild_order_reaper.py _flag_disputed GuildOrderDisputed.reason
         routers/contracts.py create_contract ContractCreated.scope_description
         routers/contracts.py mark_contract_failed ContractFailed.reason
-        routers/guild.py _cancel GuildOrderCancelled.reason
         routers/guild.py return_order_bounty GuildOrderCancelled.reason
         services/contract_xframe.py emit_mirror ContractMirrored.*
     """,
@@ -403,12 +403,14 @@ MEANT = {
         background_tasks/agent_card_pullsync.py _pull_one AgentCardJWSVerifyFailed.reason
         background_tasks/reactor_jws_verify_failed_throttle.py handle_event AgentFlaggedForJWSFailures.last_reason
         core/reputation_manager.py update_reputation ReputationChanged.reason
-        crud/crud_disputes.py update_dispute_ruling DisputeResolved.reason
+        crud/crud_disputes.py emit_resolved DisputeResolved.reason
+        routers/admin.py update_dispute_ruling_endpoint ContractResolved.provider_amt
         routers/admin.py update_dispute_ruling_endpoint ContractResolved.provider_pct
         routers/admin.py update_dispute_ruling_endpoint DisputeCompensationApplied.ruling
         routers/admin.py update_dispute_ruling_endpoint DisputeCompensationRequest.ruling
         routers/admin_broadcast.py create_broadcast emit.send_email
         routers/admin_diagnostics.py _run_one CommandCenterProbe.summary
+        routers/admin_health.py distribute_from_fee_collector TokensTransferred.memo
         routers/agent_delegation_api.py create_delegation AgentDelegationGranted.principal
         routers/agent_delegation_api.py delegate_cross_registry AgentXRegDelegationIssued.caveats
         routers/agent_delegation_api.py mint_act_token AgentActTokenMinted.act_as
@@ -422,6 +424,7 @@ MEANT = {
         routers/fiat_onramp.py provider_webhook FiatProviderSignatureFailed.idempotency_key
         routers/fiat_onramp.py provider_webhook FiatProviderSignatureFailed.payment_provider
         routers/reputation_signal.py submit_reputation_signal ReputationChanged.reason
+        routers/teg_integration.py _fee_collector_distribute TokensTransferred.memo
         routers/teg_integration.py _fx_cross_currency_swap FxSwapRefunded.idempotency_key
         routers/teg_integration.py _fx_cross_currency_swap FxSwapRefunded.swap_id
         routers/teg_integration.py _fx_cross_currency_swap FxSwapSettled.idempotency_key
@@ -436,6 +439,7 @@ MEANT = {
         services/funds_hold.py _announce AgentFundsEscalated.release_reason
         services/funds_hold.py _announce AgentFundsHeld.release_reason
         services/funds_hold.py _announce AgentFundsReleased.release_reason
+        services/reward_funding.py emit_fee_payout TokensTransferred.memo
         services/reputation_bond.py forfeit ReputationBondForfeited.reason
         services/settlement_saga.py rollback SettlementRolledBack.reason
         services/slash_order.py _record SlashMoved.reason
@@ -445,9 +449,10 @@ MEANT = {
         routers/fiat_onramp.py _handle_charge_disputed FiatPurchaseDisputed.dispute_reason
         routers/fiat_onramp.py _handle_charge_refunded FiatPurchaseRefunded.refund_reason
         routers/funding_requests.py approve_funding_request FundingRequestApproved.funding_error
+        routers/teg_integration.py _emit_fx_event emit.refund_reason
         routers/teg_integration.py _emit_fx_event emit_background.refund_reason
         routers/teg_integration.py _fx_cross_currency_swap FxSwapRefunded.refund_reason
-        routers/teg_integration.py _fx_route_origin FxRouteStranded.hops
+        routers/teg_integration.py _fx_route_op_refused FxRouteStranded.hops
         services/agent_cicd_service.py _send_webhook DeploymentWebhookExhausted.last_error
         services/settlement_saga.py record_slash_failed SettlementSlashFailed.error
         services/webhook_service.py _emit_retry_exhausted WebhookRetryExhausted.last_error
@@ -481,6 +486,7 @@ MEANT = {
         background_tasks/es_emit_outbox_drainer.py _cycle_once emit.*
         background_tasks/reactor_helpers.py dispatch_supply_breach_alert supply.invariant_breach.*
         background_tasks/reactor_helpers.py dispatch_webhook_event emit_event.*
+        event_emitter.py wrapped emit.*
     """,
 }
 
@@ -649,6 +655,7 @@ AGENT_OF_A_MOVE = {"target_agent_id", "source_agent_id", "from_did"}
 # a reason the code computes: what it can be ("typed": whatever an administrator or an agent writes, the event says `other`)
 COMPUTED = {
     "reason": "the function's own parameter: judged where it is called",
+    "row.refused_reason or row.end_reason": "no move: what a dispute's reader is shown of the payment (91-PD)",
     "request.reason": "typed", "safe_reason": "typed", "act_words.code(request.reason, 'manual')": "the registry's own event of the same act",
     "f'routed_fiat_treasury_topup:{correlation_id}'": "an issue of units: its kind is mint",
     "leg.reason": {"contract_settle", "contract_refund"},

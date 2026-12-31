@@ -27,7 +27,7 @@ from ..security import get_current_developer_unified
 from ..config import settings
 from ..core.network_profile import money_knob  # §MONEY-M2: the profile owns the floor
 from ..event_emitter import get_event_emitter
-from ..services import act_words, agent_own_key, agent_sign_out, stepup
+from ..services import act_words, agent_own_key, agent_sign_out, canary_secret, stepup
 from fastapi.responses import JSONResponse
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
@@ -1372,6 +1372,7 @@ async def reset_agent_credentials(
         act_words.keep(db, action="agent.secret_on", actor=("developer", str(current_developer.id)), target_type="agent",
                        target_id=agent_did, words={}, severity="warning")
     db.add(agent)
+    await canary_secret.follows(db, agent, new_client_secret)
     await db.commit()
 
     # 7. Emit audit event (fire-and-forget, non-blocking)

@@ -18,7 +18,7 @@ from sqlalchemy import DateTime, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import contract_views as views
-from . import hand_again
+from . import hand_again, work_proposals
 from .guild_live_card import COMMIT_POLL_S, COMMIT_WAIT_S, _iso, _payload, named_seat, step_line
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,8 @@ PARTS_SHOWN = 20
 PART_TITLE, TITLE, NAME = 80, 160, 80
 # the events that end a contract in one way, and the claims that close its status before that event is written
 ENDED_BY = {"paid": ("completed", "milestone_released"), "decided": ("resolved",), "cancelled": ("cancelled",),
-            "withdrawn": ("cancelled",), "refused": ("refused",), "expired": ("expired",)}
+            "withdrawn": ("cancelled",), "refused": ("refused",), "expired": ("expired",),
+            "both": ("split_signed",), "given_back": ("cancelled",)}
 CLAIMS = ("cancelling", "resolving")
 
 
@@ -64,7 +65,8 @@ def standing(c: Mapping[str, Any], parts: Sequence[Mapping[str, Any]], events: S
         part = open_part or next((p for p in parts if p.get("status") == "pending"), None)
         if open_part:
             acts, deadline = {"did": provider, "what": "hand_in", "part": int(open_part["seq"])}, _iso(open_part.get("again_until"))
-            again = {"until": deadline, "part": int(open_part["seq"]), "then": client}      # once over, the client looks
+            again = {"until": deadline, "part": int(open_part["seq"]), "then": client,       # once over, the client looks
+                     "by": hand_again.left_by(open_part.get("again_by"))}
         elif part:
             acts = {"did": provider, "what": "hand_in", "part": int(part["seq"])}
             deadline = _iso(part.get("due_at")) or _iso(c.get("deadline"))
@@ -84,6 +86,10 @@ def standing(c: Mapping[str, Any], parts: Sequence[Mapping[str, Any]], events: S
             setting = True
     if hold:
         acts = deadline = None                                   # nobody on the card can do anything about it
+    elif status in ("agreed", "in_progress", "disputed"):        # V0691 91-CH2: a proposal that waits comes first
+        side = work_proposals.waits_for(events, dt.datetime.now(dt.timezone.utc))
+        if side:
+            acts = {"did": client if side == "payer" else provider, "what": "answer_proposal"}
 
     if status == "disputed":
         opened = _last(events, "disputed")
@@ -92,15 +98,19 @@ def standing(c: Mapping[str, Any], parts: Sequence[Mapping[str, Any]], events: S
             dispute = {"since": _iso(opened.get("at")),
                        "by": "client" if actor == client else "provider" if actor == provider else "registry"}
 
-    record = [{"event_type": e.get("event_type"), "phase": _payload(dict(e)).get("phase")} for e in events]
+    record = [{"event_type": e.get("event_type"), "phase": _payload(dict(e)).get("phase"),
+               "given_back": _payload(dict(e)).get("given_back")} for e in events]
     how = views.ended_as(status, record)
     if how:
         done = _last(events, *ENDED_BY.get(how, ())) or _last(events, *CLAIMS)
         # before an accept nothing was set aside, and a ruling's split is told on the contract's page: no sums there
-        money = how in ("paid", "cancelled") and bool(c.get("escrow_ref"))
+        money = how in ("paid", "cancelled", "given_back") and bool(c.get("escrow_ref"))
         back = Decimal(str(c.get("total_amount") or 0)) - paid
         ended = {"as": how, "at": _iso((done or {}).get("at")), "to_worker": _amount(paid) if money and paid else None,
-                 "to_poster": _amount(back) if money and how == "cancelled" and back > 0 else None}
+                 "to_poster": _amount(back) if money and how != "paid" and back > 0 else None}
+        if how == "both":                                        # V0691 91-CH2: what both sides signed
+            signed = _payload(dict(done or {}))
+            ended.update({"to_worker": signed.get("to_worker"), "to_poster": signed.get("to_payer")})
 
     steps: Dict[str, str] = {}
     for step, kinds in (("offered", ("offered", "created")), ("accepted", ("agreed",)), ("submitted", ("milestone_submitted",)),
@@ -182,8 +192,12 @@ def step_of(event_type: str, payload: Mapping[str, Any], parts: Sequence[Mapping
         return "offered", "provider"
     if event_type == "milestone_submitted":
         return f"{part}handed in", "client"
+    if event_type == "changes_asked":          # V0691 91-CH
+        return ("changes asked on " + part.strip() if part else "changes asked"), "provider"
+    if event_type == "changes_stay":
+        return f"{part}stays as it is", "client"
     if event_type == "milestone_released":
-        if parts and all(p.get("status") == "released" for p in parts):
+        if parts and all(p.get("status") in ("released", "cancelled") for p in parts):     # a dropped part waits for nothing
             return "paid", None
         return f"{part}released", "provider"
     if event_type in ("refused", "cancelled"):
@@ -210,7 +224,7 @@ async def _events(db: AsyncSession, cid: str) -> List[Dict[str, Any]]:
 
 async def _parts(db: AsyncSession, cid: str) -> List[Dict[str, Any]]:
     rows = (await db.execute(text(
-        f"SELECT m.seq, m.title, m.amount, m.status, m.due_at, m.delivery_no, m.again_until, {views.ON_HOLD} AS on_hold "
+        f"SELECT m.seq, m.title, m.amount, m.status, m.due_at, m.delivery_no, m.again_until, m.again_by, {views.ON_HOLD} AS on_hold "
         "FROM contract_milestones m WHERE m.contract_id = :c ORDER BY m.seq")
         .columns(due_at=DateTime(timezone=True), again_until=DateTime(timezone=True)), {"c": cid})).mappings().all()
     return [dict(r) for r in rows]

@@ -108,10 +108,34 @@ export async function readsLanded(page: Page, quietMs = 500, capMs = 15_000): Pr
   return live().map((r) => `${r.method()} ${path(r.url())} (${Math.round((Date.now() - (m.get(r) || t0)) / 1000)} s)`)
 }
 
-/** The console has stopped fetching for a moment (no axios call in flight for 500 ms) or 10 s passed. */
+/** A read that began this long before settle was called is a long-lived connection, not the page's content. */
+export const SETTLE_SINCE_MS = 10_000
+
+/**
+ * The console has stopped fetching for a moment (no read in flight for 500 ms) or 10 s passed.
+ * 90-MV: on a page the fixture tracks (trackRequests) the reads are counted from the page's first request, so a read already
+ * under way when settle is called is waited for. Listening only from the call, settle missed one: the security walk's
+ * sign-in with the old password went out while POST /auth/set-new-password was still running (1.2 s under load), 0.5 s and
+ * 0.2 s before the new password was written, and the old one still signed in (sbx-beta, V0690's console proof). A read that
+ * began more than SETTLE_SINCE_MS before the call is not waited on; streams and event sources are no reads (trackRequests).
+ * An untracked page is listened to from the call, as before.
+ */
 export async function settle(page: Page, quietMs = 500, capMs = 10_000): Promise<void> {
   await page.waitForLoadState('domcontentloaded')
   const t0 = Date.now()
+  const reads = readsOf.get(page)
+  if (reads) {
+    const busy = () => [...reads.values()].some((at) => at > t0 - SETTLE_SINCE_MS)
+    // the quiet is counted from the first look that finds no read, so it is never shorter than quietMs
+    let calmSince: number | null = null
+    while (Date.now() - t0 < capMs) {
+      if (busy()) calmSince = null
+      else if (calmSince === null) calmSince = Date.now()
+      else if (Date.now() - calmSince >= quietMs) return
+      await page.waitForTimeout(100)
+    }
+    return
+  }
   let quietSince = Date.now()
   let inflight = 0
   const onReq = () => { inflight += 1; quietSince = Date.now() }
@@ -136,6 +160,18 @@ export async function toast(page: Page, kind: 'success' | 'error' | 'warning' | 
   const t = page.locator(`[data-testid="toast"][data-kind="${kind}"]`).filter({ hasText: text }).last()
   await expect(t).toBeVisible()
   return (await t.innerText()).replace(/\s+/g, ' ').trim()
+}
+
+/** Close every notice on the page, as a person does: since V0691 an error notice stays until it is closed and can lie over a control. */
+export async function closeNotices(page: Page): Promise<number> {
+  const close = page.locator('[data-testid="toast-close"]')
+  let closed = 0
+  while (closed < 12 && (await close.count())) {
+    await close.first().click()
+    closed += 1
+    await page.waitForTimeout(400)   // the leaving notice is still in the page while it moves out
+  }
+  return closed
 }
 
 /** Wait for whichever of several outcomes the product reports first; returns its index. Every outcome ends the wait. */

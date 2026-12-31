@@ -23,6 +23,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import escrow, held_payout
+from .guild_escrow import stake_leg
 from .escrow_end import DUE, HELD, SINCE, Trail, attempts, travel_waits
 from .held_ending import SHOWN_AFTER_MINUTES
 
@@ -123,7 +124,9 @@ async def plan_split(db: AsyncSession, o: dict, share: Decimal) -> Plan:
     oid, bounty, home = o["id"], Decimal(str(o["bounty"])), home_of(o)
     if await held_payout.read(db, oid) is not None:
         raise Waits(held_payout.waits(oid))
-    released, slashed = (f"stake_{way}:{o['worker_did'][-12:]}" for way in (RELEASE, SLASH))
+    # 91-BD: the worker's collateral is named by which of their deposits on this order it is
+    no = (await db.execute(text("SELECT stake_no FROM guild_bids WHERE order_id = :o AND bidder_did = :w"), {"o": oid, "w": o["worker_did"]})).scalar()
+    released, slashed = (stake_leg(f"stake_{way}", o["worker_did"], no) for way in (RELEASE, SLASH))
     paid = await _paid(db, oid, ("split_worker", "split_worker_xfge", "split_poster", released, slashed, *_settlement_legs()))
     held = await still_held(db, o, paid)
     given, back = paid["split_worker"] + paid["split_worker_xfge"], paid["split_poster"]

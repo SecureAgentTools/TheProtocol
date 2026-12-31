@@ -33,6 +33,7 @@ from agentvault_registry.routers import agent_locations, teg_integration as ti  
 from agentvault_registry.services import federation_license_gate, open_transfers, payout_outcome as po  # noqa: E402
 from agentvault_registry.services import spawn_anchor, spend_taken, spiffe_canonical  # noqa: E402
 from agentvault_registry.services.idempotency import cache  # noqa: E402
+from tests.peer_address_stub import address_is_shown  # noqa: E402
 from tests._doubles import BackgroundEmitter, no_partner_frames  # noqa: E402
 from tests.test_idempotency_kept_attempt import FakeRedis  # noqa: E402
 
@@ -222,6 +223,7 @@ def rig(monkeypatch, world):
         return 1
 
     no_partner_frames(monkeypatch)
+    address_is_shown(monkeypatch, ti)   # 90-SM B2: who answers at the address is another file's test
     monkeypatch.setattr(ti, "enforce_agent_spend", _take)
     monkeypatch.setattr(spawn_anchor, "resolve_spend_purse_agent", _purse)
     monkeypatch.setattr(ti, "_resolve_receiver_registry", _resolve)
@@ -379,13 +381,71 @@ async def test_while_the_ledger_does_not_know_the_row_waits_and_nothing_is_sent(
     assert len(rig.teg.sent) == sent and rig.told == [] and await counted(rig) == HELD
 
 
-async def test_a_send_younger_than_two_minutes_is_left_to_its_request(rig):
+async def test_a_send_is_left_to_its_request_until_its_claim_may_be_ended(rig):
+    """90-TA: the job takes a payment only once the claim under its key may be ended."""
     rig.teg.script = _lost()
     with pytest.raises(HTTPException):
         await press(rig)
     rig.record = "arrived"
+    for age in (0, cache.DURABLE_CLAIM_RUNNING_S - 1):
+        await old_enough(rig, age)
+        await sweeper.sweep_once()
+        assert len(await rows(rig)) == 1 and rig.asked == [], age
+    await old_enough(rig, sweeper.OLD_S + 1)
     await sweeper.sweep_once()
-    assert len(await rows(rig)) == 1 and rig.asked == []
+    assert await rows(rig) == [] and len(rig.asked) == 1
+
+
+async def _age_the_claim(rig, seconds):
+    """The database's copy of the key, as old as a claim made `seconds` ago."""
+    async with rig.maker() as db:
+        await db.execute(text("UPDATE idempotency_kept SET created_at = now() - make_interval(secs => :s)"), {"s": seconds})
+        await db.commit()
+
+
+async def test_a_stopped_payment_that_moved_nothing_frees_its_key_before_its_row_goes(rig, monkeypatch):
+    """90-TA: the key is given back while the row still stands, the database's copy too: the same key then pays, once."""
+    await _stop_at(rig, monkeypatch, "the send")
+    rig.record = "nothing_moved"
+    await old_enough(rig, sweeper.OLD_S + 1)
+    await _age_the_claim(rig, sweeper.OLD_S + 1)
+    real, standing = cache.settle_sent, []
+
+    async def _settle(**k):
+        standing.append(len(await rows(rig)))
+        await real(**k)
+    monkeypatch.setattr(cache, "settle_sent", _settle)
+    await sweeper.sweep_once()
+    assert standing == [1] and await rows(rig) == [] and await counted(rig) == FREE
+    _forget(rig)                                                            # what is left is the database's copy
+    rig.teg.script = [DONE]
+    out = await press(rig)
+    assert out.status == "completed" and len(rig.teg.sent) == 2
+    assert rig.teg.sent[0]["transfer_id"] != rig.teg.sent[1]["transfer_id"]
+
+
+async def test_a_key_is_not_given_back_while_another_payment_under_it_is_out(rig, monkeypatch):
+    """90-TA: two rows under one key. The first moved nothing; the second is out. Ending the first leaves the key to the second."""
+    await _stop_at(rig, monkeypatch, "the send")
+    async with rig.maker() as db:                       # its request gave the key back and was cut before its row went
+        await db.execute(text("DELETE FROM idempotency_kept"))
+        await db.commit()
+    _forget(rig)
+    await _stop_at(rig, monkeypatch, "the send")        # the same key again: sent, and stopped
+    first, second = await rows(rig)
+    assert first.transfer_id != second.transfer_id and first.key_slot == second.key_slot
+    rig.record = "nothing_moved"
+    async with rig.maker() as db:                       # the job comes to the first only
+        await db.execute(text("UPDATE open_transfers SET sent_at = now() - make_interval(secs => :s) WHERE transfer_id = :t"),
+                         {"s": sweeper.OLD_S + 100, "t": first.transfer_id})
+        await db.commit()
+    await _age_the_claim(rig, sweeper.OLD_S + 100)
+    await sweeper.sweep_once()
+    assert [r.transfer_id for r in await rows(rig)] == [second.transfer_id]
+    rig.teg.script = [DONE]
+    out = await press(rig)                              # before the job comes to the second: the key still names it
+    assert out.status == "completed" and rig.teg.sent[-1]["transfer_id"] == second.transfer_id
+    assert await rows(rig) == []
 
 
 async def test_after_an_hour_the_row_is_in_the_gauge_and_on_the_administrators_list(rig):
@@ -794,3 +854,31 @@ async def test_the_act_needs_the_treasury_flag_and_a_reason(rig):
     assert "admin_treasury" in flags, flags
     with pytest.raises(ValueError):
         ti.OpenTransferReturnIn(reason="x")
+
+
+@pytest.mark.parametrize("copy", ["redis", "durable"])
+async def test_a_kept_error_that_names_its_row_is_rewritten_when_the_row_ends(rig, copy):
+    """91-SR: the answer of a route or an exchange is not repeatable, so its kept error names the row: the row's end brings the record to
+    the success it would have given. Another row's end leaves it."""
+    body = {"route": "one"}
+
+    async def again():
+        if copy == "durable":
+            rig.redis.data.clear()                  # only the copy in the database is left
+        return await cache.begin_attempt(SCOPE, "key-row", body, principal=cache.agent_caller(SENDER))
+
+    first = await again()
+    first.row = "row-1"
+    under = first.kept_under()
+    await first.keep_error(409, "on its way")
+
+    async def end(row):
+        await cache.settle_sent(scope=under["key_scope"], cache_key=under["key_cache"], slot=under["key_slot"],
+                                body_hash=under["key_hash"], transfer_id=row, answer={"status": "completed"})
+
+    await end("row-2")
+    with pytest.raises(HTTPException) as e:
+        await again()
+    assert (e.value.status_code, e.value.detail) == (409, "on its way")
+    await end("row-1")
+    assert (await again()).replay == {"status": "completed"}

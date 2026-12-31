@@ -12,8 +12,8 @@ import { moneyOf, otherOf, partsOf, partyName, sideOf, type ActKind, type Button
 export interface Question {
   lines: Phrase[]
   note: Phrase | null
-  /** what the reader has to type: a reason (1 to 500 characters) or what was made */
-  field: 'reason' | 'delivery' | null
+  /** what the reader has to type: a reason (1 to 500 characters), what was made, what should change and until when, or a date */
+  field: 'reason' | 'delivery' | 'changes' | 'until' | null
   fieldLabel: Phrase | null
   /** only the release that ends the contract asks how the work was; none is preset */
   stars: boolean
@@ -21,7 +21,10 @@ export interface Question {
   done: Phrase
 }
 
-export interface Input { reason?: string; delivery?: Record<string, any>; stars?: number }
+export interface Input { reason?: string; delivery?: Record<string, any>; stars?: number; words?: string; until?: string }
+
+/** The registry's own bound on the words of a round (services/work_steps.WORDS_MAX). */
+export const WORDS_MAX = 2000
 
 /** Acts after which units may have moved: an answer that does not come is said so. */
 export const MOVES_UNITS: ActKind[] = ['release', 'accept', 'take', 'cancel']
@@ -52,6 +55,24 @@ export function questionOf(button: Button, c: ContractLike, v: Viewer, f: Format
         done: p('contracts.done.release', 'Released: {sum} to {name}.', { sum, name }),
       })
     }
+    case 'ask':
+      return q({
+        lines: [p('contracts.ask.changes', 'Ask {name} for changes on **{part}**. Nothing is paid and nothing is rejected.', { name, part: title })],
+        note: p('contracts.ask.changesRule', "At least 24 hours from now, at most 30 days after the part's date. This becomes the part's date; later parts move by the same days."),
+        field: 'changes', fieldLabel: p('contracts.ask.whatShouldChange', 'What should change?'),
+        running: p('contracts.run.ask', 'Sending'), done: p('contracts.done.ask', 'Changes asked.'),
+      })
+    case 'more_time':
+      return q({
+        lines: [p('contracts.ask.moreTime', 'Give {name} more time for **{part}**.', { name, part: title })],
+        field: 'until', fieldLabel: p('contracts.ask.newDate', 'New date'),
+        running: p('contracts.run.moreTime', 'Saving'), done: p('contracts.done.moreTime', 'The date is moved.'),
+      })
+    case 'stays':
+      return q({
+        lines: [p('contracts.ask.stays', 'Say that **{part}** stays as it is? {name} then releases it or rejects it.', { name, part: title })],
+        running: p('contracts.run.stays', 'Sending'), done: p('contracts.done.stays', 'Said that it stays.'),
+      })
     case 'reject':
       return q({
         lines: [p('contracts.ask.reject', 'Reject **{part}**? This opens a dispute: the work stops, and an administrator decides about the {held} still held. Say what is wrong; your words open it.', { part: title, held })],
@@ -136,6 +157,9 @@ export async function perform(button: Button, cid: string, input: Input = {}): P
   const reason = (input.reason || '').trim()
   switch (button.act) {
     case 'release': return contractsV2Api.releaseMilestone(cid, button.seq!, input.stars, button.delivery)
+    case 'ask': return contractsV2Api.askChanges(cid, button.seq!, { words: (input.words || '').trim(), until: input.until!, ...(button.delivery ? { delivery: button.delivery } : {}) })
+    case 'more_time': return contractsV2Api.moreTime(cid, button.seq!, input.until!)
+    case 'stays': return contractsV2Api.changesStay(cid, button.seq!)
     case 'reject': return contractsV2Api.rejectMilestone(cid, button.seq!, reason, button.delivery)
     case 'accept':
     case 'take': return contractsV2Api.accept(cid, { expectedStatuses: [403, 409] })

@@ -29,6 +29,15 @@ REASONS = {
 }
 FILED_BY = ("party", "system")
 
+# V0691 91-CH2: what `outcome.money.kind` says where the two sides ended a dispute themselves: closed as DISMISSED with no ruler
+ENDED_BY_SIDES = ("let_go", "pay_after_all", "given_back", "signed_split", "left")
+
+
+def ended_by_sides(ruled_by, outcome) -> bool:
+    """Whether a closed record carries no ruling: nobody ruled, and its money says what the sides did."""
+    money = outcome.get("money") if isinstance(outcome, dict) else None
+    return ruled_by is None and isinstance(money, dict) and money.get("kind") in ENDED_BY_SIDES
+
 # V0689 89-CS: a contract's sides are the provider and the client; REASONS speaks of a Guild order's worker and poster
 CONTRACT_REASONS = {
     "deadline_missed": "The provider handed nothing in by the deadline",

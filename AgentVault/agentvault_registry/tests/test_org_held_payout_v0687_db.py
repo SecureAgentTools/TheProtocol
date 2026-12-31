@@ -298,16 +298,32 @@ async def test_the_units_go_to_the_account_that_the_order_names(mk, ledger, leg)
     assert ledger.asked[0] == ledger.asked[1] and ledger.transfers == [(firm, DUE[leg])]
 
 
+# 91-AR: an order's payment carries its number, so the ledger's own row says what became of it, with or without the kept answer
+BY_THE_NOTE = "The ledger debited the payer for transfer x-1, and the payee's ledger confirmed the credit."
+
+
+async def _from_before(mk, oid) -> None:
+    """The claim as it was written before the note: the records are then asked without one."""
+    await _sql(mk, "UPDATE guild_order_events SET payload = payload - 'note' WHERE order_id = :o", o=oid)
+
+
+@each
+async def test_the_note_lets_the_ledger_say_it_when_the_kept_answer_is_gone(mk, ledger, leg):
+    oid = await _held(mk, ledger, leg, "lost")
+    ledger.forget()
+    assert await _no(mk, _by, oid, RETURN, True) == f"This payout can only be ended by replay. {BY_THE_NOTE}"
+    assert _remitted(ledger) == []
+
+
 @each
 async def test_units_that_arrived_are_not_sent_again(mk, ledger, leg):
     """Only the transfer's answer was lost on its way to the agent's door: this registry kept it."""
     oid = await _held(mk, ledger, leg, "lost")
     before = await _left(mk, oid)
-    assert await _no(mk, _by, oid, RETURN, True) == ("This payout can only be ended by replay. This registry kept the transfer's answer: "
-                                                    "x-1 went through.")
+    assert await _no(mk, _by, oid, RETURN, True) == f"This payout can only be ended by replay. {BY_THE_NOTE}"
     assert await _left(mk, oid) == before and _remitted(ledger) == []
     said = await _run(mk, _by, oid, REPLAY)
-    assert said["records"] == "This registry kept the transfer's answer: x-1 went through." and len(ledger.asked) == 1
+    assert said["records"] == BY_THE_NOTE and len(ledger.asked) == 1
     await _ended(mk, ledger, oid, leg, REPLAY, "x-1")
 
 
@@ -388,6 +404,7 @@ async def test_the_day_begins_with_the_last_time_they_were_sent(mk, ledger, leg)
 async def test_a_payment_that_may_have_carried_them_is_looked_at_first(mk, ledger, leg):
     """The answer that was kept is gone, and the agent's account shows a payment of the same amount."""
     oid = await _held(mk, ledger, leg, "lost")
+    await _from_before(mk, oid)
     ledger.forget()
     for ending in (REPLAY, RETURN):
         said = await _asked_to_look(mk, oid, ending)
@@ -399,6 +416,7 @@ async def test_a_payment_that_may_have_carried_them_is_looked_at_first(mk, ledge
 @each
 async def test_a_payment_at_the_time_of_a_later_attempt_is_looked_at_as_well(mk, ledger, leg):
     oid = await _held(mk, ledger, leg, minutes=20 * 60)
+    await _from_before(mk, oid)
     ledger.forget()
     ledger.ends["transfer"] = ["lost"]
     await _no(mk, _by, oid, REPLAY, code=502)

@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, List
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func as sql_func, distinct
+from sqlalchemy import select, func as sql_func, distinct, text
 from ..models.federation_governance import FederationProposal, FederationVote
 from ..models.federation_operator import FederationOperator
 from ..es_auth import voter_trust_weight
@@ -64,6 +64,20 @@ def ballot_outcome(ballots: List[Dict], eligible: List[str], min_registries: Opt
     }
 
 
+async def _raised_before(db: AsyncSession, origin_registry_id: str, origin_proposal_id: int) -> Optional[FederationProposal]:
+    """The row this registry's proposal already has, or None. The lock is this transaction's: a second raise that
+    arrives meanwhile waits for the first one's insert and then finds it."""
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+                     {"k": f"federation-proposal:{origin_registry_id}:{origin_proposal_id}"})
+    found = await db.execute(
+        select(FederationProposal)
+        .where(FederationProposal.origin_registry_id == origin_registry_id,
+               FederationProposal.origin_proposal_id == origin_proposal_id)
+        .order_by(FederationProposal.created_at, FederationProposal.id)
+        .limit(1))
+    return found.scalar_one_or_none()
+
+
 async def create_federation_proposal(
     db: AsyncSession,
     title: str,
@@ -76,7 +90,12 @@ async def create_federation_proposal(
     duration_seconds: int = 604800,  # 7 days
     ballot_mode: bool = False,
 ) -> FederationProposal:
-    """Create a federation proposal from a passed local proposal."""
+    """Create a federation proposal from a passed local proposal. One row for one raised proposal (V0691 90-SM): the
+    same registry raising its proposal of the same number again is answered with the first row."""
+    if origin_proposal_id is not None:
+        first = await _raised_before(db, origin_registry_id, int(origin_proposal_id))
+        if first is not None:
+            return first
     now = datetime.now(timezone.utc)
     proposal = FederationProposal(
         id=uuid.uuid4(),

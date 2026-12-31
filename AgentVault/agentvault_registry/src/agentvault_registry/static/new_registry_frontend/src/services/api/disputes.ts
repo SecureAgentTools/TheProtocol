@@ -1,6 +1,7 @@
 // Dispute Management API Service — OWL-17 rewrite
 // Ground truth verified 2026-03-10 against live backend (dispute #41 lifecycle)
 import { apiClient } from './client'
+import type { RoundRow } from '@/services/guild/rounds'
 import { useLogger } from '@/composables/useLogger'
 
 const log = useLogger('disputesApi')
@@ -61,6 +62,9 @@ export interface Dispute {
   outcome?: DisputeOutcome | null
   parties?: { complainant: DisputeParty; defendant: DisputeParty } | null
   guild_order?: DisputeGuildOrder | null
+  payment?: DisputePayment | null
+  /** 91-CH: the rounds of changes of the contract's parts (an order's are with the order) */
+  changes?: RoundRow[] | null
   corrections?: DisputeCorrection[] | null
 }
 
@@ -73,6 +77,24 @@ export interface DisputeOutcome {
   enforcement?: { action?: string | null; status?: string | null; escalation_level?: number | null; amount?: string | null } | null
   money?: Record<string, any> | null
   corrected?: { from: string; to: string; note: string; by?: number | null; at?: string } | null
+}
+
+/** 91-PD: the A2A payment a dispute is about, on a single read */
+export interface DisputePayment {
+  token_id: string
+  amount: string
+  currency: string
+  status: string
+  from_did: string
+  to_did: string
+  taken_up_at?: string | null
+  delivered_at?: string | null
+  answer_digest?: string | null
+  delivered_note?: string | null
+  refused_at?: string | null
+  reason?: string | null
+  payer_words?: string | null
+  settled_at?: string | null
 }
 
 export interface DisputeGuildOrder {
@@ -94,6 +116,8 @@ export interface DisputeGuildOrder {
   /** 90-HA: the number of the delivery that stands, and the ones it replaced */
   delivery_no?: number
   earlier_deliveries?: Array<{ number: number; submitted_at?: string | null; deliverable?: Record<string, any> | null }>
+  /** 91-CH: the rounds of changes of the order */
+  changes?: RoundRow[]
   awarded_bid?: { bidder_did?: string; price?: string; eta_seconds?: number | null; pitch?: string | null } | null
   announce_conversation_id?: string | null
   events?: { seq: number; event_type: string; actor_did?: string | null; payload?: any; created_at?: string | null }[]
@@ -112,6 +136,9 @@ export interface DisputeCorrection {
 }
 
 /** GET /admin/disputes/{id}/preview: what a ruling would do, before it is made */
+/** 91-CP (DESIGN_91CH section 14.4): what a ruler may say about a contract's parts: false, it ends here; the new date of one that passed */
+export interface RulingParts { goes_on?: boolean; until?: string }
+
 export interface RulingPreview {
   dispute_id: number
   ruling: RulingValue
@@ -181,6 +208,7 @@ export interface CreateDisputeData {
   category: string               // contract_breach | service_failure | payment_dispute | other
   description: string            // human-readable summary
   amount_disputed?: number       // optional — feeds compensation engine via first evidence submission
+  payment_token_id?: string      // 91-PD: an A2A payment the defendant does not pay; then no amount is claimed
 }
 
 // OWL-17 FIX-D02: evidence_data wrapper required by backend
@@ -238,7 +266,8 @@ class DisputesAPI {
       defendant_did: data.defendant_did,
       category: data.category,
       description: data.description,
-      ...(data.amount_disputed && data.amount_disputed > 0 ? { amount_claimed: data.amount_disputed } : {})
+      ...(data.payment_token_id ? { payment_token_id: data.payment_token_id }
+        : data.amount_disputed && data.amount_disputed > 0 ? { amount_claimed: data.amount_disputed } : {})
     })
     const dispute = this.transformDispute(response.data)
 
@@ -357,9 +386,10 @@ class DisputesAPI {
     disputeId: string,
     ruling: RulingValue,
     note: string,
-    workerShare?: number | null
+    workerShare?: number | null,
+    parts?: RulingParts
   ): Promise<{ dispute: Dispute; compensation: CompensationResult | null; reputation_changes: any; outcome: DisputeOutcome | null }> {
-    const body: Record<string, any> = { ruling, note }
+    const body: Record<string, any> = { ruling, note, ...(parts || {}) }
     if (workerShare !== undefined && workerShare !== null) body.worker_share = workerShare
     const response = await apiClient.put(`/admin/disputes/${disputeId}/ruling`, body, { params: { ruling } })
 
@@ -375,8 +405,8 @@ class DisputesAPI {
 
   /** GET /admin/disputes/{id}/preview — what a ruling would do (who gets what, each reputation change, the enforcement
    *  step), read only, from the rules the ruling applies */
-  async previewRuling(disputeId: string, ruling: RulingValue, workerShare?: number | null): Promise<RulingPreview> {
-    const params: Record<string, any> = { ruling }
+  async previewRuling(disputeId: string, ruling: RulingValue, workerShare?: number | null, parts?: RulingParts): Promise<RulingPreview> {
+    const params: Record<string, any> = { ruling, ...(parts || {}) }
     if (workerShare !== undefined && workerShare !== null) params.worker_share = workerShare
     const response = await apiClient.get(`/admin/disputes/${disputeId}/preview`, { params })
     return response.data
@@ -522,6 +552,8 @@ class DisputesAPI {
       outcome: data.outcome ?? null,
       parties: data.parties ?? null,
       guild_order: data.guild_order ?? null,
+      payment: data.payment ?? null,
+      changes: data.changes ?? null,
       corrections: data.corrections ?? null
     }
   }

@@ -21,6 +21,7 @@ error instead of answered empty.
 """
 import logging
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Security
@@ -109,10 +110,18 @@ class SentWithMemo(BaseModel):
         return self
 
 
+class Between(BaseModel):
+    """With `attached_messages`: only the rows `sender` sent to `receiver` of this amount, chosen before the cap."""
+    sender: str = Field(..., min_length=3, max_length=255)
+    receiver: str = Field(..., min_length=3, max_length=255)
+    amount: Decimal = Field(..., gt=0)
+
+
 class RowsRequest(BaseModel):
     transaction_ids: List[str] = Field(default_factory=list, max_length=200)
     attached_messages: List[str] = Field(default_factory=list, max_length=200)
     sent_with_memo: List[SentWithMemo] = Field(default_factory=list, max_length=10)
+    between: Optional[Between] = None
     booked: bool = Field(default=False, description="by attached message, only the rows this TEG's own accounts sent or its treasury's "
                                                     "routes booked, never an agent's own transfer that carries the same text")
 
@@ -302,7 +311,8 @@ def forensic_rows(req: RowsRequest, is_admin: Annotated[bool, Security(verify_ad
                         db: Session = Depends(get_db)) -> Dict[str, Any]:
     """The transactions named by id, and those carrying one of the attached messages (an FX leg's fxref:<key>, a
     trade's exref:<ref>, a fee collector's ref:<reference>), each once, at most ROWS_BY_MESSAGE_LIMIT by message, oldest
-    first, the cap named (`messages_truncated`); with `booked`, agents' own transfers are left out before it. With
+    first, the cap named (`messages_truncated`); with `booked`, agents' own transfers are left out before it, and with
+    `between`, everything but that sender's transfers of that amount to that receiver. With
     `sent_with_memo`, the two-phase transfers a sender sent in its window under one of the memos (`sent`, each with its
     window's index and how far it got, the cap named) and their rows. `fee_collector` is the account this TEG's fees are
     collected in and its fee collector pays from."""
@@ -317,8 +327,11 @@ def forensic_rows(req: RowsRequest, is_admin: Annotated[bool, Security(verify_ad
         fee_collector = SystemConfigCRUD.get_fee_collection_address(db)
         if req.attached_messages:
             own = {"own": [SystemConfigCRUD.get_treasury_did(db), fee_collector]} if req.booked else {}
+            pair = req.between
+            narrow = "AND sender_agent_id = :bs AND receiver_agent_id = :br AND amount = :ba " if pair else ""
+            own.update({"bs": pair.sender, "br": pair.receiver, "ba": pair.amount} if pair else {})
             got = db.execute(text(f"SELECT {TX_COLUMNS} FROM teg_transactions WHERE attached_message = ANY(:m) "
-                                  f"{BOOKED_SQL if req.booked else ''}ORDER BY timestamp, transaction_id LIMIT :n"),
+                                  f"{narrow}{BOOKED_SQL if req.booked else ''}ORDER BY timestamp, transaction_id LIMIT :n"),
                              {"m": req.attached_messages, "n": ROWS_BY_MESSAGE_LIMIT + 1, **own}).fetchall()
             messages_truncated = len(got) > ROWS_BY_MESSAGE_LIMIT
             for r in got[:ROWS_BY_MESSAGE_LIMIT]:

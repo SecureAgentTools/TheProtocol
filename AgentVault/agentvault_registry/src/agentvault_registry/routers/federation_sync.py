@@ -1585,8 +1585,7 @@ async def trigger_sync(
         from ..services.exchange_passport import PassportError, peer_request
         for peer in active_peers:
             try:
-                status_code, _out = await peer_request(db, peer.name, "POST", "/api/v1/federation/sync/trigger", {"cascade": False},
-                                                       internal_secret=False)
+                status_code, _out = await peer_request(db, peer.name, "POST", "/api/v1/federation/sync/trigger", {"cascade": False})
                 if status_code in (200, 201, 429):
                     cascade_sent += 1
                     logger.info(f"[SyncTrigger] Cascade → {peer.name}: {status_code}")

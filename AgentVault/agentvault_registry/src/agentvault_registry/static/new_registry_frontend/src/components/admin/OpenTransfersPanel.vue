@@ -23,8 +23,9 @@
           <dt>{{ t('openTransfers.asked') }}</dt><dd>{{ when(r.asked_at) }}</dd>
           <dt>{{ t('openTransfers.transfer') }}</dt><dd><code>{{ r.transfer_id }}</code></dd>
         </dl>
-        <!-- 90-HL: a payment inside this network has no other ledger to ask: the registry ends it when its own answers -->
-        <template v-if="r.said !== 'arrived_unrecorded' && r.rail !== 'local'">
+        <!-- 90-HL, 91-SI: only a send to another network can be given back by hand; a payment inside this network and an exchange
+             between two units are ended by the registry itself from what its ledgers say -->
+        <template v-if="r.said !== 'arrived_unrecorded' && (r.rail ?? '2pc') === '2pc'">
           <button v-if="open !== r.transfer_id" type="button" class="otp-btn otp-act" :disabled="busy" :data-testid="`otp-return-${r.transfer_id}`"
                   @click="ask(r.transfer_id)">{{ t('openTransfers.returnOpen') }}</button>
           <form v-else class="otp-form" :data-testid="`otp-form-${r.transfer_id}`" @submit.prevent="giveBack(r.transfer_id)">

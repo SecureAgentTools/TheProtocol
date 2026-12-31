@@ -40,6 +40,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # no
 UTC = dt.timezone.utc
 NOW = dt.datetime.now(UTC)
 
+# 91-MT: a deadline is read at its use, so a run longer than its offset cannot outlive it (NOW stays the one instant of the past rows)
+def _now():
+    return dt.datetime.now(UTC)
+
+
 
 @pytest.fixture(autouse=True)
 def _knobs(monkeypatch):
@@ -106,7 +111,7 @@ async def _proposal(s, proposer_did, *, quorum=10.0, ends_in_seconds=3600):
     from agentvault_registry.models import GovernanceProposal
     p = GovernanceProposal(proposer_did=proposer_did, title="Lower the transfer fee", description="test",
                            status="VOTING", proposal_type="standard", quorum_percent=quorum, pass_percent=50.0,
-                           end_timestamp=NOW + dt.timedelta(seconds=ends_in_seconds))
+                           end_timestamp=_now() + dt.timedelta(seconds=ends_in_seconds))
     s.add(p)
     await s.flush()
     return p
@@ -455,7 +460,7 @@ async def test_a_passed_policy_change_is_applied_once(session, monkeypatch):
     p = GovernanceProposal(proposer_did=a.did, title="Raise the quorum", description="test", status="VOTING",
                            proposal_type="policy_change", quorum_percent=10.0, pass_percent=50.0,
                            policy_diff={"governance": {"standard_quorum_percent": 15}},
-                           end_timestamp=NOW + dt.timedelta(hours=1))
+                           end_timestamp=_now() + dt.timedelta(hours=1))
     s.add(p)
     await s.commit()
     a_did, p_id = a.did, p.id

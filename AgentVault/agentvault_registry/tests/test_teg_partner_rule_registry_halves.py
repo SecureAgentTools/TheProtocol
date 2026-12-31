@@ -27,6 +27,7 @@ from fastapi import HTTPException  # noqa: F401  (the transfer harness raises it
 from agentvault_registry.routers import teg_integration as ti
 from tests import _doubles
 from tests.test_kept_money_routes import _common, _nobody_in_quarantine, _xfer, redis  # noqa: F401  (fixtures)
+from tests.peer_address_stub import address_is_shown
 
 LISBON_URL = "https://lisbon.op.example:31443"
 
@@ -236,6 +237,7 @@ def _refusing_twopc(monkeypatch, transfer_answers):
     monkeypatch.setattr(spiffe_canonical, "resolve_target_trust_domain", _td)
     monkeypatch.setattr(ti, "get_teg_token_for_agent", _tok)
     monkeypatch.setattr(ti, "_resolve_target_teg_url", _url)
+    address_is_shown(monkeypatch, ti)
     monkeypatch.setattr(ti.httpx, "AsyncClient", _Client)
     monkeypatch.setattr(asyncio, "sleep", _fast)
     monkeypatch.delenv("TEG_CROSS_FRAME_BACKEND", raising=False)

@@ -610,15 +610,9 @@
       </div>
 
       <BridgeTerminal :lane="terminalLane" :currency="fleetCurrency" @close="terminalLane = null" />
-      <BridgeWorkView :show="workOpen" :initial-tab="workLane" @close="workOpen = false" />
+      <BridgeWorkView :show="workOpen" @close="workOpen = false" />
 
-      <!-- Always mounted, panel only when open: the badge has to be able to
-           tell you something BEFORE you think to click. -->
-      <BridgeAttention ref="attentionRef" :show="attentionOpen"
-                       @close="attentionOpen = false"
-                       @count="(n) => attentionCount = n"
-                       @open-work="(tab?: 'contracts' | 'guild' | 'disputes') => { workLane = tab; workOpen = true }"
-                       @open-lane="(l) => openTerminal(l as TerminalLane)" />
+      <WaitingPanel :show="attentionOpen" @close="attentionOpen = false" />
 
       <!-- PULSE BAR: the last hour of the network's heartbeat, session-honest. -->
       <BridgePulse />
@@ -637,7 +631,8 @@ import ExchangeTicker from '@/components/exchange/ExchangeTicker.vue'
 import BridgeStage from '@/components/bridge/BridgeStage.vue'
 import BridgeFleetLog from '@/components/bridge/BridgeFleetLog.vue'
 import BridgeWorkView from '@/components/bridge/BridgeWorkView.vue'
-import BridgeAttention from '@/components/bridge/BridgeAttention.vue'
+import WaitingPanel from '@/components/waiting/WaitingPanel.vue'
+import { useWaitingStore } from '@/stores/waiting'
 import { usePrivacy } from '@/composables/usePrivacy'
 import { agentHeld, fleetHeld, fleetTotal, heldLines, liquidLines } from '@/services/fleetHeld'
 import { compactFromSummary, earnedMarks, type TrackRecordCompact } from '@/services/api/trackRecord'
@@ -696,6 +691,7 @@ import { useAgentStore } from '@/stores/agents'
 import { useTegStore } from '@/stores/teg'
 import { useStakingStore } from '@/stores/staking'
 import { useI18n } from '@/composables/useI18n'
+import { tellClaim } from '@/services/achievementClaim'
 import { useFederationStore } from '@/stores/federation'
 import { useUIStore } from '@/stores/ui'
 import { apiClient } from '@/services/api/client'
@@ -946,7 +942,7 @@ async function claimAchievements() {
   try {
     const res = await apiClient.post('/achievements/claim-pending', { agent_did: target.did })
     const d = res.data || {}
-    uiStore.showSuccess('Achievements claimed', `${d.claimed ?? 0} payout${(d.claimed ?? 0) === 1 ? '' : 's'} → ${target.name || target.did.slice(0, 18)}`)
+    tellClaim(d, target.name || target.did.slice(0, 18), uiStore, t)
     await fetchFleetData()   // refresh pending count + TEG summary
   } catch (e: any) {
     uiStore.showError('Claim failed', e?.response?.data?.detail || 'request failed')
@@ -1663,15 +1659,14 @@ function onFollow(did: string): void {
  */
 /** §BRIDGE R12 — the WORK quick view. A modal, per his ask, not a fourth rail. */
 const workOpen = ref(false)
-// §POCKETBRIDGE5 A' — the attention row can name the lane the modal opens on.
-const workLane = ref<'contracts' | 'guild' | 'disputes' | undefined>(undefined)
 
-/* §BRIDGE R14.3 — "what needs you". `null` until the panel has actually looked:
- * a badge reading 0 while nothing has been read yet is a claim we have not
- * earned, and the whole point of this lane is that it can be trusted. */
+/* 91-IN: what needs you: the one list's number (the Bridge's own door). `null` until it has been read: a badge reading 0
+ * while nothing has been read yet is a claim not earned. */
+const waiting = useWaitingStore()
 const attentionOpen = ref(false)
-const attentionCount = ref<number | null>(null)
-const attentionRef = ref<any>(null)
+const attentionCount = computed(() => waiting.number)
+onMounted(() => waiting.start(1200))
+onUnmounted(() => waiting.stop())
 
 /* ── §BRIDGE R16.3 — HIDE EVERY FIGURE ────────────────────────────────────── */
 const { hidden: privacyHidden, money, toggle: togglePrivacy } = usePrivacy()
@@ -2837,7 +2832,7 @@ onMounted(() => {
   })
   // §BRIDGE R10 — the multi-registry fleet, observable. "mine grew" and "mine
   // grew for the reason I think" are different claims.
-  ;(window as any).__bridgeAttention = () => attentionRef.value?.foreignState?.() ?? null
+  ;(window as any).__bridgeAttention = () => ({ done: waiting.foreignDone, rows: waiting.foreign.slice(), failed: waiting.foreignFailed.slice() })
   ;(window as any).__bridgeFleet = () => ({
     localDids: fleetDidsFull.value.length,
     foreignDids: foreignDids.value.length,

@@ -538,6 +538,8 @@ import { usePocketAgent } from '@/composables/usePocketAgent'
 import { usePullToRefresh } from '@/composables/usePullToRefresh'
 import { exchangeService, type Listing, type Candle, type Portfolio, type Position, type TopTrader, type FederationTickers, type FedListing, type FedVenue } from '@/services/api/exchangeService'
 import { organizationService } from '@/services/api/organizationService'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
+import { SendKey, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
 import { usePocketLock } from '@/composables/usePocketLock'
 import type { WatchEntry, PriceAlertRule } from '@/services/api/pocketPrefs'
 import { isExpired } from '@/services/priceAlerts'
@@ -545,6 +547,7 @@ import { useWatchAlerts } from '@/composables/useWatchAlerts'
 import { useI18n } from '@/composables/useI18n'
 import { useAlive } from '@/composables/useAlive'
 import { localVenueOf } from '@/services/exchange/localVenue'
+import { useSheetNotice } from '@/composables/useNoticeFloor'
 
 const { t, tp } = useI18n()
 const ptrEl = ref<HTMLElement | null>(null)
@@ -1157,6 +1160,8 @@ async function firmAct(kind: 'buyback' | 'sell') {
 }
 // Pool 2 door: fund an ORG AGENT from the org account (admin; the rail
 // enforces both the role and the org membership; Idempotency-Key REQUIRED).
+// V0691 cut3 point 7: one key per request (organization, agent, amount), kept until the registry has answered
+const fundKey = new SendKey(newIdempotencyKey, 'pocket-fund')
 async function fundAgent() {
   if (!orgId.value || !fundDid.value || !num(fundAmt.value) || fundBusy.value) return
   fundBusy.value = true; fundMsg.value = null
@@ -1164,14 +1169,21 @@ async function fundAgent() {
     if (lock.enabled.value && !(await lock.verify().catch(() => false))) {
       fundMsg.value = { ok: false, txt: t('pocket.stake.bioFailed', 'Biometric confirmation failed.') }; return
     }
-    const idem = (globalThis.crypto?.randomUUID?.() ?? `pkfund-${Date.now()}`)
-    await organizationService.fundOrgAgent(orgId.value, fundDid.value, String(fundAmt.value), idem)
+    const amount = String(fundAmt.value)
+    await organizationService.fundOrgAgent(orgId.value, fundDid.value, amount, fundKey.for(`${orgId.value}|${fundDid.value}|${amount}`))
+    fundKey.answered()
     buzz([15, 40, 15])
     fundMsg.value = { ok: true, txt: tp('pocket.trade.fundedMsg', 'Funded {amount} {ccy} → {did}', { amount: fmt(fundAmt.value), ccy: posCcy.value, did: shortDid(fundDid.value) }) }
     fundAmt.value = ''
     void loadTreasury()
   } catch (e: any) {
-    fundMsg.value = { ok: false, txt: e?.response?.data?.detail || e?.message || t('pocket.trade.fundRefused', 'Funding refused (org-admin only)') }
+    if (fundKey.failed(failedSendOutcome(e)) === 'unknown') {
+      // the units may have moved: the key stays, so pressing again cannot pay twice
+      void loadTreasury()
+      fundMsg.value = { ok: false, txt: unknownOutcomeText(t('keptKey.unknown', 'Not known yet. Do not do it again another way. Pressing the button again asks once more with the same request, which never pays twice.'), e) }
+    } else {
+      fundMsg.value = { ok: false, txt: e?.response?.data?.detail || e?.message || t('pocket.trade.fundRefused', 'Funding refused (org-admin only)') }
+    }
   } finally { fundBusy.value = false }
 }
 
@@ -1242,6 +1254,8 @@ onMounted(async () => {
   }, 5000)
 })
 onBeforeUnmount(() => { if (pollT) clearInterval(pollT); window.removeEventListener('keydown', onKey) })
+
+useSheetNotice(() => sheet.value || pp.value || firmOpen.value)
 </script>
 
 <style scoped>

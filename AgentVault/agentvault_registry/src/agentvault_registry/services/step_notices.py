@@ -12,8 +12,10 @@ feedback, reason or test output: the line says where to read them. Nothing here 
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
+import re
 import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -52,8 +54,41 @@ ROWS: Dict[str, Row] = {
     "O11": Row("guild.resolved", "resolved"),
     "O12": Row("guild.held", "held"),
     "O14": Row("guild.held"),                           # a payment did not go through: the one who has to pay
+    "O15": Row("guild.changes_asked", "changes_asked"),  # V0691 91-CH: changes asked, it stays, more time
+    "O16": Row("guild.changes_stay"),
+    "O17": Row("guild.more_time", "more_time"),
+    # V0691 91-BD: the order pays more or runs longer (who bid on it), and a raise that was not added (who made it)
+    "O18": Row("guild.order_changed"),
+    "O19": Row("guild.order_changed"),
+    "O20": Row("guild.order_changed"),
+    # V0691 91-BD: a question on an open order (its poster hears it) and the answer (who asked it)
+    "O21": Row("guild.question"),
+    "O22": Row("guild.answered", "answered"),
+    "O23": Row("guild.dates_moved", "dates_moved"),     # V0691 91-SC: the network was off and the work's date moved
+    # V0691 91-CH2: out of a dispute without a ruling, to the side that did not act
+    "O24": Row("guild.let_go", "let_go"),
+    "O25": Row("guild.cancelled", "cancelled"),         # the worker gave the work back
+    "C19": Row("contract.let_go"),
+    "C20": Row(),
+    # V0691 91-CH2: a split both sides sign: it is proposed, declined, or signed and paid
+    "O26": Row("guild.proposed", "proposed"),
+    "O27": Row("guild.proposal_declined", "proposal_declined"),
+    "O28": Row("guild.resolved", "resolved"),
+    "C21": Row("contract.proposed"),
+    "O29": Row("guild.proposed", "proposed"),        # V0691 91-CH3: a later date is asked for
+    "C24": Row("contract.proposed"),
+    # V0691 91-CH3: new terms are proposed, and a signed change of them holds or does not
+    "C25": Row("contract.proposed"),
+    "C26": Row("contract.terms_changed"),
+    "C27": Row("contract.terms_not_set_aside"),
+    "C22": Row("contract.proposal_declined"),
+    "C23": Row("contract.resolved"),
     "C1": Row(), "C2": Row(), "C3": Row(), "C4": Row(), "C5": Row(), "C6": Row(), "C7": Row(), "C7e": Row(), "C8": Row(),
     "C4f": Row("contract.test_verdict"),                # 90-HA: a contract part's agreed test did not pass
+    "C15": Row("contract.changes_asked"),               # V0691 91-CH: as O15 to O17
+    "C16": Row("contract.changes_stay"),
+    "C17": Row("contract.more_time"),
+    "C18": Row("contract.dates_moved"),                 # V0691 91-SC
     "C9": Row("contract.held"),
     "C11": Row("contract.escrow_failed"),
     "C12": Row("contract.escrow_failed"),
@@ -80,6 +115,34 @@ SENTENCES: Dict[str, str] = {
     "O11": "The dispute on {t} is decided: the escrow was split.",
     "O12": "{t} is on hold. The payment did not go through. An administrator looks at it.",
     "O14": "The payment of {t} did not go through. The units are back in escrow.",
+    "O15": "{poster} asks for changes on {t}.",
+    "O16": "The delivery of {t} stays as it is. Accept it or reject it.",
+    "O17": "More time for {t}.",
+    "O18": "The order you bid on, {t}, pays {sum} now, {before} before.",
+    "O19": "The date of the order you bid on moved: {t}.",
+    "O20": "The raise of {added} on {t} was not added: {ended}.",
+    "O21": "A question on your task {t}.",
+    "O22": "Your question on {t} was answered.",
+    "O23": "The date of {t} moved: the network that holds it was off.",
+    "O24": "The dispute on {t} was let go: the order goes on.",
+    "O25": "{worker} gave back the work on {t}. What was held is yours again.",
+    "C19": "The dispute on {t} was let go: the contract goes on.",
+    "C20": "The work on {t} was given back. What was still held is yours again.",
+    "O26": "{t}: the other side proposes to split what is held. It waits for your answer.",
+    "O29": "{t}: the worker asks for a later date. It waits for your answer.",
+    "O27": "{t}: your proposal was declined.",
+    "O28": "{t} ended with the split that both sides agreed on.",
+    "C21": "{t}: the other side proposes to split what is still held. It waits for your answer.",
+    "C24": "{t}: the provider asks for a later date. It waits for your answer.",
+    "C25": "{t}: the other side proposes new terms. They wait for your answer.",
+    "C26": "The new terms of {t} hold.",
+    "C27": "{t}: the new terms did not come to hold. The old ones stay, and units that were set aside go back.",
+    "C22": "{t}: your proposal was declined.",
+    "C23": "{t} ended with the split that both sides agreed on.",
+    "C18": "The date of {t} moved: the network that holds it was off.",
+    "C15": "The client asks for changes on {t}.",
+    "C16": "The delivery on {t} stays as it is. Release it or reject it.",
+    "C17": "More time for {t}.",
     "C1": "Offered to you: {t}.",
     "C2": "Accepted: {t}. The escrow is funded.",
     "C3": "Your offer {t} was refused.",
@@ -104,12 +167,20 @@ SENTENCES: Dict[str, str] = {
 _WHY = {"deadline_missed": "the work's deadline passed without a delivery", "submitted_timeout": "the poster did not answer in time"}
 
 _FAILED_TEST = ("O5f", "C4f")      # the rows that say until when another delivery is taken
+_ROUND = ("O15", "C15")            # V0691 91-CH: the rows that say by when the changes are due
+_MORE = ("O17", "C17", "O19")      # and by when the work (91-BD: or the open order) is now
+_MOVED = ("O23", "C18")            # V0691 91-SC: the new date, also where it lies behind (work may still be handed in after its date)
+_RAISE_ENDED = {"not_open": "the order was no longer open, and the units went back to the poster",
+                "not_taken": "the ledger has no such deposit, so nothing was taken"}
 
 # the events that tell somebody something
 ORDER_EVENTS = ("awarded", "submitted", "test_verdict", "settled", "disputed", "cancelled", "expired", "payout_held",
-                "xf_stage_retained", "payout_failed", "bid_withdrawn")
+                "xf_stage_retained", "payout_failed", "bid_withdrawn", "changes_asked", "changes_stay", "more_time",
+                "raised", "extended", "raise_ended", "question", "answered", "dates_moved", "let_go", "proposed", "proposal_declined")
 CONTRACT_EVENTS = ("offered", "agreed", "refused", "milestone_submitted", "milestone_released", "disputed", "cancelled", "expired",
-                   "escrow_held", "release_held", "escrow_failed", "escrow_reverted", "release_failed", "resolved", "test_verdict")
+                   "escrow_held", "release_held", "escrow_failed", "escrow_reverted", "release_failed", "resolved", "test_verdict",
+                   "changes_asked", "changes_stay", "more_time", "dates_moved", "let_go", "proposed", "proposal_declined",
+                   "terms_changed", "terms_not_set_aside")
 
 Step = Tuple[str, str]      # (row, the DID that hears it)
 
@@ -156,16 +227,43 @@ def order_steps(event_type: str, actor: Optional[str], payload: Mapping[str, Any
             told = [("O5f", worker)]
         elif says == "passed":
             told = [("O5p", poster)]
+    elif event_type == "changes_asked":
+        told = [("O15", worker)]
+    elif event_type == "changes_stay":
+        told = [("O16", poster)]
+    elif event_type == "more_time":
+        told = [("O17", worker)]
+    elif event_type == "dates_moved":       # V0691 91-SC: both sides; nobody where a treaty's end left the date as it was
+        told = [("O23", worker), ("O23", poster)] if payload.get("until") != payload.get("before") else []
+    elif event_type == "raised":
+        told = [("O18", d) for d in others]
+    elif event_type == "extended":
+        told = [("O19", d) for d in others]
+    elif event_type == "raise_ended":
+        told = [("O20", poster)]
+    elif event_type == "question":
+        told = [("O21", poster)]
+    elif event_type == "answered":
+        told = [("O22", payload.get("asker"))]
+    elif event_type == "settled" and payload.get("resolution") == "signed_split":
+        told = [("O28", worker), ("O28", poster)]
     elif event_type == "settled":
         told = [("O11", worker), ("O11", poster)] if payload.get("resolution") else [("O6", worker)]
+    elif event_type in ("proposed", "proposal_declined"):
+        new = "O29" if payload.get("kind") == "date" else "O26"
+        told = [(new if event_type == "proposed" else "O27", worker if payload.get("by") == "payer" else poster)]
     elif event_type == "disputed":
         if actor != "reaper":           # the poster's side rejected it (an organization's by the agent that acts for it)
             told = [("O7", worker)]
         else:                           # the registry's own dispute: a deadline that passed, or a payment it could not finish
             code = "O10" if payload.get("reason") in _WHY else "O12"
             told = [(code, worker), (code, poster)]
+    elif event_type == "cancelled" and payload.get("given_back"):
+        told = [("O25", poster)] + [("O8", d) for d in others]
     elif event_type == "cancelled":
         told = [("O8", worker)] + [("O8", d) for d in others] + [("O8", poster)]
+    elif event_type == "let_go":
+        told = [("O24", worker if payload.get("by") == "payer" else poster)]
     elif event_type == "expired":
         told = [("O9", poster), ("O9", worker)] + [("O9", d) for d in others]
     elif event_type in ("payout_held", "xf_stage_retained"):
@@ -197,14 +295,26 @@ def contract_steps(event_type: str, actor: Optional[str], payload: Mapping[str, 
     elif event_type == "test_verdict":
         if _verdict_says(payload) == "failed":
             told = [("C4f", provider)]
+    elif event_type == "changes_asked":
+        told = [("C15", provider)]
+    elif event_type == "changes_stay":
+        told = [("C16", client)]
+    elif event_type == "more_time":
+        told = [("C17", provider)]
+    elif event_type == "dates_moved":
+        told = both("C18") if payload.get("until") != payload.get("before") else []
     elif event_type == "milestone_released":
         told = [("C5", provider)]
-        if parts and all(status == "released" for status in parts):
+        if parts and all(status in ("released", "cancelled") for status in parts):     # a dropped part waits for nothing
             told.append(("C8", client))
     elif event_type == "disputed":
         told = both("C6")
+    elif event_type == "cancelled" and payload.get("given_back"):
+        told = [("C20", client)]
     elif event_type == "cancelled":
         told = both("C7")
+    elif event_type == "let_go":
+        told = [("C19", provider if payload.get("by") == "payer" else client)]
     elif event_type == "expired":
         told = both("C7e")
     elif event_type in ("escrow_held", "release_held"):
@@ -216,7 +326,14 @@ def contract_steps(event_type: str, actor: Optional[str], payload: Mapping[str, 
     elif event_type == "release_failed":
         told = both("C9") if payload.get("held_for") else [("C13", client)]
     elif event_type == "resolved":
-        told = both("C14")
+        told = both("C23" if payload.get("signed") else "C14")
+    elif event_type == "terms_changed":
+        told = both("C26")
+    elif event_type == "terms_not_set_aside":
+        told = both("C27")
+    elif event_type in ("proposed", "proposal_declined"):
+        new = {"date": "C24", "terms": "C25"}.get(payload.get("kind"), "C21")
+        told = [(new if event_type == "proposed" else "C22", provider if payload.get("by") == "payer" else client)]
     return _once(told, actor)
 
 
@@ -244,18 +361,32 @@ def _plain(value: Any) -> Any:
         return value
 
 
+def _money(value: Any, currency: Any) -> str:
+    return " ".join(str(x) for x in (_plain(value), currency) if x not in (None, ""))
+
+
 def sentence(code: str, facts: Mapping[str, Any]) -> str:
     """The line of row `code`: what happened, with the title and the names, and the reference to act on. Pure."""
     ref = str(facts.get("id") or "")
     kind = "request" if code.startswith("S") else "contract" if code.startswith("C") else "order"
-    amount = " ".join(str(x) for x in (_plain(facts.get("bounty")), facts.get("currency")) if x not in (None, ""))
+    amount = _money(facts.get("bounty"), facts.get("currency"))
     said = SENTENCES[code].format(
         t=_quoted(facts.get("title"), "the work"), sum=amount or "the units", poster=facts.get("poster") or "the poster",
         worker=facts.get("worker") or "the worker", why=_WHY.get(str(facts.get("why") or ""), "it needs a decision"),
+        before=_money(facts.get("before"), facts.get("currency")), added=_money(facts.get("added"), facts.get("currency")),
+        ended=_RAISE_ENDED.get(str(facts.get("ended") or ""), "it needs a look"),
         minutes=APPROVED_TTL_MIN)
+    if code.startswith("S") and facts.get("about"):      # 91-BD: which of the agent's asks this was, where it has words
+        said += f" It is the one that {_clean(facts['about'])}."
     until = hand_again.said_until(facts.get("again_until")) if code in _FAILED_TEST else None
     if until:       # 90-HA: a failed test leaves the work open: the line says so, and until when
         said += f" You may hand in again until {until}."
+    by = hand_again.said_until(facts.get("until")) if code in _ROUND + _MORE else None
+    if by:
+        said += f" Hand it in again by {by}, or say that it stays." if code in _ROUND else f" Now until {by}."
+    new_date = hand_again._aware(facts.get("until")) if code in _MOVED else None
+    if new_date:
+        said += f" New date: {new_date.astimezone(dt.timezone.utc):%d %b %H:%M UTC}."
     return f"{said} ({kind} {ref})"
 
 
@@ -322,6 +453,8 @@ async def deliver(db: AsyncSession, did: str, code: str, facts: Mapping[str, Any
         data = {name: facts[k] for k, name in (("id", _ID_NAMES[code[0]]), ("title", "title")) if facts.get(k)}
         if code in _FAILED_TEST and facts.get("again_until"):
             data["again_until"] = facts["again_until"]
+        if code in _ROUND + _MORE + _MOVED and facts.get("until"):       # V0691 91-CH: the date, never the words asked
+            data["until"] = facts["until"]
         await dispatch_webhook_for_agents(hook, data, [did], source_label="steps")
 
 
@@ -330,14 +463,16 @@ _ID_NAMES = {"O": "order_id", "C": "contract_id", "S": "approval_id"}
 
 async def acting_for_organization(db: AsyncSession, order_id: str, poster_did: str) -> Tuple[bool, Optional[str]]:
     """(whether the poster is an organization's treasury, the one agent that acts for that organization on this order: the last one
-    that posted, awarded or paid it and still holds the organization's right to post for it; None when there is none)."""
+    that posted, awarded or paid it, or asked for changes or gave more time on it, and still holds the organization's right to post
+    for it; None when there is none)."""
     org = (await db.execute(text("SELECT id FROM organizations WHERE lower(treasury_agent_did) = lower(:d) LIMIT 1"),
                             {"d": poster_did})).scalar()
     if org is None:
         return False, None
     from ..routers import guild
     rows = (await db.execute(text(
-        "SELECT actor_did FROM guild_order_events WHERE order_id = :o AND event_type IN ('posted', 'awarded', 'verified', 'settled') "
+        "SELECT actor_did FROM guild_order_events WHERE order_id = :o AND event_type IN "
+        "('posted', 'awarded', 'changes_asked', 'more_time', 'verified', 'settled', 'raised', 'extended', 'answered') "
         "AND actor_did IS NOT NULL ORDER BY seq DESC"), {"o": order_id})).scalars().all()
     for did in dict.fromkeys(rows):                     # newest first, each actor once
         if same(did, poster_did):
@@ -377,7 +512,7 @@ async def tell_order(order_id: str, seq: int, event_type: str) -> None:
             event = (await db.execute(text("SELECT actor_did, payload FROM guild_order_events WHERE order_id = :o AND seq = :q "
                                            "AND event_type = :e"), {"o": order_id, "q": seq, "e": event_type})).first()
             order = (await db.execute(text(
-                "SELECT id, title, bounty, currency, poster_did, worker_did, announce_conversation_id, again_until, delivery_no "
+                "SELECT id, title, bounty, currency, poster_did, worker_did, announce_conversation_id, again_until, again_by, delivery_no "
                 "FROM guild_work_orders WHERE id = :o"), {"o": order_id})).mappings().first()
             if event is None or order is None:
                 return
@@ -394,8 +529,10 @@ async def tell_order(order_id: str, seq: int, event_type: str) -> None:
             named = await _named_by_room(db, order, event_type, actor, payload)
             facts = {"id": order_id, "title": order["title"], "bounty": str(order["bounty"]), "currency": order["currency"],
                      "poster": await agent_name(db, order["poster_did"]), "worker": await agent_name(db, order["worker_did"]),
-                     "why": payload.get("reason"),
-                     "again_until": (hand_again.offer(order.get("again_until"), order.get("delivery_no")) or {}).get("until")}
+                     "why": payload.get("reason"), "until": payload.get("until"),
+                     "before": payload.get("bounty_before"), "added": payload.get("added"),
+                     "ended": payload.get("why") if event_type == "raise_ended" else None,
+                     "again_until": (hand_again.offer(order.get("again_until"), order.get("delivery_no"), order.get("again_by")) or {}).get("until")}
             for code, did in steps:
                 await deliver(db, did, code, facts, key=f"st-{order_id}-{seq}", line=not same(did, named))
             from . import step_outbox
@@ -422,7 +559,7 @@ async def tell_contract(cid: str, seq: int, event_type: str) -> None:
             if event is None or contract is None or contract["origin_surface"] == "guild":
                 return                                  # a Guild order's mirror: the order's own events tell
             contract, actor, payload = dict(contract), event[0], _payload(event[1])
-            parts = (await db.execute(text("SELECT seq, status, title, again_until, delivery_no FROM contract_milestones "
+            parts = (await db.execute(text("SELECT seq, status, title, again_until, again_by, delivery_no FROM contract_milestones "
                                            "WHERE contract_id = :c ORDER BY seq"), {"c": cid})).mappings().all()
             contract["open_again"] = bool(payload.get("delivery")) and any(
                 str(p["seq"]) == str(payload.get("seq")) and hand_again.is_open(p["again_until"]) for p in parts)
@@ -437,7 +574,8 @@ async def tell_contract(cid: str, seq: int, event_type: str) -> None:
                     named = did
             judged = next((p for p in parts if str(p["seq"]) == str(payload.get("milestone"))), None)
             facts = {"id": cid, "title": contract["title"], "bounty": str(contract["total_amount"]), "currency": contract["currency"],
-                     "again_until": (hand_again.offer(judged["again_until"], judged["delivery_no"]) or {}).get("until") if judged else None}
+                     "until": payload.get("until"),
+                     "again_until": (hand_again.offer(judged["again_until"], judged["delivery_no"], judged["again_by"]) or {}).get("until") if judged else None}
             for code, did in steps:
                 await deliver(db, did, code, facts, key=f"st-{cid}-{seq}", line=not same(did, named))
     except Exception as e:  # noqa: BLE001
@@ -460,14 +598,15 @@ def spend_event(approval_id: str, status: str) -> None:
 
 async def _spend_told(db: AsyncSession, row: Mapping[str, Any], status: str) -> None:
     await deliver(db, row["agent_did"], _SPEND_ROWS[status],
-                  {"id": row["id"], "bounty": str(row["amount"]), "currency": row["currency"]}, key=f"st-{row['id']}-{status}")
+                  {"id": row["id"], "bounty": str(row["amount"]), "currency": row["currency"], "about": row["about"]},
+                  key=f"st-{row['id']}-{status}")
 
 
 async def tell_spend(approval_id: str, status: str) -> None:
     from ..database import get_db_context
     try:
         async with get_db_context() as db:
-            row = (await db.execute(text("SELECT id, agent_did, amount, currency FROM agent_spend_approvals WHERE id = :i"),
+            row = (await db.execute(text("SELECT id, agent_did, amount, currency, about FROM agent_spend_approvals WHERE id = :i"),
                                     {"i": approval_id})).mappings().first()
             if row is not None:
                 await _spend_told(db, row, status)
@@ -483,7 +622,7 @@ async def sweep_spend(limit: int = 50) -> int:
     try:
         async with get_db_context() as db:
             rows = (await db.execute(text(
-                "SELECT id, agent_did, amount, currency FROM agent_spend_approvals WHERE notice_at IS NULL "
+                "SELECT id, agent_did, amount, currency, about FROM agent_spend_approvals WHERE notice_at IS NULL "
                 "AND status IN ('pending', 'approved', 'expired') AND expires_at <= now() ORDER BY expires_at LIMIT :n"),
                 {"n": int(limit)})).mappings().all()
             for row in rows:
@@ -516,14 +655,16 @@ ACT_LEADS_TO = {"offer.accept": "agreed", "offer.refuse": "cancelled", "contract
 
 
 def copy_event(payload: Mapping[str, Any], *, status: Optional[str] = None, part: Optional[int] = None,
-               opened: Optional[Mapping[str, Any]] = None) -> None:
-    """A copy of a contract changed: the provider's line for the new `status`, for a `part` that was paid, or for a part a failed
-    test leaves `opened` ({"seq", "delivery", "until"}, 90-HA). Never raises."""
-    code = "C4f" if opened is not None else "C5" if part is not None else _COPY_ROWS.get(str(status))
+               opened: Optional[Mapping[str, Any]] = None, way: Optional[Tuple[str, str]] = None) -> None:
+    """A copy of a contract changed: the provider's line for the new `status`, for a `part` that was paid, or for a part that is
+    `opened` again: a failed test ({"seq", "delivery", "until"}, 90-HA) or a round of changes (with "round", 91-CH); or for a `way`
+    (row, key): a proposal or a dispute let go (91-CH2). Never raises."""
+    code = way[0] if way is not None else ("C15" if opened.get("round") else "C4f") if opened is not None \
+        else "C5" if part is not None else _COPY_ROWS.get(str(status))
     if code is None:
         return
     try:
-        cs.spawn(tell_copy(dict(payload), code, status, part, opened), what=f"the notice of the contract copy {payload.get('cid')}")
+        cs.spawn(tell_copy(dict(payload), code, status, part, opened, way), what=f"the notice of the contract copy {payload.get('cid')}")
     except Exception:  # noqa: BLE001
         logger.debug("[STEPS] the notice of the copy %s skipped", payload.get("cid"), exc_info=True)
 
@@ -541,17 +682,23 @@ async def own_act(cid: str, status: Optional[str]) -> None:
 
 
 async def tell_copy(payload: Mapping[str, Any], code: str, status: Optional[str], part: Optional[int],
-                    opened: Optional[Mapping[str, Any]] = None) -> None:
+                    opened: Optional[Mapping[str, Any]] = None, way: Optional[Tuple[str, str]] = None) -> None:
     from ..database import get_db_context
     cid = str(payload.get("cid") or "")
     try:
         async with get_db_context() as db:
-            if part is None and opened is None:
+            if part is None and opened is None and way is None:
                 mine = (await db.execute(text("SELECT own_act FROM contract_replicas WHERE cid = :c"), {"c": cid})).scalar()
                 if mine and mine == status:
                     return
             facts = {"id": cid, "title": payload.get("title"), "bounty": payload.get("total_amount"), "currency": payload.get("currency")}
-            if opened is not None:
+            if way is not None:
+                key = f"st-{cid}-{way[1]}"
+            elif opened is not None and opened.get("round"):
+                facts["until"] = opened.get("until")
+                by = re.sub(r"\D", "", str(opened.get("until")))[:12]                   # the date's minute
+                key = f"st-{cid}-round{opened.get('seq')}-{opened.get('round')}-{by}"   # once per round, and again when more time is given
+            elif opened is not None:
                 facts["again_until"] = opened.get("until")
                 key = f"st-{cid}-open{opened.get('seq')}-{opened.get('delivery')}"      # once per delivery the test failed
             else:

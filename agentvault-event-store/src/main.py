@@ -24,10 +24,12 @@ app = FastAPI(
     title="TheProtocol Event Store",
     description=(
         "Event sourcing for the TheProtocol ecosystem.\n\n"
-        "**WebSocket contract (PR-11 partial — closes E-P1-2):**\n"
-        "Subscribers connect to `/ws/events` for real-time event fanout. Auth model:\n"
-        "- shared-secret: `?token=<INTERNAL_API_KEY>` (legacy)\n"
-        "- SPIFFE JWT-SVID: `?token=<jwt>` (Phase 12.1+, detected by 3-segment shape).\n"
+        "**WebSocket contract:**\n"
+        "Subscribers connect to `/ws/events` for real-time event fanout. Where this store asks for a proof, it goes\n"
+        "in the `X-Internal-Key` header, the name the other routes take it under:\n"
+        "- the shared key, or\n"
+        "- a SPIFFE JWT-SVID (told apart by its three-part shape).\n"
+        "The older `?token=` form in the address is read for one more release.\n"
         "On connect, server pushes `{type: connected, ts: …}`. On each persisted\n"
         "event, server pushes the full Event payload. Slow consumers may have\n"
         "messages dropped (per-client 10K-message bounded queue) — re-subscribe\n"

@@ -63,6 +63,10 @@ class _DetailDb:
             return SimpleNamespace(first=lambda: None)
         if "FROM guild_bids" in sql or "FROM guild_order_events" in sql:
             return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: []))
+        if "FROM guild_order_questions" in sql:                         # 91-BD: the detail carries the order's questions
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: []))
+        if "FROM guild_order_raises" in sql:                            # 91-BD: and what is on its way into the amount
+            return SimpleNamespace(scalar=lambda: None)
         if "FROM agent_cards WHERE lower(agent_did) = ANY" in sql:      # V0662: the detail names its parties
             return SimpleNamespace(all=lambda: [])
         raise AssertionError(f"unexpected statement: {sql[:100]}")
@@ -75,6 +79,15 @@ def _detail(monkeypatch, reader):
         return json.loads(json.dumps(ORDER, default=str))
     monkeypatch.setattr(G, "_load", _load)
     monkeypatch.setattr(G, "_require_enabled", lambda: None)
+    from agentvault_registry.services import order_ways, work_ways      # V0691 91-CH2: the ways have their own database tests
+
+    async def _ways(db, o, **kw):
+        return {"proposals": [], "ways": work_ways.nothing()}
+
+    async def _not_ended(db, o):
+        return None
+    monkeypatch.setattr(order_ways, "read", _ways)
+    monkeypatch.setattr(order_ways, "ended_as", _not_ended)
     app = FastAPI()
     app.include_router(G.router)
     app.dependency_overrides[get_db] = lambda: _DetailDb()
@@ -256,7 +269,7 @@ def test_the_sentence_names_the_order_the_bid_and_the_terms():
 def test_both_bid_paths_spawn_the_notice():
     import inspect
     src = inspect.getsource(G)
-    assert src.count("_notify_poster_agent(oid, o, bid_id,") == 2
+    assert src.count("_notify_poster_agent(oid, o, bid_id,") == 3     # the two bid paths, and a bid changed or taken back
 
 
 # ─────────────────────────────── (3) a cancel says why ───────────────────────────────
@@ -293,6 +306,9 @@ def _cancel(monkeypatch, body):
     monkeypatch.setattr(G, "_next_seq", _seq)
     monkeypatch.setattr(G, "_audit", _audit)
     monkeypatch.setattr(G, "_require_enabled", lambda: None)
+    async def _none_claimed(*a, **k):
+        return []
+    monkeypatch.setattr(G, "_claim_stakes", _none_claimed)
     monkeypatch.setattr(G, "_refund_all_stakes", _noop)
     monkeypatch.setattr(G, "_emit", lambda *a, **k: None)
     monkeypatch.setattr(G.guild_escrow, "escrow_payout", _noop)

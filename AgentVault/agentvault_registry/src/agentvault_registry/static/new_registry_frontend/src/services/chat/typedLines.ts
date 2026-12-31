@@ -15,6 +15,8 @@ export interface WaitingLine {
   sender: string
   conversationId: string
   payload: { kind: 'text'; body: string; client_ref: string; reply_to?: string }
+  /** 91-CO: it left this device and no answer came back: it may be in the thread (absent: it never left) */
+  lost?: boolean
 }
 
 function local(): Storage | null {

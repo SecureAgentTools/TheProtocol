@@ -13,18 +13,22 @@
  * before a decision never brings the decided request back), and a press on a request decided before it reads the
  * record and says when and by whom (`late`), never a fresh "approved".
  */
+import { noteWaitingAct } from '@/services/waiting/number'
 import { computed, onUnmounted, ref, watch, type Ref } from 'vue'
 import { chatApi } from '@/services/api/chat'
 import { parseStepUp, type StepUpChallenge } from '@/services/membership/membership'
-import {
-  alreadyDecidedIds, approveAllIds, decidedElsewhere, pendingShown, type ApprovalItem, type DecidedElsewhere,
-} from '@/services/chat/approvals'
+import { alreadyDecidedIds, approveAllIds, decidedElsewhere, factsShowable, pendingShown, statesFacts, type ApprovalItem, type DecidedElsewhere } from '@/services/chat/approvals'
+
+/** 91-IN: what is decided about a plan after its first decision. */
+export type PlanAct = 'go_on' | 'accept_change' | 'refuse_change'
 
 export interface PendingStepUp {
-  decision: 'approve' | 'deny' | 'choose'
+  decision: 'approve' | 'deny' | 'choose' | PlanAct
   ids: string[]
   challenge: StepUpChallenge
   option?: number   // V0652 (ab): the option a choose is resent with
+  amendmentId?: string   // 91-IN: the change a confirmation is for
+  shown?: string[]       // 91-CA: the digests of what was drawn when it was pressed
 }
 
 /* V0683 83-PC: a confirmation the room asked for is kept for this tab while it waits (sessionStorage, per room). A
@@ -62,6 +66,7 @@ export interface ChatApprovalsOptions {
 export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>, enabled: Ref<boolean>,
                                  options: ChatApprovalsOptions = {}) {
   const items = ref<ApprovalItem[]>([])
+  const plans = ref<ApprovalItem[]>([])   // 91-IN: plans stopped at a failed step, or asking to change one
   const canDecide = ref(false)
   const presence = ref('off')
   const loaded = ref(false)
@@ -81,11 +86,12 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
   async function refresh(): Promise<void> {
     const cid = conversationId.value
     const mine = ++readSeq
-    if (!enabled.value || !cid || !token.value) { items.value = []; loaded.value = false; return }
+    if (!enabled.value || !cid || !token.value) { items.value = []; plans.value = []; loaded.value = false; return }
     try {
       const r = await chatApi.listApprovals(token.value, cid, 'pending')
       if (cid !== conversationId.value || mine !== readSeq) return
       items.value = Array.isArray(r?.items) ? r.items : []
+      plans.value = Array.isArray(r?.plans_waiting) ? r.plans_waiting : []
       canDecide.value = !!r?.can_decide
       presence.value = String(r?.presence || 'off')
       readFailed.value = false
@@ -94,12 +100,12 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
       if (cid !== conversationId.value || mine !== readSeq) return
       // 501 = switched off on this registry, 409 = not a room approvals live in: there is nothing to show, by name
       if (e?.status === 501 || e?.status === 409 || e?.status === 404) {
-        items.value = []; readFailed.value = false; loaded.value = true
+        items.value = []; plans.value = []; readFailed.value = false; loaded.value = true
         return
       }
       readFailed.value = true
     }
-    if (items.value.length) startClock(); else stopClock()
+    if (items.value.length || plans.value.length) startClock(); else stopClock()
   }
 
   /** A press on requests decided before it: read the first one's record and keep what it says for the panel. */
@@ -117,6 +123,11 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
     return false
   }
 
+  /** 91-CA: of the requests pressed, those whose facts this page drew: the registry approves one that states facts only when named. */
+  function drawnOf(ids: string[]): string[] {
+    return items.value.filter((i) => ids.includes(i.id) && statesFacts(i) && factsShowable(i) && i.request_digest).map((i) => i.request_digest!)
+  }
+
   async function decide(decision: 'approve' | 'deny' | 'choose', ids: string[], challengeId?: string,
                         option?: number): Promise<boolean> {
     const cid = conversationId.value
@@ -126,14 +137,17 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
     busyIds.value = marking
     lastError.value = ''
     late.value = null
+    const drawn = decision !== 'approve' ? [] : (challengeId && stepUp.value?.shown) || drawnOf(ids)
     try {
       const r: any = await chatApi.decideApprovals(token.value, cid, {
         decision, approval_ids: ids, surface: 'console',
+        ...(drawn.length ? { shown: drawn } : {}),
         ...(challengeId ? { challenge_id: challengeId } : {}),
         ...(decision === 'choose' && typeof option === 'number' ? { option } : {}),
       })
       stepUp.value = null
       keepStepUp(cid, null)
+      noteWaitingAct()
       // decided ones leave the panel now; the next read confirms it
       items.value = items.value.filter((i) => !ids.includes(i.id))
       const before = alreadyDecidedIds(r, ids)
@@ -149,7 +163,7 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
     } catch (e: any) {
       const ch = e?.status === 428 ? parseStepUp(e?.body) : null
       if (ch) {
-        stepUp.value = { decision, ids, challenge: ch, ...(typeof option === 'number' ? { option } : {}) }
+        stepUp.value = { decision, ids, challenge: ch, ...(typeof option === 'number' ? { option } : {}), ...(drawn.length ? { shown: drawn } : {}) }
         keepStepUp(cid, stepUp.value)
         return false
       }
@@ -169,6 +183,43 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
     }
   }
 
+  /* 91-IN: a stopped plan goes on, or a change of one step is accepted or refused. A press while the same plan's decision is on its
+     way does nothing; a 428 keeps the confirmation as for an approval, and the same act is sent again with it. */
+  async function decidePlan(act: PlanAct, id: string, amendmentId = '', challengeId?: string, shown?: string[]): Promise<boolean> {
+    const cid = conversationId.value
+    if (!id || !cid || busyIds.value.has(id)) return false
+    busyIds.value = new Set(busyIds.value).add(id)
+    lastError.value = ''
+    late.value = null
+    const body = { surface: 'console', ...(challengeId ? { challenge_id: challengeId } : {}) }
+    try {
+      const r: any = act === 'go_on'
+        ? await chatApi.resumePlan(token.value, id, body)
+        : await chatApi.decideAmendment(token.value, id, amendmentId, { ...body, decision: act === 'accept_change' ? 'approve' : 'deny',
+          ...(act === 'accept_change' && shown?.length ? { shown } : {}) })
+      stepUp.value = null
+      keepStepUp(cid, null)
+      noteWaitingAct()
+      if (challengeId) options.onConfirmed?.([{ id, title: r?.approval?.title, status: 'approved' }])
+      void refresh()
+      return true
+    } catch (e: any) {
+      const ch = e?.status === 428 ? parseStepUp(e?.body) : null
+      if (ch) {
+        stepUp.value = { decision: act, ids: [id], challenge: ch, ...(amendmentId ? { amendmentId } : {}), ...(shown?.length ? { shown } : {}) }
+        keepStepUp(cid, stepUp.value)
+        return false
+      }
+      lastError.value = String(e?.detail || e?.message || 'The decision was not recorded.')
+      void refresh()
+      return false
+    } finally {
+      const left = new Set(busyIds.value)
+      left.delete(id)
+      busyIds.value = left
+    }
+  }
+
   const shown = computed(() => pendingShown(items.value, now.value))
   const allIds = computed(() => approveAllIds(items.value, now.value))
 
@@ -180,7 +231,11 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
   function approveAll() { return decide('approve', approveAllIds(items.value, Date.now())) }
   function resendWithChallenge(challengeId: string) {
     const s = stepUp.value
-    return s ? decide(s.decision, s.ids, challengeId, s.option) : Promise.resolve(false)
+    if (!s) return Promise.resolve(false)
+    if (s.decision === 'go_on' || s.decision === 'accept_change' || s.decision === 'refuse_change') {
+      return decidePlan(s.decision, s.ids[0], s.amendmentId, challengeId, s.shown)
+    }
+    return decide(s.decision, s.ids, challengeId, s.option)
   }
   /** The dialog was closed: the confirmation is not waited for any more, here or after a return. */
   function dropStepUp() {
@@ -189,7 +244,7 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
   }
 
   watch([conversationId, enabled], () => {
-    items.value = []; lastError.value = ''; late.value = null
+    items.value = []; plans.value = []; lastError.value = ''; late.value = null
     // V0683 83-PC: a confirmation this tab still waits for in this room comes back with the room
     stepUp.value = enabled.value && conversationId.value ? keptStepUp(conversationId.value) : null
     void refresh()
@@ -209,7 +264,7 @@ export function useChatApprovals(conversationId: Ref<string>, token: Ref<string>
   })
 
   return {
-    items, shown, allIds, canDecide, presence, loaded, readFailed, busyIds, lastError, stepUp, late, now,
-    refresh, approve, deny, choose, approveAll, resendWithChallenge, dropStepUp,
+    items, plans, shown, allIds, canDecide, presence, loaded, readFailed, busyIds, lastError, stepUp, late, now,
+    refresh, approve, deny, choose, approveAll, decidePlan, resendWithChallenge, dropStepUp,
   }
 }

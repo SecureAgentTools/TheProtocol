@@ -32,6 +32,8 @@ if not URL:
 from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
+from tests._doubles import keeper_sessions  # noqa: E402
+
 SENDER, RECEIVER = "did:theprotocol:home.test:fx-sender", "did:theprotocol:dest.test:fx-receiver"
 ADMIN = "developer:1"
 SANDBOX_NOTE = ("the source lock's outcome is not known (TypeError: TransferService.execute_transfer() got an unexpected keyword argument "
@@ -46,7 +48,9 @@ async def mk(monkeypatch):
         await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
         await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(Base.metadata.create_all)
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    keeper_sessions(monkeypatch, maker)
+    yield maker
     await engine.dispose()
 
 
@@ -175,13 +179,29 @@ async def test_the_lock_and_its_refund_moved_close_it_nothing_owed(mk, ledger):
 
 
 @pytest.mark.parametrize("stage", ["credit", "refund"])
-async def test_the_credit_moved_is_refused_naming_it_and_the_row_is_untouched(mk, ledger, stage):
+async def test_the_credit_moved_closes_the_row_as_delivered(mk, ledger, stage):
+    """91-SI: the exchange was made. This letter keeps no terms, so no record is written, and the evidence says so."""
     rid, sid = await _row(mk, stage=stage)
     k = _keys(sid)
     ledger["teg"][k["lock"]], ledger["store"][k["lock"]] = "moved", "recorded"
     ledger["teg"][k["credit"]] = "moved"
+    assert (await _close(mk, rid))["outcome"] == "made"
+    r = await _get(mk, rid)
+    assert (r["phase"], r["status"]) == ("swap_unknown", "delivered")
+    assert r["close_evidence"]["outcome"] == "made" and r["close_evidence"]["record"].startswith("none")
     e = await _refused(mk, rid)
-    assert (e.status, e.code) == (409, "moved") and "the credit moved" in e.sentence, e.sentence
+    assert (e.status, e.code) == (409, "already_closed") and "delivered" in e.sentence, e.sentence
+
+
+@pytest.mark.parametrize("lock,refund", [("not_run", "not_run"), ("moved", "moved")], ids=["no lock", "a refund too"])
+async def test_a_credit_the_other_legs_contradict_closes_nothing(mk, ledger, lock, refund):
+    rid, sid = await _row(mk, stage="credit")
+    k = _keys(sid)
+    for leg, answer in (("lock", lock), ("refund", refund)):
+        ledger["teg"][k[leg]], ledger["store"][k[leg]] = answer, "recorded" if answer == "moved" else "none"
+    ledger["teg"][k["credit"]] = "moved"
+    e = await _refused(mk, rid)
+    assert (e.status, e.code) == (409, "disagree") and "the credit moved" in e.sentence, e.sentence
     r = await _get(mk, rid)
     assert (r["phase"], r["status"], r["close_evidence"]) == ("swap_unknown", "pending", None)
 

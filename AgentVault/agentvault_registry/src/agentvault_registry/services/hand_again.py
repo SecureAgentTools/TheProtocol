@@ -25,6 +25,8 @@ from sqlalchemy import text
 DEFAULT_MAX = 10
 DEFAULT_DAYS = 7
 NOTHING_CHANGED = "Nothing in it changed since the test failed."
+# the row holds no round of changes that is open (services/work_steps): the payer's date stands over the test's
+NOT_ASKED = "NOT (COALESCE(again_by, '') = 'payer' AND COALESCE(again_until, now()) > now())"
 
 
 def max_deliveries() -> int:
@@ -55,12 +57,17 @@ def is_open(again_until: Any, now: Optional[dt.datetime] = None) -> bool:
     return until is not None and until > (now or _now())
 
 
-def offer(again_until: Any, delivery_no: Any) -> Optional[Dict[str, Any]]:
-    """`hand_in_again` as an answer says it: until when, and the number the next delivery takes; None when not open, or when
-    the delivery that stands is the last one the setting allows."""
+def left_by(again_by: Any) -> str:
+    """Who left the time that runs: the payer, asking for changes, or a failed test (V0691 91-CH)."""
+    return "payer" if again_by == "payer" else "test"
+
+
+def offer(again_until: Any, delivery_no: Any, again_by: Any) -> Optional[Dict[str, Any]]:
+    """`hand_in_again` as an answer says it: until when, the number the next delivery takes, and `by` who left the time
+    ("payer" or "test"); None when not open, or when the delivery that stands is the last one the setting allows."""
     if not is_open(again_until) or int(delivery_no or 1) >= max_deliveries():
         return None
-    return {"until": _aware(again_until).isoformat(), "number": int(delivery_no or 1) + 1}
+    return {"until": _aware(again_until).isoformat(), "number": int(delivery_no or 1) + 1, "by": left_by(again_by)}
 
 
 def said_until(again_until: Any) -> Optional[str]:
@@ -101,17 +108,22 @@ class Refused(Exception):
         self.sentence = sentence
 
 
-def judge(*, standing_no: int, standing: Any, offered: Any, number: Optional[int], again_until: Any, closed: str) -> str:
+def judge(*, standing_no: int, standing: Any, offered: Any, number: Optional[int], again_until: Any, closed: str,
+          asked: bool = False) -> str:
     """What a hand-in on work that already has a delivery is: "done" (the same one again: answered as done, nothing is
     written) or "new" (it becomes delivery standing_no + 1). Anything else raises Refused; `closed` is the rail's own
-    sentence for work that takes no further delivery."""
+    sentence for work that takes no further delivery. `asked`: a round of changes the payer asked for is open and the test has
+    said nothing but "passed" on the delivery that stands, so the same content as the next number is a new delivery
+    (V0691 91-CH: what lies behind a link may have changed)."""
     nxt = standing_no + 1
     if same_content(standing, offered):
         if number is None or number == standing_no:
             return "done"
         if number == nxt:
-            raise Refused(NOTHING_CHANGED)
-        raise Refused(f"Delivery {standing_no} stands.")
+            if not asked:
+                raise Refused(NOTHING_CHANGED)
+        else:
+            raise Refused(f"Delivery {standing_no} stands.")
     if number is not None and number != nxt:
         raise Refused(f"Delivery {standing_no} stands. Another one is number {nxt}.")
     if not is_open(again_until) or standing_no >= max_deliveries():
@@ -133,10 +145,21 @@ async def keep_earlier(db, rail: str, work: str, part: int, number: int, came: A
 
 
 async def refuse_an_earlier_one(db, rail: str, work: str, part: int, deliverable: Any) -> None:
-    """A verdict binds to the content, so the content of an earlier delivery, which failed, gets no new one: refused."""
-    for one in await earlier(db, rail, work, int(part or 0)):
-        if same_content(one["deliverable"], deliverable):
-            raise Refused(f"That is delivery {one['number']} again, and the test has had its say on it.")
+    """A verdict binds to the content, so the content of an earlier delivery the test has not passed gets no new one:
+    refused. Without a verdict on it (no test, or a round of changes before the test spoke) it may come again."""
+    same = [one for one in await earlier(db, rail, work, int(part or 0)) if same_content(one["deliverable"], deliverable)]
+    if same and await not_passed(db, rail, work, part, deliverable):
+        raise Refused(f"That is delivery {same[0]['number']} again, and the test has had its say on it.")
+
+
+async def not_passed(db, rail: str, work: str, part: int, deliverable: Any) -> bool:
+    """The test has said something other than "passed" on this content."""
+    from . import acceptance
+    _agreement, verdicts = await acceptance.recorded(db, rail, work, int(part or 0) or None)
+    holder = {"deliverable": deliverable} if rail == "guild_work_order" else {"_milestone": {"deliverable": deliverable}}
+    digest = acceptance.delivery_digest(rail, holder)
+    said = [(v.get("verdict") or {}).get("outcome") for v in verdicts if (v.get("verdict") or {}).get("delivery_digest") == digest]
+    return any(outcome != "passed" for outcome in said)
 
 
 async def earlier(db, rail: str, work: str, part: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -195,14 +218,14 @@ async def open_after_failed_test(db, rail: str, ref: str, seq: Optional[int], ro
     if until <= _now():
         return None
     if rail == "guild_work_order":
-        await db.execute(text("UPDATE guild_work_orders SET again_until = :u WHERE id = :o AND status = 'submitted'"),
-                         {"u": until, "o": ref})
+        await db.execute(text("UPDATE guild_work_orders SET again_until = :u, again_by = 'test' WHERE id = :o AND status = 'submitted' "
+                              "AND " + NOT_ASKED), {"u": until, "o": ref})
         # an order shown among the contracts has its one part there, which says the same
         await db.execute(text(
-            "UPDATE contract_milestones SET again_until = :u WHERE seq = 1 AND status = 'submitted' AND contract_id = "
-            "(SELECT contract_id FROM guild_work_orders WHERE id = :o)"), {"u": until, "o": ref})
+            "UPDATE contract_milestones SET again_until = :u, again_by = 'test' WHERE seq = 1 AND status = 'submitted' AND contract_id = "
+            "(SELECT contract_id FROM guild_work_orders WHERE id = :o) AND " + NOT_ASKED), {"u": until, "o": ref})
     else:
         await db.execute(text(
-            "UPDATE contract_milestones SET again_until = :u WHERE contract_id = :c AND seq = :s AND status = 'submitted'"),
-            {"u": until, "c": ref, "s": seq})
+            "UPDATE contract_milestones SET again_until = :u, again_by = 'test' WHERE contract_id = :c AND seq = :s "
+            "AND status = 'submitted' AND " + NOT_ASKED), {"u": until, "c": ref, "s": seq})
     return until

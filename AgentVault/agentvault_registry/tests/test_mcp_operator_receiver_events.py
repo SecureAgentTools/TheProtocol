@@ -53,5 +53,3 @@ def test_the_same_ledger_rail_writes_every_event_the_row_expects():
 
 def test_the_frame_to_frame_event_is_not_the_same_ledger_rails():
     assert "CrossFrameTransferInitiated" not in _event_types_written(teg_integration._emit_cross_registry_events)
-    assert "CrossFrameTransferInitiated" in _event_types_written(
-        teg_integration._emit_cross_frame_async_initiated_events)

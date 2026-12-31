@@ -30,7 +30,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from agentvault_registry.api_tests.contracts import earned_fixtures as ef
 from agentvault_registry.api_tests.fixture_tags import MCP_LIFECYCLE as _FIXTURE_TAGS   # V0681 80-FT
@@ -221,6 +221,43 @@ def _only(*names: str) -> Tuple[Tuple[str, str], ...]:
     return tuple(x for x in CONTRACT_TOOLS if x[0] in names)
 
 
+# 91-MT: who may not file a malpractice dispute on the run's contract
+MALPRACTICE = "theprotocol_createMalpracticeDispute"
+NO_PARTY_OF_IT = "by another developer's agent"
+NOT_A_PARTY = "Only contract parties (client or upgrader) can file malpractice disputes"   # routers/contracts, 403
+
+
+async def _malpractice_by_another(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], legacy_id: Any,
+                                  ref: str, client_jwt: str) -> Tuple[bool, List[str]]:
+    """91-MT: an agent of a second developer of the run's own, no party of the contract, files a malpractice dispute on
+    it: refused for who asks, and the contract still reads agreed to its client. Returns whether the client's own dispute
+    is still judged, and the disputes that agent was let file on it (the run dismisses them)."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+    t = ef.Throwaways(rpc, parse, bag, "malpractice")
+    try:
+        o_dev = await t.developer("malpractice-other")
+        o_agent = await t.agent(o_dev, "other")
+        other = ({"access_token": o_dev["access_token"], "agent_jwt": o_agent["agent_jwt"], "did": o_agent["did"]}
+                 if not o_agent.get("why") else {"why": o_agent["why"]})
+
+        async def still_agreed() -> Optional[bool]:
+            st, got = await _rest(bag, parse, "GET", f"/api/v1/contracts/v2/{ref}", as_jwt=client_jwt)
+            return None if st != 200 or not _d(got).get("status") else str(_d(got).get("status")) == "agreed"
+        judged = await ef.by_another(rpc, parse, outcomes, MALPRACTICE,
+                                     {"agent_jwt": other.get("agent_jwt", ""), "contract_id": str(legacy_id),
+                                      "reason": "MCP tester: a malpractice dispute by no party of the contract"},
+                                     other, MAY_NOT, NOT_A_PARTY, still_agreed, tier="2", what=NO_PARTY_OF_IT)
+        stray: List[str] = []
+        if not judged and other.get("did"):
+            st, got = await _rest(bag, parse, "GET", f"/api/v1/disputes/agent/{other['did']}",
+                                  as_jwt=other["access_token"])
+            stray = [str(d.get("id")) for d in (got if st == 200 and isinstance(got, list) else [])
+                     if isinstance(d, dict) and str(d.get("contract_ref") or "") == ref]
+        return judged, stray
+    finally:
+        await t.close()
+
+
 async def lifecycle_earned_contracts(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
     """The sentinel (the client, funded by the run) offers three contracts to a provider of the runner's:
 
@@ -366,11 +403,19 @@ async def lifecycle_earned_contracts(rpc: RpcCall, parse: ParseResult, bag: Any,
                     await _cancel_v2(bag, parse, ref, S_jwt)
                 else:
                     _check(outcomes, "theprotocol_crossRegistryContractProxy", _status_is("agreed")(r))
-                    ok2, r2 = await ef.step(rpc, parse, "theprotocol_createMalpracticeDispute", "2",
-                                            {"agent_jwt": S_jwt, "contract_id": str(legacy_id),
-                                             "reason": "MCP tester malpractice probe, withdrawn in the same run"},
-                                            bag.developer_jwt, outcomes, expect_events=["DisputeFiled"],
-                                            event_verifier=_ev(bag))
+                    judged, stray = await _malpractice_by_another(rpc, parse, bag, outcomes, legacy_id, ref, S_jwt)  # 91-MT
+                    if judged:
+                        ok2, r2 = await ef.step(rpc, parse, "theprotocol_createMalpracticeDispute", "2",
+                                                {"agent_jwt": S_jwt, "contract_id": str(legacy_id),
+                                                 "reason": "MCP tester malpractice probe, withdrawn in the same run"},
+                                                bag.developer_jwt, outcomes, expect_events=["DisputeFiled"],
+                                                event_verifier=_ev(bag))
+                    else:
+                        ef.unmeasured(outcomes, MALPRACTICE, "2",
+                                      "not reached: another developer's agent's dispute went through or changed the "
+                                      f"contract ({ef.refusal_row(MALPRACTICE, NO_PARTY_OF_IT)} says which); the "
+                                      "client's own dispute was not filed")
+                        ok2, r2 = False, {}
                     dispute_id = _d(r2).get("dispute_id") if ok2 else None
                     if ok2:
                         _check(outcomes, "theprotocol_createMalpracticeDispute",
@@ -386,14 +431,19 @@ async def lifecycle_earned_contracts(rpc: RpcCall, parse: ParseResult, bag: Any,
                     await ef.step(rpc, parse, "theprotocol_markContractFailed", "2",
                                   {"agent_jwt": P_jwt, "contract_id": ref, "reason": "MCP tester cleanup: refund"},
                                   bag.developer_jwt, {}, record_as_separate=False)
-                    if dispute_id and getattr(bag, "rpc_admin", None) is not None:
+                    for d_id in ([dispute_id] if dispute_id else []) + stray:     # 91-MT: a stray one too
+                        if getattr(bag, "rpc_admin", None) is None or not str(d_id).isdigit():
+                            continue
                         try:
                             await bag.rpc_admin("theprotocol_updateDisputeRuling",
-                                                {"dispute_id": int(dispute_id), "ruling": "DISMISSED"},
+                                                {"dispute_id": int(d_id), "ruling": "DISMISSED"},
                                                 jwt=bag.developer_jwt, timeout=30)
                         except Exception:  # noqa: BLE001 — cleanup is never a finding
                             pass
     finally:
+        ef.ensure_asked(outcomes, (MALPRACTICE,), NO_PARTY_OF_IT, tier="2",
+                        why=str((outcomes.get(MALPRACTICE) or {}).get("skip_reason") or "").replace("NOT MEASURED: ", "", 1)
+                        or "the flow ended before the legacy contract was accepted")
         await t.close()
 
 
@@ -435,8 +485,9 @@ async def _hidden_template_refused(rpc: RpcCall, parse: ParseResult, bag: Any, o
             if outcomes.get(row, {}).get("healthy"):
                 ef.unmeasured(outcomes, row, "2", f"the sentinel's offers could not be read after the refusal (HTTP {code})")
             return True
-        stray = [str(_d(i).get("id")) for i in items if _d(_d(_d(i).get("terms")).get("template_provenance")).get("template_id") == tpl
-                 or tag in str(_d(i).get("title") or "")]
+        # 90-MV: judged by the template it was made from alone; the run's own engagement offer carries the tag in its title
+        stray = [str(_d(i).get("id")) for i in items
+                 if _d(_d(_d(i).get("terms")).get("template_provenance")).get("template_id") == tpl]
         for cid in stray:
             await _cancel_v2(bag, parse, cid, S_jwt)
         if stray:
@@ -613,6 +664,54 @@ async def lifecycle_earned_engagement(rpc: RpcCall, parse: ParseResult, bag: Any
 
 DISPUTE_TOOLS = (("theprotocol_submitDispute", "2"), ("theprotocol_submitDisputeEvidence", "2"),
                  ("theprotocol_logEnhancedDispute", "2"))
+# 91-MT: who may not, on the run's own disputes: an agent of a second developer of the run's own
+DISPUTE_BY_OTHER = "by another developer's agent"
+EVIDENCE, TEG_WITHDRAW = "theprotocol_submitDisputeEvidence", "theprotocol_withdrawTegDispute"
+DISPUTE_WHO = (EVIDENCE, TEG_WITHDRAW)     # 90-TL: resolveTegDispute, which refused every caller, left the list of tools
+NOT_INVOLVED = "Only agents involved in the dispute can submit evidence"   # routers/disputes.submit_evidence, 403
+NOT_CLAIMANT = "Only the dispute's claimant can withdraw it"      # the TEG's withdraw route, 403, relayed as it is
+
+
+async def _evidence_of(rpc: RpcCall, parse: ParseResult, bag: Any, dsp: str) -> Optional[List[dict]]:
+    """91-MT: the dispute's evidence, read by the runner's administrator, or None where it cannot be read."""
+    ok, got, _c = await _quiet(rpc, parse, "theprotocol_getDisputeById", {"dispute_id": dsp}, bag.developer_jwt)
+    ev = _d(got).get("evidence") if ok else None
+    return [e for e in ev if isinstance(e, dict)] if isinstance(ev, list) else None
+
+
+async def _evidence_by_another(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], dsp: str,
+                               other: Dict[str, Any]) -> bool:
+    """91-MT: an agent of a second developer, no party of the dispute, adds evidence to it: refused for who asks, and the
+    dispute's evidence then reads as before, none of it that agent's."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+    before = await _evidence_of(rpc, parse, bag, dsp)
+
+    async def as_before() -> Optional[bool]:
+        now = await _evidence_of(rpc, parse, bag, dsp)
+        if before is None or now is None:
+            return None
+        return len(now) == len(before) and not any(e.get("submitter_did") == other.get("did") for e in now)
+    return await ef.by_another(rpc, parse, outcomes, EVIDENCE,
+                               {"agent_jwt": other.get("agent_jwt", ""), "dispute_id": dsp,
+                                "evidence_data": {"note": "MCP tester: evidence from no party of the dispute"}},
+                               other, MAY_NOT, NOT_INVOLVED, as_before, tier="2", what=DISPUTE_BY_OTHER)
+
+
+async def _teg_dispute_by_another(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], log_id: str,
+                                  reader_jwt: str, other: Dict[str, Any]) -> bool:
+    """91-MT: the same agent withdraws the run's TEG dispute (its claimant's alone); after it the dispute still reads OPEN
+    to its claimant. Returns whether the claimant's own withdrawal is still judged."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+
+    async def still_open() -> Optional[bool]:
+        ok, det, _c = await _quiet(rpc, parse, "theprotocol_getTegDisputeDetail",
+                                   {"agent_jwt": reader_jwt, "dispute_log_id": log_id}, bag.developer_jwt)
+        status = str(_d(det).get("status") or "") if ok else ""
+        return None if not status else status.upper() == "OPEN"
+    return await ef.by_another(rpc, parse, outcomes, TEG_WITHDRAW,
+                               {"agent_jwt": other.get("agent_jwt", ""), "dispute_log_id": log_id,
+                                "reason": "MCP tester: a withdrawal by no claimant"},
+                               other, MAY_NOT, NOT_CLAIMANT, still_open, tier="2", what=DISPUTE_BY_OTHER)
 
 
 async def lifecycle_earned_disputes(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
@@ -620,32 +719,43 @@ async def lifecycle_earned_disputes(rpc: RpcCall, parse: ParseResult, bag: Any, 
     and files an enhanced one (logEnhancedDispute); the admin dismisses both and the agents are deleted. The sentinel
     reads the TEG dispute phase 4 filed for it (getTegDisputeDetail); a run with no phase 4 (a cloud operator's) has A
     file that TEG dispute against B itself (logTegDispute) and read it back; its claimant then withdraws it
-    (withdrawTegDispute) and it reads WITHDRAWN. resolveTegDispute refuses every caller by
-    design (who may resolve is decided in routers/teg_integration.py): its row says so, and the refusal is kept
-    beside it."""
+    (withdrawTegDispute) and it reads WITHDRAWN. (90-TL, V0691: resolveTegDispute, which refused every caller, left
+    the list.)"""
     tag = _tag()
     t = ef.Throwaways(rpc, parse, bag, "disputes")
     to_dismiss: List[str] = []
+    other: Dict[str, Any] = {"why": "the flow ended before a second developer was made"}
     try:
         A = await t.agent(_admin_dev(bag), "complainant")
         B = await t.agent(_admin_dev(bag), "defendant")
         why = A.get("why") or B.get("why")
+        if not why:                                          # 91-MT: an agent of a second developer of the run's own
+            o_dev = await t.developer("disputes-other")
+            o_agent = await t.agent(o_dev, "other")
+            other = ({"access_token": o_dev["access_token"], "agent_jwt": o_agent["agent_jwt"], "did": o_agent["did"]}
+                     if not o_agent.get("why") else {"why": o_agent["why"]})
         if why:
             _unmeasured_all(outcomes, DISPUTE_TOOLS, f"no complainant and defendant ({why})")
+            ef.ensure_asked(outcomes, DISPUTE_WHO, DISPUTE_BY_OTHER, why=f"no complainant and defendant ({why})", tier="2")
         else:
+            # 91-MT: complainant_did names the other developer's agent: it decides nothing, the caller is the complainant
+            named = other.get("did") or bag.sentinel_did
             ok, r = await ef.step(rpc, parse, "theprotocol_submitDispute", "2",
-                                  {"agent_jwt": A["agent_jwt"], "defendant_did": B["did"],
+                                  {"agent_jwt": A["agent_jwt"], "defendant_did": B["did"], "complainant_did": named,
                                    "description": f"MCP tester dispute {tag}, dismissed in the same run"},
                                   bag.developer_jwt, outcomes, expect_events=["DisputeFiled"], event_verifier=_ev(bag))
             dsp = _d(r).get("dispute_id") or _d(r).get("id")
             if not ok or not dsp:
                 ef.unmeasured(outcomes, "theprotocol_submitDisputeEvidence", "2",
                               "no dispute was filed, so there was nothing to add evidence to")
+                ef.ensure_asked(outcomes, (EVIDENCE,), DISPUTE_BY_OTHER, tier="2",
+                                why="no dispute was filed, so there was nothing to add evidence to")
             else:
                 to_dismiss.append(str(dsp))
                 _check(outcomes, "theprotocol_submitDispute",
-                       None if _d(r).get("complainant_did") in (None, A["did"]) else
-                       "the dispute was filed for another complainant than the caller")
+                       None if _d(r).get("complainant_did") == A["did"] else
+                       f"the dispute names {_d(r).get('complainant_did')!r} as its complainant, not the calling agent "
+                       f"(complainant_did named {named!r}, which decides nothing)")
                 ok2, r2 = await ef.step(rpc, parse, "theprotocol_submitDisputeEvidence", "2",
                                         {"agent_jwt": A["agent_jwt"], "dispute_id": str(dsp),
                                          "evidence_data": {"note": "MCP tester evidence", "run": tag}},
@@ -655,6 +765,7 @@ async def lifecycle_earned_disputes(rpc: RpcCall, parse: ParseResult, bag: Any, 
                     _check(outcomes, "theprotocol_submitDisputeEvidence",
                            None if str(_d(r2).get("dispute_id")) == str(dsp) else
                            "the evidence answer does not name the dispute it was added to")
+                await _evidence_by_another(rpc, parse, bag, outcomes, str(dsp), other)     # 91-MT
             ok3, r3 = await ef.step(rpc, parse, "theprotocol_logEnhancedDispute", "2",
                                     {"agent_jwt": A["agent_jwt"], "defendant_agent_id": B["did"],
                                      "reason_code": "OTHER",
@@ -672,7 +783,7 @@ async def lifecycle_earned_disputes(rpc: RpcCall, parse: ParseResult, bag: Any, 
         # (V0644): a cloud operator's run has no phase 4, so logTegDispute read "refusal only" there (a defendant no
         # registry knows) and this read went unmeasured; there A files the same dispute against B and reads it back.
         # V0658 (c), D6-825: then its claimant withdraws it (withdrawTegDispute) and it reads WITHDRAWN, so a run no
-        # longer leaves an OPEN dispute on the TEG (resolveTegDispute below still refuses every caller).
+        # longer leaves an OPEN dispute on the TEG.
         log_id = str(bag.flow_values.get("teg_dispute_log_id") or bag.flow_values.get("dispute_id") or "")
         reader_jwt = bag.sentinel_jwt
         if not _UUID.match(log_id) and not why:
@@ -694,10 +805,17 @@ async def lifecycle_earned_disputes(rpc: RpcCall, parse: ParseResult, bag: Any, 
                 _check(outcomes, "theprotocol_getTegDisputeDetail",
                        None if str(_d(r).get("dispute_log_id") or _d(r).get("id") or log_id) == log_id else
                        "the TEG answered another dispute than the one asked for")
-            okw, rw = await ef.step(rpc, parse, "theprotocol_withdrawTegDispute", "2",
-                                    {"agent_jwt": reader_jwt, "dispute_log_id": log_id,
-                                     "reason": f"MCP tester fixture {tag}, withdrawn by its claimant in the same run"},
-                                    bag.developer_jwt, outcomes)
+            withdraw_args = {"agent_jwt": reader_jwt, "dispute_log_id": log_id,
+                             "reason": f"MCP tester fixture {tag}, withdrawn by its claimant in the same run"}
+            if await _teg_dispute_by_another(rpc, parse, bag, outcomes, log_id, reader_jwt, other):     # 91-MT
+                okw, rw = await ef.step(rpc, parse, "theprotocol_withdrawTegDispute", "2", withdraw_args,
+                                        bag.developer_jwt, outcomes)
+            else:
+                ef.unmeasured(outcomes, TEG_WITHDRAW, "2",
+                              "not reached: another developer's agent's withdrawal went through or changed the dispute "
+                              f"(the row '{ef.refusal_row(TEG_WITHDRAW, DISPUTE_BY_OTHER)}' says which)")
+                await _quiet(rpc, parse, TEG_WITHDRAW, withdraw_args, bag.developer_jwt)    # nothing stays open
+                okw, rw = False, {}
             if okw:
                 bag.flow_values["teg_dispute_withdrawn"] = log_id
                 okr, rr = await ef.step(rpc, parse, "theprotocol_getTegDisputeDetail", "2",
@@ -714,14 +832,9 @@ async def lifecycle_earned_disputes(rpc: RpcCall, parse: ParseResult, bag: Any, 
             ef.unmeasured(outcomes, "theprotocol_withdrawTegDispute", "2",
                           "no TEG dispute was filed this run (phase 4's, or here logTegDispute's), so there is none to "
                           "withdraw" + (f" ({why})" if why else ""))
-        ef.unmeasured(outcomes, "theprotocol_resolveTegDispute", "2",
-                      "this registry forwards a TEG dispute resolution for no caller, by design (who may resolve is "
-                      "his decision, routers/teg_integration.py); the refusal is kept as its own row")
-        await ef.refusal_step(rpc, parse, "theprotocol_resolveTegDispute", "2",
-                              {"agent_jwt": bag.sentinel_jwt, "dispute_id": "00000000-0000-4000-8000-000000000000",
-                               "resolution": "RESOLVED_NO_ACTION"}, bag.developer_jwt, outcomes,
-                              "for any caller (the route forwards no resolution)", codes=(403,), text="Not authorized")
     finally:
+        ef.ensure_asked(outcomes, DISPUTE_WHO, DISPUTE_BY_OTHER, tier="2",
+                        why=f"no TEG dispute was filed this run, or the flow ended first ({other.get('why') or 'see the rows'})")
         rpc_admin = getattr(bag, "rpc_admin", None)
         for d in to_dismiss:
             if rpc_admin is not None and str(d).isdigit():   # the tool's schema takes the dispute id as an integer
@@ -739,7 +852,7 @@ async def _dust_to(rpc: RpcCall, parse: ParseResult, bag: Any, receiver_did: str
     ok, body, _ = await rpc("theprotocol_transferUnits",
                             {"agent_jwt": bag.sentinel_jwt, "recipient_did": receiver_did, "amount": DUST,
                              "message": f"MCP tester signal transfer {tag}",
-                             "idempotency_key": f"mcp-earn-signal-{tag}-{uuid.uuid4().hex[:8]}"},
+                             "idempotency_key": f"mcp-fixture-signal-{tag}-{uuid.uuid4().hex[:8]}"},
                             jwt=bag.developer_jwt, timeout=40)
     inner = _d(parse(body))
     return str(inner.get("transaction_id")) if ok and inner.get("transaction_id") else None
@@ -1080,6 +1193,62 @@ async def lifecycle_earned_bond(rpc: RpcCall, parse: ParseResult, bag: Any, outc
 
 # ── governance: a five-second proposal, voted and tallied ────────────────────────────────────────────────────────
 
+# 91-MT: who may not vote on or tally the run's proposal: an agent of a second developer of the run's own
+VOTE, TALLY = "theprotocol_castVote", "theprotocol_tallyProposal"
+GOV_BY_OTHER = "by another developer's agent"
+NOT_THE_CREATOR = "Only the proposal creator can trigger the tally"   # routers/governance.tally_proposal_votes, 403
+NO_LOCKED_UNITS = "Only agents with locked units can vote"            # routers/governance, lock mode, 403
+NOT_A_MEMBER = "not_a_member"                                         # crud_governance.member_vote_weight, member mode
+
+
+async def _vote_by_another(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], pid: Any,
+                           other: Dict[str, Any], cfg: Dict[str, Any]) -> None:
+    """91-MT: that agent, with no locked units, votes on the run's proposal: refused for who asks (no locked units; where
+    votes count by membership, its developer is no member), and the proposal's votes then hold none of its. Where a
+    fresh developer is a member already, it may vote: nobody without the right asks, and the row says so."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+    member = cfg.get("governance_weight_mode") == "member"
+    if member and other.get("access_token"):
+        st, me = await _rest(bag, parse, "GET", "/api/v1/membership/me", as_jwt=other["access_token"])
+        if st != 200 or not isinstance(_d(me).get("is_member"), bool):
+            return ef.ensure_asked(outcomes, (VOTE,), GOV_BY_OTHER, tier="2",
+                                   why=f"votes count by membership here, and that developer's membership could not be read "
+                                       f"(HTTP {st})")
+        if _d(me)["is_member"]:
+            return ef.ensure_asked(outcomes, (VOTE,), GOV_BY_OTHER, tier="2",
+                                   why="votes count by membership here (GOVERNANCE_WEIGHT_MODE=member) and a fresh developer "
+                                       "with an agent is a member already, so it may vote: nobody without the right asked")
+
+    async def none_of_theirs() -> Optional[bool]:
+        ok, got, _c = await _quiet(rpc, parse, "theprotocol_getProposalVotes", {"proposal_id": pid}, bag.developer_jwt)
+        votes = _d(got).get("votes") if ok else None
+        if not isinstance(votes, list):
+            return None
+        return not any(isinstance(v, dict) and v.get("voter_did") == other.get("did") for v in votes)
+    await ef.by_another(rpc, parse, outcomes, VOTE,
+                        {"agent_jwt": other.get("agent_jwt", ""), "proposal_id": pid, "vote_in_favor": False},
+                        other, MAY_NOT, NOT_A_MEMBER if member else NO_LOCKED_UNITS, none_of_theirs, tier="2",
+                        what=GOV_BY_OTHER)
+
+
+async def _tally_by_another(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], pid: Any,
+                            other: Dict[str, Any]) -> bool:
+    """91-MT: that agent tallies the run's proposal once its window has closed (the creator check comes first): refused
+    for who asks, and the proposal's status then reads as before. Returns whether the sentinel's own tally is still
+    judged."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+
+    async def status_now() -> str:
+        ok, got, _c = await _quiet(rpc, parse, "theprotocol_getProposalDetail", {"proposal_id": pid}, bag.developer_jwt)
+        return str(_d(got).get("status") or "") if ok else ""
+    before = await status_now()
+
+    async def as_before() -> Optional[bool]:
+        now = await status_now()
+        return None if not (before and now) else now == before
+    return await ef.by_another(rpc, parse, outcomes, TALLY, {"agent_jwt": other.get("agent_jwt", ""), "proposal_id": str(pid)},
+                               other, MAY_NOT, NOT_THE_CREATOR, as_before, tier="2", what=GOV_BY_OTHER)
+
 async def lifecycle_earned_tally(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
     """The sentinel opens a standard proposal with a five-second window (POST /governance/proposals takes
     duration_seconds; the createProposal tool's floor is one day), votes for it, and tallies it once the window has
@@ -1092,15 +1261,33 @@ async def lifecycle_earned_tally(rpc: RpcCall, parse: ParseResult, bag: Any, out
         "duration_seconds": 5, "proposal_type": "standard"}, as_jwt=bag.sentinel_jwt)
     pid = _d(resp).get("id") or _d(resp).get("proposal_id")
     if st not in (200, 201) or not pid:
-        return ef.unmeasured(outcomes, tool, "2", f"the sentinel could not open a short proposal (HTTP {st}: "
-                                                  f"{ef.said(resp)})")
+        why = f"the sentinel could not open a short proposal (HTTP {st}: {ef.said(resp)})"
+        ef.ensure_asked(outcomes, (VOTE, TALLY), GOV_BY_OTHER, tier="2", why=why)     # 91-MT
+        return ef.unmeasured(outcomes, tool, "2", why)
     pid_arg = int(pid) if str(pid).isdigit() else pid
-    await ef.step(rpc, parse, "theprotocol_castVote", "2",
-                  {"agent_jwt": bag.sentinel_jwt, "proposal_id": pid_arg, "vote_in_favor": True},
-                  bag.developer_jwt, {}, record_as_separate=False)
-    await asyncio.sleep(7)
-    ok, r = await ef.step(rpc, parse, tool, "2", {"agent_jwt": bag.sentinel_jwt, "proposal_id": str(pid)},
-                          bag.developer_jwt, outcomes, expect_events=["ProposalTallied"], event_verifier=_ev(bag))
+    t = ef.Throwaways(rpc, parse, bag, "tally")              # 91-MT: an agent of a second developer of the run's own
+    try:
+        o_dev = await t.developer("tally-other")
+        o_agent = await t.agent(o_dev, "other")
+        other = ({"access_token": o_dev["access_token"], "agent_jwt": o_agent["agent_jwt"], "did": o_agent["did"]}
+                 if not o_agent.get("why") else {"why": o_agent["why"]})
+        await _vote_by_another(rpc, parse, bag, outcomes, pid_arg, other, await _config(rpc, parse, bag))
+        await ef.step(rpc, parse, "theprotocol_castVote", "2",
+                      {"agent_jwt": bag.sentinel_jwt, "proposal_id": pid_arg, "vote_in_favor": True},
+                      bag.developer_jwt, {}, record_as_separate=False)
+        await asyncio.sleep(7)
+        tally_args = {"agent_jwt": bag.sentinel_jwt, "proposal_id": str(pid)}
+        if await _tally_by_another(rpc, parse, bag, outcomes, pid_arg, other):
+            ok, r = await ef.step(rpc, parse, tool, "2", tally_args, bag.developer_jwt, outcomes,
+                                  expect_events=["ProposalTallied"], event_verifier=_ev(bag))
+        else:
+            ef.unmeasured(outcomes, tool, "2", "not reached: another developer's agent's tally went through or changed the "
+                                               f"proposal ({ef.refusal_row(TALLY, GOV_BY_OTHER)} says which)")
+            await _quiet(rpc, parse, tool, tally_args, bag.developer_jwt)
+            ok, r = False, {}
+    finally:
+        ef.ensure_asked(outcomes, (VOTE, TALLY), GOV_BY_OTHER, tier="2", why="the flow ended before it asked")
+        await t.close()
     if ok:
         _check(outcomes, tool, None if str(_d(r).get("status") or "").upper() in ("PASSED", "FAILED", "REJECTED",
                                                                                   "EXECUTED") else
@@ -1435,9 +1622,10 @@ def _forge_result_problem(st: int, mine: List[Dict[str, Any]], key: str, run: st
 # ── a bid on the peer frame: an order the run posts there, a bidder bonded here ───────────────────────────────────
 
 class _Peer:
-    """The peer frame's registry, reached inside its own container (API_TEST_FED_B_CONTAINER, as the federation suite's
-    rig names it) over this registry's docker socket: curl to the container's own localhost:8000, the body through
-    stdin. None where no peer is named or no docker socket is mounted."""
+    """The peer frame's registry, named by its container (API_TEST_FED_B_CONTAINER, as the federation suite's rig names
+    it): curl to the container's own localhost:8000, the body through stdin. exec_in_container sends such a call over
+    HTTP first (api_tests/http_road, 79-TH) and through a docker socket only where no road is found. None where no peer
+    is named, or neither a road nor a socket reaches it."""
 
     def __init__(self, container: str):
         self.container = container
@@ -1445,7 +1633,11 @@ class _Peer:
     @classmethod
     def from_env(cls) -> Optional["_Peer"]:
         c = os.environ.get("API_TEST_FED_B_CONTAINER", "")
-        return cls(c) if c and os.path.exists("/var/run/docker.sock") else None
+        if not c:
+            return None
+        from agentvault_registry.api_tests import http_road     # noqa: PLC0415
+        base, _how = http_road.registry_base(c)      # 91-MT: the HTTP road first, the socket second
+        return cls(c) if base or os.path.exists("/var/run/docker.sock") else None
 
     async def rest(self, method: str, path: str, body: Any = None, *, bearer: str = "", form: bool = False,
                    timeout: int = 30) -> Tuple[int, Any]:
@@ -1474,16 +1666,74 @@ class _Peer:
 
 
 GUILD_XREG = "theprotocol_guildCrossRegistryBid"
+# 91-MT group 1: a firm bid names an organization; the bidder must be one of its agents (routers/guild._validate_firm_bid)
+XBID_FIRM = "by its bidder as the firm of the run's own organization it is not in"
+XBID_NOT_MEMBER = "You are not a member of that organization"
+
+
+async def _firm_bid_refused(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], peer: "_Peer",
+                            oid: str, target: str, B: Dict[str, Any], tag: str) -> None:
+    """91-MT group 1: after the run's own bid, the same bidder bids again as the firm of an organization the run founds and
+    does not put it in: refused here (403, the membership sentence) before anything is forwarded; right after, the peer's
+    order lists the same bids and the bidder's balance reads as before. The organization is deleted after."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+    name = ef.refusal_row(GUILD_XREG, XBID_FIRM)
+    ok, body, code = await rpc("theprotocol_createOrganization", {
+        "name": f"mcp-xbid-firm-{tag}"[:100], "description": "MCP tester: a firm the bidder is not in (deleted after)"},
+        jwt=bag.developer_jwt, timeout=30)
+    org_id = str(_d(parse(body)).get("id") or "") if ok else ""
+    if not org_id:
+        return ef.unmeasured(outcomes, name, "2", f"NOT MEASURED: the run could not found an organization (HTTP {code})")
+
+    async def now() -> Optional[Tuple[Tuple[str, ...], Optional[str]]]:
+        st, held = await peer.rest("GET", f"/api/v1/guild/orders/{oid}")
+        okb, bal, _c = await rpc("theprotocol_getMyBalance", {"agent_jwt": B["agent_jwt"]}, jwt=bag.developer_jwt, timeout=20)
+        balance = _d(parse(bal)).get("liquid_balance") if okb else None
+        if st != 200 or balance is None:
+            return None
+        bids = tuple(sorted(f"{_d(b).get('bidder_did')}|{_d(b).get('price')}" for b in (_d(held).get("bids") or [])))
+        return bids, str(balance)
+    try:
+        was = await now()
+        await ef.refusal_step(rpc, parse, GUILD_XREG, "2", {
+            "agent_jwt": B["agent_jwt"], "target_registry_url": target, "order_id": str(oid), "action": "bid",
+            "price": DUST, "eta_seconds": 3600, "pitch": f"MCP tester firm bid {tag}", "on_behalf_of_org_id": org_id},
+            bag.developer_jwt, outcomes, XBID_FIRM, codes=tuple(sorted(MAY_NOT)), text=XBID_NOT_MEMBER)
+        after = await now()
+        kept = None if was is None or after is None else after == was
+        row = outcomes.get(name) or {}
+        if kept is False:
+            row["healthy"], row["skip_reason"] = False, None
+            row["fail_reason"] = (f"{row['fail_reason']}; " if row.get("fail_reason") else "") + (
+                f"BUG-FIND: guildCrossRegistryBid: after the refused firm bid the peer's bids or the bidder's balance read "
+                f"{after}, not {was}")
+        elif kept is None and row.get("healthy"):
+            outcomes[name] = ef.lc()._not_measured(name, "2", "NOT MEASURED: guildCrossRegistryBid was refused, and the "
+                                                              "peer's order or the bidder's balance could not be read around it")
+            outcomes[name]["tool_name"] = name
+    finally:
+        await rpc("theprotocol_deleteOrganization", {"org_id": org_id}, jwt=bag.developer_jwt, timeout=30)
 
 
 async def lifecycle_earned_guild_cross_registry(rpc: RpcCall, parse: ParseResult, bag: Any,
                                                 outcomes: Dict[str, dict]) -> None:
+    """guildCrossRegistryBid on an order the run posts at the peer frame (_guild_cross_registry); 91-MT: its firm bid row
+    stands in every run, NOT MEASURED with the reason where the flow never asked it."""
+    try:
+        await _guild_cross_registry(rpc, parse, bag, outcomes)
+    finally:
+        ef.ensure_asked(outcomes, (GUILD_XREG,), XBID_FIRM, tier="2",
+                        why=str((outcomes.get(GUILD_XREG) or {}).get("skip_reason") or "")
+                        or "the flow ended before the run's own bid was listed at the peer")
+
+
+async def _guild_cross_registry(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
     """guildCrossRegistryBid on an order the run posts at the peer frame. There an agent of the peer admin's, given
     0.01 from the peer's treasury, posts a 0.01 task; here an agent of the runner's with a backstop bond bids on it
     through this registry, once the peer's mirror of its card reads bonded (the peer gates a remote bid on its mirror;
     a fresh bonded card reached sbx-beta within 30 s, measured 2026-10-24). The peer's order must list the bid. The
-    poster then cancels (the bounty comes back to it) and both agents are deleted: a bid cannot be withdrawn, so it is
-    only ever placed on the run's own order."""
+    poster then cancels (the bounty comes back to it) and both agents are deleted. The bid is only ever placed on the
+    run's own order, so nothing of it stays at another party's."""
     tag = _tag()
     peer = _Peer.from_env()
     if peer is None:
@@ -1556,8 +1806,10 @@ async def lifecycle_earned_guild_cross_registry(rpc: RpcCall, parse: ParseResult
         if ok:
             _st, held = await peer.rest("GET", f"/api/v1/guild/orders/{oid}")
             bids = _d(held).get("bids") or []
-            _check(outcomes, GUILD_XREG, None if any(_d(b).get("bidder_did") == B["did"] for b in bids) else
-                   f"the peer's order lists no bid by the bidder ({len(bids)} bid(s))")
+            listed = any(_d(b).get("bidder_did") == B["did"] for b in bids)
+            _check(outcomes, GUILD_XREG, None if listed else f"the peer's order lists no bid by the bidder ({len(bids)} bid(s))")
+            if listed:
+                await _firm_bid_refused(rpc, parse, bag, outcomes, peer, str(oid), str(row), B, tag)
     finally:
         if oid and poster.get("did"):
             await peer.rest("POST", f"/api/v1/guild/orders/{oid}/cancel", {}, bearer=p_jwt or "")
@@ -1794,6 +2046,86 @@ GUILD_ORG_REMOTE_ONLY = {
 }
 
 
+# 91-MT group 1: who may not at the two payout doors. routers/org_commission._commissioner_or_raise asks who before it reads the
+# order, and both doors take only this registry's agents (get_current_agent): an agent of another registry holds no token here,
+# so the wrong one is an agent of another developer here, and for the ruling's payout also the organization's own agent without
+# its grant. Then the commissioner itself is refused for the order's state, so each who row is held against the door that lets
+# the right one past who.
+ORG_NOT_ITS_AGENT = "only the organization's own agents commission for it"
+ORG_NO_GRANT = "commissioning for this organization needs its guild.post_for_org grant"
+ORG_NOT_RESOLVED = "not resolved"                 # routers/guild._dispute_payout, 409 "Order is <status>, not resolved"
+ORG_NOT_HELD = "no payout of it is held"          # services/held_payout.AgentsPayout.read, 409 "Order is <status>: no payout of it is held"
+ORG_BY_OUTSIDER = "by an agent that is not the organization's"
+ORG_BY_UNGRANTED = "by the organization's agent without its grant"
+ORG_ON_OPEN = "by its commissioner on an open order"
+ORG_WHO_ROWS = ((GUILD_ORG_DISPUTE, ORG_BY_OUTSIDER), (GUILD_ORG_HELD, ORG_BY_OUTSIDER), (GUILD_ORG_DISPUTE, ORG_BY_UNGRANTED),
+                (GUILD_ORG_DISPUTE, ORG_ON_OPEN), (GUILD_ORG_HELD, ORG_ON_OPEN))
+
+
+def _org_who_owed(outcomes: Dict[str, dict], why: str) -> None:
+    """91-MT: every who row of the payout doors stands, NOT MEASURED with the reason where the flow never asked."""
+    for tool, what in ORG_WHO_ROWS:
+        ef.ensure_asked(outcomes, (tool,), what, tier="2", why=why)
+
+
+async def _order_now(rpc: RpcCall, parse: ParseResult, oid: str, jwt: str) -> Optional[Tuple[str, Optional[int]]]:
+    """91-MT: the order's status and how many events it lists (None where it lists none), or None where it cannot be read."""
+    ok, body, _code = await rpc("theprotocol_guildGetOrder", {"order_id": oid}, jwt=jwt, timeout=20)
+    got = _d(parse(body)) if ok else {}
+    status = str(_d(got.get("order")).get("status") or "")
+    if not status:
+        return None
+    events = got.get("events")
+    return status, (len(events) if isinstance(events, list) else None)
+
+
+async def _org_payout_who(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], org_id: str, oid: str,
+                          C: Dict[str, Any], M: Dict[str, Any], W: Dict[str, Any]) -> None:
+    """91-MT group 1: on the run's own open order, the worker W (another developer's agent) asks both payout doors and the
+    member M (the organization's agent, no grant) asks the ruling's payout: each refused for who asks, the order read right
+    after as it was. Then the commissioner C asks both and is refused for the order's state (409), the order again as it was.
+    Each call is compared with the order as it read right before that call, so one door's wrong effect stays in its own row."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+
+    async def baseline() -> Callable[[], Awaitable[Optional[bool]]]:
+        was = await _order_now(rpc, parse, oid, bag.developer_jwt)
+
+        async def as_it_was() -> Optional[bool]:
+            now = await _order_now(rpc, parse, oid, bag.developer_jwt)
+            return None if was is None or now is None else now == was
+        return as_it_was
+
+    def asker(a: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if a.get("why") or not a.get("agent_jwt"):
+            return {"why": a.get("why") or "no agent"}
+        return {"access_token": a.get("owner_jwt"), "agent_jwt": a["agent_jwt"], "did": a.get("did")}
+
+    held = {"ending": "return"}       # the ending that sends nothing, should a door ever let the wrong one end a payout
+    outsider, member = asker(W), asker(M)
+    for tool, extra in ((GUILD_ORG_DISPUTE, {}), (GUILD_ORG_HELD, held)):
+        await ef.by_another(rpc, parse, outcomes, tool, {"org_id": org_id, "order_id": oid, **extra,
+                                                         "agent_jwt": (outsider or {}).get("agent_jwt", "")},
+                            outsider, MAY_NOT, ORG_NOT_ITS_AGENT, await baseline(), tier="2", what=ORG_BY_OUTSIDER)
+    await ef.by_another(rpc, parse, outcomes, GUILD_ORG_DISPUTE, {"org_id": org_id, "order_id": oid,
+                                                                  "agent_jwt": (member or {}).get("agent_jwt", "")},
+                        member, MAY_NOT, ORG_NO_GRANT, await baseline(), tier="2", what=ORG_BY_UNGRANTED)
+    for tool, extra, words in ((GUILD_ORG_DISPUTE, {}, ORG_NOT_RESOLVED), (GUILD_ORG_HELD, held, ORG_NOT_HELD)):
+        name = ef.refusal_row(tool, ORG_ON_OPEN)
+        as_it_was = await baseline()
+        await ef.refusal_step(rpc, parse, tool, "2", {"org_id": org_id, "order_id": oid, **extra, "agent_jwt": C["agent_jwt"]},
+                              bag.developer_jwt, outcomes, ORG_ON_OPEN, codes=(409,), text=words)
+        kept = await as_it_was()
+        row = outcomes.get(name) or {}
+        if kept is False:
+            row["healthy"], row["skip_reason"] = False, None
+            row["fail_reason"] = (f"{row['fail_reason']}; " if row.get("fail_reason") else "") + (
+                f"BUG-FIND: {ef.bare(tool)}: the order changed after the commissioner's refused call")
+        elif kept is None and row.get("healthy"):
+            outcomes[name] = ef.lc()._not_measured(name, "2", f"NOT MEASURED: {ef.bare(tool)} was refused, and the order could "
+                                                              "not be read right after")
+            outcomes[name]["tool_name"] = name
+
+
 async def _org_treasury_balance(bag: Any, parse: ParseResult, org_id: str, owner_jwt: str) -> Optional[Decimal]:
     """What the organization's treasury holds, read from the TEG by the organization's own route; None when unread (never a zero)."""
     st, resp = await _rest(bag, parse, "GET", f"/api/v1/organizations/{org_id}/treasury", as_jwt=owner_jwt)
@@ -1818,11 +2150,12 @@ async def lifecycle_earned_guild_org_door(rpc: RpcCall, parse: ParseResult, bag:
     ok, body, code = await rpc("theprotocol_getPublicRegistryConfig", {}, jwt=bag.developer_jwt, timeout=30)
     staged, why = sandbox_stated(bool(ok), code, _d(parse(body)) if ok else None)
     if not staged:
+        _org_who_owed(outcomes, f"the organization and its order are made only where the target itself states 'sandbox': {why}")
         return _unmeasured_all(outcomes, GUILD_ORG_TOOLS, "an organization's order is posted (its bounty escrowed) only where the target itself "
                                                           f"states 'sandbox': {why}")
     tag = _tag()
     t = ef.Throwaways(rpc, parse, bag, "guild-org")
-    org_id, owner, C, W = "", {}, {}, {}
+    org_id, owner, C, W, M = "", {}, {}, {}, {}
     oids: Dict[str, str] = {}
     start: Optional[Decimal] = None
 
@@ -1839,6 +2172,7 @@ async def lifecycle_earned_guild_org_door(rpc: RpcCall, parse: ParseResult, bag:
         W = await t.agent(await t.developer("guild-org-worker"), "worker")
         if C.get("why") or peer.get("why") or W.get("why"):
             return unmeasured(f"no commissioner, peer or worker agent ({C.get('why') or peer.get('why') or W.get('why')})")
+        M = await t.agent(owner, "member")         # 91-MT: the organization's agent that holds no grant
         ok, body, code = await rpc("theprotocol_createOrganization", {
             "name": f"mcp-guild-org-{tag}"[:100], "description": "MCP tester: an organization that commissions Guild work through its agent door"},
             jwt=owner_jwt, timeout=30)
@@ -1848,6 +2182,10 @@ async def lifecycle_earned_guild_org_door(rpc: RpcCall, parse: ParseResult, bag:
         ok, body, code = await rpc("theprotocol_assignAgentToOrg", {"org_id": org_id, "agent_did": C["did"]}, jwt=owner_jwt, timeout=30)
         if not ok:
             return unmeasured(f"the commissioning agent could not be assigned to the organization (HTTP {code})")
+        if not M.get("why"):
+            ok, body, code = await rpc("theprotocol_assignAgentToOrg", {"org_id": org_id, "agent_did": M["did"]}, jwt=owner_jwt, timeout=30)
+            if not ok:
+                M = {"why": f"the member agent could not be assigned to the organization (HTTP {code})"}
         st, resp = await _rest(bag, parse, "POST", f"/api/v1/organizations/{org_id}/treasury", {}, as_jwt=owner_jwt)
         treasury_did = str(_d(resp).get("treasury_agent_did") or "")
         if st not in (200, 201) or not treasury_did:
@@ -1952,6 +2290,7 @@ async def lifecycle_earned_guild_org_door(rpc: RpcCall, parse: ParseResult, bag:
                            f"it answered settled and the order reads {seen or 'nothing'!r} afterwards")
             else:
                 ef.unmeasured(outcomes, GUILD_ORG_VERIFY, "2", "the order could not be awarded and delivered first")
+        await _org_payout_who(rpc, parse, bag, outcomes, org_id, oids["room"], C, M, W)      # 91-MT group 1
         ok, r = await ef.step(rpc, parse, GUILD_ORG_CANCEL, "2", {"org_id": org_id, "order_id": oids["cancel"], "agent_jwt": C["agent_jwt"]},
                               bag.developer_jwt, outcomes)
         if ok:
@@ -1959,6 +2298,7 @@ async def lifecycle_earned_guild_org_door(rpc: RpcCall, parse: ParseResult, bag:
         for tool, why_ in GUILD_ORG_REMOTE_ONLY.items():
             ef.unmeasured(outcomes, tool, "2", f"a sandbox run has no worker on another registry: {why_}")
     finally:
+        _org_who_owed(outcomes, "the flow ended before the payout doors were asked (an earlier step failed or was switched off)")
         if oids and org_id and C.get("agent_jwt"):
             final: Dict[str, str] = {}
             for oid in oids.values():
@@ -2020,6 +2360,46 @@ _CODE_CHANGE_REVIEW_WHY = (
     "'refusal: reviewCodeChange a review of the proposer's own change', beside this row and never in its place")
 
 
+# 91-MT: who may not, on the run's own change: an agent of a second developer (services/code_changes asks who before state)
+CC_BY_OTHER = "by another developer's agent"
+CC_OWN_REVIEW = "a review of the proposer's own change"
+NOT_YOURS_BALLOT = "the proposer or a platform admin opens the ballot"      # CodeChangeFlow.open_ballot, 403 not_yours
+NOT_YOURS_WITHDRAW = "the proposer or a platform admin withdraws a change"  # CodeChangeFlow.withdraw, 403 not_yours
+NOT_INDEPENDENT = "do not review their own change"                         # CodeChangeFlow.review, 403 not_independent
+
+
+async def _change_now(rpc: RpcCall, parse: ParseResult, bag: Any, cid: str) -> Dict[str, Any]:
+    """91-MT: the change as anyone reads it, {} where it cannot be read."""
+    ok, got, _c = await _quiet(rpc, parse, "theprotocol_getCodeChange", {"code_change_id": cid}, bag.developer_jwt)
+    return _d(got) if ok and _d(got).get("state") else {}
+
+
+async def _change_by_another(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], cid: str,
+                             other: Dict[str, Any], proposer: Dict[str, Any], digest: str) -> bool:
+    """91-MT: an agent of a second developer opens the ballot on the run's change and withdraws it; the change still reads
+    proposed after each. The proposer's own developer reviews it (the who refusal kept since V0669), and its reviews then
+    read as before. Returns whether the proposer's own withdrawal is still judged."""
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+
+    async def still_proposed() -> Optional[bool]:
+        now = await _change_now(rpc, parse, bag, cid)
+        return None if not now else now.get("state") == "proposed"
+    await ef.by_another(rpc, parse, outcomes, CODE_CHANGE_BALLOT, {"code_change_id": cid, "agent_jwt": other.get("agent_jwt", "")},
+                        other, MAY_NOT, NOT_YOURS_BALLOT, still_proposed, tier="2", what=CC_BY_OTHER)
+    before = (await _change_now(rpc, parse, bag, cid)).get("reviews")
+
+    async def no_review() -> Optional[bool]:
+        now = (await _change_now(rpc, parse, bag, cid)).get("reviews")
+        return None if not (isinstance(before, list) and isinstance(now, list)) else len(now) == len(before)
+    await ef.by_another(rpc, parse, outcomes, CODE_CHANGE_REVIEW, {"code_change_id": cid, "verdict": "approve", "commit": digest},
+                        {"access_token": proposer["owner_jwt"]}, MAY_NOT, NOT_INDEPENDENT, no_review, tier="3",
+                        what=CC_OWN_REVIEW)
+    return await ef.by_another(rpc, parse, outcomes, CODE_CHANGE_WITHDRAW,
+                               {"code_change_id": cid, "reason": "MCP tester: not its proposer",
+                                "agent_jwt": other.get("agent_jwt", "")},
+                               other, MAY_NOT, NOT_YOURS_WITHDRAW, still_proposed, tier="2", what=CC_BY_OTHER)
+
+
 async def _is_member(rpc: RpcCall, parse: ParseResult, owner_jwt: str) -> Tuple[Optional[bool], str]:
     """Whether the developer holding `owner_jwt` is a member here (getMyMembership), or (None, why) when unread: an
     unread membership is never a no."""
@@ -2047,6 +2427,8 @@ async def lifecycle_earned_code_changes(rpc: RpcCall, parse: ParseResult, bag: A
         for tool, tier, reason in ((CODE_CHANGE_BALLOT, "2", _CODE_CHANGE_BALLOT_WHY),
                                    (CODE_CHANGE_REVIEW, "3", _CODE_CHANGE_REVIEW_WHY)):
             ef.unmeasured(outcomes, tool, tier, f"{why}; and wherever this runs, {reason}")
+        ef.ensure_asked(outcomes, (CODE_CHANGE_BALLOT, CODE_CHANGE_WITHDRAW), CC_BY_OTHER, tier="2", why=why)   # 91-MT
+        ef.ensure_asked(outcomes, (CODE_CHANGE_REVIEW,), CC_OWN_REVIEW, tier="3", why=why)
 
     ok, body, code = await rpc("theprotocol_getPublicRegistryConfig", {}, jwt=bag.developer_jwt, timeout=30)
     staged, why = sandbox_stated(bool(ok), code, _d(parse(body)) if ok else None)
@@ -2112,17 +2494,25 @@ async def lifecycle_earned_code_changes(rpc: RpcCall, parse: ParseResult, bag: A
         await ef.refusal_step(rpc, parse, CODE_CHANGE_BALLOT, "2", {"code_change_id": cid, "agent_jwt": proposer["agent_jwt"]},
                               bag.developer_jwt, outcomes, "a change that is not accepted", codes=(409,),
                               text="a ballot opens on an accepted change")
-        await ef.refusal_step(rpc, parse, CODE_CHANGE_REVIEW, "3", {"code_change_id": cid, "verdict": "approve",
-                              "commit": digest}, proposer["owner_jwt"], outcomes, "a review of the proposer's own change",
-                              codes=(403,), text="do not review their own change")
+        # 91-MT: an agent of a second developer of the run's own; the own review below, read after
+        o_dev = await t.developer("code-change-other")
+        o_agent = await t.agent(o_dev, "other")
+        other = ({"access_token": o_dev["access_token"], "agent_jwt": o_agent["agent_jwt"], "did": o_agent["did"]}
+                 if not o_agent.get("why") else {"why": o_agent["why"]})
+        judged = await _change_by_another(rpc, parse, bag, outcomes, cid, other, proposer, digest)
         await ef.refusal_step(rpc, parse, CODE_CHANGE_PROPOSE, "2", {**args, "paths": ["README.md"]}, bag.developer_jwt,
                               outcomes, "a path outside the open paths", codes=(422,), text="is not open in this phase")
         ef.unmeasured(outcomes, CODE_CHANGE_BALLOT, "2", _CODE_CHANGE_BALLOT_WHY)
         ef.unmeasured(outcomes, CODE_CHANGE_REVIEW, "3", _CODE_CHANGE_REVIEW_WHY)
         # the withdrawal, read back, and refused a second time
-        ok, r = await ef.step(rpc, parse, CODE_CHANGE_WITHDRAW, "2", {"code_change_id": cid,
-                              "reason": "the MCP tester's probe", "agent_jwt": proposer["agent_jwt"]},
-                              bag.developer_jwt, outcomes)
+        if judged:
+            ok, r = await ef.step(rpc, parse, CODE_CHANGE_WITHDRAW, "2", {"code_change_id": cid,
+                                  "reason": "the MCP tester's probe", "agent_jwt": proposer["agent_jwt"]},
+                                  bag.developer_jwt, outcomes)
+        else:
+            ef.unmeasured(outcomes, CODE_CHANGE_WITHDRAW, "2", "not reached: another developer's agent's withdrawal went "
+                          f"through or changed the change ({ef.refusal_row(CODE_CHANGE_WITHDRAW, CC_BY_OTHER)} says which)")
+            ok, r = False, {}
         if ok:
             _check(outcomes, CODE_CHANGE_WITHDRAW, None if _d(r).get("state") == "withdrawn" else
                    f"the change reads {_d(r).get('state')!r}, not withdrawn")
@@ -2135,6 +2525,10 @@ async def lifecycle_earned_code_changes(rpc: RpcCall, parse: ParseResult, bag: A
                                   "agent_jwt": proposer["agent_jwt"]}, bag.developer_jwt, outcomes,
                                   "a change already withdrawn", codes=(409,), text="withdrawn before its ballot")
     finally:
+        ef.ensure_asked(outcomes, (CODE_CHANGE_BALLOT, CODE_CHANGE_WITHDRAW), CC_BY_OTHER, tier="2",
+                        why="no change of the run's own was proposed, or the flow ended first")
+        ef.ensure_asked(outcomes, (CODE_CHANGE_REVIEW,), CC_OWN_REVIEW, tier="3",
+                        why="no change of the run's own was proposed, or the flow ended first")
         if cid:
             if not withdrawn:
                 # the step failed or never ran: the change is still the run's to clear (best effort, then read)
@@ -2498,58 +2892,12 @@ async def lifecycle_earned_onboard_bundle(rpc: RpcCall, parse: ParseResult, bag:
 # ── tools no MCP caller can succeed with: said on their own row ──────────────────────────────────────────────────
 
 BY_DESIGN = (
-    ("theprotocol_crossTegBalanceSync", "2",
-     "a registry-to-registry callback after a cross-TEG transfer: the route takes only a federation peer's identity "
-     "(mTLS, the internal secret or a licence), which no MCP caller carries, by design (PEER_ROUTE_BASELINE)"),
-    ("theprotocol_federationSyncRequest", "2",
-     "a peer registry pushes its cards here: the route takes only a federation peer's identity, which no MCP caller "
-     "carries, by design (an open door would let any caller write cards into the mirror)"),
-    ("theprotocol_submitOnboardRegister", "2",
-     "POST /onboard/register is 410 GONE (the bootstrap and create_agent flow replaced it; createAgent covers it)"),
     ("theprotocol_claimLockPayouts", "2",
      "the claim rail is retired (§MONEY-R22, D9): the distributor makes the payouts, and the route answers 404 unless "
      "REGISTRY_STAKING_CLAIM_REWARDS_ENABLED, which would book the payouts a second time"),
-    # §MCPTEST30 (V0640): the two public federation reads said "refusal only" (the router's generic sentence) where
-    # their contracts' success_path_unmeasured named why; said on their own rows now, their 401 a refusal row
-    ("theprotocol_getFederationPolicyCompliance", "1",
-     "a federation peer reads this registry's policy compliance: the route takes only a federation peer's identity "
-     "(mTLS, the internal secret or a licence), which no MCP caller carries, by design (an admin reads the same answer "
-     "through getAdminFederationPolicyCompliance). Its refusal is a refusal row"),
-    ("theprotocol_listFederationRegistryCards", "1",
-     "a federation peer reads the registry cards this registry federates: the route takes only a federation peer's "
-     "identity, which no MCP caller carries, by design (anyone reads the federation's registries through "
-     "listFederationRegistries or discoverRegistries). Its refusal is a refusal row"),
-    # §MCPTEST30 (V0641): three developer-tier tools on routes that take only a federation peer's identity
-    # (core/federation_auth.get_federation_identity, 401 to a developer token) read "refusal only" on both sandbox
-    # operators in V0639's read (2026-10-25), as on the frames
-    ("theprotocol_getFederationSyncStatusDev", "3",
-     "a federation peer reads this registry's sync status with its peers: the route takes only a federation peer's "
-     "identity (mTLS, the internal secret or a licence), which no MCP caller carries, by design (an admin reads the "
-     "same through getFederationSyncStatus). Its refusal is a refusal row"),
-    ("theprotocol_federationSlashRequest", "3",
-     "a complainant's home registry asks this one, the defendant's home, to slash: the route takes only the origin "
-     "registry's federation identity (mTLS), which no MCP caller carries, by design (a slash moves the defendant's "
-     "units). Its refusal is a refusal row"),
-    ("theprotocol_federationSlashConfirmation", "3",
-     "the defendant's home registry confirms a slash to the complainant's home: the route takes only that registry's "
-     "federation identity (mTLS), which no MCP caller carries, by design (a confirmation pays the complainant). Its "
-     "refusal is a refusal row"),
 )
 
-# the public peer-only reads in BY_DESIGN whose refusal is kept as a refusal row (lifecycle_earned_by_design)
-PEER_ONLY_READS = ("theprotocol_getFederationPolicyCompliance", "theprotocol_listFederationRegistryCards")
-# §MCPTEST30 (V0641): the developer-tier peer-only tools in BY_DESIGN, with what their refusal row sends: the arguments
-# their tools require, made-up values, so the call reaches the route and its peer-identity check refuses it first
-PEER_ONLY_DEV_TOOLS: Tuple[Tuple[str, Dict[str, Any]], ...] = (
-    ("theprotocol_getFederationSyncStatusDev", {}),
-    ("theprotocol_federationSlashRequest",
-     {"settlement_id": "00000000-0000-4000-8000-000000000000", "dispute_id": 999999999, "ruling": "apitest-probe",
-      "amount": 999999999, "complainant_did": "did:theprotocol:00000000-0000-4000-8000-000000000000",
-      "defendant_did": "did:theprotocol:00000000-0000-4000-8000-000000000000",
-      "origin_registry_url": "https://nonexistent.invalid", "callback_url": "https://nonexistent.invalid"}),
-    ("theprotocol_federationSlashConfirmation",
-     {"settlement_id": "00000000-0000-4000-8000-000000000000", "status": "apitest-probe", "amount": 999999999}),
-)
+# 90-TL (V0691): the peer-only reads and developer tools that stood here left the list with their tools
 
 
 # a tool that can succeed, held back on purpose where it is switched on (where it is off, its switch's verdict stands).
@@ -2639,10 +2987,8 @@ def not_driven_refusals(bag: Any) -> List[Tuple[str, Dict[str, Any], str, Tuple[
 
 async def lifecycle_earned_by_design(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict]) -> None:
     """Each tool whose success no MCP caller can reach is NOT MEASURED on its own row, with the reason; the old
-    safe-path steps keep its refusal as a refusal row. The two public federation reads (getFederationPolicyCompliance,
-    listFederationRegistryCards) are among them since V0640, their 401 a refusal row here (before, their contracts'
-    rows read "refusal only", the router's generic sentence, in the History). A tool held back on purpose says so where
-    its switch is on."""
+    safe-path steps keep its refusal as a refusal row. A tool held back on purpose says so where its switch is on
+    (90-TL, V0691: the peer-only tools that stood here left the list)."""
     for tool, tier, why in BY_DESIGN:
         ef.unmeasured(outcomes, tool, tier, why)
     cfg = await _config(rpc, parse, bag)
@@ -2673,14 +3019,6 @@ async def lifecycle_earned_by_design(rpc: RpcCall, parse: ParseResult, bag: Any,
                           {"agent_jwt": bag.sentinel_jwt, "target_registry_url": "https://phase5-no-such-peer.invalid",
                            "order_id": "1"}, bag.developer_jwt, outcomes, "a bid without a price", codes=(400,),
                           text="price is required")
-    for tool in PEER_ONLY_READS:
-        await ef.refusal_step(rpc, parse, tool, "1", {}, bag.developer_jwt, outcomes,
-                              "a caller without a federation peer's identity", codes=(401,),
-                              text="federation authentication required")
-    for tool, args in PEER_ONLY_DEV_TOOLS:
-        await ef.refusal_step(rpc, parse, tool, "3", dict(args), bag.developer_jwt, outcomes,
-                              "a caller without a federation peer's identity", codes=(401,),
-                              text="federation authentication required")
     # §MCPTEST30 (V0640): where agents' locked units decide federation proposals (neither ballots nor members), the vote
     # needs a federation proposal no run can hold: raising one (federationProposeRaise) elevates a PASSED local proposal
     # to every frame of the federation, which no tester does. aa's pair nt261024x5a read it "refusal only" (a vote on a
@@ -2710,7 +3048,7 @@ LIFECYCLES: List[Dict[str, Any]] = [
     {"name": "earned_teg_attestation", "makes": True,    "runner": lifecycle_earned_teg_attestation},
     {"name": "earned_staking", "makes": True,            "runner": lifecycle_earned_staking},
     {"name": "earned_bond", "makes": True,               "runner": lifecycle_earned_bond},
-    {"name": "earned_tally",              "runner": lifecycle_earned_tally},
+    {"name": "earned_tally", "makes": True,         "runner": lifecycle_earned_tally},   # 91-MT: a second developer
     {"name": "earned_public_reads",       "runner": lifecycle_earned_public_reads, "needs": ("target_db",)},
     {"name": "earned_auth_chain", "makes": True,         "runner": lifecycle_earned_auth_chain, "needs": ("target_db",)},
     {"name": "earned_forge_eval", "makes": True,         "runner": lifecycle_earned_forge_eval},   # 90-MZ: a second developer

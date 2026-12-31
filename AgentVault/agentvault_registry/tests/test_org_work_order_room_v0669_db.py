@@ -34,7 +34,7 @@ NOW = dt.datetime.now(dt.timezone.utc)
 
 
 @pytest.fixture
-async def maker():
+async def maker(monkeypatch):
     from agentvault_registry.models import Base
     engine = create_async_engine(URL)
     async with engine.begin() as conn:
@@ -43,7 +43,9 @@ async def maker():
         await conn.run_sync(Base.metadata.create_all)
         await conn.execute(text("ALTER TABLE guild_work_orders ADD COLUMN IF NOT EXISTS resolved_worker_amt NUMERIC(30,10)"))
         await conn.execute(text("ALTER TABLE guild_work_orders ADD COLUMN IF NOT EXISTS resolved_poster_amt NUMERIC(30,10)"))
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("agentvault_registry.database.AsyncSessionLocal", sessions)      # 91-SI: what runs in a session of its own
+    yield sessions
     await engine.dispose()
 
 
@@ -113,7 +115,7 @@ def _build_door(monkeypatch, stub_card):
 
     async def _moved(db, refs):                  # the ledger's rows: a post with an order id asks before it sends its bounty (90-GW)
         refs = list(refs)
-        if not all(r.endswith(":hold") for r in refs):
+        if not all(r.endswith((":hold", ":hold_back")) for r in refs):
             return await real_moved(db, refs)
         return {f"guildref:{o}:hold": Decimal(a) for _, a, o in d.deposits if f"guildref:{o}:hold" in refs}
     monkeypatch.setattr(escrow_rail, "moved_under", _moved)

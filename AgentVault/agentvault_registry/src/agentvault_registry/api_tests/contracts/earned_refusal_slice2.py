@@ -49,7 +49,7 @@ from agentvault_registry.api_tests.contracts import earned_fixtures as ef
 from agentvault_registry.api_tests.contracts.earned_ad_ephemeral import EPHEMERAL_ENV, ephemeral_target
 from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, NOT_THE_SIGNER
 from agentvault_registry.api_tests.contracts.earned_agent_public import (
-    DUST, _admin_dev, _backstop, _check, _d, _guild_held, _guild_status, _rest, _supply_delta, _tag, _unmeasured_all,
+    DUST, _admin_dev, _backstop, _check, _d, _guild_held, _guild_status, _quiet, _rest, _supply_delta, _tag, _unmeasured_all,
     close_guild_orders, sandbox_stated,
 )
 from agentvault_registry.api_tests.fixture_tags import MCP_LIFECYCLE as _FIXTURE_TAGS   # V0681 80-FT
@@ -132,6 +132,47 @@ async def _cancel_order(rpc: Any, parse: Any, bag: Any, oid: str, poster_jwt: st
     await rpc(ORDER_CANCEL, {"order_id": oid, "agent_jwt": poster_jwt}, jwt=bag.developer_jwt, timeout=30)
     st = await _guild_status(rpc, parse, oid, bag.developer_jwt)
     return st == "cancelled", st or "unread"
+
+
+# ── 91-MT: another developer's agent acts on the owner's workflow ──
+
+WF_WHO = (START, AGAIN, SKIP, CANCEL)
+BY_OTHER_AGENT = "by another developer's agent"
+NOT_ITS_OWNER = "Only the workflow's owner can do this"   # services/workflows._owned, 403 (91-MT)
+
+
+async def _owner_view(rpc: Any, parse: Any, bag: Any, wid: str, jwt: str) -> Optional[Dict[str, Any]]:
+    ok, got, _code = await _quiet(rpc, parse, GET, {"workflow_id": wid, "agent_jwt": jwt}, bag.developer_jwt)
+    v = _d(got)
+    return v if ok and v.get("id") == wid else None
+
+
+async def _other_acts(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], tool: str, args: Dict[str, Any],
+                      other: Dict[str, Any], wid: str, jwt: str, as_before: Any, oids: List[str]) -> bool:
+    """91-MT: another developer's agent asks `tool` (with `args`, the workflow's id among them, written out at the call so it binds as the
+    tool's own call: tests/mcp_lifecycle_call_survey.py) on the owner's workflow: 403 for who asks, and the owner's own view
+    reads as before (`as_before(view)`). Returns whether the owner's own act is still judged; where the other's call went
+    through, the owner's row is not reached and every order the view names is closed with the rest."""
+    async def stands() -> Optional[bool]:
+        v = await _owner_view(rpc, parse, bag, wid, jwt)
+        return None if v is None else bool(as_before(v))
+    agent = {"agent_jwt": other.get("agent_jwt")} if other.get("agent_jwt") else {}
+    if await ef.by_another(rpc, parse, outcomes, tool, {**args, **agent}, other, MAY_NOT, NOT_ITS_OWNER,
+                           stands, tier="2", what=BY_OTHER_AGENT):
+        return True
+    ef.not_reached(outcomes, tool, what=BY_OTHER_AGENT)
+    v = await _owner_view(rpc, parse, bag, wid, jwt) or {}
+    named = (str(_step_of(v, k).get("order_id") or "") for k in ("a", "b"))
+    oids.extend(o for o in named if o.startswith("gwo_") and o not in oids)
+    return False
+
+
+def _who_owed(outcomes: Dict[str, dict], why: str = "") -> None:
+    """Every who-may row of the workflow stands, NOT MEASURED with the owner's own reason where the chain never asked."""
+    for tool in WF_WHO:
+        own = str((outcomes.get(tool) or {}).get("skip_reason") or "").replace("NOT MEASURED: ", "", 1)
+        ef.ensure_asked(outcomes, (tool,), BY_OTHER_AGENT, tier="2",
+                        why=why or own or "the workflow's chain ended before this act")
 
 
 # ── an agent's own workflow ───────────────────────────────────────────────────────────────────────
@@ -249,13 +290,16 @@ async def lifecycle_earn_agent_workflows(rpc: Any, parse: Any, bag: Any, outcome
     staged, why, cfg = await _config(rpc, parse, bag)
     off = _guild_off(cfg)
     if off:
-        return _unmeasured_all(outcomes, WORKFLOW_TOOLS, off)
+        _unmeasured_all(outcomes, WORKFLOW_TOOLS, off)
+        return _who_owed(outcomes)
     await _workflow_refusals(rpc, parse, bag, outcomes)   # they write nothing: wherever the Guild is on
     if not staged:
-        return _unmeasured_all(outcomes, WORKFLOW_TOOLS, "a workflow's steps are Guild orders, staged only where the target itself "
-                               f"states 'sandbox': {why}")
+        _unmeasured_all(outcomes, WORKFLOW_TOOLS, "a workflow's steps are Guild orders, staged only where the target itself "
+                        f"states 'sandbox': {why}")
+        return _who_owed(outcomes)
     if not ephemeral_target():
-        return _unmeasured_all(outcomes, WORKFLOW_TOOLS, NOT_EPHEMERAL)
+        _unmeasured_all(outcomes, WORKFLOW_TOOLS, NOT_EPHEMERAL)
+        return _who_owed(outcomes)
     tag = _tag()
     t = ef.Throwaways(rpc, parse, bag, "workflow")
     P: Dict[str, Any] = {}
@@ -269,6 +313,10 @@ async def lifecycle_earn_agent_workflows(rpc: Any, parse: Any, bag: Any, outcome
         if P.get("why"):
             return _unmeasured_all(outcomes, WORKFLOW_TOOLS, f"no owner agent ({P['why']})")
         jwt = P["agent_jwt"]
+        O = await t.developer("workflow-other")
+        X = await t.agent(O, "other") if not O.get("why") else O
+        other = ({"access_token": O["access_token"], "agent_jwt": X["agent_jwt"]} if not X.get("why") and X.get("agent_jwt")
+                 else {"why": f"no agent of a second developer ({X.get('why')})"})
         st, resp = await _rest(bag, parse, "POST", "/api/v1/teg/treasury/fund-agent", {
             "target_agent_did": P["did"], "amount": format(Decimal(DUST) * 2, "f"), "reason": "admin_grant",
             "reference_id": f"mcp-workflow-{tag}"})
@@ -294,6 +342,9 @@ async def lifecycle_earn_agent_workflows(rpc: Any, parse: Any, bag: Any, outcome
         if ok:
             _check(outcomes, GET, _draft_problem(_d(r), wid, title, P["did"]))
             _check(outcomes, CREATE, _draft_problem(_d(r), wid, title, P["did"]))   # 90-MX: the draft as getWorkflow reads it
+        if not await _other_acts(rpc, parse, bag, outcomes, START, {"workflow_id": wid}, other, wid, jwt,
+                                 lambda v: _draft_problem(v, wid, title, P["did"]) is None, oids):
+            return _unmeasured_all(outcomes, WORKFLOW_TOOLS, "another developer's agent started the owner's workflow")
         # start: step a is posted
         ok, r = await ef.step(rpc, parse, START, "2", {"workflow_id": wid, "agent_jwt": jwt}, bag.developer_jwt, outcomes, timeout=30)
         a1 = str(_d(r).get("posted_order_id") or "") if ok else ""
@@ -312,6 +363,10 @@ async def lifecycle_earn_agent_workflows(rpc: Any, parse: Any, bag: Any, outcome
         cancelled, st_a1 = await _cancel_order(rpc, parse, bag, a1, jwt)
         if not cancelled:
             return _unmeasured_all(outcomes, WORKFLOW_TOOLS, f"the owner could not cancel step a's order (it reads {st_a1})")
+        if not await _other_acts(rpc, parse, bag, outcomes, AGAIN, {"workflow_id": wid, "step_key": "a"}, other, wid, jwt,
+                                 lambda v: (_step_of(v, "a").get("order_id") == a1
+                                            and int(_step_of(v, "a").get("attempt") or 0) == 1), oids):
+            return _unmeasured_all(outcomes, WORKFLOW_TOOLS, "another developer's agent posted the owner's step again")
         ok, r = await ef.step(rpc, parse, AGAIN, "2", {"workflow_id": wid, "step_key": "a", "agent_jwt": jwt}, bag.developer_jwt,
                               outcomes, timeout=30)
         a2 = str(_d(r).get("posted_order_id") or "") if ok else ""
@@ -328,6 +383,9 @@ async def lifecycle_earn_agent_workflows(rpc: Any, parse: Any, bag: Any, outcome
         cancelled, st_a2 = await _cancel_order(rpc, parse, bag, a2, jwt)
         if not cancelled:
             return _unmeasured_all(outcomes, WORKFLOW_TOOLS, f"the owner could not cancel step a's second order (it reads {st_a2})")
+        if not await _other_acts(rpc, parse, bag, outcomes, SKIP, {"workflow_id": wid, "step_key": "a"}, other, wid, jwt,
+                                 lambda v: not _step_of(v, "a").get("skipped") and not _step_of(v, "b").get("order_id"), oids):
+            return _unmeasured_all(outcomes, WORKFLOW_TOOLS, "another developer's agent skipped the owner's step")
         ok, r = await ef.step(rpc, parse, SKIP, "2", {"workflow_id": wid, "step_key": "a", "agent_jwt": jwt}, bag.developer_jwt,
                               outcomes, timeout=30)
         b1 = str(_d(r).get("posted_order_id") or "") if ok else ""
@@ -346,6 +404,9 @@ async def lifecycle_earn_agent_workflows(rpc: Any, parse: Any, bag: Any, outcome
         cancelled, st_b1 = await _cancel_order(rpc, parse, bag, b1, jwt)
         if not cancelled:
             return _unmeasured_all(outcomes, WORKFLOW_TOOLS, f"the owner could not cancel step b's order (it reads {st_b1})")
+        if not await _other_acts(rpc, parse, bag, outcomes, CANCEL, {"workflow_id": wid}, other, wid, jwt,
+                                 lambda v: v.get("status") not in ("cancelled", None), oids):
+            return _unmeasured_all(outcomes, WORKFLOW_TOOLS, "another developer's agent cancelled the owner's workflow")
         ok, r = await ef.step(rpc, parse, CANCEL, "2", {"workflow_id": wid, "agent_jwt": jwt}, bag.developer_jwt, outcomes, timeout=30)
         if ok:
             wid_done = _d(r).get("status") == "cancelled"
@@ -377,6 +438,7 @@ async def lifecycle_earn_agent_workflows(rpc: Any, parse: Any, bag: Any, outcome
             ef.tool_row(WORKFLOW_CLOSED_ROW, outcomes, "2", not why, 200 if not why else 409, 0, why,
                         {"orders": dict(final), "owner_before": _fmt(held0), "owner_after": _fmt(held1),
                          "delta_before": d0, "delta_after": d1, **({"delta_unread": why_d1 or why_d} if d1 is None else {})})
+        _who_owed(outcomes)
         await t.close()
 
 

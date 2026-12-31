@@ -19,6 +19,9 @@ TREASURY = mine.TREASURY_DID
 FEES = "teg:system:fee_collector"
 
 
+PARTNER_URL = "https://partner.a.example:8443"     # 91-MT: this registry's own operator, where the capital goes
+
+
 class Target:
     """The ledger, the event store and the tools over them. `lie` names the one thing done wrong."""
 
@@ -79,7 +82,12 @@ class Target:
                 return False, {"error": "crossTegFund returned HTTP 400: unknown peer"}, "400"
             if args["target_registry"] == "partner":
                 amount = D(args["amount"]) * (2 if self.lie == "cross_wrong_amount" else 1)
-                self.move(TREASURY, "cross-teg:partner", amount, event=self.lie != "cross_no_event")
+                self.move(TREASURY, "cross-teg:partner", amount, event=False)
+                if self.lie != "cross_no_event":        # 91-MT: the TEG's own record of the send, as nt261228x1 showed it
+                    url = "https://elsewhere.a.example:8443" if self.lie == "cross_event_elsewhere" else PARTNER_URL
+                    self.rows.append({"at": self.tick + 1, "id": "e" + self.next("xteg"), "event_type": "CrossTEGTreasuryFunded",
+                                      "aggregate_id": "treasury", "data": {"from": None, "to": None, "amount": str(amount),
+                                                                           "target_url": url, "source_teg": "teg-layer"}})
                 if self.lie == "cross_takes_more":
                     self.book[TREASURY] -= 1
             return True, {"status": "completed"}, "200"
@@ -137,7 +145,7 @@ class Target:
         return json.dumps({"fee": 250, "royalty": 0}), None
 
     def getPublicRegistryConfig(self, args, jwt):
-        return {"environment": self.environment}
+        return {"environment": self.environment, "trust_domain": "a.example"}
 
     def getBatchAgentBalances(self, args, jwt):
         return {"balances": {d: {"balance": str(self.book.get(d, D(0)))} for d in args["agent_dids"] if self.owner_of.get(d) == jwt}}
@@ -338,6 +346,44 @@ class Target:
     def submitContractWork(self, args, jwt):
         return self._deliver(args, "deliver")
 
+    # 91-MT group 1: the tools that act on a contract wherever it lives post to the same routes; a lie "fed_<door>_<how>"
+    # names the door (acceptfed, submitfed, proxy_accept, proxy_submit) and how it lets the wrong one through
+    def _fed(self, kind, door, args, jwt):
+        c, who = self.contracts[args["contract_id"]], self.agent_jwts[args["agent_jwt"]]
+        lie = lambda how: self.lie == f"fed_{door}_{how}"      # noqa: E731
+        right = c["provider"]
+        if who != right:
+            if lie("words"):
+                return {"error": "HTTP 403: the provider holds no reputation bond"}
+            if lie("moved"):                   # refused with the right words, the contract as it was, but the client's units moved
+                self.move(c["client"], TREASURY, c["total"], event=False)
+                return {"error": "HTTP 403: " + ("This offer names a different provider" if kind == "accept" else "Only the provider can submit")}
+            if kind == "accept" and (lie("through") or lie("done")):
+                c["provider"] = who
+                if lie("done"):
+                    return {"error": "HTTP 403: This offer names a different provider"}
+                self.move(c["client"], TREASURY, c["total"], event=False)
+                c["status"] = "agreed"
+                return {"status": "agreed"}
+            if kind == "submit" and (lie("through") or lie("done")):
+                c["step"] = "submitted"
+                return {"error": "HTTP 403: Only the provider can submit"} if lie("done") else {"status": "submitted"}
+            return {"error": "HTTP 403: " + ("This offer names a different provider" if kind == "accept" else "Only the provider can submit")}
+        return self.acceptContract(args, jwt) if kind == "accept" else self._deliver(args, "deliver")
+
+    def acceptContractFederated(self, args, jwt):
+        assert args.get("upgrader_agent_did") in (None, self.agent_jwts[args["agent_jwt"]]), "the asker acts as itself"
+        return self._fed("accept", "acceptfed", args, jwt)
+
+    def submitContractWorkFederated(self, args, jwt):
+        assert args.get("pr_url") and args.get("seq") == 1
+        return self._fed("submit", "submitfed", args, jwt)
+
+    def crossRegistryContractProxy(self, args, jwt):
+        d = args["action_data"]
+        assert d["action"] in ("accept", "submit"), d
+        return self._fed(d["action"], "proxy_" + d["action"], {**d, "agent_jwt": args["agent_jwt"]}, jwt)
+
     def submitContractMilestone(self, args, jwt):
         return self._deliver(args, "step")
 
@@ -402,7 +448,11 @@ class Target:
         return {"ok": True}
 
     def listFederationPeers(self, args, jwt):
-        return {"peers": [{"name": "partner", "status": "ACTIVE"}]}
+        # 91-MT: another frame first (its treasury takes no fund from here), then this registry's own operator
+        frame = {"name": "frame-b", "status": "ACTIVE", "peer_type": "frame", "trust_domain": "b.example"}
+        mine = {"name": "partner", "status": "ACTIVE", "peer_type": "cloud_operator", "trust_domain": "a.example",
+                "base_url": PARTNER_URL}
+        return {"peers": [frame] if self.lie == "no_own_peer" else [frame, mine]}
 
     def getRegistryTreasury(self, args, jwt):
         return {"treasury_balance": str(self.book[TREASURY])}
@@ -490,7 +540,7 @@ def test_an_honest_target_is_green_on_all_nine(monkeypatch):
     ("authorize_writes_twice", mine.AUTHORIZE), ("authorize_row_of_another", mine.AUTHORIZE), ("authorize_replay_second_row", mine.AUTHORIZE),
     ("bond_records_a_transfer", mine.BOND), ("bond_twice", mine.BOND),
     ("buy_seller_short", mine.BUY), ("buy_twice", mine.BUY), ("buy_records_a_transfer", mine.BUY),
-    ("cross_no_event", mine.CROSS), ("cross_wrong_amount", mine.CROSS), ("cross_unknown_ok", mine.CROSS), ("cross_takes_more", mine.CROSS),
+    ("cross_no_event", mine.CROSS), ("cross_event_elsewhere", mine.CROSS), ("cross_wrong_amount", mine.CROSS), ("cross_unknown_ok", mine.CROSS), ("cross_takes_more", mine.CROSS),
 ])
 def test_each_wrong_move_turns_its_own_row_red(lie, tool, monkeypatch):
     outcomes = run(Target(lie), monkeypatch)
@@ -612,6 +662,65 @@ def test_a_crash_where_a_second_press_or_a_wrong_caller_is_claimed_leaves_that_r
             (at, claims[at], {t: row(outcomes, t) for t in bad})
 
 
+def test_the_capital_goes_to_a_peer_of_the_registrys_own_trust_domain_and_never_to_another_frame(monkeypatch):
+    """91-MT: the first active peer is another frame, whose treasury takes no fund from here: the move names this registry's own
+    operator; where no peer of its trust domain is listed, the row is not measured and says why."""
+    target = Target()
+    outcomes = run(target, monkeypatch)
+    assert mine.CROSS not in red(outcomes), row(outcomes, mine.CROSS)
+    assert target.book.get("cross-teg:partner") == mine.CROSS_AMOUNT, "the capital reached this registry's own operator"
+    outcomes = run(Target("no_own_peer"), monkeypatch)
+    assert mine.CROSS in unmeasured(outcomes) and "own trust domain (a.example)" in str(row(outcomes, mine.CROSS)), \
+        row(outcomes, mine.CROSS)
+
+
 def test_a_server_error_for_a_registry_that_does_not_exist_is_not_a_refusal(monkeypatch):
     outcomes = run(Target("no_such_500"), monkeypatch)
     assert red(outcomes) == {mine.CROSS} == unmeasured(outcomes), row(outcomes, mine.CROSS)
+
+
+
+# 91-MT group 1: the three tools that act on a contract wherever it lives, asked on the run's own contract
+FED = {"acceptfed": "refusal: acceptContractFederated by a backed agent on an offer to another provider",
+       "proxy_accept": "refusal: crossRegistryContractProxy by a backed agent on an offer to another provider",
+       "submitfed": "refusal: submitContractWorkFederated by the contract's client",
+       "proxy_submit": "refusal: crossRegistryContractProxy by the contract's client"}
+
+
+def _fed_ok(outcomes, name):
+    r = outcomes.get(name) or {}
+    return r.get("healthy") is True and not r.get("skip_reason")
+
+
+def test_91mt_the_tools_that_act_wherever_a_contract_lives_meet_the_same_doors(monkeypatch):
+    outcomes = run(Target(), monkeypatch)
+    for name in FED.values():
+        assert _fed_ok(outcomes, name), (name, outcomes.get(name))
+    assert red(outcomes) == set() and unmeasured(outcomes) == set()
+
+
+@pytest.mark.parametrize("door, how", [(d, h) for d in FED for h in ("through", "done", "moved", "words")])
+def test_91mt_each_wrong_door_turns_its_own_row_red(door, how, monkeypatch):
+    outcomes = run(Target(f"fed_{door}_{how}"), monkeypatch)
+    row_ = outcomes[FED[door]]
+    assert row_["healthy"] is False and not row_.get("skip_reason"), row_
+    assert {"through": "expected 4xx", "done": "BUG-FIND", "moved": "BUG-FIND", "words": "does not say"}[how] in str(row_.get("fail_reason")), row_
+    others = [n for d, n in FED.items() if d != door and not _fed_ok(outcomes, n)]
+    if how == "words":                 # refused, and nothing changed: the way goes on as before
+        assert others == [] and red(outcomes) == set(), (others, red(outcomes))
+    else:                              # the right one's own step is not judged on what the wrong one did
+        tool = mine.ACCEPT if door.endswith("accept") or door == "acceptfed" else mine.DELIVER
+        assert "not reached" in str(row(outcomes, tool).get("skip_reason")), row(outcomes, tool)
+        assert {t for t in mine.MONEY_TOOLS if row(outcomes, t).get("fail_reason")} == set(), red(outcomes)
+
+
+def test_91mt_where_the_target_is_no_sandbox_the_rows_say_why(monkeypatch):
+    outcomes = run(Target(environment="production"), monkeypatch)
+    for name in FED.values():
+        assert "states 'sandbox'" in str(outcomes[name].get("skip_reason")), outcomes[name]
+
+
+def test_91mt_where_the_stranger_got_through_acceptcontract_first_the_accept_rows_say_why(monkeypatch):
+    outcomes = run(Target("accept_by_stranger"), monkeypatch)
+    for door in ("acceptfed", "proxy_accept"):
+        assert "was not refused first" in str(outcomes[FED[door]].get("skip_reason")), outcomes[FED[door]]

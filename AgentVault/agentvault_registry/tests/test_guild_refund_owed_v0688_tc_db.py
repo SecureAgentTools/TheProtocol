@@ -132,21 +132,35 @@ async def test_a_stake_the_ledger_shows_as_sent_is_not_sent_again_and_its_record
     w.own.forgets = True            # a day later
     await reaper_after(w, oid)
     assert w.own.out_of(oid) == {NEIGHBOUR: D(5), POSTER: D(10)}, "the bounty was missing and is sent; the stake is not sent a second time"
+    # 91-BD: the stake's own sweep, two minutes on: the ledger shows it as sent, so only its record is brought up to date
+    await g.sql(w, "UPDATE guild_bids SET stake_returning_at = now() - interval '5 minutes' WHERE order_id = :o", o=oid)
+    await g.reaper(w)
+    assert w.own.out_of(oid) == {NEIGHBOUR: D(5), POSTER: D(10)}, "still once"
     assert await stake_status(w, oid) == "released" and "refunded" in await g.kinds(w, oid)
 
 
-async def test_a_stake_that_could_not_be_sent_keeps_the_refund_owed_until_it_is(guild_world):
+async def test_a_stake_that_could_not_be_sent_stays_on_its_way_until_it_is(guild_world):
+    """91-BD: the stake has a state of its own. The cancel writes it down as on its way back before anything is sent; the refund's record
+    speaks of the bounty, and the stake's own sweep finishes the stake, asked first and sent once."""
     w = guild_world
     oid = await g.post(w)
     await _bid_with_a_held_stake(w, oid)
-    w.own.script_path, w.own.script = g.PAYOUT, [NO_ANSWER, None, NO_ANSWER]     # the cancel's refund; the sweep's refund goes through, its stake does not
+    w.own.script_path, w.own.script = g.PAYOUT, [NO_ANSWER, None, NO_ANSWER]     # the cancel's refund; the sweep's goes through, the stake does not
     with pytest.raises(Exception):      # noqa: B017
         await cancel(w, oid)
+    assert await stake_status(w, oid) == "returning" and w.own.out_of(oid) == {}
     await reaper_after(w, oid)
-    assert w.own.out_of(oid) == {POSTER: D(10)} and await stake_status(w, oid) == "held", "the bounty is back, the stake is not"
-    assert "refunded" not in await g.kinds(w, oid), "so the refund is not written down as paid"
-    await g.reaper(w)
-    assert w.own.out_of(oid) == {POSTER: D(10), NEIGHBOUR: D(5)} and await stake_status(w, oid) == "released" and "refunded" in await g.kinds(w, oid)
+    assert w.own.out_of(oid) == {POSTER: D(10)} and "refunded" in await g.kinds(w, oid), "the bounty is back"
+
+    async def two_minutes_on():
+        await g.sql(w, "UPDATE guild_bids SET stake_returning_at = now() - interval '5 minutes' WHERE order_id = :o", o=oid)
+        await g.reaper(w)
+    await two_minutes_on()
+    assert await stake_status(w, oid) == "returning" and w.own.out_of(oid) == {POSTER: D(10)}, "no answer: it stays on its way"
+    await two_minutes_on()
+    assert w.own.out_of(oid) == {POSTER: D(10), NEIGHBOUR: D(5)} and await stake_status(w, oid) == "released"
+    await two_minutes_on()
+    assert w.own.out_of(oid) == {POSTER: D(10), NEIGHBOUR: D(5)}, "once"
 
 
 async def test_a_refund_that_is_written_down_and_a_claim_older_than_the_window_are_left_alone(guild_world):

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from ..database import get_db
 from ..models import Agent, StakingDistribution, StakingRewardRecord, StakingApyConfig
-from ..security import admin_credential, get_current_developer
+from ..security import admin_credential, get_current_actor_for_read_or_key, get_current_developer, require_admin_flag
 from ..services.staking_rewards_service import get_staking_rewards_service
 from ..background_tasks.staking_distributor import trigger_manual_distribution
 from ..core.staking_gate import require_staking_rewards_enabled, staking_rewards_enabled, disabled_tiers_payload  # §BAFIN
@@ -21,6 +21,20 @@ import logging
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/staking/rewards")  # §pass56 PR-5+PR-6: tags via main.py ("Staking Rewards")
+
+
+async def _require_reads_payouts(db: AsyncSession, actor: dict, agent_did: str) -> None:
+    """V0691 90-SM C9: an agent's payouts on locked units are read by the agent itself, by its owner and by a treasury
+    administrator, as the ledger's own history route has it. Asked before anything about the agent is read."""
+    from .teg_transactions import NOT_YOUR_LEDGER, _owns_agent, reads_every_ledger
+    if actor.get("kind") == "agent":
+        if actor.get("agent_did") == agent_did:
+            return
+    else:
+        developer = actor.get("developer")
+        if reads_every_ledger(developer) or await _owns_agent(db, getattr(developer, "id", None), agent_did):
+            return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NOT_YOUR_LEDGER)
 
 
 # Pydantic schemas
@@ -121,10 +135,12 @@ async def get_apy_tiers(
 async def estimate_rewards(
     agent_did: str,
     db: Annotated[AsyncSession, Depends(get_db)],
+    actor: Annotated[dict, Depends(get_current_actor_for_read_or_key)],
     days: int = Query(1, ge=1, le=365, description="Number of days to calculate")
 ):
-    """Estimate payouts for an agent from its current locked amount."""
-    
+    """Estimate payouts for an agent from its current locked amount. The agent, its owner or a treasury administrator."""
+    await _require_reads_payouts(db, actor, agent_did)
+
     # Get agent
     stmt = select(Agent).where(Agent.did == agent_did)
     result = await db.execute(stmt)
@@ -239,10 +255,11 @@ def distribution_records_stmt(distribution_id: str, limit: int, offset: int):
 async def get_distribution_records(
     distribution_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
+    current_developer: Annotated[Any, Security(require_admin_flag("admin_treasury"))],
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0)
 ):
-    """Get the individual payout records of a distribution run."""
+    """Get the individual payout records of a distribution run: every agent's share, so a treasury administrator only."""
     
     stmt = distribution_records_stmt(distribution_id, limit, offset)
     
@@ -270,11 +287,13 @@ async def get_distribution_records(
 async def get_agent_reward_history(
     agent_did: str,
     db: Annotated[AsyncSession, Depends(get_db)],
+    actor: Annotated[dict, Depends(get_current_actor_for_read_or_key)],
     limit: int = Query(30, ge=1, le=100),
     offset: int = Query(0, ge=0)
 ):
-    """Get the payout history of a specific agent."""
-    
+    """Get the payout history of a specific agent. The agent, its owner or a treasury administrator."""
+    await _require_reads_payouts(db, actor, agent_did)
+
     stmt = select(StakingRewardRecord).where(
         StakingRewardRecord.agent_did == agent_did
     ).order_by(
@@ -304,10 +323,12 @@ async def get_agent_reward_history(
 @router.get("/agents/{agent_did}/auto-compound", response_model=AutoCompoundSettings)
 async def get_auto_compound_settings(
     agent_did: str,
-    db: Annotated[AsyncSession, Depends(get_db)]
+    db: Annotated[AsyncSession, Depends(get_db)],
+    actor: Annotated[dict, Depends(get_current_actor_for_read_or_key)]
 ):
-    """Get auto-compound settings for an agent."""
-    
+    """Get auto-compound settings for an agent. The agent, its owner or a treasury administrator."""
+    await _require_reads_payouts(db, actor, agent_did)
+
     stmt = select(Agent).where(Agent.did == agent_did)
     result = await db.execute(stmt)
     agent = result.scalar_one_or_none()

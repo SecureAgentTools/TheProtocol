@@ -211,3 +211,40 @@ async def test_a_baseline_that_cannot_be_read_is_policy_hash_s_unreadable_readin
     (r,) = await _reading(w)
     assert r["state"] == "unreadable" and r["could_not_read"] == "the peer's policy-compliance endpoint: HTTP 404"
     assert r["saw"] == {"baseline": "none yet"}
+
+
+async def test_a_retired_peer_s_reading_is_let_go_once_and_quietly(world):
+    """V0691: a peer that is no longer ACTIVE is polled no more, so its last reading is let go; an ACTIVE one stays unreadable."""
+    w = world
+    from agentvault_registry.models import PeerRegistry
+    from agentvault_registry.services import compliance_checks as cc
+    async with w.maker() as s:
+        first = await s.get(PeerRegistry, w.peer_id)
+        s.add(PeerRegistry(owner_developer_id=first.owner_developer_id, name="rosa", base_url="https://rosa.test:8443", status="ACTIVE",
+                           peer_type="frame", admin_contact_email="admin@rosa.example", discovery_auth_info={}))
+        await s.commit()
+    w.answers.extend([(None, "HTTP 503")] * 2)
+    await w.poller._poll_cycle()
+    assert [r["state"] for r in await _reading(w)] == ["unreadable", "unreadable"]
+    async with w.maker() as s:
+        await s.execute(text("UPDATE peer_registries SET status = 'INACTIVE' WHERE id = :i"), {"i": w.peer_id})
+        await s.commit()
+    w.em.received.clear()
+    w.answers.append((None, "HTTP 503"))          # the one that is still ACTIVE is polled as before
+    await w.poller._poll_cycle()
+    await _settle()
+    by_name = {r["subject_name"]: r for r in await _reading(w)}
+    gone, kept = by_name["asia"], by_name["rosa"]
+    assert (gone["state"], gone["saw"], gone["previous_state"]) == ("not_applicable", {"why": "no longer an ACTIVE peer"}, "unreadable")
+    assert gone["could_not_read"] is None and kept["state"] == "unreadable"
+    async with w.maker() as s:
+        (ph,) = [c for c in await cc.overview(s, master_mode="dry_run", central=True) if c["name"] == "policy_hash"]
+    assert ph["counts"]["unreadable"] == 1 and [x["subject"]["name"] for x in ph["subjects"]] == ["rosa"]
+    assert _types(w).count("ComplianceCheckCleared") == 1 and "ComplianceCheckDrift" not in _types(w)
+    w.em.received.clear()
+    w.answers.append((None, "HTTP 503"))
+    await w.poller._poll_cycle()
+    await _settle()
+    again = {r["subject_name"]: r for r in await _reading(w)}["asia"]
+    assert again["at"] == gone["at"] and "ComplianceCheckCleared" not in _types(w), "once per row"
+

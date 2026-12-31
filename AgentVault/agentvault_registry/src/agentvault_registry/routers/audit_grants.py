@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, Request
@@ -59,7 +60,8 @@ async def _run(step, status: int = 200):
         out = await step
     except ag.AuditRefusal as r:
         return _refused(r)
-    return JSONResponse(status_code=status, content=out)
+    # V0691 90-SM C8: the response's bytes are made beside the worker's event loop, and the route hands them out as they are
+    return await asyncio.to_thread(JSONResponse, status_code=status, content=out)
 
 
 @router.post("/api/v1/audit-grants", status_code=201, summary="Give an auditor read access to your account or your organization (an audit grant)")
@@ -148,15 +150,15 @@ class RemoteReadIn(BaseModel):
     params: Optional[Dict[str, str]] = Field(None, description="the read's question, for a read that takes one (its keys and bounds: the read's own)")
 
 
-def _passport_answer(out):
+async def _passport_answer(out):
     status, body = out
-    return JSONResponse(status_code=status, content=body)
+    return await asyncio.to_thread(JSONResponse, status_code=status, content=body)
 
 
 @router.post("/api/v1/audit-passport/read", summary="Read an audit grant you hold on another registry, through this registry (your home)")
 async def remote_read(body: RemoteReadIn, developer=Depends(get_current_developer), db=Depends(database.get_db)):
     from agentvault_registry.services import audit_passport
-    return _passport_answer(await audit_passport.relay_read(db, developer, body.registry, body.grant_id, body.read, body.agent_did,
+    return await _passport_answer(await audit_passport.relay_read(db, developer, body.registry, body.grant_id, body.read, body.agent_did,
                                                             body.params))
 
 
@@ -165,4 +167,4 @@ async def remote_read(body: RemoteReadIn, developer=Depends(get_current_develope
 async def federation_audit_read(body: Dict[str, Any] = Body(...), peer_spiffe: str = Depends(require_peer_registry_identity),
                                 db=Depends(database.get_db)):
     from agentvault_registry.services import audit_passport
-    return _passport_answer(await audit_passport.accept_read(db, peer_spiffe, body))
+    return await _passport_answer(await audit_passport.accept_read(db, peer_spiffe, body))

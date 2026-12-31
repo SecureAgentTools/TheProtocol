@@ -4,19 +4,22 @@
  *
  * A reaction is one WORD of a closed list, drawn as a small chip with its count; the chips you put are marked. No emoji,
  * no icon: the words read the same on every device and translate. The registry's page carries each message's
- * `reactions: [{key, count, mine}]`; the socket's `chat.message_reaction` carries the counts after one change and who made it.
+ * `reactions: [{key, count, mine, who, more}]`; the socket's `chat.message_reaction` carries the same after one change (no `mine`)
+ * and who made it. `who` are names, `more` is how many are not listed (91-CO); an older registry sends neither.
  */
 export const REACTION_WORDS = ['ack', 'agree', 'thanks', 'done', 'question', 'look'] as const
 export type ReactionWord = typeof REACTION_WORDS[number]
 
-export interface ReactionChip { key: string; count: number; mine: boolean }
+export interface ReactionChip { key: string; count: number; mine: boolean; who?: string[]; more?: number }
 
 /** The words in the registry's order, only the ones the registry names (a word this console does not know is dropped). */
 export function cleanReactions(list: any): ReactionChip[] {
   const have = new Map<string, ReactionChip>()
   for (const r of Array.isArray(list) ? list : []) {
     if (r && (REACTION_WORDS as readonly string[]).includes(r.key) && Number(r.count) > 0) {
-      have.set(r.key, { key: r.key, count: Number(r.count), mine: !!r.mine })
+      const who = Array.isArray(r.who) ? r.who.filter((n: unknown) => typeof n === 'string' && n) as string[] : []
+      have.set(r.key, { key: r.key, count: Number(r.count), mine: !!r.mine,
+        ...(who.length ? { who, more: Math.max(0, Number(r.more) || 0) } : {}) })
     }
   }
   return REACTION_WORDS.filter((w) => have.has(w)).map((w) => have.get(w)!)

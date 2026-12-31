@@ -86,6 +86,8 @@ test('a_password_reset_by_mail', async ({ page, steps, api, capture, browser }) 
     await page.locator('form button[type="submit"]').click()
     await expect(page.getByText(/credentials updated/i), 'the page says the password changed').toBeVisible({ timeout: 20_000 })
     ledger('developer', { name: dev.name, email: dev.email, password: fresh, via: 'reset by mail' })
+    await expect(page.locator('.nc-recovery-key'), 'three new recovery keys, shown once').toHaveCount(3)
+    await page.locator('[data-testid="recovery-saved"]').click()
     const old = await api.json('POST', '/api/v1/auth/login', { form: { username: dev.email, password: dev.password } })
     expect(old.status, 'the old password no longer signs in').toBe(401)
     // the person who waits for the page's own "redirecting to login in 3 seconds": a sign-in begun inside those 3 s
@@ -175,6 +177,7 @@ test('a_sign_in_begun_at_once_after_a_reset', async ({ steps, api, capture, brow
     await pw.nth(1).fill(fresh)
     await p.locator('form button[type="submit"]').click()
     await expect(p.getByText(/credentials updated/i), 'the page says the password changed').toBeVisible({ timeout: 20_000 })
+    await p.locator('[data-testid="recovery-saved"]').click()     // the redirect's 3 s run from here
     const t0 = await pageNow(p)
     ledger('developer', { name: dev.name, email: dev.email, password: fresh, via: 'reset by mail (signed in at once)' })
     dev.password = fresh

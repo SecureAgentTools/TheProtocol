@@ -106,7 +106,7 @@ def _props(name):
 def test_each_tool_takes_exactly_its_routes_fields_and_states_their_bounds():
     assert _props(AGREE) == set(R.AgreeIn.model_fields)
     assert _props(VERDICT) == set(R.VerdictIn.model_fields)
-    read_params = set(inspect.signature(R.read).parameters) - {"db"}
+    read_params = set(inspect.signature(R.read).parameters) - {"db", "request", "actor", "checker"}   # 91-CH: who asks, not fields
     assert _props(READ) == read_params
     for name, model in ((AGREE, R.AgreeIn), (VERDICT, R.VerdictIn)):
         tool = _schema(name)["inputSchema"]

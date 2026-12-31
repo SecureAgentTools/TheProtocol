@@ -279,6 +279,7 @@ TABLE: Tuple[Mine, ...] = (
     Mine("getMyFlareStatus", word="payment"),
     Mine("getMyMtlsStatus", word="certificate"),
     Mine("getMyTreasuryBalance", word="registry", says="the registry's treasury, the same for everybody"),
+    Mine("getMyPaymentClaims", word="payment"),     # V0691 91-PC: a claim stands only once another side says it delivered
     Mine("getOperatorMyBundle", word="operator"),
     Mine("getOperatorMyLifecycle", word="operator"),
     Mine("getOperatorMyStatus", word="operator"),

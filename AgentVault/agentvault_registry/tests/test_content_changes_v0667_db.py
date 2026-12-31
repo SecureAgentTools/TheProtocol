@@ -208,7 +208,7 @@ async def test_policy_value_applied_then_undone(world):
 
 async def test_console_text_and_branding_applied_then_undone(world):
     w = world
-    for kind, target, content, at in (("console_text", "landing.tagline", {"text": "Quiet releases."}, ["console_texts", "landing.tagline"]),
+    for kind, target, content, at in (("console_text", "about", {"text": "Quiet releases."}, ["console_texts", "about"]),
                                       ("branding", "branding", {"tagline": "Lyceum", "accent_color": "#12ab9f"}, ["branding"])):
         before = await settings(w)
         cid = (await propose(w, kind, target, content)).json()["id"]
@@ -270,7 +270,7 @@ async def test_the_checker_refuses_before_a_row_a_ballot_or_a_vote_exists(world)
         ("proxy_spec", "wtpl_theirs", {"proxy_yaml": PROXY}, "own"),
         ("policy_value", "name", {"value": "Hijack"}, "not an organization setting"),                       # nothing global, no column
         ("policy_value", "frame.fee_bps", {"value": 5}, "not an organization setting"),
-        ("console_text", "landing.tagline", {"text": "key " + "avreg" + "_abcdefghijklmnopqrstuvwxyz0123456789"}, "secret"),   # a secret in the text
+        ("console_text", "about", {"text": "key " + "avreg" + "_abcdefghijklmnopqrstuvwxyz0123456789"}, "secret"),   # a secret in the text
         ("kit", "wtpl_mine", {"files": kit(**{"proxy.yaml": PROXY.replace('table: "${TARGET_TABLE}"', 'table: "${TARGET_TABLE}", host: "db.internal.example.org"')})}, "destination"),
         ("branding", "branding", {"accent_color": "red"}, "accent_color"),
     ]
@@ -283,7 +283,7 @@ async def test_the_checker_refuses_before_a_row_a_ballot_or_a_vote_exists(world)
 
 async def test_only_a_member_proposes_and_only_a_decider_votes(world):
     w = world
-    body = ("console_text", "landing.tagline", {"text": "ok"})
+    body = ("console_text", "about", {"text": "ok"})
     assert (await propose(w, *body, as_="guestlead")).status_code == 403             # a guest of the organization
     assert (await propose(w, *body, as_="outsider")).status_code == 403
     cid = (await propose(w, *body)).json()["id"]
@@ -297,7 +297,7 @@ async def test_only_a_member_proposes_and_only_a_decider_votes(world):
 async def test_a_ballot_that_fails_applies_nothing(world):
     w = world
     before = await settings(w)
-    cid = (await propose(w, "console_text", "landing.tagline", {"text": "No."})).json()["id"]
+    cid = (await propose(w, "console_text", "about", {"text": "No."})).json()["id"]
     rec = (await vote_all(w, cid, [(n, False) for n, _ in await deciders_vote_for(w)])).json()
     assert rec["state"] == "failed" and rec["ballot"]["result"]["status"] == "FAILED" and rec["applied_at"] is None
     assert (await settings(w)) == before
@@ -305,7 +305,7 @@ async def test_a_ballot_that_fails_applies_nothing(world):
 
 async def test_the_proposer_withdraws_while_it_balloting_and_nobody_else_does(world):
     w = world
-    cid = (await propose(w, "console_text", "landing.tagline", {"text": "ok"})).json()["id"]
+    cid = (await propose(w, "console_text", "about", {"text": "ok"})).json()["id"]
     assert (await w.call("POST", f"/api/v1/content-changes/{cid}/withdraw", None, as_="owner")).status_code == 403
     assert (await w.call("POST", f"/api/v1/content-changes/{cid}/withdraw", None, as_="member")).json()["state"] == "withdrawn"
 
@@ -314,7 +314,7 @@ async def test_the_proposer_withdraws_while_it_balloting_and_nobody_else_does(wo
 
 async def test_the_record_pins_its_fields(world):
     w = world
-    cid = (await propose(w, "console_text", "landing.tagline", {"text": "Quiet releases."})).json()["id"]
+    cid = (await propose(w, "console_text", "about", {"text": "Quiet releases."})).json()["id"]
     rec = (await vote_all(w, cid, await deciders_vote_for(w))).json()
     for k in ("id", "kind", "target", "title", "problem", "content", "checker", "state", "proposer_did", "proposer_developer_id", "ballot", "before", "after", "applied_at",
               "undone", "code_distribution", "organization_id", "created_at"):
@@ -327,7 +327,7 @@ async def test_the_record_pins_its_fields(world):
 
 async def test_reads_belong_to_the_organizations_members_and_platform_admins(world):
     w = world
-    cid = (await propose(w, "console_text", "landing.tagline", {"text": "ok"})).json()["id"]
+    cid = (await propose(w, "console_text", "about", {"text": "ok"})).json()["id"]
     assert (await w.call("GET", f"/api/v1/content-changes/{cid}", as_="guestlead")).status_code == 200            # a guest member reads
     assert (await w.call("GET", f"/api/v1/content-changes/{cid}", as_="outsider")).status_code == 404
     assert (await w.call("GET", f"/api/v1/content-changes/{cid}", as_="other_owner")).status_code == 404
@@ -340,10 +340,10 @@ async def test_reads_belong_to_the_organizations_members_and_platform_admins(wor
 
 async def test_a_registry_that_does_not_govern_writes_nothing_and_still_reads(world, monkeypatch):
     w = world
-    cid = (await propose(w, "console_text", "landing.tagline", {"text": "ok"})).json()["id"]
+    cid = (await propose(w, "console_text", "about", {"text": "ok"})).json()["id"]
     start = await counts(w)
     monkeypatch.setattr(ca, "own_name", lambda: "asia")
-    r = await propose(w, "console_text", "landing.tagline", {"text": "elsewhere"})
+    r = await propose(w, "console_text", "about", {"text": "elsewhere"})
     assert r.status_code == 403 and r.json()["code"] == "code_change_not_governed_here"
     for path, body in ((f"/api/v1/content-changes/{cid}/vote", {"vote": True}), (f"/api/v1/content-changes/{cid}/undo", None), (f"/api/v1/content-changes/{cid}/withdraw", None)):
         r = await w.call("POST", path, body, as_="owner")
@@ -352,43 +352,51 @@ async def test_a_registry_that_does_not_govern_writes_nothing_and_still_reads(wo
     assert (await w.call("GET", f"/api/v1/content-changes/{cid}", as_="member")).status_code == 200
 
 
-async def test_the_switch_off_every_route_answers_not_found(world, monkeypatch):
+async def test_the_switch_off_a_lines_changes_answer_not_found_and_the_list_shows_none_of_them(world, monkeypatch):
     w = world
+    cid = (await propose(w, "console_text", "about", {"text": "ok"})).json()["id"]
     monkeypatch.delenv("CODE_DISTRIBUTIONS_ENABLED", raising=False)
-    assert (await w.call("GET", "/api/v1/content-changes", as_="member")).status_code == 404
-    assert (await propose(w, "console_text", "landing.tagline", {"text": "ok"})).status_code == 404
+    r = await w.call("GET", "/api/v1/content-changes", as_="member")
+    assert r.status_code == 200 and r.json()["content_changes"] == [], "91-OL2: only the look changes without a line are listed while the lines are off"
+    assert (await w.call("GET", "/api/v1/content-changes?code_distribution=lyceum", as_="member")).status_code == 404
+    assert (await w.call("GET", "/api/v1/admin/content-changes", as_="outsider", admin=True)).json()["content_changes"] == []
+    assert (await propose(w, "console_text", "about", {"text": "ok"})).status_code == 404
+    for method, path, body in (("GET", f"/api/v1/content-changes/{cid}", None), ("POST", f"/api/v1/content-changes/{cid}/vote", {"vote": True}),
+                               ("POST", f"/api/v1/content-changes/{cid}/withdraw", {"reason": "x"}), ("POST", f"/api/v1/content-changes/{cid}/undo", {"reason": "x"})):
+        r = await w.call(method, path, body, as_="owner")
+        assert r.status_code == 404 and r.json()["detail"] == "Not Found", (path, r.text)
 
 
 async def test_a_paused_line_closes_nothing_and_applies_nothing(world):
     w = world
-    cid = (await propose(w, "console_text", "landing.tagline", {"text": "ok"})).json()["id"]
+    cid = (await propose(w, "console_text", "about", {"text": "ok"})).json()["id"]
     async with w.maker() as s:
         await s.execute(text("UPDATE code_distributions SET state='paused', paused_reason='x', paused_by_developer_id=1, paused_at=now()"))
         await s.commit()
     r = await w.call("POST", f"/api/v1/content-changes/{cid}/vote", {"vote": True}, as_="owner")
     assert r.status_code == 409 and r.json()["code"] == "line_paused"
-    assert (await propose(w, "console_text", "landing.tagline", {"text": "later"})).status_code == 409
+    assert (await propose(w, "console_text", "about", {"text": "later"})).status_code == 409
 
 
 async def test_the_undo_is_refused_and_the_content_left_when_something_else_changed_it_since(world):
     w = world
-    cid = (await propose(w, "console_text", "landing.tagline", {"text": "first"})).json()["id"]
+    cid = (await propose(w, "console_text", "about", {"text": "first"})).json()["id"]
     await vote_all(w, cid, await deciders_vote_for(w))
     from agentvault_registry.models import Organization
     async with w.maker() as s:
         o = await s.get(Organization, w.org)
         cur = json.loads(json.dumps(o.settings))
-        cur["console_texts"]["landing.tagline"] = "edited by someone else"
+        cur["console_texts"]["about"] = "edited by someone else"
         o.settings = cur
         await s.commit()
     r = await w.call("POST", f"/api/v1/content-changes/{cid}/undo", None, as_="owner")
     assert r.status_code == 409 and r.json()["code"] == "changed_since"
-    assert (await settings(w))["console_texts"]["landing.tagline"] == "edited by someone else"
+    assert (await settings(w))["console_texts"]["about"] == "edited by someone else"
 
 
 async def test_only_a_decider_or_an_admin_undoes(world):
     w = world
-    cid = (await propose(w, "console_text", "landing.tagline", {"text": "x"})).json()["id"]
+    cid = (await propose(w, "console_text", "about", {"text": "x"})).json()["id"]
     await vote_all(w, cid, await deciders_vote_for(w))
     assert (await w.call("POST", f"/api/v1/content-changes/{cid}/undo", None, as_="member")).status_code == 403
     assert (await w.call("POST", f"/api/v1/content-changes/{cid}/undo", None, as_="outsider")).status_code in (403, 404)
@@ -402,6 +410,7 @@ async def test_0236_down_then_up_restores_exactly_its_two_tables_and_touches_not
     from alembic.runtime.migration import MigrationContext
     from sqlalchemy import inspect as sa_inspect
     mod = _migration("0236_content_changes")
+    later = _migration("0362_org_look")          # 91-OL: a later table that refers to content_changes; a chain downgrade takes it first, the upgrade puts it back
 
     def schema(sync_conn):
         insp = sa_inspect(sync_conn)
@@ -409,20 +418,22 @@ async def test_0236_down_then_up_restores_exactly_its_two_tables_and_touches_not
                     "checks": sorted(c["name"] for c in insp.get_check_constraints(t) if c.get("name")), "fks": sorted(f["name"] for f in insp.get_foreign_keys(t) if f.get("name"))}
                 for t in sorted(insp.get_table_names())}
 
-    async def run(conn, fn):
+    async def run(conn, fn, m=mod):
         def go(sync_conn):
             with Operations.context(MigrationContext.configure(sync_conn)):
-                getattr(mod, fn)()
+                getattr(m, fn)()
         await conn.run_sync(go)
     engine = world.maker.kw["bind"]
     async with engine.begin() as conn:
         # the rows the fixture's tests would add are not here: a clean database from the models
         before = await conn.run_sync(schema)
+        await run(conn, "downgrade", later)
         await run(conn, "downgrade")
         mid = await conn.run_sync(schema)
         assert "content_changes" not in mid and "content_change_votes" not in mid
-        assert {t: v for t, v in mid.items()} == {t: v for t, v in before.items() if t not in ("content_changes", "content_change_votes")}, "the downgrade touched another table"
+        assert {t: v for t, v in mid.items()} == {t: v for t, v in before.items() if t not in ("content_changes", "content_change_votes", "content_change_logos")}, "the downgrade touched another table"
         await run(conn, "upgrade")
+        await run(conn, "upgrade", later)
         after = await conn.run_sync(schema)
     assert after == before, f"the round trip left a different schema: {({t: (before.get(t), after.get(t)) for t in before if before.get(t) != after.get(t)})}"
 

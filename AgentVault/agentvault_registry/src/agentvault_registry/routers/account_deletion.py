@@ -41,7 +41,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update, delete
+from sqlalchemy import select, update, delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models, security
@@ -50,7 +50,9 @@ from ..database import get_db
 from ..email_utils import send_themed_email
 from ..event_emitter import get_event_emitter
 from ..services.home_extensions import is_native
-from ..identifiers import is_kept_account as _kept
+from ..identifiers import is_kept_account as _kept, not_a_kept_account
+from ..teg_client import TEGClientError, get_teg_client
+from ..services import chat_erase
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/account")
@@ -104,6 +106,8 @@ class DeletionStatusResponse(BaseModel):
                     "(requested_at + COOLING_OFF_DAYS).",
     )
     cooling_off_days: int = Field(default=COOLING_OFF_DAYS)
+    chat_backup_keep_days: int = Field(
+        0, description="For how many days this registry's backups keep an erased line of OurChat; 0: not said.")
 
 
 class SimpleAck(BaseModel):
@@ -152,6 +156,36 @@ def _owe_forfeiture(db: AsyncSession, agent_did: str, developer_id: Optional[int
         id=_forfeit_ref(deletion_id, agent_did), agent_did=agent_did, developer_id=developer_id, deletion_id=deletion_id,
         amount=amount, reason=why or "teg_refused", last_error=(error or "")[:500],
     ))
+
+
+async def owe_what_came_back(db: AsyncSession, limit: int = 50) -> dict:
+    """V0691 90-SM C15: units that came back to an agent of a deleted account (a bounty returned, a payment that reached
+    it late) are owed to the treasury like the deletion's own forfeiture: a forfeitures_owed row of a NEW id (the ledger
+    already shows an amount under the deletion's), which background_tasks/forfeiture_retry drains. Asked once a day, for
+    at most `limit` agents: revoked agents of anonymized accounts whose registry balance is above 0 and that have no open
+    row. The ledger's balance decides, and is written into the registry's number. Commits."""
+    A, D, F = models.Agent, models.Developer, models.ForfeitureOwed
+    open_row = select(F.id).where(F.agent_did == A.did, F.done_at.is_(None), F.dead_at.is_(None))
+    agents = (await db.execute(
+        select(A).join(D, D.id == A.creator_developer_id)
+        .where(D.anonymized_at.is_not(None), A.status == "revoked", A.liquid_balance > 0, not_a_kept_account(A.did),
+               ~open_row.exists())
+        # in no order of their own: ones that cannot be read do not stand in front of the rest for ever
+        .order_by(func.random()).limit(limit))).scalars().all()
+    owed = 0
+    for agent in agents:
+        try:
+            liquid, _locked = await get_teg_client().get_balances_admin(agent.did)
+        except TEGClientError as e:
+            logger.warning("[AccountDeletion] the balance of the revoked %s could not be read: %s", agent.did, e)
+            continue
+        agent.liquid_balance = liquid
+        if liquid > 0:
+            _owe_forfeiture(db, agent.did, agent.creator_developer_id, liquid, str(uuid.uuid4()),
+                            "came_back", "units came back after the deletion")
+            owed += 1
+    await db.commit()
+    return {"came_back_looked": len(agents), "came_back_owed": owed}
 
 
 async def _teg_drain_to_treasury(agent_did: str, total_avt: Decimal, deletion_id: str,
@@ -413,6 +447,7 @@ async def request_deletion(
         "anonymizes_at_iso": anonymizes_at.isoformat(),
         "anonymizes_at_human": anonymizes_at.strftime("%B %d, %Y"),
         "cooling_off_days": COOLING_OFF_DAYS,
+        "chat_backup_days": chat_erase.backup_days(),     # 91-DL: 0 = no number is said
         "cancel_url": f"{str(settings.BASE_URL).rstrip('/')}/ui#/settings?tab=security",
         "reason": body.reason or "",
     }
@@ -504,6 +539,7 @@ async def get_deletion_status(
         deletion_requested_at=requested_at_iso,
         anonymizes_at=anonymizes_at_iso,
         cooling_off_days=COOLING_OFF_DAYS,
+        chat_backup_keep_days=chat_erase.backup_days(),
     )
 
 
@@ -787,6 +823,7 @@ async def anonymize_developer(
                 "agents_revoked": report["agents_revoked"],
                 "avt_forfeited": str(total_forfeit),
                 "deletion_id": deletion_id,
+                "chat_backup_days": chat_erase.backup_days(),
             },
             theme="sovereign",
         )

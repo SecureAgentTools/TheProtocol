@@ -3,7 +3,7 @@
  * on the delivery standing, and its poster may name one while the order is open and has no bid. RED before: no such section.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ route: null as any, auth: null as any, guild: {} as Record<string, any>, acc: {} as Record<string, any> }))
 
@@ -20,7 +20,6 @@ vi.mock('@/services/api/acceptance', () => ({ acceptanceApi: new Proxy({}, { get
 
 import GuildOrderPage from './GuildOrderPage.vue'
 
-enableAutoUnmount(afterEach)   // an answer that comes after its test finds no page to draw
 
 const POSTER = 'did:theprotocol:eu.theprotocol.cloud:poster'
 const WORKER = 'did:theprotocol:eu.theprotocol.cloud:worker'

@@ -132,7 +132,11 @@
             {{ f.label }}
           </option>
         </select>
+        <p v-if="!runsHere" class="mcp-parent-note" data-testid="mcp-not-here">
+          {{ tr('testerPages.notFromHere', "Tests do not run from this registry. Start them in its sandbox's own console.") }}
+        </p>
         <button
+          v-else
           class="mcp-btn mcp-btn-primary"
           :disabled="!canRun"
           @click="startRun"
@@ -1070,6 +1074,7 @@
                                result back into results[] for instant feedback. -->
                           <div class="mcp-detail-actions">
                             <button
+                              v-if="runsHere"
                               class="mcp-btn mcp-btn-tiny"
                               :class="refiring.has(row.tool) ? 'mcp-btn-loading' : 'mcp-btn-cyan'"
                               :disabled="refiring.has(row.tool)"
@@ -1412,6 +1417,7 @@
                   </td>
                   <td>
                     <button
+                      v-if="runsHere"
                       class="mcp-btn mcp-btn-ghost mcp-btn-tiny"
                       :disabled="refiring.has(d.tool)"
                       :title="`Re-fire ${d.tool}`"
@@ -1871,6 +1877,8 @@ const targetUrl      = ref<string>('')
 // §TESTBED: what the sandbox panel says this frame is (a `t` loop variable lives in this template: translate is `tr`)
 const { t: tr, tp } = useI18n()
 const sandboxRole = ref<'parent' | 'sandbox' | 'none'>('none')
+// 91-ET: false where no run starts from this registry (its /flows says so): no button, the sentence in its place
+const runsHere = ref(true)
 const isSandboxBackend = ref<boolean>(true)
 // §MCPTEST30 (V0541): true once the console itself said its target and posture (GET /flows)
 const postureFromBackend = ref(false)
@@ -3069,7 +3077,8 @@ async function startRun() {
     const refused = refusalSentence(msg)
     logLines.value.push({ ts: Date.now() / 1000, msg: refused ? tp('mcpTester.target.refusedLog', 'Refused: {why}', { why: refused }) : `ERROR: ${msg}` })
     isRunning.value = false
-    if (!refused && String(msg).toLowerCase().includes('sandbox')) {
+    // 91-ET: a 503 is "no run starts here", whose sentence names the sandbox: not a target that is none
+    if (!refused && err?.response?.status !== 503 && String(msg).toLowerCase().includes('sandbox')) {
       isSandboxBackend.value = false
     }
   }
@@ -3392,6 +3401,7 @@ onMounted(async () => {
   // now run from this view too). Falls back to the hardcoded default on error.
   try {
     const fr = await mcpTesterApi.listFlows()
+    runsHere.value = fr?.runs_here !== false
     if (fr?.flows?.length) {
       availableFlows.value = fr.flows
       if (!availableFlows.value.some(f => f.flow_name === selectedFlow.value)) {
@@ -4053,6 +4063,9 @@ watch(
 /* Pass 11 (2026-05-28) — Mobile responsive */
 @media (max-width: 900px) {
   .mcp-card-header--sticky { flex-direction: column; align-items: stretch; }
+  /* A column that still wraps is as wide as its widest child (the category select), not as wide as the screen. Two
+     classes: the phone's rule for every card header, further down, turns wrapping back on. */
+  .mcp-card-header.mcp-card-header--sticky { flex-wrap: nowrap; }
   .mcp-pill-group { order: -1; }
   .mcp-controls { flex-wrap: wrap; }
   .mcp-target-chips { flex-direction: column; align-items: stretch; }

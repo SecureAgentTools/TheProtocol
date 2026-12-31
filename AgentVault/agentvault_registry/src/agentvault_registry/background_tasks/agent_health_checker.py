@@ -93,16 +93,27 @@ def _origin_is_dedicated(url: str) -> bool:
 _PROBE_MAX_REDIRECTS = 3
 
 
+async def _status_of(client, method: str, url: str) -> int:
+    """The status the address answers with. An answer over the bound is still an answer (V0691 90-SM C18): its status
+    stands and nothing of it is read."""
+    from agentvault_registry.core.peer_reader import PeerAnswerRefused
+    try:
+        return (await client.fetch(method, url, max_redirects=_PROBE_MAX_REDIRECTS)).status_code
+    except PeerAnswerRefused as e:
+        if e.status is None:          # too slow: nothing says it answered
+            raise
+        return e.status
+
+
 async def _probe_declared(client, url: str):
     """(verdict, detail) read from the declared address, never from something easier."""
     last = None
     for method in ("HEAD", "GET"):
         try:
-            resp = await client.fetch(method, url, max_redirects=_PROBE_MAX_REDIRECTS)
+            sc = await _status_of(client, method, url)
         except Exception as exc:
             last = ("unreachable", f"{method} {type(exc).__name__}")
             continue
-        sc = resp.status_code
         if sc in (404, 410):
             # A HEAD and a GET can genuinely disagree; ask the other one before concluding.
             last = ("unhealthy", f"{method} {sc}")
@@ -298,11 +309,11 @@ async def _probe_one(client, url_str: str):
         # it is a fact about the frame and is not consulted at all.
         for _alt in (_origin_health(url_str), f"{url_str.rstrip('/')}/health"):
             try:
-                resp = await client.fetch("GET", _alt, max_redirects=_PROBE_MAX_REDIRECTS)
+                sc = await _status_of(client, "GET", _alt)
             except Exception:
                 continue
-            if 200 <= resp.status_code < 400:
-                return "healthy", f"origin {resp.status_code}"
+            if 200 <= sc < 400:
+                return "healthy", f"origin {sc}"
     return new_health, probe_detail
 
 

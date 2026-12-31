@@ -139,7 +139,7 @@
         <!-- V0690 90-RM (C11, C12): name, topic, who may invite, shown in the search, a new owner -->
         <RoomOwnerControls v-if="isOwnerHere && !info.archived" :token="token" :conversation-id="conversationId" :info="info"
                            @changed="changed" />
-        <ul class="rp-members" data-testid="room-members">
+        <ul ref="membersEl" class="rp-members" data-testid="room-members">
           <!-- V0672 72-W2: the same member as the side panel draws it (where a phone has no side panel): its face, where it is homed when
                that is another registry (a link to it there), and Message, Mention and Profile for a seated member -->
           <li v-for="m in info.members" :key="m.key" class="rp-member" :data-key="m.key" :data-testid="`room-member-${m.key}`">
@@ -260,6 +260,7 @@ interface RoomInfo {
 const info = ref<RoomInfo | null>(null)
 const failed = ref(false)
 const open = ref(false)
+const membersEl = ref<HTMLElement | null>(null)
 const busy = ref(false)
 const error = ref('')
 const copied = ref(false)
@@ -319,6 +320,11 @@ async function openInvite(): Promise<boolean> {
   await nextTick()
   inviteEl.value?.focus()
   return true
+}
+async function showMembers() {
+  open.value = true
+  await nextTick()
+  membersEl.value?.scrollIntoView?.({ block: 'nearest' })
 }
 async function turnOn() {
   await act('mtls', undefined, 'on')
@@ -381,7 +387,7 @@ function actWords(a: string) {
 
 onMounted(load)
 watch(() => props.conversationId, load)
-defineExpose({ load, openInvite })
+defineExpose({ load, openInvite, showMembers })
 </script>
 
 <style scoped>

@@ -24,6 +24,9 @@ class Way:
 SEND_LEGS = ("cross-teg/transfer", "cross-teg/prepare", "cross-teg/commit", "cross-teg/abort", "cross-teg/accept")
 SWAP_LEGS = ("admin/fx/move",)     # a payment across a treaty changes the unit: its second leg runs on the partner's TEG
 
+# A route a partner may POST to that moves nothing, so no way has a lost answer to try on it
+ASKS = ("admin/fx/move/outcome",)   # 91-SI: what became of one's own leg (a POST for its body)
+
 WAYS: Tuple[Way, ...] = (
     Way("send", "an agent sends units to an agent of the other registry", SEND_LEGS + SWAP_LEGS),
     Way("send_later", "the same, settled later by the event worker, with its refunds",
@@ -31,7 +34,8 @@ WAYS: Tuple[Way, ...] = (
          "cross-teg/refund-async"),
         never="could not be driven: no two networks share a unit (it runs only between two frames of one unit in two trust "
               "domains; a frame and its operator settle in two phases)"),
-    Way("send_given_back", "an administrator has the units of an unconfirmed send given back", ("cross-teg/record", "cross-teg/never")),
+    Way("send_given_back", "an administrator has the units of an unconfirmed send given back",     # 90-MU point 6: the send first
+        SEND_LEGS + ("cross-teg/record", "cross-teg/never")),
     Way("smart_send", "a send whose route the registry picks", SEND_LEGS + SWAP_LEGS),
     Way("a2a_payment", "an authorised payment between two agents is settled", SEND_LEGS + SWAP_LEGS),
     Way("order_payout", "a work order is verified and its worker on the other registry is paid", SEND_LEGS + SWAP_LEGS),
@@ -74,7 +78,6 @@ SENDERS: Dict[Tuple[str, str], str] = {
     (_T + "core/cross_teg/client.py", "commit_transfer"): "send",
     (_T + "core/cross_teg/client.py", "abort_transfer"): "send",
     (_T + "core/cross_teg/client.py", "refuse_transfer"): "send_given_back",      # asks whether a send will ever be credited (90-HS)
-    (_R + "teg_integration.py", "_cross_registry_transfer_async"): "send_later",
     (_T + "api/cross_teg_router.py", "lock_async"): "send_later",
     (_B + "reactor_cross_frame_initiated.py", "handle_event"): "send_later",
     (_B + "reactor_cross_frame_initiated.py", "_flush"): "send_later",
@@ -105,6 +108,7 @@ SENDERS: Dict[Tuple[str, str], str] = {
     (_B + "fx_router_keeper.py", "_deliver_one"): "fx_route",
     (_B + "fx_router_keeper.py", "_process_dead_letters"): "fx_route",
     (_R + "teg_integration.py", "_fx_route_delegate"): "fx_route",
+    (_R + "teg_integration.py", "_fx_route_ask_again"): "fx_route",
     (_R + "teg_integration.py", "_fx_route_1to1_2pc"): "fx_route",
     (_R + "teg_integration.py", "_fx_route_gateway_refusal"): "fx_route",
     (_R + "teg_integration.py", "_fx_route_hop_execute_inner"): "fx_route",
@@ -123,7 +127,6 @@ NOT_A_WAY: Dict[Tuple[str, str], str] = {
     (_S + "cross_root_reservations.py", "<module>"): "the paths the room is asked at, used by the places named above",
     (_T + "core/fx_peers.py", "<module>"): "the TEG's list of routes a partner may ask; the test reads it",
     (_T + "api/v1/endpoints_treasury.py", "fx_move"): "the TEG's own route that makes the move: the side that is asked",
-    (_T + "core/cross_teg/client.py", "get_transfer_status"): "it reads a transfer's state",
     (_S + "agent_home_routes.py", "<module>"): "a list of routes and who may ask them",
     (_T + "core/funds_hold.py", "<module>"): "a list of routes a funds hold reads",
     (_T + "core/ledger_gate.py", "<module>"): "the TEG's list of routes that move units; the test reads it",

@@ -36,6 +36,8 @@ import { useLogger } from '@/composables/useLogger'
 import { useAuthStore } from '@/stores/auth'
 import { useSenateLane } from '@/composables/useSenateLane'
 import { guildApi } from '@/services/api/guild'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
+import { SendKey, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
 import { useStakingStore } from '@/stores/staking'
 import { exchangeService, type MyOrder, type Portfolio } from '@/services/api/exchangeService'
 import { discoveryService } from '@/services/api/discovery'
@@ -280,16 +282,26 @@ async function doBid(o: any): Promise<void> {
   } catch (e) { fail(e, 'bid') } finally { busy.value = false }
 }
 
+// V0691 cut3 point 7: one key per post (agent, title, bounty, currency), kept until the registry has answered
+const postKey = new SendKey(newIdempotencyKey, 'term-order')
 async function doPostWork(): Promise<void> {
   const bounty = parseFloat(postBounty.value)
   if (!hasAgent.value || !postTitle.value.trim() || !Number.isFinite(bounty) || bounty <= 0) return
   clearMsg(); busy.value = true
   try {
-    await guildApi.post({ title: postTitle.value.trim(), bounty, currency: props.currency })
+    const body = { title: postTitle.value.trim(), bounty, currency: props.currency }
+    await guildApi.post(body, postKey.for(`${authStore.activeAgent?.did || ''}|${JSON.stringify(body)}`))
+    postKey.answered()
     noticeText.value = t('bridge.term.posted', 'Work posted')
     postTitle.value = ''; postBounty.value = ''
     await loadGuild()
-  } catch (e) { fail(e, 'post work') } finally { busy.value = false }
+  } catch (e) {
+    if (postKey.failed(failedSendOutcome(e)) === 'unknown') {
+      // the bounty may be in escrow: the key stays, so posting again cannot escrow it twice
+      await loadGuild()
+      errorText.value = unknownOutcomeText(t('orgWork.unknownOutcome', 'Not known yet. Do not post it again another way. Pressing the button again asks once more with the same request, which never posts or pays twice.'), e)
+    } else fail(e, 'post work')
+  } finally { busy.value = false }
 }
 
 // ─── OURSTATE (§OURSTATE-2) ──────────────────────────────────────────────────

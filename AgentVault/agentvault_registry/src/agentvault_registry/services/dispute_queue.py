@@ -43,17 +43,23 @@ async def queue(db: AsyncSession) -> Dict[str, Any]:
     recs = (await db.execute(text(
         "SELECT d.id, d.complainant_did, d.defendant_did, d.reason, d.filed_by, d.guild_order_id, d.contract_ref, "
         "d.contract_id, d.amount_claimed, d.created_at, o.bounty AS order_bounty, o.currency AS order_currency, "
-        "o.title AS order_title, o.status AS order_status, c.title AS contract_title "
+        "o.title AS order_title, o.status AS order_status, c.title AS contract_title, p.amount AS payment_amount, "
+        "p.refused_at AS payment_refused_at "
         "FROM disputes d LEFT JOIN guild_work_orders o ON o.id = d.guild_order_id "
         "LEFT JOIN contracts c ON c.id = d.contract_ref "
+        "LEFT JOIN a2a_payment_authorizations p ON p.id = d.payment_token_id "
         "WHERE d.status = 'OPEN' ORDER BY d.created_at, d.id"))).mappings().all()
     for r in recs:
         stake = None
+        # V0691 91-PD: the payment a dispute names was refused, or ended unpaid
+        payment = "a refused payment" if r.get("payment_refused_at") else "an unpaid payment"
         if r["order_bounty"] is not None:
             stake = {"amount": still_held(r["guild_order_id"], r["order_bounty"], r["order_status"]), "currency": r["order_currency"],
                      "what": "the order's escrow"}
         elif r["amount_claimed"] is not None:
             stake = {"amount": str(r["amount_claimed"]), "what": "the complainant's claim"}
+        elif r.get("payment_amount") is not None:     # V0691 91-PD
+            stake = {"amount": str(r.get("payment_amount")), "what": payment}
         items.append({"kind": "dispute", "id": r["id"], "dispute_id": r["id"], "reason": r["reason"],
                       "reason_text": reason_words(r["reason"], contract=bool(r["contract_ref"]) and not r["guild_order_id"]),
                       "filed_by": r["filed_by"],
@@ -61,7 +67,9 @@ async def queue(db: AsyncSession) -> Dict[str, Any]:
                       "guild_order_id": r["guild_order_id"], "contract_ref": r["contract_ref"],
                       # every row names its subject (session-watch, seq 1582): the order's title, the contract's, or
                       # the record itself for a party's filing about neither
-                      "title": r["order_title"] or r.get("contract_title") or f"Dispute #{r['id']}",
+                      "title": r["order_title"] or r.get("contract_title")
+                               or (f"{payment.capitalize()} of {Decimal(str(r.get('payment_amount'))).normalize():f}"
+                                   if r.get("payment_amount") is not None else f"Dispute #{r['id']}"),
                       "at_stake": stake, "opened_at": _iso(r["created_at"])})
     orders = (await db.execute(text(
         "SELECT o.id, o.title, o.poster_did, o.worker_did, o.bounty, o.currency, o.dispute_id, o.created_at "
@@ -95,7 +103,8 @@ async def queue(db: AsyncSession) -> Dict[str, Any]:
                       "opened_at": _iso(c["updated_at"])})
     for w in await held_release.waiting(db):
         why = SENT_ON if w["what"] == "release" and w["held"] and w["away"] else WAITS[(w["what"], bool(w["held"]))]
-        items.append({"kind": "held", "id": w["id"] if w["seq"] is None else f"{w['id']}:m{w['seq']}", "dispute_id": None,
+        key = f"{w['id']}:change{w['number']}" if w["what"] == "change" else w["id"] if w["seq"] is None else f"{w['id']}:m{w['seq']}"
+        items.append({"kind": "held", "id": key, "dispute_id": None,
                       "title": w["title"], "complainant_did": w["client_did"], "defendant_did": w["provider_did"],
                       "contract_ref": w["id"], "seq": w["seq"], "endings": w["endings"], "reason": None, "reason_text": why,
                       "at_stake": {"amount": str(w["amount"]), "currency": w["currency"], "what": "the contract's escrow"},
@@ -124,7 +133,8 @@ WAITS = {("release", True): "The release stopped, and the ledger shows another a
          ("end", True): "The contract has ended, and the ledger shows another amount for its last payout than was due",
          ("end", False): "The contract has ended, and its last payout is not confirmed yet. The registry tries again by itself",
          ("accept", True): "The ledger shows another amount than the client was to set aside",
-         ("accept", False): "The client's units are still being set aside. The registry tries again by itself"}
+         ("accept", False): "The client's units are still being set aside. The registry tries again by itself",
+         ("change", False): "Units of a signed change of terms are not confirmed yet. The registry asks the ledger by itself"}
 SENT_ON = "The release to another registry stopped, and its units may have reached the provider"
 # V0687 87-SP: and of a Guild order's: a split by whether it is held, a payout that is held by the ending that was chosen for it
 GUILD_WAITS = {("split", True): "The order is split, and the ledger shows another amount for its payout than was due",
@@ -190,8 +200,7 @@ async def file_record(db: AsyncSession, kind: str, ref: str) -> int:
         d = await crud_disputes.create_dispute(db, complainant_did=o["poster_did"],
                                                defendant_did=o["worker_did"] or o["poster_did"],
                                                guild_order_id=ref, reason=reason, filed_by=filed_by)
-        await db.execute(text("UPDATE guild_work_orders SET dispute_id=:d WHERE id=:o"), {"d": str(d.id), "o": ref})
-        await db.commit()
+        await _attach(db, kind, ref, d.id)
         return int(d.id)
     if kind == "contract":
         c = (await db.execute(text("SELECT id, client_did, provider_did, status, origin_surface, dispute_id "
@@ -206,10 +215,17 @@ async def file_record(db: AsyncSession, kind: str, ref: str) -> int:
             raise QueueRefused(f"Contract {ref} has an open dispute record (#{c['dispute_id']})")
         d = await crud_disputes.create_dispute(db, complainant_did=c["client_did"], defendant_did=c["provider_did"],
                                                contract_ref=ref, reason=await _contract_reason(db, ref), filed_by="system")
-        await db.execute(text("UPDATE contracts SET dispute_id=:d WHERE id=:c"), {"d": str(d.id), "c": ref})
-        await db.commit()
+        await _attach(db, kind, ref, d.id)
         return int(d.id)
     raise QueueRefused("kind must be guild or contract")
+
+
+async def _attach(db: AsyncSession, kind: str, ref: str, record: int) -> None:
+    """V0691 91-CH2: the work carries the new record, or the record closes where the work left its dispute in between."""
+    from . import contract_ways
+    closed = await contract_ways.attach_record(db, kind, ref, record)
+    await db.commit()
+    await contract_ways.told(closed)
 
 
 async def _open_record(db: AsyncSession, rid: Optional[str]) -> bool:

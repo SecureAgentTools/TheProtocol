@@ -315,6 +315,19 @@ async def _agent_blocklist_call(
     )
 
 
+async def copied_word_counts(did: str, sender: str, *, source_label: str) -> bool:
+    """A peer's copy of a suspension or a reinstatement: it counts from the agent's own network alone (V0691 90-SM). A
+    copy that does not count is one line; rows that cannot be read raise, so the handler's run is made again."""
+    from .. import database
+    from ..services import agent_home
+    async with database.AsyncSessionLocal() as db:
+        if await agent_home.copy_counts(db, did, sender):
+            return True
+    logger.info("[Reactor:%s] the copy from %s about %s changes nothing here: the agent is not that network's",
+                source_label, sender, did)
+    return False
+
+
 async def block_agent_on_teg(
     agent_did: str,
     *,
@@ -356,7 +369,8 @@ async def _post_federation_admin(
     op_name: str,
 ) -> Optional[dict]:
     """POST to a peer registry's /api/v1/federation/admin/* endpoint over
-    Mode 2 federation auth (X-Federation-Secret + X-Federation-SPIFFE-ID).
+    this registry's client certificate (V0691 90-SM: the internal secret goes to no peer; a registry that holds none still
+    sends no notice, as before).
 
     Best-effort — returns None on missing creds / 4xx+ / network error;
     drift_monitor + the local block path are the safety nets.

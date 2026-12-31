@@ -24,7 +24,7 @@ import { test, expect } from '../support/fixtures'
 import { actableAgentRows, createAgentApi, registerDeveloper, seedActiveAgent, seedSession } from '../support/accounts'
 import { BASE_URL, adminCredentials } from '../support/env'
 import { publicConfig } from '../support/pages'
-import { currentRoute, hashTo, openRoute, settle } from '../support/ui'
+import { closeNotices, currentRoute, hashTo, openRoute, settle } from '../support/ui'
 
 const BAD_GATEWAY = '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center></body></html>'
 /** a notice appears once the read and the client's one GET retry (2 s later) failed */
@@ -168,6 +168,11 @@ test('member_views_read_failed_v0576', async ({ page, context, steps, api, captu
       ? 'this registry lists no more agents than one page (its first page answered has_more false): there is no Load More to press'
       : 'the first page did not say whether more agents exist, and the page shows no Load More')
   } else {
+    // a click that times out says only that: name what Playwright saw (it failed under the load of a whole run, V0691)
+    const pressed = (target: Locator, what: string) => target.click().catch((e) => {
+      const seen = String(e?.message ?? e).match(/^.*(intercepts pointer events|not stable|not enabled|not visible|waiting for get|waiting for loc).*$/gm)
+      throw new Error(`${what}: the click timed out; ${(seen ?? ['no reason in the call log']).slice(-2).join(' | ').replace(/\s+/g, ' ').slice(0, 300)}`)
+    })
     await steps.check('discovery-load-more-read-failed', 'ui:developer', async () => {
       // every page of results Discovery asks for, by its offset (the encircled strip asks the same route: left out)
       const offsets: number[] = []
@@ -182,7 +187,7 @@ test('member_views_read_failed_v0576', async ({ page, context, steps, api, captu
         let failedAt = -1
         const letThrough = await failReads(page, DISCOVER_CALL)
         try {
-          await more.click()
+          await pressed(more, 'Load More')
           await expect.poll(() => offsets.length, { message: 'the press asked for the next page', timeout: 10_000 }).toBeGreaterThan(0)
           failedAt = offsets[offsets.length - 1]
           await noticeOrTimeout(page.locator('[data-testid="disc-more-failed"]'))
@@ -192,9 +197,10 @@ test('member_views_read_failed_v0576', async ({ page, context, steps, api, captu
         }
         // the next press: Try again where the page offers it, the button where it does not
         const asked = offsets.length
+        await closeNotices(page)   // the refused read's notice stays (V0691) and can lie over the button a person presses next
         const retry = page.locator('[data-testid="disc-more-failed"] [data-testid="read-failed-retry"]')
-        if (await retry.isVisible().catch(() => false)) await retry.click()
-        else await more.click()
+        if (await retry.isVisible().catch(() => false)) await pressed(retry, 'Try again')
+        else await pressed(more, 'Load More (no Try again shown)')
         await expect.poll(() => offsets.length, { message: 'the next press asked again', timeout: 10_000 }).toBeGreaterThan(asked)
         const next = offsets[offsets.length - 1]
         expect(next, `the next press asks for the page that failed (offset ${failedAt}); V0575 asked for the one after it`).toBe(failedAt)

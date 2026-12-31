@@ -39,9 +39,6 @@ def test_the_cascade_goes_through_peer_request_never_a_hand_built_client():
     names = {getattr(c.func, "id", None) or getattr(c.func, "attr", None) for c in calls}
     assert "peer_request" in names
     assert "AsyncClient" not in names and "verify=False" not in src and "_needs_dns_bypass" not in src
-    pr = next(c for c in calls if (getattr(c.func, "id", None) or getattr(c.func, "attr", None)) == "peer_request")
-    kw = {k.arg: k.value for k in pr.keywords}
-    assert isinstance(kw.get("internal_secret"), ast.Constant) and kw["internal_secret"].value is False
     assert "X-Federation-Secret" not in src and "FEDERATION_INTERNAL_SECRET" not in src
 
 
@@ -104,18 +101,13 @@ async def test_without_cascade_nothing_is_dialled(lane):
     assert out["cascade_sent"] == 0 and lane.dials == []
 
 
-def test_other_callers_of_the_federation_lane_keep_what_they_send():
-    """peer_request's default is unchanged: only the cascade opts out (internal_secret=False)."""
-    import os
+def test_no_other_caller_of_the_federation_lane_sends_the_internal_secret_either(monkeypatch):
+    """V0691 90-SM: the rule is core/peer_credentials.peer_headers', so the cascade no longer opts out: nobody's call carries it."""
     from agentvault_registry.core.peer_credentials import PeerAddress
     from agentvault_registry.services import exchange_passport as xp
-    os.environ["FEDERATION_INTERNAL_SECRET"] = SECRET
+    monkeypatch.setenv("FEDERATION_INTERNAL_SECRET", SECRET)
+    monkeypatch.setenv("FEDERATION_LICENSE_KEY", "licence-key-1")
     to = PeerAddress("http://peer.test/x", {"name": "peer", "peer_type": "frame"})   # an address carries its peer row (V0687 87-TG)
-    try:
-        cfg, _ = xp._client_config_for(to)
-        assert cfg["headers"].get("X-Federation-Secret") == SECRET
-        cfg, _ = xp._client_config_for(to, internal_secret=False)
-        assert "X-Federation-Secret" not in (cfg.get("headers") or {})
-    finally:
-        os.environ.pop("FEDERATION_INTERNAL_SECRET", None)
-    assert inspect.signature(xp.peer_request).parameters["internal_secret"].default is True
+    cfg, _ = xp._client_config_for(to)
+    assert cfg["headers"] == {"X-Federation-License": "licence-key-1"}
+    assert "internal_secret" not in inspect.signature(xp.peer_request).parameters

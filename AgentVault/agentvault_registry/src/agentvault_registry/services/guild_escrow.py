@@ -23,6 +23,32 @@ GuildEscrowError = _rail.EscrowError
 EscrowError = _rail.EscrowError
 
 
+def stake_leg(kind: str, did: str, no=None) -> str:
+    """A bidder's collateral by name (`stake`), and what gives it back or takes it (`stake_refund`, `stake_release`, `stake_slash`).
+    91-BD: from the bidder's second deposit on an order on, its number stands behind it, so it is never read as the first, already sent."""
+    n = int(no or 1)
+    return f"{kind}:{did[-12:]}" + (f":{n}" if n > 1 else "")
+
+
+def bounty_leg(no: int = 1) -> str:
+    """A post's bounty by name. 91-SI: a bounty that was given back (under `<leg>_back`) is deposited again under the next number, because
+    the ledger answers a repeated key with what it did the first time."""
+    return "hold" if no <= 1 else f"hold:{no}"
+
+
+async def bounties_held(db, order_ids) -> Set[str]:
+    """Of these orders the ones whose bounty lies in the escrow now: deposited and not given back. Raises as moved_under does."""
+    left, held, no = list(order_ids), set(), 1
+    while left and no <= 20:
+        leg = bounty_leg(no)
+        moved = await _rail.moved_under(db, [f"guildref:{o}:{part}" for o in left for part in (leg, f"{leg}_back")])
+        # 91-SI: a return of another amount than the deposit is no return: what is left of it lies in the escrow
+        held |= {o for o in left if f"guildref:{o}:{leg}" in moved
+                 and moved.get(f"guildref:{o}:{leg}_back") != moved[f"guildref:{o}:{leg}"]}
+        left, no = [o for o in left if o not in held and f"guildref:{o}:{leg}_back" in moved], no + 1
+    return held
+
+
 async def escrow_deposit(source_did: str, amount: Decimal, order_id: str, leg: str = "hold", *,
                          returns_stage: bool = False) -> dict:
     """<source> → treasury under ``guildref:{order_id}:{leg}`` (original wire format, unchanged)."""

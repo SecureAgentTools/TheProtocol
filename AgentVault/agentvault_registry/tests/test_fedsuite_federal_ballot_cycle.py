@@ -66,6 +66,11 @@ class _Script:
 
     async def call(self, rig, label, tool, args):
         self.calls.append(("MCP", tool, label, None))
+        # 91-MT: as the two endpoints answer, an administrator's label (/mcp/admin/rpc) carries only the administrator's tools
+        from agentvault_registry.mcp.server import TOOL_DISPATCH
+        from agentvault_registry.mcp.server_admin import ADMIN_TOOL_DISPATCH
+        if f"theprotocol_{tool}" not in (ADMIN_TOOL_DISPATCH if label.endswith("-admin") else TOOL_DISPATCH):
+            return None, f"MCPError: MCP {label}/theprotocol_{tool} -> HTTP 404: Tool not found: 'theprotocol_{tool}'"
         if tool == "federationProposeRaise":
             self.calls.append(("MCPARGS", json.dumps(args, sort_keys=True), label, None))
             return self.raised
@@ -324,8 +329,9 @@ async def test_a_torn_down_target_raises_through_the_tool_and_vetoes_what_passed
     r = await _run()
     assert r.passed, r.failure_detail
     assert not sc.asked("/federation/propose"), "raised through the tool, not the route"
-    assert [(c[1], c[2]) for c in sc.calls if c[0] == "MCPARGS"] == [('{"proposal_id": 77}', "sandbox-B-admin")]
-    assert sc.vetoes == [("sandbox-B-admin", NEW_FID)] * 2
+    # 91-MT: both are a developer's tools, asked on the developer's endpoint of the home under its administrator's login
+    assert [(c[1], c[2]) for c in sc.calls if c[0] == "MCPARGS"] == [('{"proposal_id": 77}', "sandbox-B")]
+    assert sc.vetoes == [("sandbox-B", NEW_FID)] * 2
     assert "a second veto was refused" in r.description and r.last_state["veto"]["first"] == "VETOED"
 
 

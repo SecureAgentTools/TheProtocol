@@ -1,7 +1,7 @@
 /**
  * 84-PS, B11 (the Pocket discovery, 83-PD): after sign-in on a phone two notes ("Agent Activated", "Welcome back") covered the header's Needs
  * you, bell and microphone for about 4.5 s, because the stack is pinned top right on every page. In Pocket's shell the notes go to the
- * bottom, above the tab bar; everywhere else the stack stays where it was. jsdom lays nothing out: the class is proven here by route, the
+ * bottom, above the tab bar; on the desk the stack stands bottom right (91-CO). jsdom lays nothing out: the class is proven here by route, the
  * placement by the rule's source, and what the phone draws by the before/after shots in the hand-in.
  */
 import { describe, it, expect, afterEach } from 'vitest'
@@ -34,10 +34,10 @@ describe('where the notice stack sits', () => {
     expect(stackOf(w).classes()).toContain('nsys-stack--pocket')
   })
 
-  it('on the desktop it stays top right, as it was (the control)', async () => {
+  it('on the desktop it stands bottom right, not in Pocket\'s stack (91-CO; the control)', async () => {
     const w = await mountAt('/mission-control')
     expect(stackOf(w).classes()).not.toContain('nsys-stack--pocket')
-    expect(stackOf(w).classes()).toEqual(expect.arrayContaining(['top-4', 'right-4']))
+    expect(stackOf(w).classes()).toEqual(expect.arrayContaining(['nsys-stack--desk', 'right-4']))
   })
 
   it('with no router at all it mounts, shows a note and is not a Pocket stack', async () => {
@@ -140,10 +140,11 @@ describe('a note over a thread keeps clear of the composer (84-PS follow-up to B
     expect(stackOf(w).attributes('style') ?? '').not.toContain('--nsys-floor')
   })
 
-  it('on the desktop a published floor is ignored (the stack stays top right; the control)', async () => {
+  it('on the desktop it keeps above a published floor too, without becoming the Pocket stack (91-CO)', async () => {
     const w = await mountAt('/mission-control')
     setNoticeFloor(300); await flushPromises()
-    expect(stackOf(w).attributes('style') ?? '').not.toContain('--nsys-floor')
+    expect(stackOf(w).attributes('style')).toContain('--nsys-floor: 300px')
+    expect(stackOf(w).classes()).toContain('nsys-stack--desk')
     expect(stackOf(w).classes()).not.toContain('nsys-stack--pocket')
   })
 })

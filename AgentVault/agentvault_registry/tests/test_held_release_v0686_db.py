@@ -477,10 +477,13 @@ async def test_the_route_that_could_not_deliver_writes_the_note_that_is_read_her
 
     async def converts(**kw):
         return SimpleNamespace(status="completed", credited_amount="8.25", transfer_id="swap-1")
+
+    async def refuses(*a, **kw):          # 91-SR: silence parks nothing any more; an answer that refuses does
+        return {"status": "error", "http_status": 409, "detail": "no such receiver here", "open": False}
     for name, stub in (("_fx_route_enabled", lambda: True), ("_fx_route_local_router_did", lambda: "did:theprotocol:router-here"), ("_fx_route_find_active_peer", peer),
                        ("_fx_route_gateway_for_currency", lambda ccy: {"router_did": "did:theprotocol:router-there", "registry_id": "registry-there", "teg_id": "teg-there"}),
                        ("_partner_gateway_why", lambda registry, row: None), ("_fx_egress_breaker_state", no_failures), ("_fx_egress_breaker_record", no_failures),
-                       ("_fx_route_gd_ledger_refusal", nothing), ("_fx_cross_currency_swap", converts), ("_fx_route_delegate", nothing),
+                       ("_fx_route_gd_ledger_refusal", nothing), ("_fx_cross_currency_swap", converts), ("_fx_route_delegate", refuses),
                        ("_emit_fx_route_event", lambda *a, **kw: None)):
         monkeypatch.setattr(ti, name, stub)
     sent = ti.CrossRegistryTransferRequest(receiver_did=REMOTE, amount=amount, message=names.message)
@@ -900,5 +903,6 @@ async def test_units_on_their_way_are_not_at_stake_in_a_disputed_contract(mk, le
 
 
 def test_every_wait_the_queue_shows_has_its_sentence():
-    assert set(dispute_queue.WAITS) == {(what, held) for what in ("release", "end", "accept") for held in (True, False)}
+    # 91-CH3: a raise of a contract's terms that is under way waits too; the read never names it held
+    assert set(dispute_queue.WAITS) == {(what, held) for what in ("release", "end", "accept") for held in (True, False)} | {("change", False)}
     assert held_release.SHOWN_AFTER_MINUTES > cs.stuck_minutes(), "the registry's own second try comes first"

@@ -43,6 +43,8 @@ from agentvault_registry.security import require_agent_permission, spend_receive
 from ..security import get_current_actor_for_read
 from ..services import contract_settlement as cs
 from ..services import hand_again  # 90-HA: hand in again after a failed test
+from ..services import work_steps  # V0691 91-CH: rounds of changes on a delivery
+from ..services import contract_ways, ruling_parts  # V0691 91-CH2: the ways out of a dispute
 from ..services.contract_views import DELETED_DRAFT
 from ..services import escrow as escrow_rail
 from ..services import reputation_bond as _rb
@@ -347,7 +349,7 @@ async def accept_contract(
     c = await _resolve(db, contract_id)
     if c and c["provider_did"] == current_agent.did:
         cs.refuse_mirrored(c)      # V0686 86-MR
-    if not c or c["status"] not in ("offered", "draft"):
+    if not c or c["status"] != "offered":      # V0691 91-CH: a draft was never sent, so there is nothing to accept (as the v2 accept)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Contract {contract_id} not found or not in PROPOSED status"
@@ -396,13 +398,13 @@ async def _do_accept(db: AsyncSession, c: dict, *, provider_did: str,
     res = await db.execute(text(
         "UPDATE contracts SET status='agreed', provider_did=:p, agreed_at=now(), "
         "counterparty_home_registry=:hr, updated_at=now() "
-        "WHERE id=:c AND status IN ('offered','draft') AND (provider_did IS NULL OR provider_did=:p) AND "
+        "WHERE id=:c AND status='offered' AND (provider_did IS NULL OR provider_did=:p) AND "
         + live_sql("contracts", "client_did", hand="hand_did")),   # 89-LH: as contracts_v2.accept_as
         {"c": cid, "p": provider_did, "hr": via})
     if getattr(res, "rowcount", 0) == 0:
         from .contracts_v2 import why_not_claimed
         missing = "Contract not found or not in PROPOSED status"
-        why = await why_not_claimed(db, cid, provider_did, ("offered", "draft"), missing)
+        why = await why_not_claimed(db, cid, provider_did, ("offered",), missing)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST if why == missing else status.HTTP_409_CONFLICT,
                             detail=why)
     # V0677 77-R1: the related-party answer and its basis on the contract, in the accept's own commit (refuses nothing)
@@ -482,7 +484,7 @@ async def _do_submit(db: AsyncSession, c: dict, pr_url: str, *, actor: str,
     cs.refuse(at.no_delivery())
     new = {"pr_url": pr_url}
     part = (await db.execute(text(
-        "SELECT status, deliverable, delivery_no, again_until, submitted_at FROM contract_milestones "
+        "SELECT status, deliverable, delivery_no, again_until, again_by, submitted_at FROM contract_milestones "
         "WHERE contract_id=:c AND seq=1 FOR UPDATE"), {"c": cid})).mappings().first()
     delivery = 1
     if part is not None and part["status"] == "submitted":
@@ -490,10 +492,12 @@ async def _do_submit(db: AsyncSession, c: dict, pr_url: str, *, actor: str,
         was = part["deliverable"]
         if isinstance(was, str):
             was = json.loads(was)
+        asked = work_steps.asked_open(part["again_by"], part["again_until"])     # V0691 91-CH: a round of changes is open
+        may_repeat = asked and not await hand_again.not_passed(db, "contract_milestone", cid, 1, was)
         try:
             if hand_again.judge(standing_no=standing, standing=was, offered=new, number=number, again_until=part["again_until"],
-                                closed="A delivery waits for the client; another one is taken only while a failed test leaves "
-                                       "the work open.") == "done":
+                                closed="A delivery waits for the client; another one is taken only while a failed test or a round "
+                                       "of changes leaves the work open.", asked=may_repeat) == "done":
                 await db.rollback()
                 return {**await cs.load_contract(db, cid), "repeat": True}
             await hand_again.refuse_an_earlier_one(db, "contract_milestone", cid, 1, new)
@@ -502,14 +506,16 @@ async def _do_submit(db: AsyncSession, c: dict, pr_url: str, *, actor: str,
         await hand_again.keep_earlier(db, "contract_milestone", cid, 1, standing, part["submitted_at"], was)
         delivery = standing + 1
         await db.execute(text(
-            "UPDATE contract_milestones SET deliverable=CAST(:d AS JSONB), submitted_at=now(), delivery_no=:n, again_until=now() "
+            "UPDATE contract_milestones SET deliverable=CAST(:d AS JSONB), submitted_at=now(), delivery_no=:n, again_until=now(), again_by=NULL "
             "WHERE contract_id=:c AND seq=1 AND status='submitted'"), {"c": cid, "n": delivery, "d": json.dumps(new)})
+        if asked:
+            await work_steps.answer(db, work_steps.PART, cid, 1, "handed_in", actor)
     else:
         if number not in (None, 1):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This is the first delivery: it is number 1.")
         res = await db.execute(text(
             "UPDATE contract_milestones SET status='submitted', submitted_at=now(), first_submitted_at=now(), delivery_no=1, "
-            "again_until=NULL, deliverable=CAST(:d AS JSONB) WHERE contract_id=:c AND seq=1 AND status='pending'"),
+            "again_until=NULL, again_by=NULL, deliverable=CAST(:d AS JSONB) WHERE contract_id=:c AND seq=1 AND status='pending'"),
             {"c": cid, "d": json.dumps(new)})
         if getattr(res, "rowcount", 0) == 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
@@ -526,9 +532,9 @@ async def _do_submit(db: AsyncSession, c: dict, pr_url: str, *, actor: str,
     await _recompute.on_delivery(db, "contract_milestone", cid, 1)
     await db.commit()
     out = await cs.load_contract(db, cid)
-    stands = (await db.execute(text("SELECT again_until, delivery_no FROM contract_milestones WHERE contract_id=:c AND seq=1"),
+    stands = (await db.execute(text("SELECT again_until, again_by, delivery_no FROM contract_milestones WHERE contract_id=:c AND seq=1"),
                                {"c": cid})).mappings().first()
-    open_again = hand_again.offer(stands["again_until"], stands["delivery_no"]) if stands else None
+    open_again = hand_again.offer(stands["again_until"], stands["delivery_no"], stands["again_by"]) if stands else None
     cs.emit("ContractMilestoneSubmitted", cid, {"seq": 1, "by": actor, **again})
     if not (again and open_again):     # 90-HA: a new delivery that failed at once is not told to the client
         cs.webhook("contract.milestone_submitted", out, {"seq": 1, **again})
@@ -634,6 +640,9 @@ async def mark_contract_failed(
             status_code=403,
             detail="Only contract parties (client or upgrader) can mark a contract FAILED")
     cs.refuse_mirrored(c)
+    # V0691 91-CH2: the provider's way out of a dispute closes its record, as giving the work back does: the record's row first
+    is_provider = current_agent.did == c.get("provider_did")
+    records = await contract_ways.lock_records(db, c) if is_provider else []
     at = await cs.lock_contract(db, c["id"])      # V0686 86-DS: read anew under the lock, and claimed below in the same transaction
     c = at.row
     if c["status"] not in ("agreed", "in_progress", "disputed"):
@@ -655,7 +664,12 @@ async def mark_contract_failed(
     # unreleased escrow, that milestone's amount included, while the client kept the delivery); and NOBODY cancels
     # while a milestone is `releasing` (a release under way, or a cross-registry stage held for admin with its funds
     # already with the client: refunding it again pays twice). V0686 86-DS: nor while the client's units are still taken.
+    disputed = c["status"] == "disputed"
+    if disputed:
+        contract_ways.refuse_ruled(records, await ruling_parts.disputed_since(db, c["id"]))
     cs.refuse(at.no_exit())
+    if current_agent.did == c["client_did"]:
+        await work_steps.refuse_while_asked_on_contract(db, c["id"])     # V0691 91-CH
     submitted = (await db.execute(text(
         "SELECT COUNT(*) FROM contract_milestones WHERE contract_id=:c AND status='submitted'"),
         {"c": c["id"]})).scalar() or 0
@@ -667,8 +681,11 @@ async def mark_contract_failed(
         "WHERE id=:c AND status IN ('agreed','in_progress','disputed')"), {"c": c["id"]})
     if getattr(res, "rowcount", 0) == 0:
         raise HTTPException(status_code=400, detail="Failed to mark contract FAILED")
-    await cs.claim_end(db, c["id"], "cancelling", current_agent.did, {"legacy": "mark-failed", "reason": (body.reason or "")[:300]})
+    closed = await contract_ways.close_records(db, records, kind="given_back", by="worker", cid=c["id"]) if disputed else []
+    await cs.claim_end(db, c["id"], "cancelling", current_agent.did,
+                       {"legacy": "mark-failed", "reason": (body.reason or "")[:300], **({"given_back": True} if is_provider else {})})
     await db.commit()
+    await contract_ways.told(closed)
     try:
         refunded = await cs.refund_remainder(db, c, actor=current_agent.did)
     except escrow_rail.EscrowError as e:
@@ -895,6 +912,9 @@ async def create_malpractice_dispute(
     if not defendant_did:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="Cannot file dispute: contract has no opposing party assigned")
+    if current_agent.did == c["client_did"]:
+        await cs.lock_contract(db, c["id"])
+        await work_steps.refuse_while_asked_on_contract(db, c["id"])     # V0691 91-CH: before a record is filed
     try:
         from ..crud import crud_disputes
         dispute = await crud_disputes.create_dispute(
@@ -906,10 +926,15 @@ async def create_malpractice_dispute(
             "UPDATE contracts SET status='disputed', dispute_id=:d, updated_at=now() "
             f"WHERE id=:c AND status IN ('agreed','in_progress') AND NOT {cs.SETTING_ASIDE}"),
             {"c": c["id"], "d": str(dispute.id)})
+        closed = []
         if getattr(claimed, "rowcount", 0) > 0:
+            await work_steps.end_for_dispute(db, work_steps.PART, c["id"], current_agent.did)     # V0691 91-CH
             await cs.audit(db, c["id"], await cs.next_seq(db, c["id"]), "disputed",
                            current_agent.did, {"via": "malpractice", "ddr_dispute": dispute.id})
+        elif c["status"] == "disputed":     # V0691 91-CH2: a further complaint; if the contract left its dispute meanwhile, it closes
+            closed = await contract_ways.attach_record(db, "contract", c["id"], dispute.id)
         await db.commit()
+        await contract_ways.told(closed)
         # V0687 87-DR: the complainant's words are the record's first evidence (as a poster's are,
         # routers/guild._file_ddr_dispute): whoever may read the dispute reads them there, and the event, which is
         # public, carries none of them. The dispute stands without them: a write that fails expires this session's rows,

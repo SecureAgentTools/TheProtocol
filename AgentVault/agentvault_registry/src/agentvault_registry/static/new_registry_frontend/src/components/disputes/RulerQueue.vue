@@ -74,6 +74,7 @@ function kindWord(it: QueueItem): string {
   if (it.kind === 'contract') return t('disputesView.v2.kindContract', 'Contract, no record')
   if (it.treaty_act === 'contracts') return t('disputesView.v2.kindTreatyContract', 'Contract work, other network')
   if (it.treaty_act) return t('disputesView.v2.kindTreaty', 'Guild work, other network')
+  if (it.kind === 'held' && /:change\d+$/.test(String(it.id))) return t('disputesView.v2.kindChange', 'Change of terms')
   if (it.kind === 'held') return it.guild_order_id ? t('disputesView.v2.kindHeldOrder', 'Guild payout') : t('disputesView.v2.kindHeld', 'Contract payout')
   return t('disputesView.v2.kindDispute', 'Dispute')
 }

@@ -35,6 +35,12 @@
         <ul class="dsp-rule__list" data-testid="ruling-money">
           <li v-for="(line, i) in moneyLines" :key="'m' + i">{{ line }}</li>
         </ul>
+        <!-- 91-CP: what the ruling does to each part of a contract, and the ruler's two answers about it -->
+        <RulingParts v-if="partsMoney" :money="partsMoney" v-model:goes-on="goesOn" v-model:until="until" />
+        <!-- V0691 91-PD: a dispute that names no payment shows the payments between the two, which it leaves alone -->
+        <ul v-if="betweenLines.length" class="dsp-rule__list" data-testid="ruling-payments">
+          <li v-for="(line, i) in betweenLines" :key="'p' + i">{{ line }}</li>
+        </ul>
         <ul class="dsp-rule__list" data-testid="ruling-reputation">
           <li v-if="!preview.reputation.length">{{ t('disputesView.v2.noReputation', 'No reputation changes.') }}</li>
           <li v-for="r in preview.reputation" :key="r.did" :title="r.did">
@@ -57,13 +63,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from '@/composables/useI18n'
+import { useCollectWords } from '@/composables/useCollectWords'
 import { appLocale } from '@/services/appLocale'
 import { disputesApi, type Dispute, type RulingPreview, type RulingValue } from '@/services/api/disputes'
 import { useDisputesStore } from '@/stores/disputes'
+import RulingParts from './RulingParts.vue'
+import { endOfDay } from '@/services/work/ways'
 
 const props = defineProps<{ dispute: Dispute }>()
 const emit = defineEmits<{ (e: 'done', result: any): void; (e: 'cancel'): void }>()
 const { t, tp } = useI18n()
+const { state: collectState } = useCollectWords()
 
 const ruling = ref<RulingValue | ''>('')
 const note = ref('')
@@ -84,7 +94,12 @@ const options = computed(() => [
   { value: 'DISMISSED' as RulingValue, label: t('disputesView.v2.dismiss', 'Dismiss the complaint') },
 ])
 const share = computed<number | null>(() => (isGuild.value && splitOn.value ? workerPct.value / 100 : null))
-const canConfirm = computed(() => !!ruling.value && note.value.trim().length > 0 && state.value === 'ready' && !busy.value)
+const goesOn = ref(true)
+const until = ref('')
+const ruled = computed<{ goes_on?: boolean; until?: string }>(() => ({ ...(goesOn.value ? {} : { goes_on: false }), ...(until.value ? { until: endOfDay(until.value) } : {}) }))
+const canConfirm = computed(() => !!ruling.value && note.value.trim().length > 0 && state.value === 'ready' && !busy.value
+  && !(partsMoney.value?.needs_until && !until.value))
+const partsMoney = computed<any>(() => ((preview.value?.money as any)?.parts ? preview.value!.money : null))
 
 function who(side: 'complainant' | 'defendant'): string {
   const d: any = props.dispute
@@ -125,6 +140,14 @@ const moneyLines = computed<string[]>(() => {
       { home: m.provider_home }))
     return lines
   }
+  if (m.kind === 'a2a_payment') {
+    if (!m.moves) return [m.why || t('disputesView.v2.noMoney', 'This ruling moves no money.')]
+    const values = { amount: `${amt(m.amount)} ${m.currency || ''}`.trim(), name: m.to_name || shortDid(m.to_did) }
+    const line = m.refused === false
+      ? tp('collect.ruling.paysUnpaid', 'This ruling pays the unpaid payment of {amount} to {name}.', values)
+      : tp('collect.ruling.paysRefused', 'This ruling pays the refused payment of {amount} to {name}.', values)
+    return m.why ? [line, m.why] : [line]
+  }
   if (m.kind === 'wallet_compensation') {
     if (!m.moves) return [m.why || t('disputesView.v2.noMoney', 'This ruling moves no money.')]
     return [tp('disputesView.v2.wallet', '{amount} moves from the defendant\'s wallet to the complainant (the amount claimed when it was filed).', { amount: amt(m.amount) })]
@@ -132,6 +155,12 @@ const moneyLines = computed<string[]>(() => {
   return [m.why || t('disputesView.v2.noMoney', 'This ruling moves no money.')]
 })
 function isGuildHandedIn(m: any): boolean { return m.handed_in !== false }
+
+const betweenLines = computed<string[]>(() => ((preview.value as any)?.payments_between || []).map((p: any) =>
+  tp('collect.ruling.untouched', '{amount} from {from} to {to}, {state}, {date}. This ruling does not touch it.', {
+    amount: `${amt(p.amount)} ${p.currency || ''}`.trim(), from: p.from_name || shortDid(p.from_did), to: p.to_name || shortDid(p.to_did),
+    state: collectState(p.state), date: p.date ? new Date(p.date).toLocaleDateString(appLocale(), { dateStyle: 'medium' }) : '—',
+  })))
 
 const enforcementLine = computed(() => {
   const e: any = preview.value?.enforcement
@@ -150,7 +179,8 @@ async function loadPreview() {
   const mine = ++seq
   state.value = 'loading'
   try {
-    const p = await disputesApi.previewRuling(String(props.dispute.id), ruling.value as RulingValue, share.value)
+    const p = await disputesApi.previewRuling(String(props.dispute.id), ruling.value as RulingValue, share.value,
+      ...(Object.keys(ruled.value).length ? [ruled.value] : []))
     if (mine !== seq) return
     preview.value = p
     state.value = 'ready'
@@ -161,13 +191,15 @@ async function loadPreview() {
     state.value = 'failed'
   }
 }
-watch([ruling, share], () => { void loadPreview() })
+watch(ruling, () => { goesOn.value = true; until.value = '' })
+watch([ruling, share, goesOn, until], () => { void loadPreview() })
 
 async function confirm() {
   if (!canConfirm.value) return
   busy.value = true
   try {
-    const result = await useDisputesStore().updateRuling(String(props.dispute.id), ruling.value as RulingValue, note.value.trim(), share.value)
+    const result = await useDisputesStore().updateRuling(String(props.dispute.id), ruling.value as RulingValue, note.value.trim(), share.value,
+      ...(Object.keys(ruled.value).length ? [ruled.value] : []))
     emit('done', result)
   } catch {
     /* the store said why */

@@ -129,6 +129,17 @@ export function stateWord(state: TestState, t: T): string {
   } as Record<TestState, string>)[state]
 }
 
+/** 90-GD: a verdict's reason in words. The registry's schema check names the place by a JSON pointer (services/acceptance_recompute):
+ *  a person reads the field's name; every other reason is shown as it was written. */
+export function reasonWords(reason: string, t: T, tp: TP): string {
+  const m = /^the delivery does not satisfy the agreed schema at (#\S*)$/.exec(reason.trim())
+  if (!m) return reason
+  const parts = m[1].split('/').slice(1).map((p) => p.replace(/~1/g, '/').replace(/~0/g, '~'))
+  const fields = parts.filter((_p, i) => parts[i - 1] === 'properties')
+  return fields.length ? tp('agreedTest.schemaField', 'The delivery does not fit the agreed schema (field "{field}").', { field: fields.join('.') })
+    : t('agreedTest.schemaMiss', 'The delivery does not fit the agreed schema.')
+}
+
 /** What the state means for whoever reads the order, one sentence. */
 export function stateSentence(s: TestSummary, t: T, tp: TP): string {
   if (s.state === 'agreed') {

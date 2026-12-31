@@ -124,7 +124,8 @@ def _creds(token):
 def test_the_census_sees_the_agent_routes(world):
     bare_checked = [r for r in world.routes if r[2]]
     assert len(bare_checked) >= 27, f"only {len(bare_checked)} routes answer through core/security's agent check"
-    assert len(world.routes) >= 40, f"only {len(world.routes)} agent routes found: the census read is broken"
+    # V0691 90-SM took out the read of a transfer that answered from memory, so there is one route less than 40
+    assert len(world.routes) >= 39, f"only {len(world.routes)} agent routes found: the census read is broken"
 
 
 def test_a_bare_id_is_no_identity_on_any_agent_route(world):

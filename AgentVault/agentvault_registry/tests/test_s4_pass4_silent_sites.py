@@ -11,7 +11,10 @@ if not SRC.is_dir():
 def test_guild_stake_refund_and_emit_are_not_silent():
     s = (SRC / "routers/guild.py").read_text()
     assert "except Exception: pass  # noqa: BLE001" not in s, "the bid-race stake refund still fails silently"
-    assert s.count('_count_silent("stake_refund_failed")') == 1
+    # 91-SI: a bid gives nothing back itself; the job returns what no bid counts, and says when it cannot yet
+    assert "stake_refund_failed" not in s
+    job = (SRC / "background_tasks/open_transfer_sweeper.py").read_text()
+    assert 'logger.warning("[91-SI] the deposit %s is not back yet' in job
     assert 'logger.debug("[GUILD] emit %s skipped"' not in s and '_count_silent(f"emit_failed:{event_type}")' in s
     assert "guild_silent_failure_total" in s
 

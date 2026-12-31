@@ -20,7 +20,8 @@ const read = (p: string) => readFileSync(path.resolve(__dirname, p), 'utf-8')
 const tpl = (src: string) => src.slice(src.indexOf('<template>'), src.lastIndexOf('</template>'))
 
 describe("the approvals panels name a member's ask", () => {
-  it.each([['../../views/pocket/PocketChatApprovals.vue', 'pca', 1], ['../../views/pocket/OurChatApprovals.vue', 'oca', 2]])(
+  // (the chat's panel names the asker in three places: the request's compact card, its list row, and a waiting plan: 91-IN)
+  it.each([['../../views/pocket/PocketChatApprovals.vue', 'pca', 1], ['../../views/pocket/OurChatApprovals.vue', 'oca', 3]])(
     '%s', (file, cls, n) => {
       const src = read(file as string)
       const t = tpl(src)

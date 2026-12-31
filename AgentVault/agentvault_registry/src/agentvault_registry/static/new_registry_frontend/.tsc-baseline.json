@@ -1,5 +1,5 @@
 {
-  "total": 308,
+  "total": 307,
   "perFile": {
     "src/components/AgentDetailModal.vue": 2,
     "src/components/GalacticMapCanvas.vue": 7,
@@ -37,7 +37,7 @@
     "src/views/BundlesView.vue": 5,
     "src/views/CommunityView.vue": 1,
     "src/views/Discovery.vue": 2,
-    "src/views/Federation.vue": 79,
+    "src/views/Federation.vue": 78,
     "src/views/FoundersWall.vue": 2,
     "src/views/FrameManagement.vue": 4,
     "src/views/GalacticCommand.vue": 1,

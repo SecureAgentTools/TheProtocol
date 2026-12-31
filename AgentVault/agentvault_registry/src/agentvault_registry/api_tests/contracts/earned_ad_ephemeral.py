@@ -10,7 +10,7 @@ the target's own registry (the console starts a run through the target's /admin/
 anywhere else reads it unset: the safe answer.
 
   licences   a federation licence of the run's own, for a licensee that cannot exist (operator_name
-             mcp-earn-licence-<tag>, operator_did did:theprotocol:mcp-earn-licence-<tag>), through every state its tools
+             mcp-fixture-licence-<tag>, operator_did did:theprotocol:mcp-fixture-licence-<tag>), through every state its tools
              change, each read back by getFederationLicenseDetail:
                generateFederationLicense   active (the key is in the answer once: a row's excerpt redacts any key's
                                            value, result_excerpt, and the lifecycle reads nothing of it)
@@ -25,7 +25,7 @@ anywhere else reads it unset: the safe answer.
              standing frame.
 
   peers      (V0650, tester batch 1 item 1b, Guild order gwo_2015b757c94ce69138500df6) a peer registry row of the run's
-             own, for a network that cannot exist (registry_name mcp-earn-peer-<tag>, its URL on the reserved .invalid
+             own, for a network that cannot exist (registry_name mcp-fixture-partner-<tag>, its URL on the reserved .invalid
              TLD), with a policy built from the target's own locked and bounded parameters
              (core/base_network_params.py) and checked first by validateFederationPolicy (a dry run, no row). Each step
              is read back by getAdmissionStatus (the admission id is the compliance record) and, from quarantine on,
@@ -196,7 +196,7 @@ async def lifecycle_earn_ephemeral_licences(rpc: Any, parse: Any, bag: Any, outc
     deleted = False
     try:
         ok, made = await effect(bag, parse, GENERATE, {
-            "operator_name": f"mcp-earn-licence-{tag}", "operator_did": f"did:theprotocol:mcp-earn-licence-{tag}",
+            "operator_name": f"mcp-fixture-licence-{tag}", "operator_did": f"did:theprotocol:mcp-fixture-licence-{tag}",
             "licensee_type": "operator", "federation_tier": "standard", "max_agents": 1, "max_events_per_minute": 1,
         }, outcomes, check=_status("active"))
         lid = str(made.get("license_id") or made.get("id") or "") if ok and isinstance(made, dict) else ""
@@ -377,7 +377,7 @@ async def lifecycle_earn_ephemeral_peers(rpc: Any, parse: Any, bag: Any, outcome
                                               f"(validateFederationPolicy HTTP {code_v}"
                                               + (f", violations {found[:5]}" if found else "") + ")")
         return
-    name = f"mcp-earn-peer-{int(time.time())}-{secrets.token_hex(3)}"
+    name = f"mcp-fixture-partner-{int(time.time())}-{secrets.token_hex(3)}"
     pid: Optional[str] = None
     closed = False
     try:
@@ -513,8 +513,8 @@ def _drained(row: Optional[Dict[str, Any]]) -> bool:
 
 
 def _failed_unnamed(row: Optional[Dict[str, Any]]) -> bool:
-    """Whether a payout row carries the TEG's unnamed refusal. An account emptied between the TEG's first look and its look under the row lock is answered with
-    these words, and so is any other failure of the move: the words alone never say "drained"."""
+    """Whether a payout row carries the TEG's unnamed refusal: a failure of the move that is not the balance (from V0691 an account emptied under the row
+    lock is answered as drained; a ledger before that says these words for it too): the words alone never say "drained"."""
     return bool(row) and not row.get("healthy") and "fee_collector distribute failed" in str(row.get("fail_reason") or "").lower()
 
 
@@ -534,13 +534,13 @@ async def _pay_a_fee(rpc: Any, parse: Any, bag: Any, t: Any, dev: Dict[str, Any]
     ok, ans, code = await _admin(bag, parse, FUND, {"method": "POST", "endpoint": "/api/v1/teg/treasury/fund-agent",
                                                     "body": {"target_agent_did": ag["did"],
                                                              "amount": str(FEE_TRANSFER + 1), "reason": "admin_grant",
-                                                             "reference_id": f"mcp-earn-feefund-{tag}"}})
+                                                             "reference_id": f"mcp-fixture-feefund-{tag}"}})
     st = ans.get("status_code") if isinstance(ans, dict) else None
     if not ok or (isinstance(st, int) and st >= 400):
         return f"funding the transfer that pays the fee answered HTTP {st or code}"
     ok, body, code = await rpc("theprotocol_transferUnits",
                                {"agent_jwt": ag["agent_jwt"], "recipient_did": ag2["did"], "amount": str(FEE_TRANSFER),
-                                "message": "MCP tester: a fee of the run's own", "idempotency_key": f"mcp-earn-fee-{tag}"},
+                                "message": "MCP tester: a fee of the run's own", "idempotency_key": f"mcp-fixture-fee-{tag}"},
                                jwt=ag["owner_jwt"], timeout=60)
     if not ok:
         return f"the transfer that pays the fee answered HTTP {code}"
@@ -571,13 +571,13 @@ async def lifecycle_earn_ephemeral_value(rpc: Any, parse: Any, bag: Any, outcome
         # the setup: 1 unit from the treasury, so the return below never depends on a genesis grant
         await _admin(bag, parse, FUND, {"method": "POST", "endpoint": "/api/v1/teg/treasury/fund-agent",
                                         "body": {"target_agent_did": did, "amount": "1", "reason": "admin_grant",
-                                                 "reference_id": f"mcp-earn-fund-{tag}"}})
+                                                 "reference_id": f"mcp-fixture-fund-{tag}"}})
         before = await _settled(rpc, parse, bag, did, owner)
         if before[0] is None or before[0] < ONE:
             effect_unmeasured(outcomes, RECEIVE, f"the run's agent holds {before[0]}, under the 1 unit the step returns")
         else:
             ok, _ = await effect(bag, parse, RECEIVE, {"source_agent_did": did, "amount": "1", "reason": VALUE_REASON,
-                                                       "reference_id": f"mcp-earn-receive-{tag}"},
+                                                       "reference_id": f"mcp-fixture-receive-{tag}"},
                                  outcomes, expect_events=["TreasurySlashReceived"])
             if ok:
                 await _moved(rpc, parse, bag, outcomes, RECEIVE, did, owner, before, -ONE)
@@ -616,7 +616,7 @@ async def lifecycle_earn_ephemeral_value(rpc: Any, parse: Any, bag: Any, outcome
                 break
             ok, _ = await effect(bag, parse, DISTRIBUTE, {"target_agent_did": rdid, "amount": str(FEE_UNIT),
                                                           "reason": "manual_payout",
-                                                          "reference_id": f"mcp-earn-payout-{tag}{n}"}, outcomes)
+                                                          "reference_id": f"mcp-fixture-payout-{tag}{n}"}, outcomes)
             if ok:
                 ended = "paid"
                 break

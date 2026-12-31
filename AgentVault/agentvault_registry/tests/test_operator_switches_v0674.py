@@ -53,6 +53,8 @@ PRODUCTION_SET = {   # what the V0673 production roll's helpers apply (sync_env,
     "REGULATORY_CERTIFICATES_MODE": "shadow", "PHYSICAL_PROFILES_MODE": "on", "COMPUTE_WORKLOADS_MODE": "on", "MACHINE_PROXY_MODE": "on",
     # 89-TX: an operator takes no projection snapshot (the packages wrote it on until then)
     "ENABLE_PROJECTION_SNAPSHOTS": "false",
+    # V0691 91-GL: limit tests on as at the networks (nothing rises without an owner's higher numbers); V0691's roll writes it
+    "LIMIT_TESTS_MODE": "on",
 }
 
 

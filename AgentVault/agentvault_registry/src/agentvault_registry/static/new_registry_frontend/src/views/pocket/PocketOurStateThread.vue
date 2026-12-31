@@ -2,7 +2,7 @@
   <!-- §OURSTATE-1 — one thread. The composer is a command line (fill, never
        fire); every economic act is a typed card over an EXISTING rail; every
        name renders the WHOLE identity (the mandate). -->
-  <div ref="rootEl" class="ost" :class="{ 'ost--desk': surface === 'desk', 'ost--narrow': narrowPane(paneWidth), 'ost--kb': kbLift > 0 }"
+  <div ref="rootEl" class="ost" :class="{ 'ost--desk': surface === 'desk', 'ost--narrow': narrowPane(paneWidth), 'ost--kb': kbLift > 0, 'ost--finger': fingerFirst }"
        :style="kbLift > 0 ? { '--ost-kb': `${kbLift}px` } : undefined" :data-kb-lift="kbLift" data-testid="ost-root">
     <header class="ost-head">
       <!-- V0653 (al): beside the list (two panes) the arrow folds and opens the list and never leaves the thread; on a
@@ -108,6 +108,13 @@
          cannot read this, we say that they can and show how long it stays. -->
     <!-- V0669 T11 (findings 6 and 7): on a phone the hosting line and the banners fold into ONE line that opens; a wide pane renders them as before -->
     <ChatChromeFold :folded="chromeFolded(paneWidth)" :label="t('ourstate.thread.chromeFold', 'Hosting and privacy')">
+    <!-- a phone: the status board's entry stands at the far end of this line -->
+    <template v-if="boardEntry && chromeFolded(paneWidth)" #beside>
+      <ChatBoard entry="sheet" :board="room?.board || null" :token="token" :conversation-id="convId" :org-id="String(room?.org_id || '')"
+                 @update="onBoardUpdate" />
+    </template>
+    <!-- a desk: the entry ends the hosting line itself (the board takes no row of its own at any width) -->
+    <div class="ost-hostrow" :class="{ 'ost-hostrow--entry': boardEntry && !chromeFolded(paneWidth), 'ost-hostrow--tight': boardEntry && paneWidth < 700 }">
     <div class="ost-hosting" data-testid="ost-hosting" data-tour="ourchat-hosting">
       <Icon name="mdi:server" />
       <!-- §TWOAGENT V0441: a thread with another registry is held by its host AND copied to every other registry in
@@ -120,6 +127,9 @@
                   { reg: hosting?.registry || t('pocket.send.thisRegistry', 'this registry') }) }}</span>
       <span v-if="retentionLabel" class="ost-hosting-timer" data-testid="ost-hosting-timer">
         · {{ retentionLabel }}</span>
+    </div>
+    <ChatBoard v-if="boardEntry && !chromeFolded(paneWidth)" entry="pop" :board="room?.board || null" :token="token" :conversation-id="convId"
+               :org-id="String(room?.org_id || '')" @update="onBoardUpdate" />
     </div>
 
     <!-- §OCOPTIN — the visibility law's second half: while the org has opted
@@ -295,12 +305,9 @@
     <OurChatApprovals v-if="hasOrgRails(kind, room)" ref="approvalsPanel" compact :narrow="narrowPane(paneWidth)"
                       :in-pocket="inPocket"
                       :conversation-id="convId" :token="token" :focus-id="focusApprovalId"
-                      @count="approvalsCount = $event" @late="onApprovalsLate" />
-    <!-- V0652 (ac): the room's status board, pinned beside the approvals (in the side panel when it shows) -->
-    <ChatBoard v-if="hasOrgRails(kind, room) && room && !sideOn && (room.board?.text || room.board?.can_edit)" strip
-               :board="room.board || null" :token="token" :conversation-id="convId" :org-id="String(room.org_id || '')"
-               :viewer-key="myKey || 'me'" @update="onBoardUpdate" />
-
+                      @count="approvalsCount = $event" @late="onApprovalsLate" @plans="onWaitingPlans" @nobody="onNobodyDecides" />
+    <!-- 91-IN: this strip holds the room's own requests; what waits anywhere is one list -->
+    <WaitingPointer v-if="hasOrgRails(kind, room)" class="ost-waiting" :in-pocket="inPocket" />
     <div v-if="linkMissing" class="ost-search-note ost-link-missing" role="status" data-testid="ost-link-missing" @click="linkMissing = false">
       {{ t('ourstate.thread.linkMissing', 'That message is no longer in this conversation.') }}</div>
     <div ref="scrollEl" class="ost-scroll" data-testid="ost-messages" role="region" tabindex="0" :aria-label="t('ourstate.thread.messagesAria', 'Messages')"
@@ -345,7 +352,8 @@
         <div class="ost-msg" :data-seq="m.seq" :class="{ mine: onMySide(m), 'my-agent': isOwnAgentLine(m), sys: m.kind === 'system', 'search-found': foundSeq === m.seq,
                                        'for-me': forMe(m), 'mentioned-you': mentionedYou(m), ask: isAsk(m), 'in-thread': inThread.has(m.id), 'under-card': underCard(m),
                                        'live-row': m.kind === 'card' && isLiveCard(m.card) }"
-             :data-testid="`ost-msg-${m.seq}`">
+             :data-testid="`ost-msg-${m.seq}`" @pointerdown="press.start($event, String(m.id || ''))" @pointermove="press.move($event)"
+             @pointerup="press.end()" @pointercancel="press.end()">
           <!-- V0663 (order 418): the line that names you, marked (by name only: an @all line keeps the room's tint) -->
           <span v-if="mentionedYou(m)" class="ost-at-tag" :data-testid="`ost-at-tag-${m.seq}`">
             <Icon name="mdi:bell" aria-hidden="true" /> {{ t('ourstate.mentions.tag', 'Mentions you') }}</span>
@@ -380,13 +388,18 @@
                         :live-settlement="liveSettle[m.card?.refs?.token_id] || null"
                         :live-approval="liveApproval[m.card?.data?.approval_id] || null"
                         :live-plan="livePlans[m.card?.data?.approval_id] || null"
-                        :mine="onMySide(m)" @pay="openPayDoor" @open-agent="openAgentDetail"
+                        :plan-waits="waitingPlans.has(m.card?.data?.approval_id)" :plan-decider="planDecider"
+                        :nobody-decides="nobodyDecides.has(m.card?.data?.approval_id)"
+                        @plan-go-on="approvalsPanel?.goOn($event)"
+                        @plan-change="(id, change, decision, shown) => approvalsPanel?.decideChange(id, change, decision, shown)"
+                        :mine="onMySide(m)" @pay="p => openPayDoor(p, m)" @open-agent="openAgentDetail"
                         @open-work="openWorkDoor" @applet-door="openAppletDoor"
                         @open-trade="openTradeDoor"
                         @use-terms="p => openEngageConfirm(p)"
                         @counter-terms="p => openPropose(p, String(m.id || ''))"
                         @open-contract="p => openWorkDoor({ kind: 'contract.offer', ref: p.contractId })"
-                        @accept-offer="acceptDealOffer"
+                        @accept-offer="p => askAcceptOffer(p, m)" @accept-yes="acceptDealOffer" @accept-back="offerAsk = null"
+                        :offer-ask="offerAsk && offerAsk.messageId === m.id ? offerAsk : null"
                         @ask-back="askBack"
                         :rev="Number(m.card_rev) || 0" :updated-at="m.card_updated_at || null"
                         :my-agents="liveMine" :copy="isMirror" :host-name="hostReg" :answers="isLiveCard(m.card) ? bars[m.id] ?? null : null"
@@ -422,11 +435,27 @@
               {{ noticeOf(m)!.kind === 'order' ? t('ourstate.notices.openOrder', 'Open the order') : t('ourstate.notices.openContract', 'Open the contract') }}
             </RouterLink>
           </template>
+          <!-- 91-CO: files sent with no words are one message: the others of the send stand under the first, as a list -->
+          <div v-if="m.kind === 'card' && !m.deleted && picturesOf(m.id).length" class="ost-pics ost-pics-more" :data-testid="`ost-pics-${m.seq}`">
+            <template v-for="c in picturesOf(m.id)" :key="c.id">
+              <ChatPicture v-if="isPictureMime(c.card?.data?.mime)" :attachment-id="String(c.card.data.attachment_id)" :name="String(c.card.data.name || '')"
+                           :mime="String(c.card.data.mime)" :bytes="Number(c.card.data.bytes) || 0" :auto="myState !== 'pending'" />
+              <OurStateCard v-else :card="c.card" :defang="myState === 'pending'" :mine="onMySide(c)" />
+            </template>
+          </div>
           <!-- V0652 (x): a time on every message: the local time today, the date before it, the full time on hover/tap -->
+          <!-- 91-CO: under a finger the time shares its row with the "..." button, so a thread shows more lines -->
+          <span v-if="fingerFirst && m.created_at && m.kind !== 'system'" class="ost-break" aria-hidden="true" />
           <time v-if="m.created_at && m.kind !== 'system'" class="ost-time" :datetime="shownAt(m)"
                 :title="timeTitle(shownAt(m), appLocale())" :data-testid="`ost-time-${m.seq}`"
                 @click="toggleFullTime(m.id)">{{ fullTimeId === m.id ? timeTitle(shownAt(m), appLocale())
                   : timeLabel(shownAt(m), Date.now(), appLocale()) }}</time>
+          <!-- 91-CO: under a finger one button opens the line's actions as rows (a long press does too); a mouse keeps the row -->
+          <button v-if="fingerFirst && m.id && actionsFor(m).length" type="button" class="ost-more" :data-testid="`ost-more-${m.seq}`"
+                  :aria-label="t('ourstate.thread.lineActions', 'Actions for this message')" aria-haspopup="dialog" @click="sheetFor = String(m.id)">
+            <Icon name="mdi:dots-horizontal" /></button>
+          <span v-if="fingerFirst && linkState && linkState.id === String(m.id)" class="ost-link-said" role="status">
+            {{ linkState.ok ? t('ourstate.thread.linkCopied', 'Link copied') : t('ourstate.thread.linkFailed', 'The link could not be copied') }}</span>
           <!-- V0682 82-DP: a line of your own this registry has not delivered to every registry the thread is copied to yet -->
           <span v-if="waitingOn(m) && onMySide(m) && !m.deleted && m.kind !== 'system'" class="ost-waiting" role="status"
                 :data-testid="`ost-waiting-${m.seq}`"
@@ -453,38 +482,45 @@
               ? t('ourstate.thread.byYourAssistant', 'written by your assistant')
               : t('ourstate.thread.byAssistant', 'written by the assistant') }}</span>
           <!-- V0652 (ac): answer this message; the reply folds under it -->
-          <button v-if="canReplyTo(m)" type="button" class="ost-reply-btn" :data-testid="`ost-reply-${m.seq}`"
+          <button v-if="canReplyTo(m)" type="button" class="ost-reply-btn ost-row-act" :data-testid="`ost-reply-${m.seq}`"
                   :aria-label="t('ourstate.thread.replyTo', 'Reply to this message')" @click="startReply(m)">
             {{ t('ourstate.thread.reply', 'Reply') }}</button>
           <!-- V0662: Quote copies a few lines into what you are writing as a markdown quote (Reply folds under the line; this carries it) -->
-          <button v-if="canReplyTo(m) && m.kind === 'text' && !isMeAction(m)" type="button" class="ost-reply-btn ost-quote-btn" :data-testid="`ost-quote-${m.seq}`"
+          <button v-if="canReplyTo(m) && m.kind === 'text' && !isMeAction(m)" type="button" class="ost-reply-btn ost-row-act ost-quote-btn" :data-testid="`ost-quote-${m.seq}`"
                   @click="quoteInto(m)">{{ t('ourstate.thread.quote', 'Quote') }}</button>
           <!-- V0662: a link to this message: the thread's own address and the message id (the words stay in the thread) -->
-          <button v-if="m.id && !m.deleted && m.kind !== 'system'" type="button" class="ost-reply-btn ost-link-btn" :data-testid="`ost-link-${m.seq}`"
+          <button v-if="m.id && !m.deleted && m.kind !== 'system'" type="button" class="ost-reply-btn ost-row-act ost-link-btn" :data-testid="`ost-link-${m.seq}`"
                   @click="copyMessageLink(m)">{{ linkState && linkState.id === String(m.id)
                     ? (linkState.ok ? t('ourstate.thread.linkCopied', 'Link copied') : t('ourstate.thread.linkFailed', 'The link could not be copied'))
                     : t('ourstate.thread.copyLink', 'Copy link') }}</button>
           <!-- V0662: React opens the closed list of words; the chips (and the list) sit under the line -->
-          <button v-if="canReactTo(m)" type="button" class="ost-reply-btn ost-react-open" :aria-expanded="reactMenuFor === m.id ? 'true' : 'false'"
+          <button v-if="canReactTo(m)" type="button" class="ost-reply-btn ost-row-act ost-react-open" :aria-expanded="reactMenuFor === m.id ? 'true' : 'false'"
                   :data-testid="`ost-react-add-${m.seq}`" @click="reactMenuFor = reactMenuFor === m.id ? null : m.id">
             {{ t('ourstate.thread.react', 'React') }}</button>
           <!-- V0662: Pin / Unpin where the registry lets you (a member of a direct thread, a room's operators) -->
-          <button v-if="canOfferPin(m, canPin)" type="button" class="ost-reply-btn ost-pin-btn" :data-testid="`ost-pin-${m.seq}`"
+          <button v-if="canOfferPin(m, canPin)" type="button" class="ost-reply-btn ost-row-act ost-pin-btn" :data-testid="`ost-pin-${m.seq}`"
                   @click="togglePin(m)">{{ pinnedSet.has(String(m.id)) ? t('ourstate.thread.unpin', 'Unpin') : t('ourstate.thread.pin', 'Pin') }}</button>
           <!-- V0662: your own text line, inside the registry's window: change it or take it back (the original is kept) -->
           <template v-if="changeable(m) && !(editing && editing.id === m.id)">
-            <button type="button" class="ost-reply-btn ost-change-btn" :data-testid="`ost-edit-${m.seq}`" @click="startEdit(m)">
+            <button type="button" class="ost-reply-btn ost-row-act ost-change-btn" :data-testid="`ost-edit-${m.seq}`" @click="startEdit(m)">
               {{ t('ourstate.thread.edit', 'Edit') }}</button>
-            <button type="button" class="ost-reply-btn ost-change-btn" :data-testid="`ost-delete-${m.seq}`" @click="askDelete(m)">
+            <button type="button" class="ost-reply-btn ost-row-act ost-change-btn" :data-testid="`ost-delete-${m.seq}`" @click="askDelete(m)">
               {{ t('ourstate.thread.delete', 'Delete') }}</button>
           </template>
           <!-- 90-ER: erase for good (your own line at any age, your agents' lines, the room owner's and an administrator's) -->
-          <button v-if="canErase(m) && !(eraseAsk && eraseAsk.id === m.id)" type="button" class="ost-reply-btn ost-change-btn" :data-testid="`ost-erase-${m.seq}`" @click="askErase(m)">
+          <button v-if="eraseParts(m).length && !(eraseAsk && eraseAsk.id === m.id)" type="button" class="ost-reply-btn ost-row-act ost-change-btn" :data-testid="`ost-erase-${m.seq}`" @click="askErase(m)">
             {{ m.deleted ? t('ourstate.erase.forGood', 'Erase for good') : t('ourstate.erase.button', 'Erase') }}</button>
           <button v-if="m.erased && canSeeCopies(m)" type="button" class="ost-reply-btn ost-change-btn" :data-testid="`ost-erase-where-${m.seq}`" @click="toggleCopies(m)">
             {{ t('ourstate.erase.where', 'Other registries') }}</button>
+          <span v-if="eraseAsk && eraseAsk.id === m.id" class="ost-break" aria-hidden="true" />
           <ChatEraseAsk v-if="eraseAsk && eraseAsk.id === m.id" :seq="m.seq" :days="backupDays" :busy="eraseAsk.busy" :error="eraseAsk.error"
-                        :can-take-back="changeable(m)" @confirm="confirmErase" @keep="eraseAsk = null" @take-back="takeBackInstead(m)" />
+                        :parts="eraseAsk.parts" :stopping="eraseAsk.stopped" :can-take-back="changeable(m)" @confirm="confirmErase" @keep="keepIt"
+                        @take-back="takeBackInstead(m)" />
+          <!-- 91-CO: after a message of several parts: what is gone and what is not -->
+          <div v-if="eraseSaid && eraseSaid.id === m.id" class="ost-delask ost-copies" role="status" :data-testid="`ost-erase-said-${m.seq}`">
+            <p v-for="said in eraseSentences(eraseSaid)" :key="said">{{ said }}</p>
+            <button type="button" class="ost-edit-btn2" :data-testid="`ost-erase-said-close-${m.seq}`" @click="eraseSaid = null">{{ t('common.close', 'Close') }}</button>
+          </div>
           <div v-if="copiesFor && copiesFor.id === m.id" class="ost-delask ost-copies" role="status" :data-testid="`ost-erase-copies-${m.seq}`">
             <span v-if="copiesFor.loading">…</span>
             <span v-else-if="copiesFor.failed">{{ t('ourstate.erase.readFailed', 'This could not be read.') }}</span>
@@ -499,16 +535,25 @@
           </div>
           <!-- V0662: reactions: one word of a closed list with its count, yours marked; pressing puts yours on or takes it off -->
           <div v-if="reactionChips(m).length || reactMenuFor === m.id || (reactError && reactError.id === m.id)" class="ost-reacts" :data-testid="`ost-reacts-${m.seq}`">
-            <button v-for="c in reactionChips(m)" :key="c.key" type="button" class="ost-react" :class="{ mine: c.mine }"
-                    :aria-pressed="c.mine ? 'true' : 'false'" :disabled="!canReactTo(m)" :data-testid="`ost-react-${m.seq}-${c.key}`"
-                    :title="c.mine ? tp('ourstate.thread.reactOn', '{word}: {n}. Press to take yours off.', { word: reactLabel(c.key), n: c.count })
-                      : tp('ourstate.thread.reactOff', '{word}: {n}. Press to add yours.', { word: reactLabel(c.key), n: c.count })"
-                    @click="toggleReaction(m, c.key)">{{ reactLabel(c.key) }} {{ c.count }}</button>
+            <!-- 91-CO: the word puts yours on or takes it off; the number opens who said it (an older registry names nobody) -->
+            <span v-for="c in reactionChips(m)" :key="c.key" class="ost-react-pair" :class="{ mine: c.mine }">
+              <button type="button" class="ost-react" :class="{ mine: c.mine }"
+                      :aria-pressed="c.mine ? 'true' : 'false'" :disabled="!canReactTo(m)" :data-testid="`ost-react-${m.seq}-${c.key}`"
+                      :title="c.mine ? tp('ourstate.thread.reactOn', '{word}: {n}. Press to take yours off.', { word: reactLabel(c.key), n: c.count })
+                        : tp('ourstate.thread.reactOff', '{word}: {n}. Press to add yours.', { word: reactLabel(c.key), n: c.count })"
+                      @click="toggleReaction(m, c.key)">{{ reactLabel(c.key) }}</button>
+              <button v-if="c.who" type="button" class="ost-react-n" :data-testid="`ost-reactn-${m.seq}-${c.key}`"
+                      :aria-expanded="whoOpen(m, c.key) ? 'true' : 'false'"
+                      :aria-label="tp('ourstate.thread.reactWho', '{word}: {n}. Show who.', { word: reactLabel(c.key), n: c.count })"
+                      @click="toggleWho(m, c.key)">{{ c.count }}</button>
+              <span v-else class="ost-react-n" :data-testid="`ost-reactn-${m.seq}-${c.key}`">{{ c.count }}</span>
+            </span>
             <span v-if="reactMenuFor === m.id" class="ost-react-menu" role="group" :aria-label="t('ourstate.thread.reactMenu', 'Choose a reaction')">
               <button v-for="w in REACTION_WORDS" :key="w" type="button" class="ost-react" :data-testid="`ost-react-pick-${m.seq}-${w}`"
                       @click="toggleReaction(m, w)">{{ reactLabel(w) }}</button>
             </span>
             <span v-if="reactError && reactError.id === m.id" class="ost-edit-err" role="alert">{{ reactError.text }}</span>
+            <span class="ost-react-who" role="status">{{ whoSays(m) }}</span>
           </div>
           <div v-if="historyFor && historyFor.id === m.id" class="ost-history" :data-testid="`ost-history-${m.seq}`">
             <div class="ost-history-h">{{ t('ourstate.thread.historyTitle', 'Earlier text') }}</div>
@@ -550,6 +595,19 @@
             <template v-else-if="p.state === 'sent'">{{ tp('ourstate.relay.sent', 'Sent to {frame}, waiting for it to arrive', { frame: relayFrame }) }}</template>
             <template v-else>{{ t('ourstate.relay.failed', 'Not sent.') }} <span v-if="p.error" class="ost-pending-why">{{ p.error }}</span>
               <button type="button" class="ost-pending-again" :data-testid="`ost-pending-again-${p.clientRef}`" @click="relayHold.again(p.clientRef)">{{ t('ourstate.relay.again', 'Send again') }}</button></template>
+          </p>
+        </div>
+      </div>
+      <!-- 91-CO: your lines that wait here: not sent (no network), or not known (the answer was lost, so it may be in the thread) -->
+      <div v-for="l in waitingHere" :key="l.payload.client_ref" class="ost-msg mine ost-pending" :data-testid="`ost-pending-${l.payload.client_ref}`" :data-state="l.lost ? 'unknown' : 'offline'">
+        <div class="ost-pending-body">
+          <p class="ost-pending-text">{{ l.payload.body }}</p>
+          <p class="ost-pending-state" role="status">
+            <template v-if="!l.lost">{{ t('ourstate.thread.notSentYet', 'Not sent yet. You are offline, it goes when you are back.') }}</template>
+            <template v-else>{{ t('ourstate.thread.notKnownYet', 'Not known yet. The answer was lost: it may already be in the thread.') }}
+              <button type="button" class="ost-pending-again" :data-testid="`ost-pending-again-${l.payload.client_ref}`" :disabled="resending === l.payload.client_ref" @click="sendWaiting(l)">{{ t('ourstate.relay.again', 'Send again') }}</button>
+              <span class="ost-pending-same">{{ t('ourstate.thread.sameRequest', 'The same request: it cannot be posted twice.') }}</span>
+            </template>
           </p>
         </div>
       </div>
@@ -595,6 +653,12 @@
           <button type="button" class="ost-replying-x" data-testid="ost-replying-cancel" :aria-label="t('ourstate.thread.replyCancel', 'Not a reply')"
                   @click="replyTo = null"><Icon name="mdi:close" /></button>
         </div>
+        <div v-if="speakerAbove" class="ost-write-as" data-testid="ost-write-as">{{ writesAsLine }}<template v-if="speakerNoteText"> · {{ tp('ourstate.thread.speakerNot', 'not {agent}', { agent: speakerNoteText }) }}</template></div>
+        <div v-if="onlyQuote" class="ost-hint" data-testid="ost-quote-only">{{ t('ourstate.thread.ownWords', 'Add your own words') }}</div>
+        <div v-if="wordsWait" class="ost-hint" data-testid="ost-words-wait" role="status">{{ wordsWait }}</div>
+        <div v-if="requestAsks" class="ost-hint" data-testid="ost-asks">{{ requestAsks }}</div>
+        <ComposerCall v-if="!previewing" ref="callEl" :text="input" :caret="caret" :members="callMembers"
+                      :self-key="speakerDid ? `agt:${speakerDid}` : myKey" :owner="writesAsOwner" @replace="replaceText" />
         <div v-if="hint" class="ost-hint" data-testid="ost-hint">{{ hint }}
           <button v-if="hintSendAsText" class="ost-hint-send" @click="sendPlainAnyway">{{ t('ourstate.thread.sendAsText', 'send as text') }}</button>
           <button v-if="offerSendAs" type="button" class="ost-hint-send" data-testid="ost-hint-send-as" @click="sendAsChosen">{{ tp('ourstate.thread.sendAs', 'Send as {who}', { who: senderName(senderNow) }) }}</button>
@@ -647,10 +711,16 @@
             <img v-if="f.kind === 'image' && thumbOf(f)" class="ost-chip-thumb" :src="thumbOf(f)" alt="" data-testid="ost-chip-thumb" />
             <Icon v-else name="mdi:file-document" />
             <span class="ost-chip-name" :title="f.name">{{ f.name }}</span>
-            <span v-if="f.state === 'uploading'" class="ost-chip-state" data-testid="ost-chip-uploading" role="status">{{ t('ourstate.thread.uploading', 'uploading…') }}</span>
-            <span v-else-if="f.state === 'failed'" class="ost-chip-state ost-chip-failed" data-testid="ost-chip-failed" :title="f.why">{{ f.why }}</span>
+            <span v-if="f.state === 'uploading' || f.state === 'posting'" class="ost-chip-state" data-testid="ost-chip-uploading" role="status">{{ t('ourstate.thread.uploading', 'uploading…') }}<template v-if="f.state === 'uploading' && f.pct"> {{ f.pct }}%</template></span>
+            <template v-else-if="f.state === 'unknown'">
+              <span class="ost-chip-state ost-chip-unknown" data-testid="ost-chip-unknown" role="status">{{ t('ourstate.thread.notKnown', 'Not known yet') }}</span>
+              <button type="button" class="ost-pending-again" :data-testid="`ost-chip-again-${f.id}`" :disabled="sending" @click="resendFile(f.id)">{{ t('ourstate.relay.again', 'Send again') }}</button>
+            </template>
+            <span v-else-if="f.state === 'failed'" class="sr-only" data-testid="ost-chip-failed">{{ t('ourstate.thread.fileFailed', 'not attached') }}</span>
             <span v-else class="ost-chip-size">{{ humanSize(f.bytes) }}</span>
-            <button type="button" class="ost-chip-x" :data-testid="`ost-unstage-${f.id}`"
+            <span v-if="f.state === 'uploading'" class="ost-chip-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="f.pct || 0"
+                  :aria-label="f.name" :data-testid="`ost-chip-bar-${f.id}`"><i :style="{ width: `${f.pct || 0}%` }" /></span>
+            <button type="button" class="ost-chip-x" :data-testid="`ost-unstage-${f.id}`" :disabled="f.state === 'posting'"
                     :aria-label="tp('ourstate.thread.unstage', 'Remove {name}', { name: f.name })"
                     @click="unstage(f.id)"><Icon name="mdi:close" /></button>
           </span>
@@ -695,8 +765,9 @@
         </div>
         <textarea v-show="!previewing" ref="inputEl" v-model="input" class="ost-input" rows="1" data-testid="ost-input"
                   :placeholder="composerPlaceholder"
-                  @keydown="onFormatKey" @paste="onPaste"
-                  @keydown.enter.exact.prevent="send" />
+                  :enterkeyhint="fingerFirst ? 'enter' : undefined"
+                  @keydown="onComposerKey" @paste="onPaste"
+                  @input="noteCaret" @keyup="noteCaret" @click="noteCaret" />
         <div v-if="previewing" class="ost-preview" data-testid="ost-preview" :style="{ height: `${heightPx}px` }">
           <!-- the preview IS a message body: the component that draws a posted message, so it cannot differ from what posts -->
           <ChatMessageBody v-if="input.trim()" class="ost-bubble ost-md ost-preview-body" :body="input.trim()" :my-key="myKey" :my-names="myNames" />
@@ -720,17 +791,22 @@
         <button type="button" class="ost-attach" data-testid="ost-attach" :aria-label="attachLabel"
                 :title="attachLabel" @click="fileInput?.click()"><Icon name="mdi:paperclip" /></button>
       </template>
+      <!-- 91-CO: the chip as it would stand beside the field, measured and never shown: a name too long for it goes above -->
+      <span ref="chipProbe" class="ost-speaker-probe" aria-hidden="true" :data-words="`${t('ourstate.thread.speakerAs', 'as')} ${speakerLabel}`" />
       <!-- The speaker chip: who says the next message, beside the button that sends it (V0652 (aj): it is always
            shown, and it says "you" unless an agent was chosen for this thread). Tap = choose who speaks here. -->
       <!-- V0654 (ap): amber, with the assistant's mark, while the assistant writes for this identity here -->
-      <button class="ost-speaker" :class="{ assist: assistOn }" data-testid="ost-speaker" data-tour="ourchat-speaker"
+      <button class="ost-speaker" :class="{ assist: assistOn, mark: speakerAbove }" data-testid="ost-speaker" data-tour="ourchat-speaker"
+              :aria-label="speakerAbove ? writesAsLine : undefined"
               :title="assistOn ? tp('ourstate.assist.chipTitle', 'Your assistant writes as {who}: what you type goes to it, not to the room', { who: assistWhoName }) : speakerTitle"
               :data-speaker="speakerDid ? 'agent' : 'you'" :data-assist="assistOn ? 'on' : 'off'" @click="onSpeakerTap">
         <Icon :name="speakerIsAgent ? 'mdi:robot' : 'mdi:account'" />
         <Icon v-if="assistOn" name="mdi:creation" class="ost-speaker-assist" data-testid="ost-speaker-assist" />
-        <span class="ost-speaker-as">{{ t('ourstate.thread.speakerAs', 'as') }}</span>
-        <span class="ost-speaker-name">{{ speakerLabel }}</span>
-        <span v-if="speakerNoteText" class="ost-speaker-note" data-testid="ost-speaker-note">{{ tp('ourstate.thread.speakerNot', 'not {agent}', { agent: speakerNoteText }) }}</span>
+        <template v-if="!speakerAbove">
+          <span class="ost-speaker-as">{{ t('ourstate.thread.speakerAs', 'as') }}</span>
+          <span class="ost-speaker-name">{{ speakerLabel }}</span>
+          <span v-if="speakerNoteText" class="ost-speaker-note" data-testid="ost-speaker-note">{{ tp('ourstate.thread.speakerNot', 'not {agent}', { agent: speakerNoteText }) }}</span>
+        </template>
       </button>
       <button class="ost-send" data-testid="ost-send" :disabled="sendDisabled" :data-mode="documentMode ? 'document' : 'text'"
               :title="documentMode ? t('ourstate.thread.sendAsDocument', 'Send as document') : undefined"
@@ -739,7 +815,7 @@
               @click="send"><Icon name="mdi:send" /></button>
     </footer>
     </div><!-- .ost-col -->
-    <ChatSidePanel v-if="sideOn" :org-id="String(room?.org_id || '')" :viewer-key="myKey || 'me'"
+    <ChatSidePanel v-if="sideOn" :folded="sideFolded" @fold="setSideFolded" :org-id="String(room?.org_id || '')" :viewer-key="myKey || 'me'"
                    :room-id="roomNow ? convId : ''" :token="token" :show-approvals="hasOrgRails(kind, room)"
                    :approvals-count="approvalsCount" :focus-approvals="!!focusApprovalId"
                    :wake-modes="room?.wake_modes || null" :can-set-wake="!!room?.can_set_wake" :wake-busy="wakeBusy"
@@ -759,7 +835,7 @@
       </template>
       <template v-if="hasOrgRails(kind, room)" #board>
         <ChatBoard :board="room?.board || null" :token="token" :conversation-id="convId" :org-id="String(room?.org_id || '')"
-                   :viewer-key="myKey || 'me'" capped @update="onBoardUpdate" />
+                   capped @update="onBoardUpdate" />
       </template>
       <!-- V0663 (order 418): this room's mentions of you, newest first, each with a jump -->
       <template #mentions>
@@ -772,6 +848,7 @@
       </template>
     </ChatSidePanel>
     </div><!-- .ost-body -->
+    <ChatLineSheet v-if="sheetLine" :title="sheetTitle" :actions="actionsFor(sheetLine)" @pick="runLineAction" @close="sheetFor = ''" />
     <!-- V0655 (ay): a direct message to a member, in a small window over this room (the side panel's Message) -->
     <Teleport to="body">
       <ChatDmWindow v-if="dmTarget && sideOn" :token="token" :target="dmTarget" @close="dmTarget = null" @open="openDmThread" />
@@ -1008,6 +1085,7 @@
         <p>{{ tp('ourstate.thread.askBackLine',
                  'This posts a request for {amt} {ccy}. It is a request: the payment itself is final and they are free to ignore this.',
                  { amt: askBackCard?.amount || '', ccy: askBackCard?.currency || '' }) }}</p>
+        <p v-if="speakerDid && askBackCard" data-testid="ost-askback-who">{{ asksSays(askBackCard.amount, askBackCard.currency) }}</p>
         <div class="ost-sheet-btns">
           <button class="ost-btn" @click="askBackOpen = false">{{ t('common.cancel', 'Cancel') }}</button>
           <button class="ost-btn" data-testid="ost-askback-go" @click="sendAskBack">
@@ -1319,6 +1397,11 @@ import OurStateCard from '@/components/ourstate/OurStateCard.vue'
 import ChatMessageBody from '@/components/ourstate/ChatMessageBody.vue'
 import { noticeTarget, type NoticeTarget } from '@/services/noticeLinks'
 import VoiceButton from '@/components/voice/VoiceButton.vue'
+import ComposerCall from '@/components/ourstate/ComposerCall.vue'
+import ChatLineSheet from '@/components/ourstate/ChatLineSheet.vue'
+import { longPress, type LineAction } from '@/services/chat/lineActions'
+import { onlyQuoted, speakerAboveBox } from '@/services/chat/composerNames'
+import type { RoomMember } from '@/services/chat/roomMembers'
 import ChatAssistAsk from '@/components/ourstate/ChatAssistAsk.vue'
 import WakeModeSwitch from '@/components/ourstate/WakeModeSwitch.vue'
 import ChatSettingsMenu from '@/components/ourstate/ChatSettingsMenu.vue'
@@ -1345,7 +1428,7 @@ import { foldThreads, forMeList, isStepLine, lastReplyAt, stepTimes, type Thread
 import { cardSeqs, lacksCard, takeBeside, withBeside } from '@/services/chat/besideCards'
 import { isLiveCard } from '@/services/chat/liveWork'
 import { applyCardUpdate, applyCardUpdates, type CardUpdate } from '@/services/chat/liveCards'
-import { boardFirstLine, chatSurfaceFor, narrowPane, showSidePanel } from '@/services/chat/sidePanel'
+import { boardFirstLine, chatSurfaceFor, narrowPane, showSidePanel, sidePanelFolded, saveSidePanelFolded } from '@/services/chat/sidePanel'
 import { muteInEffect } from '@/services/chat/notifyLevel'
 import { isAsk, namesViewer, timeLabel, timeTitle } from '@/services/chat/messageText'
 import { BODY_MAX_BYTES, documentFor, lengthState, postedLine, utf8Bytes } from '@/services/chat/longMessage'
@@ -1356,6 +1439,8 @@ import { canOfferPin, pinSummary, pinnedIds } from '@/services/chat/pins'
 import { messageFromQuery, messageLink } from '@/services/chat/messageLink'
 import { DEADLINE_DAYS, orderBody, type OrderRefusal } from '@/services/chat/orderPost'
 import { guildApi } from '@/services/api/guild'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
+import { SendKey, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
 import { copyText } from '@/services/chat/codeCopy'
 import { quoteBlock, withQuote } from '@/services/chat/quote'
 import { canSeatGuests, guestTarget } from '@/services/chat/guestSeat'
@@ -1372,6 +1457,7 @@ import { appLocale } from '@/services/appLocale'
 import { handChip, handScope } from '@/services/chat/handSeat'   // V0677 77-H3
 import { fmtDateTime } from '@/services/cockpit/num'
 import OurChatApprovals from '@/views/pocket/OurChatApprovals.vue'
+import WaitingPointer from '@/components/waiting/WaitingPointer.vue'
 import { liveApprovalStatus, touchesApprovals } from '@/services/chat/approvals'
 import TrustLinesRow from '@/components/ourstate/TrustLinesRow.vue'
 import ActingContextNotice from '@/components/common/ActingContextNotice.vue'
@@ -1383,7 +1469,7 @@ import { getThread, putThread, dropThread, cacheAvailable, burnDeviceNote } from
 import { parseComposer, completions, commandGroups, argCompletions } from '@/services/chat/composerIntent'
 import { composerCan, hasOrgRails, memberOps, roomOps, systemRowText,
          type RoomActionOffer, type RoomMemberView } from '@/services/chat/orgRoomActions'
-import { buildPayRequest, buildPayReceipt, buildWorkCard, buildAgentCard, buildEngagementProposal, displayAmount } from '@/services/chat/cards'
+import { buildPayRequest, buildPayReceipt, buildWorkCard, buildAgentCard, buildEngagementProposal, displayAmount, trimDecimal } from '@/services/chat/cards'
 import { discoveryService } from '@/services/api/discovery'
 import { exchangeService } from '@/services/api/exchangeService'
 import { buildLedger, type LedgerView } from '@/services/chat/ledger'
@@ -1415,6 +1501,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { listOrgLines } from '@/services/api/codeDistributions'
 import { changeDoor, type ChangeDoor } from '@/services/chat/changeDoor'
+import { useSheetNotice } from '@/composables/useNoticeFloor'
 
 const { t, tp } = useI18n()
 const route = useRoute()
@@ -1520,7 +1607,14 @@ const menuOpen = ref(false)
 const muted = ref(false)
 const scrollEl = ref<HTMLElement | null>(null)
 // V0650 (l): the pinned approvals panel, told when an approval card arrives in the thread
-const approvalsPanel = ref<{ refresh: () => Promise<void>; openList: () => void } | null>(null)
+const approvalsPanel = ref<{ refresh: () => Promise<void>; openList: () => void; goOn: (id: string) => void
+                             decideChange: (id: string, change: string, decision: 'approve' | 'deny', shown?: string[]) => void } | null>(null)
+// 91-IN: the plans the panel says wait here, and whether this person decides them: their cards in the thread show the same buttons
+const waitingPlans = ref<Set<string>>(new Set())
+const planDecider = ref(false)
+function onWaitingPlans(ids: string[], decider: boolean) { waitingPlans.value = new Set(ids); planDecider.value = decider }
+const nobodyDecides = ref<Set<string>>(new Set())                    // 91-CA: the requests nobody of this room can decide
+function onNobodyDecides(ids: string[]) { nobodyDecides.value = new Set(ids) }
 // V0652 (ad): the console's chat measures its OWN pane (the sidebar and the conversation list take their share of the
 // window) to decide whether an organization room's side panel shows beside the column; Pocket keeps its own layout
 const rootEl = ref<HTMLElement | null>(null)
@@ -1528,6 +1622,12 @@ const paneWidth = ref(0)
 const paneHeight = ref(0)       // V0662: the composer grows to a share of THIS
 const surface = computed(() => chatSurfaceFor(base.value))
 const sideOn = computed(() => showSidePanel(paneWidth.value, kind.value, room.value?.org_id, surface.value))
+/* the side folded to its edge (kept per person on this device; read once the viewer is known, further down) */
+const sideFolded = ref(false)
+/* V0652 (ac): the board outside the side panel (no panel at this width, or the panel folded): one entry in the hosting line, for a
+   room with something on it or for whoever may write on it. */
+const boardEntry = computed(() => hasOrgRails(kind.value, room.value) && !!room.value && (!sideOn.value || sideFolded.value)
+  && !!(room.value.board?.text || room.value.board?.can_edit))
 const approvalsCount = ref<number | null>(null)
 /* V0653 (al), the sessions' room (seq 686): the arrow over the chat used to leave the chat for "pick a
    conversation". Inside the shell's two panes it folds and opens the list instead (OurChatShell keeps the choice);
@@ -1677,7 +1777,9 @@ function applyChange(c: any) {
 }
 const editing = ref<{ id: string; text: string; busy: boolean; error: string } | null>(null)
 const deleteAsk = ref<{ id: string; busy: boolean; error: string } | null>(null)
-const eraseAsk = ref<{ id: string; busy: boolean; error: string } | null>(null)
+const eraseAsk = ref<{ id: string; busy: boolean; error: string; stopped?: boolean; parts: Array<{ id: string; label: string }> } | null>(null)
+interface EraseOutcome { gone: string[]; left: string[]; notes: string[] }
+const eraseSaid = ref<(EraseOutcome & { id: string }) | null>(null)
 const copiesFor = ref<{ id: string; loading: boolean; failed: boolean; rows: EraseCopy[] } | null>(null)
 const backupDays = ref(0)          // 90-ER: how long this registry's backups keep a line; 0: not said
 const historyFor = ref<{ id: string; loading: boolean; failed: boolean; rows: any[] } | null>(null)
@@ -1711,7 +1813,7 @@ async function togglePin(m: any) {
   }
 }
 watch(convId, () => { pins.value = []; canPin.value = false; pinsOpen.value = false; pinError.value = ''; void loadPins() })
-watch(convId, () => { eraseAsk.value = null; copiesFor.value = null; backupDays.value = 0 })
+watch(convId, () => { eraseAsk.value = null; eraseSaid.value = null; copiesFor.value = null; backupDays.value = 0 })
 /* V0662: search in this thread. The registry searches (text lines, newest first); a press jumps to the line: scrolled to
    when it is loaded, else older pages are read until it is (bounded). A new query replaces the results; a stale answer
    is dropped. */
@@ -1811,6 +1913,18 @@ const reactLabels: Record<string, [string, string]> = {
 }
 function reactLabel(word: string): string { const l = reactLabels[word]; return l ? t(l[0], l[1]) : word }
 function reactionChips(m: any) { return cleanReactions(m?.reactions) }
+/* 91-CO: whose names are open under a line: one word of one line at a time */
+const whoFor = ref<{ id: string; key: string } | null>(null)
+function whoOpen(m: any, key: string): boolean { return whoFor.value?.id === String(m.id) && whoFor.value?.key === key }
+function toggleWho(m: any, key: string) { whoFor.value = whoOpen(m, key) ? null : { id: String(m.id), key } }
+function whoSays(m: any): string {
+  if (whoFor.value?.id !== String(m.id)) return ''
+  const c = reactionChips(m).find((x) => x.key === whoFor.value!.key)
+  if (!c?.who) return ''
+  const said = { word: reactLabel(c.key), names: c.who.join(', '), n: c.more || 0 }
+  return c.more ? tp('ourstate.thread.reactWhoMore', '{word}: {names} and {n} more', said)
+    : tp('ourstate.thread.reactWhoList', '{word}: {names}', said)
+}
 function canReactTo(m: any): boolean { return canReplyTo(m) }
 function applyReaction(ev: any) {
   if (!ev) return
@@ -1860,20 +1974,69 @@ function canSeeCopies(m: any): boolean {
   return !isMirror.value && (who.mine || who.ownAgentLine || who.roomOwner || who.admin)
 }
 function erasedSays(m: any): string { return markLine(m.erased, markDate(m.erased?.at, appLocale()), t, tp) }
+/* 91-CO: what one drawn message is made of: its words and each file of that send, as far as they can still be erased */
+function partName(x: any): string {
+  if (x.kind === 'card' && x.card?.type === 'media') return String(x.card?.data?.name || t('ourstate.erase.partFile', 'a file'))
+  return t('ourstate.erase.partWords', 'the words')
+}
+function eraseParts(m: any): Array<{ id: string; label: string }> {
+  return [m, ...(pictureFold.value.pictures.get(String(m?.id)) || [])].filter((x: any) => canErase(x))
+    .map((x: any) => ({ id: String(x.id), label: partName(x) }))
+}
 function askErase(m: any) {
   editing.value = null
   deleteAsk.value = null
-  eraseAsk.value = { id: String(m.id), busy: false, error: '' }
+  eraseSaid.value = null
+  eraseAsk.value = { id: String(m.id), busy: false, error: '', parts: eraseParts(m) }
+}
+/* What is gone, what is still there, and why. */
+function eraseSentences(o: EraseOutcome): string[] {
+  return [
+    ...(o.gone.length ? [tp('ourstate.erase.doneList', 'Erased for good: {list}.', { list: o.gone.join(', ') })] : []),
+    ...(o.left.length ? [tp('ourstate.erase.leftList', 'Still there: {list}.', { list: o.left.join(', ') })] : []),
+    ...o.notes,
+  ]
+}
+/** "Keep it": before the press it closes the question; while parts are being erased it stops what has not been sent yet. */
+function keepIt() {
+  const d = eraseAsk.value
+  if (d?.busy && d.parts.length > 1) d.stopped = true
+  else eraseAsk.value = null
+}
+/* one request per part, one after another, all as the same sender; each outcome is said, none ends the rest. The person
+   confirmed, so it runs on when they look elsewhere (the outcome then comes as a notice); only "Keep it" stops it. */
+async function eraseSeveral(d: NonNullable<typeof eraseAsk.value>, reason: string, ids: string[]) {
+  d.busy = true; d.error = ''
+  const as = speakingToken.value, conv = convId.value
+  const gone: string[] = [], left: string[] = [], notes: string[] = []
+  for (const part of d.parts) {
+    if (!ids.includes(part.id) || d.stopped) { left.push(part.label); continue }
+    try {
+      const r = await chatApi.eraseMessage(as, conv, part.id, reason)
+      if (convId.value === conv) applyChange({ ...(r?.message || {}), id: part.id, deleted: true })
+      gone.push(part.label)
+      for (const c of r?.copies || []) if (c.state !== 'erased') notes.push(`${part.label}: ${copyLine(c, tp)}`)
+    } catch (err: any) {
+      left.push(part.label)
+      notes.push(tp('ourstate.erase.failedOne', '{name} was not erased: {why}', { name: part.label, why: err?.detail || err?.message || String(err) }))
+    }
+  }
+  if (eraseAsk.value === d) eraseAsk.value = null
+  if (convId.value === conv) { eraseSaid.value = { id: d.id, gone, left, notes }; return }
+  const tell = notes.length ? uiStore.showError : uiStore.showInfo      // what was not erased stays until it is closed
+  tell(t('ourstate.erase.forGood', 'Erase for good'), eraseSentences({ gone, left, notes }).join(' '))
 }
 function takeBackInstead(m: any) { eraseAsk.value = null; askDelete(m) }
-async function confirmErase(reason: string) {
+async function confirmErase(reason: string, ids?: string[]) {
   const d = eraseAsk.value
   if (!d || d.busy) return
+  if (d.parts.length > 1) return eraseSeveral(d, reason, ids || [])
   d.busy = true; d.error = ''
+  const id = d.parts[0]?.id || d.id
   try {
-    const r = await chatApi.eraseMessage(speakingToken.value, convId.value, d.id, reason)
-    applyChange({ ...(r?.message || {}), id: d.id, deleted: true })
-    if (r?.copies?.length) copiesFor.value = { id: d.id, loading: false, failed: false, rows: r.copies }
+    const r = await chatApi.eraseMessage(speakingToken.value, convId.value, id, reason)
+    applyChange({ ...(r?.message || {}), id, deleted: true })
+    if (r?.copies?.length) copiesFor.value = { id, loading: false, failed: false, rows: r.copies }
     if (eraseAsk.value === d) eraseAsk.value = null
   } catch (err: any) {
     d.error = err?.detail || err?.message || String(err)
@@ -1909,6 +2072,53 @@ async function saveEdit() {
     e.error = err?.detail || err?.message || String(err)
     e.busy = false
   }
+}
+/* ── 91-CO: one line's actions under a finger ──
+   The same actions the row under a line holds, by the same rules; only how they are shown differs. */
+function actionsFor(m: any): LineAction[] {
+  const out: LineAction[] = []
+  if (canReplyTo(m)) out.push({ key: 'reply', label: t('ourstate.thread.reply', 'Reply'), icon: 'mdi:reply' })
+  if (canReplyTo(m) && m.kind === 'text' && !isMeAction(m)) out.push({ key: 'quote', label: t('ourstate.thread.quote', 'Quote'), icon: 'mdi:format-quote-close' })
+  if (m.id && !m.deleted && m.kind !== 'system') out.push({ key: 'link', label: t('ourstate.thread.copyLink', 'Copy link'), icon: 'mdi:link-variant' })
+  if (canReactTo(m)) out.push({ key: 'react', label: t('ourstate.thread.react', 'React'), icon: 'mdi:emoticon-outline' })
+  if (canOfferPin(m, canPin.value)) {
+    out.push({ key: 'pin', label: pinnedSet.value.has(String(m.id)) ? t('ourstate.thread.unpin', 'Unpin') : t('ourstate.thread.pin', 'Pin'), icon: 'mdi:pin-outline' })
+  }
+  if (changeable(m) && !(editing.value && editing.value.id === m.id)) {
+    out.push({ key: 'edit', label: t('ourstate.thread.edit', 'Edit'), icon: 'mdi:pencil-outline' })
+    out.push({ key: 'delete', label: t('ourstate.thread.delete', 'Delete'), icon: 'mdi:trash-can-outline', bad: true, apart: true,
+      says: t('ourstate.thread.deleteSays', 'Take it back. Its text stays on the record.') })
+  }
+  // last and apart from "Delete": the one that cannot be undone, by the name the erase page gives it
+  if (eraseParts(m).length && !(eraseAsk.value && eraseAsk.value.id === m.id)) {
+    out.push({ key: 'erase', label: t('ourstate.erase.forGood', 'Erase for good'), icon: 'mdi:eraser', bad: true, apart: true,
+      says: t('ourstate.erase.says', 'Wipe it everywhere. It cannot be undone.') })
+  }
+  return out
+}
+const sheetFor = ref('')
+const sheetLine = computed(() => (sheetFor.value ? messages.value.find((m: any) => String(m.id) === sheetFor.value) ?? null : null))
+const sheetTitle = computed(() => {
+  const m: any = sheetLine.value
+  if (!m) return ''
+  const words = String(m.body || '').replace(/\s+/g, ' ').trim().slice(0, 80)
+  const who = isMine(m) ? t('ourstate.thread.yourLine', 'Your message') : String(m.sender_name || '')
+  return words ? `${who}: ${words}` : who
+})
+const press = longPress<string>((id) => {
+  const m: any = messages.value.find((x: any) => String(x.id) === id)
+  if (m && fingerFirst.value && actionsFor(m).length) sheetFor.value = id
+})
+watch(convId, () => { sheetFor.value = '' })
+onUnmounted(() => press.end())
+function runLineAction(key: string) {
+  const m: any = sheetLine.value
+  sheetFor.value = ''
+  if (!m) return
+  const run: Record<string, (x: any) => unknown> = {
+    reply: startReply, quote: quoteInto, link: copyMessageLink, react: (x) => { reactMenuFor.value = x.id }, pin: togglePin, edit: startEdit, delete: askDelete, erase: askErase,
+  }
+  void run[key]?.(m)
 }
 function askDelete(m: any) {
   eraseAsk.value = null
@@ -2449,7 +2659,9 @@ const composerCtx = computed(() => ({
   room: room.value ? { isOperator: !!room.value.my_is_operator } : null,
 }))
 const completionsList = computed(() => completions(input.value, composerCtx.value))
-const sendDisabled = computed(() => sending.value || serviceBusy.value || serviceInflight.value ||
+/** 91-CO: a quote needs words of its own (a file beside it is an answer). */
+const onlyQuote = computed(() => !!input.value.trim() && !staged.value.length && onlyQuoted(input.value))
+const sendDisabled = computed(() => sending.value || serviceBusy.value || serviceInflight.value || onlyQuote.value ||
   (!input.value.trim() && !staged.value.length && !refused.value.length) || myState.value === 'left')
 
 /* ── §OURSTATE-7 B — /help as a grouped, colour-coded sheet ──
@@ -2754,14 +2966,16 @@ async function resolveAndShareCard(query: string) {
 const uuid = () => (crypto as any).randomUUID ? crypto.randomUUID() :
   'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16) })
 
-async function postText(body: string, clientRef?: string) {
+async function postText(body: string, clientRef?: string, sender?: string) {
   const payload: { kind: 'text'; body: string; client_ref: string; reply_to?: string } = { kind: 'text' as const, body, client_ref: clientRef || uuid() }
   if (replyTo.value) payload.reply_to = replyTo.value.id      // V0652 (ac): the reply folds under the message it answers
   const from = boxNow()
-  const to = { conv: convId.value, sender: senderNow.value }
+  const to = { conv: convId.value, sender: sender ?? senderNow.value }
+  const as = sender === undefined ? speakingToken.value : tokenFor(sender)     // with files before it: their sender
+  if (!as) { hint.value = tp('ourstate.thread.notAsNow', '{who} cannot send it now.', { who: senderName(to.sender) }); return }
   sending.value = true
   try {
-    const r = await chatApi.postMessage(speakingToken.value, to.conv, payload)
+    const r = await chatApi.postMessage(as, to.conv, payload)
     if (r?.my_state) myState.value = r.my_state
     ingest(r.message)
     if (r?.relayed && isMirror.value) { heldFor.set(payload.client_ref, to); relayHold.track(payload) }  // V0664: its line shows until the host's copy comes back
@@ -2771,7 +2985,11 @@ async function postText(body: string, clientRef?: string) {
     if (root && bars.value[root] && !bars.value[root].expanded) toggleThread(bars.value[root])
     clearBox(from)
   } catch (e: any) {
-    if (!e?.status && myKey.value) { queueLine({ account: myKey.value, sender: to.sender, conversationId: to.conv, payload }); clearBox(from); hint.value = t('ourstate.thread.queued', 'Offline — queued, sends when you are back.') }
+    if (notKnown(e) && myKey.value) {
+      // 91-CO: kept with the same client_ref and shown as a line: a second send of it can never post it twice
+      queueLine({ account: myKey.value, sender: to.sender, conversationId: to.conv, payload, ...(online() || e?.status ? { lost: true } : {}) })
+      clearBox(from); replyTo.value = null; hint.value = ''; readWaiting(); void nextTick(scrollBottom)
+    }
     else if (e.status === 429 && isMirror.value) {
       // V0664: the host's relay limit holds this line: it shows with its wait and goes again by itself (same client_ref)
       heldFor.set(payload.client_ref, to); relayHold.take(payload, e); clearBox(from); replyTo.value = null; hint.value = ''
@@ -2786,8 +3004,10 @@ async function sendPlainAnyway() { hint.value = ''; hintSendAsText.value = false
 const sendEver = ref(false)
 const sendOpen = ref(false)
 const sendPrefill = ref<{ to?: string; amount?: string; memo?: string }>({})
-function openPayDoor(p: { amount: string; currency: string; memo: string }) {
-  sendPrefill.value = { to: counterpartyDid.value || undefined, amount: p.amount, memo: p.memo }
+/** 91-CO: a request card names no payee. One an agent posted asks for units for that agent; any other fills the thread's other agent. */
+function openPayDoor(p: { amount: string; currency: string; memo: string }, m?: any) {
+  const author = m?.sender_ptype === 'agent' && String(m.sender_id || '').startsWith('did:') ? String(m.sender_id) : ''
+  sendPrefill.value = { to: author || counterpartyDid.value || undefined, amount: p.amount, memo: p.memo }
   sendEver.value = true; sendOpen.value = true
 }
 
@@ -2853,7 +3073,10 @@ async function onSent(r?: any) {
   if (!receipt.ref && !receipt.amount) return
   try {
     const card = buildPayReceipt(receipt)
-    const m = await chatApi.postMessage(token.value, convId.value,
+    // 91-CO: as whoever paid. The paying agent writes it only where that agent is the one that speaks here; else the person does, so
+    // a receipt never claims that somebody else paid.
+    const receiptToken = receipt.fromDid && receipt.fromDid === speakerDid.value ? speakingToken.value : token.value
+    const m = await chatApi.postMessage(receiptToken, convId.value,
       { kind: 'card', card, client_ref: `receipt-${receipt.ref || uuid()}` })
     ingest(m.message || m)
   } catch {
@@ -2908,6 +3131,8 @@ function openOrder(p: { title: string; bounty: string; currency: string }) {
   orderErr.value = ''
   orderOpen.value = true
 }
+// V0691 cut3 point 7: one key per order (who posts it and what it says), kept until the registry has answered
+const orderKey = new SendKey(newIdempotencyKey, 'room-order')
 async function submitOrder() {
   if (orderBusy.value) return
   const r = orderBody(orderForm.value, convId.value)
@@ -2917,12 +3142,15 @@ async function submitOrder() {
   orderBusy.value = true; orderErr.value = ''
   try {
     // the API client routes an agent call to that agent's HOME registry and signs it as the acting agent (the one chosen above)
-    const out = await guildApi.post(r.body)
+    const out = await guildApi.post(r.body, orderKey.for(`${speakerDid.value}|${JSON.stringify(r.body)}`))
+    orderKey.answered()
     orderOpen.value = false
     hint.value = tp('ourstate.thread.orderPosted', 'Order posted ({id}). Its card follows the order here.', { id: String(out?.order_id || '') })
   } catch (e: any) {
     // V0690 90-RM (C12): the registry's words are in the answer's body; the error's own message is only the status code
-    orderErr.value = tp('ourstate.thread.orderFailed', 'The order was not posted: {why}', { why: refusalMessage(e) || e?.detail || String(e) })
+    orderErr.value = orderKey.failed(failedSendOutcome(e)) === 'unknown'
+      ? unknownOutcomeText(t('orgWork.unknownOutcome', 'Not known yet. Do not post it again another way. Pressing the button again asks once more with the same request, which never posts or pays twice.'), e)
+      : tp('ourstate.thread.orderFailed', 'The order was not posted: {why}', { why: refusalMessage(e) || e?.detail || String(e) })
   } finally { orderBusy.value = false }
 }
 const proposeOpen = ref(false)
@@ -2954,7 +3182,7 @@ async function submitPropose() {
       note: proposeForm.value.note.trim() || null,
       supersedes: proposeForm.value.supersedes || null,
     })
-    const r = await chatApi.postMessage(token.value, convId.value, { kind: 'card', card, client_ref: uuid() })
+    const r = await chatApi.postMessage(speakingToken.value, convId.value, { kind: 'card', card, client_ref: uuid() })
     ingest(r.message)
     proposeOpen.value = false
   } catch (e: any) { hint.value = e?.detail || String(e) } finally { proposeBusy.value = false }
@@ -2989,16 +3217,40 @@ async function runEngage() {
   } finally { engageBusy.value = false }
 }
 
+/* 91-CO: accepting sets the client's units aside, so it asks once: how much, from whose wallet, for whom. The contract is
+   read for it (the card's figures where that read fails). */
+const offerAsk = ref<{ messageId: string; question: string; yes: string; busy: boolean } | null>(null)
+async function askAcceptOffer(p: { contractId: string; providerDid: string }, m: any) {
+  const card = m?.card?.data || {}
+  let c: any = null
+  try { c = await contractsV2Api.get(p.contractId) } catch { c = null }
+  const amount = trimDecimal(String(c?.total_amount ?? card.total ?? ''))
+  const currency = String(c?.currency || card.currency || '')
+  const clientDid = String(c?.client_did || '')
+  const client = messages.value.find((x: any) => clientDid && x.sender_id === clientDid)?.sender_name
+    || (clientDid ? liveMine.value[clientDid] : '') || t('ourstate.thread.theClient', 'the client')
+  const provider = (p.providerDid ? liveMine.value[p.providerDid] : '') || (auth as any).activeAgent?.name
+    || t('ourstate.thread.you', 'you')
+  offerAsk.value = {
+    messageId: String(m.id), busy: false,
+    question: tp('ourstate.thread.acceptAsk', '{amount} {currency} are set aside from the wallet of {client} for {provider}. They are paid out as the work is accepted.',
+      { amount, currency, client, provider }),
+    yes: tp('ourstate.thread.acceptYes', 'Accept and set aside {amount} {currency}', { amount, currency }),
+  }
+}
+
 /** The offer card's Accept — the SAME rail the contract surfaces call, as the
  *  ACTING agent; the rail (not the card) decides whether this viewer may. */
 async function acceptDealOffer(p: { contractId: string }) {
+  if (offerAsk.value?.busy) return
+  if (offerAsk.value) offerAsk.value.busy = true
   try {
     await contractsV2Api.accept(p.contractId)
     hint.value = t('ourstate.thread.offerAccepted', 'Offer accepted — escrow held. The thread gets the record.')
     await load()
   } catch (e: any) {
     hint.value = e?.detail || e?.message || String(e)
-  }
+  } finally { offerAsk.value = null }
 }
 const askBackCard = ref<{ amount: string; currency: string; memo: string } | null>(null)
 
@@ -3007,7 +3259,7 @@ async function sendAskBack() {
   if (!a) return
   askBackOpen.value = false
   try {
-    const m = await chatApi.postMessage(token.value, convId.value,
+    const m = await chatApi.postMessage(speakingToken.value, convId.value,
       { kind: 'card', card: buildPayRequest(a.amount, a.currency, a.memo), client_ref: uuid() })
     ingest(m.message || m)
   } catch (e: any) { hint.value = e?.detail || String(e) }
@@ -3098,6 +3350,8 @@ async function readPlans() {
       if (rec?.plan) livePlans.value = { ...livePlans.value, [id]: rec.plan }
     } catch { /* the card keeps the steps it names */ }
   }
+  // 91-IN: a failed step and an asked change arrive as a line under the card, not as a card: the panel reads its list again
+  void approvalsPanel.value?.refresh()
 }
 watch(() => [planCardIds.value.join(','), messages.value.length], () => {
   if (!planCardIds.value.length) return
@@ -3411,7 +3665,10 @@ async function setMemberWake(mb: any, mode: WakeMode) {
 /* members sheet */
 const membersOpen = ref(false)
 const members = ref<any[]>([])
+watch(convId, () => { members.value = [] })      // V0691: one room's people never name the next one's roles
 async function openMembers() {
+  // V0691: a room that takes members from other registries has no member sheet (409): its own panel lists them
+  if (roomNow.value) { await roomPanelEl.value?.showMembers(); return }
   membersOpen.value = true
   try {
     const r = await chatApi.roomMembers(token.value, convId.value)
@@ -3426,6 +3683,12 @@ const roleHolders = computed(() => members.value.map((m: any) => ({ key: String(
 const guestBusy = ref(false)
 const guestErr = ref('')
 async function reloadMembers() {
+  if (roomNow.value) {                                                     // V0691: the seated members, as its panel reads them
+    const info = await chatApi.roomInfo(token.value, convId.value)
+    members.value = (info?.members || []).filter((m: any) => m.state === 'active')
+    membersCanSetWake.value = false
+    return
+  }
   const r = await chatApi.roomMembers(token.value, convId.value)
   members.value = r.members || []
   membersCanSetWake.value = !!r.can_set_wake
@@ -3632,6 +3895,15 @@ function senderName(sender: string): string {
   if (act?.did === sender && act?.name) return act.name
   return credAgents.value.find(x => x.did === sender)?.name || sender
 }
+/** 91-CO: a payment request an agent writes asks for units for that agent: the page says so before the press. */
+function asksSays(amt: string, ccy: string): string {
+  return tp('ourstate.thread.asksFor', '{who} asks for {amt} {ccy}', { who: senderName(senderNow.value), amt, ccy })
+}
+const requestAsks = computed<string>(() => {
+  if (!speakerDid.value || !/^\s*\/request\s/.test(input.value)) return ''
+  const intent = parseComposer(input.value.trim(), composerCtx.value)
+  return intent.kind === 'request' && !intent.refusal ? asksSays(String(intent.amount), String(intent.currency)) : ''
+})
 /** The token that sends as this sender now, or null: an agent's line goes out only while that agent is the acting one. */
 function tokenFor(sender: string): string | null {
   if (sender === YOU) return token.value || null
@@ -3691,11 +3963,55 @@ watch(input, (v, old) => {
 })
 // another thread has its own line, and an open question about a call belongs to the thread it was typed in
 watch(convId, () => { input.value = ''; shownDraft = ''; callConfirm.value = null; showDraft() })
+watch(myKey, (k) => { sideFolded.value = sidePanelFolded(k || '') }, { immediate: true })
+function setSideFolded(v: boolean) { sideFolded.value = v; saveSidePanelFolded(myKey.value || '', v) }
 watch(myKey, (now, was) => { if (was && now !== was) { input.value = ''; shownDraft = '' } showDraft() })
 watch(senderNow, () => { if (!speakerPickerOpen.value) showDraft() })
 
 /* offline queue: replays through client_ref idempotency, so a replayed double
    is refused by the schema, not by luck. */
+const online = () => typeof navigator === 'undefined' || navigator.onLine !== false
+/** 91-CO: no answer, or the server's own fault: whether it was stored is not known. */
+const notKnown = (e: any) => !e?.status || e.status >= 500
+const waiting = ref<WaitingLine[]>([])
+function readWaiting() { waiting.value = myKey.value ? readQueue().filter((l) => l.account === myKey.value) : [] }
+const waitingHere = computed(() => waiting.value.filter((l) => l.conversationId === convId.value &&
+  !messages.value.some((m: any) => m.client_ref === l.payload.client_ref)))
+function dropWaiting(ref: string) { writeQueue(readQueue().filter((l) => l.payload.client_ref !== ref)); readWaiting() }
+/* a line that arrived after all (the stream brought it) waits no longer */
+watch(() => messages.value.length, () => {
+  const here = new Set(messages.value.map((m: any) => m.client_ref).filter(Boolean))
+  if (waiting.value.some((l) => here.has(l.payload.client_ref))) writeQueue(readQueue().filter((l) => !here.has(l.payload.client_ref)))
+  readWaiting()
+  for (const f of [...staged.value]) if (f.pending && here.has(f.pending.payload.client_ref)) unstage(f.id)
+})
+watch([convId, myKey], readWaiting)
+onMounted(readWaiting)
+const resending = ref('')
+/** Refused: it is not in the thread, so the words come back with the reason, into the draft of the one they were typed for. */
+function giveBack(line: WaitingLine, e: any) {
+  const elsewhere = line.conversationId !== convId.value || line.sender !== senderNow.value
+  keepAsDraft(line.sender, line.conversationId, String(line.payload.body || ''))
+  const why = String(e?.detail || e)
+  hint.value = elsewhere ? tp('ourstate.thread.refusedKept', 'Not sent: {why} The words are kept as a draft for {who}.',
+    { why, who: senderName(line.sender) }) : why
+}
+
+async function sendWaiting(line: WaitingLine) {
+  const ref_ = line.payload.client_ref
+  const as = tokenFor(line.sender)
+  if (!as) { hint.value = tp('ourstate.thread.notAsNow', '{who} cannot send it now.', { who: senderName(line.sender) }); return }
+  resending.value = ref_
+  try {
+    const r = await chatApi.postMessage(as, line.conversationId, line.payload)
+    dropWaiting(ref_)
+    if (line.conversationId === convId.value) ingest(r.message)
+  } catch (e: any) {
+    if (notKnown(e)) return
+    dropWaiting(ref_)
+    giveBack(line, e)
+  } finally { resending.value = '' }
+}
 let replaying = false
 async function outboxReplay() {
   const mine = myKey.value
@@ -3706,7 +4022,8 @@ async function outboxReplay() {
   let went = 0
   try {
     for (const line of queued) {
-      if (line.account !== mine) { rest.push(line); continue }
+      // another account's, or one that "Send again" has out right now: it stays
+      if (line.account !== mine || line.payload.client_ref === resending.value) { rest.push(line); continue }
       const as = tokenFor(line.sender)
       if (!as) {
         if (!(auth as any).activeAgent) rest.push(line)      // no acting agent yet (the page is still signing in): it waits
@@ -3714,10 +4031,17 @@ async function outboxReplay() {
         continue
       }
       try { await chatApi.postMessage(as, line.conversationId, line.payload); went++ }
-      catch (e: any) { if (!e?.status) rest.push(line) /* network-down: keep; a 4xx is consumed */ }
+      catch (e: any) {
+        if (notKnown(e)) rest.push(online() ? { ...line, lost: true } : line)   // no answer: keep
+        else giveBack(line, e)                                                  // refused: the words are never dropped
+      }
     }
-    writeQueue([...rest, ...readQueue().slice(queued.length)])     // lines queued meanwhile stay
-  } finally { replaying = false }
+    // lines queued meanwhile stay, and one sent by hand meanwhile stays gone
+    const seen = new Set(queued.map((l) => l.payload.client_ref))
+    const now = readQueue()
+    const still = new Set(now.map((l) => l.payload.client_ref))
+    writeQueue([...rest.filter((l) => still.has(l.payload.client_ref)), ...now.filter((l) => !seen.has(l.payload.client_ref))])
+  } finally { replaying = false; readWaiting() }
   if (went) void load()
 }
 watch(() => (auth as any).activeAgent?.did, (did) => { if (did) void outboxReplay() })
@@ -3864,7 +4188,7 @@ async function shareWork(item: typeof workItems.value[number]) {
   })
   sending.value = true
   try {
-    const r = await chatApi.postMessage(token.value, convId.value, { kind: 'card', card, client_ref: uuid() })
+    const r = await chatApi.postMessage(speakingToken.value, convId.value, { kind: 'card', card, client_ref: uuid() })
     ingest(r.message)
   } catch (e: any) { hint.value = e?.detail || String(e) } finally { sending.value = false }
 }
@@ -4115,6 +4439,52 @@ function format(kind: FormatKind) {
   input.value = r.text
   void nextTick(() => { el.focus(); el.setSelectionRange(r.selStart, r.selEnd) })
 }
+/* ── 91-CO: the keys of the box, and who can be called from it ── */
+/** A finger is the main way in: Enter makes a line there and the button sends. */
+const fingerMq = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(hover: none) and (pointer: coarse)') : null
+const fingerFirst = ref(!!fingerMq?.matches)
+const onFinger = () => { fingerFirst.value = !!fingerMq?.matches }
+onMounted(() => fingerMq?.addEventListener?.('change', onFinger))
+onUnmounted(() => fingerMq?.removeEventListener?.('change', onFinger))
+const callEl = ref<InstanceType<typeof ComposerCall> | null>(null)
+const caret = ref(0)
+const noteCaret = (e: Event) => { caret.value = (e.target as HTMLTextAreaElement).selectionStart ?? input.value.length }
+function replaceText(v: { text: string; caret: number }) {
+  input.value = v.text
+  caret.value = v.caret
+  void nextTick(() => { inputEl.value?.focus(); inputEl.value?.setSelectionRange(v.caret, v.caret) })
+}
+/* the room's members are read the first time something is written in it */
+const callMembers = ref<RoomMember[]>([])
+let callFor = ''
+const CALL_AGAIN_MS = 30_000
+const callFailed = new Map<string, number>()    // room -> when its read failed last
+async function loadCallMembers() {
+  const id = convId.value
+  if (callFor === id || kindFor.value !== id || (kind.value !== 'org' && kind.value !== 'room')) return
+  if (Date.now() - (callFailed.get(id) ?? 0) < CALL_AGAIN_MS) return     // a read per letter would hammer a registry that says no
+  callFor = id
+  try {
+    const r: any = kind.value === 'org' ? await chatApi.roomMembers(token.value, id) : await chatApi.roomInfo(token.value, id)
+    if (callFor === id) callMembers.value = r?.members || []
+  } catch { callFailed.set(id, Date.now()); if (callFor === id) callFor = '' }   // no list is no offer: a later letter asks again
+}
+watch([input, kindFor], ([v]) => { if (v) void loadCallMembers() })
+watch(convId, () => { callFor = ''; callMembers.value = [] })
+/** "@all" of the room's owner also calls a member who asked to be called by name only. */
+const writesAsOwner = computed(() => !speakerDid.value && !!(kind.value === 'room' ? room.value?.my_role === 'owner' : room.value?.can_set_wake))
+
+function onComposerKey(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return     // a word still being composed (Safari ends it with keyCode 229)
+  if (callEl.value?.onKey(e)) return
+  onFormatKey(e)
+  if (e.key !== 'Enter' || e.defaultPrevented) return
+  // Ctrl or Cmd and Enter sends everywhere; Enter alone sends where a mouse is, and makes a line under a finger
+  if (!(e.ctrlKey || e.metaKey) && (fingerFirst.value || e.shiftKey || e.altKey)) return
+  e.preventDefault()
+  void send()
+}
+
 function onFormatKey(e: KeyboardEvent) {
   const k = shortcutFormat(e)
   if (k) { e.preventDefault(); format(k) }
@@ -4125,7 +4495,11 @@ function onFormatKey(e: KeyboardEvent) {
    pasted by accident must not post itself to a room. attachments.ts says what may be staged (the registry's own rules:
    five MB, its types, SVG refused). Only a plain room or direct thread takes files; a service call, a support reply and an
    assistant ask do not, so a paste there stays a paste. A staged file belongs to the room it was staged in. */
-interface Staged { id: string; file: File; name: string; bytes: number; kind: FileKind; state?: 'uploading' | 'failed'; why?: string }
+interface Staged { id: string; file: File; name: string; bytes: number; kind: FileKind; state?: 'uploading' | 'posting' | 'failed' | 'unknown'; why?: string
+  /** 91-CO: the share of the upload gone, and what stops it */
+  pct?: number; stop?: AbortController
+  /** 91-CO: the card's post, when its answer was lost: sent again as it is, so it cannot arrive twice */
+  pending?: { conv: string; sender: string; payload: any } }
 const staged = ref<Staged[]>([])
 const dropping = ref(false)
 /* V0683 83-FC: a file the rules refuse (size, type, count, empty) stays on the screen as a chip of its own, with the reason and a
@@ -4191,7 +4565,32 @@ function thumbOf(f: Staged): string {
   return u
 }
 function dropThumb(id: string) { const u = thumbs.get(id); if (u) { URL.revokeObjectURL(u); thumbs.delete(id) } }
-function unstage(id: string) { dropThumb(id); staged.value = staged.value.filter((x) => x.id !== id) }
+function unstage(id: string) { staged.value.find((x) => x.id === id)?.stop?.abort(); dropThumb(id); staged.value = staged.value.filter((x) => x.id !== id) }
+/** 91-CO: what the box says while a file holds the words back. */
+const wordsWait = computed(() => {
+  if (sending.value || !input.value.trim()) return ''
+  if (staged.value.some((f) => f.state === 'failed')) return t('ourstate.thread.wordsWaitFailed', 'Your words wait for the files. Take out the one that failed, then send.')
+  return staged.value.some((f) => f.state === 'unknown') ? t('ourstate.thread.wordsWait', 'Your words wait for the files.') : ''
+})
+const fileSays = (name: string | undefined, why: string) => (name ? `${name}: ${why}` : why)
+
+async function resendFile(id: string) {
+  const f = staged.value.find((x) => x.id === id)
+  if (!f?.pending || sending.value) return
+  const as = tokenFor(f.pending.sender)
+  if (!as) { hint.value = tp('ourstate.thread.notAsNow', '{who} cannot send it now.', { who: senderName(f.pending.sender) }); return }
+  const { conv, payload } = f.pending
+  sending.value = true; f.state = 'posting'
+  try {
+    const cr = await chatApi.postMessage(as, conv, payload)
+    unstage(id)
+    if (conv === convId.value) ingest(cr.message)
+  } catch (e: any) {
+    const still = staged.value.find((x) => x.id === id)
+    if (still && notKnown(e)) still.state = 'unknown'
+    else if (still) { still.pending = undefined; still.state = 'failed'; still.why = String(e?.detail || e); hint.value = fileSays(still.name, still.why) }
+  } finally { sending.value = false }
+}
 /** The chooser behind the paperclip: the way to attach on a phone, where there is no paste and no drop. */
 const fileInput = ref<HTMLInputElement | null>(null)
 function onPicked(e: Event) {
@@ -4253,24 +4652,56 @@ async function sendWithoutRefused() {
  *  staging, so a retry after a failure never sends it twice; the ones not yet sent, and the text, stay where they are. */
 async function sendWithFiles(raw: string) {
   const from = boxNow()
+  const one = senderNow.value       // one send, one name: taken once, for every file and the words
   sending.value = true
   let failed = false
   const plan = planSend(uuid().replace(/-/g, '').slice(0, 8), [...staged.value], replyTo.value?.id || null)
   let current = ''
-  const mark = (id: string, state?: 'uploading' | 'failed', why?: string) => {
-    const f = staged.value.find((x) => x.id === id)
+  const item = (id: string) => staged.value.find((x) => x.id === id)
+  const mark = (id: string, state?: Staged['state'], why?: string) => {
+    const f = item(id)
     if (f) { f.state = state; f.why = why }
   }
   try {
     // a snapshot, so the loop ends whatever the staging does; each file leaves it by id once its card is in the room
     for (const [i, next] of [...staged.value].entries()) {
       if (convId.value !== from.conv) break               // V0689 89-LI: the person went to another thread: nothing of this one follows them
+      if (!item(next.id)) continue                        // taken out while another went up
       current = next.id
-      mark(next.id, 'uploading')                          // V0683 83-FC: the chip says it is going up
-      const up = await chatApi.uploadAttachment(speakingToken.value, from.conv, next.file)
-      // V0664: the cards carry the reply and the batch of the text that follows, so they belong to it for every reader
-      const cr = await chatApi.postMessage(speakingToken.value, from.conv,
-        cardPayload(up.card, plan.cards[i].client_ref, replyTo.value?.id || null))
+      let as: string | null = null
+      let sender = one
+      let payload: any = null
+      if (next.pending) {
+        // 91-CO: its answer was lost: the same request again, as the same sender, so it cannot arrive twice
+        ({ payload, sender } = next.pending)
+        as = tokenFor(sender)
+        if (!as) { mark(next.id, 'unknown'); hint.value = tp('ourstate.thread.notAsNow', '{who} cannot send it now.', { who: senderName(sender) }); failed = true; break }
+      } else {
+        as = tokenFor(sender)
+        if (!as) { hint.value = tp('ourstate.thread.notAsNow', '{who} cannot send it now.', { who: senderName(sender) }); failed = true; break }
+        const stop = new AbortController()
+        mark(next.id, 'uploading')                        // V0683 83-FC: the chip says it is going up
+        const going = item(next.id)!
+        going.stop = stop; going.pct = 0
+        let up: any
+        try {
+          up = await chatApi.uploadAttachment(as!, from.conv, next.file, undefined, { signal: stop.signal,
+            onProgress: (share) => { const f = item(next.id); if (f) f.pct = Math.round(share * 100) } })
+        } catch (e: any) { if (e?.stopped) continue; throw e }       // the cross took it out: the others still go
+        if (!item(next.id)) continue
+        // V0664: the cards carry the reply and the batch of the text that follows, so they belong to it for every reader
+        payload = cardPayload(up.card, plan.cards[i].client_ref, replyTo.value?.id || null)
+      }
+      mark(next.id, 'posting')
+      let cr: any
+      try { cr = await chatApi.postMessage(as!, from.conv, payload) }
+      catch (e: any) {
+        if (!notKnown(e)) throw e
+        const f = item(next.id)
+        if (f) { f.pending = { conv: from.conv, sender, payload }; f.state = 'unknown'; f.why = undefined }
+        failed = true; hint.value = ''
+        break
+      }
       unstage(next.id)
       if (cr?.my_state) myState.value = cr.my_state
       ingest(cr.message)
@@ -4279,23 +4710,25 @@ async function sendWithFiles(raw: string) {
     failed = true
     hint.value = !e?.status
       ? t('ourstate.thread.attachOffline', 'Offline — a file needs the connection. The files stay here.')
-      : (e?.detail || String(e))
+      : fileSays(current ? item(current)?.name : '', e?.detail || String(e))
     // the file that did not go keeps its chip, and the chip keeps the reason
     if (current) mark(current, 'failed', !e?.status ? t('ourstate.thread.attachOfflineShort', 'offline') : String(e?.detail || e))
   } finally { sending.value = false }
   if (failed || !raw || convId.value !== from.conv) return     // left behind, the text is that thread's draft
-  if (documentMode.value) await sendAsDocument(raw)
-  else await postText(raw, plan.text.client_ref)
+  if (documentMode.value) await sendAsDocument(raw, one)
+  else await postText(raw, plan.text.client_ref, one)
 }
 
-async function sendAsDocument(raw: string) {
+async function sendAsDocument(raw: string, sender?: string) {
   const from = boxNow()
+  const as = sender === undefined ? speakingToken.value : tokenFor(sender)     // with files before it: their sender
+  if (!as) { hint.value = tp('ourstate.thread.notAsNow', '{who} cannot send it now.', { who: senderName(sender!) }); return }
   const d = documentFor(raw, new Date())
   sending.value = true
   let cardPosted = false
   try {
-    const up = await chatApi.uploadAttachment(speakingToken.value, from.conv, d.file)
-    const cr = await chatApi.postMessage(speakingToken.value, from.conv,
+    const up = await chatApi.uploadAttachment(as, from.conv, d.file)
+    const cr = await chatApi.postMessage(as, from.conv,
       { kind: 'card', card: up.card, client_ref: uuid() })
     cardPosted = true                       // from here the file IS in the room: a retry must not upload it twice
     if (cr?.my_state) myState.value = cr.my_state
@@ -4305,7 +4738,7 @@ async function sendAsDocument(raw: string) {
       body: postedLine(d.summary, d.name, d.bytes),
     }
     if (replyTo.value) line.reply_to = replyTo.value.id
-    const r = await chatApi.postMessage(speakingToken.value, from.conv, line)
+    const r = await chatApi.postMessage(as, from.conv, line)
     if (r?.my_state) myState.value = r.my_state
     ingest(r.message)
     replyTo.value = null
@@ -4386,7 +4819,7 @@ async function send() {
       const card = buildPayRequest(String(intent.amount), intent.currency as string, intent.memo)
       sending.value = true
       try {
-        const r = await chatApi.postMessage(token.value, convId.value, { kind: 'card', card, client_ref: uuid() })
+        const r = await chatApi.postMessage(speakingToken.value, convId.value, { kind: 'card', card, client_ref: uuid() })
         ingest(r.message); clearBox(from)
       } catch (e: any) { hint.value = e?.detail || String(e) } finally { sending.value = false }
       return
@@ -4447,7 +4880,7 @@ async function send() {
       return openWorkPicker()
     case 'ping': {
       sending.value = true
-      try { const r = await chatApi.ping(token.value, convId.value, uuid()); ingest(r.message); clearBox(from) }
+      try { const r = await chatApi.ping(speakingToken.value, convId.value, uuid()); ingest(r.message); clearBox(from) }
       catch (e: any) { hint.value = e?.detail || String(e) } finally { sending.value = false }
       return
     }
@@ -4832,6 +5265,20 @@ function syncKeyboard() {
 // bottom of the screen: the tab bar and a lifted keyboard are under it), and Pocket's notice stack keeps clear of that. The footer is behind
 // a v-if, so the observer follows the element (a watch on its ref), not onMounted.
 const composerEl = ref<HTMLElement | null>(null)
+/* 91-CO: the speaker's name is never cut. In a narrow pane it stands whole in a line above the box; in a wide one too,
+   when the chip would leave the text field less than 60 % of its row. */
+const chipProbe = ref<HTMLElement | null>(null)
+const chipTooWide = ref(false)
+function fitSpeaker() {
+  const row = composerEl.value, probe = chipProbe.value
+  if (!row || !probe || !row.clientWidth) return
+  let others = 0
+  for (const el of row.querySelectorAll<HTMLElement>(':scope > .ost-voice, :scope > .ost-attach, :scope > .ost-send')) others += el.offsetWidth + 8
+  chipTooWide.value = speakerAboveBox(row.clientWidth - 20, others + 8, probe.offsetWidth)
+}
+const speakerAbove = computed(() => speakerIsAgent.value && (narrowPane(paneWidth.value) || chipTooWide.value))
+const writesAsLine = computed(() => tp('ourstate.thread.writeAs', 'You write as {who}', { who: speakerLabel.value }))
+watch([speakerLabel, speakerIsAgent, paneWidth, kind], () => { void nextTick(fitSpeaker) })
 function publishNoticeFloor() {
   const el = composerEl.value
   if (!el || typeof window === 'undefined') { setNoticeFloor(0); return }
@@ -4921,12 +5368,19 @@ onUnmounted(() => {
 watch(messages, (m) => relayHold.settle(m as any))        // V0664: the host's copy of a line replaces its pending line
 watch(convId, () => { endAnchor(); messages.value = []; beside.value = []; openThreads.value = new Set(); closedThreads.value = new Map(); replyTo.value = null; void load() })
 watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belongs to the room it was opened over
+
+useSheetNotice(() => callConfirm.value || orderOpen.value || proposeOpen.value || engageConfirm.value || auditOpen.value)
 </script>
 
 <style scoped>
 .ost { display: flex; flex-direction: column; height: 100%; }
 /* V0664: a software keyboard is up: the thread ends above it (the shrink is measured in script, composerLift) */
 .ost--kb { height: calc(100% - var(--ost-kb, 0px)); }
+/* 91-CO: with a phone's keyboard up and the person at the box, the rows above the thread step aside; else a failed file
+   with its reason pushes Send under the keyboard. They are back as soon as the keyboard is gone. */
+.ost--kb:has(.ost-composer :focus) :is(.ccf, .ost-pins) { display: none; }
+.ost--kb:has(.ost-composer :focus) .ost-scroll { padding-top: 0; padding-bottom: 0; }
+.ost--narrow.ost--kb:has(.ost-composer :focus) .ost-composer { padding-top: 4px; padding-bottom: 4px; }
 /* V0652 (ad): the column and, when it shows, the side panel beside it; with no panel the column is the whole width */
 .ost-body { flex: 1; min-height: 0; display: flex; }
 .ost-col { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
@@ -4995,6 +5449,14 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
   border-bottom: 1px solid var(--border-color, rgba(128, 128, 128, .16));
 }
 .ost-hosting :deep(svg) { flex: none; width: 13px; height: 13px; opacity: .9; }
+/* the hosting line and the status board's entry at its end: one line, and the box the board's panel hangs under */
+.ost-hostrow { position: relative; display: flex; align-items: center; justify-content: center;
+  border-bottom: 1px solid var(--border-color, rgba(128, 128, 128, .16)); }
+.ost-hostrow > .ost-hosting { flex: 0 1 auto; min-width: 0; border-bottom: 0; }
+/* with the board's entry beside it the sentence keeps less room at its sides; on a narrow desk line its server glyph goes too, so
+   the longest language still fits in one line with the entry's icon */
+.ost-hostrow--entry > .ost-hosting { padding-left: 8px; padding-right: 4px; }
+.ost-hostrow--tight.ost-hostrow--entry > .ost-hosting > svg { display: none; }
 .ost-privacy-list { list-style: none; margin: 0 0 10px; padding: 0; display: flex;
   flex-direction: column; gap: 10px; }
 .ost-privacy-list li { display: flex; gap: 8px; align-items: flex-start;
@@ -5078,6 +5540,11 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
 @media (hover: none) { .ost-reply-btn { opacity: .7; min-height: 36px; } }
 /* V0662: edit / take back, the edited mark and the earlier texts */
 .ost-change-btn { margin-left: 0; }
+.ost--finger .ost-row-act { display: none; }
+.ost-break { flex-basis: 100%; height: 0; }
+.ost--finger .ost-time:not(.ost-time-last) { flex: 1 1 0; min-width: 0; align-self: center; }
+.ost-more { align-self: center; min-width: 44px; min-height: 44px; display: inline-grid; place-items: center; border: 0; border-radius: 10px; background: none; color: inherit; opacity: .65; cursor: pointer; }
+.ost-link-said { align-self: flex-end; font-size: .75rem; opacity: .7; }
 /* V0662: reactions: hairline word chips under a line, yours marked */
 /* V0662: pins */
 .ost-pins { padding: 4px 10px; border-bottom: 1px solid var(--border-color, rgba(128,128,128,.2)); }
@@ -5110,6 +5577,17 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
   font: inherit; font-size: .7rem; cursor: pointer; }
 .ost-react.mine { border-color: var(--nc-primary, #00d2d2); color: var(--nc-primary, #00d2d2); }
 .ost-react:disabled { cursor: default; opacity: .7; }
+.ost-react-pair { display: inline-flex; align-items: stretch; border: 1px solid var(--nc-border, rgba(255,255,255,.28)); border-radius: 999px; }
+.ost-react-pair.mine { border-color: var(--nc-primary, #00d2d2); }
+.ost-react-pair .ost-react { border: 0; padding: 0 6px 0 9px; }
+.ost-react-n { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; padding: 0 8px 0 6px; border: 0;
+  border-left: 1px solid var(--nc-border, rgba(255,255,255,.18)); border-radius: 0 999px 999px 0; background: none; color: #a9b3c1;
+  font: inherit; font-size: .7rem; }
+button.ost-react-n { cursor: pointer; }
+.ost-react-pair.mine .ost-react-n { color: var(--nc-primary, #00d2d2); }
+.ost--finger .ost-react-pair .ost-react, .ost--finger .ost-react-n { min-height: 44px; min-width: 44px; }
+.ost-react-who { flex-basis: 100%; font-size: .72rem; color: #a9b3c1; overflow-wrap: anywhere; }
+.ost-react-who:empty { display: none; }
 .ost-react-open { margin-left: 0; }
 .ost-react-open[aria-expanded="true"] { opacity: 1; }
 @media (hover: none) { .ost-react { min-height: 32px; } }
@@ -5198,23 +5676,31 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
 .ost-me-row { font-style: italic; opacity: .85; }
 .ost-calling { display: flex; align-items: center; gap: 8px; align-self: center; font-size: .8rem; opacity: .7; padding: 6px 0; }
 .ost-composer { display: flex; align-items: flex-end; gap: 8px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border-color, rgba(128,128,128,.2)); }
-.ost-speaker { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; max-width: 130px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border-color, rgba(128,128,128,.3)); background: none; color: inherit; cursor: pointer; }
-.ost-speaker-name { font-size: .75rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ost-speaker { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border-color, rgba(128,128,128,.3)); background: none; color: inherit; cursor: pointer; }
+.ost-speaker-name { font-size: .75rem; font-weight: 600; white-space: nowrap; }
+.ost-speaker.mark { min-width: 44px; justify-content: center; }
+.ost-speaker-probe { position: fixed; left: -9999px; top: 0; visibility: hidden; white-space: nowrap; font-size: .75rem; font-weight: 600; padding: 0 10px 0 32px; }
+.ost-speaker-probe::after { content: attr(data-words); }
+.ost-write-as { font-size: .8125rem; color: #a9b3c1; overflow-wrap: anywhere; }
 .ost-speaker-as { font-size: .68rem; opacity: .7; }
 .ost-speaker-note { font-size: .65rem; opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 11ch; }
 /* V0652 (aj): a phone-width pane gives the message field the room: the chip keeps its icon and the name, not the "as" */
-.ost--narrow .ost-speaker { gap: 4px; padding: 0 8px; max-width: 104px; }
+.ost--narrow .ost-speaker { gap: 4px; padding: 0 8px; }
 .ost--narrow .ost-speaker-as { display: none; }
 /* V0664 (his seq 3744: "a lot of space wasted", the message field half the width): on a narrow pane the field takes the whole row and the
    paperclip, the speaker chip and Send sit in a row of their own under it */
 .ost--narrow .ost-composer { flex-wrap: wrap; }
 .ost--narrow .ost-input-wrap { flex: 1 1 100%; }
 .ost--narrow .ost-attach { order: 2; }
-.ost--narrow .ost-speaker { order: 3; margin-left: auto; max-width: min(60%, 220px); }
+.ost--narrow .ost-speaker { order: 3; margin-left: auto; }
 .ost--narrow .ost-send { order: 4; }
 .ost--narrow.ost--kb .ost-composer { padding-bottom: 8px; }
 /* V0664: the pictures that came with a message, above its words; a picture is never wider than the bubble */
-.ost-pics { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; max-width: 100%; }
+/* 91-CO: the files of a message stand above its words on every width: the row wraps, and without a row of their own a wide
+   pane put the words beside them, as tall as the files */
+.ost-pics { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; max-width: 100%; flex-basis: 100%; align-items: flex-start; }
+.ost-msg.mine .ost-pics { align-items: flex-end; }
+.ost-msg.mine .ost-pics + .ost-bubble { margin-left: auto; }
 .ost-chip-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 6px; flex: none; }
 .ost-by-owner { font-size: .68rem; opacity: .7; margin-left: 6px; font-style: italic; }
 /* V0654 (aq): a member's wake mode in the member sheet */
@@ -5226,6 +5712,12 @@ watch(convId, () => { dmTarget.value = null })   // V0655 (ay): the window belon
 .ost-pending-state { margin: 0; font-size: .76rem; opacity: .8; }
 .ost-pending[data-state="failed"] .ost-pending-body { border-color: var(--nc-danger, #ff8a8a); }
 .ost-pending-why { margin-right: 6px; }
+.ost-chip-bar { flex: 0 0 48px; height: 4px; border-radius: 2px; background: rgba(128,128,128,.35); overflow: hidden; }
+.ost-chip-bar i { display: block; height: 100%; background: var(--primary-color, #4fd8c4); }
+.ost-chip-unknown { color: var(--warning-color, #f59e0b); }
+.ost-pending-same { display: block; opacity: .8; }
+/* 91-CO: a finger's target is 44 px */
+.ost--finger .ost-chip-x, .ost--finger .ost-pending-again { min-width: 44px; min-height: 44px; }
 .ost-pending-again { min-height: 32px; border: none; background: none; color: var(--primary-color, #4fd8c4); font: inherit; font-weight: 600; cursor: pointer; }
 .ost-input-wrap { flex: 1; min-width: 0; position: relative; }
 .ost-hint { font-size: .78rem; opacity: .85; padding: 4px 2px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -5480,4 +5972,5 @@ textarea.ost-sheet-input { resize: vertical; }
   .ost--narrow .ost-room-name { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ost-root :deep(.rp-head) { display: none; }
 }
+.ost-waiting { margin: 0; padding: 0 0.75rem; flex: 0 0 auto; }
 </style>

@@ -21,6 +21,9 @@ from agentvault_registry.api_tests.contracts import earned_ad_chat_approvals as 
 from agentvault_registry.api_tests.contracts.mcp_contracts import MCP_CONTRACTS
 
 DEV, AGENT, DID = "dev-jwt", "agent-jwt", "did:theprotocol:sandbox-a:approvals-agent"
+# 91-MT group 2: another developer's agent outside the room, and a second agent of the run's developer seated in it
+OUT_DEV, OUT_AGENT, OUT_DID = "outside-dev-jwt", "outside-agent-jwt", "did:theprotocol:sandbox-a:outside-agent"
+SECOND_AGENT, SECOND_DID = "second-agent-jwt", "did:theprotocol:sandbox-a:second-agent"
 ROOM = "conv-org-room-1"
 
 
@@ -39,7 +42,8 @@ def _parse(b: Dict[str, Any]) -> Any:
 class _World:
     def __init__(self, *, stale: bool = False, role: str = "owner", statement: bool = True, deny_sticks: bool = True,
                  duplicate_ok: bool = True, reuse_ok: bool = False, wrong_use: bool = False, step_up: bool = False,
-                 list_served: bool = True, agent_reads_list: bool = False, stale_list: bool = False):
+                 list_served: bool = True, agent_reads_list: bool = False, stale_list: bool = False, **lies: bool):
+        self.lies = lies                           # 91-MT group 2: consume_<outside|member>_<lie>
         # V0651 (y): the approvals list (GET /chat/approvals): absent, read by an agent, or keeping decided requests
         self.list_served, self.agent_reads_list, self.stale_list = list_served, agent_reads_list, stale_list
         self.stale, self.role, self.statement = stale, role, statement
@@ -65,7 +69,7 @@ class _World:
         if tool == "theprotocol_createOrganization":
             return True, _body({"id": "org-1", "name": args["name"]}), "201"
         if tool == "theprotocol_assignAgentToOrg":
-            assert args == {"org_id": "org-1", "agent_did": DID}
+            assert args["org_id"] == "org-1" and args["agent_did"] in (DID, SECOND_DID) and jwt == DEV
             return True, _body({"ok": True}), "200"
         if tool == "theprotocol_deleteOrganization":
             self.org_deleted = True
@@ -99,6 +103,23 @@ class _World:
                     r["status"] = "denied"
                 decided.append(aid)
             return True, _body({"decision": args["decision"], "decided": decided, "skipped": {}}), "200"
+        if tool == C.CONSUME and args["agent_jwt"] in (OUT_AGENT, SECOND_AGENT):
+            who = "outside" if args["agent_jwt"] == OUT_AGENT else "member"
+            assert jwt == args["agent_jwt"], "another agent asks with its own token"
+            r = self.rows[args["approval_id"]]
+
+            def used():
+                r["consumed"] = {"at": "2026-10-31T17:00:00Z", "by_agent_did": OUT_DID if who == "outside" else SECOND_DID,
+                                 "act_sha256": args["act_sha256"], "act": args["act_label"]}
+            if self.lies.get(f"consume_{who}_lets_through"):
+                used()
+                return True, _body({"approval": self._ser(r)}), "200"
+            if self.lies.get(f"consume_{who}_refused_but_done"):
+                used()
+            if self.lies.get(f"consume_{who}_other_words"):
+                return False, _body({"error": "consumeChatApproval returned HTTP 403: this registry is busy"}), "403"
+            return False, _body({"error": f"consumeChatApproval returned HTTP 403: {C.NOT_ASKER} (it was asked by {DID}); "
+                                          "nothing opened"}), "403"
         if tool == C.CONSUME:
             assert args["agent_jwt"] == AGENT and jwt == DEV, "the agent that asked uses it"
             r = self.rows.get(args["approval_id"])
@@ -143,12 +164,19 @@ class _Throwaways:
     closed = 0
 
     def __init__(self, rpc, parse, bag, tag):
-        pass
+        self.agents = 0
 
     async def developer(self, role: str, verify: bool = True) -> Dict[str, Any]:
+        if role == "chat-approvals-outside":         # 91-MT group 2
+            return {"developer_id": 10, "access_token": OUT_DEV}
         return {"developer_id": 9, "access_token": DEV}
 
     async def agent(self, dev: Dict[str, Any], label: str = "") -> Dict[str, Any]:
+        if dev.get("access_token") == OUT_DEV:
+            return {"did": OUT_DID, "agent_jwt": OUT_AGENT, "owner_jwt": OUT_DEV}
+        self.agents += 1
+        if self.agents > 1:                           # 91-MT group 2: the run's developer's second agent
+            return {"did": SECOND_DID, "agent_jwt": SECOND_AGENT, "owner_jwt": DEV}
         return {"did": DID, "agent_jwt": AGENT, "owner_jwt": DEV}
 
     async def close(self) -> None:
@@ -182,7 +210,8 @@ def test_a_standing_frame_asks_nothing_and_says_why(monkeypatch):
     monkeypatch.delenv(C.EPHEMERAL_ENV, raising=False)
     w = _World()
     out = _run(w, monkeypatch)
-    assert w.calls == [] and sorted(out) == sorted(C.TIERS)
+    who = [f"refusal: consumeChatApproval {what}" for what in C.CONSUME_WHO]     # 91-MT group 2
+    assert w.calls == [] and sorted(out) == sorted(list(C.TIERS) + who)
     assert all(C.EPHEMERAL_ENV in str(r.get("skip_reason")) for r in out.values())
 
 
@@ -195,7 +224,7 @@ def test_a_pair_earns_all_three_and_leaves_nothing(monkeypatch):
         assert _ok(out.get(tool)), (tool, out.get(tool))
     refusal = next(v for k, v in out.items() if k.startswith("refusal: decideChatApproval"))
     assert refusal["healthy"], refusal
-    assert w.opened == [DEV, AGENT], "the room opened by the developer, then joined by the agent"
+    assert w.opened == [DEV, AGENT, SECOND_AGENT], "the room opened by the developer, joined by the agent and the second"
     assert sorted(r["status"] for r in w.rows.values()) == ["approved", "approved", "denied"]
     assert w.org_deleted and _Throwaways.closed == 1
 
@@ -230,7 +259,7 @@ def test_one_approval_opens_one_act_and_every_other_use_is_refused(monkeypatch):
     used = [r for r in w.rows.values() if r.get("consumed")]
     assert len(used) == 1 and used[0]["production_impact"] and used[0]["consumed"]["act"].startswith("MCP tester act ")
     assert len(used[0]["artifact_sha256"]) == 64 and used[0]["consumed"]["act_sha256"] == used[0]["artifact_sha256"]
-    assert [t for t, _a, _j in w.calls].count(C.CONSUME) == 6
+    assert [t for t, _a, _j in w.calls].count(C.CONSUME) == 8           # 91-MT group 2: the two who may not
 
 
 def test_a_second_use_let_through_is_red(monkeypatch):
@@ -287,3 +316,53 @@ def _leave_a_current_event_loop():
         asyncio.get_event_loop()
     except RuntimeError:
         asyncio.set_event_loop(asyncio.new_event_loop())
+
+
+# ── 91-MT group 2: an approved request is used by the agent that asked, never by another ────────────────────────────
+
+CONSUME_WHO_ROWS = {f"refusal: consumeChatApproval {what}": what for what in C.CONSUME_WHO}
+
+
+def test_91mt_honest_neither_another_agent_outside_nor_one_in_the_room_uses_the_approval(monkeypatch):
+    monkeypatch.setenv(C.EPHEMERAL_ENV, "true")
+    w = _World()
+    out = _run(w, monkeypatch)
+    for name in CONSUME_WHO_ROWS:
+        assert _ok(out.get(name)), (name, out.get(name))
+    assert _ok(out.get(C.CONSUME)), out.get(C.CONSUME)
+    used = [r["consumed"]["by_agent_did"] for r in w.rows.values() if r.get("consumed")]
+    assert used == [DID], used
+
+
+@pytest.mark.parametrize("who, row", [("outside", "refusal: consumeChatApproval by an agent outside the room"),
+                                      ("member", "refusal: consumeChatApproval by another agent of the room")])
+@pytest.mark.parametrize("lie, said, own_judged", [("lets_through", "expected 4xx, got 200", False),
+                                                   ("other_words", "does not say", True),
+                                                   ("refused_but_done", "BUG-FIND", False)])
+def test_91mt_each_way_of_being_wrong_at_the_approval_turns_its_own_row_red(who, row, lie, said, own_judged, monkeypatch):
+    monkeypatch.setenv(C.EPHEMERAL_ENV, "true")
+    out = _run(_World(**{f"consume_{who}_{lie}": True}), monkeypatch)
+    r = out[row]
+    assert not r["healthy"] and said in str(r.get("fail_reason")), (lie, r)
+    other = next(f"refusal: consumeChatApproval {what}" for what in C.CONSUME_WHO
+                 if f"refusal: consumeChatApproval {what}" != row)
+    assert _ok(out.get(other)), (lie, out.get(other))       # one door that let the wrong one through turns only its row red
+    if own_judged:
+        assert _ok(out.get(C.CONSUME)), out.get(C.CONSUME)
+    else:
+        assert "not reached" in str(out[C.CONSUME].get("skip_reason")), out[C.CONSUME]
+
+
+def test_91mt_without_the_outside_developer_its_row_is_not_measured(monkeypatch):
+    monkeypatch.setenv(C.EPHEMERAL_ENV, "true")
+    real = _Throwaways.developer
+
+    async def no_outsider(self, role, verify=True):
+        if role == "chat-approvals-outside":
+            return {"why": "POST /auth/register answered HTTP 503"}
+        return await real(self, role, verify)
+    monkeypatch.setattr(_Throwaways, "developer", no_outsider)
+    out = _run(_World(), monkeypatch)
+    r = out["refusal: consumeChatApproval by an agent outside the room"]
+    assert "HTTP 503" in str(r.get("skip_reason")), r
+    assert _ok(out["refusal: consumeChatApproval by another agent of the room"])

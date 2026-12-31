@@ -195,11 +195,15 @@ async def execute_all(candidates, rig, concurrency: int) -> List[TestOutcome]:
         return idx, outcome
 
     first = [(i, sp) for i, sp in enumerate(candidates) if getattr(sp, "start_first", False)]
-    rest = [(i, sp) for i, sp in enumerate(candidates) if not getattr(sp, "start_first", False)]
+    alone = [(i, sp) for i, sp in enumerate(candidates) if getattr(sp, "alone", False) and not getattr(sp, "start_first", False)]
+    rest = [(i, sp) for i, sp in enumerate(candidates) if not getattr(sp, "start_first", False) and not getattr(sp, "alone", False)]
     # created (and so scheduled) before any bounded test is: they run first
     acting = [asyncio.create_task(_act_first(i, sp)) for i, sp in first]
     pairs = list(await asyncio.gather(*[_run_one_fed(i, sp) for i, sp in rest]))
     acted = await asyncio.gather(*acting)
+    # TESTER_NIGHT_20261229.md: after every bounded row and every early act, before the deferred verdicts, one at a time
+    for i, sp in alone:
+        pairs.append(await _run_one_fed(i, sp))
     pairs += list(await asyncio.gather(*[_verdict(i, o) for i, o in acted]))
     pairs.sort(key=lambda p: p[0])
     return [o for _i, o in pairs]

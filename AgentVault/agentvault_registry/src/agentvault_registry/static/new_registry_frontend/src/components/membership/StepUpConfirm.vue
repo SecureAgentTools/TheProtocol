@@ -28,6 +28,8 @@
                 <dt>{{ l.label }}</dt><dd :data-key="l.key">{{ l.value }}</dd>
               </template>
             </dl>
+            <!-- 91-CA: what an approved act will do, from the registry's records; facts this page cannot show keep the buttons off -->
+            <ChallengeActs :facts="challenge?.facts" />
           </div>
 
           <div v-if="outcome === 'denied'" class="tp-banner tp-banner--danger" role="status" data-testid="stepup-denied">
@@ -45,7 +47,7 @@
               <div v-if="lookFirst" data-testid="stepup-look">{{ t('membership.stepUp.signLook', "Confirm it here with your fingerprint: this device looks for your account's key.") }}</div>
               <div v-else>{{ t('membership.stepUp.here', 'This device holds your enrolled key: confirm it here with your fingerprint.') }}</div>
             </div>
-            <button v-if="canSignHere && hasDevice" type="button" class="tp-btn tp-btn--primary suc-sign" :disabled="busy"
+            <button v-if="canSignHere && hasDevice" type="button" class="tp-btn tp-btn--primary suc-sign" :disabled="busy || !actsShowable"
                     data-testid="stepup-sign-here" @click="$emit('sign')">
               <Icon name="mdi:shield-check" /> {{ t('membership.stepUp.signHere', 'Confirm with this device') }}
             </button>
@@ -75,7 +77,7 @@
               <div class="suc-code__row">
                 <input id="suc-code" v-model="code" class="tp-input" inputmode="numeric" autocomplete="one-time-code"
                        maxlength="8" pattern="[0-9]{6,8}" data-testid="stepup-code" />
-                <button type="submit" class="tp-btn tp-btn--success" :disabled="busy || !codeOk" data-testid="stepup-code-submit">
+                <button type="submit" class="tp-btn tp-btn--success" :disabled="busy || !codeOk || !actsShowable" data-testid="stepup-code-submit">
                   {{ t('membership.stepUp.confirmCode', 'Confirm with code') }}
                 </button>
               </div>
@@ -103,6 +105,8 @@ import { useCockpitBus } from '@/composables/useCockpitBus'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { liabilityApi } from '@/services/api/liability'
 import { buildPresentation } from '@/components/cockpit/presentation'
+import ChallengeActs from '@/components/chat/ChallengeActs.vue'   // 91-CA
+import { challengeActsShowable } from '@/services/chat/actFacts'
 import { secondsLeft, type StepUpChallenge } from '@/services/membership/membership'
 // the dialog's tp-* look is the Senate's; Pocket and the Bridge terminal do not load that sheet themselves
 import '@/components/senate/tp-senate.css'
@@ -146,7 +150,9 @@ useFocusTrap(panel, {
   initialFocus: '#suc-code, [data-testid="stepup-sign-here"], [data-testid="stepup-approvals-door"], [data-testid="stepup-cancel"]',
 })
 
-const lines = computed(() => buildPresentation(props.challenge?.facts || {}, (k, fb) => t(k, fb)))
+// 91-CA: the lines of an act's facts are painted by ChallengeActs below, not by this list
+const lines = computed(() => buildPresentation(props.challenge?.facts || {}, (k, fb) => t(k, fb)).filter((l) => !l.acts))
+const actsShowable = computed(() => challengeActsShowable(props.challenge?.facts))   // 91-CA
 const hasDevice = computed(() => !props.challenge || props.challenge.methods.length === 0 || props.challenge.methods.includes('device'))
 /** V0687 87-FP: the phone's way is shown where this device cannot sign, and where it only may hold a key and has not found it */
 const otherWay = computed(() => !props.canSignHere || props.lookFirst)

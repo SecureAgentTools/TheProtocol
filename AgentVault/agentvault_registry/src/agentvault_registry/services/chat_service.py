@@ -46,6 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.orm.attributes import set_committed_value
 
+from agentvault_registry import stopping
 from agentvault_registry.models import (
     ChatBlock,
     ChatCardUpdate,
@@ -394,13 +395,15 @@ async def message_history(db: AsyncSession, conversation_id: str, message_id: st
 
 async def reaction_summaries(db: AsyncSession, conv_id: str, message_ids: List[str], my_keys: Set[str]
                              ) -> Dict[str, List[dict]]:
-    """{message id: [{key, count, mine}]} for the messages on a page, one query. `mine` is any of the caller's household."""
+    """{message id: [{key, count, mine, who, more}]} for the messages on a page. `mine` is any of the caller's household.
+    91-CO: `who` are the names, in the order they came, by the rule the lines use; the reader of the line reads them."""
     from agentvault_registry.services import chat_reactions as cr
     if not message_ids:
         return {}
     rows = (await db.execute(select(ChatReaction.message_id, ChatReaction.word, ChatReaction.actor_ptype,
                                     ChatReaction.actor_id).where(
-        ChatReaction.conversation_id == conv_id, ChatReaction.message_id.in_(list(message_ids))))).all()
+        ChatReaction.conversation_id == conv_id, ChatReaction.message_id.in_(list(message_ids)))
+        .order_by(ChatReaction.created_at, ChatReaction.id))).all()
     per: Dict[str, List[Tuple[str, str]]] = {}
     for mid, word, ptype, pid in rows:
         try:
@@ -408,7 +411,14 @@ async def reaction_summaries(db: AsyncSession, conv_id: str, message_ids: List[s
         except (ValueError, TypeError):
             continue
         per.setdefault(mid, []).append((word, who))
-    return {mid: cr.summarize(v, my_keys) for mid, v in per.items()}
+    keys = {who for v in per.values() for _word, who in v}
+    names = await display_names(db, keys) if keys else {}
+    for k in keys:                       # a remote principal's seat name is kept under its one canonical form
+        if k.startswith("rem:"):
+            one = names.get(f"rem:{_remote_canonical(k[4:])}")
+            if one:
+                names[k] = one
+    return {mid: cr.summarize(v, my_keys, names) for mid, v in per.items()}
 
 
 async def add_reaction(db: AsyncSession, conversation_id: str, message_id: str, actor: Actor, word: str
@@ -435,8 +445,9 @@ async def add_reaction(db: AsyncSession, conversation_id: str, message_id: str, 
         ChatReaction.actor_id == actor.sender_id, ChatReaction.word == word))).first()
     added = existing is None
     if added:
+        # 91-CO: the names stand in the order they came, so the row has its time to the microsecond on every database
         db.add(ChatReaction(message_id=msg.id, conversation_id=conv.id, word=word, actor_ptype=actor.ptype,
-                            actor_id=actor.sender_id))
+                            actor_id=actor.sender_id, created_at=datetime.datetime.now(datetime.timezone.utc)))
         from agentvault_registry.services import chat_fed_events as fev
         await fev.publish(db, conv, {"type": "reaction", "message_seq": int(msg.seq), "word": word, "on": True,
                                      "actor": await fev.local_actor_key(db, actor)})
@@ -1140,6 +1151,15 @@ def room_seat_reads_nothing_now(conv: Any, row: Any) -> bool:
     """V0670 70-C11: a room seat that waits (70-C7) or that stopped reads none of the room's current state: its board, its
     member list, its members' wake modes."""
     return room_seat_waits(conv, row) or room_seat_stopped(conv, row)
+def require_member_now(conv: Any, row: Any) -> None:
+    """Refuse a room seat that waits or that stopped, each in its own sentence: for what only a member of the room now reads or
+    decides (its board, its approval requests)."""
+    if room_seat_waits(conv, row):
+        raise ChatError(403, room_wait_refusal(row))
+    if room_seat_stopped(conv, row):
+        raise ChatError(403, ROOM_STOPPED)
+
+
 ARCHIVED_CHANGE = "this room is archived: it can be read, not changed"
 
 
@@ -2977,6 +2997,13 @@ async def insert_message(db: AsyncSession, conv: Conversation,
         # V0670 70-C7: a request to join a room is not a request made TO the joiner: its operators decide it. A post was
         # the way in (a reply accepts a direct message's request), so a joiner on the room's own registry admitted itself.
         raise ChatError(403, JOIN_REQUEST_WAITS)
+    if reply_accept and conv.kind == "room" and not rail_author and not getattr(conv, "host_registry", None):
+        # V0691: writing in a room hosted here that one is invited to is joining it: the room's own way, with its checks,
+        # and its line "joined the room" stands before the person's own. What would refuse the line itself is asked first,
+        # so that a line that is refused joins nobody.
+        await room_posting_gate(db, conv, my_row, sender, speech=(kind != "system"))
+        from agentvault_registry.services import chat_rooms as _cr
+        await _cr.join_local(db, sender, conv.id)
     if reply_accept:
         # Replying to a request IS accepting it.
         my_row.state = "active"
@@ -3362,9 +3389,45 @@ async def unread_mention_items(db: AsyncSession, actor: Actor, limit: int = 20) 
     return {"mentions": items, "total": sum(counts.values()), "available": True}
 
 
+# 91-CO: which threads stand under Requests, for the list and for its count alike (an aggregate over the caller's seats)
+_REQUESTS_LANE = """MAX(CASE WHEN p.state = 'pending' THEN 1 ELSE 0 END) = 1
+            OR (c.kind = 'room' AND c.host_registry IS NULL
+                AND MAX(CASE WHEN p.state = 'active' AND p.role IN ('owner', 'moderator') THEN 1 ELSE 0 END) = 1
+                AND EXISTS (SELECT 1 FROM conversation_participants w WHERE w.conversation_id = c.id
+                            AND w.state = 'pending' AND w.role <> 'invited'))"""
+LIST_BY_ID_MAX = 20
+
+
+async def requests_count(db: AsyncSession, actor: Actor) -> int:
+    """91-CO: how many threads wait under Requests: list_conversations(state="requests") without its page."""
+    reach, org_live, params = _reach_and_org_live(actor)
+    row = (await db.execute(sa_text(f"""
+        SELECT COUNT(*) FROM (
+            SELECT c.id
+            FROM conversations c
+            JOIN conversation_participants p ON p.conversation_id = c.id
+            WHERE ({reach}) AND c.archived_at IS NULL
+              AND (c.kind <> 'org' OR (EXISTS (
+                    SELECT 1 FROM organizations o WHERE o.id = c.org_id AND o.chat_enabled = true)
+                    AND {org_live}))
+            GROUP BY c.id
+            HAVING {_REQUESTS_LANE}
+        ) q
+    """), params)).first()
+    return int(row[0] or 0)
+
+
 async def list_conversations(db: AsyncSession, actor: Actor, state: str = "active",
-                             cursor: Optional[str] = None, limit: int = 30) -> dict:
+                             cursor: Optional[str] = None, limit: int = 30,
+                             ids: Optional[List[str]] = None) -> dict:
     limit = max(1, min(int(limit or 30), LIST_MAX))
+    # 91-CO: single rows by id (a new line reads its one row). A thread without a seat of the caller's, or of another
+    # lane, is left out, never refused.
+    if ids is not None:
+        ids = list(dict.fromkeys(i.strip() for i in ids if i and i.strip()))
+        if len(ids) > LIST_BY_ID_MAX:
+            raise ChatError(422, f"ask for at most {LIST_BY_ID_MAX} threads at once")
+        cursor, limit = None, max(1, len(ids))
     want_state = "pending" if state == "requests" else "active"
     # V0663: an archived room is in the "archived" lane only (its history stays readable there), in none of the others
     archive_clause = "AND c.archived_at IS NOT NULL" if state == "archived" else "AND c.archived_at IS NULL"
@@ -3406,6 +3469,9 @@ async def list_conversations(db: AsyncSession, actor: Actor, state: str = "activ
             raise ChatError(422, "cursor must be an ISO timestamp from a prior page")
 
     params.update({"st": want_state, "lim": limit})
+    ids_clause = ""
+    if ids is not None:
+        ids_clause = "AND c.id IN :ids"
     # V0670 70-C7: one pending state. A developer's own request to join a room (or an invitation not taken) lists the room
     # under requests only, even where one of the developer's agents is a member (the active list reached it through the
     # agent's seat and showed it in both lists); and a room hosted here asks its operators under requests while anyone
@@ -3416,14 +3482,10 @@ async def list_conversations(db: AsyncSession, actor: Actor, state: str = "activ
             SELECT 1 FROM conversation_participants w
             WHERE w.conversation_id = c.id AND w.ptype = 'developer' AND w.developer_id = :me AND w.state = 'pending'))"""
     if state == "requests":
-        lane = """MAX(CASE WHEN p.state = 'pending' THEN 1 ELSE 0 END) = 1
-            OR (c.kind = 'room' AND c.host_registry IS NULL
-                AND MAX(CASE WHEN p.state = 'active' AND p.role IN ('owner', 'moderator') THEN 1 ELSE 0 END) = 1
-                AND EXISTS (SELECT 1 FROM conversation_participants w WHERE w.conversation_id = c.id
-                            AND w.state = 'pending' AND w.role <> 'invited'))"""
+        lane = _REQUESTS_LANE
     else:
         lane = "MAX(CASE WHEN p.state = :st THEN 1 ELSE 0 END) = 1"
-    rows = (await db.execute(sa_text(f"""
+    listing = sa_text(f"""
         SELECT c.id, c.kind, c.title, c.last_seq, c.last_message_at, c.last_preview,
                c.dm_pair_key, c.service_inflight_at, c.created_at,
                MAX(CASE WHEN p.state = :st THEN 1 ELSE 0 END) AS visible,
@@ -3442,7 +3504,7 @@ async def list_conversations(db: AsyncSession, actor: Actor, state: str = "activ
                MAX(CASE WHEN p.state = 'pending' AND p.role = 'invited' THEN 1 ELSE 0 END) AS invitation
         FROM conversations c
         JOIN conversation_participants p ON p.conversation_id = c.id
-        WHERE ({reach}) {cursor_clause} {archive_clause} {own_waiting}
+        WHERE ({reach}) {cursor_clause} {archive_clause} {own_waiting} {ids_clause}
           -- §OURSTATE-7 A1 — THE OPT-IN IS RETROACTIVE OR IT IS NOT AN OPT-IN.
           -- This list selects by PARTICIPATION, so every room opened before
           -- §OURSTATE-6 kept listing regardless of `organizations.chat_enabled`
@@ -3461,7 +3523,10 @@ async def list_conversations(db: AsyncSession, actor: Actor, state: str = "activ
         HAVING {lane}
         ORDER BY c.last_message_at DESC NULLS LAST
         LIMIT :lim
-    """), params)).all()
+    """)
+    if ids is not None:
+        listing = listing.bindparams(bindparam("ids", expanding=True))
+    rows = (await db.execute(listing, params if ids is None else {**params, "ids": ids or [""]})).all()
 
     conv_ids = [r[0] for r in rows]
     parts_by_conv: Dict[str, List[ConversationParticipant]] = {}
@@ -3565,12 +3630,14 @@ async def list_conversations(db: AsyncSession, actor: Actor, state: str = "activ
                     it["logo"] = logos.get(it["id"])
         except Exception as e:  # noqa: BLE001
             logger.warning("chat list: the rooms' logos could not be read: %s", e)
-    next_cursor = items[-1]["last_message_at"] if len(items) == limit else None
+    next_cursor = items[-1]["last_message_at"] if len(items) == limit and ids is None else None
     # §TWOAGENT V0441: the list's hosting line said "Same-registry only for now." on registries where a thread with
     # another registry is live. The list says which is true here, so the line can.
     from agentvault_registry.services import chat_federation as fed
     return {"conversations": items, "next_cursor": next_cursor, "state": state,
-            "cross_registry": fed.federation_enabled()}
+            "cross_registry": fed.federation_enabled(),
+            # 91-CO: says that `ids` was honoured: a registry before it answers its first page
+            **({"by_ids": True} if ids is not None else {})}
 
 
 async def _owner_reader_row(db: AsyncSession, conv: Conversation, actor: Actor) -> Optional[ConversationParticipant]:
@@ -3795,7 +3862,7 @@ async def list_messages(db: AsyncSession, conversation_id: str, actor: Actor,
                 "my_can_post": bool(getattr(my_row, "can_post", True)) and my_row.state == "active",
                 # V0670 70-C7: the seat's role says whether a waiting seat asked to join or was invited, and the host's name
                 # says where its operators decide (the joiner's banner)
-                "my_role": getattr(my_row, "role", None),
+                "my_role": role_read(my_row.state, getattr(my_row, "role", None)),
                 "host_name": await _room_host_name(db, conv),
                 # V0670 70-C7: a request to join is answered on its line by the room's operators on the host: whether the
                 # reader is one, and the requests that still wait (the keys their lines name), for the Accept and Decline there
@@ -3881,6 +3948,12 @@ async def mark_read(db: AsyncSession, conversation_id: str, actor: Actor, seq: i
     return {"conversation_id": conv.id, "last_read_seq": new_seq}
 
 
+def role_read(state: Optional[str], role: Optional[str]) -> Optional[str]:
+    """The role a seat is read as. Up to V0690 an accept among the requests left an active seat at "invited": that is a
+    member. No row is rewritten."""
+    return "member" if state == "active" and role == "invited" else role
+
+
 async def set_state(db: AsyncSession, conversation_id: str, actor: Actor, action: str) -> dict:
     conv = await _get_conversation(db, conversation_id)
     # Batch B P4: leaving and declining are the seat's own exit and stay open to an agent without an mTLS identity; an
@@ -3892,7 +3965,14 @@ async def set_state(db: AsyncSession, conversation_id: str, actor: Actor, action
     join_request = conv.kind == "room" and before == "pending" and getattr(my_row, "role", None) != "invited"
     if join_request and action == "accept":
         raise ChatError(403, JOIN_REQUEST_WAITS)
-    my_row.state = transition_state(before, action)
+    # V0691: an invitation to a room hosted here, accepted among the requests, is that person's join: it goes the room's
+    # own way, with its checks, its line and the role "member" (it used to seat them without the line)
+    if action == "accept" and conv.kind == "room" and not getattr(conv, "host_registry", None) and before == "pending" \
+            and getattr(my_row, "role", None) == "invited":
+        from agentvault_registry.services import chat_rooms as _cr
+        await _cr.join_local(db, actor, conv.id)
+    else:
+        my_row.state = transition_state(before, action)
     if conv.kind == "room" and my_row.state == "left" and getattr(conv, "offered_owner_key", None) and (
             my_row.role == "owner" or conv.offered_owner_key == actor.key):
         conv.offered_owner_key, conv.offered_at = None, None      # V0690 90-RM: an offer ends with whoever leaves it
@@ -4581,9 +4661,10 @@ async def sync_wait(db: AsyncSession, actor: Actor, *, since: Optional[str] = No
             if remaining <= 0:
                 break
             hold = _hold_left_s(out)               # V0677 77-L2: a seat's wake rules hold lines until then
-            done, _ = await asyncio.wait({fut}, timeout=remaining if hold is None else min(remaining, hold))
+            done = await stopping.wait({fut}, timeout=remaining if hold is None else min(remaining, hold))
             if not done:
-                if hold is not None and hold < remaining:
+                # a registry that stops answers as at the bound (DESIGN_90TA)
+                if hold is not None and hold < remaining and not stopping.is_stopping():
                     manager.chat_waiter_remove(key, fut)
                     fut = manager.chat_waiter_add(key)
                     out = await sync_since(db, actor, since, cursor=cursor, for_me=for_me)
@@ -6045,6 +6126,14 @@ async def room_members(db: AsyncSession, conversation_id: str, actor: Actor) -> 
             "WHERE organization_id = :o AND is_active = true AND developer_id = ANY(:d)"
         ), {"o": conv.org_id, "d": dev_ids})).all()
         dev_roles = {int(r[0]): str(r[1]).lower() for r in rows}
+    # 91-CO: a person is called by their handle, so the sheet names it (the rule a mention resolves by)
+    handles: Dict[int, str] = {}
+    if dev_ids:
+        rows = (await db.execute(sa_text(
+            "SELECT id, handle FROM developers WHERE id = ANY(:d) AND handle IS NOT NULL "
+            "AND deleted_at IS NULL AND is_suspended = false"
+        ), {"d": dev_ids})).all()
+        handles = {int(r[0]): str(r[1]) for r in rows if r[1]}
 
     # V0677 77-H3: the hands among the seats (services/chat_hands.sheet: a seat whose permit ended is ended there and left out)
     from agentvault_registry.services import chat_hands
@@ -6062,6 +6151,7 @@ async def room_members(db: AsyncSession, conversation_id: str, actor: Actor) -> 
             "developer_id": p.developer_id,
             "agent_did": p.agent_did,
             "name": names.get(k, ""),
+            "handle": handles.get(int(p.developer_id)) if p.ptype == "developer" and p.developer_id is not None else None,
             "org_role": dev_roles.get(int(p.developer_id)) if p.ptype == "developer" and p.developer_id is not None else None,
             "can_post": bool(getattr(p, "can_post", True)),
             "is_me": k == actor.key,
@@ -6284,6 +6374,28 @@ def normalize_handle(raw: str) -> str:
     return raw.strip().lstrip("@")
 
 
+async def _refuse_a_name_known_elsewhere(db: AsyncSession, developer_id: int, new: str) -> None:
+    """V0691 90-SM C17 (DESIGN_90SM.md): another registry knows a member of this one by `name@registry`, by the account
+    number where there is no name, and compares it without regard to letter case. So a name stays once a seat in a thread
+    that reaches another registry was ever held, and a first name waits while such a seat is held or waits."""
+    old = (await db.execute(sa_text("SELECT handle FROM developers WHERE id = :me"), {"me": developer_id})).scalar()
+    if old and old.lower() == new.lower():
+        return
+    seats = (await db.execute(sa_text("""
+        SELECT p.state FROM conversation_participants p JOIN conversations c ON c.id = p.conversation_id
+         WHERE p.ptype = 'developer' AND p.developer_id = :me
+           AND (c.host_registry IS NOT NULL OR EXISTS (
+                SELECT 1 FROM conversation_participants r WHERE r.conversation_id = c.id AND r.ptype = 'remote'))
+    """), {"me": developer_id})).scalars().all()
+    if old and seats:
+        raise ChatError(409, "Other registries know you by this name, so it stays.")
+    held = 0 if old else sum(1 for state in seats if state in ("active", "pending"))
+    if held:
+        what = "conversation that reaches" if held == 1 else "conversations that reach"
+        raise ChatError(409, f"You hold a seat in {held} {what} another registry, which knows you by your account number. "
+                             f"Leave {'it' if held == 1 else 'them'} first, then choose a name.")
+
+
 async def claim_handle(db: AsyncSession, developer_id: int, raw: str) -> dict:
     """Claim (or re-claim) a handle. One per account; a taken name refuses with
     that word, never a generic 409."""
@@ -6296,6 +6408,7 @@ async def claim_handle(db: AsyncSession, developer_id: int, raw: str) -> dict:
     ), {"h": h, "me": int(developer_id)})).first()
     if taken:
         raise ChatError(409, f"'{h}' is already taken")
+    await _refuse_a_name_known_elsewhere(db, int(developer_id), h)
     await db.execute(sa_text(
         "UPDATE developers SET handle = :h, handle_claimed_at = now() WHERE id = :me"
     ), {"h": h, "me": int(developer_id)})
@@ -6310,7 +6423,7 @@ async def resolve_handle(db: AsyncSession, raw: str) -> Optional[int]:
         return None
     row = (await db.execute(sa_text(
         "SELECT id FROM developers WHERE lower(handle) = lower(:h) "
-        "AND deleted_at IS NULL AND is_suspended = false"
+        "AND deleted_at IS NULL AND is_suspended = false AND COALESCE(deletion_status, '') <> 'anonymized'"
     ), {"h": h})).first()
     return int(row[0]) if row else None
 
@@ -6328,6 +6441,7 @@ async def public_profile(db: AsyncSession, handle: str) -> dict:
                flare_encirclement_overlay, handle_claimed_at
         FROM developers
         WHERE lower(handle) = lower(:h) AND deleted_at IS NULL AND is_suspended = false
+          AND COALESCE(deletion_status, '') <> 'anonymized'
     """), {"h": h})).first()
     if row is None:
         raise ChatError(404, f"no account carries the handle '{h}'")

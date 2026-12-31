@@ -28,6 +28,7 @@ vi.mock('@/services/api/disputes', async (orig) => ({
 vi.mock('@/stores/disputes', () => ({ useDisputesStore: () => ({ updateRuling: h.updateRuling }) }))
 
 import RulingPanel from './RulingPanel.vue'
+import DisputePaymentEvidence from './DisputePaymentEvidence.vue'
 import DisputeEvidence from './DisputeEvidence.vue'
 import CorrectionPanel from './CorrectionPanel.vue'
 import RulerQueue from './RulerQueue.vue'
@@ -319,6 +320,13 @@ describe('RulerQueue', () => {
     reason_text: 'The payout to another registry stopped, and its units may have reached the worker', endings: ['paid', 'not_paid'],
     complainant_did: POSTER, defendant_did: WORKER, at_stake: { amount: '97.5', currency: 'ECU', what: "the order's escrow" }, ...over })
 
+  it('calls the unconfirmed units of a signed change what they are', async () => {
+    const w = await queued(held({ id: 'ctr_1:change2', title: 'Tide gauge', seq: null, endings: [],
+      reason_text: 'Units of a signed change of terms are not confirmed yet. The registry asks the ledger by itself' }))
+    expect(row(w, 'Tide gauge').find('.dsp-q__kind').text()).toBe('Change of terms')
+    expect(row(w, 'Tide gauge').findAll('button')).toHaveLength(0)
+  })
+
   it('says which payouts are an order\'s, and offers an act only where there is one', async () => {
     const w = await queued(held(), heldOrder(), heldOrder({ id: 'gwo_2', guild_order_id: 'gwo_2', title: 'Tide table', endings: [],
       reason_text: 'The order is split, and its payout is not confirmed yet. The registry tries again by itself' }))
@@ -475,5 +483,54 @@ describe('RulerQueue', () => {
     const w = await queued(held({ endings: ['paid'] }))
     await w.find('[data-testid="ruler-queue-end"]').trigger('click')
     expect(w.findAll('[data-ending]').map((o) => o.attributes('data-ending'))).toEqual(['paid'])
+  })
+})
+
+describe('a dispute about a payment (V0691 91-PD)', () => {
+  const about = { kind: 'a2a_payment', token_id: 't', moves: true, amount: '2.000000', currency: 'ECU', why: null,
+    to_did: POSTER, to_name: 'session-lead', refused: true }
+
+  async function preview(money: Record<string, any>, more: Record<string, any> = {}) {
+    h.previewRuling.mockResolvedValue({ ...guildPreview, money, ...more })
+    const w = mount(RulingPanel, { props: { dispute: dispute({ guild_order_id: null }) } })
+    await w.find('[data-ruling="IN_FAVOR_OF_COMPLAINANT"] input').setValue(true)
+    await flushPromises()
+    return w
+  }
+
+  it.each([[true, 'refused'], [false, 'unpaid']])('says what the ruling pays (refused: %s)', async (refused, word) => {
+    const w = await preview({ ...about, refused })
+    expect(w.find('[data-testid="ruling-money"]').text()).toBe(`This ruling pays the ${word} payment of 2 ECU to session-lead.`)
+    expect(w.find('[data-testid="ruling-payments"]').exists()).toBe(false)
+  })
+
+  it('names the payments between the two that it leaves alone', async () => {
+    const w = await preview({ kind: 'wallet_compensation', moves: false, why: 'This ruling moves no money.' }, {
+      payments_between: [{ token_id: 't', amount: '1.500000', currency: 'ECU', state: 'claimed', date: '2026-12-29T10:00:00+00:00',
+        from_did: WORKER, to_did: POSTER, from_name: 'session-tester', to_name: null }],
+    })
+    const line = w.find('[data-testid="ruling-payments"]').text()
+    expect(line).toContain('1.5 ECU from session-tester to ')
+    expect(line).toContain('being collected')
+    expect(line).toContain('This ruling does not touch it.')
+  })
+
+  it('shows the payment to whoever reads the dispute', () => {
+    const w = mount(DisputePaymentEvidence, { props: { payment: { token_id: 't', amount: '2.000000', currency: 'ECU', status: 'released',
+      from_did: WORKER, to_did: POSTER, taken_up_at: '2026-12-28T10:00:00+00:00', delivered_at: null, answer_digest: 'ab'.repeat(32),
+      delivered_note: 'done', refused_at: '2026-12-29T10:00:00+00:00', reason: 'refused_other_answer', payer_words: 'not it' } } })
+    expect(w.text()).toContain('2 ECU')
+    expect(w.find('[data-testid="dispute-payment-line"]').text()).toBe('done')
+    expect(w.find('[data-testid="dispute-payment-reason"]').text()).toBe('Another answer arrived than the service says it sent')
+    expect(w.find('[data-testid="dispute-payment-words"]').text()).toBe('not it')
+    expect(w.text()).toContain('ab'.repeat(32))
+    expect(w.find('[data-testid="dispute-payment-paid"]').exists()).toBe(false)
+  })
+
+  it('shows when a payment the dispute is about was paid', () => {
+    const w = mount(DisputePaymentEvidence, { props: { payment: { token_id: 't', amount: '2.000000', currency: 'ECU', status: 'settled',
+      from_did: WORKER, to_did: POSTER, taken_up_at: '2026-12-28T10:00:00+00:00', delivered_at: null, refused_at: null,
+      settled_at: '2026-12-29T12:00:00+00:00' } } })
+    expect(w.find('[data-testid="dispute-payment-paid"]').text()).toContain('2026')
   })
 })

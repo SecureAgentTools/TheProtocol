@@ -47,6 +47,17 @@ def patched(monkeypatch):
     monkeypatch.setattr(auth_secure.security, "hash_password", lambda p: f"hashed:{p}")
 
 
+def _writes(monkeypatch, dev):
+    """The statement a door writes is held on a real database (test_new_password_ends_sessions_90ky_db)."""
+    async def written(_db, developer_id, _proof, *, hashed_password, hashed_recovery_key):
+        assert developer_id == dev.id
+        dev.hashed_password, dev.hashed_recovery_key, dev.must_change_password = hashed_password, hashed_recovery_key, False
+        dev.password_reset_token = dev.password_reset_token_expires = None
+        dev.token_version += 1
+        return True
+    monkeypatch.setattr(auth_secure.developer_crud, "set_new_password", written)
+
+
 def _route(fn):
     # The email route carries the rate limiter's decorator; the function under it is what this test drives.
     return getattr(fn, "__wrapped__", fn)
@@ -59,6 +70,7 @@ def test_the_mailed_link_clears_the_issued_password_flag(patched, monkeypatch):
         return dev if token == "mailed-token" else None
 
     monkeypatch.setattr(auth_secure, "get_developer_by_reset_token", by_token)
+    _writes(monkeypatch, dev)
     db = FakeSession()
     out = asyncio.run(_route(auth_secure.reset_password_via_email)(
         request=None, token="mailed-token", new_password="Own-Chosen-Password-19!", db=db))
@@ -90,12 +102,12 @@ def test_the_recovery_key_path_clears_it_too(patched, monkeypatch):
         return dev if developer_id == 7 else None
 
     monkeypatch.setattr(auth_secure.developer_crud, "get_developer_by_id", by_id)
+    _writes(monkeypatch, dev)
     db = FakeSession()
     out = asyncio.run(auth_secure.set_new_password_after_recovery(
         set_in=schemas.PasswordSetNew(new_password="Own-Chosen-Password-19!"), db=db,
         claims=(7, dev.token_version or 0)))   # the password-set token carries the version it was issued at (V0636)
     assert "updated" in out["message"].lower()
     assert dev.must_change_password is False and dev.token_version == 1
-    # §FESUITE (V0530): the recovery keys are no longer wiped here. recover-account burns the ONE key it verified, and
-    # the account's other keys keep working (registration issues three; one recovery used to leave none).
-    assert dev.hashed_recovery_key == "recovery"
+    # V0691 90-KY: a new password ends the earlier keys and comes with three new ones, so the account is never left without
+    assert len(out["recovery_keys"]) == 3 and dev.hashed_recovery_key != "recovery"

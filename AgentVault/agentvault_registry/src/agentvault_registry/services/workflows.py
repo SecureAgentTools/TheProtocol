@@ -789,7 +789,7 @@ async def _free_kept_ids(db: AsyncSession, steps: list[dict], *, org: bool, r: A
     so the ledger is asked, with the step's posting lock held so that no post runs meanwhile. What the ledger holds keeps the run open with
     the sentence of what to do next. An empty answer is believed only when no post is running and no try's outcome was left open: then the
     id goes with the cancel. Without Redis neither can be shown, and the run stays open. Nothing is freed unless the cancel goes through."""
-    from agentvault_registry.services import escrow as _escrow_rail
+    from agentvault_registry.services import guild_escrow
     from agentvault_registry.services.forensic_readers import ReadFailed
     busy = False
     for s in steps:
@@ -797,13 +797,12 @@ async def _free_kept_ids(db: AsyncSession, steps: list[dict], *, org: bool, r: A
             held.append(_lock_key(s["id"]))
         else:
             busy = True
-    refs = {s["id"]: f"guildref:{s['order_id']}:hold" for s in steps}
     try:
-        moved = await _escrow_rail.moved_under(db, list(refs.values()))
+        lies = await guild_escrow.bounties_held(db, [s["order_id"] for s in steps])     # 91-SI: not one that was given back
     except ReadFailed as e:
         logger.warning("[WORKFLOWS] cancel: the ledger could not be read: %s", e)
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=CANCEL_UNREAD, headers={"Retry-After": "30"}) from e
-    there = [s for s in steps if r is None or refs[s["id"]] in moved]
+    there = [s for s in steps if r is None or s["order_id"] in lies]
     unwritten = [s["step_key"] for s in there if not s.get("parked_reason")]
     if unwritten:
         raise _bad(UNWRITTEN_SENTENCE.format(steps=", ".join(unwritten), next=UNWRITTEN_ORG if org else UNWRITTEN_OWN),
@@ -852,11 +851,12 @@ def _may_hold_the_bounty(exc: BaseException, kept: bool) -> bool:
     """Whether the bounty of an agent's own step may be on the ledger after its post raised `exc`: the step then keeps the order's id,
     and posting it again takes the bounty once. The ledger's refusal of the deposit answers it (a 4xx but 409 and 408, or its gate:
     nothing taken). A refusal before the deposit was sent says nothing about an earlier try (`kept`). Anything else, a lost answer
-    above all, is not known."""
+    above all, is not known. 91-SI: with an earlier try (`kept`), only what the ledger says after it has looked the key up is about that
+    try too."""
     from agentvault_registry.services.payout_outcome import deposit_took_nothing
     escrow = _escrow_error(exc)
     if escrow is not None:
-        return not deposit_took_nothing(escrow)
+        return not (bool(getattr(escrow, "again", False)) if kept else deposit_took_nothing(escrow))
     return kept if isinstance(exc, HTTPException) else True
 
 

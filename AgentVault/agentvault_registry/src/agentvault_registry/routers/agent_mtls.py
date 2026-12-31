@@ -1497,9 +1497,7 @@ async def _fire_probe_core(db: AsyncSession, body: dict) -> dict:
             amount = "10"
     except Exception:
         amount = "1"
-    req_backend = str(body.get("method") or body.get("backend") or "2pc").lower()
-    if req_backend not in ("async", "2pc"):
-        req_backend = "2pc"
+    req_backend = "2pc"      # 91-QR: every payment between networks is sent in two phases, a probe that names 'async' too
 
     # The LOCAL probe identity (this registry's own funny-named, mTLS-enrolled probe,
     # stored as a canary_agent tagged 'ironhand_probe').
@@ -1632,7 +1630,7 @@ async def _fire_probe_core(db: AsyncSession, body: dict) -> dict:
         method = "fx"; endpoint_path = "/api/v1/teg/cross-registry-transfer"
         fire_body = {"receiver_did": target_did, "amount": amount}
     else:
-        method = req_backend; endpoint_path = f"/api/v1/teg/cross-registry-transfer?backend={req_backend}"
+        method = req_backend; endpoint_path = "/api/v1/teg/cross-registry-transfer?backend=2pc"
         fire_body = {"receiver_did": target_did, "amount": amount}
 
     t0 = _time.time()

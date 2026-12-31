@@ -7,6 +7,9 @@ import { useUIStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
 import { useCurrency } from '@/composables/useCurrency'
 import { fxService, type FxQuote } from '@/services/api/fx'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
+import { SendKey, failedAnswer, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
+import { useI18n } from '@/composables/useI18n'
 import '@/components/staking/tp-staking.css'
 
 const props = defineProps<{
@@ -20,6 +23,7 @@ const emit = defineEmits<{
 }>()
 
 const uiStore = useUIStore()
+const { t } = useI18n()
 const authStore = useAuthStore()
 // FX multi-currency: the SENT amount is in the sender's currency (AVT/BVT).
 // (Cross-CURRENCY recipient display / FX quote is the Phase-4 swap widget, §15.)
@@ -93,6 +97,8 @@ const initiateTransfer = () => {
   step.value = 'confirm'
 }
 
+// V0691 cut3 point 7: one key per request (sender, recipient, amount, memo), kept until the registry has answered
+const sendKey = new SendKey(newIdempotencyKey, 'cross-dialog')
 const confirmTransfer = async () => {
   transferring.value = true
   try {
@@ -100,7 +106,15 @@ const confirmTransfer = async () => {
       receiver_did: receiverDid.value.trim(),
       amount: String(amount.value),
       message: message.value || undefined
-    })
+    }, { idempotencyKey: sendKey.for(`${authStore.activeAgent?.did || ''}|${receiverDid.value.trim()}|${amount.value}|${message.value || ''}`) })
+    const failed = failedAnswer(result)
+    if (failed?.outcome === 'unknown') {
+      sendKey.failed('unknown')
+      uiStore.showError(t('keptKey.title', 'Outcome not known'), [t('keptKey.unknown', 'Not known yet. Do not do it again another way. Pressing the button again asks once more with the same request, which never pays twice.'), failed.said].filter(Boolean).join(' '))
+      step.value = 'form'
+      return
+    }
+    sendKey.answered()
     transferResult.value = result
     step.value = 'result'
     if (result.status === 'completed') {
@@ -110,8 +124,12 @@ const confirmTransfer = async () => {
     }
     emit('transfer-complete', result)
   } catch (error: any) {
-    const msg = error.response?.data?.detail || error.message || 'Failed to initiate cross-registry transfer'
-    uiStore.showError('Transfer Failed', msg)
+    if (sendKey.failed(failedSendOutcome(error)) === 'unknown') {
+      uiStore.showError(t('keptKey.title', 'Outcome not known'), unknownOutcomeText(t('keptKey.unknown', 'Not known yet. Do not do it again another way. Pressing the button again asks once more with the same request, which never pays twice.'), error))
+    } else {
+      const msg = error.response?.data?.detail || error.message || 'Failed to initiate cross-registry transfer'
+      uiStore.showError('Transfer Failed', msg)
+    }
     step.value = 'form'
   } finally {
     transferring.value = false

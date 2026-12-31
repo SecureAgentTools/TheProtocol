@@ -41,7 +41,23 @@ class ReactivatePeer:
     expected_status = [200, 404, 409]
 
 
-@Endpoint(method="GET", path="/admin/federation/topology/peers/{peer_id}/events", auth="developer", category="federation_topology_admin", idempotent=True, slow_timeout_sec=60.0)
+@Endpoint(method="POST", path="/federation/peers/{peer_id}/identity/look", auth="developer", category="federation_peers", idempotent=False)
+class LookAtPeerIdentity:
+    """Read a partner's identity again beside the copy we hold; changes nothing. 409 is the usual answer here: a tie that renews itself."""
+    def body(self, ctx):
+        return {}
+    expected_status = [200, 403, 404, 409, 429, 502]
+
+
+@Endpoint(method="POST", path="/federation/peers/{peer_id}/identity/use", auth="developer", category="federation_peers", idempotent=False)
+class UsePeerIdentity:
+    """Put a partner's identity in place, with a code that is nobody's: the answer is a refusal, and nothing changes."""
+    def body(self, ctx):
+        return {"check_code": " ".join(["0000"] * 16)}
+    expected_status = [403, 404, 409, 429, 502]
+
+
+@Endpoint(method="GET", path="/admin/federation/topology/peers/{peer_id}/events",auth="developer", category="federation_topology_admin", idempotent=True, slow_timeout_sec=60.0)
 class PeerEvents:
     """Federation events for a specific peer.
 

@@ -92,6 +92,22 @@ function makeMd(): MarkdownItInstance {
     return true
   })
 
+  // a numbered list that skips ahead (1, 2, 3, 13) keeps its author's numbers, where Markdown alone counts on by one; an item written lower
+  // ("1." every time) counts on
+  md.core.ruler.push('cm_list_numbers', (state: any) => {
+    const next: number[] = []                                   // the number each open numbered list comes to next, the innermost last
+    for (const tok of state.tokens) {
+      if (tok.type === 'ordered_list_open') next.push(Number(tok.attrGet('start') ?? 1))
+      else if (tok.type === 'ordered_list_close') next.pop()
+      else if (tok.type === 'list_item_open' && tok.info) {
+        const written = Number(tok.info), due = next[next.length - 1]
+        if (written > due) tok.attrSet('value', String(written))
+        next[next.length - 1] = Math.max(written, due) + 1
+      }
+    }
+    return true
+  })
+
   // V0671 71-R1: a table cell that is ONLY a status word is that chip (a state column reads at a glance); a cell with other words stays text
   md.core.ruler.push('cm_cell_chips', (state: any) => {
     const toks = state.tokens
@@ -208,11 +224,12 @@ let _md: MarkdownItInstance | null = null
 export const ALLOWED_TAGS = ['p', 'br', 'strong', 'em', 'del', 's', 'code', 'pre', 'ul', 'ol', 'li', 'a', 'blockquote', 'hr',
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'span', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'details', 'summary', 'div', 'button']
 // `type` is for the button (type="button": it submits nothing). `style` stays out: a table's alignment row would write it.
-export const ALLOWED_ATTR = ['href', 'title', 'class', 'target', 'rel', 'start', 'type']
+export const ALLOWED_ATTR = ['href', 'title', 'class', 'target', 'rel', 'start', 'type', 'value']
 /** Attributes whose values are not URIs: the link rule and the code block's button write them, the URI rule must not judge
  *  them. (`type` is the button's "button": judged as an address it fails, DOMPurify drops it in a browser, and a button
- *  without a type is a submit button. The unit tests cannot see this: under happy-dom DOMPurify keeps every attribute.) */
-export const URI_SAFE_ATTR = ['target', 'rel', 'type']
+ *  without a type is a submit button. The unit tests cannot see this: under happy-dom DOMPurify keeps every attribute.)
+ *  `start` is a numbered list's first number: judged as an address it was dropped the same way, and every list began at 1. */
+export const URI_SAFE_ATTR = ['target', 'rel', 'type', 'start']
 
 /** A message body as safe HTML: markdown on the docs viewer's terms, then sanitized on a short allowlist. */
 export function renderMarkdown(body: string, opts: RenderOptions = {}): string {

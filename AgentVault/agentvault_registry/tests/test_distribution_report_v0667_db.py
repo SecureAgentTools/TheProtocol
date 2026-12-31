@@ -78,9 +78,9 @@ async def code_change(w, cid="cc_line1", state="merged"):
 
 async def a_line_with_history(w):
     """One content change applied, one not passed, one withdrawn, and one code change merged."""
-    done = (await propose(w, "console_text", "landing.tagline", {"text": "Quiet releases."})).json()["id"]
+    done = (await propose(w, "console_text", "about", {"text": "Quiet releases."})).json()["id"]
     await vote_all(w, done, await deciders_vote_for(w))
-    failed = (await propose(w, "console_text", "landing.body", {"text": "No."})).json()["id"]
+    failed = (await propose(w, "console_text", "work_with_us", {"text": "No."})).json()["id"]
     await vote_all(w, failed, [(n, False) for n, _ in await deciders_vote_for(w)])
     withdrawn = (await propose(w, "branding", "branding", {"tagline": "Hi"})).json()["id"]
     await w.call("POST", f"/api/v1/content-changes/{withdrawn}/withdraw", None, as_="member")

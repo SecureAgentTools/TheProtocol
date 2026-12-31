@@ -36,12 +36,13 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, Re
 from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 import jwt  # PyJWT (§DEPS: python-jose is gone)
 from jwt import PyJWTError as JWTError
 
-from agentvault_registry import models, security
+from agentvault_registry import models, security, stopping
 from agentvault_registry.background_tasks.leader import get_redis
+from agentvault_registry.background_tasks.reactor_base import STORE_KEY_HEADER, store_ws_headers
 from agentvault_registry.core import ledger_names   # W4: an event's old and new names are one event
 from agentvault_registry.core.policy_marks import POLICY_DENIED_MARK as _POLICY_DENIED_MARK
 from agentvault_registry.crud import developer as developer_crud
@@ -953,7 +954,6 @@ _EMIT_MAP: Dict[str, List[str]] = {
     "submitContractWorkFederated":    ["ContractMilestoneSubmitted"],  # same
     "createMalpracticeDispute":       ["DisputeFiled"],
     # ── §EVTYPES conditional emitters (see _EMIT_CONDITIONAL) ──
-    "crossTegBalanceSync":            ["CrossRegistryTransferCompleted", "TokensTransferred"],
     "forceRegisterAgentCard":         ["CommanderFlaggedDrift"],
     "suspendOperator":                ["FederationLicenseSuspended"],
     "reinstateOperator":              ["FederationLicenseReinstated"],
@@ -1041,6 +1041,9 @@ _EMIT_MAP: Dict[str, List[str]] = {
     "guildSubmitWork":                ["GuildWorkSubmitted"],    # guild.py:540
     "guildVerify":                    ["GuildOrderSettled"],     # guild.py:690
     "guildCancelOrder":               ["GuildOrderCancelled"],   # guild.py:1005
+    # 91-OR: _count_raise, once per raise counted; the tester's row of the tool is its raise (earned_ad_open_order raises before it
+    # gives an order a later date, which emits nothing)
+    "guildChangeOrder":               ["GuildOrderRaised"],
     # ── AGORA exchange (same gap; emit sites in services/exchange_service.py).
     #    ExchangeDividendPaid is deliberately NOT mapped to declareAgoraDistribution:
     #    it fires later, only once `remaining == 0` (:3685), so it is a follow-on of
@@ -1079,7 +1082,6 @@ _EMIT_MAP: Dict[str, List[str]] = {
     "acceptOrgInvitation":            ["OrganizationMemberJoined"],
     "removeOrganizationMember":       ["OrganizationMemberRemoved"],
     # ── Disputes / enforcement / attestation revoke / slash ──
-    "resolveTegDispute":              ["DisputeResolved"],
     "recordAgentOffense":             ["EnforcementActionCreated"],
     "slashAgent":                ["DisputeSlash"],
     "agentRevokeAttestation":         ["AttestationRevoked"],
@@ -1099,7 +1101,6 @@ _EMIT_MAP: Dict[str, List[str]] = {
     "reinstateFederationLicense":     ["FederationLicenseReinstated"],
     # ── Agent / onboard creation (high-freq → DID-matched, see _EMIT_CANARY_NOISY) ──
     "createAgent":                    ["AgentCreated"],
-    "submitOnboardRegister":          ["AgentOnboarded"],
     # ── Reputation signal (eigentrust background also emits → DID-matched) ──
     "applyReputationSignal":          ["ReputationChanged"],
     # ── Bundles (.tpb marketplace) — emission WIRED 2026-06-02 in routers/bundles.py
@@ -1153,7 +1154,6 @@ _EMIT_CANARY_NOISY = {"TokensTransferred", "AgentCreated", "AgentOnboarded", "Re
 _EMIT_CONDITIONAL = {
     "bulkSuspendAgents",       # emits inside the per-agent success loop
     "bulkReinstateAgents",     # same shape: emits inside the per-agent success loop
-    "crossTegBalanceSync",     # CrossRegistryTransferCompleted/TokensTransferred only on drift
     "forceRegisterAgentCard",  # CommanderFlaggedDrift only when drift is flagged
     "suspendOperator",         # FederationLicenseSuspended only if a license exists
     "reinstateOperator",       # FederationLicenseReinstated only if a license exists
@@ -1224,6 +1224,7 @@ _EMIT_SETTLE_STEP_S = float(os.getenv("API_TEST_EMIT_SETTLE_STEP_S", "2.5"))
 # §PROXYKEY 2026-09-11: ONE reader (`core/api_test_proxy_key`), no default, refused by shape.
 # The literal default that stood here was the live key on every node, sender and receiver alike.
 from ..core.api_test_proxy_key import presented_key_ok as _proxy_key_ok, proxy_headers as _proxy_headers  # noqa: E402
+from ..core.frame_posture import NOT_FROM_HERE, where_tests_run, why_no_tests  # noqa: E402
 _DID_RE = re.compile(r"did:[a-z]+:(?:[a-z0-9][a-z0-9.-]{0,61}[a-z0-9]:)?[0-9a-fA-F-]{6,}")  # §DIDWIDEN: tolerate <issuer>:
 
 # ── emission_integrity HONESTY flag (2026-06-26) ───────────────────────────
@@ -2942,6 +2943,14 @@ def _container_boot_epoch() -> Optional[float]:
         return None
 
 
+def _refuse_unless_tests_run_here(request: Request) -> None:
+    """91-ET: the two doors that start something ask what the API tester's doors ask (core/frame_posture.why_no_tests)."""
+    why = why_no_tests()
+    if why:
+        logger.warning(f"[MCP-TESTER-GATE] DENIED {request.url.path} ({why})")
+        raise HTTPException(status_code=503, detail=NOT_FROM_HERE)
+
+
 @router.post("/run", summary="Kick off an MCP regression sweep (sandbox-only)")
 async def run_sweep(
     request: Request,
@@ -2953,6 +2962,7 @@ async def run_sweep(
     /runs/{run_id} to poll status, or /runs/{run_id}/stream for SSE logs.
     """
     _require_admin(current_developer)
+    _refuse_unless_tests_run_here(request)
 
     # §pass73.3.19: optional flow_name selects which suite to run (MCP tester / federation suite / cloud-op sweeps), defaulting to the
     # strict MCP tester; V0677 77-RT: an optional `target` (a key GET /targets lists) names the registry it runs on, defaulting to the
@@ -2975,13 +2985,6 @@ async def run_sweep(
     # the suite needs (a frame, a second sandbox frame, a regulator frame); a misfit is refused here, with the reason, never run
     target = await _choose_target(flow_name, target_key)
     target_url = target.url
-
-    # §TESTBED P1: a production frame whose tester would target ITSELF (the kit default) says so here, in words, rather
-    # than proxying to its own registry and relaying that registry's refusal
-    from ..core.frame_posture import targets_itself, test_execution_refusal
-    _refusal = test_execution_refusal()
-    if _refusal and targets_itself(target_url):
-        raise HTTPException(status_code=400, detail=_refusal)
 
     # Extract the caller's bearer for the proxied call
     auth_header = request.headers.get("Authorization", "")
@@ -3173,6 +3176,7 @@ async def list_flows(
         "default": _DEFAULT_FLOW_NAME,
         "target": _target_url(),
         "is_sandbox": _is_sandbox_target(),
+        **where_tests_run(),          # 91-ET: runs_here, and where it is false the sentence
     }
 
 
@@ -3228,6 +3232,7 @@ async def refire_single(
     Sandbox-only enforcement matches `/run`. Same admin guard.
     """
     _require_admin(current_developer)
+    _refuse_unless_tests_run_here(request)
     # V0677 77-RT: the configured target must be PROVEN sandbox (its licence), never a host name that looks like one
     await _choose_target(_DEFAULT_FLOW_NAME, None)
 
@@ -3448,7 +3453,8 @@ async def stream_run(
                 yield "event: done\ndata: done\n\n"
                 return
 
-            await asyncio.sleep(1.5)
+            if await stopping.sleep(1.5):              # the registry stops (DESIGN_90TA)
+                return
 
     return StreamingResponse(_gen(), media_type="text/event-stream")
 
@@ -3472,7 +3478,7 @@ async def stream_run(
 # So: this endpoint bridges. Browser opens SSE to /event-stream over plain
 # HTTPS (cookie/header/query-string auth like the existing log stream).
 # Backend opens an aiohttp WS to event-store-test:8200/ws/events with a
-# minted JWT-SVID (same code path as reactor_base._ws_url()). Each upstream
+# minted JWT-SVID in a header (reactor_base.store_ws_headers). Each upstream
 # event becomes one downstream SSE frame.
 
 def _es_stream_source() -> Tuple[str, str]:
@@ -3488,51 +3494,19 @@ def _es_stream_source() -> Tuple[str, str]:
 
 
 def _es_stream_host(url: str) -> str:
-    """host:port of a store URL, for the panel and the log (never the URL: a token rides its query)."""
+    """host:port of a store URL, for the panel and the log."""
     p = urlparse(url or "")
     return f"{p.hostname or '?'}:{p.port}" if p.port else (p.hostname or "?")
 
 
-def _build_es_ws_url() -> str:
-    """Mirror reactor_base._ws_url() — pick JWT-SVID or shared-secret based
-    on env, build the EventStore WS URL with the auth token query param.
+def _build_es_ws() -> Tuple[str, Dict[str, str]]:
+    """The panel's store socket and the header that names this registry to it, as the reactors send it.
     §MCPTEST30 (V0541): the target's store first (`_es_stream_source`), with the key the emission check reads it with."""
     src, why = _es_stream_source()
+    base = src.rstrip("/").replace("http://", "ws://").replace("https://", "wss://") + "/ws/events"
     if why == "target":
-        base = src.replace("http://", "ws://").replace("https://", "wss://") + "/ws/events"
-        return f"{base}?token={quote(_EMIT_ES_KEY, safe='')}" if _EMIT_ES_KEY else base
-    es_url = src
-    base = (
-        es_url.rstrip("/")
-            .replace("http://", "ws://")
-            .replace("https://", "wss://")
-        + "/ws/events"
-    )
-
-    token = ""
-    mode = os.getenv("EVENTSTORE_WS_AUTH_MODE", "shared-secret").lower()
-    if mode == "jwt-svid":
-        try:
-            from agentvault_registry.identity.svid_client import svid_client
-            audience = os.getenv(
-                "EVENTSTORE_JWT_AUDIENCE",
-                "spiffe://sandbox-a.test/eventstore",
-            )
-            jwt_token = svid_client.get_jwt_svid(audience=audience)
-            if jwt_token:
-                token = jwt_token
-        except Exception as e:
-            logger.warning(f"[mcp-tester ES-proxy] JWT-SVID mint failed: {e!r}")
-
-    if not token:
-        token = (
-            os.getenv("EVENT_STORE_INTERNAL_API_KEY")
-            or os.getenv("EVENT_STORE_API_KEY")
-            or os.getenv("INTERNAL_API_KEY")
-            or ""
-        )
-
-    return f"{base}?token={quote(token, safe='')}" if token else base
+        return base, ({STORE_KEY_HEADER: _EMIT_ES_KEY} if _EMIT_ES_KEY else {})
+    return base, store_ws_headers("mcp-tester ES-proxy")
 
 
 def _bounded_state(st: Any, limit: int = 400) -> Any:
@@ -3631,8 +3605,8 @@ async def _resolve_admin_from_header(
     return dev
 
 
-def _build_es_b_ws_url() -> str:
-    """Build the sandbox-B EventStore WS URL for the multi-frame SSE proxy.
+def _build_es_b_ws() -> Tuple[str, Dict[str, str]]:
+    """The sandbox-B EventStore socket for the multi-frame SSE proxy, and the header it is opened with.
 
     pass73.3.19 Pass 7 fix (2026-05-28): The obvious choice — EVENT_STORE_B_URL
     (`https://nginx-event-store-test-b:8443`) — is the nginx mTLS GATEWAY.
@@ -3659,7 +3633,7 @@ def _build_es_b_ws_url() -> str:
                 or _EMIT_ES_B_URL
                 or "")
     if not internal:
-        return ""
+        return "", {}
     base = (
         internal.rstrip("/")
             .replace("http://", "ws://")
@@ -3673,7 +3647,7 @@ def _build_es_b_ws_url() -> str:
         or os.getenv("EVENT_STORE_API_KEY")
         or ""
     )
-    return f"{base}?token={quote(token, safe='')}" if token else base
+    return base, ({STORE_KEY_HEADER: token} if token else {})
 
 
 @router.get("/event-stream-multi",
@@ -3707,7 +3681,7 @@ async def event_stream_proxy_multi(
     tasks: List[asyncio.Task] = []
     SSL_OPT = get_es_ssl_context()
 
-    async def _pump(frame_label: str, ws_url: str):
+    async def _pump(frame_label: str, ws_url: str, ws_headers: Dict[str, str]):
         backoff = 0.5
         while True:
             if await request.is_disconnected():
@@ -3715,7 +3689,7 @@ async def event_stream_proxy_multi(
             try:
                 connector = aiohttp.TCPConnector(ssl=SSL_OPT) if SSL_OPT else None
                 async with aiohttp.ClientSession(connector=connector) as session:
-                    async with session.ws_connect(ws_url, heartbeat=30.0) as ws:
+                    async with session.ws_connect(ws_url, headers=ws_headers, heartbeat=30.0) as ws:
                         backoff = 0.5
                         await ws.send_json({"action": "subscribe", "channel": "events:all"})
                         await queue.put(("upstream-open", frame_label))
@@ -3743,15 +3717,15 @@ async def event_stream_proxy_multi(
             backoff = min(backoff * 1.5, 5.0)
 
     if do_a:
-        tasks.append(asyncio.create_task(_pump("A", _build_es_ws_url())))
+        tasks.append(asyncio.create_task(_pump("A", *_build_es_ws())))
     if do_b:
         # §EMITDIAG-4b: an EMPTY url means no peer store is configured for this
         # console. Pumping it would loop a connect-fail forever against a hostname
         # from the retired tier; skipping it and saying so is the same third state
         # the es_reachable check now carries.
-        _b_ws = _build_es_b_ws_url()
+        _b_ws, _b_headers = _build_es_b_ws()
         if _b_ws:
-            tasks.append(asyncio.create_task(_pump("B", _b_ws)))
+            tasks.append(asyncio.create_task(_pump("B", _b_ws, _b_headers)))
         else:
             logger.info("[mcp-tester] no peer EventStore configured "
                         "(EVENT_STORE_B_INTERNAL_URL / API_TEST_EVENT_STORE_B_URL unset) "
@@ -3770,8 +3744,10 @@ async def event_stream_proxy_multi(
                 if await request.is_disconnected():
                     return
                 try:
-                    kind, payload = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    kind, payload = await stopping.or_stop(queue.get(), 15.0)
                 except asyncio.TimeoutError:
+                    if stopping.is_stopping():          # the registry stops: the stream ends (DESIGN_90TA)
+                        return
                     yield ": ping\n\n"
                     continue
                 if kind == "event":
@@ -3838,11 +3814,11 @@ async def event_stream_proxy(
                 logger.info("[mcp-tester ES-proxy] client disconnected")
                 return
             try:
-                ws_url = _build_es_ws_url()
+                ws_url, ws_headers = _build_es_ws()
                 ssl_ctx = get_es_ssl_context()
                 connector = aiohttp.TCPConnector(ssl=ssl_ctx) if ssl_ctx else None
                 async with aiohttp.ClientSession(connector=connector) as session:
-                    async with session.ws_connect(ws_url, heartbeat=30.0) as ws:
+                    async with session.ws_connect(ws_url, headers=ws_headers, heartbeat=30.0) as ws:
                         backoff = 0.5
                         await ws.send_json({"action": "subscribe", "channel": "events:all"})
                         yield "event: upstream-open\ndata: subscribed\n\n"
@@ -3851,8 +3827,10 @@ async def event_stream_proxy(
                                 logger.info("[mcp-tester ES-proxy] client disconnected mid-stream")
                                 return
                             try:
-                                msg = await asyncio.wait_for(ws.receive(), timeout=30.0)
+                                msg = await stopping.or_stop(ws.receive(), 30.0)
                             except asyncio.TimeoutError:
+                                if stopping.is_stopping():      # the registry stops (DESIGN_90TA)
+                                    return
                                 # Comment line keeps the SSE pipe warm
                                 yield ": ping\n\n"
                                 continue
@@ -3881,7 +3859,8 @@ async def event_stream_proxy(
                 yield f"event: upstream-error\ndata: {type(e).__name__}\n\n"
 
             # Reconnect with bounded backoff
-            await asyncio.sleep(min(backoff, 5.0))
+            if await stopping.sleep(min(backoff, 5.0)):
+                return
             backoff = min(backoff * 1.5, 5.0)
 
     return StreamingResponse(

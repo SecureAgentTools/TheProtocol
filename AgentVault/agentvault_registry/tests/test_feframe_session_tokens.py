@@ -75,12 +75,12 @@ async def test_push_redeem_returns_a_refresh_token():
 async def test_2fa_validate_returns_a_refresh_token(monkeypatch):
     from agentvault_registry.routers import auth_2fa
     svc = auth_2fa.TwoFactorAuthService
-    monkeypatch.setattr(svc, "verify_partial_token", staticmethod(lambda _t: 42))
+    dev = _developer()
+    monkeypatch.setattr(svc, "verify_partial_token", staticmethod(lambda _t: (42, dev.token_version)))
     monkeypatch.setattr(svc, "check_rate_limit", staticmethod(lambda *_a: (True, None)))
     monkeypatch.setattr(svc, "decrypt_secret", staticmethod(lambda *_a: "secret"))
     monkeypatch.setattr(svc, "verify_token", staticmethod(lambda *_a: True))
     monkeypatch.setattr(auth_2fa, "_two_factor_key", lambda: b"k")
-    dev = _developer()
     db = _FakeDB([_Result(scalar=dev), _Result()])
     out = await auth_2fa.validate_two_factor(auth_2fa.TwoFactorLoginRequest(partial_token="p", code="123456"), db=db)
     assert out["access_token"]
@@ -90,10 +90,10 @@ async def test_2fa_validate_returns_a_refresh_token(monkeypatch):
 async def test_2fa_backup_code_returns_a_refresh_token(monkeypatch):
     from agentvault_registry.routers import auth_2fa
     svc = auth_2fa.TwoFactorAuthService
-    monkeypatch.setattr(svc, "verify_partial_token", staticmethod(lambda _t: 42))
+    dev = _developer()
+    monkeypatch.setattr(svc, "verify_partial_token", staticmethod(lambda _t: (42, dev.token_version)))
     monkeypatch.setattr(svc, "check_rate_limit", staticmethod(lambda *_a: (True, None)))
     monkeypatch.setattr(svc, "verify_backup_code", staticmethod(lambda *_a: (True, "h1")))
-    dev = _developer()
     db = _FakeDB([_Result(scalar=dev), _Result()])
     out = await auth_2fa.recover_with_backup_code(
         auth_2fa.TwoFactorRecoveryRequest(partial_token="p", backup_code="AAAA-BBBB"), db=db)

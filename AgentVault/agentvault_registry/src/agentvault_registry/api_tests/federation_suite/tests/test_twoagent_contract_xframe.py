@@ -252,7 +252,7 @@ async def test_xframe_contract_lifecycle(rig: FederationTestRig) -> AssertionRes
     planned = ["the_provider_is_bonded_at_home", "the_client_frame_mirrors_the_bonded_provider", "the_client_is_funded",
                "the_offer_is_minted_at_the_clients_home", "the_replica_lands_where_the_provider_lives",
                "the_providers_owner_hears_the_offer_from_its_own_frame", "a_did_that_is_not_the_callers_is_refused",
-               "the_provider_accepts_as_itself", "the_providers_owner_hears_the_agreement_from_its_own_frame", "the_provider_delivers_as_itself", "the_home_sees_the_delivery",
+               "another_agent_is_refused_on_the_copy", "the_provider_accepts_as_itself", "the_providers_owner_hears_the_agreement_from_its_own_frame", "the_provider_delivers_as_itself", "the_home_sees_the_delivery",
                "the_client_releases_at_home", "the_replica_names_the_paid_milestone",
                "the_providers_owner_hears_the_release_from_its_own_frame", "the_provider_is_paid", "delta_zero_on_both_frames"]
 
@@ -309,6 +309,22 @@ async def test_xframe_contract_lifecycle(rig: FederationTestRig) -> AssertionRes
         legs.check("a_did_that_is_not_the_callers_is_refused",
                    bool(refused) and "you act as yourself" in refused and (still or {}).get("status") == "offered",
                    {"refusal": refused, "replica_status_after": (still or {}).get("status")})
+
+        # 91-MT: another agent of the provider's frame delivers on the copy as itself. The copy refuses it before anything is
+        # carried to the home (a delivery asks no bond, so the copy's own rule answers): the copy and the home still read the
+        # offer with nothing delivered. The provider's own acceptance right after is the control that the copy carries an act.
+        other = await _agent(rig, _B, "other", made)
+        r, refused = await _call(rig, _B, "submitContractWorkFederated", {
+            "contract_id": cid, "pr_url": f"https://{_TAG}.invalid/not-the-provider/1", "agent_jwt": other["jwt"]})
+        copy, _ = await _call(rig, _B, "getContractV2", {"contract_id": cid, "agent_jwt": provider["jwt"]})
+        home, _ = await _call(rig, _A, "getContractV2", {"contract_id": cid, "agent_jwt": client["jwt"]})
+        delivered = [m.get("seq") for m in ((home or {}).get("milestones") or [])
+                     if isinstance(m, dict) and m.get("status") not in (None, "pending")]
+        legs.check("another_agent_is_refused_on_the_copy",
+                   bool(refused) and "Only the provider named on this contract can act on it from here" in refused
+                   and (copy or {}).get("status") == "offered" and (home or {}).get("status") == "offered" and not delivered,
+                   {"refusal": refused, "copy_status_after": (copy or {}).get("status"),
+                    "home_status_after": (home or {}).get("status"), "home_milestones_not_pending": delivered})
 
         r, refused = await _call(rig, _B, "acceptContractFederated", {"contract_id": cid, "agent_jwt": provider["jwt"]})
         if not legs.check("the_provider_accepts_as_itself", not refused and isinstance(r, dict) and bool(r.get("relayed_to"))

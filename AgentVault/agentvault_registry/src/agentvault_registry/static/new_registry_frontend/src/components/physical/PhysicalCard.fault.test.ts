@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import fx from './__fixtures__/physicalProfile.json'
 
 /**
@@ -33,7 +33,6 @@ const CLEAR_OWNER = { available: true, visible: 'state', state: 'idle', read_at:
   source: 'proxy status report' }
 const PUBLIC_DOWN = { available: false, visible: 'available' }
 
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   _resetExtensionReads()

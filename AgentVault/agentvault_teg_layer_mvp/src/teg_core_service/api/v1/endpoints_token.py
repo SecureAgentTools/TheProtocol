@@ -14,6 +14,7 @@ from ...core.error_handling import TEGException, ErrorCode, insufficient_balance
 from ...core.suspension import debit_refusal, refuse_if_suspended  # V0682 82-S1
 from ...core import funds_hold as _funds_hold  # V0682 82-FH
 from ...core import move_ids  # V0690 90-HL: the caller's own transaction id
+from ...core.payment_note import exchange_note_refusal, refuse_exchange_note  # 90-SM3: no note begins like the exchange's
 from ...database.db_session import get_db
 from ...database.row_locks import lock_profiles, releases_locks
 from ...database.crud import AgentCRUD, TransferService, TransactionCRUD, ReputationService, SystemConfigCRUD, ReputationSignalAlreadyApplied
@@ -151,6 +152,8 @@ async def transfer_tokens(
             return _single_from_row(db, _row, sender_id, request, _idem_scoped)
 
     try:
+        # 90-SM3: after the answer to a repeated request, so a payment that is through is still answered
+        refuse_exchange_note(request.message)
         # Check if sender is suspended (V0682 82-S1: core/suspension, which fails closed and writes nothing)
         refuse_if_suspended(db, sender_id, "/api/v1/token/transfer")
         # V0682 82-FH: a held sender's units stay in its account (core/funds_hold); the debit counts the fee
@@ -528,8 +531,10 @@ async def get_transaction_history(
     )
     
     # Convert to response models
+    arrivals = TransactionCRUD.arrivals(db, transactions)      # V0691 91-AR: who paid, one read for the page
     transaction_infos = [
         TransactionInfo(
+            arrival=arrivals.get(tx.transaction_id),
             transaction_id=tx.transaction_id,
             sender_agent_id=tx.sender_agent_id,
             receiver_agent_id=tx.receiver_agent_id,
@@ -942,6 +947,11 @@ async def bulk_transfer_tokens(
                     entries.append(entry)
                     continue
 
+            # 90-SM3: after the replayed and the twin items, so a payment that is through is still answered; this item fails,
+            # the others go
+            _why = exchange_note_refusal(item.message)
+            if _why:
+                raise ValueError(_why)
             if item.sender_agent_id == item.receiver_agent_id:
                 raise ValueError("Cannot transfer units to yourself")
             if amount < _min_amount:

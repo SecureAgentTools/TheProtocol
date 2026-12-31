@@ -53,7 +53,16 @@ V0689_PLACED = {"earn_chat_room_roles": "5", "earn_agent_presence": "5", "earn_b
                "earn_v0690_tools": "5",
                # 90-MW: an offer refused or withdrawn and a milestone rejected join area 4 ({routers,services}/contract*.py), the
                # sign-out everywhere area 8 (routers/onboarding.py, services/agent_sign_out.py)
-               "earn_v0690_mw_contracts": "4", "earn_v0690_mw_sign_out": "8"}
+               "earn_v0690_mw_contracts": "4", "earn_v0690_mw_sign_out": "8",
+               # 91-WR: the rounds of changes join area 3, whose sources hold services/work_steps.py and routers/guild*.py
+               "earn_work_rounds": "3",
+               # 91-OR: what can happen to an open order joins area 3, whose sources hold routers/guild*.py; its walk across
+               # to the peer network area 11, with the other guild bid across
+               "earn_open_order": "3", "earn_open_order_across": "11",
+               # 91-MT: 91-IN's plan tools join area 5 with the other chat approvals
+               "earn_chat_plans": "5",
+               # 91-CP: the ways out of a dispute and a payment that is collected, contracts first
+               "earn_ways_91cp": "4"}
 
 
 def test_v0669s_six_areas_are_kept_exactly_and_v0670s_lifecycles_only_added():

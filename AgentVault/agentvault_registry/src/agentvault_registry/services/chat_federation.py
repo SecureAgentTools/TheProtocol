@@ -39,12 +39,13 @@ import asyncio
 import datetime
 import logging
 import os
+import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import func, or_, select, text as sa_text
+from sqlalchemy import func, or_, select, text as sa_text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,8 +56,10 @@ from agentvault_registry.models import (
     ChatMessage,
     Conversation,
     ConversationParticipant,
+    PeerRegistry,
 )
 from agentvault_registry.services import chat_service as cs
+from agentvault_registry.services import silence
 
 logger = logging.getLogger(__name__)
 
@@ -369,7 +372,7 @@ async def participant_wire(db: AsyncSession, conv: Conversation) -> List[dict]:
     out: List[dict] = []
     for p in rows:
         if p.ptype == "remote":
-            seat = {"ptype": "remote", "key": p.remote_key, "state": p.state, "role": getattr(p, "role", None),
+            seat = {"ptype": "remote", "key": p.remote_key, "state": p.state, "role": cs.role_read(p.state, getattr(p, "role", None)),
                     "name": getattr(p, "display_name", None)}
             if getattr(p, "remote_identity", None):
                 seat["identity"] = p.remote_identity
@@ -380,7 +383,7 @@ async def participant_wire(db: AsyncSession, conv: Conversation) -> List[dict]:
         else:
             key = remote_key(p.agent_did, base)
         # V0690 90-RM: a veiled seat travels as any invitation that waits
-        state, role = ("pending", "invited") if getattr(p, "veiled", False) else (p.state, getattr(p, "role", None))
+        state, role = ("pending", "invited") if getattr(p, "veiled", False) else (p.state, cs.role_read(p.state, getattr(p, "role", None)))
         seat = {"ptype": "remote", "key": key, "state": state, "role": role, "name": names.get(cs.part_key(p))}
         if p.ptype == "developer" and mine.get(int(p.developer_id)):
             seat["identity"] = mine[int(p.developer_id)]
@@ -832,7 +835,7 @@ async def _post_envelope(target: str, kwargs: Dict[str, Any], headers: Dict[str,
             return True, f"HTTP {r.status_code}"
         return False, f"HTTP {r.status_code}: {r.text[:200]}"
     except Exception as e:  # noqa: BLE001
-        return False, f"{type(e).__name__}: {str(e)[:200]}"
+        return False, f"{silence.NO_ANSWER}{type(e).__name__}: {str(e)[:200]}"
 
 
 async def deliver_one(row: ChatFederationOutbox, db: AsyncSession) -> Tuple[bool, str]:
@@ -899,12 +902,13 @@ async def due_exists(db: AsyncSession) -> bool:
 
 
 async def _deliver_peer(target: Optional[Tuple[str, Dict[str, Any], Dict[str, str]]], refusal: str,
-                        rows: List[ChatFederationOutbox]) -> List[Tuple[ChatFederationOutbox, bool, str]]:
+                        rows: List[ChatFederationOutbox]) -> List[Tuple[ChatFederationOutbox, bool, Optional[str]]]:
     """One peer's rows, in order: a thread's rows go one after the other and stop at its first failure (the later ones
-    wait for it, so the peer never receives a thread out of order); another thread to the same peer goes on."""
-    out: List[Tuple[ChatFederationOutbox, bool, str]] = []
+    wait for it, so the peer never receives a thread out of order); another thread to the same peer goes on. A silent peer
+    is asked once in a pass: its other rows come back untried (detail None) and wait with that one."""
+    out: List[Tuple[ChatFederationOutbox, bool, Optional[str]]] = []
     stopped: set = set()
-    for row in rows:
+    for i, row in enumerate(rows):
         if row.conversation_id in stopped:
             continue
         if target is None:
@@ -912,6 +916,9 @@ async def _deliver_peer(target: Optional[Tuple[str, Dict[str, Any], Dict[str, st
         else:
             okd, detail = await _post_envelope(target[0], target[1], target[2], row.payload)
         out.append((row, okd, detail))
+        if not okd and _was_silence(row, detail):
+            out.extend((r, False, None) for r in rows[i + 1:])
+            break
         if not okd and not permanent_refusal(detail) and int(row.attempts or 0) < MAX_ATTEMPTS:     # past the limit: a daily erase, which holds nothing
             stopped.add(row.conversation_id)         # V0671 71-RM3: a permanent refusal is set aside, so the rows after it go on in this pass
     return out
@@ -925,6 +932,12 @@ def _erase_as_take_back(payload: Any, detail: Any) -> Optional[dict]:
 def _nothing_to_take_back(payload: Any, detail: Any) -> Optional[dict]:
     from agentvault_registry.services.chat_erase import nothing_to_take_back
     return nothing_to_take_back(payload, detail)
+
+
+def _was_silence(row: ChatFederationOutbox, detail: str) -> bool:
+    """91-QR: did this try meet silence? A registry of an earlier release says with a 503 that it does not hold a line it is
+    asked to take back: that is its answer, and it ends the erase."""
+    return silence.silent_detail(detail) and _nothing_to_take_back(row.payload, detail) is None
 
 
 def _keeps_trying(row: ChatFederationOutbox) -> bool:
@@ -958,7 +971,22 @@ async def drain_outbox(db: AsyncSession, limit: int = OUTBOX_BATCH) -> dict:
 
     delivered = failed = dead = 0
     now = datetime.datetime.now(datetime.timezone.utc)
+    answered: set = set()      # peers that gave an HTTP answer in this pass
+    silent: set = set()        # peers that gave none
     for row, okd, detail in (x for group in results for x in group):
+        if not okd and (detail is None or _was_silence(row, detail)):
+            # 91-QR: silence counts toward nothing. The line waits, longer the older it is; detail None: not tried, the peer was
+            # silent to the line before it
+            if detail is not None:
+                silent.add(row.peer_base_url)
+                row.last_error = detail
+            if _wait_for_silent(row, now):
+                failed += 1
+            else:
+                dead += 1
+            continue
+        if okd or str(detail).startswith("HTTP "):
+            answered.add(row.peer_base_url)
         row.attempts = int(row.attempts or 0) + 1
         if okd:
             row.delivered_at = now
@@ -1001,9 +1029,96 @@ async def drain_outbox(db: AsyncSession, limit: int = OUTBOX_BATCH) -> dict:
             row.next_attempt_at = now + datetime.timedelta(seconds=BACKOFF_SECONDS[idx])
             row.last_error = detail
             failed += 1
+    for base in answered:
+        if await silence.heard(base):
+            await due_now(db, base)
+    for base in silent - answered:
+        await silence.heard_nothing(base)
     await db.commit()
     return {"considered": len(rows), "delivered": delivered, "failed": failed, "dead": dead,
             "batch_limit": limit, "peers": len(by_peer)}
+
+
+def _wait_for_silent(row: ChatFederationOutbox, now: datetime.datetime) -> bool:
+    """91-QR: the next try of a line whose peer is silent. False: it has waited its days and is set aside: an erase after its
+    ERASE_RETRY_DAYS as before, any other line as given up, where an administrator can send it again."""
+    made = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=datetime.timezone.utc)
+    age = (now - made).total_seconds()
+    erase = _keeps_trying(row)
+    days = ERASE_RETRY_DAYS if erase else silence.days()
+    if age < days * 86400:
+        row.next_attempt_at = now + datetime.timedelta(seconds=silence.gap_s(age))
+        return True
+    if erase:
+        row.dropped_at, row.dropped_by = now, None
+        row.drop_reason = f"an erase that was not taken in {ERASE_RETRY_DAYS} days: {row.last_error}"[:500]
+    else:
+        row.attempts = MAX_ATTEMPTS
+        row.last_error = f"the other registry has not answered for {days:g} days: {row.last_error}"[:500]
+    logger.warning("[CHATFED] seq %s in %s was not taken by %s in %s days, set aside", row.seq, row.conversation_id,
+                   row.peer_base_url, f"{days:g}")
+    return False
+
+
+async def due_now(db: AsyncSession, base: str) -> None:
+    """91-QR: everything that waits for `base` is due at once, and goes in its order."""
+    await db.execute(update(ChatFederationOutbox).where(
+        ChatFederationOutbox.peer_base_url == base, ChatFederationOutbox.delivered_at.is_(None),
+        ChatFederationOutbox.dropped_at.is_(None), ChatFederationOutbox.next_attempt_at > func.now())
+        .values(next_attempt_at=func.now()))
+
+
+_CALLERS_LOOKED_AT: Dict[str, float] = {}     # caller identity -> when its return was last looked for (one worker's memory)
+CALLER_LOOK_S = 60.0
+
+
+async def called_by(identity: str) -> None:
+    """91-QR: a registry that called here with a checked certificate or licence is there again: what waits for it is due at
+    once. Looked at once a minute for a caller, and never in its way."""
+    at = time.monotonic()
+    if at - _CALLERS_LOOKED_AT.get(identity, float("-inf")) < CALLER_LOOK_S:
+        return
+    _CALLERS_LOOKED_AT[identity] = at
+    try:
+        silent = await silence.silent_since()
+        if not silent:
+            return
+        from agentvault_registry.database import get_db_context
+        async with get_db_context() as db:
+            theirs = {public_form(str(r.base_url or "")) for r in await _rows_of_caller(db, identity)}
+            back = False
+            for base in silent:
+                if base in theirs and await silence.heard(base):
+                    await due_now(db, base)
+                    back = True
+            if back:
+                await db.commit()
+    except Exception as e:  # noqa: BLE001  the caller's request goes on; the drain finds the answer itself
+        logger.debug("[CHATFED] the return of %s could not be noted: %s", identity, type(e).__name__)
+
+
+async def _rows_of_caller(db: AsyncSession, identity: str) -> List[Any]:
+    """The peer rows of the registry that called. `/operator/<name>/...` is the row that holds this identity, else the row of
+    its trust domain with that name. `/service/registry` (and a frame's licence) is the trust domain's frame or partner row,
+    and only where it has neither, the one row it has. Another network's operator stands as `discovered` with its network's
+    trust domain, so a trust domain alone names nobody."""
+    if not str(identity).startswith("spiffe://"):
+        return []
+    td, _, path = identity[len("spiffe://"):].partition("/")
+    steps = path.split("/")
+    if steps[:2] == ["service", "frame-registry"] and len(steps) == 3:
+        td, steps = steps[2], ["service", "registry"]
+    P = PeerRegistry
+    rows = (await db.execute(select(P.name, P.base_url, P.status, P.peer_type, P.licence_state, P.trust_domain,
+                                    P.spiffe_id))).all()
+    rows = [r for r in rows if str(r.status or "").upper() == "ACTIVE" or is_partner(r)]
+    of_td = [r for r in rows if str(r.trust_domain or "").lower() == td.lower()]
+    if len(steps) >= 2 and steps[0] == "operator":
+        return [r for r in rows if r.spiffe_id == identity] or [r for r in of_td if r.name == steps[1]]
+    if steps[:2] != ["service", "registry"]:
+        return []
+    networks = [r for r in of_td if str(r.peer_type or "").lower() == "frame" or is_partner(r)]
+    return networks or (of_td if len(of_td) == 1 else [])
 
 
 RELAY_RECORD_TTL_S = 7 * 24 * 3600
@@ -1603,7 +1718,13 @@ async def apply_remote_state(db: AsyncSession, conversation_ref: str, participan
     if part is None:
         raise cs.ChatError(404, "that participant is not in the thread")
     before = part.state
+    # 91-DL: a leave may state the member's present name (a deleted account's): the seat keeps it, beside what stays of them
+    named = cs.clean_display_name(participant_display) if state == "left" else None
+    if named:
+        part.display_name = named
     if before == state:
+        if named:
+            await db.commit()
         return {"state": state, "changed": False}
     # §TWOAGENT G1 step 4: 'left' -> 'active' is a REJOIN, the resident reopening the thread from its own home (as a
     # local reopen re-engages). Only its home can say so (caller_is above), and a rejoin is no accept: no notice.
@@ -1719,6 +1840,14 @@ async def ensure_copy(db: AsyncSession, host: str, remote_ref: str, **fields: An
     if conv is None:
         raise cs.ChatError(500, "this registry's copy of the thread could not be made or read")
     return conv, conv.id == new_id
+
+
+def keep_wire_names(seats: Iterable[Any], participants: Optional[List[Any]]) -> None:
+    """Each remote seat of a mirror takes the name its home states, from the host's participant list of a delivery or an event."""
+    named = {str(q.get("key") or ""): cs.clean_display_name(q.get("name")) for q in (participants or []) if isinstance(q, dict)}
+    for p in seats:
+        if p.ptype == "remote" and named.get(p.remote_key or ""):
+            p.display_name = named[p.remote_key]
 
 
 async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str) -> dict:
@@ -1928,11 +2057,7 @@ async def receive_delivery(db: AsyncSession, envelope: dict, peer_identity: str)
         for p in rows_now:
             if p.ptype == "remote" and p.remote_key == qk:
                 _rid.keep_on_seat(p, q.get("identity"), host, host)
-    wire_names = {str(q.get("key") or ""): cs.clean_display_name(q.get("name"))
-                  for q in (c_in.get("participants") or []) if isinstance(q, dict)}
-    for p in rows_now:
-        if p.ptype == "remote" and wire_names.get(p.remote_key or ""):
-            p.display_name = wire_names[p.remote_key]
+    keep_wire_names(rows_now, c_in.get("participants"))
     for did in resident_ids:
         if ("developer", did, None, None) not in have:
             invites = conv_kind == "room" and _room_role(handle_of.get(did)) == "invited"

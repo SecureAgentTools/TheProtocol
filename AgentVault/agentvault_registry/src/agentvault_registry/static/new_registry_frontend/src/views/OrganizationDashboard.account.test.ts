@@ -96,3 +96,51 @@ describe("the org Treasury tab when its reads fail", () => {
     expect(w.text()).toContain('No listings yet, the treasury appears')
   })
 })
+
+// 91-IN: what an act moved must not stay old on the page: the account and the books are read again, the list stays as it is
+describe('the org Treasury tab after an act that may have moved units', () => {
+  const ORDERS = defineComponent({ name: 'OrgWorkOrders', props: ['orgId'], emits: ['units-moved'], template: '<i />' })
+  const BOOKS = defineComponent({ name: 'OrgBooks', props: ['orgId', 'moved'], template: '<i />' })
+  const account = (balance: string) => ({ treasury_agent_did: 'did:theprotocol:t', source: 'org', balance, exists: true })
+  async function tab() {
+    const w = shallowMount(OrganizationDashboard, { global: { stubs: { ReadFailedNotice: false, Icon: true, OrgWorkOrders: ORDERS, OrgBooks: BOOKS } } })
+    await flushPromises()
+    await w.find('[data-tour="org-tab-treasury"]').trigger('click')
+    await flushPromises()
+    return w
+  }
+  const balance = (w: any) => w.find('[data-tour="org-treasury-account"] .oa-v').text()
+  beforeEach(() => {
+    h.getOrgTreasuryAccount.mockReset()
+    h.orgTreasury.mockReset()
+    h.orgTreasury.mockResolvedValue({ listing_count: 0, listings: [], currency: 'ECU' })
+  })
+
+  it('shows the new balance without "Loading account", and tells the books', async () => {
+    h.getOrgTreasuryAccount.mockResolvedValue(account('2'))
+    const w = await tab()
+    expect(balance(w)).toBe('2')
+    const before = w.findComponent(BOOKS).props('moved')
+    let answer: (v: unknown) => void = () => {}
+    h.getOrgTreasuryAccount.mockReturnValue(new Promise((r) => { answer = r }))
+    w.findComponent(ORDERS).vm.$emit('units-moved')
+    await flushPromises()
+    expect(w.text()).not.toContain('Loading account')
+    answer(account('4'))
+    await flushPromises()
+    expect(balance(w)).toBe('4')
+    expect(w.findComponent(BOOKS).props('moved')).not.toBe(before)
+  })
+
+  it('a failed re-read takes the old figure away, and leaves the account and the list where they are', async () => {
+    h.getOrgTreasuryAccount.mockResolvedValue(account('2'))
+    const w = await tab()
+    h.getOrgTreasuryAccount.mockRejectedValue(new AxiosError('Network Error', 'ERR_NETWORK'))
+    w.findComponent(ORDERS).vm.$emit('units-moved')
+    await flushPromises()
+    expect(w.find('[data-tour="org-treasury-account"]').text()).toContain('balance unavailable')
+    expect(balance(w)).not.toBe('2')
+    expect(w.findComponent(ORDERS).exists()).toBe(true)
+    expect(w.find('[data-testid="org-account-failed"]').exists()).toBe(false)
+  })
+})

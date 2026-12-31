@@ -305,10 +305,11 @@ RELAY = "theprotocol_relayAction"
 
 
 class Pipes:
-    """The pipeline and version routes for the sentinel, behind the same CI/CD gate; `lie` as in Stand."""
+    """The pipeline and version routes for the sentinel, behind the same CI/CD gate; `lie` as in Stand. 90-MV: active_only
+    lists as the route does (GET /agents/{did}/pipelines: active pipelines only, include_inactive is not offered)."""
 
-    def __init__(self, lie=""):
-        self.lie, self.pipes, self.calls = lie, {}, []
+    def __init__(self, lie="", active_only=False):
+        self.lie, self.pipes, self.calls, self.active_only = lie, {}, [], active_only
 
     _gate = Stand._gate
 
@@ -318,12 +319,15 @@ class Pipes:
             self.pipes["pl-1"] = {"id": "pl-1", "is_active": True}
             return True, _answer({"pipeline_id": "pl-1"}), "201"
         if tool == "theprotocol_getMyCicdPipelines":
-            return True, _answer({"pipelines": [dict(p) for p in self.pipes.values()]}), "200"
+            shown = [dict(p) for p in self.pipes.values() if p["is_active"] or not self.active_only]
+            return True, _answer({"pipelines": shown}), "200"
         if tool == "theprotocol_updatePipeline":
-            pipe = self.pipes[args["pipeline_id"]]
-            refused = self._gate(tool, jwt, lambda: pipe.update(is_active=args["is_active"]))
+            pipe = self.pipes.get(args["pipeline_id"])
+            refused = self._gate(tool, jwt, lambda: pipe and pipe.update(is_active=args["is_active"]))
             if refused:
                 return refused
+            if pipe is None:                                # 90-MV: another developer's delete went through first
+                return False, _error("HTTP 404: Pipeline not found"), "404"
             pipe["is_active"] = args["is_active"]
             return True, _answer({"ok": True}), "200"
         if tool == "theprotocol_deletePipeline":
@@ -361,7 +365,8 @@ def test_honest_the_other_developer_neither_flips_nor_deletes_the_runners_pipeli
         row = _refusal(outcomes, tool)
         assert row["healthy"] is True and not row.get("skip_reason"), (tool, row)
         assert outcomes[tool]["healthy"] is True and not outcomes[tool].get("skip_reason"), (tool, outcomes[tool])
-    assert [t for t, _a, j in pipes.calls if j == OTHER] == ["theprotocol_updatePipeline", RELAY, "theprotocol_deletePipeline"]
+    # 90-MV: relayAction and deletePipeline while the pipeline is still on, updatePipeline right before the runner's switch-off
+    assert [t for t, _a, j in pipes.calls if j == OTHER] == [RELAY, "theprotocol_deletePipeline", "theprotocol_updatePipeline"]
     assert _refusal(outcomes, RELAY)["healthy"] is True
     assert pipes.pipes == {}                                          # the runner's own delete still cleared it away
 
@@ -372,12 +377,42 @@ PIPE_LIES = [(f"{tool.removeprefix('theprotocol_')}_{how}", tool, said)
                                ("for_state", "not one of [401, 403]"), ("other_words", "does not say"))]
 
 
+def _red(row):
+    return row.get("healthy") is False and not row.get("skip_reason")
+
+
 @pytest.mark.parametrize("lie, tool, said", PIPE_LIES, ids=[x[0] for x in PIPE_LIES])
 def test_each_way_of_being_wrong_at_a_pipeline_turns_its_own_row_red(lie, tool, said):
     outcomes = _pipe_run(Pipes(lie))
     row = _refusal(outcomes, tool)
     assert row["healthy"] is False and said in str(row.get("fail_reason")), (lie, row)
-    assert [t for t in PIPE_TOOLS if t != tool and not _refusal(outcomes, t)["healthy"]] == [], lie
+    assert [t for t in PIPE_TOOLS if t != tool and _red(_refusal(outcomes, t))] == [], lie
+    if lie in ("deletePipeline_by_other", "deletePipeline_refused_but_done"):
+        # 90-MV: the delete is asked before the switch-off; once it went through, the switch-off cannot be judged
+        assert "could not be read right after" in str(_refusal(outcomes, "theprotocol_updatePipeline").get("skip_reason"))
+    else:
+        assert [t for t in PIPE_TOOLS if t != tool and not _refusal(outcomes, t)["healthy"]] == [], lie
+
+
+def test_90mv_a_list_of_active_pipelines_only_leaves_the_delete_refusal_green():
+    """90-MV: the route lists active pipelines only. Asked after the runner's switch-off, another developer's refused delete
+    read the run's pipeline as gone and the row said "changed". Asked while it is on, every row holds."""
+    pipes = Pipes(active_only=True)
+    outcomes = _pipe_run(pipes)
+    for tool in PIPE_TOOLS + (RELAY,):
+        row = _refusal(outcomes, tool)
+        assert row["healthy"] is True and not row.get("fail_reason") and not row.get("skip_reason"), (tool, row)
+    for tool in PIPE_TOOLS:
+        assert outcomes[tool]["healthy"] is True and not outcomes[tool].get("skip_reason"), (tool, outcomes[tool])
+    assert pipes.pipes == {}                                          # the runner's own delete still cleared it away
+
+
+@pytest.mark.parametrize("lie, said", [(lie, said) for lie, tool, said in PIPE_LIES if tool == "theprotocol_deletePipeline"])
+def test_90mv_with_active_pipelines_only_each_wrong_delete_is_still_red(lie, said):
+    outcomes = _pipe_run(Pipes(lie, active_only=True))
+    row = _refusal(outcomes, "theprotocol_deletePipeline")
+    assert row["healthy"] is False and said in str(row.get("fail_reason")), (lie, row)
+    assert not _red(_refusal(outcomes, "theprotocol_updatePipeline")) and not _red(_refusal(outcomes, RELAY)), lie
 
 
 def test_without_a_second_developer_the_pipeline_rows_are_not_measured_and_the_runners_steps_still_run():
@@ -776,7 +811,8 @@ ORG_WHO = {"theprotocol_acceptOrgInvitation": "by somebody it was not sent to",
            "theprotocol_removeOrganizationMember": "by a plain member",
            "theprotocol_withdrawOrganizationInvitation": "by somebody outside the organization",
            "theprotocol_assignAgentToOrg": "by an administrator, of an agent not theirs",
-           "theprotocol_unassignAgentFromOrg": "by a plain member", "theprotocol_removeTeamMember": "by a plain member"}
+           "theprotocol_unassignAgentFromOrg": "by a plain member", "theprotocol_removeTeamMember": "by a plain member",
+           "theprotocol_createWorkflow": "by an agent that is not the organization's"}
 ORG_DOOR = {"theprotocol_acceptOrgInvitation": (400, "Invitation is for a different email address"),
             "theprotocol_updateOrganization": (403, "Insufficient permissions"),
             "theprotocol_deleteOrganization": (403, "Only the owner can delete the organization"),
@@ -785,15 +821,24 @@ ORG_DOOR = {"theprotocol_acceptOrgInvitation": (400, "Invitation is for a differ
             "theprotocol_assignAgentToOrg": (403, "Only the agent creator can assign agents; anyone else files a join "
                                                   "request (POST /api/v1/organizations/org-1/agent-requests)"),
             "theprotocol_unassignAgentFromOrg": (403, "Insufficient permissions"),
-            "theprotocol_removeTeamMember": (403, "Insufficient permissions")}
-ORG_MINE, ORG_THEIRS = {"did": "did:theprotocol:org-o"}, {"did": "did:theprotocol:org-m"}
+            "theprotocol_removeTeamMember": (403, "Insufficient permissions"),
+            "theprotocol_createWorkflow": (403, "only the organization's own agents commission for it")}
+ORG_MINE = {"did": "did:theprotocol:org-o", "agent_jwt": "agent-o"}
+ORG_THEIRS = {"did": "did:theprotocol:org-m", "agent_jwt": "agent-m"}
+# 91-MT: services/workflows ORG_OFF and DOOR_OFF, the two switches ahead of the organization's door
+ORG_SWITCH_SAYS = {"ORG_WORKFLOWS_ENABLED": "Organizations' workflows are off on this registry (ORG_WORKFLOWS_ENABLED)",
+                   "ORG_AGENT_COMMISSION_ENABLED": "The organization's agent door is off on this registry "
+                                                   "(ORG_AGENT_COMMISSION_ENABLED): an organization's workflow posts "
+                                                   "through it"}
 
 
 class Org:
     """The organization routes as written (routers/organizations.py, services/org_actor and organization_service)."""
 
-    def __init__(self, lie=""):
+    def __init__(self, lie="", off=""):
         self.lie, self.calls, self.org, self.invs = lie, [], None, []
+        self.off, self.workflows = off, []                     # 91-MT: a switch that is off; workflows made (owner, title)
+        self.agent_of = {"agent-o": "did:theprotocol:org-o", "agent-m": "did:theprotocol:org-m"}
         self.members = {}                                      # developer id -> role
         self.emails = {OWNER: ORG_OWNER["email"], OTHER: ORG_MEMBER["email"]}
         self.ids = {OWNER: 11, OTHER: 12}
@@ -903,6 +948,23 @@ class Org:
                 return refused
             team.discard(args["developer_id"])
             return True, _answer({"message": "removed"}), "200"
+        if tool == "theprotocol_createWorkflow":           # 91-MT: services/workflows.create with organization_id
+            did = self.agent_of[args["agent_jwt"]]
+            if self.off:
+                return False, _error(f"HTTP 403: {ORG_SWITCH_SAYS[self.off]}"), "403"
+
+            def make():
+                self.workflows.append((did, args["title"]))
+            refused = self._door(tool, jwt, make, self.agents[did]["org"] == args.get("organization_id"))
+            if refused:
+                return refused
+            make()
+            return True, _answer({"id": f"wf_{len(self.workflows)}", "owner_did": did, "status": "draft"}), "200"
+        if tool == "theprotocol_listMyWorkflows":
+            if self.lie == "createWorkflow_list_down":
+                return False, _error("HTTP 503: The Guild is disabled on this registry"), "503"
+            did = self.agent_of[args["agent_jwt"]]
+            return True, _answer({"workflows": [{"title": t} for d, t in self.workflows if d == did]}), "200"
         if tool == "theprotocol_withdrawOrganizationInvitation":
             inv = next(i for i in self.invs if i["id"] == args["invitation_id"])
             refused = self._door(tool, jwt, lambda: inv.update(status="cancelled"), self._admin(jwt))
@@ -935,6 +997,30 @@ def test_honest_each_organization_door_refuses_who_may_not_and_the_owners_steps_
         assert outcomes[tool]["healthy"] is True, (tool, outcomes[tool])
     assert org.org is None                                            # the owner's own delete still cleared it away
     assert all(a["org"] is None for a in org.agents.values())        # the owner's agent is taken out again
+    assert org.workflows == []                                        # 91-MT: no workflow in the organization's name
+
+
+def test_91mt_the_outsiders_agent_asks_before_the_invitation_names_the_organization_and_reads_its_own_list():
+    org = Org()
+    _org_run(org)
+    tools = [c[0] for c in org.calls]
+    at = tools.index("theprotocol_createWorkflow")
+    assert at < tools.index("theprotocol_inviteOrganizationMember")
+    tool, args, jwt = org.calls[at]
+    assert (args["agent_jwt"], args["organization_id"], jwt) == ("agent-m", "org-1", OTHER)
+    assert org.calls[at + 1][0] == "theprotocol_listMyWorkflows" and org.calls[at + 1][1]["agent_jwt"] == "agent-m"
+
+
+@pytest.mark.parametrize("off", sorted(ORG_SWITCH_SAYS))
+def test_91mt_a_switch_that_answers_first_leaves_the_workflow_row_not_measured(off):
+    row = _org_refusal(_org_run(Org(off=off)), "theprotocol_createWorkflow")
+    assert row["healthy"] is False and not row.get("fail_reason"), row
+    assert f"{off} is off on this registry" in str(row.get("skip_reason")), row
+
+
+def test_91mt_a_refused_workflow_whose_list_cannot_be_read_is_not_measured():
+    row = _org_refusal(_org_run(Org("createWorkflow_list_down")), "theprotocol_createWorkflow")
+    assert row["healthy"] is False and "could not be read right after" in str(row.get("skip_reason")), row
 
 
 ORG_LIES = [(f"{tool.removeprefix('theprotocol_')}_{how}", tool, said)
@@ -951,9 +1037,11 @@ def test_each_way_of_being_wrong_at_an_organization_door_turns_its_own_row_red(l
 
 
 def test_a_status_set_without_401_or_403_needs_the_doors_words():
-    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import NOT_THE_INVITEE, NOT_THE_SIGNER, not_for_who
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import (
+        NOT_THE_INVITEE, NOT_THE_SIGNER, OWN_SUBMISSION, not_for_who,
+    )
     from agentvault_registry.api_tests.contracts.earned_fixtures import by_another
-    for who in (NOT_THE_INVITEE, NOT_THE_SIGNER):
+    for who in (NOT_THE_INVITEE, NOT_THE_SIGNER, OWN_SUBMISSION):
         with pytest.raises(ValueError):
             not_for_who(400, "x", who)
         with pytest.raises(ValueError):
@@ -976,7 +1064,7 @@ def test_an_assignment_let_through_takes_the_members_agent_out_again():
 
 def test_without_an_agent_of_each_the_agent_doors_are_not_measured_and_the_team_door_still_is():
     outcomes = _org_run(Org(), mine={"why": "createAgent answered HTTP 503"}, theirs={"why": "createAgent answered HTTP 503"})
-    for tool in ("theprotocol_assignAgentToOrg", "theprotocol_unassignAgentFromOrg"):
+    for tool in ("theprotocol_assignAgentToOrg", "theprotocol_unassignAgentFromOrg", "theprotocol_createWorkflow"):
         assert "createAgent answered HTTP 503" in str(_org_refusal(outcomes, tool).get("skip_reason")), tool
     assert _org_refusal(outcomes, "theprotocol_removeTeamMember")["healthy"] is True
 
@@ -1379,3 +1467,112 @@ def test_without_a_schedule_of_the_sentinels_the_schedule_row_still_stands_not_m
     sched = Schedule(made=kw.get("made", True))
     outcomes = _sched_run(sched, monkeypatch, **({"circuit": kw["circuit"]} if "circuit" in kw else {}))
     assert said in str(_refusal(outcomes, SCHED).get("skip_reason")), _refusal(outcomes, SCHED)
+
+
+# ── 91-MT group 4: the owner's pending peer (earned_ad_federation._peer_by_another) ─────────────────────────────
+
+PEER_ID, PEER_DESC = 7, "The MCP tester's fixture peer t1, updated by its owner."
+PEER_WHO_ROWS = {"theprotocol_updateFederationPeer": "You can only update peer registries you own",
+                 "theprotocol_deleteFederationPeerSelf": "You can only deactivate peer registries you own"}
+
+
+class Peer:
+    """routers/federation_peers as V0690 writes it, for the owner's one pending peer; `lie` names one way of being wrong."""
+
+    def __init__(self, lie=""):
+        self.lie, self.calls = lie, []
+        self.row = {"id": PEER_ID, "status": "PENDING_APPROVAL", "name": "MCP fixture partner t1", "description": PEER_DESC}
+
+    def _do(self, tool, args):
+        if tool == "theprotocol_updateFederationPeer":
+            self.row.update(args["updates"])
+            return dict(self.row)
+        self.row["status"] = "INACTIVE"
+        return {}
+
+    async def rpc(self, tool, args, jwt="", timeout=20):
+        self.calls.append((tool, dict(args), jwt))
+        if tool == "theprotocol_getMyFederationRegistrations":
+            assert jwt == OWNER
+            if self.lie == "list_down":
+                return False, _error("HTTP 503: try again"), "503"
+            return True, _answer({"items": [dict(self.row)], "total": 1}), "200"
+        assert tool in PEER_WHO_ROWS and str(args["peer_id"]) == str(PEER_ID) and jwt == OTHER, (tool, args, jwt)
+        kind = "update" if tool.endswith("updateFederationPeer") else "retire"
+        if self.lie == f"{kind}_lets_through":
+            return True, _answer(self._do(tool, args)), "200"
+        if self.lie == f"{kind}_other_words":
+            return False, _error("HTTP 403: Not authenticated as a federation operator"), "403"
+        if self.lie == f"{kind}_refused_but_done":
+            self._do(tool, args)
+        return False, _error(f"HTTP 403: {PEER_WHO_ROWS[tool]}"), "403"
+
+
+class _PeerT:
+    made = True
+
+    def __init__(self, *a):
+        pass
+
+    async def developer(self, role, verify=True):
+        return {"access_token": OTHER, "developer_id": 6} if _PeerT.made else {"why": "no mint here"}
+
+    async def close(self):
+        pass
+
+
+def _peer_run(peer, monkeypatch, made=True):
+    from agentvault_registry.api_tests.contracts import earned_ad_federation as FED
+    monkeypatch.setattr(FED, "Throwaways", _PeerT)
+    monkeypatch.setattr(_PeerT, "made", made)
+    outcomes = {}
+    judged = asyncio.run(FED._peer_by_another(peer.rpc, F._parse_rpc_result, SimpleNamespace(), outcomes, OWNER, PEER_ID,
+                                              PEER_DESC))
+    return outcomes, judged
+
+
+def _peer_row(outcomes, tool):
+    return outcomes[refusal_row(tool, "on another developer's peer")]
+
+
+def test_91mt_honest_another_developer_neither_changes_nor_retires_the_owners_peer(monkeypatch):
+    peer = Peer()
+    outcomes, judged = _peer_run(peer, monkeypatch)
+    for tool in PEER_WHO_ROWS:
+        row = _peer_row(outcomes, tool)
+        assert row["healthy"] is True and not row.get("skip_reason"), (tool, row)
+    assert judged is True and peer.row["status"] == "PENDING_APPROVAL" and peer.row["description"] == PEER_DESC
+    asked = [t for t, _a, j in peer.calls if j == OTHER]
+    assert asked == list(PEER_WHO_ROWS), asked
+
+
+@pytest.mark.parametrize("lie, tool, said, judged", [
+    ("update_lets_through", "theprotocol_updateFederationPeer", "expected 4xx, got 200", True),
+    ("update_other_words", "theprotocol_updateFederationPeer", "does not say", True),
+    ("update_refused_but_done", "theprotocol_updateFederationPeer", "BUG-FIND", True),
+    ("retire_lets_through", "theprotocol_deleteFederationPeerSelf", "expected 4xx, got 200", False),
+    ("retire_other_words", "theprotocol_deleteFederationPeerSelf", "does not say", True),
+    ("retire_refused_but_done", "theprotocol_deleteFederationPeerSelf", "BUG-FIND", False),
+])
+def test_91mt_each_way_of_being_wrong_at_the_owners_peer_turns_its_row_red(lie, tool, said, judged, monkeypatch):
+    outcomes, got = _peer_run(Peer(lie), monkeypatch)
+    row = _peer_row(outcomes, tool)
+    assert row["healthy"] is False and said in str(row.get("fail_reason")), (lie, row)
+    assert got is judged, (lie, got)
+    other = next(t for t in PEER_WHO_ROWS if t != tool)
+    assert _peer_row(outcomes, other)["healthy"] is True, ("the other row stays green", lie, _peer_row(outcomes, other))
+
+
+def test_91mt_a_refused_change_whose_list_cannot_be_read_is_not_measured(monkeypatch):
+    outcomes, judged = _peer_run(Peer("list_down"), monkeypatch)
+    for tool in PEER_WHO_ROWS:
+        assert "could not be read right after" in str(_peer_row(outcomes, tool).get("skip_reason")), tool
+    assert judged is True
+
+
+def test_91mt_without_a_second_developer_the_peer_rows_are_not_measured(monkeypatch):
+    peer = Peer()
+    outcomes, judged = _peer_run(peer, monkeypatch, made=False)
+    for tool in PEER_WHO_ROWS:
+        assert "no second developer" in str(_peer_row(outcomes, tool).get("skip_reason")), tool
+    assert judged is True and peer.calls == []

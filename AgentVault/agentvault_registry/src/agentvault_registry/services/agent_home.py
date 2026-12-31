@@ -424,6 +424,15 @@ async def _load(db: Any, did: str) -> Tuple[bool, List[dict], List[Any]]:
     return native, cards, rows
 
 
+async def copy_counts(db: Any, did: str, sender: Any) -> bool:
+    """V0691 90-SM: an agent is stopped, and freed, by its own network. Does a peer's copied word about `did` come from it?
+    Never for an agent registered here."""
+    from .federation_licence import normalize_trust_domain
+    native, cards, _rows = await _load(db, did)
+    td = normalize_trust_domain(sender)
+    return not native and any(presenter_is_the_family(did, td, meta) for meta in (cards or [{}]))
+
+
 async def speaks_for(db: Any, peer_identity: Optional[str], did: str, *, route: str = "?", recorded: Iterable[Any] = (),
                      caller_row: Any = None, parent_may: bool = False, placed: bool = False) -> Verdict:
     """Is the registry presenting `peer_identity` the home of `did`, or the frame of the operator that is? `recorded` are what the route's own
@@ -455,7 +464,12 @@ async def _row_for_name(db: Any, rows: Sequence[Any], name_or_address: Any) -> O
         name = await resolve_peer_name(db, str(name_or_address))
     except Exception:  # noqa: BLE001 - a record that cannot be placed names no home
         return None
-    return next((r for r in rows if _low(getattr(r, "name", "")) == _low(name)), None) if name else None
+    if not name:
+        return None
+    # V0691 91-CH: two rows can carry one name (an old one beside the one in use): an ACTIVE one first, as _row_for_identity, then the lowest id
+    hits = [r for r in rows if _low(getattr(r, "name", "")) == _low(name)]
+    active = [r for r in hits if _low(getattr(r, "status", "")) == "active"]
+    return min(active or hits, key=lambda r: r.id, default=None)
 
 
 async def operator_behind_frame_label(db: Any, peer_identity: Optional[str], did: Any, label: Any) -> bool:

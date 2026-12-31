@@ -21,7 +21,7 @@ from agentvault_registry.api_tests.contracts.flow_guard import MAKES
 
 PACKAGE = "agentvault_registry."
 MAKING_CALLS = {"developer", "mint_throwaway"}
-MAKING = re.compile(r"^(theprotocol_)?(authRegister|submitOnboardRegister|createAgent|importAgent|cloneAgent)$"
+MAKING = re.compile(r"^(theprotocol_)?(authRegister|createAgent|importAgent|cloneAgent)$"
                     r"|/api/v1/auth/register|/api/v1/onboard/register")
 MOVING = re.compile(r"^(theprotocol_)?(transferUnits|smartSend|lockUnits|authorizePayment|releasePayment|settlePayment|"
                     r"guildPostOrder|placeAgoraOrder|buyAgoraLaunch|depositReputationBond|tegSystemTransfer|"

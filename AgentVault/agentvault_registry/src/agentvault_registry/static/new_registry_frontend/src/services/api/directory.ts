@@ -79,6 +79,11 @@ export interface DirectoryOrganization {
   memberWork?: { jobs: number; commissioned: number } | null
   /** V0674 74-X5: whether its public work-record feed is on, as its home states it; null/absent = not stated, never "closed" */
   openBooks?: boolean | null
+  /** V0691 91-OL: its own look as its home states it (an index or a home before V0691: absent); the console reads it through its own rules */
+  tagline?: string | null
+  accentColor?: string | null
+  about?: string | null
+  workWithUs?: string | null
   /** the registry the index read it from (its home) */
   source: string
   home: { name: string | null; origin: string | null; console: string | null } | null
@@ -137,13 +142,27 @@ export const directoryService = {
     const BASE = 'id slug name description website logo page memberCount agentCount settledWork source home { name origin console }'
     try {
       let d
+      const V0674 = `${BASE} memberWork { jobs commissioned } openBooks`
       try {
-        // V0674 74-X5: a firm's record by its agents and whether its books are open, as the firm's home states them
-        d = await ask(`${BASE} memberWork { jobs commissioned } openBooks`)
-      } catch (e: any) {
-        // an index before V0674 does not know the two fields: ask again without them (the firms list, the two are "not stated")
-        if (!/cannot query field ["']?(memberWork|openBooks)/i.test(String(e?.message || ''))) throw e
-        d = await ask(BASE)
+        // V0691 91-OL: an organization's own look, as its home states it
+        d = await ask(`${V0674} tagline accentColor about workWithUs`)
+      } catch (e0: any) {
+        const why = String(e0?.message || '')
+        const OLD_V0674 = /cannot query field ["']?(memberWork|openBooks)/i
+        if (OLD_V0674.test(why)) {
+          // an index before V0674 knows neither its two fields nor the look: ask with neither (the two are "not stated", the entries look as before)
+          d = await ask(BASE)
+        } else {
+          // an index before V0691 does not know the look: ask again without it (the entries look as before)
+          if (!/cannot query field ["']?(tagline|accentColor|about|workWithUs)/i.test(why)) throw e0
+          try {
+            // V0674 74-X5: a firm's record by its agents and whether its books are open, as the firm's home states them
+            d = await ask(V0674)
+          } catch (e: any) {
+            if (!OLD_V0674.test(String(e?.message || ''))) throw e
+            d = await ask(BASE)
+          }
+        }
       }
       return { supported: true, total: d?.organizations?.total ?? d?.organizations?.edges?.length ?? 0,
         edges: d?.organizations?.edges || [] }

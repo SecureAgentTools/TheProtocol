@@ -44,9 +44,14 @@ import { actionsFor } from '@/services/guildActions'
 // §POCKETI18N — ONE label brain with PocketEarn (guildActions stays pure).
 import { useGuildLabels } from '@/composables/useGuildLabels'
 import { disputesApi } from '@/services/api/disputes'
+import { sidesEnded } from '@/services/disputes/endedBySides'
 import { settlementsApi, type Settlement } from '@/services/api/settlements'
 import { isConflict } from '@/services/api/refusal'
 import OrderActs from '@/components/workDesk/OrderActs.vue'
+import OrderMyBid from '@/components/guild/OrderMyBid.vue'
+import OrderQuestions from '@/components/guild/OrderQuestions.vue'
+import OrderRaise from '@/components/guild/OrderRaise.vue'
+import { openBidOf } from '@/services/guildOrderPage'
 import { partyLabel } from '@/services/guild/orderView'
 
 const { t } = useI18n()
@@ -536,12 +541,18 @@ const counts = computed(() => ({
                     <div class="bwv-kv"><span>{{ t('bridge.work.posted2', 'POSTED') }}</span><b>{{ when(detail.order.created_at) }}</b></div>
                     <div class="bwv-kv"><span>{{ t('bridge.work.settled', 'SETTLED') }}</span><b>{{ when(detail.order.settled_at) }}</b></div>
                     <p v-if="detail.order.spec" class="bwv-spec">{{ detail.order.spec }}</p>
+                    <!-- 91-BD: the questions on the task, the poster's two acts on the open order, and my own bid on it -->
+                    <OrderQuestions :key="'q:' + detail.order.id" :order="detail.order" :names="detail.names" :did="actingDid" :poster="gOffer.role === 'poster'"
+                                    prefix="bwv" @acted="afterGuildAct" @stale="rereadOrder" />
+                    <OrderRaise :key="'r:' + detail.order.id" :order="detail.order" :may="gOffer.role === 'poster'" prefix="bwv" @acted="afterGuildAct" @stale="rereadOrder" />
+                    <OrderMyBid :key="'b:' + detail.order.id" :order="detail.order" :bid="openBidOf(detail.bids, actingDid)" prefix="bwv" @acted="afterGuildAct" @stale="rereadOrder" />
                     <!-- §POCKETBRIDGE4: offered actions, same brain as Pocket/GuildBoard. The bid is here; the rest is the desk's
                          block, which asks before it pays, awards or takes back -->
                     <div v-if="gOffer.actions.length || gOffer.note" class="bwv-acts" data-testid="bwv-guild-acts">
                       <p v-if="gOffer.note" class="bwv-note">{{ noteText(gOffer) }}</p>
                       <p v-if="actErr" class="bwv-err">{{ actErr }}</p>
-                      <template v-for="a in gOffer.actions" :key="a.key">
+                      <!-- 91-BD: with an open bid of mine its own block stands above: a second one would be refused -->
+                      <template v-for="a in gOffer.actions.filter((x) => x.key !== 'bid' || !openBidOf(detail.bids, actingDid))" :key="a.key">
                         <div v-if="a.key === 'bid'" class="bwv-act-row">
                           <input v-model="actForm.price" class="bwv-in" type="number" inputmode="decimal"
                                  :placeholder="t('bridge.work.price', 'price')" :aria-label="t('bridge.work.price', 'price')" />
@@ -601,7 +612,7 @@ const counts = computed(() => ({
                     <span class="bwv-row-sub">{{ short(d.complainant_did) }} → {{ short(d.defendant_did) }}</span>
                   </span>
                   <span class="bwv-row-amt">{{ money(d.amount ?? d.requested_amount, d.currency) }}</span>
-                  <span class="bwv-chip" :class="`is-${d.status}`">{{ d.status }}</span>
+                  <span class="bwv-chip" :class="`is-${d.status}`">{{ sidesEnded(d, t)?.word || d.status }}</span>
                 </button>
                 <!-- §POCKETBRIDGE5 A' — the expanded dispute: the row used to
                      load a detail and render NOTHING. Now: facts, ruling,
@@ -614,7 +625,8 @@ const counts = computed(() => ({
                     <div class="bwv-kv"><span>{{ t('bridge.work.dFiled', 'FILED') }}</span><b>{{ when(detail.created_at) }}</b></div>
                     <div v-if="detail.resolution_date" class="bwv-kv"><span>{{ t('bridge.work.dResolved', 'RESOLVED') }}</span><b>{{ when(detail.resolution_date) }}</b></div>
                     <p v-if="detail.description" class="bwv-spec">{{ detail.description }}</p>
-                    <div v-if="detail.ruling" class="bwv-kv"><span>{{ t('bridge.work.dRuling', 'RULING') }}</span><b>{{ detail.ruling }}</b></div>
+                    <p v-if="sidesEnded(detail, t)" class="bwv-spec" data-testid="work-dispute-ended">{{ sidesEnded(detail, t)?.word }}. {{ sidesEnded(detail, t)?.note }}</p>
+                    <div v-else-if="detail.ruling" class="bwv-kv"><span>{{ t('bridge.work.dRuling', 'RULING') }}</span><b>{{ detail.ruling }}</b></div>
                     <p v-if="detail.compensation" class="bwv-comp" data-testid="work-dispute-comp">
                       <Icon name="mdi:cash-check" :size="11" />
                       <template v-if="detail.compensation.applied">

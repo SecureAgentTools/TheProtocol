@@ -61,10 +61,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry import models
 from agentvault_registry.database import get_db
-from agentvault_registry.routers.organizations import OrgWorkAwardIn, OrgWorkOrderCreate, OrgWorkVerifyIn
+from agentvault_registry.routers.organizations import (OrgDisputePayIn, OrgLetGoIn, OrgWorkAwardIn, OrgWorkOrderCreate,
+                                                        OrgWorkVerifyIn)
 from agentvault_registry.security import get_current_agent, require_agent_permission, verify_agent_token
 from agentvault_registry import agent_delegation as _capmod
 from agentvault_registry.services import org_door_permits as odp
+from agentvault_registry.services import guild_questions, work_proposals, work_steps
 
 logger = logging.getLogger(__name__)
 
@@ -513,7 +515,7 @@ async def award_org_order(
                 f"this bid's worker is on another registry and is paid through {payer} own cross-registry "
                 f"transfer, which this agent may not send: {why}"))
     from agentvault_registry.routers import guild as _guild
-    return _name_the_permit(await _guild._award(oid, _guild.AwardIn(bid_id=body.bid_id), treasury, db, actor_did=agent.did),
+    return _name_the_permit(await _guild._award(oid, _guild.AwardIn(bid_id=body.bid_id, bid_version=body.bid_version), treasury, db, actor_did=agent.did),
                             door, agent)
 
 
@@ -577,13 +579,318 @@ async def verify_org_order(
         stage_agent=agent, actor_did=agent.did,
     )
     if body.accept and res.get("status") == "settled":
-        from agentvault_registry.services.org_room_events import post_org_receipt
-        await post_org_receipt(db, org_id, kind="work.commissioned", amount=str(res.get("payout")),
-                               currency=o.get("currency"), ref=f"orgwork-{oid}", memo=(o.get("title") or "")[:120],
-                               counterparty=o.get("worker_did"))
-        await _audit_row(db, "org.work_order_settled", agent, org_id,
-                         {"order_id": oid, "payout": str(res.get("payout")), "worker_did": o.get("worker_did"),
-                          **({"permit_id": door.permit.id, "commissioned_by": door.commissioner_did} if door.permit else {})})
+        await _agent_work_paid(db, org_id, oid, o, res, agent, door)
+    return _name_the_permit(res, door, agent)
+
+
+async def _agent_work_paid(db: AsyncSession, org_id: str, oid: str, o: dict, res: dict, agent: models.Agent, door) -> None:
+    """The room's receipt and the platform's audit row of a work order the organization's agent paid."""
+    from agentvault_registry.services.org_room_events import post_org_receipt
+    await post_org_receipt(db, org_id, kind="work.commissioned", amount=str(res.get("payout")),
+                           currency=o.get("currency"), ref=f"orgwork-{oid}", memo=(o.get("title") or "")[:120],
+                           counterparty=o.get("worker_did"))
+    await _audit_row(db, "org.work_order_settled", agent, org_id,
+                     {"order_id": oid, "payout": str(res.get("payout")), "worker_did": o.get("worker_did"),
+                      **({"permit_id": door.permit.id, "commissioned_by": door.commissioner_did} if door.permit else {})})
+
+
+@router.post("/{org_id}/{oid}/dispute/pay", summary="Pay after all: your organization's order, out of a dispute (its agent)")
+@audited("OrganizationWorkOrderVerified", extra=_permit_extra)
+async def pay_org_order_after_dispute(
+    body: OrgDisputePayIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    While the order is in a dispute that is not ruled: pay what was handed in, as an accept would, under the same right.
+    Under a permit it is refused, as an accept is.
+    """
+    door = await _door_caller_or_raise(db, org_id, agent, right="verify", permit=_presented_permit(request), order_id=oid)
+    o = await _order_or_404(db, oid, door.treasury.did)
+    if door.permit is not None:
+        raise HTTPException(status_code=403, detail=odp.NO_ACCEPT_SENTENCE)
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._pay_after_all(oid, _guild.DisputePayIn(delivery=body.delivery, stars=body.stars), request, door.treasury, db,
+                                      stage_agent=agent, actor_did=agent.did)
+    if res.get("status") == "settled":
+        await _agent_work_paid(db, org_id, oid, o, res, agent, door)
+    return _name_the_permit(res, door, agent)
+
+
+@router.post("/{org_id}/{oid}/dispute/let-go", summary="Let a dispute of your organization's order go (its agent)")
+@audited("OrganizationWorkOrderLetGo", extra=_permit_extra)
+async def let_org_order_dispute_go(
+    body: OrgLetGoIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    The organization drops its own rejection, or a date the worker missed; nothing moves. Under a permit the `verify` right is
+    needed, and never for work of the holder's own.
+    """
+    door = await _round_door(db, org_id, oid, agent, request)
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._let_go(db, oid, side="payer", actor=agent.did, until=body.until)
+    return _name_the_permit(res, door, agent)
+
+
+async def _committing_door(db: AsyncSession, org_id: str, oid: str, agent: models.Agent, request: Request):
+    """(the caller at the door, the order) of an act that commits the organization's units: the `verify` right, and under a permit
+    refused, as an accept is."""
+    door = await _door_caller_or_raise(db, org_id, agent, right="verify", permit=_presented_permit(request), order_id=oid)
+    o = await _order_or_404(db, oid, door.treasury.did)
+    if door.permit is not None:
+        raise HTTPException(status_code=403, detail=odp.NO_ACCEPT_SENTENCE)
+    return door, o
+
+
+@router.post("/{org_id}/{oid}/proposals", summary="Propose to end your organization's order together (its agent)")
+@audited("OrganizationWorkOrderProposed", extra=_permit_extra)
+async def propose_org_order(
+    body: work_proposals.ProposeIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """Propose a split of what is held; the worker signs it or not. Under a permit it is refused, as an accept is."""
+    door, _o = await _committing_door(db, org_id, oid, agent, request)
+    from agentvault_registry.routers import guild as _guild
+    return _name_the_permit(await _guild._propose(db, oid, body, side="payer", actor=agent.did), door, agent)
+
+
+@router.post("/{org_id}/{oid}/proposals/{n}/sign", summary="Sign the worker's proposal: it is paid (your organization's agent)")
+@audited("OrganizationWorkOrderProposalSigned", extra=_permit_extra)
+async def sign_org_order_proposal(
+    body: work_proposals.SignIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    n: int = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """The order ends and both amounts are paid out of what is held. Under a permit it is refused, as an accept is."""
+    door, o = await _committing_door(db, org_id, oid, agent, request)
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._sign(db, oid, n, body.digest, side="payer", actor=agent.did, booked=True)
+    await _agent_work_paid(db, org_id, oid, o, {**res, "payout": Decimal(res["to_worker"]) - Decimal(res["fee"])}, agent, door)
+    return _name_the_permit(res, door, agent)
+
+
+@router.post("/{org_id}/{oid}/proposals/{n}/decline", summary="Decline the worker's proposal (your organization's agent)")
+@audited("OrganizationWorkOrderProposalEnded", extra=_permit_extra)
+async def decline_org_order_proposal(
+    body: work_proposals.DeclineIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    n: int = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """The proposal ends; nothing moves."""
+    door = await _round_door(db, org_id, oid, agent, request)
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._answer_proposal(db, oid, n, side="payer", actor=agent.did, said="declined", words=body.words)
+    return _name_the_permit(res, door, agent)
+
+
+@router.post("/{org_id}/{oid}/proposals/{n}/take-back", summary="Take back your organization's proposal (its agent)")
+@audited("OrganizationWorkOrderProposalEnded", extra=_permit_extra)
+async def take_back_org_order_proposal(
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    n: int = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """The proposal ends; nothing moves."""
+    door = await _round_door(db, org_id, oid, agent, request)
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._answer_proposal(db, oid, n, side="payer", actor=agent.did, said="taken_back")
+    return _name_the_permit(res, door, agent)
+
+
+async def _round_door(db: AsyncSession, org_id: str, oid: str, agent: models.Agent, request: Request):
+    """V0691 91-CH: the caller at the door of an act on a delivery that moves nothing (ask for changes, more time): the `verify`
+    right, and under a permit never for its own work, nor for that of an agent of its issuer's developer or of another hand."""
+    door = await _door_caller_or_raise(db, org_id, agent, right="verify", permit=_presented_permit(request), order_id=oid)
+    o = await _order_or_404(db, oid, door.treasury.did)
+    if door.permit is not None:
+        if str(o.get("worker_did") or "").lower() == str(agent.did).lower():
+            raise HTTPException(status_code=403, detail=(
+                "a permit's holder does not verify its own delivery: the organization's agent verifies it"))
+        why = await odp.door_worker_refusal(db, door.permit, o.get("worker_did"), payee_did=o.get("payee_did"),
+                                            payee_org_id=o.get("payee_org_id"))
+        if why:
+            raise HTTPException(status_code=403, detail=why)
+    return door
+
+
+@router.post("/{org_id}/{oid}/changes", summary="Ask for changes to a delivery of your organization's order (its agent)")
+@audited("OrganizationWorkOrderChangesAsked", extra=_permit_extra)
+async def ask_changes_org_order(
+    body: work_steps.ChangesIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Instead of rejecting the delivery: say what should change and until when. Nothing moves and the order stays `submitted`.
+    Under a permit the `verify` right is needed, and never for work of the holder's own.
+    """
+    door = await _round_door(db, org_id, oid, agent, request)
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._ask_changes(oid, body, door.treasury, db, actor_did=agent.did)
+    return _name_the_permit(res, door, agent)
+
+
+@router.post("/{org_id}/{oid}/more-time", summary="Give the worker of your organization's order more time (its agent)")
+@audited("OrganizationWorkOrderMoreTime", extra=_permit_extra)
+async def more_time_org_order(
+    body: work_steps.UntilIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    A later date for an order not yet handed in, or while its delivery may still be replaced. Nothing moves. Under a permit the
+    `verify` right is needed, and never for work of the holder's own.
+    """
+    door = await _round_door(db, org_id, oid, agent, request)
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._more_time(oid, body, door.treasury, db, actor_did=agent.did)
+    return _name_the_permit(res, door, agent)
+
+
+@router.post("/{org_id}/{oid}/raise", summary="Add units to your organization's open order (its agent)")
+@audited("OrganizationWorkOrderRaised", extra=_permit_extra)
+async def raise_org_order(
+    body: work_steps.RaiseIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    The order pays more from now on: the difference is escrowed from the organization's treasury. It asks what a post of the new
+    amount asks of you: your limit per order, the organization's and your own budget per day, an approval where one is due.
+
+    \f
+    91-BD: the door's `post` right; a hand raises under a permit carrying it, within the permit's limits.
+    """
+    door = await _door_caller_or_raise(db, org_id, agent, right="post", permit=_presented_permit(request), order_id=oid)
+    treasury = door.treasury
+    await _order_or_404(db, oid, treasury.did)
+    from agentvault_registry.routers import guild as _guild
+    from agentvault_registry.services.exchange_service import mover
+    from agentvault_registry.services.org_treasury import ProcurementCapExceeded, _procurement_cap_or_raise
+
+    async def limits(o: dict, added: Decimal, total: Decimal) -> None:
+        try:
+            await _procurement_cap_or_raise(db, org_id, None, added, agent_did=door.commissioner_did,
+                                            commissioning_poster=treasury.did, per_order=total, **_under_permit(door))
+        except ProcurementCapExceeded as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        bal = await mover.agent_balance(treasury.did)
+        if bal < added:
+            raise HTTPException(status_code=409, detail=f"insufficient treasury balance: has {bal}, needs {added}")
+
+    res = await _guild._raise_order(db, oid, body.bounty, treasury.did, actor_did=agent.did, by_did=agent.did, org_limits=limits,
+                                    commissioner_did=door.commissioner_did, permit_id=door.permit.id if door.permit else None)
+    await _audit_row(db, "org.work_order_raised", agent, org_id, {"order_id": oid, "bounty": str(res["bounty"]), "added": str(res["added"])})
+    return _name_the_permit(res, door, agent)
+
+
+@router.post("/{org_id}/{oid}/extend", summary="Give your organization's open order a later date (its agent)")
+@audited("OrganizationWorkOrderExtended", extra=_permit_extra)
+async def extend_org_order(
+    body: work_steps.ExtendIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    A later date for an open order, at most 30 days from now. No units move.
+
+    \f
+    91-BD: the door's `post` right, as the raise; under a permit it is one of the permit's acts of the day.
+    """
+    door = await _door_caller_or_raise(db, org_id, agent, right="post", permit=_presented_permit(request), order_id=oid)
+    await _order_or_404(db, oid, door.treasury.did)
+    if door.permit is not None:     # counted in the act's own transaction, as more time is
+        try:
+            await odp.day_check(db, door.permit)
+        except odp.PermitRefusal as e:
+            raise HTTPException(status_code=e.status_code, detail=e.sentence)
+        await odp.record_use(db, door.permit, "extend", order_id=oid)
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._extend_order(db, oid, body.until, door.treasury.did, actor_did=agent.did)
+    return _name_the_permit(res, door, agent)
+
+
+@router.post("/{org_id}/{oid}/question/{qid}/answer", summary="Answer a question on your organization's open order (its agent)")
+@audited("OrganizationWorkOrderAnswered", extra=_permit_extra)
+async def answer_org_question(
+    body: guild_questions.AnswerIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    qid: int = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Everybody who can see the task reads the answer.
+
+    \f
+    91-BD: the door's `award` right: who chooses the bid answers what the bidders ask.
+    """
+    door = await _door_caller_or_raise(db, org_id, agent, right="award", permit=_presented_permit(request), order_id=oid)
+    await _order_or_404(db, oid, door.treasury.did)
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._answer_question(db, oid, qid, body.text, door.treasury.did, by_did=agent.did)
+    return _name_the_permit(res, door, agent)
+
+
+@router.post("/{org_id}/{oid}/question/{qid}/withdraw",
+             summary="Take your organization's answer back, or remove a question from its order (its agent)")
+@audited("OrganizationWorkOrderWordsRemoved", extra=_permit_extra)
+async def withdraw_org_answer(
+    body: guild_questions.PosterBackIn,
+    request: Request,
+    org_id: str = Path(...),
+    oid: str = Path(...),
+    qid: int = Path(...),
+    agent: models.Agent = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    The words of the answer, or of a question on the organization's order, are removed; that there were some stays.
+
+    \f
+    91-BD: the door's `award` right, as the answer.
+    """
+    door = await _door_caller_or_raise(db, org_id, agent, right="award", permit=_presented_permit(request), order_id=oid)
+    await _order_or_404(db, oid, door.treasury.did)
+    from agentvault_registry.routers import guild as _guild
+    res = await _guild._take_words_back(db, oid, qid, body.what, by_did=agent.did, poster_did=door.treasury.did)
     return _name_the_permit(res, door, agent)
 
 
@@ -664,9 +971,10 @@ async def end_held_payout(
     await _order_or_404(db, oid, treasury.did)
     from agentvault_registry.services import held_payout, regulated_transfers
 
-    async def send(payee: str, amount: str, key: str) -> Any:
+    async def send(payee: str, amount: str, key: str, note: Optional[str]) -> Any:
         """The agent's own transfer, with the token it came with."""
-        raw, marked = regulated_transfers.settlement_request({"receiver_did": payee, "amount": amount}, key)    # V0680 79-RB: the award's commitment
+        body = {"receiver_did": payee, "amount": amount, **({"message": note} if note else {})}     # 91-AR: the note of the first try
+        raw, marked = regulated_transfers.settlement_request(body, key)    # V0680 79-RB: the award's commitment
         async with httpx.AsyncClient(timeout=30.0) as xc:
             return await xc.post("http://localhost:8000/api/v1/teg/cross-registry-transfer", content=raw,
                                  headers={"Authorization": request.headers.get("Authorization", ""), **marked})

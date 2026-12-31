@@ -2,7 +2,8 @@
  * A Guild task between two people's agents, through the Guild board (§FESUITE; the MCP tester's guild lifecycle, as two
  * people meet it). A poster posts a task and its bounty is escrowed; a provider (bonded from its owner's wallet agent:
  * a bid is a provider act, gated by the bond) bids; the poster awards the bid; the provider delivers; the poster rates
- * and accepts, and the payee is paid the bounty less the Guild fee the order was quoted. The page refuses amounts that
+ * and accepts, and the payee is paid the awarded price less the Guild fee on it, the rest of the bounty going back to the
+ * poster (90-GP). The page refuses amounts that
  * are not amounts before anything leaves it. Every state is read back from the API; the money from the TEG.
  *
  * V0678 (the console proof's group A): from 1,100 px /guild is the work desk (77-W2a), and each door is followed to its place. The provider,
@@ -23,6 +24,7 @@ import { fillPost, openPostPage, POST_FIELD, pressPost } from '../support/guildP
 import { routerPath } from '../support/ui'
 
 const BOUNTY = 5
+const BID = 4          // under the bounty: the award makes the order worth the bid (90-GP)
 
 // V0681 80-FT: these two lifecycles post through the console's form and test the board itself (they find, choose, award and cancel
 // the order there), so their orders carry no fixture tag: the suite's one named exception (support/guildFixture.ts). An order a
@@ -109,7 +111,7 @@ test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11
     await expect(price, "the pane's door opens the order's own page, and its bid").toBeVisible({ timeout: 30_000 })
     await price.fill(String(BOUNTY + 1))
     await expect(prov.locator('[data-testid="gop-bid-problem"]'), 'a price above the bounty is refused on the page').toBeVisible()
-    await price.fill('4')
+    await price.fill(String(BID))
     await stillFrame(prov)
     await a11y(prov, 'guild-detail-bid')
     await prov.locator('[data-testid="gop-bid"]').click()
@@ -122,7 +124,16 @@ test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11
   await steps.run('poster-awards', 'ui:agent', async () => {
     const bid = ((await readOrder())?.bids || []).find((b: any) => b.bidder_did === U.did)
     expect(bid?.id, 'the bid is on the order').toBeTruthy()
-    await openRoute(page, `/guild/orders/${encodeURIComponent(oid)}`)
+    // 90-MV: the poster goes the way a person goes: the desk's My orders, the task's row, the pane's door to the order's own
+    // page. After posting, the page already stands on that order's page with a query (posted), so opening the order's address
+    // only changed the hash: nothing was read again and the page still said "Bids 0" (sbx-beta, V0690's console proof)
+    await openRoute(page, '/guild/my-orders')
+    const mine = page.locator(`[data-testid="wd-row-order:${oid}"]`)
+    await expect(mine, 'the posted task is on My orders').toBeVisible({ timeout: 30_000 })
+    await mine.click()
+    await page.locator('[data-testid="wd-pane-order"]').click()
+    await expect.poll(() => routerPath(page), { timeout: 20_000, message: "the pane's door opens the order's own page" })
+      .toBe(`/guild/orders/${oid}`)
     const row = page.locator(`[data-testid="bss-row-${bid.id}"]`)
     await expect(row, 'the bid reaches the poster, beside the others').toBeVisible({ timeout: 30_000 })
     await expect(row, 'its price').toContainText('4')
@@ -174,14 +185,18 @@ test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11
 
   await steps.run('money-moved-once', 'ui:agent', async () => {
     const o = (await readOrder())?.order || {}
-    // the fee the order was quoted at post time (stored on the order), as the registry charged it
-    const fee = o.fee_charged != null ? Number(o.fee_charged) : (BOUNTY * Number(o.fee_bps ?? 250)) / 10_000
-    const expected = BOUNTY - fee
-    await expect.poll(async () => (await agentBalance(api, U.token)) - uBefore, { timeout: 45_000, message: 'the payee is paid' })
+    // 90-GP: the award makes the order worth the bid's price (its bounty; the posted amount is kept beside it), the fee is
+    // charged on that price (routers/guild._fee_of), the payee is paid the price less it, and the rest goes back to the poster
+    const price = Number(o.bounty)
+    expect(price, 'the order is worth the awarded bid').toBeCloseTo(BID, 6)
+    expect(Number(o.posted_bounty), 'the posted amount is kept beside it').toBeCloseTo(BOUNTY, 6)
+    const fee = o.fee_charged != null ? Number(o.fee_charged) : (price * Number(o.fee_bps ?? 250)) / 10_000
+    const expected = price - fee
+    await expect.poll(async () => (await agentBalance(api, U.token)) - uBefore, { timeout: 45_000, message: 'the payee is paid the price less the fee' })
       .toBeCloseTo(expected, 6)
-    const spent = pBefore - (await agentBalance(api, P.token))
-    expect(spent, 'the poster paid the bounty once').toBeCloseTo(BOUNTY, 6)
-    return `poster -${spent}, provider +${expected} (bounty less a fee of ${fee})`
+    await expect.poll(async () => pBefore - (await agentBalance(api, P.token)),
+      { timeout: 45_000, message: 'the poster paid the price once: the rest of the bounty is back' }).toBeCloseTo(price, 6)
+    return `poster -${price} (posted ${BOUNTY}, ${BOUNTY - price} back), provider +${expected} (the price less a fee of ${fee})`
   })
 })
 

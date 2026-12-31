@@ -49,12 +49,22 @@ EVENT_STORE_KEY = getattr(settings, "EVENT_STORE_API_KEY",
                           "")
 
 
-async def _es_get(path: str, params: dict = None) -> Any:
+class StoreRefused(Exception):
+    """The store answered 401 or 403 to a caller that asked to be told: the same question gets the same answer."""
+
+    def __init__(self, status: int):
+        super().__init__(status)
+        self.status = status
+
+
+async def _es_get(path: str, params: dict = None, tell_refusal: bool = False) -> Any:
     """Query the Event Store. Returns parsed JSON, or None when the store does not answer 200.
 
     Every read presents the store's key (and, through get_httpx_verify, this registry's SVID where it has one): the
     store authenticates its reads, the per-agent projections included (§SECBATCH wave 2). A read that went without the
-    key (the agent history and the analytics' balances did) is refused there and came back as "unreachable"."""
+    key (the agent history and the analytics' balances did) is refused there and came back as "unreachable".
+
+    With `tell_refusal`, 401 and 403 raise StoreRefused: a job that asks until it is answered must not ask those for ever."""
     url = f"{EVENT_STORE_URL}{path}"
     headers = {"X-Internal-Key": EVENT_STORE_KEY}
     try:
@@ -63,10 +73,13 @@ async def _es_get(path: str, params: dict = None) -> Any:
             if r.status_code == 200:
                 return r.json()
             logger.warning(f"Event Store {path} returned {r.status_code}: {r.text[:200]}")
-            return None
+            if not (tell_refusal and r.status_code in (401, 403)):
+                return None
+            refused = r.status_code
     except Exception as e:
         logger.error(f"Event Store query failed ({path}): {e}")
         return None
+    raise StoreRefused(refused)
 
 
 # ═══════════════════════════════════════════════

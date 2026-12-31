@@ -94,4 +94,4 @@ def test_the_statements():
 def test_the_worker_starts_and_stops_with_the_registry():
     main = (pathlib.Path(rr.__file__).resolve().parents[1] / "main.py").read_text()
     assert "asyncio.create_task(start_agent_request_rollup_worker())" in main
-    assert "await stop_agent_request_rollup_worker()" in main
+    assert '"stop_agent_request_rollup_worker"' in main

@@ -97,12 +97,12 @@ async def test_a_dead_head_never_holds_a_pass_that_comes_after(two, monkeypatch)
 
 async def test_a_passing_failure_at_the_head_still_holds_the_order(two, monkeypatch):
     await _rows(two, [3, 4])
-    sent = _answers(monkeypatch, {3: (False, "HTTP 503: upstream busy")})
+    sent = _answers(monkeypatch, {3: (False, "HTTP 500: upstream broke")})   # 91-QR: a 503 is silence, which counts no try
     for _ in range(3):
         await _drain(two)
     assert sent == [3], sent                                         # later rows wait behind the head, however many passes
     head = await _state(two, 3)
-    assert not head["dropped"] and head["attempts"] == 1 and head["error"].startswith("HTTP 503")
+    assert not head["dropped"] and head["attempts"] == 1 and head["error"].startswith("HTTP 500")
     assert not (await _state(two, 4))["delivered"]
 
 

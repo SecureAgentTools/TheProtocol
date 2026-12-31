@@ -307,7 +307,7 @@ def test_mail_context_says_nothing_while_off(monkeypatch, tmp_path):
 def test_public_key_is_one_copy_across_the_readers():
     if STACK is None:
         pytest.skip("the CLI and the kit are not beside this tree")
-    copies = {}
+    copies, lists = {}, {}
     for rel in ("tools/operator-cli/tp_operator/release_channel.py", "scripts/distribution/release_channel.py"):
         p = STACK / rel
         if not p.is_file():
@@ -315,4 +315,77 @@ def test_public_key_is_one_copy_across_the_readers():
         m = re.search(r'RELEASE_PUBKEY_B64\s*=\s*"([^"]+)"', p.read_text())
         assert m, rel
         copies[rel] = m.group(1)
+        # V0691 90-KY: and the whole list, so that a second key cannot arrive in only one of the readers
+        listed = re.search(r'RELEASE_PUBKEYS_B64\s*=\s*\(([^)]*)\)', p.read_text())
+        assert listed, rel
+        lists[rel] = tuple(m.group(1) if x.strip() == "RELEASE_PUBKEY_B64" else x.strip().strip("\"'")
+                           for x in listed.group(1).split(",") if x.strip())
     assert set(copies.values()) == {rc.RELEASE_PUBKEY_B64}, copies
+    assert set(lists.values()) == {tuple(rc.RELEASE_PUBKEYS_B64)}, lists
+
+
+# ------------------------------------------------------------------------------------------- 90-KY: a list of keys
+def _two_signatures():
+    first_pem, first = _keypair()
+    next_pem, second = _keypair()
+    return rc.sign(_doc(_rel("1.0.0-beta.12")), first_pem, next_pem), first, second
+
+
+def test_a_key_that_is_not_in_the_list_is_refused_under_both_names(monkeypatch):
+    foreign_pem, _foreign = _keypair()
+    monkeypatch.delenv("RELEASE_CHANNEL_PUBKEY_B64", raising=False)
+    signed = rc.sign(_doc(_rel("1.0.0-beta.12")), foreign_pem)
+    for doc in (signed, {**_doc(_rel("1.0.0-beta.12")), "signature_next": signed["signature"]}):
+        assert rc.verify(doc) == (False, "signed by a key this reader does not carry")
+        # without a kid every key of the list is tried, and none made it
+        field = "signature" if "signature" in doc else "signature_next"
+        nameless = {**doc, field: {k: v for k, v in doc[field].items() if k != "kid"}}
+        assert rc.verify(nameless)[1].startswith("signature does not verify")
+
+
+def test_one_good_signature_of_two_is_enough(monkeypatch):
+    signed, first, second = _two_signatures()
+    assert signed["signature"]["kid"] != signed["signature_next"]["kid"]
+    assert rc.verify(signed, first) == (True, "ok")            # the reader of today
+    assert rc.verify(signed, second) == (True, "ok")           # a reader that carries only the second key
+    only_next = {k: v for k, v in signed.items() if k != "signature"}
+    assert rc.verify(only_next, second) == (True, "ok")
+    assert rc.verify(only_next, first)[0] is False
+    for key in (first, second):
+        assert rc.verify({**signed, "releases": [_rel("9.9.9")]}, key)[0] is False
+
+
+def test_the_first_signature_covers_the_second():
+    """A release before this one reads `signature` over everything but itself: what it accepts must be what it did before."""
+    signed, first, _second = _two_signatures()
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    body = {k: v for k, v in signed.items() if k != "signature"}
+    assert "signature_next" in body
+    Ed25519PublicKey.from_public_bytes(base64.b64decode(first)).verify(base64.b64decode(signed["signature"]["sig"]), rc.canonical(body))
+
+
+def test_every_key_of_the_list_counts_and_a_named_key_counts_alone(monkeypatch):
+    signed, first, second = _two_signatures()
+    monkeypatch.delenv("RELEASE_CHANNEL_PUBKEY_B64", raising=False)
+    monkeypatch.setattr(rc, "RELEASE_PUBKEYS_B64", (first,))
+    assert rc.verify(signed) == (True, "ok")
+    monkeypatch.setattr(rc, "RELEASE_PUBKEYS_B64", (rc.RELEASE_PUBKEY_B64, second))
+    assert rc.verify(signed) == (True, "ok")
+    monkeypatch.setenv("RELEASE_CHANNEL_PUBKEY_B64", _keypair()[1])
+    assert rc.verify(signed)[0] is False
+
+
+def test_signing_again_drops_an_old_second_signature():
+    signed, first, _second = _two_signatures()
+    pem, pub = _keypair()
+    again = rc.sign(signed, pem)
+    assert "signature_next" not in again and rc.verify(again, pub) == (True, "ok")
+
+
+def test_the_distribution_index_is_read_by_the_same_rule():
+    from agentvault_registry.services import distribution_releases as dr
+    first_pem, first = _keypair()
+    next_pem, second = _keypair()
+    index = rc.sign({"schema": dr.SCHEMA, "registries": []}, first_pem, next_pem)
+    assert dr.verify_index(index, first) == (True, "ok") and dr.verify_index(index, second) == (True, "ok")
+    assert dr.verify_index(index, _keypair()[1])[0] is False

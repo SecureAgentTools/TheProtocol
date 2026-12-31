@@ -26,6 +26,12 @@ def test_the_earlier_phrases_still_match():
         assert any(m in text.lower() for m in F.CLOUDOP_GATE_MARKERS), text
 
 
+def test_the_tester_doors_sentence_is_a_gate_phrase():
+    # 91-ET: an operator where no run starts answers the tester tools with it
+    from agentvault_registry.core.frame_posture import NOT_FROM_HERE
+    assert any(m in NOT_FROM_HERE.lower() for m in F.CLOUDOP_GATE_MARKERS)
+
+
 def test_an_unknown_refusal_is_reported_in_the_operators_words():
     o = SimpleNamespace(result_excerpt={"_text": "Error: x returned HTTP 503:   something   new\non two lines"}, fail_reason=None)
     assert F._refusal_words(o) == "x returned HTTP 503: something new on two lines"

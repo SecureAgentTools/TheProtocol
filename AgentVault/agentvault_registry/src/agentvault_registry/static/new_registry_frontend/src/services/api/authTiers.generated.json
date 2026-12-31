@@ -2,8 +2,8 @@
  "version": 2,
  "source": "agentvault_registry/core/auth_tiers.py (the FastAPI dependency tree, registration order)",
  "counts": {
-  "a": 216,
-  "e": 138,
+  "a": 261,
+  "e": 141,
   "d": 11
  },
  "routes": [
@@ -240,6 +240,16 @@
   [
    "GET",
    "/api/v1/agents/me/authz",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/agents/me/limit-test",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/agents/me/limit-test/{test_id}",
    "a"
   ],
   [
@@ -503,6 +513,21 @@
    "a"
   ],
   [
+   "GET",
+   "/api/v1/staking/rewards/estimate/{agent_did}",
+   "e"
+  ],
+  [
+   "GET",
+   "/api/v1/staking/rewards/agents/{agent_did}/history",
+   "e"
+  ],
+  [
+   "GET",
+   "/api/v1/staking/rewards/agents/{agent_did}/auto-compound",
+   "e"
+  ],
+  [
    "POST",
    "/api/v1/agents/self/version",
    "a"
@@ -594,6 +619,21 @@
   ],
   [
    "POST",
+   "/api/v1/contracts/v2/{cid}/milestones/{seq}/changes",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/contracts/v2/{cid}/milestones/{seq}/changes/stays",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/contracts/v2/{cid}/milestones/{seq}/more-time",
+   "a"
+  ],
+  [
+   "POST",
    "/api/v1/contracts/v2/{cid}/refuse",
    "a"
   ],
@@ -605,6 +645,41 @@
   [
    "POST",
    "/api/v1/contracts/v2/{cid}/cancel",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/contracts/v2/{cid}/dispute/pay",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/contracts/v2/{cid}/dispute/let-go",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/contracts/v2/{cid}/give-back",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/contracts/v2/{cid}/proposals",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/contracts/v2/{cid}/proposals/{n}/sign",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/contracts/v2/{cid}/proposals/{n}/decline",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/contracts/v2/{cid}/proposals/{n}/take-back",
    "a"
   ],
   [
@@ -1029,6 +1104,21 @@
   ],
   [
    "POST",
+   "/api/v1/a2a-payment/delivered",
+   "a"
+  ],
+  [
+   "GET",
+   "/api/v1/a2a-payment/claims",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/a2a-payment/claims/answer",
+   "a"
+  ],
+  [
+   "POST",
    "/api/v1/teg/send",
    "a"
   ],
@@ -1189,6 +1279,41 @@
   ],
   [
    "POST",
+   "/api/v1/guild/orders/{oid}/bids/change",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/bids/withdraw",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/raise",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/extend",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/question",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/question/{qid}/answer",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/question/{qid}/withdraw",
+   "a"
+  ],
+  [
+   "POST",
    "/api/v1/guild/orders/{oid}/award",
    "a"
   ],
@@ -1200,6 +1325,56 @@
   [
    "POST",
    "/api/v1/guild/orders/{oid}/verify",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/dispute/pay",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/dispute/let-go",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/give-back",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/proposals",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/proposals/{n}/sign",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/proposals/{n}/decline",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/proposals/{n}/take-back",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/changes",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/changes/stays",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/orders/{oid}/more-time",
    "a"
   ],
   [
@@ -1225,6 +1400,11 @@
   [
    "GET",
    "/api/v1/guild/my-credentials",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/guild/cross-registry/question",
    "a"
   ],
   [
@@ -1260,6 +1440,66 @@
   [
    "POST",
    "/api/v1/org-orders/{org_id}/{oid}/verify",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/dispute/pay",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/dispute/let-go",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/proposals",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/proposals/{n}/sign",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/proposals/{n}/decline",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/proposals/{n}/take-back",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/changes",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/more-time",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/raise",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/extend",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/question/{qid}/answer",
+   "a"
+  ],
+  [
+   "POST",
+   "/api/v1/org-orders/{org_id}/{oid}/question/{qid}/withdraw",
    "a"
   ],
   [

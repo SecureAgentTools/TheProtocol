@@ -30,6 +30,7 @@ sweep = importlib.import_module("agentvault_registry.background_tasks.a2a_paymen
 leader = importlib.import_module("agentvault_registry.background_tasks.leader")
 durable = importlib.import_module("agentvault_registry.services.idempotency.durable")
 helpers = importlib.import_module("agentvault_registry.background_tasks.reactor_helpers")
+collect = importlib.import_module("agentvault_registry.services.a2a_collect")
 models = importlib.import_module("agentvault_registry.models")
 
 T = models.A2APaymentAuthorization
@@ -99,6 +100,11 @@ def env(monkeypatch):
         return False
     monkeypatch.setattr(sweep, "async_session_factory", lambda: _Db(c))
     monkeypatch.setattr(durable, "enabled", lambda: False)
+
+    async def _no_collected(db, now):      # V0691 91-PC, 91-PD: this rig's database has no rows of collected payments
+        return 0
+    monkeypatch.setattr(collect, "pay_due", _no_collected)
+    monkeypatch.setattr(collect, "tell_refusals", _no_collected)
     monkeypatch.setattr(a2a, "_is_local_agent", _remote)
     monkeypatch.setattr(helpers, "dispatch_webhook_for_agents", _dispatch)
     monkeypatch.setattr(a2a, "_A2A_PROM_AVAILABLE", False)

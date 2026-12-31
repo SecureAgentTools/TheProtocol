@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from decimal import Decimal
 
+import httpx
 import pytest
 from sqlalchemy import text
 
@@ -19,7 +20,7 @@ if not os.environ.get("ORGS_TEST_DB"):
 
 from tests import _treaty_guild as g  # noqa: E402
 from tests._treaty_contracts import (accept, accepted, contract, contract_world, create, delivered, end_held, events, hand_in, kinds, milestones,  # noqa: E402,F401
-                                     reject, release, resolve, rooms, sweep)
+                                     relay, reject, release, resolve, rooms, sweep)
 from tests._treaty_guild import BFTD, THEIRS, WORKER, guild_world  # noqa: E402,F401  (fixture)
 from tests.test_a2a_cross_root_v0686_db import _close, _keeper, _write, frame, mk, world  # noqa: E402,F401  (fixtures)
 
@@ -121,8 +122,9 @@ async def test_a_ruling_divides_what_is_left_and_the_providers_part_is_paid_from
     await resolve(w, cid, 50)
     row = await contract(w, cid)
     assert row["status"] in ("resolved", "completed", "cancelled", "disputed"), row["status"]
-    assert w.theirs.accounts[WORKER] - before == D("7.4625"), "half of the 30 ECU that were left, 15 ECU at 1:2, less the 0.5 % that ledger keeps"
-    assert w.own.accounts[g.POSTER] == D(985), "the other half is the client's again"
+    # V0691 91-CH2: the percent is of what was rejected or handed in (the 10 of part 1); the parts never begun go back to the client
+    assert w.theirs.accounts[WORKER] - before == D("2.4875"), "half of the 10 ECU handed in, 5 ECU at 1:2, less the 0.5 % that ledger keeps"
+    assert w.own.accounts[g.POSTER] == D(995), "the rest is the client's again"
     assert w.own.accounts[g.TREASURY] == D(1000), "and nothing stays in the escrow"
     assert set((await rooms(w, cid)).values()) == {"ended"}, "every room is ended"
     held = await resolve(w, cid, 50, status=None)
@@ -149,7 +151,7 @@ async def test_a_split_answers_200_and_closes_the_record_when_the_administrator_
     before = w.theirs.accounts[WORKER]
     out = await resolve(w, cid, 50)
     assert out["ok"] is True and out["status"] == "completed", out
-    assert w.theirs.accounts[WORKER] - before == D("7.4625")
+    assert w.theirs.accounts[WORKER] - before == D("2.4875")
     assert (await contract(w, cid))["status"] == "completed"
     async with w.mk() as db:
         rows = (await db.execute(text("SELECT d.status FROM disputes d JOIN contracts c ON c.dispute_id = d.id::text WHERE c.id=:c"), {"c": cid})).all()
@@ -424,3 +426,91 @@ async def test_the_administrators_queue_holds_a_contract_only_while_work_was_han
     assert [h["id"] for h in await waiting()] == [cid]
     await end_held(w, cid, "returned")
     assert await waiting() == [], "and it leaves the queue when it is ended"
+
+
+# ── a round keeps the room of an end that is claimed and not paid (V0691 91-CH2) ──
+
+_NO_ANSWER = httpx.ConnectError("no answer")
+
+
+async def _claimed_and_stopped(w, seqs, script):
+    """An administrator's split of rejected work whose payment to the partner network stops after the claim."""
+    cid = await delivered(w, seqs=seqs)
+    await reject(w, cid, 1)
+    before = w.theirs.accounts[WORKER]
+    w.theirs.script_path, w.theirs.script = "/api/v1/admin/fx/move", script
+    out = await resolve(w, cid, 50, status=None)
+    assert out.status_code >= 400, out.text
+    w.theirs.script = []          # that ledger answers again
+    return cid, before
+
+
+async def _the_reaper_later(w, cid) -> None:
+    from agentvault_registry.background_tasks import contract_reaper
+    async with w.mk() as db:
+        await db.execute(text("UPDATE contract_events SET created_at = created_at - interval '3 hours' WHERE contract_id = :c"), {"c": cid})
+        await db.commit()
+    async with w.mk() as db:
+        await contract_reaper._sweep_owed_payouts(db)
+
+
+# a part takes two moves on that ledger: none answers, and in the second case only those of the first room do
+@pytest.mark.parametrize("seqs, answers", [((1,), [_NO_ANSWER] * 200), ((1, 2), [None, None] + [_NO_ANSWER] * 200)], ids=["one room", "two rooms"])
+async def test_a_round_between_an_ends_claim_and_its_payment_keeps_the_room(contract_world, seqs, answers):
+    w = contract_world
+    cid, before = await _claimed_and_stopped(w, seqs, list(answers))
+    await sweep(w)
+    await _the_reaper_later(w, cid)
+    assert set((await rooms(w, cid)).values()) == {"ended"}, await rooms(w, cid)
+    assert (await kinds(w, cid))[-1] == "resolved", await kinds(w, cid)
+    assert w.theirs.accounts[WORKER] > before and w.own.accounts[g.TREASURY] == D(1000), "both parts left the escrow"
+    paid = (w.theirs.accounts[WORKER], w.own.accounts[g.POSTER])
+    await _the_reaper_later(w, cid)
+    await sweep(w)
+    assert (w.theirs.accounts[WORKER], w.own.accounts[g.POSTER]) == paid, "once"
+
+
+async def test_the_same_signature_pays_after_a_round_when_the_first_attempt_moved_nothing(contract_world):
+    w = contract_world
+    cid = await delivered(w, seqs=(1,))
+    made = await relay(w, cid, "contract.propose", payload={"kind": "split", "terms": {"to_worker": "12", "to_payer": "18"}})
+    proposal = (made.get("result") or made)["proposal"]
+    sign = f"/api/v1/contracts/v2/{cid}/proposals/{proposal['number']}/sign"
+    before = w.theirs.accounts[WORKER]
+    w.theirs.script_path, w.theirs.script = "/api/v1/admin/fx/move", [_NO_ANSWER] * 200
+    out = await g.here(w, "POST", sign, {"digest": proposal["digest"]}, status=None)
+    assert out.status_code >= 400, out.text
+    assert w.theirs.accounts[WORKER] == before and w.own.accounts[g.POSTER] == D(970), "nothing moved"
+    w.theirs.script = []
+    await sweep(w)
+    assert (await g.here(w, "POST", sign, {"digest": proposal["digest"]}))["status"] == "completed"
+    assert w.theirs.accounts[WORKER] > before and w.own.accounts[g.POSTER] == D(988) and w.own.accounts[g.TREASURY] == D(1000)
+    assert set((await rooms(w, cid)).values()) == {"ended"}
+
+
+# ── a ruled part whose room refuses stays the ruling's (V0691 91-CH2) ──
+
+async def test_a_ruled_part_its_room_refuses_waits_for_the_reaper_and_is_not_the_clients_again(contract_world):
+    from agentvault_registry import models
+    from agentvault_registry.background_tasks import contract_reaper
+    w = contract_world
+    cid = await delivered(w, seqs=(1,))
+    await reject(w, cid, 1)
+    record = (await contract(w, cid))["dispute_id"]
+    before = w.theirs.accounts[WORKER]
+    w.theirs.script_path, w.theirs.script = "/api/v1/admin/fx/move", [httpx.Response(403, json={"detail": "not now"}) for _ in range(200)]
+    from agentvault_registry.routers import admin
+    async with w.mk() as db:
+        judge = await db.get(models.Developer, 1)
+        await admin.update_dispute_ruling_endpoint(int(record), ruling="DISMISSED", body=None, db=db, current_admin=judge)
+    await g._idle()
+    assert await milestones(w, cid) == {1: "releasing", 2: "pending"}, await kinds(w, cid)
+    assert "A ruling stands" in (await reject(w, cid, 1, status=409))["detail"]
+    assert w.theirs.accounts[WORKER] == before
+    w.theirs.script = []
+    async with w.mk() as db:
+        await db.execute(text("UPDATE contract_events SET created_at = created_at - interval '3 hours' WHERE contract_id = :c"), {"c": cid})
+        await db.commit()
+    async with w.mk() as db:
+        await contract_reaper._sweep_stuck_releasing(db)
+    assert (await milestones(w, cid))[1] == "released" and w.theirs.accounts[WORKER] > before, await kinds(w, cid)

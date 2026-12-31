@@ -243,12 +243,12 @@ describe('the sanitizer\'s policy, pinned', () => {
       'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'span']
     const added = ['table', 'thead', 'tbody', 'tr', 'th', 'td', 'details', 'summary', 'div', 'button']
     expect([...ALLOWED_TAGS].sort()).toEqual([...base, ...added].sort())
-    expect([...ALLOWED_ATTR].sort()).toEqual(['class', 'href', 'rel', 'start', 'target', 'title', 'type'])
+    expect([...ALLOWED_ATTR].sort()).toEqual(['class', 'href', 'rel', 'start', 'target', 'title', 'type', 'value'])
   })
 
   it('does not judge the attributes the renderer itself writes as if they were addresses', () => {
     // a real browser tests the value of every attribute not named here against the address rule: `type="button"` fails it
     // and was dropped (seen in Chromium: a button with no type is a submit button). target and rel were the same case.
-    expect([...URI_SAFE_ATTR].sort()).toEqual(['rel', 'target', 'type'])
+    expect([...URI_SAFE_ATTR].sort()).toEqual(['rel', 'start', 'target', 'type'])
   })
 })

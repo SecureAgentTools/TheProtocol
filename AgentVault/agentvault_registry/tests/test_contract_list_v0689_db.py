@@ -111,7 +111,8 @@ async def test_a_ruled_split_counts_the_providers_share_as_paid(w):
     await g.here(w, "POST", f"/api/v1/contracts/v2/{cid}/milestones/1/reject", {"reason": "no"})
     await resolve(w, cid, 50)
     (row,) = (await _mine(w))["items"]
-    assert (row["status"], D(row["paid"]), D(row["held"])) == ("completed", D(15), D(0))
+    # V0691 91-CH2: the percent is of what was rejected or handed in (10); the part never begun goes back to the client
+    assert (row["status"], D(row["paid"]), D(row["held"])) == ("completed", D(5), D(0))
 
 
 async def test_figures_filters_and_words_agree_with_the_rows(w):

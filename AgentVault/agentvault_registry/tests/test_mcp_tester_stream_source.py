@@ -4,12 +4,12 @@ The panel built its websocket URL from the console's own EVENT_STORE_URL, so on 
 sbx-alpha, the card headed "Sandbox EventStore — live" streamed EU's own production store (its agents' heartbeats) while
 the sweep's events landed in sbx-alpha's store. The target's store is the one the emission check already polls
 (`_EMIT_ES_URL`: API_TEST_EVENT_STORE_URL, else derived from API_TEST_TARGET_URL); the console's own store is the
-fallback only where no target store can be named. The panel is told the store's host:port, never its URL (a token rides
-the query).
+fallback only where no target store can be named. The panel is told the store's host:port; the key goes in a header
+(V0691 90-KY).
 """
 from __future__ import annotations
 
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 from agentvault_registry.routers import mcp_tester as mt
 
@@ -19,9 +19,10 @@ def test_the_panel_streams_the_target_store_with_the_key_the_emission_check_read
     monkeypatch.setattr(mt, "_EMIT_ES_KEY", "k-target")
     monkeypatch.setenv("EVENT_STORE_URL", "https://eu-nginx-event-store:8443")
     assert mt._es_stream_source() == ("http://sbx-alpha-event-store:8200", "target")
-    u = urlsplit(mt._build_es_ws_url())
-    assert (u.scheme, u.hostname, u.port, u.path) == ("ws", "sbx-alpha-event-store", 8200, "/ws/events")
-    assert parse_qs(u.query) == {"token": ["k-target"]}
+    url, headers = mt._build_es_ws()
+    u = urlsplit(url)
+    assert (u.scheme, u.hostname, u.port, u.path, u.query) == ("ws", "sbx-alpha-event-store", 8200, "/ws/events", "")
+    assert headers == {"X-Internal-Key": "k-target"}
 
 
 def test_the_console_own_store_is_the_fallback_only_without_a_target_store(monkeypatch):
@@ -31,15 +32,16 @@ def test_the_console_own_store_is_the_fallback_only_without_a_target_store(monke
     monkeypatch.setenv("EVENTSTORE_WS_AUTH_MODE", "shared-secret")
     monkeypatch.setenv("EVENT_STORE_INTERNAL_API_KEY", "k-own")
     assert mt._es_stream_source() == ("https://eu-nginx-event-store:8443", "own")
-    u = urlsplit(mt._build_es_ws_url())
-    assert (u.scheme, u.hostname, u.port) == ("wss", "eu-nginx-event-store", 8443)
-    assert parse_qs(u.query) == {"token": ["k-own"]}
+    url, headers = mt._build_es_ws()
+    u = urlsplit(url)
+    assert (u.scheme, u.hostname, u.port, u.query) == ("wss", "eu-nginx-event-store", 8443, "")
+    assert headers == {"X-Internal-Key": "k-own"}
 
 
-def test_a_target_store_without_a_key_is_dialled_without_a_token(monkeypatch):
+def test_a_target_store_without_a_key_is_dialled_without_one(monkeypatch):
     monkeypatch.setattr(mt, "_EMIT_ES_URL", "http://sbx-alpha-event-store:8200")
     monkeypatch.setattr(mt, "_EMIT_ES_KEY", "")
-    assert mt._build_es_ws_url() == "ws://sbx-alpha-event-store:8200/ws/events"
+    assert mt._build_es_ws() == ("ws://sbx-alpha-event-store:8200/ws/events", {})
 
 
 def test_the_host_the_panel_and_the_log_see_carries_no_url_query():

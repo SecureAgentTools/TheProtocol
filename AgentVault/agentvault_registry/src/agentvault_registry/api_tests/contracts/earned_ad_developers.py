@@ -280,7 +280,7 @@ async def _developer_steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, d
 
     # ── the developer's own API key, revoked ─────────────────────────────────────────────────────────────────────
     tool = "theprotocol_revokeDeveloperApiKeys"
-    okk, body, codek = await rpc("theprotocol_createApiKey", {"key_name": "mcp-earn-revoke"}, jwt=dev["access_token"],
+    okk, body, codek = await rpc("theprotocol_createApiKey", {"key_name": "mcp-fixture-revoke"}, jwt=dev["access_token"],
                                  timeout=20)
     made = parse(body) if isinstance(body, dict) else {}
     key = (made.get("plain_api_key") or made.get("api_key")) if okk and isinstance(made, dict) else None
@@ -323,7 +323,7 @@ async def _developer_steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, d
     tool = "theprotocol_softDeleteDeveloper"
     await refusal_step(bag.rpc_admin, parse, tool, ADMIN,
                        {"developer_id": dev_id, "reason": "MCP tester: a confirmation for another address",
-                        "confirm_email": "mcp-earn-not-the-address@throwaway-pl.example.com"},
+                        "confirm_email": "mcp-fixture-not-the-address@throwaway-pl.example.com"},
                        bag.developer_jwt, outcomes, "with a confirmation naming another address", codes=(400,),
                        text="confirm_email")
     ok, _ = await effect(bag, parse, tool, {"developer_id": dev_id, "reason": "MCP tester: its own developer, removed",

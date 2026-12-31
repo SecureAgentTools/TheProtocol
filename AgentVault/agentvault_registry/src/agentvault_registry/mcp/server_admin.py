@@ -40,6 +40,7 @@ from .arguments import ToolArgumentsRefused, refuse_unbindable  # §MCPTEST30 V0
 from .audit import emit_mcp_audit
 from .protocol_version import negotiate_protocol_version
 from .tool_aliases import resolve_alias  # §AGORAWORDS (V0419)
+from .tools_left import left_sentence  # 90-TL (V0691), for one release
 
 from .auth_bridge import authenticate_mcp_token, MCPAuthError, MCPAuthUnavailable, safe_exception_text  # §MCPTEST30 V0529
 from .tools_admin import (
@@ -88,6 +89,7 @@ from .tools_admin import (
     reject_peer_registry,
     deactivate_peer_registry,
     reactivate_peer_registry,
+    look_at_peer_identity,
     get_federation_sync_status,
     get_federation_sync_peers,
     # §pass70 Sprint 5
@@ -225,8 +227,6 @@ from .tools_admin import (
     restart_cloud_operator_service,
     provision_cloud_operator,
     teardown_cloud_operator,
-    get_cloud_operator_self_logs,
-    cloud_operator_self_restart,
     update_dispute_ruling,
     get_event_store_cross_frame_peers,
     get_event_store_federation_operators,
@@ -258,9 +258,6 @@ from .tools_admin import (
     force_developer_password_reset,
     gift_provisioning,
     patch_developer_quota,
-    block_federation_agent,
-    unblock_federation_agent,
-    federation_cli_audit,
     # §pass70 Sprint 14 (Admin — 20 new)
     list_admin_operator_applications,
     get_admin_operator_application,
@@ -327,8 +324,6 @@ from .tools_admin import (
     reinstate_federation_license,
     revoke_federation_license,
     suspend_federation_license,
-    ironhand_delete_agent_proxy,
-    ironhand_register_agent_proxy,
     # §pass70 Sprint 17 (Admin — 12 new)
     get_agent_card_drift_detail,
     force_register_agent_card,
@@ -465,6 +460,7 @@ ADMIN_TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_rejectPeerRegistry":        reject_peer_registry,
     "theprotocol_deactivatePeerRegistry":    deactivate_peer_registry,
     "theprotocol_reactivatePeerRegistry":    reactivate_peer_registry,
+    "theprotocol_adminLookAtPeerIdentity":   look_at_peer_identity,
     "theprotocol_getFederationSyncStatus":   get_federation_sync_status,
     "theprotocol_getFederationSyncPeers":    get_federation_sync_peers,
     # ─── §pass70 Sprint 5 — 12 new admin tools ────────────────────────────
@@ -601,8 +597,6 @@ ADMIN_TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_restartCloudOperatorService":  restart_cloud_operator_service,
     "theprotocol_provisionCloudOperator":       provision_cloud_operator,
     "theprotocol_teardownCloudOperator":        teardown_cloud_operator,
-    "theprotocol_getCloudOperatorSelfLogs":     get_cloud_operator_self_logs,
-    "theprotocol_cloudOperatorSelfRestart":     cloud_operator_self_restart,
     "theprotocol_updateDisputeRuling":          update_dispute_ruling,
     "theprotocol_getEventStoreCrossFramePeers": get_event_store_cross_frame_peers,
     "theprotocol_getEventStoreFederationOperators": get_event_store_federation_operators,
@@ -634,9 +628,6 @@ ADMIN_TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_forceDeveloperPasswordReset":  force_developer_password_reset,
     "theprotocol_giftProvisioning":             gift_provisioning,
     "theprotocol_patchDeveloperQuota":          patch_developer_quota,
-    "theprotocol_blockFederationAgent":         block_federation_agent,
-    "theprotocol_unblockFederationAgent":       unblock_federation_agent,
-    "theprotocol_federationCliAudit":           federation_cli_audit,
     # ─── §pass70 Sprint 14 — 20 new admin tools ───────────────────────────
     "theprotocol_listAdminOperatorApplications": list_admin_operator_applications,
     "theprotocol_getAdminOperatorApplication":  get_admin_operator_application,
@@ -703,8 +694,6 @@ ADMIN_TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_reinstateFederationLicense":   reinstate_federation_license,
     "theprotocol_revokeFederationLicense":      revoke_federation_license,
     "theprotocol_suspendFederationLicense":     suspend_federation_license,
-    "theprotocol_ironhandDeleteAgentProxy":     ironhand_delete_agent_proxy,
-    "theprotocol_ironhandRegisterAgentProxy":   ironhand_register_agent_proxy,
     # ─── §pass70 Sprint 17 — 12 new admin tools ───────────────────────────
     "theprotocol_getAgentCardDriftDetail":      get_agent_card_drift_detail,
     "theprotocol_forceRegisterAgentCard":       force_register_agent_card,
@@ -775,6 +764,7 @@ from .tool_categories import (
     parse_toolsets,
 )
 from .tool_metadata import decorate_schemas, task_tools
+from agentvault_registry import stopping  # DESIGN_90TA: the streams end when the registry stops
 from agentvault_registry.mcp.route_constraints import apply_route_constraints  # §MCPTEST30 (V0548)
 from .tool_result import is_failure  # §MCPTEST30: one rule for a failed result
 
@@ -1043,8 +1033,7 @@ async def admin_streamable_get(request: Request):
         info = {"jsonrpc": "2.0", "method": "notifications/serverInfo", "params": ADMIN_SERVER_INFO}
         yield f"event: message\ndata: {_json.dumps(info)}\n\n"
         try:
-            while True:
-                await _asyncio.sleep(30)
+            while not await stopping.sleep(30):          # the stream ends when the registry stops (DESIGN_90TA)
                 yield f"event: ping\ndata: {{}}\n\n"
         except Exception:
             pass
@@ -1339,7 +1328,8 @@ async def handle_admin_rpc(request: Request) -> JSONResponse:
             if tool_name not in ADMIN_TOOL_DISPATCH:
                 return _err(
                     request_id, -32601,
-                    f"Tool not found: '{tool_name}'. "
+                    left_sentence(tool_name)   # 90-TL: a tool that left the list says so, for one release
+                    or f"Tool not found: '{tool_name}'. "
                     f"Available: {list(ADMIN_TOOL_DISPATCH.keys())}"
                 )
 
@@ -1560,8 +1550,7 @@ async def admin_mcp_sse(request: Request):
         yield f"event: message\ndata: {json.dumps(info_event)}\n\n"
 
         try:
-            while True:
-                await asyncio.sleep(30)
+            while not await stopping.sleep(30):          # the stream ends when the registry stops (DESIGN_90TA)
                 yield f"event: ping\ndata: {{}}\n\n"
         except Exception:
             pass

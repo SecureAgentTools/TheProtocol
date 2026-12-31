@@ -183,7 +183,7 @@
           <div class="drc-card__head">
             <div class="drc-card__head-left">
               <span class="drc-card__id">#{{ dispute.id }}</span>
-              <span :class="['drc-status-pill', `drc-status-pill--${dispute.status}`]">{{ fmtStatus(dispute.status) }}</span>
+              <span :class="['drc-status-pill', `drc-status-pill--${dispute.status}`]">{{ statusWord(dispute) }}</span>
             </div>
             <div class="drc-card__date">
               <span>{{ fmtDate(dispute.created_at) }}</span>
@@ -225,7 +225,7 @@
     </div>
 
     <!-- ── File Dispute Modal ───────────────────────────────────────────────── -->
-    <FileDisputeModal v-model="showFileModal" :against="fileAgainst" @filed="refresh" />
+    <FileDisputeModal v-model="showFileModal" :against="fileAgainst" :payment="filePayment" @filed="refresh" />
 
     <!-- ── Detail Modal ────────────────────────────────────────────────────── -->
     <Teleport to="body">
@@ -235,7 +235,7 @@
           <!-- Header -->
           <div class="drc-detail-header">
             <div class="drc-detail-header__left">
-              <span :class="['drc-status-pill', `drc-status-pill--${selectedDispute.status}`]">{{ fmtStatus(selectedDispute.status) }}</span>
+              <span :class="['drc-status-pill', `drc-status-pill--${selectedDispute.status}`]">{{ statusWord(selectedDispute) }}</span>
               <span class="drc-detail-id">{{ t('disputesView.detail.dispute') }} #{{ selectedDispute.id }}</span>
             </div>
             <button type="button" class="drc-detail-close" :aria-label="t('common.close', 'Close')" @click="showDetail = false"><span aria-hidden="true">✕</span></button>
@@ -266,6 +266,10 @@
             <!-- V0657 (a), item 8: what the dispute is about, as evidence -->
             <div v-if="selectedDispute.guild_order || selectedDispute.contract_ref" class="drc-detail-section">
               <DisputeEvidence :dispute="selectedDispute" />
+            </div>
+            <!-- V0691 91-PD: the A2A payment it is about -->
+            <div v-if="selectedDispute.payment" class="drc-detail-section">
+              <DisputePaymentEvidence :payment="selectedDispute.payment" />
             </div>
             <!-- DF1: contract context — link to source contract if dispute came from /contracts/malpractice -->
             <div v-if="(selectedDispute as any).contract_id" class="drc-detail-section">
@@ -343,10 +347,11 @@
               <div class="drc-ruling-banner" :class="selectedDispute.status === 'resolved' ? 'drc-ruling-banner--resolved' : 'drc-ruling-banner--dismissed'">
                 <div class="drc-ruling-banner__label">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                  {{ rulingWords(selectedDispute.ruling) }}
+                  {{ ended ? ended.word : rulingWords(selectedDispute.ruling) }}
                 </div>
                 <div class="drc-ruling-banner__date">{{ fmtDateTime(selectedDispute.ruled_at || selectedDispute.updated_at) }}</div>
               </div>
+              <p v-if="ended" class="drc-detail-section" data-testid="dispute-ended-note">{{ ended.note }}</p>
               <!-- V0657 (a), items 5 and 22: the ruler's reason, and what the ruling did, kept with it -->
               <div v-if="selectedDispute.ruling_note" class="drc-detail-section" data-testid="dispute-ruling-note">
                 <div class="drc-kv"><span class="drc-kv__k">{{ t('disputesView.v2.rulerReason', 'The ruler\'s reason') }}</span><span class="drc-kv__v">{{ selectedDispute.ruling_note }}</span></div>
@@ -365,7 +370,7 @@
                 </ul>
               </div>
               <button v-if="isAdmin && applyingCorrection" type="button" class="drc-btn drc-btn--success" data-testid="dispute-correction-finish" :disabled="finishing" @click="finishCorrection">{{ t('disputesView.v2.finishCorrection', 'Finish the correction') }}</button>
-              <button v-else-if="isAdmin" type="button" class="drc-btn drc-btn--ghost" data-testid="dispute-correct" @click="showCorrection = true">{{ t('disputesView.v2.correct', 'Correct the ruling') }}</button>
+              <button v-else-if="isAdmin && !ended" type="button" class="drc-btn drc-btn--ghost" data-testid="dispute-correct" @click="showCorrection = true">{{ t('disputesView.v2.correct', 'Correct the ruling') }}</button>
 
               <!-- Compensation -->
               <div v-if="selectedDispute.compensation?.applied" class="drc-comp-box">
@@ -568,7 +573,9 @@ import DisputeAnalytics from '@/components/DisputeAnalytics.vue'
 import FileDisputeModal from '@/components/disputes/FileDisputeModal.vue'
 import RulingPanel from '@/components/disputes/RulingPanel.vue'
 import CorrectionPanel from '@/components/disputes/CorrectionPanel.vue'
+import { sidesEnded } from '@/services/disputes/endedBySides'
 import DisputeEvidence from '@/components/disputes/DisputeEvidence.vue'
+import DisputePaymentEvidence from '@/components/disputes/DisputePaymentEvidence.vue'
 import RulerQueue from '@/components/disputes/RulerQueue.vue'
 import { evidenceRoute, type EvidenceRoute } from '@/services/disputes/evidenceAs'
 import { PIECES_PER_SIDE, isOpen, mySides, piecesBy, waitsForYou, webLink } from '@/services/disputes/sides'
@@ -600,15 +607,27 @@ const showFileModal    = ref(false)
 // named and the address is cleaned, so that a reload opens nothing; the File button's own form stays empty.
 const router = useRouter()
 const fileAgainst = ref('')
+// 91-PD: a notice about a refused payment names the payment too, and the agent it was due to (`as`): the form is filled and the
+// page acts as that agent, who files
+const filePayment = ref('')
 watch(() => route?.query?.against, (against) => {
   if (!against) return
   fileAgainst.value = String(against)
+  filePayment.value = String(route.query.payment || '')
+  const as = String(route.query.as || '')
   showFileModal.value = true
   const query = { ...route.query }
   delete query.against
+  delete query.payment
+  delete query.as
   router?.replace({ query }).catch(() => {})
+  if (as.startsWith('did:') && authStore?.activeAgent?.did !== as) void actAs(as)
 }, { immediate: true })
-watch(showFileModal, (open) => { if (!open) fileAgainst.value = '' })
+watch(showFileModal, (open) => { if (!open) fileAgainst.value = filePayment.value = '' })
+async function actAs(did: string) {
+  await authStore.fetchAvailableAgents?.()
+  await authStore.switchAgent(did)
+}
 const showDetail       = ref(false)
 const showEvidenceModal = ref(false)
 const showRulingModal  = ref(false)
@@ -745,6 +764,10 @@ async function openById(id: number | string) {
 /** a party by name (its card's), its DID on hover; the DID's tail when no card names it (item 9) */
 function partyLabel(name: string | null | undefined, did: string) { return name || shortDid(did) }
 
+/** 91-CP: what the two sides did, where they ended it themselves; null where somebody ruled or it is open */
+const ended = computed(() => sidesEnded(selectedDispute.value, t))
+const statusWord = (d: Dispute) => sidesEnded(d, t)?.word ?? fmtStatus(d.status)
+
 function rulingWords(r?: string | null) {
   if (r === 'IN_FAVOR_OF_COMPLAINANT') return t('disputesView.v2.inFavourComplainant', 'In favour of the complainant')
   if (r === 'IN_FAVOR_OF_DEFENDANT') return t('disputesView.v2.inFavourDefendant', 'In favour of the defendant')
@@ -769,6 +792,9 @@ const outcomeLines = computed<string[]>(() => {
   if (m.kind === 'guild_split') {
     const sp = m.split
     out.push(typeof sp === 'string' ? sp : tp('disputesView.v2.guildPaid', 'The order\'s escrow was split: the worker\'s share {share}', { share: m.worker_share }))
+  } else if (m.kind === 'a2a_payment') {
+    if (m.moves) out.push(tp('collect.outcome.paid', 'The ruling orders the payment of {amount}.', { amount: `${Number(m.amount).toLocaleString(appLocale(), { maximumFractionDigits: 6 })} ${m.currency || ''}`.trim() }))
+    if (m.why) out.push(m.why)
   } else if (m.applied) {
     out.push(tp('disputesView.v2.walletPaid', '{amount} moved from the defendant\'s wallet', { amount: m.amount }))
   }
@@ -906,11 +932,12 @@ function buildTimeline(d: Dispute) {
     })
   })
   if (d.ruling) {
+    const bySides = sidesEnded(d, t)
     items.push({
       id: 'ruling',
       type: 'ruling_made',
-      title: t('disputesView.timeline.rulingMade'),
-      description: d.status === 'resolved' ? t('disputesView.timeline.inFavour') : t('disputesView.timeline.dismissed'),
+      title: bySides ? bySides.word : t('disputesView.timeline.rulingMade'),
+      description: bySides ? bySides.note : d.status === 'resolved' ? t('disputesView.timeline.inFavour') : t('disputesView.timeline.dismissed'),
       timestamp: d.updated_at,
       metadata: { ruling_type: d.status }
     })

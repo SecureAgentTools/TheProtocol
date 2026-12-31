@@ -158,6 +158,7 @@ import { useFocusTrap } from '@/composables/useFocusTrap'
 import { useI18n } from '@/composables/useI18n'
 import { agentSplit, hasOtherWork, splitLine } from '@/services/trackRecord/workSplit'
 import { defineAsyncComponent } from 'vue'
+import { useSheetNotice } from '@/composables/useNoticeFloor'
 
 const props = defineProps<{ initialQ?: string; initialPricing?: '' | 'paid' | 'free' }>()
 const { t, tp } = useI18n()
@@ -292,6 +293,8 @@ async function share(it: any) {
     shared.value = t('pocket.discover.copied', 'Copied to clipboard.')
   } catch { shared.value = t('pocket.discover.copyFailed', 'Could not copy on this device.') }
 }
+
+useSheetNotice(() => quick.value)
 </script>
 
 <style scoped>

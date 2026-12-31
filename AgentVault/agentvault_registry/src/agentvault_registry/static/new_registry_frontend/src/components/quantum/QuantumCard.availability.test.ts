@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import fx from './__fixtures__/quantumWorkload.json'
 
 /**
@@ -20,7 +20,6 @@ const cfg = (rc as any).__cfg
 const fetchMock = vi.fn()
 const answer = (body: unknown) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) })
 
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   _resetQuantumReads()

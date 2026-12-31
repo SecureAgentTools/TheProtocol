@@ -8,8 +8,9 @@ const LIVE = ['agreed', 'in_progress']
 
 export type DoorWhy = 'not_client' | 'not_handed_in' | 'not_live' | 'replica' | 'order' | null
 
-export function milestoneDoors(c: Pick<ContractV2, 'status' | 'client_did' | 'origin_surface' | 'replica'> | null, m: Pick<MilestoneV2, 'status'>,
-  actingDid: string | null | undefined): { release: boolean; reject: boolean; why: DoorWhy } {
+export function milestoneDoors(c: Pick<ContractV2, 'status' | 'client_did' | 'origin_surface' | 'replica'> | null,
+  m: Pick<MilestoneV2, 'status' | 'again_by' | 'again_until' | 'pay_refused'>, actingDid: string | null | undefined,
+  now: number = Date.now()): { release: boolean; reject: boolean; why: DoorWhy } {
   const no = (why: DoorWhy) => ({ release: false, reject: false, why })
   if (!c) return no('not_live')
   if (c.replica) return no('replica')                         // a replica's decisions are its home registry's
@@ -17,7 +18,9 @@ export function milestoneDoors(c: Pick<ContractV2, 'status' | 'client_did' | 'or
   if (!LIVE.includes(c.status)) return no('not_live')
   if (m.status !== 'submitted') return no('not_handed_in')
   if (!actingDid || actingDid !== c.client_did) return no('not_client')
-  return { release: true, reject: true, why: null }
+  // 91-CH: the registry refuses a payment on a failed agreed test, and a reject while the client's own round of changes runs
+  const asked = m.again_by === 'payer' && !!m.again_until && Date.parse(m.again_until) > now
+  return { release: !m.pay_refused, reject: !asked, why: null }
 }
 
 export function milestoneRejectReady(text: string | null | undefined): boolean {

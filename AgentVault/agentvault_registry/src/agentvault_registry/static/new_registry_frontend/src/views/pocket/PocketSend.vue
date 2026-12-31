@@ -168,6 +168,7 @@ import { answeredAgain, failedAnswer, failedSendOutcome, SendKey, sendReference,
 import { wholeLedgerRefusalSentence } from '@/services/api/ledgerRefusal'
 import { sendArrival } from '@/services/money/sendArrival'
 import { newIdempotencyKey } from '@/services/api/idempotencyKey'
+import { useSheetNotice } from '@/composables/useNoticeFloor'
 
 const { t, tp } = useI18n()
 
@@ -471,6 +472,8 @@ watch(() => props.open, (o) => {
   // class, fixed at this shared root). Mounting closed still no-ops.
 }, { immediate: true })
 watch(fromDid, () => { if (props.open && props.mode === 'receive') makeQr() })
+
+useSheetNotice(() => props.open)
 </script>
 
 <style scoped>

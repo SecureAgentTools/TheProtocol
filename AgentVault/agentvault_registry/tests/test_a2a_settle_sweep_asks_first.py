@@ -313,7 +313,7 @@ class _Sess:
     async def __aexit__(self, *a):
         return False
 
-    async def get(self, model, key):
+    async def get(self, model, key, **_):
         return self.auth
 
     async def commit(self):
@@ -334,7 +334,7 @@ def _background(monkeypatch, *, status, body, key=None):
     async def _remote(db, did):
         return False
     client = _Client(body)
-    auth = types.SimpleNamespace(purse_did=None, id="tok-1", caller_did=PAYER, target_agent_did=PAYEE, amount=Decimal("2"),
+    auth = types.SimpleNamespace(settling_at=None, purse_did=None, id="tok-1", caller_did=PAYER, target_agent_did=PAYEE, amount=Decimal("2"),
                                  status=status, settlement_tx_id=None, settled_at=None, task_id=None)
     monkeypatch.setattr(helpers, "dispatch_webhook_for_agents", _dispatch)
     monkeypatch.setattr(a2a, "_get_settle_client", lambda: client)
@@ -362,7 +362,7 @@ def test_settle_keys_its_transfer_with_a_key_only_the_tokens_holders_can_derive(
     def _process(**kw):
         handed.append(kw)
         return asyncio.sleep(0)
-    auth = types.SimpleNamespace(purse_did=None, id="tok-1", caller_did=PAYER, target_agent_did=PAYEE, amount=Decimal("2"),
+    auth = types.SimpleNamespace(settling_at=None, purse_did=None, id="tok-1", caller_did=PAYER, target_agent_did=PAYEE, amount=Decimal("2"),
                                  status="consumed", token_hash=a2a._hash_token("apt_" + "ab" * 32), contract_id=None,
                                  task_id=None, settlement_tx_id=None)
 

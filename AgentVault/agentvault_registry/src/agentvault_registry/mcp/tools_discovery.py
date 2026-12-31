@@ -908,65 +908,6 @@ async def list_federation_registries() -> Dict[str, Any]:
     return {"error": "listFederationRegistries: the route answered neither a list nor an object"}
 
 
-async def list_federation_agent_cards(limit: int = 100, since: Optional[str] = None) -> Dict[str, Any]:
-    """List agent cards visible via federation (cross-registry agent index), changed since `since` (the feed's own
-    cursor, an ISO timestamp).
-
-    Returns {agent_cards: [...], total: N, limit}. §MCPTEST30 (2026-10-01): the survey's UNDECLARED class: the feed reads `since`, never
-    `offset`, so every page was the first.
-    §MCPTEST30 (V0547): its route authenticates only a federation PEER (mTLS, the internal secret or a federation licence),
-    which no MCP caller holds, so it answers the refusal; it used to turn that 401 into an empty list for every caller."""
-    params: Dict[str, Any] = {"limit": min(max(int(limit), 1), 500)}
-    if since:
-        params["since"] = since
-    body = await _public_get("/api/v1/federation/agent-cards", params=params, op_name="listFederationAgentCards")
-    if isinstance(body, list):
-        return {"agent_cards": body, "total": len(body), "limit": limit}
-    if isinstance(body, dict):
-        if "agent_cards" in body:
-            body.setdefault("total", len(body.get("agent_cards") or []))
-            return body
-        return body   # the refusal (_public_get's envelope) or an answer of another shape, as it came
-    return {"error": "listFederationAgentCards: the feed answered neither a list nor an object"}
-
-
-async def list_federation_registry_cards() -> Dict[str, Any]:
-    """List the Registry Cards from all federated peers.
-
-    Returns {registry_cards: [...], total: N}.
-    §MCPTEST30 (V0547): its route authenticates only a federation PEER (mTLS, the internal secret or a federation licence),
-    which no MCP caller holds, so it answers the refusal; it used to turn that 401 into an empty list for every caller.
-    """
-    body = await _public_get("/api/v1/federation/registry-cards", op_name="listFederationRegistryCards")
-    if isinstance(body, list):
-        return {"registry_cards": body, "total": len(body)}
-    if isinstance(body, dict):
-        if "registry_cards" in body:
-            body.setdefault("total", len(body.get("registry_cards") or []))
-            return body
-        return body   # the refusal (_public_get's envelope) or an answer of another shape, as it came
-    return {"error": "listFederationRegistryCards: the feed answered neither a list nor an object"}
-
-
-async def get_federation_policy_compliance() -> Dict[str, Any]:
-    """Federation policy compliance summary (per-peer adherence to fee/policy commitments).
-
-    Returns {peers: [...], total: N} when scoped per-peer, or whatever
-    envelope the upstream emits. Wrapped so MCP clients see a dict.
-    §MCPTEST30 (V0547): its route authenticates only a federation PEER (mTLS, the internal secret or a federation licence),
-    which no MCP caller holds, so it answers the refusal; it used to turn that 401 into an empty list for every caller.
-    """
-    body = await _public_get("/api/v1/federation/policy-compliance", op_name="getFederationPolicyCompliance")
-    if isinstance(body, list):
-        return {"peers": body, "total": len(body)}
-    if isinstance(body, dict):
-        if "peers" in body:
-            body.setdefault("total", len(body.get("peers") or []))
-            return body
-        return body   # the refusal (_public_get's envelope) or an answer of another shape, as it came
-    return {"error": "getFederationPolicyCompliance: the route answered neither a list nor an object"}
-
-
 async def get_federation_registry_health_profile(peer_id_or_name: str) -> Dict[str, Any]:
     """Detailed health profile for a single federated peer (latency, uptime, drift history). Public — no auth."""
     if not peer_id_or_name:
@@ -1358,14 +1299,6 @@ async def auth_recover_2fa(login_token: str, backup_code: str) -> Dict[str, Any]
     return await _public_post("/api/v1/auth/2fa/recover", json_body={"partial_token": login_token, "backup_code": backup_code}, op_name="authRecover2FA")
 
 
-async def list_public_operator_applications() -> Dict[str, Any]:
-    """This registry publishes no list of operator applications: its /operator-applications route takes submissions
-    (POST) only. The tool used to GET it, meet 405 and answer an empty list, which read as "nobody has applied"."""
-    return {"error": "no public listing of operator applications exists on this registry "
-                     "(/api/v1/operator-applications accepts submissions only)",
-            "applications": None, "total": None}
-
-
 async def get_agent_by_did_alt(did: str) -> Dict[str, Any]:
     """Get agent by DID via alt path (deprecated synonym for getAgentByDID). Public."""
     if not did:
@@ -1695,9 +1628,6 @@ DISCOVERY_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_getFederationHealthCheck", "description": "Federation subsystem health check. Public.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getFederationNetworkStats", "description": "Aggregate federation network stats. Public.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_listFederationRegistries", "description": "All federated registries known to this node (public view). Public.", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "theprotocol_listFederationAgentCards", "description": "The peers' agent-card feed (cross-registry index), changed since `since`. Served to federation peers only (mTLS or a federation licence): an MCP caller gets the refusal.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500}, "since": {"type": "string", "description": "ISO timestamp: only cards changed after it"}}}},
-    {"name": "theprotocol_listFederationRegistryCards", "description": "The peers' registry-card feed. Served to federation peers only (mTLS or a federation licence): an MCP caller gets the refusal.", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "theprotocol_getFederationPolicyCompliance", "description": "Federation policy compliance summary. Served to federation peers only (mTLS or a federation licence): an MCP caller gets the refusal.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getFederationRegistryHealthProfile", "description": "Health profile for one federated peer (latency, uptime, drift). Public.", "inputSchema": {"type": "object", "properties": {"peer_id_or_name": {"type": "string"}}, "required": ["peer_id_or_name"]}},
     {"name": "theprotocol_getSpireJWKS", "description": "SPIRE JWKS for this registry. Public.", "inputSchema": {"type": "object", "properties": {}}},
     # ─── §pass70 Sprint 17 (Tier 1 — 8 new) ───────────────────────────────
@@ -1724,8 +1654,8 @@ DISCOVERY_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_getFiatPurchaseSession", "description": "Fiat purchase status by Stripe session_id. Public-by-session-id.", "inputSchema": {"type": "object", "properties": {"session_id": {"type": "string"}}, "required": ["session_id"]}},
     {"name": "theprotocol_authRegister", "description": "DESTRUCTIVE: register a new developer account. Public, no auth.", "inputSchema": {"type": "object", "properties": {"email": {"type": "string"}, "password": {"type": "string"}, "name": {"type": "string", "description": "Unique developer display name (min 3 chars). Derived from email local-part if omitted."}, "invite_code": {"type": "string"}}, "required": ["email", "password"]}},
     {"name": "theprotocol_authForgotPassword", "description": "DESTRUCTIVE: request password reset email. Public.", "inputSchema": {"type": "object", "properties": {"email": {"type": "string"}}, "required": ["email"]}},
-    {"name": "theprotocol_authResetPassword", "description": "DESTRUCTIVE: reset password via emailed token. Public.", "inputSchema": {"type": "object", "properties": {"token": {"type": "string"}, "new_password": {"type": "string"}}, "required": ["token", "new_password"]}},
-    {"name": "theprotocol_authSetNewPassword", "description": "DESTRUCTIVE: set new password after recovery flow. Public.", "inputSchema": {"type": "object", "properties": {"token": {"type": "string"}, "new_password": {"type": "string"}}, "required": ["token", "new_password"]}},
+    {"name": "theprotocol_authResetPassword", "description": "DESTRUCTIVE: reset password via emailed token. The earlier recovery keys end; three new ones are answered once. Public.", "inputSchema": {"type": "object", "properties": {"token": {"type": "string"}, "new_password": {"type": "string"}}, "required": ["token", "new_password"]}},
+    {"name": "theprotocol_authSetNewPassword", "description": "DESTRUCTIVE: set new password after recovery flow. The earlier recovery keys end; three new ones are answered once. Public.", "inputSchema": {"type": "object", "properties": {"token": {"type": "string"}, "new_password": {"type": "string"}}, "required": ["token", "new_password"]}},
     {"name": "theprotocol_authRecoverAccount", "description": "Recover account via recovery key (the account's email plus one of its recovery keys). Public, no auth required.", "inputSchema": {"type": "object", "properties": {"email": {"type": "string"}, "recovery_key": {"type": "string"}}, "required": ["email", "recovery_key"]}},
     {"name": "theprotocol_authResendVerification", "description": "Resend email verification link. Public.", "inputSchema": {"type": "object", "properties": {"email": {"type": "string"}}, "required": ["email"]}},
     {"name": "theprotocol_authVerifyEmail", "description": "Verify email via emailed token. Public.", "inputSchema": {"type": "object", "properties": {"token": {"type": "string"}}, "required": ["token"]}},
@@ -1739,7 +1669,6 @@ DISCOVERY_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     # ─── §pass70 Sprint 20 (Tier 1 — 5 new) ───────────────────────────────
     {"name": "theprotocol_getPublicShowcaseCall", "description": "Call a public showcase agent service (the landing page's demo call; rate-limited per IP). service is a name from getPublicShowcaseAgents. Public.", "inputSchema": {"type": "object", "properties": {"service": {"type": "string"}, "input": {"type": "string"}, "task_type": {"type": "string"}}, "required": ["service", "input"]}},
     {"name": "theprotocol_authRecover2FA", "description": "Use backup code to bypass 2FA during login. Public.", "inputSchema": {"type": "object", "properties": {"login_token": {"type": "string"}, "backup_code": {"type": "string"}}, "required": ["login_token", "backup_code"]}},
-    {"name": "theprotocol_listPublicOperatorApplications", "description": "Public list of operator applications. Public.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getAgentByDIDAlt", "description": "Look an agent up by DID and get a redirect hint, {agent_id, did, redirect_url}, not the profile (getAgentByDID and getAgentProfile answer the profile). Public.", "inputSchema": {"type": "object", "properties": {"did": {"type": "string"}}, "required": ["did"]}},
 ]
 

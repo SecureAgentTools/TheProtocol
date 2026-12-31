@@ -268,7 +268,7 @@ async def lifecycle_earn_funds_hold(rpc: Any, parse: Any, bag: Any, outcomes: Di
         did = agent["did"]
         funded, got = await _rest(bag, parse, "POST", "/api/v1/teg/treasury/fund-agent", {
             "target_agent_did": did, "amount": FUNDS, "reason": "admin_grant",
-            "reference_id": f"mcp-earn-holds-{secrets.token_hex(6)}"})
+            "reference_id": f"mcp-fixture-holds-{secrets.token_hex(6)}"})
         if funded != 200:
             return _nm(outcomes, f"the run's agent could not be funded (HTTP {funded}: {said(got)})")
 
@@ -296,7 +296,7 @@ async def lifecycle_earn_funds_hold(rpc: Any, parse: Any, bag: Any, outcomes: Di
         slash: Optional[Tuple[str, str]] = None
         for n in range(1, OFFENSES + 1):
             ok_o, body, _code = await bag.rpc_admin(OFFENSE, {
-                "agent_did": did, "reference": f"mcp-earn-holds-{secrets.token_hex(4)}-{n}", "disputed_amount": int(FUNDS)},
+                "agent_did": did, "reference": f"mcp-fixture-holds-{secrets.token_hex(4)}-{n}", "disputed_amount": int(FUNDS)},
                 jwt=bag.developer_jwt, timeout=60)
             answer = _d(parse(body)) if ok_o else {}
             if answer.get("status") == "pending_approval" and answer.get("action_id"):

@@ -47,6 +47,9 @@ class FederationTestSpec:
     # DeferredCheck, judges it after all of them. For a test that must wait out the network (a payment to a
     # brand-new agent is parked and re-delivered minutes later) without holding the row to one short budget.
     start_first: bool = False
+    # TESTER_NIGHT_20261229.md: a row that measures speed runs with no other row beside it. The runner runs it after every
+    # bounded row has finished, one such row at a time: lines of other rows in the same queue made its first burst slow.
+    alone: bool = False
 
 
 # Module-level test registry — populated by @federation_test
@@ -63,6 +66,7 @@ def federation_test(
     tags: Optional[List[str]] = None,
     expected_red: Optional[str] = None,
     start_first: bool = False,
+    alone: bool = False,
 ):
     """Register a federation test.
 
@@ -92,6 +96,7 @@ def federation_test(
             runner=fn,
             expected_red=expected_red,
             start_first=start_first,
+            alone=alone,
         )
         REGISTRY.append(spec)
         return fn

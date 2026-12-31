@@ -27,8 +27,9 @@ from typing import Any, Dict, List, Optional
 from agentvault_registry.api_tests.contracts.earned_agent_public import (
     DUST, _check, _d, _db_write, _org_treasury_balance, _rest, sandbox_stated,
 )
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, MAY_NOT_OR_HIDDEN
 from agentvault_registry.api_tests.contracts.earned_fixtures import (
-    Throwaways, refusal_step, said, step, tool_row, unmeasured,
+    Throwaways, by_another, ensure_asked, not_reached, refusal_step, said, step, tool_row, unmeasured,
 )
 
 PROPOSE = "theprotocol_proposeBacklogItem"
@@ -48,10 +49,33 @@ LINK_SQL = ("INSERT INTO repo_accounts (developer_id, username, host_user_id, st
 UNLINK_SQL = "DELETE FROM repo_accounts WHERE developer_id = :d AND host_user_id = :h"
 
 
+# 91-MT: who may not, on the run's own organization's backlog (services/backlog)
+BY_OUTSIDER = "by a developer outside the organization"
+BY_MEMBER = "by a plain member"
+NO_ORGANIZATION = "no organization with that id"            # services/backlog.propose: not a member, 404
+NOT_A_DECIDER = ("an organization's backlog is decided by its owners, its admins and the leads of the item's "
+                 "line")                                    # services/backlog._decision, 403 (NOT_DECIDER)
+WHO = {PROPOSE: BY_OUTSIDER, SCHEDULE: BY_MEMBER, DROP: BY_MEMBER}
+
+
 def _nm(outcomes: Dict[str, dict], why: str, tools: Optional[Dict[str, str]] = None) -> None:
     for tool, tier in (tools or TIERS).items():
         if tool not in outcomes:
             unmeasured(outcomes, tool, tier, why)
+    if tools is None:                                        # 91-MT: the who rows stand too, with the same reason
+        for tool, what in WHO.items():
+            ensure_asked(outcomes, (tool,), what, why=why)
+
+
+async def _linked(bag: Any, dev: Dict[str, Any], links: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """91-MT: a developer of the run's own linked to the code host as the others are (marked, removed after), or {"why"}."""
+    host_id = -random.randint(1_000_000, 2_000_000_000)
+    n, why_db = await _db_write(bag, LINK_SQL, {"d": int(dev["developer_id"]),
+                                                "u": f"{LINK_PREFIX}{secrets.token_hex(6)}", "h": host_id})
+    if why_db or n != 1:
+        return {"why": f"the developer could not be linked to the code host ({why_db or n})"}
+    links.append({"d": int(dev["developer_id"]), "h": host_id})
+    return dev
 
 
 # ── what each answer must say (pure: tests/test_mcp_backlog_lifecycle.py feeds them wrong answers) ────────────────────
@@ -185,6 +209,7 @@ async def lifecycle_earn_backlog(rpc: Any, parse: Any, bag: Any, outcomes: Dict[
 
     t = Throwaways(rpc, parse, bag, "backlog")
     links: List[Dict[str, Any]] = []
+    stray: List[str] = []                                    # 91-MT: an item another was let file, dropped after
     org_id, djwt, treasury_did, order_id = "", "", "", ""
     try:
         d = await t.developer("backlog-owner")
@@ -201,7 +226,7 @@ async def lifecycle_earn_backlog(rpc: Any, parse: Any, bag: Any, outcomes: Dict[
             links.append({"d": int(dev["developer_id"]), "h": host_id})
 
         ok, body, code = await rpc("theprotocol_createOrganization", {
-            "name": f"mcp-earn-backlog-{secrets.token_hex(4)}",
+            "name": f"mcp-fixture-backlog-{secrets.token_hex(4)}",
             "description": "The MCP tester's organization: deleted after its run."}, jwt=djwt, timeout=60)
         org_id = str(_d(parse(body)).get("id") or "") if ok else ""
         if not org_id:
@@ -219,7 +244,7 @@ async def lifecycle_earn_backlog(rpc: Any, parse: Any, bag: Any, outcomes: Dict[
                     "problem": "An item the MCP tester filed to read back and drop.", "proof": "It is read back.",
                     "suggested_bounty": float(DUST)}
 
-        title = f"mcp-earn backlog {secrets.token_hex(4)}"
+        title = f"mcp-fixture backlog {secrets.token_hex(4)}"
         ok, made = await step(rpc, parse, PROPOSE, "3", item_args(title), djwt, outcomes)
         item_id = str(_d(made).get("id") or "")
         if ok:
@@ -239,6 +264,19 @@ async def lifecycle_earn_backlog(rpc: Any, parse: Any, bag: Any, outcomes: Dict[
         if not s.get("why"):
             await refusal_step(rpc, parse, GET, "1", {"item_id": item_id}, s["access_token"], outcomes,
                                "an item of an organization the caller does not belong to", codes=(404,))
+        # 91-MT: a developer outside the organization, linked like the others, files an item into its backlog
+        outsider = await _linked(bag, s, links) if not s.get("why") else s
+        stitle = f"mcp-fixture backlog not theirs {secrets.token_hex(4)}"
+
+        async def no_item_of_theirs() -> Optional[bool]:
+            st_l, listed = await _rest(bag, parse, "GET", "/api/v1/backlog", as_jwt=djwt, params={"organization_id": org_id})
+            if st_l != 200:
+                return None
+            theirs = [str(i.get("id")) for i in _d(listed).get("items") or [] if isinstance(i, dict) and i.get("title") == stitle]
+            stray.extend(x for x in theirs if x not in stray)
+            return not theirs
+        await by_another(rpc, parse, outcomes, PROPOSE, item_args(stitle), outsider, MAY_NOT_OR_HIDDEN, NO_ORGANIZATION,
+                         no_item_of_theirs, what=BY_OUTSIDER)
         ok, hand = await step(rpc, parse, HAND, "3", {"item_id": item_id}, mjwt, outcomes)
         if ok:
             st_g, after = await _rest(bag, parse, "GET", f"/api/v1/backlog/{item_id}", as_jwt=mjwt)
@@ -247,9 +285,19 @@ async def lifecycle_earn_backlog(rpc: Any, parse: Any, bag: Any, outcomes: Dict[
         await refusal_step(rpc, parse, HAND, "3", {"item_id": item_id}, mjwt, outcomes, "a second hand on the item",
                            codes=(409,), text="already")
 
-        second = f"mcp-earn backlog second {secrets.token_hex(4)}"
+        second = f"mcp-fixture backlog second {secrets.token_hex(4)}"
         ok2, body2, _c = await rpc(PROPOSE, item_args(second), jwt=djwt, timeout=60)
         second_id = str(_d(parse(body2)).get("id") or "") if ok2 else ""
+        drop_judged = True
+        if second_id:                                        # 91-MT: a plain member drops an item it did not propose
+
+            async def second_proposed() -> Optional[bool]:
+                st_g, it = await _rest(bag, parse, "GET", f"/api/v1/backlog/{second_id}", as_jwt=djwt)
+                return None if st_g != 200 else _d(it).get("state") == "proposed"
+            drop_judged = await by_another(rpc, parse, outcomes, DROP, {"item_id": second_id, "reason": "not mine to drop"},
+                                           m, MAY_NOT, NOT_A_DECIDER, second_proposed, what=BY_MEMBER)
+        else:
+            ensure_asked(outcomes, (DROP,), BY_MEMBER, why="the second item was not filed")
 
         st_a, acc = await _rest(bag, parse, "POST", f"/api/v1/backlog/{item_id}/accept", {}, as_jwt=djwt)
         if st_a != 200:
@@ -262,15 +310,31 @@ async def lifecycle_earn_backlog(rpc: Any, parse: Any, bag: Any, outcomes: Dict[
             if treasury_did:
                 funded, _r = await _rest(bag, parse, "POST", "/api/v1/teg/treasury/fund-agent", {
                     "target_agent_did": treasury_did, "amount": DUST, "reason": "admin_grant",
-                    "reference_id": f"mcp-earn-backlog-{secrets.token_hex(6)}"})
+                    "reference_id": f"mcp-fixture-backlog-{secrets.token_hex(6)}"})
             before = await _org_treasury_balance(bag, parse, org_id, djwt) if funded == 200 else None
             if before is None or before < Decimal(DUST):
                 _nm(outcomes, f"the organization's treasury could not be made and funded (HTTP {st_t}, fund {funded}, "
                               f"holds {before})", {SCHEDULE: "3"})
             else:
-                ok, sched = await step(rpc, parse, SCHEDULE, "3",
-                                       {"item_id": item_id, "bounty": DUST, "deadline_seconds": 3600}, djwt, outcomes)
-                order_id = str(_d(_d(sched).get("links")).get("order_id") or "")
+                seen: List[str] = []
+
+                async def still_accepted() -> Optional[bool]:  # 91-MT: a plain member schedules the accepted item first
+                    st_g, it = await _rest(bag, parse, "GET", f"/api/v1/backlog/{item_id}", as_jwt=djwt)
+                    held = await _org_treasury_balance(bag, parse, org_id, djwt)
+                    if st_g != 200 or held is None:
+                        return None
+                    oid = str(_d(_d(it).get("links")).get("order_id") or "")
+                    seen.extend([oid] if oid else [])
+                    return _d(it).get("state") == "accepted" and not oid and held == before
+                judged = await by_another(rpc, parse, outcomes, SCHEDULE, {"item_id": item_id, "bounty": DUST,
+                                                                           "deadline_seconds": 3600},
+                                          m, MAY_NOT, NOT_A_DECIDER, still_accepted, what=BY_MEMBER)
+                ok, sched = (await step(rpc, parse, SCHEDULE, "3", {"item_id": item_id, "bounty": DUST,
+                                                                    "deadline_seconds": 3600}, djwt, outcomes)
+                             if judged else (False, {}))
+                order_id = str(_d(_d(sched).get("links")).get("order_id") or "") if judged else (seen[-1] if seen else "")
+                if not judged:
+                    not_reached(outcomes, SCHEDULE, what=BY_MEMBER)
                 if ok:
                     ok_o, order_b, code_o = await rpc("theprotocol_guildGetOrder", {"order_id": order_id}, jwt=djwt,
                                                       timeout=30)
@@ -307,6 +371,9 @@ async def lifecycle_earn_backlog(rpc: Any, parse: Any, bag: Any, outcomes: Dict[
         target = item_id if not order_id else second_id
         if not target:
             _nm(outcomes, "no item was left that may be dropped (its order is still open)", {DROP: "3"})
+        elif not drop_judged:
+            not_reached(outcomes, DROP, what=BY_MEMBER)
+            await rpc(DROP, {"item_id": target, "reason": reason}, jwt=djwt, timeout=60)
         else:
             ok, dropped = await step(rpc, parse, DROP, "3", {"item_id": target, "reason": reason}, djwt, outcomes)
             if ok:
@@ -316,6 +383,11 @@ async def lifecycle_earn_backlog(rpc: Any, parse: Any, bag: Any, outcomes: Dict[
         if second_id and target != second_id:                    # the proposed one goes too: nothing of the run stays open
             await rpc(DROP, {"item_id": second_id, "reason": reason}, jwt=djwt, timeout=60)
     finally:
+        for sid in stray:                                        # 91-MT: an item another was let file goes too
+            await rpc(DROP, {"item_id": sid, "reason": "filed by somebody outside the organization"}, jwt=djwt, timeout=60)
+        for tool, what in WHO.items():
+            ensure_asked(outcomes, (tool,), what, why=str((outcomes.get(tool) or {}).get("skip_reason") or "").replace(
+                "NOT MEASURED: ", "", 1) or "the backlog's chain ended before this act")
         if order_id:                                             # the run broke off with its order open
             st_c, _a = await _rest(bag, parse, "POST",
                                    f"/api/v1/organizations/{org_id}/work-orders/{order_id}/cancel", {}, as_jwt=djwt)
@@ -326,7 +398,7 @@ async def lifecycle_earn_backlog(rpc: Any, parse: Any, bag: Any, outcomes: Dict[
             if left is not None and left > 0:
                 await bag.rpc_admin("theprotocol_tegTreasuryReceive", {
                     "source_agent_did": treasury_did, "amount": format(left, "f"), "reason": "mcp_tester_fixture_retired",
-                    "reference_id": f"mcp-earn-backlog-back-{treasury_did[-12:]}"}, jwt=bag.developer_jwt, timeout=30)
+                    "reference_id": f"mcp-fixture-backlog-back-{treasury_did[-12:]}"}, jwt=bag.developer_jwt, timeout=30)
         for row in links:                                        # before the accounts: a link would ask the code host
             await _db_write(bag, UNLINK_SQL, row)
         if org_id:

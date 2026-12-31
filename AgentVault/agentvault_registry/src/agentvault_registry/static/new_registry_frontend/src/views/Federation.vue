@@ -29,6 +29,8 @@ import { useUIStore } from '@/stores/ui'
 import { useFederationEvents, FEDERATION_EVENT_TYPES } from '@/composables/useFederationEvents'
 import { usePermissions } from '@/composables/usePermissions'
 import { useI18n } from '@/composables/useI18n'
+import { appLocale } from '@/services/appLocale'
+import { cardWords, copyOf, toneOf } from '@/services/federation/partnerIdentity'
 import { useLiveRefresh } from '@/composables/useLiveRefresh'
 import { useAlive } from '@/composables/useAlive'
 import Icon from '@/components/Icon.vue'
@@ -1451,32 +1453,21 @@ function summaryFromPeer(peer: PeerBase): string {
   return bits.join(' · ')
 }
 
-// §pass54 bundle freshness UI helpers — frame cards only.
-type BundleFreshness = NonNullable<PeerBase['bundle_freshness']>
-
-function bundleAgeClass(fr: BundleFreshness): string {
-  if (fr.error) return 'fed-card-bundle-age--unknown'
-  if (fr.refresh_critical) return 'fed-card-bundle-age--critical'
-  if (fr.refresh_overdue) return 'fed-card-bundle-age--overdue'
-  return 'fed-card-bundle-age--fresh'
+// V0691 91-PA: how a network's identity copy stands, in the words and colour its drawer uses. Before anything is checked
+// it knows the copy's age and no more, so a young one is stated by its end date and is not drawn as healthy.
+function identityLine(p: PeerBase): { words: string, tone: string } | null {
+  const copy = copyOf(p.bundle_freshness, p.drift_flags || [])
+  const words = cardWords(copy, tp, appLocale())   // '' for a row with nothing to say
+  return words ? { words, tone: toneOf(copy.state) } : null
 }
-
-function bundleAgeIcon(fr: BundleFreshness): string {
-  if (fr.error) return 'mdi:help-circle-outline'
-  if (fr.refresh_critical) return 'mdi:alert-octagon'
-  if (fr.refresh_overdue) return 'mdi:clock-alert'
-  return 'mdi:clock-check-outline'
-}
-
-function bundleAgeLabel(fr: BundleFreshness): string {
-  if (fr.error) return `bundle freshness unknown (${fr.error.slice(0, 40)})`
-  const ageH = (fr.age_seconds || 0) / 3600
-  const expH = (fr.expires_in_seconds || 0) / 3600
-  const ageStr = ageH < 24 ? `${ageH.toFixed(1)}h` : `${(ageH / 24).toFixed(1)}d`
-  const expStr = expH < 24 ? `${expH.toFixed(1)}h` : `${(expH / 24).toFixed(1)}d`
-  if (fr.refresh_critical) return `bundle CRITICAL — age ${ageStr}, expires in ${expStr}`
-  if (fr.refresh_overdue) return `bundle OVERDUE — age ${ageStr}, expires in ${expStr}`
-  return `bundle fresh — age ${ageStr}, expires in ${expStr}`
+// the banner's button shows the tier that has the row it counts
+const lateTier = computed<TierKey>(() => (topology.value?.frames || []).some((p: PeerBase) => p.bundle_freshness?.refresh_overdue || p.bundle_freshness?.refresh_critical) ? 'frame' : 'direct_peer')
+// after a partner's identity was put in place: read the list again and give the open drawer the new row
+async function onIdentityChanged() {
+  const id = drawerPeer.value?.id
+  await loadTopology()
+  const fresh = id == null ? undefined : peersById.value.get(id)
+  if (fresh && drawerPeer.value?.id === id) drawerPeer.value = fresh as PeerBase
 }
 
 // ── Registry Card v0.3 helpers (§pass60-60.2 wired into Federation.vue 2026-05-21) ──
@@ -1851,13 +1842,8 @@ function drawerTabLabel(key: string): string {
       aria-live="assertive"
     >
       <Icon :name="kpis.bundlesCritical > 0 ? 'mdi:alert-octagon' : 'mdi:clock-alert'" :size="16" aria-hidden="true" />
-      <span v-if="kpis.bundlesCritical > 0">
-        {{ kpis.bundlesCritical }} federated SPIRE bundle(s) CRITICAL: refresh chain broken or little of the authority&#39;s life left
-      </span>
-      <span v-else>
-        {{ kpis.bundlesOverdue }} federated SPIRE bundle(s) OVERDUE: auto-refresh has not brought the newer copy in time
-      </span>
-      <button class="fed-drift-action" @click="filter = 'frame'">Inspect frames</button>
+      <span>{{ tp('partnerIdentity.banner', 'Network identities not renewed in time: {n}. Open the network and check the connection.', { n: (kpis.bundlesOverdue || 0) + (kpis.bundlesCritical || 0) }) }}</span>
+      <button class="fed-drift-action" @click="filter = lateTier">{{ t('partnerIdentity.bannerShow', 'Show the networks') }}</button>
     </div>
 
     <!-- KPI row -->
@@ -2059,10 +2045,8 @@ function drawerTabLabel(key: string): string {
                 <Icon name="mdi:shield-lock" :size="12" />
                 {{ p.trust_domain }}
               </p>
-              <!-- §pass54 bundle freshness — surfaces the 4d silent-drift gap -->
-              <p v-if="p.bundle_freshness" class="fed-card-bundle-age" :class="bundleAgeClass(p.bundle_freshness)">
-                <Icon :name="bundleAgeIcon(p.bundle_freshness)" :size="12" />
-                {{ bundleAgeLabel(p.bundle_freshness) }}
+              <p v-if="identityLine(p)" class="fed-card-identity" :class="`fed-card-identity--${identityLine(p)!.tone}`" data-testid="fed-card-identity">
+                <i class="fed-card-identity-dot" aria-hidden="true"></i>{{ identityLine(p)!.words }}
               </p>
               <div class="fed-card-meta">
                 <span>{{ summaryFromPeer(p) || 'sovereign frame' }}</span>
@@ -2100,12 +2084,9 @@ function drawerTabLabel(key: string): string {
                 <Icon name="mdi:shield-lock" :size="12" />
                 {{ p.trust_domain }}
               </p>
-              <!-- §pass55: bundle freshness pill also on direct_peer cards
-                   when a cross-trust-domain bundle is being tracked
-                   (e.g. Frame B → Registry-A bilateral). -->
-              <p v-if="p.bundle_freshness" class="fed-card-bundle-age" :class="bundleAgeClass(p.bundle_freshness)">
-                <Icon :name="bundleAgeIcon(p.bundle_freshness)" :size="12" />
-                {{ bundleAgeLabel(p.bundle_freshness) }}
+              <!-- V0691 91-PA: the identity line also on direct and partner cards, where a copy of their identity is held -->
+              <p v-if="identityLine(p)" class="fed-card-identity" :class="`fed-card-identity--${identityLine(p)!.tone}`" data-testid="fed-card-identity">
+                <i class="fed-card-identity-dot" aria-hidden="true"></i>{{ identityLine(p)!.words }}
               </p>
               <div class="fed-card-meta">
                 <span>{{ summaryFromPeer(p) || 'directly configured' }}</span>
@@ -2375,6 +2356,7 @@ function drawerTabLabel(key: string): string {
       :peers-by-id="(peersById as any)"
       :local-name="localRegistry?.name || 'Local'"
       @close="closeDrawer"
+      @changed="onIdentityChanged"
     />
 
     <!-- legacy inline drawer disabled by §pass62 — kept for grep history below as v-if=false -->
@@ -2973,6 +2955,7 @@ Content-Type: application/json
   color: #f87171;
   animation: bundlePulseRed 1.4s ease-in-out infinite;
 }
+@keyframes bundlePulseRed { 0%,100% { box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.0); } 50% { box-shadow: 0 0 0 4px rgba(248, 113, 113, 0.20); } }
 @media (prefers-reduced-motion: reduce) { .fed-drift-banner--critical { animation: none; } }
 .fed-drift-action {
   margin-left: auto;
@@ -3194,15 +3177,13 @@ Content-Type: application/json
 .fed-card-title { margin: 0; font-size: 14px; font-weight: 600; color: #f1f5f9; }
 .fed-card-url { margin: 0 0 4px 0; color: #94a3b8; font-family: 'IBM Plex Mono', monospace; font-size: 11px; word-break: break-all; }
 .fed-card-trust { margin: 0 0 4px 0; color: var(--fed-muted); font-family: 'IBM Plex Mono', monospace; font-size: 10px; display: inline-flex; align-items: center; gap: 4px; }
-/* §pass54: bundle freshness pill on Frame cards */
-.fed-card-bundle-age { margin: 0 0 6px 0; font-family: 'IBM Plex Mono', monospace; font-size: 10px; display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 4px; border: 1px solid transparent; }
-.fed-card-bundle-age--fresh { color: #4ade80; border-color: rgba(74, 222, 128, 0.25); background: rgba(74, 222, 128, 0.06); }
-.fed-card-bundle-age--overdue { color: #facc15; border-color: rgba(250, 204, 21, 0.35); background: rgba(250, 204, 21, 0.08); animation: bundlePulseAmber 2.4s ease-in-out infinite; }
-.fed-card-bundle-age--critical { color: #f87171; border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.10); animation: bundlePulseRed 1.4s ease-in-out infinite; font-weight: 600; }
-.fed-card-bundle-age--unknown { color: #94a3b8; border-color: rgba(148, 163, 184, 0.25); background: rgba(148, 163, 184, 0.06); }
-@keyframes bundlePulseAmber { 0%,100% { box-shadow: 0 0 0 0 rgba(250, 204, 21, 0.0); } 50% { box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.15); } }
-@keyframes bundlePulseRed { 0%,100% { box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.0); } 50% { box-shadow: 0 0 0 4px rgba(248, 113, 113, 0.20); } }
-@media (prefers-reduced-motion: reduce) { .fed-card-bundle-age--overdue, .fed-card-bundle-age--critical { animation: none; } }
+/* V0691 91-PA: the identity line on a network's card */
+.fed-card-identity { margin: 0 0 6px 0; display: flex; align-items: center; gap: 6px; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: var(--fed-muted); }
+.fed-card-identity-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+.fed-card-identity--warn { color: #fbbf24; }
+.fed-card-identity--warn .fed-card-identity-dot { background: #fbbf24; }
+.fed-card-identity--bad { color: #fda4af; }
+.fed-card-identity--bad .fed-card-identity-dot { background: #fda4af; }
 .fed-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11px; color: var(--fed-muted); margin-top: 6px; }
 .fed-card-when { color: #64748b; font-family: 'IBM Plex Mono', monospace; font-size: 10px; }
 /* §pass62.7 (2026-05-21) — tree-walk hop pill on tier-bucket cards.

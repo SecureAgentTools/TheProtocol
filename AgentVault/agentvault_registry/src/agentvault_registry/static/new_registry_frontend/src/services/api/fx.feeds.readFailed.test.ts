@@ -35,13 +35,23 @@ describe('the FX feeds tell a failed read from "none"', () => {
     expect(rows.map((r) => [r.txId, r.status])).toEqual([['r1', 'refunded'], ['s1', 'settled']])
   })
 
-  it('routes: one failed half fails the feed, on a peer frame too', async () => {
-    http.get.mockRejectedValueOnce(answered(500)).mockResolvedValueOnce({ data: { events: [] } })
+  it('routes: one failed read fails the feed, on a peer frame too', async () => {
+    http.get.mockRejectedValueOnce(answered(500)).mockResolvedValue({ data: { events: [] } })
     await expect(fxService.routeEvents('local', 50)).rejects.toThrow('500')
-    http.peerGet.mockRejectedValueOnce(answered(502)).mockResolvedValueOnce({ events: [] })
+    http.peerGet.mockRejectedValueOnce(answered(502)).mockResolvedValue({ events: [] })
     await expect(fxService.routeEvents('sbx-alpha', 50, 'peer-token')).rejects.toThrow('502')
-    http.peerGet.mockResolvedValueOnce({ events: [ev('FxRouteSettled', 'rt1', '2026-10-04T12:00:00Z')] }).mockResolvedValueOnce({ events: [] })
+  })
+
+  // V0691 90-SM C1: a route whose converted sum is held has its own name; it is read too, and never shown as refunded
+  it('routes: settled, refunded and held are read and merged newest first', async () => {
+    const answers: Record<string, unknown[]> = {
+      FxRouteSettled: [ev('FxRouteSettled', 'rt1', '2026-10-04T12:00:00Z')],
+      FxRouteRefunded: [ev('FxRouteRefunded', 'rt2', '2026-10-04T13:00:00Z')],
+      FxRouteDeadLettered: [ev('FxRouteDeadLettered', 'rt3', '2026-10-04T14:00:00Z')],
+    }
+    http.peerGet.mockImplementation((_frame: string, _path: string, _token: string, params: { event_type: string }) =>
+      Promise.resolve({ events: answers[params.event_type] ?? [] }))
     const rows = await fxService.routeEvents('sbx-alpha', 50, 'peer-token')
-    expect(rows.map((r) => r.routeId)).toEqual(['rt1'])
+    expect(rows.map((r) => [r.routeId, r.status])).toEqual([['rt3', 'dead_letter'], ['rt2', 'refunded'], ['rt1', 'settled']])
   })
 })

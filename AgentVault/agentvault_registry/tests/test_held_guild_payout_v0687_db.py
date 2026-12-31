@@ -235,6 +235,19 @@ def _kept(monkeypatch, oid, leg, answer, *, payer=POSTER, **request) -> None:
     _keeps(monkeypatch, {cache._cache_key("teg.cross-registry-transfer", key, caller): json.dumps({"body_hash": cache._record_hash(caller, body), **answer})})
 
 
+
+# 91-AR put the order's number on an order's payment to another registry, so the ledger's own row says what became of it. This
+# file holds the payouts from before that, whose claims say nothing about a note: the records can be silent about them. The
+# payouts with the note are at the end of this file.
+CLAIM_NOTE = held_payout.claim_note
+
+
+@pytest.fixture(autouse=True)
+def before_the_note(monkeypatch):
+    async def none(db, oid, leg):
+        return {}
+    monkeypatch.setattr(held_payout, "claim_note", none)
+
 # ── the two endings ───────────────────────────────────────────────────────────────────────────
 
 @each
@@ -954,3 +967,15 @@ async def test_an_order_whose_record_could_not_be_filed_gets_one_that_says_why_i
     record = await _row(mk, "disputes", "id", rid)
     assert (record["reason"], record["filed_by"], record["guild_order_id"]) == ("stuck_payout", "system", oid)
     assert [i["kind"] for i in await _queue(mk)] == ["dispute", "held"]
+
+
+# ── with the order's note ─────────────────────────────────────────────────
+
+@each
+async def test_the_ledgers_own_row_says_what_became_of_a_noted_payout(mk, ledger, monkeypatch, leg):
+    """Nothing kept under the key, no number noted on the order: the row under the note settles it, and the payout is not sent again."""
+    monkeypatch.setattr(held_payout, "claim_note", CLAIM_NOTE)
+    oid = await _held(mk, ledger, leg)
+    said = await _no(mk, _end, oid, NOT_PAID)
+    assert "can only be ended as paid" in said and "is recorded for it" in said, said
+

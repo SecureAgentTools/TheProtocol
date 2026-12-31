@@ -16,6 +16,9 @@ from agentvault_registry.api_tests.contracts import earned_ad_writes_own as own
 
 DEV = 41
 ROW = lambda tool: "admin_effect: " + tool.removeprefix("theprotocol_")
+# 90-MV: what each signal door answers the receiver, as written (the TEG's endpoints_token; routers/reputation_signal)
+DOOR_WORDS = {"applyReputationSignal": "Only the sender can apply reputation signal",
+              "tegReputationSignal": "Only the transaction sender can submit signals"}
 
 
 class Target:
@@ -24,7 +27,7 @@ class Target:
     def __init__(self, honest=True, lie=""):
         self.honest, self.lie = honest, lie
         self.prefs, self.toolsets, self.members, self.schedules, self.calls = None, {}, {}, {}, []
-        self.removed_bundles = []
+        self.removed_bundles, self.bundle_listed, self.downloads, self.bundle_names = [], True, 0, []
         self.agents = {"did:a": DEV, "did:b": DEV}
         self.money = {"did:a": [0.0, 0.0], "did:b": [0.0, 0.0]}       # liquid, staked
         self.score = {"did:b": 50.0}
@@ -138,16 +141,35 @@ class Target:
     def createBundle(self, args):
         return {"id": "row1", "bundle_id": "bdl_public"}
 
+    def _named(self, args):
+        """90-SM C4: a door takes either name; lie="row_only" is the door before it, which took the row's id alone."""
+        self.bundle_names.append(args["bundle_id"])
+        return args["bundle_id"] == "row1" or (args["bundle_id"] == "bdl_public" and self.lie != "row_only")
+
     def restoreBundle(self, args):
-        if args["bundle_id"] != "row1":                     # the route reads the row's id
-            return {"success": False, "error": "HTTP 422"}
+        if not self._named(args):
+            return {"error": "HTTP 404: Bundle not found"}
         if self.honest:
             self.agents["did:restored"] = DEV
         return {"success": True, "produced_agents": [{"agent_did": "did:restored"}]}
 
+    def downloadBundle(self, args):
+        if not self._named(args):
+            return {"error": "HTTP 404: Bundle not found or not accessible"}
+        if self.honest:
+            self.downloads += 1
+        return {"status": "ok", "content_type": "application/zip", "size_bytes": 10, "sha256": "ab"}
+
     def deleteBundle(self, args):
         self.removed_bundles.append(args["bundle_id"])
+        if not self._named(args):
+            return {"error": "HTTP 404: Bundle not found or not yours"}
+        if self.honest or args["bundle_id"] == "row1":     # the run's own clean-up by the row always takes
+            self.bundle_listed = False
         return {}
+
+    def getMyAgentBundles(self, args):
+        return {"bundles": [{"id": "row1", "download_count": self.downloads}] if self.bundle_listed else [], "total": 1}
 
     def getAgentByDID(self, args):
         did = args["did"]
@@ -172,18 +194,23 @@ class Target:
     def getAgentReputation(self, args):
         return {"reputation_score": self.score[args["agent_id"]]}
 
-    def _not_the_sender(self, args):
-        """90-MZ: the receiver signalling the transfer it received; None where the sender asks or the lie lets it through."""
+    def _not_the_sender(self, args, tool):
+        """90-MZ: the receiver signalling the transfer it received; None where the sender asks or the lie lets it through.
+        90-MV: each door says it in its own words (DOOR_WORDS); swapped or none, the refusal says nothing of who asked."""
         if self.agent_of(args["agent_jwt"]) == "did:a" or self.lie == "signal_by_receiver":
             return None
         if self.lie == "signal_refused_but_counted":
             self.score["did:b"] += 1
         if self.lie == "signal_refused_for_state":
             return {"error": "HTTP 409: You have already signaled this transaction"}
-        return {"error": "HTTP 403: Only the sender can apply reputation signal"}
+        if self.lie == "signal_words_swapped":
+            return {"error": "HTTP 403: " + next(w for t, w in DOOR_WORDS.items() if t != tool)}
+        if self.lie == "signal_without_words":
+            return {"error": "HTTP 403: Forbidden"}
+        return {"error": "HTTP 403: " + DOOR_WORDS[tool]}
 
     def applyReputationSignal(self, args):
-        refused = self._not_the_sender(args)
+        refused = self._not_the_sender(args, "applyReputationSignal")
         if refused:
             return refused
         if self.honest:
@@ -191,7 +218,7 @@ class Target:
         return {"new_receiver_reputation": self.score["did:b"] + (0 if self.honest else 1)}
 
     def tegReputationSignal(self, args):
-        refused = self._not_the_sender(args)
+        refused = self._not_the_sender(args, "tegReputationSignal")
         if refused:
             return refused
         if self.honest:
@@ -337,7 +364,9 @@ def test_the_payees_release_is_refused_and_read_right_after(lie, says, monkeypat
 
 @pytest.mark.parametrize("lie, says", [("signal_by_receiver", "the receiver signalled the transfer it received"),
                                        ("signal_refused_but_counted", "refused signal moved its own reputation"),
-                                       ("signal_refused_for_state", "refused, but not for who asked (HTTP 409: ")])
+                                       ("signal_refused_for_state", "refused, but not for who asked (HTTP 409: "),
+                                       ("signal_words_swapped", "refused, but not for who asked (HTTP 403: "),
+                                       ("signal_without_words", "refused, but not for who asked (HTTP 403: ")])
 def test_the_receivers_own_signal_is_refused_and_its_reputation_read_right_after(lie, says, monkeypatch):
     """90-MZ: on both signal tools the receiver asks first; let through, counted though refused, or refused for another reason
     turns each row red."""
@@ -346,6 +375,67 @@ def test_the_receivers_own_signal_is_refused_and_its_reputation_read_right_after
         row = got[ROW(tool)]
         assert not row.get("healthy") and says in str(row.get("fail_reason")), row
     assert [t for t in own.MONEY_TOOLS if not got[ROW(t)].get("healthy")] == [own.SIGNAL, own.TEG_SIGNAL]
+
+
+def test_90mv_each_signal_tool_is_held_to_its_own_doors_words(monkeypatch):
+    """90-MV: tegReputationSignal's door answers "Only the transaction sender can submit signals", applyReputationSignal's
+    "Only the sender can apply reputation signal". One sentence for both turned the honest tegReputationSignal row red."""
+    assert own.ONLY_THE_SENDER == {own.SIGNAL: DOOR_WORDS["applyReputationSignal"],
+                                   own.TEG_SIGNAL: DOOR_WORDS["tegReputationSignal"]}
+    target = Target()
+    got = run(own.lifecycle_writes_money, target, monkeypatch)
+    for tool in (own.SIGNAL, own.TEG_SIGNAL):
+        row = got[ROW(tool)]
+        assert row.get("healthy") is True and not row.get("fail_reason"), (tool, row)
+    assert target.score["did:b"] == 52.0                    # the receiver refused twice, the sender's two signals counted
+
+
+GRANT = "4f1c2b7e-9a3d-4e5f-8b6a-0c1d2e3f4a5b"
+
+
+def _envelope(detail):
+    """An administrator's refusal as adminRequest wraps it: the route's words stand past character 160 of its text."""
+    return {"status_code": 403, "endpoint": f"/api/v1/admin/support/review/{GRANT}/messages", "method": "GET",
+            "response": {"detail": detail}, "ok": False}
+
+
+def _rule_paths():
+    """The three callers of the one who-may rule, each as (held, the record's sentence or None)."""
+    from agentvault_registry.api_tests.contracts import earned_ad_compared_acts as acts
+    from agentvault_registry.api_tests.contracts import mcp_lifecycles as lc
+
+    def writes_own(answer, words):
+        outcomes = {}
+        held = own._Run(None, None, SimpleNamespace(), outcomes).must_refuse(
+            "theprotocol_t", own.REFUSED, "403", "done", "what", own.MAY_NOT, answer, words)
+        return held, str((outcomes.get(ROW("theprotocol_t")) or {}).get("fail_reason") or "") or None
+
+    def compared_acts(answer, words):
+        outcomes = {}
+        held = acts._refused(acts.Env(None, None, SimpleNamespace(), outcomes), "theprotocol_t", own.REFUSED, "403",
+                             "done", "what", own.MAY_NOT, answer, words)
+        return held, str((outcomes.get(ROW("theprotocol_t")) or {}).get("fail_reason") or "") or None
+
+    def lifecycles(answer, words):
+        why = lc._not_for_who(403, answer, own.MAY_NOT, words)
+        return why is None, why
+    return {"must_refuse": writes_own, "compared_acts._refused": compared_acts, "mcp_lifecycles._not_for_who": lifecycles}
+
+
+@pytest.mark.parametrize("path", ["must_refuse", "compared_acts._refused", "mcp_lifecycles._not_for_who"])
+def test_90mv_the_doors_words_past_character_160_are_found_and_a_refusal_without_them_is_red(path):
+    """90-MV: said() cuts at 160 characters. The words are looked for in the whole answer; the row's sentence stays short."""
+    import json
+    judge = _rule_paths()[path]
+    whole = _envelope("this review grant was revoked (by the granter)")
+    assert json.dumps(whole, default=str).index("revoked") > 160
+    held, why = judge(whole, "revoked")
+    assert held is True and why is None, (path, why)
+    held, why = judge(_envelope("Admin access required"), "revoked")
+    assert held is False and "refused, but not for who asked (HTTP 403" in str(why), (path, why)
+    held, why = judge({"_text": "Error: HTTP 403: " + "x" * 200 + " Only the transaction sender can submit signals"},
+                      "Only the transaction sender can submit signals")
+    assert held is True and why is None, (path, why)
 
 
 def test_the_signers_409_is_never_held_without_the_doors_word():
@@ -406,7 +496,32 @@ def test_every_statement_binds_for_an_operators_database():
         assert ":" not in "".join(re.findall(r"'[^']*'", _bind_sql(sql, {n: "x" for n in names}))), sql
 
 
-def test_the_bundle_the_restore_made_is_cleared_away_by_its_row(monkeypatch):
+def test_the_bundle_is_downloaded_restored_and_deleted_by_its_public_name(monkeypatch):
+    """90-SM C4: the three doors are asked by the name the create answers ("bdl_..."); the delete took, so no second one."""
     target = Target()
-    run(own.lifecycle_writes_agent, target, monkeypatch)
+    got = run(own.lifecycle_writes_agent, target, monkeypatch)
+    assert target.removed_bundles == ["bdl_public"] and target.downloads == 1 and not target.bundle_listed
+    assert all(got[ROW(t)]["healthy"] for t in (own.DOWNLOAD, own.RESTORE, own.DELETE_BUNDLE))
+    names = [c for c in target.calls if c in ("downloadBundle", "restoreBundle", "deleteBundle")]
+    assert names == ["downloadBundle", "restoreBundle", "deleteBundle"]
+    assert target.bundle_names == ["bdl_public"] * 3, target.bundle_names
+
+
+def test_doors_that_take_only_the_row_turn_the_three_rows_red_and_the_bundle_still_goes(monkeypatch):
+    """90-SM C4: on the doors before the fix each of the three refuses the public name; the run clears its bundle away by the
+    row all the same."""
+    target = Target(lie="row_only")
+    got = run(own.lifecycle_writes_agent, target, monkeypatch)
+    for tool in (own.DOWNLOAD, own.RESTORE, own.DELETE_BUNDLE):
+        assert not got[ROW(tool)]["healthy"] and "404" in str(got[ROW(tool)]), (tool, got[ROW(tool)])
+    assert target.removed_bundles == ["bdl_public", "row1"] and not target.bundle_listed
+    assert [t for t in own.AGENT_TOOLS if not got[ROW(t)].get("healthy")] == [own.RESTORE, own.DOWNLOAD, own.DELETE_BUNDLE]
+
+
+def test_a_create_without_the_public_name_measures_none_of_the_three_and_clears_its_row(monkeypatch):
+    target = Target()
+    target.createBundle = lambda args: {"id": "row1"}
+    got = run(own.lifecycle_writes_agent, target, monkeypatch)
+    for tool in (own.DOWNLOAD, own.RESTORE, own.DELETE_BUNDLE):
+        assert "both its names" in str(got[ROW(tool)].get("skip_reason")), got[ROW(tool)]
     assert target.removed_bundles == ["row1"]

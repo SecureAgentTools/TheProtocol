@@ -153,6 +153,12 @@ class ConsumeIn(BaseModel):
     currency: Optional[str] = None
 
 
+def _as_written(amount: Optional[float]) -> Optional[Decimal]:
+    """V0691: the number the caller wrote, not the float's binary value. Bound as a float, 0.3 stands as 0.29999999999999999
+    in the numeric column, and a payment of exactly 0.3 is over it."""
+    return None if amount is None else Decimal(str(amount))
+
+
 def _caveats_dict(c: CaveatsIn) -> dict:
     unknown = sorted(set(c.permissions) - ALL_PERMISSIONS)
     if unknown:
@@ -405,7 +411,7 @@ async def _issue_root_token(db: AsyncSession, issuer_did: str, body: IssueIn,
         RETURNING id
     """), {"h": capmod.hash_token(plain), "pfx": plain[:12], "iss": issuer_did,
            "hold": body.holder_agent_did, "cav": __import__("json").dumps(cav),
-           "bt": body.budget_total, "cur": body.currency, "mu": body.max_uses, "exp": exp})).first()
+           "bt": _as_written(body.budget_total), "cur": body.currency, "mu": body.max_uses, "exp": exp})).first()
     await log_ironkey_action(  # commits — token + audit row in one transaction
         db, action="capability_issue", actor_type="agent", actor_id=issuer_did,
         target_type="capability_token", target_id=str(row.id),
@@ -994,7 +1000,7 @@ async def spawn_subagent(
         VALUES (:h, :pfx, :iss, :hold, NULL, 0, CAST(:cav AS JSONB), :bt, 0, :cur, :mu, 0, 'issued', :exp)
         RETURNING id
     """), {"h": capmod.hash_token(plain), "pfx": plain[:12], "iss": parent_did, "hold": child_did,
-           "cav": __import__("json").dumps(caveats), "bt": body.budget_total,
+           "cav": __import__("json").dumps(caveats), "bt": _as_written(body.budget_total),
            "cur": body.currency, "mu": body.max_uses, "exp": exp})).first()
     await log_ironkey_action(  # commits — birth token + audit row in one transaction
         db, action="agent_spawn", actor_type="agent", actor_id=parent_did,

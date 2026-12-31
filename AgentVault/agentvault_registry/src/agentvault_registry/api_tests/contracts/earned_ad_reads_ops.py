@@ -178,6 +178,8 @@ def c_sim_topology(a: dict, before: set, after: set) -> Optional[str]:
 
 
 async def _token_holder(ctx: Ctx, answer: dict) -> Any:
+    if answer["developer_token"] is None:      # V0691 90-SM: a call that came by a key is given none
+        return (None, None)
     st, body = await _rest(ctx.bag, ctx.parse, "GET", ME_ROUTE, as_jwt=answer["developer_token"])
     return (st, _d(body).get("id"))
 
@@ -188,6 +190,10 @@ def c_test_tokens(a: dict, before: dict, after: Any) -> Optional[str]:
         return "developer_id is not the account that asked"
     if a["developer_email"] != before.get("email"):
         return "developer_email is not the address of the account that asked"
+    if a["developer_token"] is None:
+        if "API key" not in str(a.get("note") or ""):
+            return "no token is handed out and the answer does not say why"
+        return Idle("this run signs in with an API key, which is given no token")
     st, holder = after
     if st != 200 or holder != a["developer_id"]:
         return f"the developer token it hands out does not sign that account in (HTTP {st})"
@@ -270,17 +276,27 @@ def c_flow_values(a: dict, before: Any, after: Optional[int]) -> Optional[str]:
     return None
 
 
-async def _kept_values(ctx: Ctx) -> dict:
-    return _d(_d(await ctx.route(f"{TESTER}/flow-values")).get("values"))
+async def _named_agent(ctx: Ctx, answer: dict) -> Any:
+    """How many agents of the database carry the DID the credentials name (None: they name none yet)."""
+    did = _d(answer.get("agent")).get("did")
+    if not str(did or "").startswith("did:"):
+        return None
+    return await ctx.count("SELECT count(*) FROM agents WHERE did = :did", did=did)
 
 
-def c_sandbox_credentials(a: dict, before: dict, after: dict) -> Optional[str]:
+def c_sandbox_credentials(a: dict, before: Any, after: Optional[int]) -> Optional[str]:
     # never a value in these sentences
     if a["sandbox_active"] != ("registry-test" in a["target_url"]):
         return "sandbox_active does not follow the target the answer names"
-    did = str(a["agent"].get("did") or "")
-    if did.startswith("did:") and after.get("agent_did") != did:
-        return "the agent it names is not the one the tester's flow values hold"
+    # 90-MV: the agent is held to the database, not to the flow values. The credentials come from the worker's own cache of
+    # the onboarding flow's agent (routers/admin_api_test._sandbox_tokens); the flow values are another store, which every
+    # flow rewrites and a console may hand to its target, so the two differ without a fault (V0690's pair, 2026-12-28).
+    if not str(_d(a["agent"]).get("did") or "").startswith("did:"):
+        return None
+    if after == 0:
+        return "the agent it names is not in the database"
+    if after is None:
+        return Idle("the agent it names could not be looked up")
     return None
 
 
@@ -694,7 +710,8 @@ SIMULATOR = [
          c_sim_topology, second=_trusted_names),
 ]
 TESTER_VIEWS = [
-    Read("getAdminTestTokens", {"developer_token": str, "developer_id": int, "developer_email": str, "token_expiry": str},
+    Read("getAdminTestTokens", {"developer_token": (str, type(None)), "developer_id": int, "developer_email": str,
+                                "token_expiry": str},
          "the account that asked, and a sign-in with the token", c_test_tokens, second=_me, lookup=_token_holder,
          personal=True),
     Read("getApiTestArchiveRuns", {"runs": list}, "the same list limited to one", c_archive_runs, lookup=_one_run),
@@ -706,7 +723,7 @@ TESTER_VIEWS = [
          lookup=_nobody, personal=True),
     Read("getApiTestSandboxCredentials",
          {"sandbox_active": bool, "target_url": str, "admin": dict, "developer": dict, "agent": dict},
-         "the tester's flow values", c_sandbox_credentials, second=_kept_values, personal=True),
+         "the agents in the database", c_sandbox_credentials, lookup=_named_agent, personal=True),
 ]
 TOOLS_AND_MAIL = [
     Read("getAttestationsAnalytics",

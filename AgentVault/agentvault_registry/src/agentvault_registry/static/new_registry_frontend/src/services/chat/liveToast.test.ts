@@ -44,14 +44,24 @@ vi.mock('@/services/accessToken', () => ({ readAccessToken: () => 'dev-tok' }))
 
 import { useWebSocket } from '@/composables/useWebSocket'
 
-async function connectOn(hash: string) {
+/* 91-CO: the toast comes after a break of more than ten seconds, so these say when the socket dropped (null: a first connect) */
+async function connectOn(hash: string, away: number | null = 11_000) {
   window.location.hash = hash
   let api: any = null
   const C = defineComponent({ setup() { api = useWebSocket({ autoConnect: false }); return () => hh('div') } })
   const w = mount(C)
   await api.connect()
   await flushPromises()
-  t.handlers.connected?.()
+  if (away !== null) {
+    const clock = vi.spyOn(Date, 'now')
+    clock.mockReturnValue(1_000_000)
+    t.handlers.disconnected?.()
+    clock.mockReturnValue(1_000_000 + away)
+    t.handlers.connected?.()
+    clock.mockRestore()
+  } else {
+    t.handlers.connected?.()
+  }
   w.unmount()
 }
 
@@ -66,6 +76,12 @@ describe("the socket's Connected toast", () => {
 
   it('stays off on Pocket\'s chat list', async () => {
     await connectOn('#/pocket/ourchat')
+    expect(t.notify).not.toHaveBeenCalled()
+  })
+
+  it('says nothing at the first connection of a page, nor after a short drop (91-CO)', async () => {
+    await connectOn('#/dashboard', null)
+    await connectOn('#/dashboard', 9_000)
     expect(t.notify).not.toHaveBeenCalled()
   })
 

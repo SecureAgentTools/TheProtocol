@@ -1,4 +1,4 @@
-"""V0687 87-EV: the switches of the audit grants and of the acts under a treaty are in the frame template, off (contract rule R53).
+"""V0687 87-EV: the switches of the audit grants and of the acts under a treaty are in the frame template (contract rule R53).
 
 The operator manual tells an operator to set AUDIT_GRANTS_MODE, TREATY_A2A_MODE, TREATY_AUDIT_GRANTS_MODE and TREATY_GUILD_MODE, and the
 template named none of them. It carries each now, off, so a new frame behaves as before and its operator finds the line to change. The
@@ -23,6 +23,7 @@ _spec.loader.exec_module(contract)
 TPL = (ROOT / "templates" / "frame-test" / "docker-compose.frame-test.yml.tmpl").read_text(encoding="utf-8")
 ENV = (ROOT / "templates" / "frame-test" / "frame-test.env.tmpl").read_text(encoding="utf-8")
 NAMES = ("AUDIT_GRANTS_MODE", "TREATY_A2A_MODE", "TREATY_AUDIT_GRANTS_MODE", "TREATY_GUILD_MODE")
+BORN = {"AUDIT_GRANTS_MODE": "on", "TREATY_A2A_MODE": "off", "TREATY_AUDIT_GRANTS_MODE": "off", "TREATY_GUILD_MODE": "off"}
 
 
 def _carry(name, source=None):
@@ -34,7 +35,8 @@ def _edit(text, old, new):
     return text.replace(old, new)
 
 
-def test_the_template_carries_the_switches_off():
+def test_the_template_carries_the_switches_with_their_born_values():
+    """V0691: audit grants are born on, as the running networks have them; the acts under a treaty off."""
     assert contract.TREATY_SWITCHES == NAMES
     assert contract.treaty_switches_contract(TPL, ENV) == []
 
@@ -42,14 +44,14 @@ def test_the_template_carries_the_switches_off():
 def test_the_anchors_are_where_the_rule_reads_them():
     reg = contract._service_block(TPL, "registry")
     for name in NAMES:
-        assert _carry(name) in reg and f"\n{name}=off\n" in ENV
+        assert _carry(name) in reg and f"\n{name}={BORN[name]}\n" in ENV
         assert name not in TPL.replace(reg, ""), f"{name} is the registry's alone"
 
 
 def test_the_template_before_this_change_fails_eight_times():
     old_tpl, old_env = TPL, ENV
     for name in NAMES:
-        old_tpl, old_env = _edit(old_tpl, _carry(name), ""), _edit(old_env, f"\n{name}=off\n", "\n")
+        old_tpl, old_env = _edit(old_tpl, _carry(name), ""), _edit(old_env, f"\n{name}={BORN[name]}\n", "\n")
     out = contract.treaty_switches_contract(old_tpl, old_env)
     assert len(out) == 8, out
 
@@ -62,14 +64,13 @@ def test_without_the_compose_line_it_fails(name):
 
 @pytest.mark.parametrize("name", NAMES)
 def test_without_the_env_line_it_fails(name):
-    out = contract.treaty_switches_contract(TPL, _edit(ENV, f"\n{name}=off\n", "\n"))
-    assert len(out) == 1 and f"must have one {name}=off line (it has 0)" in out[0], out
+    out = contract.treaty_switches_contract(TPL, _edit(ENV, f"\n{name}={BORN[name]}\n", "\n"))
+    assert len(out) == 1 and f"must have one {name}={BORN[name]} line (it has 0)" in out[0], out
 
 
-@pytest.mark.parametrize("name", NAMES)
-@pytest.mark.parametrize("value", ["on", "closing", "", "false"])
-def test_a_frame_born_with_it_open_or_in_other_words_fails(name, value):
-    out = contract.treaty_switches_contract(TPL, _edit(ENV, f"\n{name}=off\n", f"\n{name}={value}\n"))
+@pytest.mark.parametrize("name, value", [(n, v) for n in NAMES for v in ("on", "off", "closing", "", "false") if v != BORN[n]])
+def test_a_frame_born_with_another_value_fails(name, value):
+    out = contract.treaty_switches_contract(TPL, _edit(ENV, f"\n{name}={BORN[name]}\n", f"\n{name}={value}\n"))
     assert len(out) == 1 and f"{name}={value!r} in the template" in out[0], out
 
 
@@ -83,7 +84,7 @@ def test_a_line_that_stands_twice_fails(name):
 def test_the_prefixed_spelling_fails(name):
     # the usual shape of this template: the compose takes the value from FT_REG_<name>, and the manual's line would do nothing
     out = contract.treaty_switches_contract(_edit(TPL, _carry(name), _carry(name, f"FT_REG_{name}")),
-                                            _edit(ENV, f"\n{name}=off\n", f"\nFT_REG_{name}=off\n"))
+                                            _edit(ENV, f"\n{name}={BORN[name]}\n", f"\nFT_REG_{name}={BORN[name]}\n"))
     assert len(out) == 3 and any("two lines for one switch" in o for o in out), out
 
 

@@ -129,10 +129,7 @@ class OperatorContext:
 
     @property
     def is_standalone(self) -> bool:
-        return (
-            self.env.get("MINTING_AUTHORITY", "").lower() in ("teg-layer", "")
-            and not self.env.get("FEDERATION_LICENSE_KEY")
-        )
+        return is_standalone_env(self.env)
 
     @property
     def federation_license(self) -> Optional[str]:
@@ -173,6 +170,11 @@ class OperatorContext:
         return f"http://{addr}:{port}"
 
 
+def is_standalone_env(env: Dict[str, str]) -> bool:
+    """A registry that is its own network: it mints with its own TEG and carries no federation licence."""
+    return env.get("MINTING_AUTHORITY", "").lower() in ("teg-layer", "") and not env.get("FEDERATION_LICENSE_KEY")
+
+
 def parse_env_file(path: Path) -> Dict[str, str]:
     """Parse a .env-style file. Last value wins on duplicate keys (matches
     Docker Compose's behavior — cloud_provisioner's _generate_env_file appends
@@ -184,14 +186,14 @@ def parse_env_file(path: Path) -> Dict[str, str]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$", line)
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$", line)
         if not m:
             continue
         key, val = m.group(1), m.group(2)
-        # Strip surrounding quotes (single or double)
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-            val = val[1:-1]
-        env[key] = val
+        # Strip surrounding quotes (single or double), else a comment after the value: Compose reads " #" as its start,
+        # and the standalone generator writes one behind MINTING_AUTHORITY
+        quoted = re.match(r"""^\s*(["'])(.*?)\1(?:\s+#.*)?$""", val)
+        env[key] = quoted.group(2) if quoted else re.split(r"\s+#", val, maxsplit=1)[0].strip()
     return env
 
 

@@ -41,7 +41,8 @@ class _Registry:
     token to (did, developer token). `refuse_withdraw` makes the first withdrawal fail (a run that must still clear its change)."""
 
     def __init__(self, env="sandbox", governing=True, members=("dev-code-change",), refuse_withdraw=0, proposer_lies=False,
-                 membership_read=True, accepts_any_path=False):
+                 membership_read=True, accepts_any_path=False, lie=""):
+        self.lie = lie                                  # 91-MT: <ballot|withdraw|review>_<how>: one door wrong in one way
         self.env, self.governing, self.members = env, governing, set(members)
         self.refuse_withdraw, self.proposer_lies, self.membership_read = refuse_withdraw, proposer_lies, membership_read
         self.accepts_any_path = accepts_any_path        # a registry whose path rule is broken: the refusal the run probes unexpectedly SUCCEEDS
@@ -83,17 +84,21 @@ class _Registry:
             self.changes[cid] = {"id": cid, "state": "proposed", "mode": "branch", "branch": args["branch"], "title": args["title"],
                                  "commit": args["commit"], "paths": list(args["paths"]), "repository": args["repository"],
                                  "proposer_did": "did:theprotocol:someone-else" if self.proposer_lies else did,
-                                 "proposer_developer_id": 1}
+                                 "proposer_developer_id": 1, "reviews": []}
+            self.proposer_dev = dev
             return True, _answer(dict(self.changes[cid])), "201"
         c = self.changes.get(args.get("code_change_id", ""))
         if tool in (BALLOT, WITHDRAW, REVIEW) and not c:
             return False, _answer({"code": "not_found", "detail": "no code change with that id"}), "404"
+        refused = self._who(tool, args, jwt, c)                  # 91-MT: services/code_changes asks who before state
+        if refused is not None:
+            return refused
         if tool == BALLOT:
             return False, _answer({"code": "wrong_state", "detail": "a ballot opens on an accepted change (this one is "
                                    f"{c['state']})"}), "409"
-        if tool == REVIEW:
-            return False, _answer({"code": "not_independent", "detail": "the proposer and the worker do not review their "
-                                   "own change"}), "403"
+        if tool == REVIEW:      # 91-MT: the proposer's own developer was refused above; anybody else meets the state
+            return False, _answer({"code": "wrong_state", "detail": "a change is reviewed once its commit is accepted, before "
+                                   "its ballot"}), "409"
         if tool == WITHDRAW:
             if self.refuse_withdraw > 0:
                 self.refuse_withdraw -= 1
@@ -107,6 +112,45 @@ class _Registry:
         return False, _answer({"detail": f"unexpected {tool}"}), "500"
 
 
+def _who_door(reg, tool, args, jwt, c):
+    """91-MT: CodeChangeFlow asks who first. A ballot or a withdrawal by another than the proposer's agent: 403 not_yours; a
+    review by the proposer's own developer: 403 not_independent. `reg.lie` lets one through, or refuses it otherwise."""
+    kind = {BALLOT: "ballot", WITHDRAW: "withdraw", REVIEW: "review"}.get(tool)
+    if kind is None:
+        return None
+    if tool == REVIEW:
+        wrong, code = jwt == reg.proposer_dev, "not_independent"
+        words = "the proposer and the worker do not review their own change"
+    else:
+        did = reg.agents.get(args.get("agent_jwt", ""), ("",))[0]
+        wrong, code = did != c["proposer_did"], "not_yours"
+        words = ("the proposer or a platform admin opens the ballot" if tool == BALLOT else
+                 "the proposer or a platform admin withdraws a change")
+    if not wrong:
+        return None
+    how = reg.lie[len(kind) + 1:] if reg.lie.startswith(kind + "_") else ""
+    if how in ("by_other", "refused_but_done"):
+        if tool == REVIEW:
+            c["reviews"].append({"reviewer_developer_id": 1, "verdict": args["verdict"]})
+        elif tool == WITHDRAW:
+            c["state"] = "withdrawn"
+        else:
+            c["state"] = "balloting"
+        if how == "by_other":
+            return True, _answer(dict(c)), "200"
+    if how == "said_yes":
+        return True, _answer({"status": "ok"}), "200"
+    if how == "for_state":
+        return False, _answer({"code": "wrong_state", "detail": words}), "409"
+    if how == "other_words":
+        return False, _answer({"code": code, "detail": "a change is reviewed once its commit is accepted, before its ballot"
+                               if tool == REVIEW else "the line's ballot is not open (this change is proposed)"}), "403"
+    return False, _answer({"code": code, "detail": words}), "403"
+
+
+_Registry._who = _who_door
+
+
 def _run(monkeypatch, reg, *, admin_member=False):
     """The lifecycle on `reg`; the run's subjects are stubs (a throwaway developer 'dev-code-change', and the runner's admin
     developer 'admin-dev'), as test_mcp_guild_local stubs them."""
@@ -117,6 +161,8 @@ def _run(monkeypatch, reg, *, admin_member=False):
             pass
 
         async def developer(self, role, verify=True):
+            if role == "code-change-other":                      # 91-MT: a second developer of the run's own
+                return {"access_token": "dev-other", "developer_id": 10}
             return {"access_token": "dev-code-change", "developer_id": 9}
 
         async def agent(self, dev, label=""):
@@ -316,3 +362,45 @@ def test_a_second_change_that_cannot_be_withdrawn_fails_the_closing_row(monkeypa
 def test_with_the_rule_working_there_is_one_change_and_the_row_counts_one(monkeypatch):
     out, _, _ = _run(monkeypatch, _Registry())
     assert out[E.CODE_CHANGES_CLOSED_ROW]["result_excerpt"]["changes"] == 1
+
+
+# ── 91-MT: who may not, on the run's own change ─────────────────────────────────────────
+
+WHO = {BALLOT: E.CC_BY_OTHER, WITHDRAW: E.CC_BY_OTHER, REVIEW: E.CC_OWN_REVIEW}
+
+
+def _who(out, tool):
+    return out.get(ef.refusal_row(tool, WHO[tool])) or {}
+
+
+def test_another_developers_agent_neither_opens_the_ballot_nor_withdraws_and_the_own_review_reads_nothing_new(monkeypatch):
+    reg = _Registry()
+    out, _, made = _run(monkeypatch, reg)
+    for tool in WHO:
+        assert _who(out, tool).get("healthy") is True and not _who(out, tool).get("skip_reason"), (tool, _who(out, tool))
+    assert out[WITHDRAW]["healthy"] is True and not out[WITHDRAW].get("skip_reason")
+    other = [a for t, a, j in reg.calls if t in (BALLOT, WITHDRAW) and a.get("agent_jwt") == "agent-jwt-dev-other"]
+    assert len(other) == 2 and all(j == "dev-other" for t, a, j in reg.calls if a.get("agent_jwt") == "agent-jwt-dev-other")
+    assert [c["state"] for c in reg.changes.values()] == ["withdrawn"] and "dev-other" in made
+
+
+LIES = [(f"{k}_{how}", t, said) for k, t in (("ballot", BALLOT), ("withdraw", WITHDRAW), ("review", REVIEW))
+        for how, said in (("by_other", "expected"), ("refused_but_done", "BUG-FIND"), ("for_state", "not one of"),
+                          ("other_words", "does not say"), ("said_yes", "expected"))]
+
+
+@pytest.mark.parametrize("lie, tool, said", LIES, ids=[x[0] for x in LIES])
+def test_each_way_of_being_wrong_at_a_change_door_turns_its_own_row_red(lie, tool, said, monkeypatch):
+    reg = _Registry(lie=lie)
+    out, _, _ = _run(monkeypatch, reg)
+    row = _who(out, tool)
+    assert row.get("healthy") is False and said in str(row.get("fail_reason")), (lie, row)
+    if tool == WITHDRAW and lie.endswith(("by_other", "refused_but_done", "said_yes")):
+        assert "not reached" in str(out[WITHDRAW].get("skip_reason")), out[WITHDRAW]
+    assert out[E.CODE_CHANGES_CLOSED_ROW]["healthy"] is True or tool == BALLOT, out[E.CODE_CHANGES_CLOSED_ROW]
+
+
+def test_where_nothing_is_proposed_the_who_rows_stand_with_the_reason(monkeypatch):
+    out, _, _ = _run(monkeypatch, _Registry(env="production"))
+    for tool in WHO:
+        assert "sandbox" in str(_who(out, tool).get("skip_reason")), (tool, _who(out, tool))

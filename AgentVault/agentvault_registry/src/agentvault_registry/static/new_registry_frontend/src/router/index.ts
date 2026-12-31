@@ -235,6 +235,8 @@ const routes: RouteRecordRaw[] = [
   },
   // the old address, in links already sent, redirects with its query and hash
   { path: '/token-economy', redirect: (to: any) => ({ path: '/units-and-fees', query: to.query, hash: to.hash }) },
+  // 91-PD: notices about payments sent before V0691 name this address; My agents opens with the payments panel open
+  { path: '/a2a-payments', redirect: () => ({ path: '/my-agents', query: { payments: '1' } }) },
   {
     path: '/governance-docs',
     name: 'governance-docs',
@@ -634,6 +636,13 @@ const routes: RouteRecordRaw[] = [
           title: 'Cockpit Card',
           viewAmbientTone: 'default'
         }
+      },
+      {
+        // 91-IN: everything that waits for the person, one list
+        path: 'needs-you',
+        name: 'needs-you',
+        component: () => import('@/views/NeedsYou.vue'),
+        meta: { requiresAuth: true, title: 'Needs you' }
       },
       {
         path: 'disputes',

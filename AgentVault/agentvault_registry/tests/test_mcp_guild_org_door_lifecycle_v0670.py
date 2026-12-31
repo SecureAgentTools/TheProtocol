@@ -40,12 +40,14 @@ class _World:
     """The registry as the lifecycle sees it: an organization with a treasury, the agent door's rules, the Guild's orders."""
 
     def __init__(self, *, env="sandbox", door_on=True, grant=True, replay_makes_second=False, treasury_not_debited=False, cancel_not_refunded=False,
-                 verify_pays_nobody=False, room_not_named=False, post_names_other_poster=False, verify_settles_nothing=False):
+                 verify_pays_nobody=False, room_not_named=False, post_names_other_poster=False, verify_settles_nothing=False, member_unassigned=False,
+                 **payout_lies):
         self.env, self.door_on, self.grant = env, door_on, grant
         self.replay_makes_second, self.treasury_not_debited = replay_makes_second, treasury_not_debited
         self.cancel_not_refunded, self.verify_pays_nobody = cancel_not_refunded, verify_pays_nobody
         self.room_not_named, self.post_names_other_poster = room_not_named, post_names_other_poster
         self.verify_settles_nothing = verify_settles_nothing
+        self.member_unassigned, self.payout_lies = member_unassigned, payout_lies     # 91-MT group 1
         self.org, self.treasury_did, self.treasury = "org-1", "did:treasury", Decimal(0)
         self.orders, self.bids, self.keys, self.calls, self.n = {}, {}, {}, [], 0
         self.assigned, self.granted, self.org_deleted = set(), False, False
@@ -61,6 +63,8 @@ class _World:
         if tool == "theprotocol_createOrganization":
             return True, _answer({"id": self.org, "name": args["name"]}), "201"
         if tool == "theprotocol_assignAgentToOrg":
+            if self.member_unassigned and args["agent_did"] == "did:member":
+                return False, _answer({"error": "HTTP 409: the agent belongs to another organization"}), "409"
             self.assigned.add(args["agent_did"])
             return True, _answer({"ok": True}), "200"
         if tool == "theprotocol_deleteOrganization":
@@ -118,6 +122,8 @@ class _World:
                 o["status"] = "settled"
             o["verified_once"] = True
             return True, _answer({"status": "settled"}), "200"
+        if tool in ("theprotocol_guildOrgDisputePayout", "theprotocol_guildOrgEndHeldPayout"):
+            return self._payout(tool, args, o)
         if tool == "theprotocol_guildOrgCancel":
             assert o["status"] == "open"
             o["status"] = "cancelled"
@@ -125,6 +131,29 @@ class _World:
                 self.treasury += Decimal(o["bounty"])
             return True, _answer({"ok": True, "order_id": args["order_id"], "status": "cancelled"}), "200"
         raise AssertionError(tool)
+
+    def _payout(self, tool, args, o):
+        """91-MT group 1: routers/org_commission asks who first (the organization's own agent; for the ruling's payout its grant),
+        then the order's state. A lie names the door and the asker it lets through or refuses wrongly."""
+        door = "dispute" if tool.endswith("DisputePayout") else "held"
+        asker = {"jwt-commissioner": "commissioner", "jwt-member": "member", "jwt-worker": "worker"}[args["agent_jwt"]]
+        lie = lambda what: self.payout_lies.get(f"{door}_{asker}_{what}")      # noqa: E731
+        did = f"did:{asker}"
+        if lie("through"):
+            o["status"] = "settled"
+            return True, _answer({"ok": True, "order_id": o["id"], "status": "settled"}), "200"
+        if lie("done"):
+            o["status"] = "resolving"
+        if lie("words"):                 # the status the row expects, in other words
+            return (False, _answer({"error": "HTTP 409: Order is busy"}), "409") if asker == "commissioner" else \
+                (False, _answer({"error": "HTTP 403: Forbidden"}), "403")
+        if did not in self.assigned:
+            return False, _answer({"error": "HTTP 403: only the organization's own agents commission for it"}), "403"
+        if door == "dispute" and asker != "commissioner":
+            return False, _answer({"error": "HTTP 403: commissioning for this organization needs its guild.post_for_org grant"}), "403"
+        if door == "dispute":
+            return False, _answer({"error": f"HTTP 409: Order is {o['status']}, not resolved"}), "409"
+        return False, _answer({"error": f"HTTP 409: Order is {o['status']}: no payout of it is held"}), "409"
 
     async def rest(self, bag, parse, method, endpoint, body=None, **kw):
         self.calls.append((method, endpoint))
@@ -158,7 +187,7 @@ def _run(monkeypatch, world):
             return {"access_token": f"dev-{role}", "developer_id": 9}
 
         async def agent(self, dev, label=""):
-            did = {"commissioner": "did:commissioner", "worker": "did:worker", "peer": "did:peer"}[label]
+            did = {"commissioner": "did:commissioner", "worker": "did:worker", "peer": "did:peer", "member": "did:member"}[label]
             return {"did": did, "agent_jwt": f"jwt-{label}", "owner_jwt": dev.get("access_token")}
 
         async def close(self):
@@ -252,3 +281,54 @@ def test_the_lifecycle_is_registered_and_its_row_prefix_is_kept_by_the_sweep():
     assert "earned_guild_org_door" in {lc["name"] for lc in E.LIFECYCLES}
     kept = dict(F.kept_lifecycle_rows({CLOSED: {"healthy": True, "status_code": 200}}, set(), set(), lambda _n: False))
     assert CLOSED in kept, "a prefix missing from the sweep's list drops the row unread"
+
+
+# 91-MT group 1: who may not at the two payout doors, on the run's own open order
+WHO = {("dispute", "worker"): "refusal: guildOrgDisputePayout by an agent that is not the organization's",
+       ("held", "worker"): "refusal: guildOrgEndHeldPayout by an agent that is not the organization's",
+       ("dispute", "member"): "refusal: guildOrgDisputePayout by the organization's agent without its grant",
+       ("dispute", "commissioner"): "refusal: guildOrgDisputePayout by its commissioner on an open order",
+       ("held", "commissioner"): "refusal: guildOrgEndHeldPayout by its commissioner on an open order"}
+
+
+def _ok(row):
+    return bool(row) and row.get("healthy") is True and not row.get("skip_reason")
+
+
+def test_91mt_each_payout_door_refuses_who_may_not_and_the_commissioner_meets_the_orders_state(monkeypatch):
+    w = _World()
+    out, _ = _run(monkeypatch, w)
+    for name in WHO.values():
+        assert _ok(out.get(name)), (name, out.get(name))
+    assert "did:member" in w.assigned
+    asked = [(t, a["agent_jwt"]) for t, a in w.calls if t in ("theprotocol_guildOrgDisputePayout", "theprotocol_guildOrgEndHeldPayout")]
+    assert len(asked) == 5 and {a for _t, a in asked} == {"jwt-worker", "jwt-member", "jwt-commissioner"}, asked
+    assert all(_ok(out[t]) for t in MEASURED) and _ok(out[CLOSED]) and _ok(out[TREASURY])
+
+
+LIES = [(door, asker, what) for (door, asker) in WHO for what in ("through", "done", "words")]
+
+
+@pytest.mark.parametrize("door, asker, what", LIES)
+def test_91mt_each_wrong_door_turns_its_own_who_row_red_and_no_other(monkeypatch, door, asker, what):
+    out, _ = _run(monkeypatch, _World(**{f"{door}_{asker}_{what}": True}))
+    name = WHO[(door, asker)]
+    row = out[name]
+    assert row["healthy"] is False and not row.get("skip_reason"), row
+    said = str(row.get("fail_reason"))
+    assert {"through": "expected 4xx", "done": "BUG-FIND", "words": "does not say"}[what] in said, said
+    assert [n for n in WHO.values() if n != name and not _ok(out.get(n))] == [], "each row is held to the order as it read right before"
+
+
+def test_91mt_a_member_that_could_not_be_assigned_leaves_its_row_unmeasured_and_the_rest_stand(monkeypatch):
+    out, _ = _run(monkeypatch, _World(member_unassigned=True))
+    member = out[WHO[("dispute", "member")]]
+    assert "could not be assigned" in str(member.get("skip_reason")), member
+    assert all(_ok(out[n]) for k, n in WHO.items() if k != ("dispute", "member"))
+
+
+@pytest.mark.parametrize("kw,word", [({"env": "production"}, "sandbox"), ({"door_on": False}, "flow ended")])
+def test_91mt_where_the_flow_never_asks_every_who_row_says_why(monkeypatch, kw, word):
+    out, _ = _run(monkeypatch, _World(**kw))
+    for name in WHO.values():
+        assert str(out[name].get("skip_reason", "")).startswith("NOT MEASURED") and word in out[name]["skip_reason"], (name, out[name])

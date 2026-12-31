@@ -40,13 +40,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..event_emitter import get_event_emitter, is_refused as _emit_refused
+from ..identifiers import ledger_kind
 from ..teg_client import TEGClientError, get_teg_client
 
 logger = logging.getLogger(__name__)
 
 
 async def _emit_leg_events(target_agent_did: str, reason: str,
-                           legs: List[Dict[str, Any]]) -> int:
+                           legs: List[Dict[str, Any]], memo: str = "") -> int:
     """Emit TokensTransferred per leg; return how many emits succeeded.
 
     The money already moved when this runs — an emission failure must
@@ -72,7 +73,7 @@ async def _emit_leg_events(target_agent_did: str, reason: str,
                 to_agent=target_agent_did,
                 amount=str(leg.get("amount", "0")),
                 transaction_id=tx_id,
-                memo=f"reward_fund:{reason}:via_{leg.get('source', '?')}",
+                memo=memo or f"reward_fund:{reason}:via_{leg.get('source', '?')}",
             )
             if _emit_refused(ok):   # V0679 79-EM: a refusal is said as one and never counted as emitted
                 logger.warning("[RewardFunding] TokensTransferred for leg %s refused by the emission policy (%s): not stored",
@@ -88,6 +89,21 @@ async def _emit_leg_events(target_agent_did: str, reason: str,
             logger.error("[RewardFunding] TokensTransferred emit failed for "
                          "leg %s: %s", tx_id, e)
     return emitted
+
+
+async def emit_fee_payout(paid: Dict[str, Any], target_agent_did: str, amount: Any, reason: str) -> None:
+    """V0691 90-SM C7: the history line of a payout from the fee account. `paid` is the TEG's 200; the TEG moves the units
+    and the registry is the side that emits. `reason` may be typed by an administrator, so the line names what moved the
+    units by the ledger's code (identifiers.ledger_kind), never by the text. Never raises: the payment stands whatever
+    becomes of its line."""
+    tx_id, collector = paid.get("transaction_id"), paid.get("fee_collector_did")
+    if not tx_id or not collector:
+        logger.warning("[RewardFunding] the fee account paid %s to %s, but the TEG named no transaction: no history line",
+                       amount, target_agent_did)
+        return
+    code = ledger_kind(f"fee_dist_{reason}")
+    await _emit_leg_events(target_agent_did, code,
+                           [{"transaction_id": tx_id, "source_did": collector, "amount": str(amount)}], memo=code)
 
 
 async def _sync_cached_balance(db: Optional[AsyncSession], target_agent_did: str,

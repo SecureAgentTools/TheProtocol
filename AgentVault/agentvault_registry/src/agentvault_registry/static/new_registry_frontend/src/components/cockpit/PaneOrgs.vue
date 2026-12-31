@@ -118,7 +118,7 @@ function roleText(role: string): string {
         </li>
       </ul>
       <p class="org-foot" data-testid="org-foot">
-        {{ t('cockpit.org.foot', "A spend approval is decided by the agent's own developer; the firm's owners and admins see it here.") }}
+        {{ t('cockpit.org.foot', "The person who made the agent decides a spend request; the firm's owners and admins see it here. Where the network has set it, the firm's owner may decide too once it has waited, but never allow a payment to their own side.") }}
         <RecordLink kind="organization" class="ckd-doorsep" :label="t('cockpit.door.organization', 'Open organizations')" />
       </p>
     </div>

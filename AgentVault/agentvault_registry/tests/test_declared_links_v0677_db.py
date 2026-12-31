@@ -449,6 +449,10 @@ async def test_a_staked_bid_whose_owner_reference_fails_on_a_database_error_give
     monkeypatch.setattr(h.G.peer_reader, "client", lambda site, *, cls, mode, page=None, items=None, **cfg: StakedLane(**cfg))
     monkeypatch.setattr(h.G.guild_escrow, "escrow_deposit", lock)
     monkeypatch.setattr(h.G.guild_escrow, "escrow_payout", give_back)
+
+    async def nothing_sent(db, oid, due):                             # 91-BD: the ledger is asked before a collateral goes back
+        return set()
+    monkeypatch.setattr(h.G.guild_escrow, "sent_before", nothing_sent)
     monkeypatch.setattr(dc, "sign_devcard_payload", database_error)
     said = await _bid_from_asia(h, "gwo_r5staked0001")
     assert said.status_code == 409 and "cancelled" in json.loads(said.body)["detail"], said.body   # EU's refusal, relayed: the bid left

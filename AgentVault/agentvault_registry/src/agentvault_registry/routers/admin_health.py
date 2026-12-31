@@ -1,6 +1,6 @@
 """Admin health check endpoints for monitoring system health"""
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Body, Security
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Body, Security
 from typing import Dict, List, Optional, Any, Tuple
 import httpx
 from ..es_ssl_helper import get_httpx_verify
@@ -12,6 +12,8 @@ import json
 from agentvault_registry.core.observability_urls import prometheus_url
 from agentvault_registry.services import act_words
 from agentvault_registry.services.active_alerts import read_active_alerts  # §ALERTS: vmalert's state, via VictoriaMetrics
+from agentvault_registry.services.payout_outcome import never_sent
+from agentvault_registry.services.reward_funding import emit_fee_payout
 import uuid
 from datetime import datetime, timedelta, timezone
 from agentvault_registry import models, security
@@ -140,24 +142,29 @@ async def test_endpoint(
             "error": str(e)
         }
 
+KEY_CALL_NOTE = "This call came with an API key. Send the key itself, or sign in for a token."
+
+
 @router.get("/test-tokens", summary="Issue a short-lived access token for the health checks (admin)")
 async def generate_test_tokens(
     current_developer: models.Developer = Security(security.require_admin_flag("admin_platform")),
     include_sample_agent: bool = True
 ) -> Dict[str, Any]:
     """Issue a developer access token, valid for 30 minutes, for the calling administrator, to run the authenticated
-    health checks with. `include_sample_agent` adds no agent token (`agent_token` is null, with a note): an agent's
-    token needs that agent's own credentials. Needs an admin token with the `admin_platform` flag.
+    health checks with. A new password or a logout ends it. A call that came by an API key is given none
+    (`developer_token` is null, `note` says so): the key itself is what such a caller sends. `include_sample_agent` adds
+    no agent token (`agent_token` is null): an agent's token needs that agent's own credentials. Needs an admin token
+    with the `admin_platform` flag.
     """
-    from agentvault_registry.security import create_access_token
-    
-    # Generate developer token
-    # V0683 83-FE: asked with an API key (or a session minted from one), the token is marked as minted from a key
-    from agentvault_registry.security import developer_session_claims
-    developer_token = create_access_token(
-        data=developer_session_claims(current_developer.id),
-        expires_delta=timedelta(minutes=30)
-    )
+    from agentvault_registry.security import create_access_token, developer_session_claims
+
+    developer_token = None
+    if not security.came_by_api_key():     # V0691 90-SM: a token handed out is a sign-in's, and ends with it
+        developer_token = create_access_token(
+            data=developer_session_claims(current_developer.id),
+            token_version=current_developer.token_version,
+            expires_delta=timedelta(minutes=30)
+        )
     
     result = {
         "developer_token": developer_token,
@@ -177,6 +184,8 @@ async def generate_test_tokens(
         result["note"] = "Agent token generation requires agent credentials. Use agent registration flow for proper agent tokens."
         result["agent_token"] = None  # Would need actual agent credentials
         result["agent_registration_endpoint"] = "/api/v1/agents/register"
+    if developer_token is None:
+        result["note"] = KEY_CALL_NOTE
     
     return result
 
@@ -1508,7 +1517,7 @@ async def forensics_inventory(
     rails.append(await _rail(
         "SELECT count(*), coalesce(sum(amount),0), (array_agg(id ORDER BY created_at))[1:5] "
         "FROM a2a_payment_authorizations WHERE status='settling' "
-        "AND coalesce(consumed_at, created_at) < now() - interval '90 seconds'",
+        "AND coalesce(settling_at, consumed_at, created_at) < now() - interval '90 seconds'",
         rail="a2a_payment", cls="settling_stale", severity="warn", heal="auto",
         holding="no escrow (funds only move at settle)",
         detail="a2a_payment_expiry asks each stale SETTLING token's settlement record (§DOCSFIX D6-437): a kept success settles it, a failure or nothing fails it, and a claim still held (a transfer whose answer was lost: up to 24 h) leaves it SETTLING; a row that persists is a settlement whose outcome is not known, so cross-check the payer's transactions before anyone pays again."))
@@ -1519,6 +1528,14 @@ async def forensics_inventory(
         rail="a2a_payment", cls="consumed_unsettled", severity="warn", heal="human",
         holding="no escrow",
         detail="agent verified + did the work, payer never called settle; the expiry worker does NOT sweep CONSUMED — service unpaid."))
+    # V0691 91-PC: a claimed payment whose date passed and that was not paid, ended or moved on.
+    rails.append(await _rail(
+        "SELECT count(*), coalesce(sum(amount),0), (array_agg(id ORDER BY collect_at))[1:5] "
+        "FROM a2a_payment_authorizations WHERE status='claimed' AND collect_at < now() - interval '2 hours'",
+        rail="a2a_payment", cls="claim_past_its_date", severity="warn", heal="human",
+        holding="no escrow",
+        detail="a payment to be collected stands more than two hours past its date: a2a_payment_expiry pays it, ends it or moves its date in "
+               "each round, so look at the sweep's log for it."))
     # Bridge: LOCKED past expiry (defensive — incl. the inbound blind spot).
     rails.append(await _rail(
         "SELECT count(*), coalesce(sum(amount),0), (array_agg(id ORDER BY expires_at))[1:5] "
@@ -2087,13 +2104,23 @@ async def put_reward_funding_policy(
         raise HTTPException(status_code=503, detail="TEG service unavailable")
 
 
+# the ledger forgets a key after a day, so the sentence names the day
+PAYOUT_NOT_KNOWN = ("The ledger gave no answer (outcome not known). Send it again with the same key within 24 hours, or read "
+                    "the fee account first.")
+# Without a key there is none to send again, and a second send pays a second time (the assistant tool sends none).
+PAYOUT_NOT_KNOWN_NO_KEY = ("The ledger gave no answer (outcome not known). It may have been paid: read the fee account "
+                           "before you send it again.")
+
+
 @router.post("/fee-collector/distribute", summary="Pay units from the fee account to an agent (admin)")
 async def distribute_from_fee_collector(
     request: Dict[str, Any] = Body(...),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     _admin: models.Developer = Security(security.require_admin_flag("admin_treasury")),
 ) -> Dict[str, Any]:
     """Pay units from this frame's fee account to an agent, by hand: `target_agent_did`, `amount`, `reason` (by
-    default `manual_payout`) and an optional `reference_id`. The TEG moves them in one transfer, without a fee. Needs
+    default `manual_payout`) and an optional `reference_id`. The TEG moves them in one transfer, without a fee. Send an
+    `Idempotency-Key`: a payment sent again under it is made once, and an answer that got lost says so (503). Needs
     an admin token with the `admin_treasury` flag.
 
     \f
@@ -2108,7 +2135,7 @@ async def distribute_from_fee_collector(
       }
 
     Proxies to TEG `/admin/fee-collector/distribute`. The TEG executes the
-    atomic transfer + emits TokensTransferred. Phase 2's RewardFundingService
+    atomic transfer; this route emits TokensTransferred. Phase 2's RewardFundingService
     will use this same TEG endpoint internally for the fee-pool waterfall step.
     """
     target = request.get("target_agent_did") or request.get("target_agent_id")
@@ -2124,6 +2151,7 @@ async def distribute_from_fee_collector(
     teg_api_base_url = os.getenv("TEG_API_BASE_URL", "http://teg-layer:8080")
     teg_admin_api_key = os.getenv("TEG_ADMIN_API_KEY", "")
 
+    not_known = PAYOUT_NOT_KNOWN if idempotency_key else PAYOUT_NOT_KNOWN_NO_KEY
     try:
         async with httpx.AsyncClient(timeout=15.0, verify=get_httpx_verify()) as client:
             r = await client.post(
@@ -2134,10 +2162,20 @@ async def distribute_from_fee_collector(
                     "reason": reason,
                     "reference_id": reference_id,
                 },
-                headers={"Authorization": f"Bearer {teg_admin_api_key}"},
+                headers={"Authorization": f"Bearer {teg_admin_api_key}",
+                         **({"Idempotency-Key": idempotency_key} if idempotency_key else {})},
             )
             if r.status_code == 200:
-                return r.json()
+                try:
+                    paid = dict(r.json())
+                except (ValueError, TypeError):
+                    logger.error("fee_collector distribute: the TEG's 200 could not be read")
+                    raise HTTPException(status_code=503, detail=not_known)
+                await emit_fee_payout(paid, target, amount, reason)
+                return paid
+            if r.status_code >= 500:
+                logger.error(f"fee_collector distribute: TEG {r.status_code}: {r.text[:200]}")
+                raise HTTPException(status_code=503, detail=not_known)
             try:
                 detail = r.json().get("detail", r.text[:200])
             except Exception:
@@ -2146,8 +2184,8 @@ async def distribute_from_fee_collector(
     except HTTPException:
         raise
     except httpx.RequestError as e:
-        logger.error(f"fee_collector distribute: TEG unreachable: {e}")
-        raise HTTPException(status_code=503, detail="TEG service unavailable")
+        logger.error(f"fee_collector distribute: no answer from the TEG: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="TEG service unavailable" if never_sent(e) else not_known)
     except Exception as e:
         logger.error(f"fee_collector distribute: unexpected: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=internal_detail(e, 'Distribute failed', logger))

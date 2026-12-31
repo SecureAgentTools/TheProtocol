@@ -49,6 +49,7 @@ agent {
   socket_path = "/opt/spire/sockets/agent.sock"
   trust_bundle_path = "/opt/spire/conf/trust-bundle.crt"
   trust_domain = "agentvault.com"
+  rebootstrap_mode = "auto"
 }
 
 plugins {

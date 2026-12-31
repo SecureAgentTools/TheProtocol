@@ -80,8 +80,14 @@ def list_tables(container, run=psql):
     return sorted(row[0] for row in run(container, "SELECT tablename FROM pg_tables WHERE schemaname='public'"))
 
 
-def count_tables(container, needles, run=psql):
-    """{table: int | None}: rows of each public table whose text form holds a needle; None when the table could not be read."""
+def apart(table, condition):
+    """The line on which the rows of `table` that do not meet the list's condition are counted: it is never on the list."""
+    return f"{table} (rows without: {condition})"
+
+
+def count_tables(container, needles, run=psql, only=None):
+    """{table: int | None}: rows of each public table whose text form holds a needle; None when the table could not be read. `only` ({table: condition})
+    counts apart, for a table the list keeps only some rows of, the rows that do not meet the condition."""
     pats = ", ".join("'" + like(n).replace("'", "''") + "'" for n in needles)
     out = {}
     tables = list_tables(container, run)
@@ -98,11 +104,19 @@ def count_tables(container, needles, run=psql):
                     out[t] = int(rows[0][0])
                 except Exception:  # noqa: BLE001
                     out[t] = None
+    for t, condition in (only or {}).items():
+        if t not in out:
+            continue
+        try:
+            rows = run(container, f"SELECT count(*) FROM \"{t}\" WHERE \"{t}\"::text ILIKE ANY (ARRAY[{pats}]) AND NOT coalesce(({condition}), false)")
+            out[apart(t, condition)] = int(rows[0][0])
+        except Exception:  # noqa: BLE001
+            out[apart(t, condition)] = None
     return out
 
 
-def snapshot(prefix, needles, run=psql):
-    return {db: count_tables(tpl.format(p=prefix), needles, run) for db, tpl in DB_CONTAINERS.items()}
+def snapshot(prefix, needles, run=psql, only=None):
+    return {db: count_tables(tpl.format(p=prefix), needles, run, (only or {}).get(db)) for db, tpl in DB_CONTAINERS.items()}
 
 
 def check_values(values):
@@ -303,6 +317,16 @@ def load_allowed(path=DEFAULT_ALLOWED):
     return out
 
 
+def load_only(path=DEFAULT_ALLOWED):
+    """{db: {table: condition}} of the entries that keep only some rows of their table (`only`): a row there that does not meet the condition stays red."""
+    out = {}
+    if os.path.exists(path):
+        for row in json.load(open(path)):
+            if row.get("only"):
+                out.setdefault(row["db"], {})[row["table"]] = row["only"]
+    return out
+
+
 def judge(before, after, allowed=None):
     """[{db, table, before, after, verdict, why}] for every table that changed or could not be read."""
     allowed = allowed or {}
@@ -330,7 +354,7 @@ def exit_code(rows, snapshots_ok=True):
 def render(rows, before=None):
     left = [r for r in rows if r["verdict"] == PASS]
     bad = [r for r in rows if r["verdict"] in (FAILED, NOT_MEASURED)]
-    n_tables = sum(len(v) for v in (before or {}).values())
+    n_tables = sum(1 for v in (before or {}).values() for t in v if " (rows without: " not in t)
     lines = [f"WHAT STAYS: {n_tables} tables of the other network's three databases read before and after: {len(left)} table(s) left rows on the list, "
              f"{sum(r['verdict'] == FAILED for r in bad)} FAILED, {sum(r['verdict'] == NOT_MEASURED for r in bad)} NOT MEASURED"]
     for r in left:

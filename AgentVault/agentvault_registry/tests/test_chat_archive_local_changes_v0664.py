@@ -83,6 +83,10 @@ def db(monkeypatch):
     async def local_key(db_, actor):
         return f"dev:{actor.developer_id}@{HOST}"
     monkeypatch.setattr(cs, "resolve_membership", resolve)
+
+    async def names(db_, keys):                        # 91-CO: a reaction's answer names who; the real lookup is Postgres
+        return {k: k for k in keys}
+    monkeypatch.setattr(cs, "display_names", names)
     monkeypatch.setattr(cs, "room_posting_gate", lambda *a, **k: asyncio.sleep(0))
     monkeypatch.setattr(fev, "local_actor_key", local_key)
     monkeypatch.setattr(fed, "self_base_url", lambda: HOST)

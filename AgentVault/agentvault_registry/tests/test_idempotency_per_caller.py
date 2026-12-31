@@ -333,7 +333,8 @@ def test_two_developers_sending_one_key_value_each_restore_their_own_bundle(monk
     c = TestClient(app, raise_server_exceptions=False)
 
     def _go(dev):
-        return c.post("/bundles/b-1/restore", json={}, headers={"x-test-developer": str(dev), "Idempotency-Key": "r-1"})
+        return c.post("/bundles/00000000-0000-0000-0000-0000000000b1/restore", json={},   # a row id: the route looks
+                      headers={"x-test-developer": str(dev), "Idempotency-Key": "r-1"})
     a, b, a2 = _go(5), _go(6), _go(5)
     assert (a.status_code, b.status_code) == (200, 200), (a.text[:300], b.text[:300])
     assert b.json()["installer"] == 6 and ran == [5, 6], "the second developer was refused over the first one's key"
@@ -471,6 +472,10 @@ def test_two_admins_of_a_listing_each_move_its_treasury_on_their_own_legs(monkey
         return True
     monkeypatch.setattr(xs.OrganizationService, "check_member_permission", _admin)
     monkeypatch.setattr(xs, "ExchangeMover", lambda: m)
+
+    async def _within_the_limits(*a, **k):      # 90-SM: the organization's limits have their own test
+        return None
+    monkeypatch.setattr(xs, "_organization_limits", _within_the_limits)
     for dev, dest in ((5, X), (6, Y)):
         asyncio.run(xs.treasury_move(_Db(), ORG, "ACME", dest, Decimal("10"), "transfer", SimpleNamespace(id=dev),
                                      idempotency_key="move-1"))

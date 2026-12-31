@@ -94,7 +94,8 @@ def tell_password_changed(developer_id: int, how: str) -> None:
         _spawn(notify(
             "security.password_changed", [int(developer_id)],
             title="Your password was changed",
-            message=f"The password of your account was changed {how}. If it was not you, reset it now.",
+            message=f"The password of your account was changed {how}. Your earlier recovery keys no longer work. If it was not "
+                    "you, reset it now.",
             tags="lock", click="/ui#/settings"))
     except Exception as e:  # noqa: BLE001
         logger.warning("[SECURITY-NOTICE] password-change notice failed for developer %s: %s", developer_id, e)

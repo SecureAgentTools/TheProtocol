@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 
 /**
  * V0687 87-SM point 3: the agent page's three bond doors (unlock, bond from a wallet agent, the treasury's backstop) show
@@ -70,7 +70,6 @@ const NOT_MATURED = { message: 'The bond has not matured yet.', progress: { done
 const NO_BOND = { bond: { status: 'none', currency: 'ECU' }, mode: 'enforce', treasury_backstop: true }
 const MATURED = { bond: { status: 'matured', amount: '250', currency: 'ECU', progress: { pct: 100 }, unlock: { available: true, amount: '50', keeps: '200' } }, mode: 'enforce', treasury_backstop: false }
 
-enableAutoUnmount(afterEach)
 beforeEach(() => {
   h.agent = agentOf(2)
   h.block = NO_BOND

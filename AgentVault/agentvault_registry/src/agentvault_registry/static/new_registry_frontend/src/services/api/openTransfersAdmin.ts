@@ -12,7 +12,7 @@ export interface OpenTransferRow {
   amount: string | null
   target_registry_id: string | null
   /** 90-HL: 'local' is a payment inside this network; absent on a registry from before it */
-  rail?: '2pc' | 'local'
+  rail?: '2pc' | 'local' | 'fx' | 'deposit'
   sent_at: string | null
   asked_at: string | null
   said: string | null

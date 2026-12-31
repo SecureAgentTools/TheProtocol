@@ -158,7 +158,9 @@ def test_a_workers_list_for_its_tier_compact_is_a_fraction_of_the_catalog(monkey
     _as(monkeypatch, "agent")
     before = len(json.dumps(_listed()["result"]["tools"]))
     after = len(json.dumps(_listed(query=b"profile=guild-worker&tier=mine&schemas=compact")["result"]["tools"]))
-    assert after < 0.15 * before, (after, before)
+    # 0.15 until 90-TL (V0691): the worker's list stayed 46,345 bytes while the catalog lost eighteen tools nobody could use
+    # (309,004 to 304,053 bytes), which took the share from 0.1500 to 0.1524
+    assert after < 0.16 * before, (after, before)
 
 
 def test_an_argument_named_description_or_title_survives_compaction():

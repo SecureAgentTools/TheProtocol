@@ -538,6 +538,7 @@ NOT_CONSUMERS = {
     ("routers/liability.py", "raise_ceiling"): "makes the ceiling raise's prompt, under its mandate",
     ("routers/liability.py", "create_challenge"): "makes a mandate's confirmation (_refuse_a_step_up_shape first)",
     ("routers/liability.py", "pending_challenges"): "lists an account's waiting prompts to it",
+    ("services/waiting.py", "_confirms"): "lists an account's waiting prompts to it, among everything that waits (91-IN)",
     ("routers/liability.py", "ack_challenge"): "records that a prompt was seen",
     ("routers/liability.py", "approve_challenge"): "records the person's answer to a prompt of either kind",
     ("routers/liability.py", "deny_challenge"): "records the person's decline",
@@ -724,7 +725,8 @@ def _canonical():
 
 RENDERERS = ("components/cockpit/presentation.ts", "components/cockpit/DecisionQueue.vue",
              "components/membership/StepUpConfirm.vue", "views/PocketApprovals.vue",
-             "composables/useThisDeviceApproval.ts", "services/cockpit/deviceEnrol.ts", "services/chat/approvalPlans.ts")
+             "composables/useThisDeviceApproval.ts", "services/cockpit/deviceEnrol.ts", "services/chat/approvalPlans.ts",
+             "components/chat/ChallengeActs.vue")
 
 
 def _keys_shown():
@@ -748,6 +750,9 @@ def _keys_written():
                                 facts={"steps": [{"step": 1, "label": "l", "kind": "k", "production": True,
                                                   "artifact_sha256": "cd" * 32}]})
     keys |= set(ca.challenge_facts("approve", [row], "conv", extra=ca.current_plan_steps_facts(row, [])))
+    single = types.SimpleNamespace(id="apr_2", title="t", artifact_sha256="ab" * 32, production_impact=True, is_plan=False,
+                                   facts={"act_facts": {"does": ["d"], "way_back": "None"}})     # 91-CA: an act that states facts
+    keys |= set(ca.challenge_facts("approve", [single], "conv"))
     am = types.SimpleNamespace(id="am_1", step=1, old_label="o", old_sha256="ef" * 32, new_label="n", new_sha256="12" * 32)
     keys |= set(ca.amendment_challenge_facts(am))
     keys |= set(fh.place_facts("did:a", "did:p", next(iter(fh.DURATION)), Decimal("5"), "r", True))

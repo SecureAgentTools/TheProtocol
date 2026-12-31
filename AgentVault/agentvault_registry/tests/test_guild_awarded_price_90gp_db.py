@@ -48,6 +48,9 @@ async def world():
         await c.execute(text("ALTER TABLE agent_spend_policies ADD COLUMN IF NOT EXISTS geo_allow VARCHAR[]"))
         await c.execute(text("CREATE TABLE IF NOT EXISTS guild_remote_stakes (id VARCHAR(40) PRIMARY KEY, order_id VARCHAR(80), host_registry TEXT, "
                              "bidder_did VARCHAR(120), amount NUMERIC, status VARCHAR(20), created_at TIMESTAMPTZ DEFAULT now(), resolved_at TIMESTAMPTZ)"))
+        # 0220's workflow steps (no model): a raise asks whether its order is one
+        await c.execute(text("CREATE TABLE IF NOT EXISTS agent_workflow_steps (id BIGSERIAL PRIMARY KEY, workflow_id VARCHAR(40), "
+                             "step_key VARCHAR(40), order_id VARCHAR(40))"))
     maker = async_sessionmaker(engine, expire_on_commit=False)
     then = NOW - dt.timedelta(days=60)
     async with maker() as s:

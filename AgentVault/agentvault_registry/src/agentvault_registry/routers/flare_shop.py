@@ -35,7 +35,7 @@ from __future__ import annotations
 import logging
 import os
 import uuid as _uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
@@ -51,7 +51,7 @@ from ..es_ssl_helper import get_httpx_verify
 from ..identifiers import no_sign_in
 from ..models import Agent, Developer, FlareShopPurchase
 from ..security import get_current_developer_unified
-from ..services import flare_grants, spend_taken
+from ..services import escrow, flare_grants, spend_taken
 from ..core.registry_identity import (
     EARNED_CORNERS,
     EARNED_ENCIRCLEMENTS,
@@ -224,13 +224,16 @@ async def purchase_flare(
     """Buy `tier` for this frame's currency, paid by one of your own agents.
 
     Order of operations is deliberate and survives a crash at any point:
-      1. validate (tier purchasable, agents owned, not already outranked)
-      2. INSERT the row as `pending`  <- never "paid but unrecorded"
-      3. debit on the existing fee-free treasury rail with Idempotency-Key
-         `flareshop-{row id}`  <- exactly-once, replay-safe
-      4. mark `completed` + grant through the shared writer
-    A failure at (3) marks the row `failed` and grants nothing; a retry is a NEW
-    row with a NEW key, so a declined attempt can never be replayed into a grant.
+      1. validate (tier purchasable, agents owned)
+      2. with the person's row locked: end an earlier purchase of this tier first (below), else refuse what would grant
+         nothing and INSERT the row as `pending`  <- never "paid but unrecorded"
+      3. debit on the existing fee-free treasury rail with Idempotency-Key `flareshop-{row id}`
+      4. grant through the shared writer and mark `completed`
+    A purchase is sent ONCE (V0691 90-SM). A refusal of the ledger at (3), or a send that never left, marks the row
+    `failed` and grants nothing. An answer that got lost leaves it `pending`, and the next press of this tier, whoever
+    pays it, asks the ledger's record and sends nothing: booked, the purchase is finished at its own price; not booked
+    and older than NOT_ENDED_FOR, it is `failed` (never charged) and the press is a new purchase with every check and
+    its own key.
     """
     if not _shop_enabled():
         raise HTTPException(
@@ -283,66 +286,63 @@ async def purchase_flare(
         if why:
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"{target.did} wears no flare: {why}.")
 
-    # ---- 2. RESUME a stranded purchase, else refuse-if-pointless, else new row
-    #
-    # A crash (or a bug) between the debit and the grant leaves a `pending` row
-    # whose money has ALREADY moved. Creating a fresh row on the next attempt
-    # would mint a fresh Idempotency-Key and charge the buyer a second time for
-    # a flare they already paid for. So a matching pending row is RESUMED
-    # instead: the same key replays against the TEG, which returns the cached
-    # result and moves nothing, and the grant then completes. This is what made
-    # "write the row before the money" worth doing.
-    #
-    # The lookup runs BEFORE the already-outranked refusal on purpose. If the
-    # grant half succeeded and only the row write failed, the buyer holds the
-    # tier AND a pending row; refusing with "nothing was charged" would then be
-    # a lie, and the row would stay pending forever. Resuming settles it (the
-    # grant itself is a no-op by rank, which is exactly right).
-    resumed_q = await db.execute(
+    # ---- 2. one way: the person's row is taken (two presses take turns), an earlier purchase of this tier is ended first
+    person = (await db.execute(select(Developer).where(Developer.id == current_dev.id).with_for_update()
+                               .execution_options(populate_existing=True))).scalar_one()
+    waiting = (await db.execute(
         select(FlareShopPurchase)
-        .where(
-            FlareShopPurchase.developer_id == current_dev.id,
-            FlareShopPurchase.buyer_agent_did == buyer.did,
-            FlareShopPurchase.tier == tier,
-            FlareShopPurchase.status == "pending",
-        )
+        .where(FlareShopPurchase.developer_id == current_dev.id,
+               FlareShopPurchase.tier == tier,
+               FlareShopPurchase.status == "pending")
         .order_by(FlareShopPurchase.created_at.asc())
-        .limit(1)
-    )
-    row = resumed_q.scalar_one_or_none()
-    resumed = row is not None
+        .execution_options(populate_existing=True)
+    )).scalars().all()
+    row, booked = None, ""
+    for earlier in waiting:
+        booked = await _booked_before(earlier, db)
+        if booked is None:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, NO_ANSWER)
+        if booked:                     # paid: finished at its own price and with its own payer, whatever rank and cap say now
+            row = earlier
+            break
+        if _age(earlier) < NOT_ENDED_FOR:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, NOT_ENDED)
+        earlier.status = "failed"      # the ledger holds nothing of it after this long: it was never charged
+        earlier.failure_reason = "never charged"
+        db.add(earlier)
+        logger.warning("[flareshop] purchase %s was never charged", earlier.id)
     taken = None      # 89-LH: what the gate took for the purchase recorded here
-    if resumed:
-        # honour the caller's current target choice; everything else is the
-        # stranded row's, above all its id (which IS the idempotency key).
-        row.target_agent_did = target_did
+    if row is not None:
+        row.target_agent_did = target_did      # the wearer is this press's choice
         db.add(row)
-        await db.commit()
-        logger.info("[flareshop] resuming stranded pending purchase %s (%s, %s)",
-                    row.id, tier, buyer.did)
-    elif not flare_grants.should_overwrite_flare(current_dev.flare_tier, tier):
-        # Nothing stranded to settle and the tier would convey nothing: refuse
-        # BEFORE any money moves. This message can honestly say "not charged".
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"Your profile already carries {current_dev.flare_tier!r}, which ranks at or "
-            f"above {tier!r}. Buying it would grant nothing, so nothing was charged.",
-        )
-    elif tier == "founder" and await _founder_tier_full(db):
-        # §DOCSFIX D6-396: past the cap the grant writer gives architect, so a founder purchase would be charged the
-        # founder price for an architect flare; refuse it BEFORE any money moves, as the catalog's cap_full says
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"All {flare_grants.FOUNDER_CAP} founder flares are taken, so a founder purchase would grant "
-            f"architect. Nothing was charged; buy architect instead.",
-        )
+        logger.info("[flareshop] finishing booked purchase %s (%s, %s)", row.id, tier, row.buyer_agent_did)
     else:
-        # 89-LH: the price leaves the agent's wallet, whoever clicks: its spend policy is asked when the purchase is first
-        # recorded (a stranded pending one is finished above without asking again)
-        from agentvault_registry.config import settings
-        from agentvault_registry.security import enforce_agent_spend
-        taken = await enforce_agent_spend(db, buyer.did, price, currency=currency, counterparty_did=settings.TEG_SYSTEM_TREASURY_DID,
-                                          same_registry=True, request=None)
+        try:
+            if not flare_grants.should_overwrite_flare(person.flare_tier, tier):
+                # nothing to settle and the tier would convey nothing: refused BEFORE any money moves
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"Your profile already carries {person.flare_tier!r}, which ranks at or "
+                    f"above {tier!r}. Buying it would grant nothing, so nothing was charged.",
+                )
+            if tier == "founder" and await _founder_tier_full(db):
+                # §DOCSFIX D6-396: past the cap the grant writer gives architect, so a founder purchase would be charged
+                # the founder price for an architect flare; refuse it BEFORE any money moves, as the catalog's cap_full says
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"All {flare_grants.FOUNDER_CAP} founder flares are taken, so a founder purchase would grant "
+                    f"architect. Nothing was charged; buy architect instead.",
+                )
+            # 89-LH: the price leaves the agent's wallet, whoever clicks: its spend policy is asked when the purchase is
+            # first recorded (one that is booked already is finished above without asking again)
+            from agentvault_registry.config import settings
+            from agentvault_registry.security import enforce_agent_spend
+            taken = await enforce_agent_spend(db, buyer.did, price, currency=currency,
+                                              counterparty_did=settings.TEG_SYSTEM_TREASURY_DID,
+                                              same_registry=True, request=None)
+        except HTTPException:
+            await db.commit()      # an earlier purchase marked "never charged" stays marked
+            raise
         row = FlareShopPurchase(
             id=str(_uuid.uuid4()),
             developer_id=current_dev.id,
@@ -354,12 +354,15 @@ async def purchase_flare(
             status="pending",
         )
         db.add(row)
-        await db.commit()
+        await db.commit()              # the person's row is free again from here
         await db.refresh(row)
 
     # ---- 3. money leg: buyer agent -> system treasury, fee-free, exactly-once
-    tx_id, post_balance = await _charge_buyer(
-        buyer=buyer, amount=price, purchase_id=row.id, tier=tier, db=db, row=row, taken=taken)
+    if booked:      # the ledger's record already has this purchase: nothing is sent
+        tx_id, post_balance = booked, None
+    else:
+        tx_id, post_balance = await _charge_buyer(
+            buyer=buyer, amount=row.price, purchase_id=row.id, tier=tier, db=db, row=row, taken=taken)
 
     # ---- 4. complete + grant (the shared writer, never a local copy)
     grant = await flare_grants.grant_flare_tier(
@@ -369,8 +372,10 @@ async def purchase_flare(
         proposed=tier,
         source_kind="flareshop",
         source_id=row.id,
+        commit=False,          # with the row's end, in the one commit below
     )
     row.status = "completed"
+    row.failure_reason = None
     row.teg_tx_id = tx_id
     row.completed_at = datetime.now(timezone.utc)
     db.add(row)
@@ -390,21 +395,56 @@ async def purchase_flare(
 
     logger.info(
         "[flareshop] %s bought %s for %s %s (buyer=%s target=%s tx=%s granted=%s)",
-        email_for_log(current_dev.email), tier, price, currency, buyer.did, target_did, tx_id, grant.get("granted"),
+        email_for_log(current_dev.email), tier, row.price, row.currency, row.buyer_agent_did, target_did, tx_id,
+        grant.get("granted"),
     )
     return {
         "purchase_id": row.id,
-        "resumed": resumed,
+        "resumed": bool(booked),
         "tier": tier,
         "granted": grant.get("granted"),
         "founder_cap_fallback": grant.get("founder_cap_fallback", False),
-        "price": str(price),
-        "currency": currency,
+        "price": _amount_text(row.price),
+        "currency": row.currency,
         "transaction_id": tx_id,
-        "buyer_agent_did": buyer.did,
+        "buyer_agent_did": row.buyer_agent_did,
         "target_agent_did": target_did,
         "unlocks": _tier_copy(grant.get("granted") or tier, currency),
     }
+
+
+# V0691 90-SM B6 (DESIGN_90SM.md): a charge whose answer is lost may have been made
+NO_ANSWER = "The ledger did not answer. Press again in five minutes: the same purchase is finished and not charged twice."
+NOT_ENDED = "This purchase has not ended yet. Press again in five minutes: it is not charged twice."
+NOT_ENDED_FOR = timedelta(minutes=5)     # so long a send may still be booked by the ledger
+
+
+def _age(row: FlareShopPurchase) -> timedelta:
+    created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - created
+
+
+def _amount_text(value) -> str:
+    """The amount as the ledger is given it, however it is stored: it compares a repeated key's body as written."""
+    return format(Decimal(str(value)).normalize(), "f")
+
+
+async def _booked_before(row: FlareShopPurchase, db: AsyncSession) -> Optional[str]:
+    """The ledger's transaction for this purchase, "" when it holds none, None when its record cannot be read or shows
+    another amount. Asked as an escrow leg is (services/escrow.rows_under), whatever the purchase's age."""
+    ref = f"flareshop:{row.id}"
+    try:
+        booked = [r for r in (await escrow.rows_under(db, [ref])).get(ref, []) if r.get("sender") == row.buyer_agent_did]
+    except Exception as e:  # noqa: BLE001  a record that cannot be read proves nothing
+        logger.error("[flareshop] the ledger's record of purchase %s cannot be read: %s", row.id, e)
+        return None
+    if not booked:
+        return ""
+    if Decimal(str(booked[0]["amount"])) != Decimal(str(row.price)):
+        logger.error("[flareshop] purchase %s costs %s and the ledger shows %s: it waits for an administrator",
+                     row.id, _amount_text(row.price), booked[0]["amount"])
+        return None
+    return str(booked[0]["transaction_id"])
 
 
 async def _charge_buyer(*, buyer: Agent, amount: Decimal, purchase_id: str, tier: str,
@@ -413,9 +453,11 @@ async def _charge_buyer(*, buyer: Agent, amount: Decimal, purchase_id: str, tier
 
     Cloned in shape from `agent_cicd_service._pay_for_template`'s registry-sold
     branch (the guild escrow-deposit pattern), including the durable
-    Idempotency-Key claimed inside the TEG's money transaction. On any decline
-    the pending row is marked `failed` and 402 is returned — the caller is never
-    charged without a completed row, and never granted without a charge."""
+    Idempotency-Key claimed inside the TEG's money transaction. On a refusal of
+    the ledger the row is marked `failed` and 402 is returned. An answer that
+    proves nothing leaves it `pending` (503, NO_ANSWER), so the caller is never
+    charged without a row that can be finished, and never granted without a
+    charge. A purchase is sent once (V0691 90-SM), so this send is a first one."""
     from agentvault_registry.routers.teg_integration import (
         TEG_API_BASE_URL, TEG_API_V1_PREFIX, TEG_ADMIN_API_KEY,
     )
@@ -428,13 +470,19 @@ async def _charge_buyer(*, buyer: Agent, amount: Decimal, purchase_id: str, tier
         await db.commit()
         raise HTTPException(status_code=code, detail=detail, headers=headers)
 
+    async def _not_known(reason: str):      # the row stays pending: the next press asks the ledger's record
+        row.failure_reason = reason[:500]
+        db.add(row)
+        await db.commit()
+        raise HTTPException(status_code=503, detail=NO_ANSWER)
+
     try:
         async with httpx.AsyncClient(verify=get_httpx_verify()) as client:
             resp = await client.post(
                 f"{TEG_API_BASE_URL}{TEG_API_V1_PREFIX}/admin/treasury/receive",
                 json={
                     "source_agent_id": buyer.did,
-                    "amount": str(amount),
+                    "amount": _amount_text(amount),
                     "reason": "flare_shop",
                     "reference_id": f"flareshop:{purchase_id}",
                 },
@@ -444,8 +492,9 @@ async def _charge_buyer(*, buyer: Agent, amount: Decimal, purchase_id: str, tier
     except httpx.RequestError as e:
         logger.error("[flareshop] TEG unreachable for purchase %s: %s", purchase_id, e)
         from agentvault_registry.services.payout_outcome import never_sent
-        if never_sent(e):
-            await spend_taken.give_back(taken)
+        if not never_sent(e):
+            await _not_known(f"no_answer: {type(e).__name__}")
+        await spend_taken.give_back(taken)
         await _fail(f"ledger_unreachable: {e}", 502,
                     "Flare purchase failed: ledger unreachable. You were not charged, retry.")
 
@@ -454,15 +503,14 @@ async def _charge_buyer(*, buyer: Agent, amount: Decimal, purchase_id: str, tier
         # never 402 (the buyer's purse is not the reason)
         from agentvault_registry.services.ledger_unavailable import ledger_refusal
         _refusal = ledger_refusal(resp)
-        from agentvault_registry.services.payout_outcome import refused_first
-        if _refusal is not None or refused_first(resp.status_code):
-            await spend_taken.give_back(taken)        # the ledger refused: nothing moved
+        from agentvault_registry.services.payout_outcome import ledger_sentence, refused_first
         if _refusal is not None:
+            await spend_taken.give_back(taken)        # the ledger refused: nothing moved
             await _fail("ledger_unavailable", 503, _refusal.detail, headers=_refusal.headers)
-        try:
-            detail = resp.json().get("detail") or resp.json().get("message") or resp.text[:160]
-        except Exception:  # noqa: BLE001
-            detail = resp.text[:160]
+        detail = ledger_sentence(resp) or resp.text[:160]
+        if not refused_first(resp.status_code):
+            await _not_known(f"no_answer: HTTP {resp.status_code}")
+        await spend_taken.give_back(taken)
         logger.warning("[flareshop] payment declined for %s (%s): %s %s",
                        purchase_id, buyer.did, resp.status_code, detail)
         await _fail(f"declined: {detail}", 402, f"Flare purchase failed: {detail}")

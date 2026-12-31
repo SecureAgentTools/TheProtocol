@@ -11,30 +11,32 @@
      the same decision is sent again with the approved challenge. Decisions go with the developer token only.
      V0652 (y), his seq 477: a request decided on another device leaves when this window comes back (focus, a visible
      tab) or live (the decided card); a press on one decided before it says when and by whom ("Already approved at
-     04:35 (another device)"), never a fresh "approved". -->
+     04:35 (another device)"), never a fresh "approved".
+     91-IN: under the requests stand the plans that wait after their first decision (stopped at a failed step, or asking to change a step),
+     with Go on, Accept the change and Refuse the change for whoever decides; the card in the room has the same buttons. -->
 <template>
-  <section v-if="enabled && (side || shown.length || readFailed || focusGone || late)" ref="rootEl" class="oca"
-           :class="{ 'oca--side': side, 'oca--strip': stripView && shown.length }" :data-view="compact ? view : 'list'"
+  <section v-if="enabled && (side || total || readFailed || focusGone || late || stepUp)" ref="rootEl" class="oca"
+           :class="{ 'oca--side': side, 'oca--strip': stripView && total }" :data-view="compact ? view : 'list'"
            data-testid="ost-approvals" data-tour="ourchat-approvals" aria-live="polite">
     <ReadFailedNotice v-if="readFailed" dense :retry="refresh" data-testid="oca-read-failed"
                       :text="t('ourstate.approvals.readFailed', 'Approval requests could not be read just now.')" />
     <template v-else>
       <!-- V0652 (ad): in the side panel the section stays and says so when nothing waits -->
       <p v-if="side && !loaded" class="oca-none" data-testid="oca-reading">{{ t('common.loading', 'Loading…') }}</p>
-      <p v-else-if="side && !shown.length && !focusGone" class="oca-none" data-testid="oca-none">
+      <p v-else-if="side && !total && !focusGone" class="oca-none" data-testid="oca-none">
         {{ t('ourstate.approvals.none', 'Nothing waits for a decision in this room.') }}</p>
       <!-- V0653 (al): on a phone-width pane the pinned requests start as one line under the header; a tap opens the card -->
-      <button v-if="stripView && shown.length" type="button" class="oca-strip" data-testid="oca-strip" aria-expanded="false"
+      <button v-if="stripView && total" type="button" class="oca-strip" data-testid="oca-strip" aria-expanded="false"
               @click="view = 'card'">
         <Icon name="mdi:shield-check" />
         <span class="oca-count" data-testid="oca-count">
-          {{ tp('ourstate.approvals.waiting', '{n} waiting for a decision', { n: shown.length }) }}</span>
+          {{ tp('ourstate.approvals.waiting', '{n} waiting for a decision', { n: total }) }}</span>
         <span class="oca-strip-open">{{ t('ourstate.approvals.open', 'Open') }}</span>
       </button>
-      <header v-else-if="!side || shown.length" class="oca-head">
+      <header v-else-if="!side || total" class="oca-head">
         <Icon name="mdi:shield-check" />
         <span class="oca-count" data-testid="oca-count">
-          {{ tp('ourstate.approvals.waiting', '{n} waiting for a decision', { n: shown.length }) }}</span>
+          {{ tp('ourstate.approvals.waiting', '{n} waiting for a decision', { n: total }) }}</span>
         <!-- V0653 (al): the card shows one request; "n more" opens the whole list, and the list folds back to one -->
         <button v-if="cardView && more > 0" type="button" class="oca-btn oca-link" data-testid="oca-more" aria-expanded="false"
                 @click="view = 'list'">{{ tp('ourstate.approvals.more', '{n} more', { n: more }) }}</button>
@@ -56,16 +58,25 @@
           : t('ourstate.approvals.notWaiting', 'This request no longer waits for a decision: its decision, or its expiry, is in the thread.') }}</p>
       <p v-if="!canDecide && shown.length" class="oca-who" data-testid="oca-not-decider">
         {{ t('ourstate.approvals.whoDecides', "The organization's owner or a named approver decides these.") }}</p>
-      <ul v-if="listed.length" class="oca-list">
+      <ul v-if="listed.length || listedPlans.length" class="oca-list">
         <li v-for="a in listed" :key="a.id" class="oca-item" :class="{ 'oca-focus': a.id === focusId, 'oca-item--card': cardView }"
             :data-testid="`oca-item-${a.id}`" :data-oca-id="a.id" :data-expired="isExpired(a, now) ? '1' : '0'">
           <div class="oca-title">{{ a.title }}</div>
+          <!-- 91-CA: what the act will do, above the asker's words; a plan states it per step -->
+          <template v-if="!isPlan(a) && !isChoice(a)">
+            <ActFacts v-if="readActFacts(a.act_facts)" :facts="readActFacts(a.act_facts)!" :head="t('ourstate.act.head', 'What it will do')"
+                      :only="a.artifact_sha256 ? t('ourstate.act.only', 'The act can only start with exactly these facts.') : undefined" />
+            <p v-else-if="!actFactsShowable(a.act_facts)" class="oca-nobody" role="alert" :data-testid="`oca-act-old-${a.id}`">
+              {{ t('ourstate.act.olderPage', 'This page is older than the act’s facts. Reload it, then try again.') }}</p>
+            <p v-else-if="a.production_impact" class="oca-nobody" :data-testid="`oca-act-none-${a.id}`">
+              {{ t('ourstate.act.none', 'This act states no facts.') }}</p>
+          </template>
           <div v-if="a.unlocks" class="oca-unlocks">
             {{ tp('ourstate.approvals.unlocks', 'Unlocks: {what}', { what: a.unlocks }) }}</div>
           <!-- V0678 77-P4: a plan's steps, listed before the decision: the one decision covers every one of them -->
           <div v-if="isPlan(a)" class="oca-plan" :data-testid="`oca-plan-${a.id}`"><ApprovalPlanSteps :plan="a.plan!" /></div>
           <!-- V0653 (al): on the compact card, who asks and the artifact's hash wait under Why with the reason -->
-          <details v-if="a.reason || cardView" class="oca-why" :data-testid="`oca-why-${a.id}`">
+          <details v-if="a.reason || a.artifact_sha256 || cardView" class="oca-why" :data-testid="`oca-why-${a.id}`">
             <summary>{{ t('ourstate.approvals.why', 'Why') }}</summary>
             <p v-if="a.reason">{{ a.reason }}</p>
             <div v-if="cardView" class="oca-meta">
@@ -73,18 +84,20 @@
               <code v-if="a.artifact_sha256" class="oca-sha" :title="a.artifact_sha256" data-testid="oca-sha">
                 {{ a.artifact_label ? `${a.artifact_label} · ` : '' }}{{ shortSha(a.artifact_sha256) }}</code>
             </div>
+            <code v-else-if="a.artifact_sha256" class="oca-sha" :title="a.artifact_sha256" data-testid="oca-sha">
+              {{ a.artifact_label ? `${a.artifact_label} · ` : '' }}{{ shortSha(a.artifact_sha256) }}</code>
           </details>
           <div class="oca-meta">
             <template v-if="!cardView">
               <span class="oca-from">{{ a.requester?.name || '' }} <span v-if="askedByMember(a)" class="oca-member" :data-testid="`oca-member-${a.id}`">{{ t('ourstate.approvals.member', 'member') }}</span><code v-else>{{ didTail(a.requester?.agent_did) }}</code></span>
-              <code v-if="a.artifact_sha256" class="oca-sha" :title="a.artifact_sha256" data-testid="oca-sha">
-                {{ a.artifact_label ? `${a.artifact_label} · ` : '' }}{{ shortSha(a.artifact_sha256) }}</code>
             </template>
             <span v-if="a.production_impact" class="oca-prod" data-testid="oca-prod">
               {{ t('ourstate.approvals.production', 'Affects production') }}</span>
             <span class="oca-left" :data-testid="`oca-left-${a.id}`">
               <Icon name="mdi:clock-outline" /> {{ leftText(a) }}</span>
           </div>
+          <p v-if="a.deciders_here === 0 && !isExpired(a, now)" class="oca-nobody" :data-testid="`oca-nobody-${a.id}`">
+            {{ t('ourstate.approvals.nobodyHere', 'Nobody in this room can decide this') }}</p>
           <!-- V0652 (ab): a choice is one tap on one of its options (or none of them); an approval is approve or deny -->
           <!-- V0687 87-FP2: a request past its expiry shows no Approve or Deny (nor options): it says "expired" and leaves with the next read -->
           <div v-if="canDecide && isChoice(a) && !isExpired(a, now)" class="oca-actions oca-choices" :data-testid="`oca-choices-${a.id}`">
@@ -100,11 +113,26 @@
           </ol>
           <div v-else-if="canDecide && !isExpired(a, now)" class="oca-actions">
             <button type="button" class="oca-btn oca-approve" :data-testid="`oca-approve-${a.id}`"
-                    :disabled="isExpired(a, now) || busyIds.has(a.id)" @click="approve(a.id)">
+                    :disabled="isExpired(a, now) || busyIds.has(a.id) || !factsShowable(a)" @click="approve(a.id)">
               <Icon name="mdi:check" /> {{ t('ourstate.approvals.approve', 'Approve') }}</button>
             <button type="button" class="oca-btn oca-deny" :data-testid="`oca-deny-${a.id}`"
                     :disabled="isExpired(a, now) || busyIds.has(a.id)" @click="deny(a.id)">
               <Icon name="mdi:close" /> {{ t('ourstate.approvals.deny', 'Deny') }}</button>
+          </div>
+        </li>
+        <li v-for="a in listedPlans" :key="a.id" class="oca-item" :class="{ 'oca-focus': a.id === focusId, 'oca-item--card': cardView }"
+            :data-testid="`oca-waiting-plan-${a.id}`" :data-oca-id="a.id">
+          <div class="oca-title">{{ a.title }}</div>
+          <div v-if="a.unlocks" class="oca-unlocks">
+            {{ tp('ourstate.approvals.unlocks', 'Unlocks: {what}', { what: a.unlocks }) }}</div>
+          <div v-if="a.plan" class="oca-plan">
+            <ApprovalPlanSteps :plan="a.plan" waits :can-decide="canDecide && !isExpired(a, now)" :busy="busyIds.has(a.id)"
+                               @go-on="goOn(a.id)" @change="(change, decision, shown) => decideChange(a.id, change, decision, shown)" />
+          </div>
+          <div class="oca-meta">
+            <span class="oca-from">{{ a.requester?.name || '' }} <span v-if="askedByMember(a)" class="oca-member">{{ t('ourstate.approvals.member', 'member') }}</span><code v-else>{{ didTail(a.requester?.agent_did) }}</code></span>
+            <span v-if="a.production_impact" class="oca-prod">{{ t('ourstate.approvals.production', 'Affects production') }}</span>
+            <span class="oca-left" :data-testid="`oca-left-${a.id}`"><Icon name="mdi:clock-outline" /> {{ leftText(a) }}</span>
           </div>
         </li>
       </ul>
@@ -115,7 +143,9 @@
                    :title="t('ourstate.approvals.confirmTitle', 'Confirm this decision')"
                    :lead="t('ourstate.approvals.confirmLead', 'This room asks for a confirmation on your phone before an approval counts.')"
                    :denied-text="t('ourstate.approvals.confirmDenied', 'You declined on your phone. Nothing was decided.')"
-                   :expired-text="t('ourstate.approvals.confirmExpired', 'This confirmation expired. Press Approve again for a new one.')"
+                   :expired-text="planStep
+                     ? t('ourstate.plan.confirmExpired', 'This confirmation expired. Press the button again for a new one.')
+                     : t('ourstate.approvals.confirmExpired', 'This confirmation expired. Press Approve again for a new one.')"
                    @update:show="onStepUpShow"
                    @approved="resendWithChallenge" @sign="signHere" />
   </section>
@@ -126,12 +156,14 @@ import { computed, nextTick, ref, toRef, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import ApprovalPlanSteps from '@/components/ourstate/ApprovalPlanSteps.vue'   // V0678 77-P4
+import ActFacts from '@/components/chat/ActFacts.vue'   // 91-CA
+import { actFactsShowable, readActFacts } from '@/services/chat/actFacts'
 import { isPlan } from '@/services/chat/approvalPlans'
 import StepUpConfirm from '@/components/membership/StepUpConfirm.vue'
 import { useChatApprovals } from '@/composables/useChatApprovals'
 import { chatApi } from '@/services/api/chat'   // V0687 87-FP2: the record of a request that left the list
 import { useThisDeviceApproval } from '@/composables/useThisDeviceApproval'   // V0683 83-PC
-import { askedByMember, didTail, isChoice, isExpired, leftParts, secondsLeft, shortSha, type ApprovalItem } from '@/services/chat/approvals'
+import { askedByMember, didTail, factsShowable, isChoice, isExpired, leftParts, secondsLeft, shortSha, type ApprovalItem } from '@/services/chat/approvals'
 import { pinMore, pinStart, pinnedFirst, type PinView } from '@/services/chat/approvalsPin'
 import { timeLabel } from '@/services/chat/messageText'
 import { appLocale } from '@/services/appLocale'
@@ -156,12 +188,19 @@ const props = withDefaults(defineProps<{
   /** V0683 83-PC: the thread renders in Pocket: a confirmation this device cannot sign offers Pocket's Approvals. */
   inPocket?: boolean
 }>(), { enabled: true, focusId: '', placement: 'pinned', compact: false, narrow: false, inPocket: false })
-const emit = defineEmits<{ (e: 'count', n: number | null): void; (e: 'late'): void }>()
+const emit = defineEmits<{
+  (e: 'count', n: number | null): void
+  (e: 'late'): void
+  /** 91-IN: the plans that wait here, and whether the viewer decides them: the thread's plan cards show the same buttons */
+  (e: 'plans', ids: string[], decider: boolean): void
+  /** 91-CA: the waiting requests nobody of this room can decide: their cards say so */
+  (e: 'nobody', ids: string[]): void
+}>()
 
 const { t, tp } = useI18n()
 const {
-  shown, allIds, canDecide, loaded, readFailed, busyIds, lastError, stepUp, late, now,
-  refresh, approve, deny, choose, approveAll, resendWithChallenge, dropStepUp,
+  plans, shown, allIds, canDecide, loaded, readFailed, busyIds, lastError, stepUp, late, now,
+  refresh, approve, deny, choose, approveAll, decidePlan, resendWithChallenge, dropStepUp,
 } = useChatApprovals(toRef(props, 'conversationId'), toRef(props, 'token'), toRef(props, 'enabled'), {
   // read at the press: "another device" when the decider is the signed-in developer
   myDeveloperId: () => { try { return (useAuthStore() as any).user?.id ?? null } catch { return null } },
@@ -198,23 +237,37 @@ const cardView = computed(() => props.compact && view.value === 'card')
 const stripView = computed(() => props.compact && view.value === 'strip')
 const listView = computed(() => !props.compact || view.value === 'list')
 const first = computed(() => pinnedFirst(shown.value, now.value, props.focusId))
-const more = computed(() => pinMore(shown.value.length))
+/* 91-IN: the count is of both kinds; compact, the one card is a waiting plan when a link named it or no request waits */
+const total = computed(() => shown.value.length + plans.value.length)
+const more = computed(() => pinMore(total.value))
+const focusedPlan = computed(() => plans.value.find((p) => p.id === props.focusId) || null)
 const listed = computed<ApprovalItem[]>(() => (stripView.value ? []
-  : cardView.value ? (first.value ? [first.value] : []) : shown.value))
+  : cardView.value ? (first.value && !focusedPlan.value ? [first.value] : []) : shown.value))
+const listedPlans = computed<ApprovalItem[]>(() => (stripView.value ? []
+  : cardView.value ? (focusedPlan.value ? [focusedPlan.value] : first.value ? [] : plans.value.slice(0, 1)) : plans.value))
+const planStep = computed(() => ['go_on', 'accept_change', 'refuse_change'].includes(stepUp.value?.decision || ''))
+function goOn(id: string) { void decidePlan('go_on', id) }
+function decideChange(id: string, change: string, decision: 'approve' | 'deny', drawn?: string[]) {
+  void decidePlan(decision === 'approve' ? 'accept_change' : 'refuse_change', id, change, undefined, drawn)
+}
+watch([() => plans.value.map((p) => p.id).join(','), canDecide], () => emit('plans', plans.value.map((p) => p.id), canDecide.value),
+  { immediate: true })
+const nobodyIds = computed(() => shown.value.filter((a) => a.deciders_here === 0).map((a) => a.id))
+watch(() => nobodyIds.value.join(','), () => emit('nobody', nobodyIds.value), { immediate: true })
 /** The side panel's door: the whole list, pinned above the history. */
 function openList() { view.value = 'list' }
 // a link that names a request opens it from the strip
 watch(() => props.focusId, (v) => { if (v && stripView.value) view.value = 'card' }, { immediate: true })
 /* V0652 (ad): the side panel's section head carries the count (null until read, and when the read failed) */
-watch([() => shown.value.length, loaded, readFailed], () => {
-  emit('count', loaded.value && !readFailed.value ? shown.value.length : null)
+watch([total, loaded, readFailed], () => {
+  emit('count', loaded.value && !readFailed.value ? total.value : null)
 }, { immediate: true })
 
 // V0651 (y): a link names one request. Read again when it changes (a push can open a request this screen has not read
 // yet), show it highlighted and in view, and say so when it no longer waits (decided or expired: the thread has it).
 const rootEl = ref<HTMLElement | null>(null)
 const focusGone = computed(() => !!props.focusId && loaded.value && !readFailed.value
-  && !shown.value.some((a) => a.id === props.focusId))
+  && !shown.value.some((a) => a.id === props.focusId) && !focusedPlan.value)
 watch(() => props.focusId, (v) => { if (v) void refresh() })
 /* V0687 87-FP2: the request a link named has left the list: read its record once for its title, so the sentence says which one
    it is about (a list under it may hold another request that still waits). No title: the sentence without one stands. */
@@ -229,9 +282,9 @@ watch([focusGone, () => props.focusId], async ([gone, id]) => {
 }, { immediate: true })
 /* V0687 87-FP2: a request that expires while it is on screen shows no buttons from that second, and the panel reads again once so
    the registry's answer (not this clock's) decides whether it leaves. A read that finds it still listed does not start another. */
-const expiredShown = computed(() => shown.value.filter((a) => isExpired(a, now.value)).length)
+const expiredShown = computed(() => [...shown.value, ...plans.value].filter((a) => isExpired(a, now.value)).length)
 watch(expiredShown, (n, was) => { if (n > was) void refresh() })
-watch([() => props.focusId, () => shown.value.length], async () => {
+watch([() => props.focusId, total], async () => {
   if (!props.focusId) return
   await nextTick()
   const id = props.focusId.replace(/[^A-Za-z0-9_]/g, '')   // an apr_<hex> id; nothing else reaches a selector
@@ -294,7 +347,7 @@ async function signHere() {
 
 /** The thread calls refresh when an approval card arrives (a request posted, or one decided elsewhere), and openList
  *  from the side panel's WAITING ON YOU. */
-defineExpose({ refresh, openList })
+defineExpose({ refresh, openList, goOn, decideChange })
 </script>
 
 <style scoped>
@@ -309,6 +362,8 @@ defineExpose({ refresh, openList })
   background: var(--nc-surface, rgba(255, 255, 255, 0.04));
 }
 /* V0652 (ad): as a section of the side panel: no box of its own (the panel draws the section), no height cap (it scrolls) */
+/* 91-CA: a request that states its facts is read before it is decided: the box holds more of it */
+.oca:not(.oca--side):has(.actf) { max-height: min(60vh, 520px); }
 .oca--side { margin: 0; padding: 0; max-height: none; overflow: visible; border: 0; border-radius: 0; background: none; }
 .oca--side .oca-head { flex-wrap: wrap; }
 .oca-none { margin: 0; font-size: .8rem; color: #8b96a5; }
@@ -323,6 +378,7 @@ defineExpose({ refresh, openList })
 .oca-item[data-expired='1'] { opacity: 0.55; }
 .oca-title { font-weight: 600; overflow-wrap: anywhere; }
 .oca-unlocks { font-size: 0.9em; overflow-wrap: anywhere; }
+.oca-nobody { margin: 4px 0; font-size: 0.85em; color: var(--warning-color, #f59e0b); }
 .oca-why summary { cursor: pointer; font-size: 0.85em; }
 .oca-why p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }
 .oca-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; font-size: 0.8em; opacity: 0.85; }
@@ -342,7 +398,7 @@ defineExpose({ refresh, openList })
   display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font: inherit;
 }
 .oca-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.oca-approve, .oca-all { background: var(--nc-success, #1f8f4e); color: #fff; }
+.oca-approve, .oca-all { background: var(--nc-success, #00ff88); color: var(--nc-void, #060810); }
 .oca-deny { background: transparent; border-color: var(--nc-border, rgba(255, 255, 255, 0.3)); color: inherit; }
 .oca-error { margin: 6px 0 0; color: var(--nc-danger, #e5484d); font-size: 0.9em; }
 /* V0653 (al): the phone's one line under the header, and the compact card's quiet doors ("n more", "Show one", "Hide") */

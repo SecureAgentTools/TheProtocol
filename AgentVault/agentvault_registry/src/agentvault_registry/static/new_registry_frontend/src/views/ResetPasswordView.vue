@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useI18n } from '@/composables/useI18n'
+import { showRecoveryKeys } from '@/composables/useRecoveryKeysHandover'
 import AuthShell from '@/components/auth/AuthShell.vue'
 
 const { t } = useI18n()
@@ -31,7 +32,8 @@ onMounted(() => {
 // The "redirecting to login" timer belongs to this page: left before it fires (the button, a sign-in begun at once),
 // it would push /login over the navigation a sign-in started and leave the person signed in on the login form.
 let toLogin: ReturnType<typeof setTimeout> | undefined
-onBeforeUnmount(() => clearTimeout(toLogin))
+let left = false
+onBeforeUnmount(() => { left = true; clearTimeout(toLogin) })
 
 // Password strength indicators
 const hasLength  = computed(() => newPassword.value.length >= 12)
@@ -68,10 +70,11 @@ async function handleSubmit() {
 
   isSubmitting.value = true
   try {
-    const success = await authStore.resetPassword(token.value, newPassword.value)
-    if (success) {
+    const keys = await authStore.resetPassword(token.value, newPassword.value)
+    if (keys) {
       submitted.value = true
-      toLogin = setTimeout(() => router.push('/login'), 3000)
+      await showRecoveryKeys(keys, '')     // read first: the way to the sign-in starts when they are saved
+      if (!left) toLogin = setTimeout(() => router.push('/login'), 3000)
     } else {
       error.value = authStore.error || 'Reset failed. The link may have expired.'
     }

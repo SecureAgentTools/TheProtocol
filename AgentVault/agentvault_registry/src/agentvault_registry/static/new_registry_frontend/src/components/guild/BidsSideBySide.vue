@@ -15,7 +15,7 @@
       <tbody>
         <template v-for="b in ordered" :key="b.id">
           <tr class="bss-row" :data-testid="`bss-row-${b.id}`">
-            <th scope="row" class="bss-who"><span class="bss-name">{{ onNetwork(name(b), b.home_root, tp) }}</span><small :data-testid="`bss-record-${b.id}`">{{ record(b) }}</small></th>
+            <th scope="row" class="bss-who"><span class="bss-name">{{ onNetwork(name(b), b.home_root, tp) }}</span><small :data-testid="`bss-record-${b.id}`">{{ record(b) }}</small><small v-if="b.version > 1" :data-testid="`bss-changed-${b.id}`">{{ t('guildBids.changed', 'changed') }}</small></th>
             <td class="num" :data-label="t('guildBids.price', 'Price')"><span :class="{ best: isBest('price', b) }">{{ show(b.price) }}</span><small v-if="isBest('price', b)">{{ t('guildBids.lowest', 'lowest') }}</small></td>
             <td class="num" :data-label="t('guildBids.doneIn', 'Done in')"><span :class="{ best: isBest('eta', b) }">{{ duration(b.eta_seconds) }}</span><small v-if="isBest('eta', b)">{{ t('guildBids.first', 'first') }}</small></td>
             <td class="num" :data-label="t('guildBids.reputation', 'Reputation')"><span :class="{ best: isBest('rep', b) }">{{ b.reputation ?? '—' }}</span><small v-if="isBest('rep', b)">{{ t('guildBids.highest', 'highest') }}</small><small v-else-if="b.home_registry_url">{{ t('guildBids.asTheySay', 'as they say') }}</small></td>
@@ -47,7 +47,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
 import { fmt } from '@/services/cockpit/num'
-import { awardQuestion } from '@/services/guild/askWords'
+import { awardQuestion, etaWords } from '@/services/guild/askWords'
 import { onNetwork } from '@/services/guild/otherNetwork'
 import { partyLabel } from '@/services/guild/orderView'
 
@@ -104,13 +104,7 @@ const name = (b: any) => partyLabel(b.bidder_did, props.names, false, t)
 function duration(s: number | null | undefined): string {
   if (!s) return '—'
   const until = new Intl.DateTimeFormat(appLocale(), { day: 'numeric', month: 'short' }).format(new Date(Date.now() + s * 1000))
-  const hours = Math.round(s / 3600)
-  // whole days read as days; under two days anything else reads as hours
-  const days = Math.round(hours / 24)
-  const length = hours < 24 || (hours < 48 && hours % 24 !== 0)
-    ? (hours <= 1 ? t('guildBids.oneHour', '1 hour') : tp('guildBids.hours', '{n} hours', { n: hours }))
-    : days === 1 ? t('guildBids.oneDay', '1 day') : tp('guildBids.days', '{n} days', { n: days })
-  return `${length}, ${until}`
+  return `${etaWords(s, t, tp)}, ${until}`
 }
 function record(b: any): string {
   const r = props.records[b.bidder_did]
@@ -122,7 +116,7 @@ function record(b: any): string {
 }
 
 const question = (b: any): string => awardQuestion({ name: name(b), price: b.price, bounty: props.bounty, unit: props.unit, bonded: !!props.bonded,
-  others: props.bids.length - 1, abroad: !!b.home_root, show }, t, tp)
+  others: props.bids.length - 1, abroad: !!b.home_root, eta: b.eta_seconds, show }, t, tp)
 
 function give(b: any) { asking.value = null; emit('award', b.id) }
 </script>

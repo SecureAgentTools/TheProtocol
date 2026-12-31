@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from .auth_bridge import format_tool_exception
-from .auth_bridge import mcp_http_client  # D6-514: every client to this registry carries the MCP relay proof
+from .auth_bridge import get_mcp_bearer, mcp_http_client  # D6-514: every client to this registry carries the MCP relay proof
 from .refusal import refusal_reason
 from .tools_discovery import REGISTRY_SELF_URL
 from ..core.path_segment import seg
@@ -35,10 +35,11 @@ KINDS = ["qpu", "simulator", "emulator"]
 MODALITIES = ["superconducting", "trapped-ion", "neutral-atom", "photonic", "spin", "annealer", "simulator"]
 
 
-async def _get(path: str, params: Optional[Dict[str, Any]] = None) -> Any:
+async def _get(path: str, params: Optional[Dict[str, Any]] = None, token: Optional[str] = None) -> Any:
     try:
         async with mcp_http_client(timeout=_TIMEOUT) as client:
-            return await client.get(f"{REGISTRY_SELF_URL}{path}", params=params)
+            signed = {"headers": {"Authorization": f"Bearer {token}"}} if token else {}     # only a read that needs a sign-in sends one
+            return await client.get(f"{REGISTRY_SELF_URL}{path}", params=params, **signed)
     except httpx.TimeoutException:
         return {"error": f"GET {path} timed out"}
     except Exception as e:  # noqa: BLE001: every failure reaches the caller as a sentence
@@ -155,7 +156,8 @@ async def get_quantum_workload_schema() -> Dict[str, Any]:
 ACCEPTANCE_RAILS = ("guild_work_order", "contract_milestone")
 
 
-async def get_quantum_acceptance(rail: str = "", ref: str = "", seq: Optional[int] = None) -> Dict[str, Any]:
+async def get_quantum_acceptance(rail: str = "", ref: str = "", seq: Optional[int] = None,
+                                 agent_jwt: Optional[str] = None) -> Dict[str, Any]:
     """The acceptance test agreed for a Guild work order or a contracts v2 milestone, and the verdict recorded under it (hashes and the
     verdict only). The route's own rules, said before it is asked: a milestone is named by its number, a work order has none."""
     if rail not in ACCEPTANCE_RAILS:
@@ -170,7 +172,9 @@ async def get_quantum_acceptance(rail: str = "", ref: str = "", seq: Optional[in
         return {"error": "seq is required for a contract milestone: the milestone's number, 1 to 100"}
     if rail == "guild_work_order" and n is not None:
         return {"error": "seq names a contract milestone: a work order has none"}
-    return _answer(await _get(f"/api/v1/quantum/acceptance/{seg(rail)}/{seg(ref)}", {"seq": n} if n is not None else None))
+    # V0691 91-CH: a contract's test is read with the caller's sign-in (the agent_jwt given, else the one the client came with)
+    return _answer(await _get(f"/api/v1/quantum/acceptance/{seg(rail)}/{seg(ref)}", {"seq": n} if n is not None else None,
+                              token=agent_jwt or get_mcp_bearer()))
 
 
 _LISTED = (" Listed where this registry's QUANTUM_WORKLOADS_MODE is shadow or on; under off it answers the switch's "
@@ -223,8 +227,9 @@ QUANTUM_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                         "as the registry recorded it (with the piece of work it settles, so a verifier or a buyer checking "
                         "offline holds the exact bytes the run was bound to), and the verdict recorded under it once a "
                         "party handed in the receipt chain: hashes and the verdict, never circuits, counts or results. An "
-                        "order or a milestone with a test settles only on a passing verdict. Public; 404 where no test "
-                        "was named." + _LISTED),
+                        "order or a milestone with a test settles only on a passing verdict. An order's is public, a contract "
+                        "milestone's is read with the sign-in of one of its two sides or of the verifier it names (agent_jwt); "
+                        "404 where no test was named." + _LISTED),
         "inputSchema": {"type": "object", "properties": {
             "rail": {"type": "string", "enum": list(ACCEPTANCE_RAILS),
                      "description": "guild_work_order (a Guild work order) or contract_milestone (a contracts v2 milestone)"},
@@ -232,6 +237,7 @@ QUANTUM_TOOL_SCHEMAS: List[Dict[str, Any]] = [
                     "description": "The order id (gwo_...) or the contract id (ctr_...)"},
             "seq": {"type": "integer", "minimum": 1, "maximum": 100,
                     "description": "The milestone's number, for a contract milestone only"},
+            "agent_jwt": {"type": "string", "description": "Optional: agent JWT from getAgentToken."},
         }, "required": ["rail", "ref"]},
     },
 ]

@@ -32,6 +32,9 @@ from urllib.parse import urlparse
 
 import httpx
 
+from ..core.outbound_guard import ANSWER_MAX_BYTES
+from ..core.peer_reader import PeerAnswerRefused
+
 logger = logging.getLogger(__name__)
 
 # The agent re-prices at call time; a rate that drifts between quote and call must
@@ -237,6 +240,12 @@ def build_a2a_message(text: str, request_id: str = "1") -> dict:
     }
 
 
+def answer_max_bytes() -> int:
+    """The largest answer a bought service is read with (V0691 90-SM C18): the guarded client's own bound, or
+    A2A_CALL_MAX_BYTES where an operator set that higher."""
+    return max(ANSWER_MAX_BYTES, _CALL_MAX_BYTES)
+
+
 async def call_agent(
     client: httpx.AsyncClient,
     endpoint_url: str,
@@ -260,6 +269,12 @@ async def call_agent(
     try:
         r = await client.post(safe, json=payload, headers=headers,
                               timeout=_CALL_TIMEOUT, follow_redirects=False)
+    except PeerAnswerRefused as e:
+        if e.reason != "too_large":
+            return {"ok": False, "http_status": e.status or 0, "body": None,
+                    "error": f"The agent's answer was not read ({e.reason})"}
+        return {"ok": False, "http_status": e.status or 0, "body": None,
+                "error": f"The agent's answer is larger than {answer_max_bytes()} bytes"}
     except httpx.RequestError as e:
         return {"ok": False, "http_status": 0, "body": None,
                 "error": f"Agent endpoint unreachable: {e.__class__.__name__}"}

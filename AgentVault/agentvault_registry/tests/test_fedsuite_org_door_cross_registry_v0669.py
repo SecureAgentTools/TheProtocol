@@ -91,8 +91,11 @@ class _Pair:
 
     FEE = 0.025
 
-    def __init__(self, *, door=True, cap_enforced=True, payout_lands="B", delta_b=0.0, delta_b_after=None, audit=True, bid_lands=True):
+    def __init__(self, *, door=True, cap_enforced=True, payout_lands="B", delta_b=0.0, delta_b_after=None, audit=True, bid_lands=True,
+                 any_worker=False, stranger_says=""):
         self.door, self.cap_enforced, self.payout_lands, self.delta_b, self.audit, self.bid_lands = door, cap_enforced, payout_lands, delta_b, audit, bid_lands
+        self.any_worker = any_worker        # 91-MT: the host takes a delivery from an agent that is not the order's worker
+        self.stranger_says = stranger_says  # 91-MT: or refuses it for another reason, the order unmoved
         self.delta_b_after, self.delta_b_reads = delta_b_after, 0      # delta on Beta after the first read (the precondition's): the money moved and the ledger did not follow
         self.treasury, self.cap, self.orders, self.log, self.n = {}, {}, {}, [], 0
         self.retired = []
@@ -129,7 +132,8 @@ class _Pair:
             return {"order_id": oid, "status": "open"}, None
         if tool == "guildGetOrder":
             o = self.orders.get(args["order_id"], {})
-            return {"order": {"id": o.get("id"), "status": o.get("status")}, "bids": list(o.get("bids", []))}, None
+            return {"order": {"id": o.get("id"), "status": o.get("status"), "worker_did": o.get("worker")},
+                    "bids": list(o.get("bids", []))}, None
         if tool == "guildCrossRegistryBid":
             o = self.orders[args["order_id"]]
             if args["action"] == "bid":
@@ -137,10 +141,16 @@ class _Pair:
                     o["bids"].append({"id": 7, "bidder_did": args["agent_jwt"].replace("jwt-", "did:"), "on_behalf_of_org_id": args["on_behalf_of_org_id"]})
                     o["firm_org"] = args["on_behalf_of_org_id"]
                 return {"ok": True}, None
+            if o["status"] != "awarded":
+                return None, f"guildCrossRegistryBid returned HTTP 409: Order is {o['status']}"
+            if args["agent_jwt"].replace("jwt-", "did:") != o.get("worker") and not self.any_worker:
+                return None, f"guildCrossRegistryBid returned HTTP 403: {self.stranger_says or 'Only the awarded worker can submit'}"
             o["status"] = "submitted"
             return {"ok": True}, None
         if tool == "guildOrgAward":
-            self.orders[args["order_id"]]["status"] = "awarded"
+            o = self.orders[args["order_id"]]
+            o["status"] = "awarded"
+            o["worker"] = next(b["bidder_did"] for b in o["bids"] if b["id"] == args["bid_id"])
             return {"ok": True}, None
         if tool == "guildOrgVerify":
             o = self.orders[args["order_id"]]
@@ -232,7 +242,9 @@ def test_the_whole_flow_passes_and_everything_the_run_made_is_cleared_away(pair)
     st = res.last_state
     assert st["order_status"] == "settled" and st["money"]["ok"] and st["audit"]["ok"]
     assert "procurement limit" in st["cap_refusal"], "the order above the agent's limit was refused first, with the limit's sentence"
-    assert len(p.retired) == 2, "both throwaway agents are retired (what each holds goes back to the treasury)"
+    assert len(p.retired) == 3, "the three throwaway agents are retired (what each holds goes back to the treasury)"
+    other = st["another_agent_submit"]
+    assert "Only the awarded worker can submit" in other["refused"] and other["status_after"] == "awarded", other
     posts = [t for _l, t in p.log if t == "guildOrgPost"]
     assert len(posts) == 2, "the refused order and the real one"
     order = next(iter(p.orders.values()))
@@ -243,9 +255,10 @@ def test_the_order_is_in_the_right_order_post_then_bid_then_award_then_submit_th
     p = pair()
     _go()
     steps = [t for _l, t in p.log if t in ("guildOrgPost", "guildCrossRegistryBid", "guildOrgAward", "guildOrgVerify")]
-    assert steps == ["guildOrgPost", "guildOrgPost", "guildCrossRegistryBid", "guildOrgAward", "guildCrossRegistryBid", "guildOrgVerify"]
+    assert steps == ["guildOrgPost", "guildOrgPost", "guildCrossRegistryBid", "guildOrgAward", "guildCrossRegistryBid",
+                     "guildCrossRegistryBid", "guildOrgVerify"]
     sides = [l for l, t in p.log if t == "guildCrossRegistryBid"]
-    assert sides == [B, B], "the firm acts on ITS registry: its home forwards over the federation channel"
+    assert sides == [B, B, B], "the firm and the other agent act on THEIR registry: its home forwards over the federation channel"
 
 
 def test_RED_on_a_registry_without_the_door_the_test_FAILS_at_the_first_call_naming_the_switch_and_V0669_and_moves_nothing(pair):
@@ -289,6 +302,25 @@ def test_a_bid_that_never_lands_fails_naming_the_bid_and_cancels_the_order_so_th
     assert res.passed is False and "cross-registry bid did not land" in res.last_state["verdict"]
     order = next(iter(p.orders.values()))
     assert order["status"] == "cancelled" and p.treasury[order["org"]] == 40.0, "the escrowed bounty went back to the organization"
+
+
+def test_CONTROL_a_host_that_takes_another_agents_delivery_fails_at_that_leg_and_cancels_the_order(pair):
+    """91-MT: the host lets an agent that is not the order's worker deliver: the leg fails, naming it, and the firm never submits."""
+    p = pair(any_worker=True)
+    res = _go()
+    assert res.passed is False and "another agent of Sandbox Beta delivered" in res.last_state["verdict"]
+    assert res.last_state["another_agent_submit"]["refused"] is None
+    assert [t for _l, t in p.log if t == "guildOrgVerify"] == [], "the flow stopped before the firm's delivery and the verification"
+    assert len(p.retired) == 3
+
+
+def test_CONTROL_a_refusal_of_the_other_agent_for_another_reason_fails_at_that_leg(pair):
+    """91-MT: refused, the order unmoved, but not by the awarded worker's rule (here the host's bond gate): the rule was not measured."""
+    p = pair(stranger_says="Agent must hold a reputation bond")
+    res = _go()
+    assert res.passed is False and "another agent of Sandbox Beta delivered" in res.last_state["verdict"]
+    assert res.last_state["another_agent_submit"]["status_after"] == "awarded"
+    assert [t for _l, t in p.log if t == "guildOrgVerify"] == []
 
 
 def test_a_delta_that_is_not_zero_before_the_run_refuses_to_move_money(pair):

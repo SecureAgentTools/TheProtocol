@@ -20,13 +20,13 @@ itself that is refused while the act is on is a failure.
 from __future__ import annotations
 
 import asyncio
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from ...fixture_tags import FEDERATION_SUITE
 from . import report as rp
 from . import rows as rw
-from .lost_run import _address_of, bond_on
+from .lost_run import _address_of
 from .refused import LEDGER_EPS, Ctx
 from .sides import Actor, Side, words_of
 
@@ -43,7 +43,36 @@ BAND = (Decimal("0.9"), Decimal("1.1"))
 TEXT = "treaty suite: an act that is on (90-MT)"
 
 Sleep = Callable[[float], Awaitable[Any]]
-Bond = Callable[[Side, str], Awaitable[Any]]
+Bond = Callable[[Side, Actor], Awaitable[Any]]
+BONDED = ("locked", "matured")
+
+
+async def bond_itself(side: Side, who: Actor) -> Optional[str]:
+    """The payee bonds itself: the treasury gives it its bond and one hundredth more (a fee on the deposit could not strand it short),
+    and the agent deposits the bond from its own balance with its own sign-in. The rig's bonding acts as the frame's admin on the
+    developer door, which answers 404 for an agent of another account; the treaty run's agents belong to the run's own account
+    (sides.Side.owner), so on 2026-12-28 every open row stopped there. This way holds whoever owns the agent and whatever the
+    registry's backstop posture. Returns the bond's status, or "skipped:mode=..." when the registry asks no bond; raises with the
+    words when the posture could not be read or the bond did not lock (the rows then say "not measured" with that cause)."""
+    cfg = await side.rest("GET", "/api/v1/reputation-bond/config")
+    if cfg.refused or not isinstance(cfg.body, dict):
+        raise RuntimeError(f"the bond this registry asks could not be read on {side.key}: HTTP {cfg.status}: {cfg.text[:160]}")
+    mode = cfg.body.get("mode") or "off"
+    if mode != "enforce":
+        return f"skipped:mode={mode}"
+    try:
+        bond = Decimal(str(cfg.body.get("amount")))
+    except (InvalidOperation, ValueError, TypeError):
+        bond = Decimal(0)
+    if not bond.is_finite() or bond <= 0:
+        raise RuntimeError(f"{side.key} enforces the bond but names no amount ({cfg.body.get('amount')!r})")
+    whole = int(bond.to_integral_value(rounding=ROUND_CEILING))   # the deposit takes whole units
+    await side.fund(who, str((Decimal(whole) + Decimal(whole) / 100).quantize(Decimal("0.000001"))))
+    r, refused = await side.tool("depositReputationBond", {"agent_jwt": who.jwt, "amount": whole})
+    status = r.get("status") if isinstance(r, dict) else None
+    if refused or status not in BONDED:
+        raise RuntimeError(f"the bond deposit of {who.did} on {side.key} left status={status!r}: {(refused or words_of(r))[:200]}")
+    return status
 
 
 def row_id(act: str, payer: Side, payee: Side, part: str) -> str:
@@ -158,7 +187,7 @@ class Walk:
         try:
             self.me = await self.payer.new_agent(f"open-{self.act}-payer", fund=FUND)
             self.you = await self.payee.new_agent(f"open-{self.act}-payee")
-            await self.bond(self.payee, self.you.did)
+            await self.bond(self.payee, self.you)
         except Exception as e:  # noqa: BLE001 (the rows say why, never quiet)
             self.rest_unmeasured(f"could not prepare the two agents: {type(e).__name__}: {e}"[:300])
             return False
@@ -321,7 +350,7 @@ async def _guild(w: Walk) -> None:
 WALKS = {"contracts": _contracts, "guild": _guild}
 
 
-async def run_open(ctx: Ctx, *, sleep: Sleep = asyncio.sleep, bond: Bond = bond_on, settle: float = SETTLE_S) -> List[rp.Verdict]:
+async def run_open(ctx: Ctx, *, sleep: Sleep = asyncio.sleep, bond: Bond = bond_itself, settle: float = SETTLE_S) -> List[rp.Verdict]:
     """The rows of every act that is on at both registries, A paying B first, then B paying A. None for an act that is off."""
     out: List[rp.Verdict] = []
     for act in opened(ctx):

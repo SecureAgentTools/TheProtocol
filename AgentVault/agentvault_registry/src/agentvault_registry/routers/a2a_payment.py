@@ -20,7 +20,7 @@ import secrets
 from ..core.outbound_guard import guarded_client
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status, Query, Security
@@ -38,6 +38,7 @@ from ..config import settings
 from agentvault_registry.services import reputation_bond as _rb
 from agentvault_registry.services import enforcement_propagation as _ep  # §ENFPROP
 from agentvault_registry.services import a2a_cross_root as _xr  # V0686 86-TX: a payee on a frame of a partner root
+from agentvault_registry.services import a2a_collect as _collect  # V0691 91-PC: a service collects what it was promised
 from agentvault_registry.services.promise_stop import CANNOT, live_sql, payer_stopped, presented_permit_id  # 89-LH
 
 logger = logging.getLogger(__name__)
@@ -188,19 +189,25 @@ class VerifyResponse(BaseModel):
     treaty: Optional[Dict[str, Optional[str]]] = Field(None, description=(
         "Only for a payment to a payee on another network: how the treaty between the two networks stands. `state` is `active` or `draining`; "
         "`until` names the end of a treaty that is draining: settle before it"))
+    collect: Optional[Dict[str, Union[bool, int]]] = Field(None, description=(
+        "Only where the payer permits this agent to collect: `allowed` says whether this work is taken up under the permission (its units "
+        "per day may be used up), `object_minutes` how long after the promise ran out the payer can still say no. An agent that was "
+        "allowed says `delivered` (POST /a2a-payment/delivered) once its work is done"))
 
     @model_serializer(mode="wrap")
     def _treaty_only_where_there_is_one(self, handler):
         """Every other token's answer is what it was."""
         out = handler(self)
-        if isinstance(out, dict) and out.get("treaty") is None:
-            out.pop("treaty", None)
+        if isinstance(out, dict):
+            for member in ("treaty", "collect"):
+                if out.get(member) is None:
+                    out.pop(member, None)
         return out
 
 
 class SettleRequest(BaseModel):
     token: str = Field(..., description="The payment token to settle")
-    task_id: Optional[str] = Field(None, description="A2A task ID for audit trail")
+    task_id: Optional[str] = Field(None, max_length=255, description="A2A task ID for audit trail")
     success: bool = Field(True, description="Whether the task completed successfully")
 
 
@@ -225,6 +232,24 @@ class TokenListItem(BaseModel):
     expires_at: str
     settled_at: Optional[str] = None
     end_reason: Optional[str] = None   # 89-LH: why a token ended without being paid, where there is one to name
+    # V0691 91-PC: only where the payment has them: what the service says it delivered, when it is collected, the refusal
+    delivered_at: Optional[str] = None
+    answer_digest: Optional[str] = None
+    delivered_note: Optional[str] = None
+    delivered_task_id: Optional[str] = None
+    collect_at: Optional[str] = None
+    refused_at: Optional[str] = None
+    settled_by: Optional[str] = None
+
+    @model_serializer(mode="wrap")
+    def _collection_only_where_there_is_one(self, handler):
+        out = handler(self)
+        if isinstance(out, dict):
+            for member in ("delivered_at", "answer_digest", "delivered_note", "delivered_task_id", "collect_at", "refused_at",
+                           "settled_by"):
+                if out.get(member) is None:
+                    out.pop(member, None)
+        return out
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────
@@ -444,7 +469,8 @@ def _settlement_message(token_id: str, task_id: Optional[str]) -> str:
     the transfer under a hash of the request body, this message included, so the stale-settlement sweep rebuilds it
     from the token's row (its id, and the task id the settlement that claimed the token wrote) to know which record
     under the settlement key is the settlement's own (_settlement_record_bodies)."""
-    return f"A2A service payment (token={token_id[:8]}, task={task_id or 'n/a'})"
+    note = f"A2A service payment (token={token_id[:8]}, task={task_id or 'n/a'})"
+    return note if len(note) <= 256 else f"{note[:255]})"     # the transfer takes no longer message; a long task id is cut
 
 
 def _settlement_record_bodies(receiver_did: str, amount, message: str, local: bool, commitment: Optional[dict] = None) -> list:
@@ -645,15 +671,27 @@ async def _put_back_held(db: AsyncSession, auth_id: str, why: str) -> bool:
     auth = await db.get(A2APaymentAuthorization, auth_id)
     if not auth or auth.status != A2APaymentStatus.SETTLING.value:
         return False
-    back = A2APaymentStatus.CONSUMED.value if auth.consumed_at else A2APaymentStatus.AUTHORIZED.value
-    res = await db.execute(
-        update(A2APaymentAuthorization)
-        .where(A2APaymentAuthorization.id == auth_id,
-               A2APaymentAuthorization.status == A2APaymentStatus.SETTLING.value)
-        .values(status=back))
-    await db.commit()
-    if not res.rowcount:
-        return False
+    now = datetime.now(timezone.utc)
+    # V0691 91-PC: a claimed, ruled, refused or permitted one goes back to where it was, not to "verified"
+    if _collect.back_values(auth, now) is not None:
+        returned = await _collect.put_back(db, auth_id, now)
+        await db.commit()
+        if returned is None:
+            return False
+        back, refused_meanwhile, was = returned
+        if refused_meanwhile:
+            await _collect.tell_refused(was)
+    else:
+        values = {"status": A2APaymentStatus.CONSUMED.value if auth.consumed_at else A2APaymentStatus.AUTHORIZED.value}
+        back = values["status"]
+        res = await db.execute(
+            update(A2APaymentAuthorization)
+            .where(A2APaymentAuthorization.id == auth_id,
+                   A2APaymentAuthorization.status == A2APaymentStatus.SETTLING.value)
+            .values(**values).execution_options(synchronize_session=False))
+        await db.commit()
+        if not res.rowcount:
+            return False
     if _A2A_PROM_AVAILABLE:
         try:
             A2A_PAYMENT_SETTLED_TOTAL.labels(result="held", registry=_a2a_registry_label()).inc()
@@ -754,27 +792,29 @@ async def _process_settlement_async(
                 logger.warning(f"[A2APay] Background: what became of {auth_id} is not known yet; it stays {auth.status} and the sweep "
                                f"asks ({unknown})")
                 return
-            auth = await db.get(A2APaymentAuthorization, auth_id)
+            # locked until the outcome is written, so that a no given now is not lost under it (V0691 91-PC)
+            auth = await db.get(A2APaymentAuthorization, auth_id, populate_existing=True, with_for_update=True)
             if not auth:
                 logger.error(f"[A2APay] Background: auth {auth_id} not found")
                 return
             if _xr.crosses(auth):   # V0686 86-TX: its reservation says what became of it
                 await _xr.after_attempt(db, auth_id, paid=bool(tx_id), tx_id=tx_id)
                 return
-            # §DOCSFIX CB-442: the stale-settlement sweep can end the wait while this transfer runs (its clock starts
-            # at verification); a transfer that then completes is the payment, recorded, never dropped (a payer
-            # reading FAILED may pay again)
-            late = bool(tx_id) and auth.status == A2APaymentStatus.FAILED.value
+            # §DOCSFIX CB-442: the stale-settlement sweep can end the wait while this transfer runs, and since V0691 91-PC it can
+            # put the payment back to what it was; a transfer that then completes is the payment, recorded, never dropped (a
+            # payer reading anything else may pay again)
+            late = bool(tx_id) and auth.status not in (A2APaymentStatus.SETTLING.value, A2APaymentStatus.SETTLED.value)
             if auth.status != A2APaymentStatus.SETTLING.value and not late:
                 logger.info(f"[A2APay] Background: auth {auth_id} already {auth.status}, skipping")
                 return
             if late:
-                logger.warning(f"[A2APay] Background: auth {auth_id} was marked failed while its transfer ran; "
+                logger.warning(f"[A2APay] Background: auth {auth_id} read {auth.status} while its transfer ran; "
                                f"the transfer completed (tx={tx_id}), recording the payment")
             if tx_id:
                 auth.status = A2APaymentStatus.SETTLED.value
                 auth.settlement_tx_id = tx_id
                 auth.settled_at = datetime.now(timezone.utc)
+                auth.end_reason = None      # V0691 91-PC: one refused and paid after all ends paid, not refused
                 await db.commit()
                 logger.info(f"[A2APay] Background settled {auth_id}: tx={tx_id}")
                 await _after_settled(db, auth, tx_id, contract_id)
@@ -784,6 +824,19 @@ async def _process_settlement_async(
                 # can outlive the 24 hours the transfer's key protects, and the same work would then be paid twice
                 if await _payer_cannot_commit(auth.caller_did):
                     await _put_back_held(db, auth_id, "the payer cannot commit units at the moment")
+                    return
+                now = datetime.now(timezone.utc)
+                if _collect.back_values(auth, now) is not None:   # V0691 91-PC: a collected one: the try ends, not the payment
+                    returned = await _collect.put_back(db, auth_id, now)
+                    await db.commit()
+                    if returned is None:
+                        return                                    # another act decided it meanwhile
+                    await db.refresh(auth)
+                    logger.warning(f"[A2APay] Background: the transfer of {auth_id} was not made; it is {auth.status} again")
+                    await _notify_payer("payment.settlement_failed", auth, None)
+                    _state, refused_meanwhile, was = returned
+                    if refused_meanwhile:
+                        await _collect.tell_refused(was)
                     return
                 auth.status = A2APaymentStatus.FAILED.value
                 await db.commit()
@@ -852,7 +905,7 @@ async def _promised_open(db: AsyncSession, purse_did: str) -> Tuple[Decimal, int
     row = (await db.execute(
         select(func.coalesce(func.sum(T.amount), 0), func.count(T.id))
         .where(or_(T.purse_did == purse_did, and_(T.purse_did.is_(None), T.caller_did == purse_did)))
-        .where(or_(T.status == S.SETTLING.value,
+        .where(or_(T.status.in_((S.SETTLING.value, S.CLAIMED.value)),   # V0691 91-PC: claimed counts until it ends
                    and_(T.status.in_((S.AUTHORIZED.value, S.CONSUMED.value)), T.expires_at > datetime.now(timezone.utc),
                         ~_xr.can_no_longer_pay(T))))
     )).one()
@@ -1168,7 +1221,7 @@ async def verify_payment(
         return VerifyResponse(valid=False, error="Token not issued for this agent")
 
     # Mark as consumed on first verify (idempotent — already consumed is fine)
-    treaty = None
+    treaty, collect = None, None
     if _xr.crosses(auth):   # V0686 86-TX: the payee works for the room its own ledger keeps, under the treaty
         refused, treaty = await _xr.verify(db, auth, now)
         if refused:
@@ -1183,12 +1236,14 @@ async def verify_payment(
             purse = await _fh.purse_of(db, auth.caller_did)
         except _fh.FundsHoldError as exc:   # the wallet it pays from cannot be read: nothing is taken, ask again
             raise HTTPException(exc.status, exc.message)
+        # V0691 91-PC: under a permission the work is taken up counted against it; its row stays locked to the commit
+        collect, permit_id = await _collect.offer(db, auth, now)
         claim = await db.execute(
             update(A2APaymentAuthorization)
             .where(A2APaymentAuthorization.id == auth.id,
                    A2APaymentAuthorization.status == A2APaymentStatus.AUTHORIZED.value,
                    text(live_sql("a2a_payment_authorizations", "caller_did", purse=True)).bindparams(stop_purse=purse))
-            .values(status=A2APaymentStatus.CONSUMED.value, consumed_at=now)
+            .values(status=A2APaymentStatus.CONSUMED.value, consumed_at=now, collect_permit_id=permit_id)
             .execution_options(synchronize_session=False))
         await db.commit()
         await db.refresh(auth)
@@ -1199,6 +1254,9 @@ async def verify_payment(
             if auth.status != A2APaymentStatus.CONSUMED.value:   # released or settled in between
                 _a2a_inc("invalid_status")
                 return VerifyResponse(valid=False, error=f"Token status: {auth.status}", status=auth.status)
+            collect = await _collect.answer_again(db, auth)
+    else:   # taken up before
+        collect = await _collect.answer_again(db, auth)
 
     _a2a_inc("valid")
     return VerifyResponse(
@@ -1211,6 +1269,7 @@ async def verify_payment(
         expires_at=expires.isoformat(),
         status=auth.status,
         treaty=treaty,
+        collect=collect,
     )
 
 
@@ -1272,8 +1331,11 @@ async def settle_payment(
             target_agent_did=auth.target_agent_did,
         )
 
-    # Must be consumed (verified by agent) or authorized
-    if auth.status not in (A2APaymentStatus.CONSUMED.value, A2APaymentStatus.AUTHORIZED.value):
+    # Must be consumed (verified by agent), claimed (V0691 91-PC: delivered and due to be collected) or authorized; "it failed" on
+    # work under a permission is also heard while its payment is being sent (the no then stands where nothing was sent)
+    no_while_sent = not req.success and auth.status == A2APaymentStatus.SETTLING.value and auth.collect_permit_id is not None
+    if not no_while_sent and auth.status not in (A2APaymentStatus.CONSUMED.value, A2APaymentStatus.CLAIMED.value,
+                                                 A2APaymentStatus.AUTHORIZED.value):
         raise HTTPException(400, f"Cannot settle token in status: {auth.status}")
 
     # Record task_id, in the statement that claims the token, so only the settle (or release) that wins the claim
@@ -1281,27 +1343,83 @@ async def settle_payment(
     # it back to rebuild the settlement's message (_settlement_message, _settlement_record_bodies)
     _task = {"task_id": req.task_id} if req.task_id else {}
 
-    # If task failed, release instead of settling — atomic claim (no double-transition)
+    # If task failed, release instead of settling — atomic claim (no double-transition). V0691 91-PC: on work taken up under a
+    # permission, claimed or not, "it failed" is the payer's no, and the service can dispute it
     if not req.success:
-        rel = await db.execute(
-            update(A2APaymentAuthorization)
-            .where(A2APaymentAuthorization.id == auth.id,
-                   A2APaymentAuthorization.status.in_([A2APaymentStatus.CONSUMED.value, A2APaymentStatus.AUTHORIZED.value]))
-            .values(status=A2APaymentStatus.RELEASED.value, **_task)
-        )
-        if rel.rowcount and _xr.crosses(auth):
-            await _xr.given_up(db, auth.id)
-        await db.commit()
-        if rel.rowcount == 0:
-            await db.refresh(auth)
-            raise HTTPException(409, f"Cannot release token in status: {auth.status}")
+        under = auth.status == A2APaymentStatus.CLAIMED.value or auth.collect_permit_id is not None
+        if not under:
+            rel = await db.execute(
+                update(A2APaymentAuthorization)
+                .where(A2APaymentAuthorization.id == auth.id,
+                       A2APaymentAuthorization.status.in_([A2APaymentStatus.CONSUMED.value, A2APaymentStatus.AUTHORIZED.value]),
+                       A2APaymentAuthorization.collect_permit_id.is_(None))
+                .values(status=A2APaymentStatus.RELEASED.value, **_task)
+            )
+            if rel.rowcount and _xr.crosses(auth):
+                await _xr.given_up(db, auth.id)
+            await db.commit()
+            if rel.rowcount == 0:
+                await db.refresh(auth)
+                under = auth.collect_permit_id is not None     # taken up under one a moment ago
+                if not under:
+                    raise HTTPException(409, f"Cannot release token in status: {auth.status}")
+        if under:
+            refused = await _collect.refuse(db, auth.id, current_agent.did, None, None, any_taken_up=True)
+            await db.commit()
+            if refused is None:
+                await db.refresh(auth)
+                raise HTTPException(409, "This payment cannot be refused: it was ruled for the agent that did the work."
+                                    if auth.settled_by == _collect.RULED else f"Cannot release token in status: {auth.status}")
+            if not refused["sending"]:
+                await _collect.tell("payment.refused", auth.id, auth.caller_did, auth.target_agent_did, auth.amount,
+                                    refused["reason"], to=(auth.target_agent_did,))
         return SettleResponse(
-            token_id=auth.id, status="released",
+            token_id=auth.id, status="settling" if under and refused["sending"] else "released",
             amount=str(auth.amount),
             caller_did=auth.caller_did,
             target_agent_did=auth.target_agent_did,
         )
 
+    state = await start_settlement(db, auth, current_agent, request, token_hash=token_hash, task_id=req.task_id)
+    if state == "settled":
+        return SettleResponse(
+            token_id=auth.id, status="settled",
+            settlement_tx_id=auth.settlement_tx_id,
+            amount=str(auth.amount),
+            caller_did=auth.caller_did,
+            target_agent_did=auth.target_agent_did,
+        )
+    return SettleResponse(
+        token_id=auth.id, status="settling",
+        settlement_tx_id=None,
+        amount=str(auth.amount),
+        caller_did=auth.caller_did,
+        target_agent_did=auth.target_agent_did,
+    )
+
+
+async def start_settlement(db: AsyncSession, auth: A2APaymentAuthorization, current_agent: Agent, request: Request, *,
+                           token_hash: str, task_id: Optional[str] = None, after_refusal: bool = False) -> str:
+    """The payer starts the transfer of its payment: /settle, and the answer to a claim (V0691 91-PC). "settling": the transfer runs
+    (its outcome lands on the row); "settled": it had been paid already. Raises where it cannot be started; nothing is then changed.
+    `after_refusal`: also one the payer refused and can still pay."""
+    if current_agent.did != auth.caller_did:     # its callers ask too: a send is made from the payer's wallet for the payer only
+        raise HTTPException(403, "Only the caller (payer) agent can settle this token")
+    # V0691 91-PC: a payment that was tried before is looked up in the ledger before anything goes out again, and its note stays
+    # the one of the first try (the sweep finds a kept answer by it)
+    tried = auth.settling_at is not None
+    if tried and auth.status not in (A2APaymentStatus.SETTLED.value, A2APaymentStatus.SETTLING.value):
+        from agentvault_registry.services.forensic_readers import ReadFailed
+        try:
+            if await _collect.made_already(db, auth, _collect.BY_PAYER):
+                return "settled"
+        except ReadFailed:
+            raise HTTPException(503, "Whether this payment was already made cannot be read from the ledger at the moment: nothing "
+                                     "was sent. Try again in a few minutes.")
+    note_task = auth.task_id if tried else (task_id or auth.task_id)
+    _task = {"task_id": task_id} if task_id and not tried else {}
+    now = datetime.now(timezone.utc)
+    also = [_collect.open_sql(now)] if after_refusal else []
     # Extract caller's JWT from the incoming request — forward to /teg/transfer
     caller_jwt = request.headers.get("Authorization", "").replace("Bearer ", "").strip()
     if not caller_jwt:
@@ -1339,10 +1457,11 @@ async def settle_payment(
     claim = await db.execute(
         update(A2APaymentAuthorization)
         .where(A2APaymentAuthorization.id == auth.id,
-               or_(A2APaymentAuthorization.status == A2APaymentStatus.CONSUMED.value,
+               or_(A2APaymentAuthorization.status.in_((A2APaymentStatus.CONSUMED.value, A2APaymentStatus.CLAIMED.value)),
                    and_(A2APaymentAuthorization.status == A2APaymentStatus.AUTHORIZED.value,
-                        text(live_sql("a2a_payment_authorizations", "caller_did")))))
-        .values(status=A2APaymentStatus.SETTLING.value, **_task)
+                        text(live_sql("a2a_payment_authorizations", "caller_did"))), *also))
+        .values(status=A2APaymentStatus.SETTLING.value, settling_at=now,
+                settled_by=_collect.settled_by_sql(_collect.BY_PAYER), **_task)
         .execution_options(synchronize_session=False)
     )
     await db.commit()
@@ -1352,13 +1471,7 @@ async def settle_payment(
             raise HTTPException(409, "This payment cannot be settled: what it was authorized under was revoked, or the payer "
                                      "cannot commit units. Nothing was paid.")
         if auth.status == A2APaymentStatus.SETTLED.value:
-            return SettleResponse(
-                token_id=auth.id, status="settled",
-                settlement_tx_id=auth.settlement_tx_id,
-                amount=str(auth.amount),
-                caller_did=auth.caller_did,
-                target_agent_did=auth.target_agent_did,
-            )
+            return "settled"
         raise HTTPException(409, f"Settlement already in progress (status: {auth.status})")
 
     asyncio.create_task(_process_settlement_async(
@@ -1366,7 +1479,7 @@ async def settle_payment(
         caller_jwt=settle_bearer,
         receiver_did=auth.target_agent_did,
         amount=auth.amount,
-        message=_settlement_message(auth.id, req.task_id),
+        message=_settlement_message(auth.id, note_task),
         contract_id=auth.contract_id,
         settlement_key=_settlement_key(auth.id, token_hash),   # the token's hash: the row was found by it
         **({"commitment": _xr.commitment(auth.id)} if _xr.crosses(auth) else {}),
@@ -1380,14 +1493,22 @@ async def settle_payment(
         A2A_PAYMENT_SETTLED_TOTAL.labels(
             result="attempted", registry=_a2a_registry_label()
         ).inc()
+    return "settling"
 
-    return SettleResponse(
-        token_id=auth.id, status="settling",
-        settlement_tx_id=None,
-        amount=str(auth.amount),
-        caller_did=auth.caller_did,
-        target_agent_did=auth.target_agent_did,
-    )
+
+async def _release_unused(db: AsyncSession, auth: A2APaymentAuthorization) -> None:
+    """A token nobody has taken up is released, and only while it still says so: a service that took it up meanwhile keeps its claim
+    to it (400). The caller commits."""
+    if _xr.crosses(auth):   # V0686 86-TX: with the room kept for it
+        await _xr.release(db, auth)
+        return
+    done = await db.execute(update(A2APaymentAuthorization)
+                            .where(A2APaymentAuthorization.id == auth.id,
+                                   A2APaymentAuthorization.status == A2APaymentStatus.AUTHORIZED.value)
+                            .values(status=A2APaymentStatus.RELEASED.value).execution_options(synchronize_session=False))
+    if done.rowcount != 1:
+        await db.refresh(auth)
+        raise HTTPException(400, f"Cannot release token in status: {auth.status}")
 
 
 @router.post("/release", summary="Release an unused payment token")
@@ -1410,10 +1531,7 @@ async def release_payment(
     if auth.status not in (A2APaymentStatus.AUTHORIZED.value,):
         raise HTTPException(400, f"Cannot release token in status: {auth.status}")
 
-    if _xr.crosses(auth):   # V0686 86-TX: with the room kept for it
-        await _xr.release(db, auth)
-    else:
-        auth.status = A2APaymentStatus.RELEASED.value
+    await _release_unused(db, auth)
     await db.commit()
     if _A2A_PROM_AVAILABLE:
         A2A_PAYMENT_RELEASED_TOTAL.labels(registry=_a2a_registry_label()).inc()
@@ -1464,10 +1582,7 @@ async def release_payment_by_id(
     if auth.status not in (A2APaymentStatus.AUTHORIZED.value,):
         raise HTTPException(400, f"Cannot release token in status: {auth.status}")
 
-    if _xr.crosses(auth):   # V0686 86-TX: with the room kept for it
-        await _xr.release(db, auth)
-    else:
-        auth.status = A2APaymentStatus.RELEASED.value
+    await _release_unused(db, auth)
     await db.commit()
     if _A2A_PROM_AVAILABLE:
         A2A_PAYMENT_RELEASED_TOTAL.labels(registry=_a2a_registry_label()).inc()
@@ -1768,7 +1883,8 @@ async def _buy_run(req: BuyRequest, request: Request, current_agent: Agent, db: 
         # connects only to an address it checked. It is deliberately not the shared settle client: that
         # one dials issuers and peers an operator set, which the guard is explicitly not for, and
         # widening it here would guard settlement as a side effect of hardening a buy.
-        async with guarded_client("service_buy", timeout=sp._CALL_TIMEOUT) as agent_client:
+        async with guarded_client("service_buy", timeout=sp._CALL_TIMEOUT,
+                                  max_bytes=sp.answer_max_bytes()) as agent_client:
             called = await sp.call_agent(agent_client, q.endpoint or "", payload, token, q.issuer)
     except sp.UnsafeEndpoint as e:
         called = {"ok": False, "http_status": 0, "body": None, "error": str(e)}
@@ -1788,6 +1904,12 @@ async def _buy_run(req: BuyRequest, request: Request, current_agent: Agent, db: 
                 rr = await client.post(
                     f"{_SELF_BASE}/api/v1/a2a-payment/release-by-id/{token_id}",
                     headers=_caller_headers(request, caller_jwt), timeout=20.0)
+                if rr.status_code == 400:
+                    # V0691 91-PC: a service's check takes the token before the service refuses the work, and a token taken up
+                    # is not released: the buyer says "it failed" instead (where it let the service collect, that is its no)
+                    rr = await client.post(
+                        f"{_SELF_BASE}/api/v1/a2a-payment/settle", json={"token": token, "success": False},
+                        headers=_caller_headers(request, caller_jwt), timeout=30.0)
                 if rr.status_code == 200:
                     resp.settlement_status = "released"
                     resp.error += " You were not charged."
@@ -1796,7 +1918,7 @@ async def _buy_run(req: BuyRequest, request: Request, current_agent: Agent, db: 
                     # decides to refuse the work (SYBIL, a DataPart-only ask). release-by-id then answers
                     # 400 "Cannot release token in status: consumed" and this leg reported "released"
                     # anyway, so the caller was told a reservation was handed back that was not. Say
-                    # what happened; the consumed-undelivered token expires on its own, no money moved.
+                    # what happened: it was neither released nor paid, and no money moved.
                     resp.settlement_status = "release_refused"
                     _note_buy_leg_failed("release_by_id", token_id,
                                          RuntimeError(f"HTTP {rr.status_code}: {str(rr.text)[:160]}"))
@@ -1873,12 +1995,14 @@ async def list_my_tokens(
     db: AsyncSession = Depends(get_db),
     status_filter: Optional[str] = Query(None, alias="status"),
     limit: int = Query(50, ge=1, le=200),   # §DOCSFIX CB-455: 0 read as "no tokens", a negative LIMIT failed in the database
+    offset: int = Query(0, ge=0, le=1_000_000_000, description="How many of the newest to skip"),     # V0691 91-WQ
 ):
-    """List payment tokens created by the calling agent."""
+    """List payment tokens created by the calling agent, newest first; `offset` reads on past the first `limit`."""
     q = (
         select(A2APaymentAuthorization)
         .where(A2APaymentAuthorization.caller_did == current_agent.did)
-        .order_by(A2APaymentAuthorization.created_at.desc())
+        .order_by(A2APaymentAuthorization.created_at.desc(), A2APaymentAuthorization.id.desc())    # the id: rows of one instant
+        .offset(offset)
         .limit(limit)
     )
     if status_filter:
@@ -1902,6 +2026,13 @@ async def list_my_tokens(
             expires_at=t.expires_at.isoformat(),
             settled_at=t.settled_at.isoformat() if t.settled_at else None,
             end_reason=t.end_reason,
+            delivered_at=t.delivered_at.isoformat() if t.delivered_at else None,
+            answer_digest=t.answer_digest,
+            delivered_task_id=t.delivered_task_id,
+            delivered_note=t.delivered_note,
+            collect_at=t.collect_at.isoformat() if t.collect_at else None,
+            refused_at=t.refused_at.isoformat() if t.refused_at else None,
+            settled_by=t.settled_by,
         )
         for t in tokens
     ]

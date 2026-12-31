@@ -313,6 +313,7 @@ import { useAgentStore } from '@/stores/agents'
 import { useTegStore } from '@/stores/teg'
 import { useStakingStore } from '@/stores/staking'
 import { useI18n } from '@/composables/useI18n'
+import { tellClaim } from '@/services/achievementClaim'
 import { useRegistryConfig, loadRegistryConfig } from '@/composables/useRegistryConfig'
 import { useBallotUnit } from '@/composables/useBallotUnit'
 // §DASHRESTORE — this view predates the §LOCALESWEEP (2026-08-31) by two weeks,
@@ -414,7 +415,7 @@ async function claimAchievements() {
   try {
     const res = await apiClient.post('/achievements/claim-pending', { agent_did: target.did })
     const d = res.data || {}
-    uiStore.showSuccess('Achievements claimed', `${d.claimed ?? 0} payout${(d.claimed ?? 0) === 1 ? '' : 's'} → ${target.name || target.did.slice(0, 18)}`)
+    tellClaim(d, target.name || target.did.slice(0, 18), uiStore, t)
     await fetchFleetData()   // refresh pending count + TEG summary
   } catch (e: any) {
     uiStore.showError('Claim failed', e?.response?.data?.detail || 'request failed')

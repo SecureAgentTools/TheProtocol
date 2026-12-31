@@ -48,6 +48,11 @@ async def write(db: AsyncSession, oid: str, seq: int, etype: str, actor: Optiona
             homes: Dict[str, str] = {b["bidder_did"].lower(): b["home_registry_url"] for b in bids if b["home_registry_url"]}
             if order["worker_did"] and order["worker_home_registry"]:
                 homes[order["worker_did"].lower()] = order["worker_home_registry"]
+            if etype == "answered":         # 91-BD: who asked need not have bid: the question names its registry
+                asked = (await db.execute(text("SELECT asker_did, home_registry_url FROM guild_order_questions WHERE order_id = :o "
+                                               "AND id = :i"), {"o": oid, "i": int(payload.get("question_id") or 0)})).mappings().first()
+                if asked and asked["home_registry_url"]:
+                    homes[asked["asker_did"].lower()] = asked["home_registry_url"]
             if not homes:
                 return
             standing = [b["bidder_did"] for b in bids if b["status"] != "withdrawn"]
@@ -95,7 +100,7 @@ async def named_in_room(db: AsyncSession, oid: str, seq: int, worker_did: str) -
 
 async def body_of(db: AsyncSession, row: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """The notice as it is sent, from the record. None when its order or event is gone."""
-    order = (await db.execute(text("SELECT id, title, bounty, currency, again_until, delivery_no FROM guild_work_orders WHERE id = :o"),
+    order = (await db.execute(text("SELECT id, title, bounty, currency, again_until, again_by, delivery_no, submitted_at FROM guild_work_orders WHERE id = :o"),
                               {"o": row["order_id"]})).mappings().first()
     event = (await db.execute(text("SELECT event_type, payload FROM guild_order_events WHERE order_id = :o AND seq = :q"),
                               {"o": row["order_id"], "q": row["seq"]})).first()
@@ -108,9 +113,18 @@ async def body_of(db: AsyncSession, row: Mapping[str, Any]) -> Optional[Dict[str
     if kind == "awarded":
         body.update({k: payload[k] for k in ("bid_id", "work_deadline") if payload.get(k) is not None})
     elif kind == "test_verdict":        # 90-HA: a home of an earlier release does not know the field and leaves it
-        still = hand_again.offer(order["again_until"], order["delivery_no"])
+        still = hand_again.offer(order["again_until"], order["delivery_no"], order["again_by"])
         if still:
             body["again_until"] = still["until"]
+    elif kind == "changes_asked":       # V0691 91-CH: the words travel as a rejection's words do; they stand on the round, not on the event
+        asked = (await db.execute(text(
+            "SELECT words, until FROM work_steps WHERE rail = 'guild_work_order' AND work = :o AND part = 0 AND kind = 'changes' "
+            "AND number = :n"), {"o": row["order_id"], "n": int(payload.get("round") or 0)})).first()
+        if asked is None:
+            return None
+        body.update({"feedback": asked[0], "again_until": hand_again._aware(asked[1]).isoformat()})
+    elif kind in ("more_time", "dates_moved"):
+        body["again_until"] = str(payload.get("until") or "")[:40] or None
     elif kind == "verified":
         if etype == "settled":
             body.update({"accepted": True, "status": "settled",
@@ -120,6 +134,10 @@ async def body_of(db: AsyncSession, row: Mapping[str, Any]) -> Optional[Dict[str
                          "feedback": str(payload.get("reason") or "")[:1000]})
     elif kind == "disputed":
         body["why"] = str(payload.get("reason") or "")[:40]
+    elif kind == "let_go":              # V0691 91-CH2: where the order stands again
+        body["why"] = "submitted" if order["submitted_at"] is not None else "awarded"
+    elif kind == "resolved" and payload.get("resolution") == "signed_split":
+        body["why"] = "signed_split"
     elif kind == "bid_declined" and etype == "bid_withdrawn":
         body["why"] = "treaty_ended"
     return body
@@ -166,7 +184,11 @@ async def resend_due(db: AsyncSession, limit: int = 20) -> int:
 
 # the notice's kind -> the table's row, and where the work then stands (guild_remote_work.state); a passed or failed test changes none
 _AT_HOME = {"awarded": ("O2", "awarded"), "test_verdict": ("O5f", None), "cancelled": ("O8", "cancelled"), "expired": ("O9", "expired"),
-            "disputed": ("O10", "disputed"), "resolved": ("O11", "resolved"), "held": ("O12", "held")}
+            "disputed": ("O10", "disputed"), "resolved": ("O11", "resolved"), "held": ("O12", "held"),
+            "changes_asked": ("O15", None), "more_time": ("O17", None),       # 91-CH: they change no state of the work
+            "answered": ("O22", None),                                        # 91-BD
+            "dates_moved": ("O23", None),                                     # 91-SC: a date is not a state
+            "proposed": ("O26", None), "proposal_declined": ("O27", None)}   # 91-CH2: nothing of the work moved
 
 
 def row_at_home(kind: str, accepted: Optional[bool], why: Optional[str]) -> Optional[tuple]:
@@ -175,6 +197,10 @@ def row_at_home(kind: str, accepted: Optional[bool], why: Optional[str]) -> Opti
         return None if accepted is None else ("O6", "settled") if accepted else ("O7", "disputed")
     if kind == "bid_declined":
         return ("O3w", "withdrawn") if why == "treaty_ended" else ("O3", "declined")
+    if kind == "let_go":
+        return ("O24", "submitted" if why == "submitted" else "awarded")
+    if kind == "resolved" and why == "signed_split":
+        return ("O28", "resolved")
     return _AT_HOME.get(kind)
 
 
@@ -201,13 +227,27 @@ async def bid_of(db: AsyncSession, order_id: str, agent_did: str, host: str) -> 
     return None
 
 
+async def question_of(db: AsyncSession, order_id: str, agent_did: str, host: str) -> Optional[Mapping[str, Any]]:
+    """This registry's record that its agent asked a question on this order AT THE CALLING REGISTRY (guild_remote_questions), or
+    None. As bid_of: the two registries are compared as peers, never as text."""
+    from .contract_xframe import resolve_peer_name
+    from .peer_identity import same_peer
+    rows = (await db.execute(text(
+        "SELECT host_key, host_registry, title FROM guild_remote_questions WHERE order_id = :o AND asker_did = :w"),
+        {"o": order_id, "w": agent_did})).mappings().all()
+    for row in rows:
+        if await same_peer(db, host, await resolve_peer_name(db, row["host_registry"])):
+            return row
+    return None
+
+
 class _Newer(Exception):
     """A newer step of this order was taken in while this one was being written."""
 
 
 async def at_home(db: AsyncSession, host: str, notice: Mapping[str, Any]) -> str:
     """A host's notice about our agent: its line and the state of the work, ONLY when our own record shows that the agent bid on
-    that order at that registry. Says what it did:
+    that order at that registry (91-BD: for an answer, that it asked there). Says what it did:
 
       "told"   our record, and the notice is newer than what is stored: the line is written and the state moved, in one commit
       "stale"  our record, and the number is not higher than the stored one (or the host sends none and one is stored), or the
@@ -221,11 +261,12 @@ async def at_home(db: AsyncSession, host: str, notice: Mapping[str, Any]) -> str
         return "none"
     code, state = step
     try:
-        row = await bid_of(db, order_id, did, host)
+        asked = str(notice.get("kind") or "") == "answered"        # 91-BD: it need not have bid: the question is our record
+        row = await (question_of if asked else bid_of)(db, order_id, did, host)
         if row is None:
             return "none"
         seq = None if notice.get("seq") is None else int(notice["seq"])
-        stored = row["state_seq"]
+        stored = None if asked else row["state_seq"]
         if stored is not None and (seq is None or seq <= stored):
             return "stale"
 
@@ -244,8 +285,9 @@ async def at_home(db: AsyncSession, host: str, notice: Mapping[str, Any]) -> str
         if not notice.get("named_in_room"):              # else its host's room line already names it
             currency = str(notice.get("currency") or "")
             facts = {"id": f"{order_id} on {host}", "title": row["title"] or notice.get("title"), "bounty": _amount(notice.get("bounty")),
-                     "currency": currency if re.fullmatch(r"[A-Z]{2,8}", currency) else None, "poster": "its poster", "why": notice.get("why"),
-                     "again_until": notice.get("again_until")}      # another registry's word: the line reads it as a time or not at all
+                     "currency": currency if re.fullmatch(r"[A-Z]{2,8}", currency) else None, "why": notice.get("why"),
+                     "poster": "The poster" if code == "O15" else "its poster",      # O15's sentence starts with it
+                     "until": notice.get("again_until"), "again_until": notice.get("again_until")}      # another registry's word: the line reads it as a time or not at all
             tag = hashlib.sha256(str(row["host_key"]).encode("utf-8")).hexdigest()[:6]     # two hosts may use one order id
             from . import guild_thread
             written = await guild_thread.post_notice(db, did, sn.sentence(code, facts),

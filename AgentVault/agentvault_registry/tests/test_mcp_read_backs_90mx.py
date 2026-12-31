@@ -37,7 +37,7 @@ def bug(row):
 # ── a federation peer registered and updated, in its owner's own list ──────────────────────────────────────────
 
 
-SENT = {"name": "MCP Earn Peer t1", "base_url": "https://mcp-earn-t1.theprotocol.test", "description": "first"}
+SENT = {"name": "MCP fixture partner t1", "base_url": "https://mcp-fixture-t1.theprotocol.test", "description": "first"}
 
 
 def registrations_run(lie=""):

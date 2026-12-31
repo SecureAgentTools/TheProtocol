@@ -133,6 +133,22 @@ def repeat_cause(p1: List[str], far: Any = _UNASKED) -> str:
     return either + ": a read far past the list returned other rows, so it cannot tell which"
 
 
+def came_on_top(big: List[str], p1: List[str], p2: List[str], n: int = PAGE) -> int:
+    """How many rows came on top of the list after the first read and were gone again by the last: the two pages are
+    the big page's own rows in its own order, pushed down by rows newer than the first read (those rows themselves on
+    top of page 1, or unseen above page 2). 0 when the pages are not that. The run's own agents make such rows
+    (TESTER_NIGHT_20261229.md): the reads are asked again, and a pattern that stays on every try is judged as before."""
+    seen = set(big)
+    k1 = 0
+    while k1 < len(p1) and p1[k1] not in seen:
+        k1 += 1
+    if p1[k1:] != big[:len(p1) - k1]:
+        return 0
+    # fewer than a whole page: a second page that repeats the first has its own judgment (repeat_cause)
+    k2 = next((k for k in range(n) if p2 == big[n - k:n - k + len(p2)]), None)
+    return 0 if k2 is None else max(k1, k2)
+
+
 def verdict(big: List[str], big_again: List[str], p1: List[str], p2: List[str], n: int = PAGE, far: Any = _UNASKED
             ) -> Tuple[Optional[bool], str, Dict[str, Any]]:
     """(healthy | None for NOT MEASURED, the sentence, counts) for one tool's four reads, as identity lists; `far` is
@@ -291,11 +307,13 @@ async def run_paged(rpc: Callable, parse: Callable, bag: Any, outcomes: Dict[str
 
     async def _settled_reads(tool: str, args: Dict[str, Any], jwt: str, n: int
                              ) -> Tuple[Optional[List[List[str]]], Any, int]:
-        """The four reads, again while the two big pages disagree (the list moved), up to MOVED_RETRIES times; returns the
-        last reads, the last code and how many times it asked again."""
+        """The four reads, again while the two big pages disagree (the list moved) or rows newer than the first read
+        pushed the pages down (came_on_top), up to MOVED_RETRIES times; returns the last reads, the last code and how
+        many times it asked again."""
         tries = 0
         reads, code = await _four_reads(tool, args, jwt, n)
-        while reads is not None and reads[0] != reads[3] and tries < MOVED_RETRIES:
+        while reads is not None and (reads[0] != reads[3] or came_on_top(reads[0], reads[1], reads[2], n)) \
+                and tries < MOVED_RETRIES:
             tries += 1
             await asyncio.sleep(MOVED_PAUSE_S)
             reads, code = await _four_reads(tool, args, jwt, n)
@@ -330,7 +348,7 @@ async def run_paged(rpc: Callable, parse: Callable, bag: Any, outcomes: Dict[str
         healthy, sentence, ev = await _judge(tool, args, jwt, reads, PAGE)
         if tries:
             ev["moved_retries"] = tries
-            if big != big_again:
+            if big != big_again or came_on_top(big, _p1, _p2, PAGE):
                 sentence = f"{sentence} (asked {1 + tries} times, {MOVED_PAUSE_S:g} s apart)"
         if healthy is None and big == big_again and MIN_SHORT_ROWS <= len(big) <= PAGE:
             # a short list: ask again with pages that fit it, so the history is judged rather than skipped

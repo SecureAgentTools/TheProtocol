@@ -226,10 +226,6 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
         tier="2",
         skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
     ),
-    "theprotocol_crossTegBalanceSync": McpContract(
-        tier="2",
-        skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
-    ),
     "theprotocol_customizeFlare": McpContract(
         tier="3",
         skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
@@ -334,18 +330,6 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
     ),
     "theprotocol_federationProposeRaise": McpContract(
         tier="3",
-        skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
-    ),
-    "theprotocol_federationSlashConfirmation": McpContract(
-        tier="3",
-        skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
-    ),
-    "theprotocol_federationSlashRequest": McpContract(
-        tier="3",
-        skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
-    ),
-    "theprotocol_federationSyncRequest": McpContract(
-        tier="2",
         skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
     ),
     "theprotocol_federationVetoProposal": McpContract(
@@ -595,15 +579,9 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
         tier="3",
         skip_reason="autogen-skip: required param 'peer_id' has no fixture mapping",
     ),
-    "theprotocol_getFederationPolicyCompliance": McpContract(
-        tier="1",
-    ),
     "theprotocol_getFederationRegistryHealthProfile": McpContract(
         tier="1",
         skip_reason="autogen-skip: required param 'peer_id_or_name' has no fixture mapping",
-    ),
-    "theprotocol_getFederationSyncStatusDev": McpContract(
-        tier="3",
     ),
     "theprotocol_getFeeCurrentRate": McpContract(
         tier="3",
@@ -1026,16 +1004,10 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
     "theprotocol_listDeveloperWebhooks": McpContract(
         tier="3",
     ),
-    "theprotocol_listFederationAgentCards": McpContract(
-        tier="1",
-    ),
     "theprotocol_listFederationPeers": McpContract(
         tier="3",
     ),
     "theprotocol_listFederationRegistries": McpContract(
-        tier="1",
-    ),
-    "theprotocol_listFederationRegistryCards": McpContract(
         tier="1",
     ),
     "theprotocol_listMyAttestationSchedules": McpContract(
@@ -1057,9 +1029,6 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
     "theprotocol_listOrganizationTeams": McpContract(
         tier="3",
         skip_reason="autogen-skip: required param 'org_id' has no fixture mapping",
-    ),
-    "theprotocol_listPublicOperatorApplications": McpContract(
-        tier="1",
     ),
     "theprotocol_listTegPolicies": McpContract(
         tier="3",
@@ -1188,10 +1157,6 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
         tier="3",
         skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
     ),
-    "theprotocol_resolveTegDispute": McpContract(
-        tier="3",
-        skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
-    ),
     "theprotocol_restoreBundle": McpContract(
         tier="3",
         skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
@@ -1273,10 +1238,6 @@ MCP_AUTOGEN_CONTRACTS: Dict[str, McpContract] = {
         skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
     ),
     "theprotocol_submitFundingRequest": McpContract(
-        tier="2",
-        skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
-    ),
-    "theprotocol_submitOnboardRegister": McpContract(
         tier="2",
         skip_reason="autogen-skip: destructive/state-changing \u2014 explicit contract needed",
     ),

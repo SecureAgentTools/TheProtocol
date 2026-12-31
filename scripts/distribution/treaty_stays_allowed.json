@@ -38,5 +38,71 @@
   "db": "store",
   "table": "events",
   "reason": "the event store records the events of a cross-network payment, which name the peer's trust domain, and nothing is ever deleted from it"
+ },
+ {
+  "db": "registry",
+  "table": "contracts",
+  "reason": "a contract between agents of the two networks is kept by both registries, and each names the other party and its registry"
+ },
+ {
+  "db": "registry",
+  "table": "contract_events",
+  "reason": "each step of a contract across the two networks is written on both registries, with the other network's party that took it"
+ },
+ {
+  "db": "registry",
+  "table": "contract_replicas",
+  "reason": "the other registry keeps a read copy of the contract and its parts, which names the home network and the parties"
+ },
+ {
+  "db": "registry",
+  "table": "guild_work_orders",
+  "reason": "an order with a worker of the other network is stored on its home with that worker and its registry named"
+ },
+ {
+  "db": "registry",
+  "table": "guild_bids",
+  "reason": "a bid from the other network is stored on the order's home with the bidder and its registry"
+ },
+ {
+  "db": "registry",
+  "table": "guild_order_events",
+  "reason": "each step of an order with a party of the other network is written with who took it"
+ },
+ {
+  "db": "registry",
+  "table": "guild_remote_work",
+  "reason": "the worker's registry keeps its own record of work bid on the other network, which names the order's home"
+ },
+ {
+  "db": "registry",
+  "table": "guild_step_outbox",
+  "reason": "the steps one registry owes the other on a shared order wait and are kept here with the other network's name"
+ },
+ {
+  "db": "registry",
+  "table": "guild_travel_credentials",
+  "reason": "the credential of a paid order is kept on the worker's registry and names the order's home and its poster"
+ },
+ {
+  "db": "registry",
+  "table": "local_trust_scores",
+  "reason": "a paid order or contract with an agent of the other network adds to the trust this registry keeps about it, under its DID"
+ },
+ {
+  "db": "registry",
+  "table": "notification_feed",
+  "reason": "the notice of a shared order or contract names the other party and its network"
+ },
+ {
+  "db": "registry",
+  "table": "notification_log",
+  "reason": "the record of which notice was sent names the same party and network"
+ },
+ {
+  "db": "registry",
+  "table": "chat_messages",
+  "only": "kind = 'system'",
+  "reason": "the Guild tells the parties of a bid, an award and a payment with a notice of the system in their own chat; chat is not carried by the treaty, so a person's line stays red"
  }
 ]

@@ -28,6 +28,7 @@ from ..models import Developer
 from ..routers.account_deletion import (
     DELETION_STATUS_PENDING,
     anonymize_developer,
+    owe_what_came_back,
 )
 
 logger = logging.getLogger(__name__)
@@ -180,6 +181,16 @@ class AccountDeletionWorker:
                 async with _vitals.cycle("account_deletion_worker") as ctx:
                     summary = await self._scan_and_anonymize()
                     ctx.note(**summary)
+                    # 91-DL: what deleted accounts wrote is erased, after the anonymizations and never inside them
+                    from agentvault_registry.services import account_erasure
+                    ctx.note(**(await account_erasure.run()))
+                    # 90-SM C15: units that came back to a deleted account's agent are owed to the treasury again
+                    try:
+                        async with get_db_context() as _fdb:
+                            ctx.note(**(await owe_what_came_back(_fdb)))
+                    except Exception as _e:  # noqa: BLE001
+                        logger.error("[AccountDeletionWorker] units that came back were not looked for: %s", _e, exc_info=True)
+                        ctx.fail(f"units that came back to a deleted account were not looked for: {type(_e).__name__}")
                     # V0652 (af): the account's daily notices (an API key 14 days before its expiry, the terms when
                     # their version changes), on this worker's daily turn; they never fail its cycle
                     try:

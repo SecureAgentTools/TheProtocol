@@ -350,6 +350,7 @@ def post(monkeypatch):
         return None
     monkeypatch.setenv("GUILD_ENABLED", "true")
     monkeypatch.setenv("GUILD_ACCEPTANCE_MODE", "on")
+    no_open_transfers(monkeypatch)      # 91-SI: no database behind the deposit's row
     monkeypatch.setattr(guild.guild_escrow, "escrow_deposit", _deposit)
     monkeypatch.setattr(acc, "agree", _agree)
     monkeypatch.setattr(jurisdiction, "check_jurisdiction", _nothing)
@@ -410,6 +411,7 @@ async def test_control_a_post_without_a_test_escrows_first_exactly_as_before(pos
 # ── an organization's order names its test through the organization's door ──────────────────────────────────────────
 
 from tests.test_org_commission import AGENT, ORG, _Db, _agent, door  # noqa: E402,F401  (the agent door's harness)
+from tests._doubles import no_open_transfers
 
 
 async def test_the_agent_door_hands_a_named_test_to_the_post_and_nothing_when_none(door, monkeypatch):

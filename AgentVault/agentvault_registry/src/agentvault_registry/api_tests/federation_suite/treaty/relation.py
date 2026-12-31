@@ -8,6 +8,7 @@ its partner root and state) and `partner_opt_ins[]` (the opt-in this network gav
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 ONE_NETWORK, TWO_NETWORKS, UNKNOWN = "one_network", "two_networks", "unknown"
 
@@ -104,3 +105,27 @@ def offered(card_a: Optional[Dict[str, Any]], card_b: Optional[Dict[str, Any]], 
     if state != "active":
         return False, f"not offered: {tw}"
     return True, tw
+
+
+def operator_of(card_a: Optional[Dict[str, Any]], card_b: Optional[Dict[str, Any]], test_roots: List[str]) -> Tuple[bool, str]:
+    """Is B a test network's own operator of A (90-SL, the operator's evening)? Both cards name one root, a test root of this console (so never
+    production); B runs in A's trust domain under a name of its own; A's public address is that trust domain (the network's own registry, an
+    operator lives under an address of its own). (yes, what was read)."""
+    rel, why = relation(card_a, card_b)
+    if rel != ONE_NETWORK:
+        return False, f"not one network: {why}"
+    root = root_of(card_a)
+    if root not in {_norm(r) for r in test_roots if _norm(r)}:
+        return False, f"the root {root} is not a test root of this console (MCP_TESTER_TEST_GENESIS)"
+    td_a, td_b = trust_domain_of(card_a), trust_domain_of(card_b)
+    ident_a = (card_a or {}).get("identity") if isinstance((card_a or {}).get("identity"), dict) else {}
+    ident_b = (card_b or {}).get("identity") if isinstance((card_b or {}).get("identity"), dict) else {}
+    name_a, name_b = str(ident_a.get("registry_name") or ""), str(ident_b.get("registry_name") or "")
+    if not td_a or td_a != td_b:
+        return False, f"the second registry runs in {td_b or 'no trust domain'}, not in the first's {td_a or 'none'}: it is not its operator"
+    if not name_b or name_a == name_b:
+        return False, "the two cards name one registry"
+    host_a = (urlparse(str(ident_a.get("public_url") or "")).hostname or "").lower()
+    if host_a != td_a:
+        return False, f"the first registry's address {host_a or 'none'} is not its trust domain {td_a}: it is not the network's own registry"
+    return True, f"{name_b} runs in {td_a}, the trust domain of {name_a}, under the test root {root}"

@@ -62,7 +62,7 @@ def test_the_lists_an_operator_takes_today():
     assert {lc["name"] for lc in mcp_lifecycles.LIFECYCLES} - {lc["name"] for lc in lcs} == {
         "misc_safe", "self_revocation_safe"}
     run, not_run = F.operator_lifecycles(lcs)
-    assert set(not_run) == {"earned_guild_cross_registry", "reputation_eigentrust_setup"}
+    assert set(not_run) == {"earned_guild_cross_registry", "reputation_eigentrust_setup", "earn_open_order_across"}
     names = {lc["name"] for lc in run}
     assert {"earned_contracts", "earned_system_transfer", "earned_by_design", "earned_public_reads",
             "earned_auth_chain", "trust_score_newest_epoch", "webhook_full_crud", "organization_full_crud",
@@ -318,7 +318,8 @@ def test_every_earned_lifecycle_that_reaches_the_database_or_a_peer_declares_it(
                                                          earned_ad_compared_reads, earned_ad_compared_market, earned_ad_compared_held, earned_ad_compared_doors,
                                                          earned_ad_compared_mine, earned_ad_compared_acts,
                                                          earned_ad_compared_limits, earned_ad_v0690_tools,
-                                                         earned_ad_v0690_mw)
+                                                         earned_ad_v0690_mw, earned_ad_permission_who, earned_ad_open_order,
+                                                         earned_ad_work_rounds, earned_ad_chat_plans, earned_ad_ways_91cp)
     mods = (earned_agent_public, earned_ad_agents, earned_ad_developers, earned_ad_devtools, earned_ad_federation,
             earned_ad_platform, earned_ad_ephemeral, earned_ad_chat_approvals, earned_ad_chat_tools, earned_ad_retired,
             earned_ad_support_played, earned_refusal_slice1, earned_refusal_slice2, earned_template_library, earned_ad_rooms_audit,
@@ -329,7 +330,7 @@ def test_every_earned_lifecycle_that_reaches_the_database_or_a_peer_declares_it(
                                                          earned_ad_compared_reads, earned_ad_compared_market, earned_ad_compared_held, earned_ad_compared_doors,
                                                          earned_ad_compared_mine, earned_ad_compared_acts,
                                                          earned_ad_compared_limits, earned_ad_v0690_tools,
-            earned_ad_v0690_mw)
+            earned_ad_v0690_mw, earned_ad_permission_who, earned_ad_open_order, earned_ad_work_rounds, earned_ad_chat_plans, earned_ad_ways_91cp)
     # every lifecycle an operator run may take lives in one of these modules
     assert sum(len(m.LIFECYCLES) for m in mods) == len(earned_agent_public.LIFECYCLES) + len(earned_admin_dev.LIFECYCLES)
     for m in mods:
@@ -859,8 +860,11 @@ def _disputes_run(monkeypatch, flow_values, agents=None, dispute_row=_DISPUTE_RO
         def __init__(self, *a, **k):
             pass
 
+        async def developer(self, role, verify=True):          # 91-MT: no second developer here (its own test file)
+            return {"why": "not in this test"}
+
         async def agent(self, dev, label=""):
-            return dict(agents[label])
+            return {"why": dev["why"]} if dev.get("why") else dict(agents[label])
 
         async def close(self):
             return None
@@ -879,8 +883,6 @@ def _disputes_run(monkeypatch, flow_values, agents=None, dispute_row=_DISPUTE_RO
             return True, _answer({"dispute_log_id": _TEG_LOG, "status": "logged"}), "200"
         if tool == "theprotocol_getTegDisputeDetail":
             return True, _answer({"dispute_log_id": args.get("dispute_log_id")}), "200"
-        if tool == "theprotocol_resolveTegDispute":
-            return False, _answer({"detail": "Not authorized"}), "403"
         return False, _answer({"detail": "not in this test"}), "400"
 
     monkeypatch.setattr(ef, "Throwaways", _Throwaways)

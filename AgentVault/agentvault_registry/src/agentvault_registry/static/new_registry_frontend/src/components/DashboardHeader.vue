@@ -13,6 +13,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useRegistryInfoStore } from '@/stores/registryInfo'
 import AgentSwitcher from '@/components/common/AgentSwitcher.vue'
 import NotificationBell from '@/components/common/NotificationBell.vue'
+import WaitingButton from '@/components/waiting/WaitingButton.vue'
 import Icon from '@/components/Icon.vue'
 import UserAvatar from '@/components/common/UserAvatar.vue'
 import LedMatrixTicker from '@/components/header/LedMatrixTicker.vue'
@@ -164,6 +165,7 @@ function goToSettings() {
 
         <!-- Authenticated controls -->
         <template v-if="isAuthenticated">
+          <WaitingButton />
           <NotificationBell />
           <AgentSwitcher />
 
@@ -456,7 +458,10 @@ function goToSettings() {
   /* On small phones drop the brand text — the hamburger + ticker + bell + avatar
      are the priorities. Keeping the brand pushes everything off-screen. */
   .dh-brand { display: none; }
-  .dh-controls { gap: 4px; }
+  .dh-controls { gap: 4px; flex-shrink: 1; min-width: 0; }
+  /* after the agent's name the currency's code gives way (a long one on a small phone): no button does */
+  .dh-frame-chip { flex-shrink: 1; min-width: 0; }
+  .dh-frame-chip-code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dh-anon-btn { padding: 6px 10px; font-size: 0.62rem; }
   .dh-inner { gap: 6px; padding: 0 8px; }
   /* Language picker on phones: just the icon, no code label */

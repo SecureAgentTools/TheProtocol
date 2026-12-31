@@ -70,8 +70,15 @@
             <div class="tp-hint">This becomes the first evidence entry on the dispute.</div>
           </div>
 
-          <!-- Amount Disputed (optional) -->
-          <div class="tp-field">
+          <!-- 91-PD: a payment the other side does not pay; a ruling can then order exactly it -->
+          <div v-if="form.payment_token_id !== null" class="tp-field">
+            <label class="tp-label" for="fd-payment">{{ t('collect.dispute.payment', 'Payment this is about (its id)') }}</label>
+            <input id="fd-payment" v-model.trim="form.payment_token_id" class="tp-input" maxlength="36" data-testid="fd-payment" />
+            <div class="tp-hint">{{ t('collect.dispute.paymentHint', 'With it, the ruling can order the payment.') }}</div>
+          </div>
+
+          <!-- Amount Disputed (optional); a dispute that names a payment takes none -->
+          <div v-if="!form.payment_token_id" class="tp-field">
             <label class="tp-label" for="fd-amount">Amount Disputed ({{ localCurrency }}) <span class="fd-optional">— optional</span></label>
             <input
               id="fd-amount"
@@ -123,6 +130,7 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from '@/composables/useI18n'
 import { appLocale } from '@/services/appLocale'
 import Icon from '@/components/Icon.vue'
 import { ref, computed, watch } from 'vue'
@@ -132,9 +140,10 @@ import './tp-disputes-modals.css'
 import { useCurrency } from '@/composables/useCurrency'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 
-const props = defineProps<{ modelValue: boolean; against?: string }>()
+const props = defineProps<{ modelValue: boolean; against?: string; payment?: string }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void; (e: 'filed'): void }>()
 
+const { t } = useI18n()
 const authStore = useAuthStore()
 const disputesStore = useDisputesStore()
 const { localCurrency } = useCurrency()
@@ -144,7 +153,8 @@ const form = ref({
   defendant_did: '',
   category: '',
   description: '',
-  amount_disputed: undefined as number | undefined
+  amount_disputed: undefined as number | undefined,
+  payment_token_id: null as string | null,     // null: the field is not shown (nobody came from a payment)
 })
 const errors = ref({ defendant_did: '', category: '', description: '' })
 
@@ -178,7 +188,8 @@ const canSubmit = computed(() =>
 // Reset on open; the other side stays when the page was reached with one (V0690 90-RM)
 watch(() => props.modelValue, (v) => {
   if (v) {
-    form.value = { defendant_did: props.against || '', category: '', description: '', amount_disputed: undefined }
+    form.value = { defendant_did: props.against || '', category: props.payment ? 'payment_dispute' : '', description: '',
+      amount_disputed: undefined, payment_token_id: props.payment || null }
     errors.value = { defendant_did: '', category: '', description: '' }
   }
 }, { immediate: true })
@@ -212,7 +223,8 @@ async function submit() {
       defendant_did: form.value.defendant_did.trim(),
       category: form.value.category,
       description: form.value.description.trim(),
-      ...(form.value.amount_disputed ? { amount_disputed: form.value.amount_disputed } : {})
+      ...(form.value.payment_token_id ? { payment_token_id: form.value.payment_token_id }
+        : form.value.amount_disputed ? { amount_disputed: form.value.amount_disputed } : {})
     })
     emit('filed')
     close()

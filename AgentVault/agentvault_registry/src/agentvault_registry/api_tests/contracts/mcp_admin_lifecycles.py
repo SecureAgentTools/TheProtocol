@@ -46,7 +46,7 @@ ParseResult = Callable[[dict], dict]
 #   • provisions / tears down REAL cloud-ops & frames (provisionCloudOperator / teardownCloudOperator; the
 #     Frame-A-era provisioner tests that also did are RETIRED, §NIGHTLYPROV 2026-09-27)
 #   • resets the sandbox DB or restarts operators (resetApiTestSandbox /
-#     restartCloudOperatorService / cloudOperatorSelfRestart)
+#     restartCloudOperatorService)
 #   • disables EVERY canary path — setCanaryMaintenance({enable:False}) with no
 #     scope defaults scope="all" → is_active=False fleet-wide ([[feedback_set_canary_maintenance_state_leak]])
 # mcp_contracts.py already skip-lists these for STANDALONE probes; this is the
@@ -60,7 +60,7 @@ _LIFECYCLE_NEVER_INVOKE = frozenset({
     "theprotocol_testApiFederation", "theprotocol_eagerBootstrapApiTest",
     "theprotocol_provisionCloudOperator", "theprotocol_teardownCloudOperator",
     "theprotocol_resetApiTestSandbox", "theprotocol_restartCloudOperatorService",
-    "theprotocol_cloudOperatorSelfRestart", "theprotocol_setCanaryMaintenance",
+    "theprotocol_setCanaryMaintenance",
     # §MCPTEST-MCP4 2026-08-08 — the simulation MUTATORS are denied so the
     # capability gate `ADMIN_SIMULATION_ENABLED` can be turned on for the
     # sandbox WITHOUT the sweep ever starting a real simulation. The sim is a
@@ -416,7 +416,6 @@ async def lifecycle_admin_id_lookups(rpc: RpcCall, parse: ParseResult,
         ("theprotocol_getFederationCompliancePeerByOperator",{"operator_id": "phase6-no-such-op"}),
         ("theprotocol_getCloudOperatorHealth",         {"application_id": "phase6-no-such-app"}),
         ("theprotocol_getCloudOperatorLogs",           {"application_id": "phase6-no-such-app"}),
-        ("theprotocol_getCloudOperatorSelfLogs",       {}),
         ("theprotocol_getBroadcastTemplateDetail",     {"template_id": "phase6-no-such-template"}),
         ("theprotocol_getAgentCardDriftDetail",        {"did": fake_did}),
         ("theprotocol_getAgentCardDriftList",          {}),
@@ -440,37 +439,8 @@ async def lifecycle_admin_id_lookups(rpc: RpcCall, parse: ParseResult,
                           dev_jwt, outcomes, expect_status="any")
 
 
-# §MCPTEST30 (V0641): the admin tools on routes that take only a federation peer's identity (require_peer_registry_identity:
-# 401 to the admin's developer token; the request survey's PEER_ROUTE, V0547). lifecycle_admin_destructive_safe probed
-# each under its own name and the contracts pinned the refusal (override_coverage_fan), so each passed on a refusal
-# alone: "refusal only" on both sandbox operators in V0639's read (2026-10-25), as on the frames. Said by design on
-# their own rows now, the 401 a refusal row, as earned_agent_public does for the public and developer peer-only tools.
-_PEER_ONLY_OPEN = ("whether the tool stays on the MCP surface is an open decision, "
-                   "FINDINGS_2026-10-02_PEER_ONLY_MCP_TOOLS")
-ADMIN_PEER_ONLY_TOOLS: Tuple[Tuple[str, str], ...] = (
-    ("theprotocol_blockFederationAgent",
-     "a federation peer asks this registry to block one of the peer's agents: the route takes only a federation "
-     f"peer's identity (mTLS, the internal secret or a licence), which no MCP caller carries, by design ({_PEER_ONLY_OPEN})"
-     ". Its refusal is a refusal row"),
-    ("theprotocol_unblockFederationAgent",
-     "a federation peer asks this registry to lift such a block: the route takes only a federation peer's identity, "
-     f"which no MCP caller carries, by design ({_PEER_ONLY_OPEN}). Its refusal is a refusal row"),
-    ("theprotocol_ironhandRegisterAgentProxy",
-     "a peer operator asks this frame to register one of its agents' SPIRE entries: the route takes only a federation "
-     f"peer's identity, which no MCP caller carries, by design ({_PEER_ONLY_OPEN}). Its refusal is a refusal row"),
-    ("theprotocol_ironhandDeleteAgentProxy",
-     "a peer operator asks this frame to delete one of its agents' SPIRE entries: the route takes only a federation "
-     f"peer's identity, which no MCP caller carries, by design ({_PEER_ONLY_OPEN}). Its refusal is a refusal row"),
-)
-
-
-def _peer_only_args(tool: str, fake_did: str) -> Dict[str, Any]:
-    """What a peer-only admin tool's refusal row sends: the arguments the tool requires, naming nothing."""
-    if tool == "theprotocol_blockFederationAgent":
-        return {"agent_did": fake_did, "reason": "phase-6 sweep"}
-    if tool == "theprotocol_ironhandRegisterAgentProxy":
-        return {"agent_did": fake_did, "spire_data": {"parent_fingerprint": "phase6"}}
-    return {"agent_did": fake_did}
+# 90-TL (V0691): the four admin tools on routes that take only a federation peer's identity, said by design here
+# since V0641, left the list with their rows (mcp/tools_left.py)
 
 
 _SNAPSHOT = "theprotocol_triggerProjectionSnapshot"
@@ -520,6 +490,7 @@ async def lifecycle_admin_destructive_safe(rpc: RpcCall, parse: ParseResult,
                                                   "reason": "phase-6 sweep probe"}),  # an integer id that names nothing (V0561)
         ("theprotocol_acknowledgeAgentFlag", {"agent_did": fake_did, "flag_id": "00000000-0000-4000-8000-000000000000"}),
         ("theprotocol_adminDownloadOperatorBundle", {"application_id": "phase6-no-such-app"}),
+        ("theprotocol_adminLookAtPeerIdentity", {"peer_id": "999999"}),   # an integer id that names nothing (V0550, rule 3)
         # §MCPTEST30 (V0550): round 15 read these as refusals of the PROBE (rule 3): the route parses an integer or a UUID,
         # so a malformed id measured its own validation and never the tool. A well-formed id that names nothing reaches the
         # route's lookup and its own refusal (each route read: it looks the id up before it writes, dials or revokes).
@@ -538,7 +509,6 @@ async def lifecycle_admin_destructive_safe(rpc: RpcCall, parse: ParseResult,
         ("theprotocol_bulkRefreshAgentCards", {"agent_dids": [bag.sentinel_did]}),
         ("theprotocol_bulkReinstateAgents", {"agent_dids": [fake_did]}),
         ("theprotocol_bulkSuspendAgents", {"agent_dids": [fake_did], "reason": "phase-6 sweep"}),
-        ("theprotocol_cloudOperatorSelfRestart", {}),
         ("theprotocol_completeAdmission", {"admission_id": "00000000-0000-4000-8000-000000000000"}),  # a UUID that names nothing (V0550, rule 3)
         ("theprotocol_composeBroadcast", {"title": SWEEP_BROADCAST_TITLE, "body": "phase6 admin-bridge sweep test", "broadcast_type": "info",
                                           "target_developer_id": own_dev}),
@@ -555,8 +525,6 @@ async def lifecycle_admin_destructive_safe(rpc: RpcCall, parse: ParseResult,
                                                     "reason": "phase-6 sweep"}),
         ("theprotocol_eagerBootstrapApiTest", {}),
         ("theprotocol_enableWebhookAdmin", {"webhook_id": "phase6-no-such-webhook"}),
-        ("theprotocol_federationCliAudit", {"action": "phase6-probe", "cli_version": "0", "actor_host": "phase6",
-                                           "actor_user": "phase6"}),
         ("theprotocol_federationDriftScan", {}),
         ("theprotocol_federationPolicyUpdateRequest", {"peer_did": "did:theprotocol:phase6-no-such",
                                                       "proposed_policy_json": {"phase6": True}}),
@@ -698,13 +666,6 @@ async def lifecycle_admin_destructive_safe(rpc: RpcCall, parse: ParseResult,
         if tool == "theprotocol_composeBroadcast" and _ok:
             composed = composed_id(_inner)
             await broadcast_read_back(bag, composed, dev_jwt, outcomes)
-    for tool, why in ADMIN_PEER_ONLY_TOOLS:
-        if _measured_for_real(outcomes, tool):
-            continue
-        _ef.unmeasured(outcomes, tool, "admin", why)
-        await _ef.refusal_step(rpc, parse, tool, "admin", _peer_only_args(tool, fake_did), dev_jwt, outcomes,
-                               "a caller without a federation peer's identity", codes=(401,),
-                               text="federation authentication required")
     await _projection_snapshot_step(rpc, parse, dev_jwt, outcomes)
     # §MCPTEST30 (V0559): the sweep takes back the broadcast it composed. Every run left one "phase6 sweep" broadcast
     # active, and the newest scrolled across every console's header on the target for good. The cleanup adds no row:

@@ -302,6 +302,9 @@ async def coordinated_agent_suspend(
         agent.suspended_at = datetime.now(timezone.utc)     # V0683 83-PH: the state answer's `since`
     agent.status = "suspended"
     agent.enforcement_status = "suspended"
+    # V0691 91-GL (DESIGN_91GL section 14, point 1): a stop, by whoever: the agent's tests count again from now (services/limit_tests).
+    # Only on the agent's own row: a payment holds the policy row and waits for this one, so a stop never asks for the policy row
+    agent.last_stopped_at = datetime.now(timezone.utc)
     result.registry = True
     # §ENFPROP (2026-09-05): the flip must reach every peer's MIRROR; only the CARD travels, so touch it
     # on the caller's transaction (the route commits) — measured: a suspension never reached a mirror.

@@ -150,7 +150,7 @@ def test_the_doors_answer_404_for_what_is_not_the_callers(monkeypatch):
     fork = R.ForkRequest()
     for call in (lambda: R.restore_bundle("bnd-1", R.RestoreRequest(), idempotency_key="k1", current_developer=who, db=FakeDB()),
                  lambda: R.fork_bundle("bnd-1", fork, current_developer=who, db=FakeDB()),
-                 lambda: R.fork_bundle_as_agent("bnd-1", fork, agent=agent, db=FakeDB())):
+                 lambda: R.fork_bundle_as_agent("0b7e7c1e-1111-4222-8333-944444444444", fork, agent=agent, db=FakeDB())):
         with pytest.raises(HTTPException) as e:
             asyncio.run(call())
         assert (e.value.status_code, e.value.detail) == (404, "Bundle not found")
@@ -185,7 +185,7 @@ def test_the_forge_template_reads_what_a_fork_answers(monkeypatch):
     monkeypatch.setattr(R, "_fork_create_child", child)
     monkeypatch.setattr(R, "_emit_bundle", lambda *a, **k: None)
     agent = type("A", (), {"creator_developer_id": OWNER, "did": "did:a:o"})()
-    answer = asyncio.run(R.fork_bundle_as_agent("bnd-1", R.ForkRequest(), agent=agent, db=FakeDB()))
+    answer = asyncio.run(R.fork_bundle_as_agent("0b7e7c1e-1111-4222-8333-944444444444", R.ForkRequest(), agent=agent, db=FakeDB()))
     template = (Path(R.__file__).parents[1] / "agent_templates" / "self-improving-coder" / "src" / "main.py.j2").read_text()
     method = template.split("def fork_bundle(", 1)[1].split("\n    # ", 1)[0]
     (key,) = re.findall(r'\.json\(\) or \{\}\)\.get\("(\w+)"\)', method)

@@ -3,7 +3,7 @@
  * that was replaced keeps its credentials, so there is no secret of it, and the dialog says where a new one comes from.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ restore: vi.fn() }))
 vi.mock('@/stores/bundles', () => ({ useBundlesStore: () => ({ restoreFromUpload: h.restore }) }))
@@ -21,7 +21,6 @@ async function restored(...produced_agents: any[]) {
   return w
 }
 
-enableAutoUnmount(afterEach)
 beforeEach(() => { h.restore.mockReset() })
 
 describe('a bundle that was restored', () => {

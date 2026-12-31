@@ -8,7 +8,7 @@
  * the agent sent is shown as text (its JSON as received), never read through a reactive view.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { computed, ref } from 'vue'
 import { setLocale } from '@/i18n'
 
@@ -57,7 +57,6 @@ vi.mock('@/composables/useDeviceSigner', () => ({
 import DecisionQueue from './DecisionQueue.vue'
 
 // each test's card goes when the test ends, so no card of an earlier test re-renders (or fails) in a later one
-enableAutoUnmount(afterEach)
 
 async function card(was: Record<string, unknown>, now: Record<string, unknown>, digests: [string, string]) {
   h.pending.mockResolvedValue({ challenges: [ask(now, digests[1])] })

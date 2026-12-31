@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import fx from './__fixtures__/physicalProfile.json'
 
 /**
@@ -31,7 +31,6 @@ const get = apiClient.get as any
 const ok = (data: unknown) => Promise.resolve({ data })
 const fail = (status: number) => Promise.reject(Object.assign(new Error(`answered ${status}`), { response: { status } }))
 
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   _resetExtensionReads()

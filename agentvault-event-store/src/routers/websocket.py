@@ -3,7 +3,8 @@ WebSocket Router - Handles WebSocket connections and subscriptions
 
 Phase 10 #5 (2026-04-27): added optional shared-secret authentication on the
 handshake. When EVENTSTORE_WS_AUTH_REQUIRED=true, the connection MUST present
-?token=<INTERNAL_API_KEY> on the URL.
+it: in the X-Internal-Key header, or for one more release as ?token= in the
+address (V0691 90-KY).
 
 Phase 12.1 (2026-04-28): the token can now alternatively be a JWT-SVID minted
 by the reactor's local SPIRE workload. ES detects shape (3 dot-separated
@@ -26,6 +27,12 @@ import time
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/ws", tags=["websocket"])
+
+
+def presented_token(websocket: WebSocket, in_address: Optional[str]) -> Optional[str]:
+    """What the caller proves itself with: the X-Internal-Key header, the name the other routes take it under (V0691 90-KY), else
+    the address's ?token= for one more release. A JWT-SVID comes the same way."""
+    return websocket.headers.get("x-internal-key") or in_address
 
 
 def _ws_auth_required() -> bool:
@@ -229,14 +236,16 @@ def backlog_statement(channel: str):
 @router.websocket("/events")
 async def websocket_endpoint(
     websocket: WebSocket,
-    token: Optional[str] = Query(None, description="Shared-secret auth token (required when EVENTSTORE_WS_AUTH_REQUIRED=true)")
+    token: Optional[str] = Query(None, description="The key or JWT-SVID, the old way: send the X-Internal-Key header instead")
 ):
     """
     WebSocket endpoint for real-time event notifications.
 
     Auth (Phase 10 #5):
-      - When EVENTSTORE_WS_AUTH_REQUIRED=true, the handshake requires
-        `?token=<INTERNAL_API_KEY>` on the URL. Mismatch → 1008 Policy Violation.
+      - The key (or a JWT-SVID) comes in the X-Internal-Key header; `?token=` in the address counts as before for one more
+        release. The header wins when both are there.
+      - When EVENTSTORE_WS_AUTH_REQUIRED=true, the handshake requires one of them. Mismatch → 1008 Policy Violation.
+      - The first message says whether the store knows the caller: `"credentialed": true|false`.
       - When EVENTSTORE_WS_AUTH_REQUIRED is unset/false, all connections are
         accepted (backwards-compatible default).
       - §SECBATCH wave 2: a connection that presented no valid credential (this store's key, or a JWT-SVID the store
@@ -260,6 +269,7 @@ async def websocket_endpoint(
         "channel": "agent:did:cos:123"
     }
     """
+    token = presented_token(websocket, token)
     if _ws_auth_required():
         if not token:
             logger.warning("[WS] Rejected — token missing (auth_required=true)")
@@ -302,6 +312,7 @@ async def websocket_endpoint(
         await websocket.send_json({
             "type": "connected",
             "message": "Connected to Event Store WebSocket",
+            "credentialed": credentialed,
             "available_channels": [
                 "agent:{did} - Events for specific agent",
                 "events:all - All events",

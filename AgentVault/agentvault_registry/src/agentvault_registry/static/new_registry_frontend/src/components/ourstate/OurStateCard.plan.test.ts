@@ -28,3 +28,32 @@ describe("a plan's card", () => {
     expect(w.find('[data-testid="osc-plan"]').exists()).toBe(false)
   })
 })
+
+// 91-IN: the card has the same buttons as the panel, only while the room's list says the plan waits, and only for whoever decides.
+describe("a stopped plan's card", () => {
+  const halted = { ordered: true, halted: { at: '2026-11-28T04:00:00Z', step: 1 }, ended_by_asker_at: null, resumes: 0, restore_until: null, steps_read: true,
+    steps: [{ step: 1, label: 'switch to 18', kind: 'step', production: true, artifact_sha256: SHA, state: 'failed' },
+            { step: 2, label: 'put 30 back', kind: 'restore', production: true, artifact_sha256: SHA, state: 'waiting',
+              amendments: [{ id: 'ama_1', step: 2, status: 'pending', old: { label: 'put 30 back', artifact_sha256: SHA }, new: { label: 'put 31 back', artifact_sha256: SHA }, reason: null, expires_at: null }] }] }
+  const show = (planWaits: boolean, planDecider: boolean) =>
+    mount(OurStateCard, { props: { card, livePlan: halted, liveApproval: 'approved', planWaits, planDecider }, global: { stubs: { Icon: true } } })
+
+  it('hands up go on, accept and refuse with the plan they are for', async () => {
+    const w = show(true, true)
+    await w.find('[data-testid="aps-go-on"]').trigger('click')
+    await w.find('[data-testid="aps-accept-2"]').trigger('click')
+    await w.find('[data-testid="aps-refuse-2"]').trigger('click')
+    expect(w.text()).not.toContain("approvals panel")          // it is decided right here
+    expect(w.emitted('plan-go-on')).toEqual([['apr_1']])
+    expect(w.emitted('plan-change')).toEqual([['apr_1', 'ama_1', 'approve'], ['apr_1', 'ama_1', 'deny']])
+  })
+  it('shows the state and no button to who does not decide, and no button once the plan waits for nobody', () => {
+    for (const [waits, decider] of [[true, false], [false, true]] as const) {
+      const w = show(waits, decider)
+      expect(w.find('[data-testid="aps-change-2"]').exists()).toBe(true)
+      expect(w.findAll('button').filter((b) => b.attributes('data-testid')?.startsWith('aps-'))).toHaveLength(0)
+      expect(w.find('[data-testid="aps-who"]').exists()).toBe(waits)
+      expect(w.text()).toContain("approvals panel")
+    }
+  })
+})

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import fx from '@/components/quantum/__fixtures__/quantumWorkload.json'
 
 /**
@@ -25,7 +25,6 @@ const served = () => fetchMock.mockImplementation(() => Promise.resolve({ ok: tr
 const stubs = { Icon: true, OurStateIdentity: { template: '<div class="ident" />' } }
 const quantumCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes('/api/v1/quantum/'))
 
-enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   _resetQuantumReads()

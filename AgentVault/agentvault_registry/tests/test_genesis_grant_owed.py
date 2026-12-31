@@ -146,7 +146,7 @@ def test_one_cycle_pays_a_due_row_with_the_creations_own_key(monkeypatch):
 def test_the_worker_runs_with_the_registry_and_the_migration_is_next():
     from agentvault_registry import main
     src = inspect.getsource(main)
-    assert "await get_genesis_grant_retry().start()" in src and "await get_genesis_grant_retry().stop()" in src
+    assert "await get_genesis_grant_retry().start()" in src and "lambda: get_genesis_grant_retry().stop()" in src
     mig = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0188_genesis_grant_owed.py"
     text = mig.read_text()
     assert 'revision = "0188_genesis_grant_owed"' in text and 'down_revision = "0187_template_unit_prose"' in text

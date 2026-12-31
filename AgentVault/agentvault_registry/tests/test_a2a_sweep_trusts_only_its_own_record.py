@@ -39,6 +39,7 @@ from sqlalchemy.pool import StaticPool
 from agentvault_registry import security
 from agentvault_registry.database import get_db
 from agentvault_registry.routers import teg_integration as ti
+from agentvault_registry.services import regulated_transfers
 from agentvault_registry.services.idempotency import cache
 from tests import test_a2a_settle_sweep_asks_first as sw
 from tests.test_idempotency_per_caller import FakeRedis
@@ -104,6 +105,10 @@ def conn(monkeypatch):
     c.close()
 
 
+_MARKS = "a-strong-test-secret-0123456789abcdef"     # long enough to mark a settlement with
+_CANNOT = "short"                                  # a registry that cannot mark: it takes the key from anybody, as before 91-PC
+
+
 @pytest.fixture
 def transfers(monkeypatch):
     """The two transfer routes as the payer calls them: the real routes and their kept attempts; the work after the
@@ -126,6 +131,7 @@ def transfers(monkeypatch):
     monkeypatch.setattr(ti, "_cross_registry_transfer_run", _xreg)
     monkeypatch.setattr(ti, "_teg_transfer_run", _local)
     monkeypatch.setenv("AGENT_RBAC_MODE", "off")
+    monkeypatch.setenv("API_KEY_SECRET", _MARKS)      # V0691 91-PC: this registry can mark its settlements
 
     app = FastAPI()
     app.include_router(ti.router, prefix="/api/v1")
@@ -138,8 +144,15 @@ def transfers(monkeypatch):
     app.dependency_overrides[security.verify_agent_token] = lambda: {}
     client = TestClient(app, raise_server_exceptions=False)
 
-    def send(path, body, key):
-        r = client.post(path, json=body, headers={"Idempotency-Key": key})
+    def send(path, body, key, *, marked=False, refused=None):
+        if marked:      # the exact bytes and headers a settlement sends, so the transfer is taken as one
+            raw, headers = regulated_transfers.settlement_request(body, key)
+            r = client.post(path, content=raw, headers=headers)
+        else:
+            r = client.post(path, json=body, headers={"Idempotency-Key": key})
+        if refused is not None:
+            assert r.status_code == refused, (r.status_code, r.text[:300])
+            return r.json()
         assert r.status_code == 200, (r.status_code, r.text[:300])
         return r.json()
     send.ran = ran
@@ -156,25 +169,39 @@ def _amount(conn, tid):
 
 # ── the payer's own transfer under the settlement key ──────────────────────────────────────────────────────────────
 
-def test_the_payers_own_cross_registry_transfer_under_the_key_settles_nothing(conn, redis, transfers):
+def test_the_payers_own_cross_registry_transfer_under_the_key_settles_nothing(conn, redis, transfers, monkeypatch):
+    monkeypatch.setenv("API_KEY_SECRET", _CANNOT)
     sw._token(conn, "tok-1")
     transfers("/api/v1/teg/cross-registry-transfer", {"receiver_did": FRIEND, "amount": "0.01"}, sw._key("tok-1"))
+    monkeypatch.setenv("API_KEY_SECRET", _MARKS)     # the sweep runs where settlements are marked, over a record from before
     _sweep(conn)
     assert sw._row(conn, "tok-1") == ("failed", None)
 
 
-def test_the_payers_own_local_transfer_under_the_key_settles_nothing(conn, redis, transfers):
+def test_the_payers_own_local_transfer_under_the_key_settles_nothing(conn, redis, transfers, monkeypatch):
+    monkeypatch.setenv("API_KEY_SECRET", _CANNOT)
     sw.LOCAL.add(PAYEE)
     sw._token(conn, "tok-1")
     transfers("/api/v1/teg/transfer", {"receiver_agent_id": FRIEND, "amount": "0.01"}, sw._key("tok-1"))
+    monkeypatch.setenv("API_KEY_SECRET", _MARKS)     # the sweep runs where settlements are marked, over a record from before
     _sweep(conn)
     assert sw._row(conn, "tok-1") == ("failed", None)
 
 
-def test_the_payers_own_transfer_to_the_payee_of_another_amount_settles_nothing(conn, redis, transfers):
+def test_the_payers_own_transfer_to_the_payee_of_another_amount_settles_nothing(conn, redis, transfers, monkeypatch):
+    monkeypatch.setenv("API_KEY_SECRET", _CANNOT)
     sw._token(conn, "tok-1")
     transfers("/api/v1/teg/cross-registry-transfer", {"receiver_did": PAYEE, "amount": "0.000001",
                                                       "message": _message("tok-1")}, sw._key("tok-1"))
+    monkeypatch.setenv("API_KEY_SECRET", _MARKS)     # the sweep runs where settlements are marked, over a record from before
+    _sweep(conn)
+    assert sw._row(conn, "tok-1") == ("failed", None)
+
+
+def test_an_ordinary_transfer_under_the_settlements_key_is_refused_where_they_are_marked(conn, redis, transfers):
+    sw._token(conn, "tok-1")
+    said = transfers("/api/v1/teg/cross-registry-transfer", {"receiver_did": FRIEND, "amount": "0.01"}, sw._key("tok-1"), refused=422)
+    assert "belongs to the settlement" in said["detail"] and transfers.ran == []
     _sweep(conn)
     assert sw._row(conn, "tok-1") == ("failed", None)
 
@@ -232,7 +259,7 @@ def test_control_the_settlements_own_transfer_settles_its_token(conn, redis, tra
     url, body = _what_the_settlement_sends(monkeypatch, conn, "tok-1")
     path = "/api/v1/teg/transfer" if local else "/api/v1/teg/cross-registry-transfer"
     assert url.endswith(path), url
-    answer = transfers(path, body, sw._key("tok-1"))
+    answer = transfers(path, body, sw._key("tok-1"), marked=True)
     _sweep(conn)
     assert sw._row(conn, "tok-1") == ("settled", answer.get("transfer_id") or answer.get("transaction_id"))
 
@@ -243,7 +270,7 @@ def test_control_a_settlement_through_smart_send_settles_its_token(conn, redis, 
     url, body = _what_the_settlement_sends(monkeypatch, conn, "tok-1", smart=True)
     assert url.endswith("/api/v1/teg/send"), url
     inner = {"receiver_did": body["receiver_did"], "amount": body["amount"], "message": body["message"]}
-    answer = transfers("/api/v1/teg/cross-registry-transfer?backend=2pc", inner, sw._key("tok-1"))
+    answer = transfers("/api/v1/teg/cross-registry-transfer?backend=2pc", inner, sw._key("tok-1"), marked=True)
     _sweep(conn)
     assert sw._row(conn, "tok-1") == ("settled", answer["transfer_id"])
 

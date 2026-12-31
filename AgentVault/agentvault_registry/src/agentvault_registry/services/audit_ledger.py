@@ -180,35 +180,58 @@ async def owned_agents(db: Any, developer_id: Any) -> List[Tuple[str, Any]]:
             if (o is None or str(o) in owned) and treasury_of.get(d, set()) <= owned]
 
 
-async def scope_parties(db: Any, grant: Any, issuer: Any) -> List[str]:
-    """The accounts a grant's ledger reads concern: the agents a developer owns now (owned_agents); an organization's agents and its treasury
-    account."""
-    from sqlalchemy import select
-    from agentvault_registry import models
+class Scope:
+    """What a grant's ledger reads concern in one window: the accounts to ask the ledger for, and whether an account is the grant's
+    at a moment. A developer's agents and an organization's treasury account are it at every moment; an agent of an organization
+    for its own time there (V0691 91-AO, services/org_times)."""
+
+    def __init__(self, always: Iterable[str], spans: Optional[Dict[str, list]] = None) -> None:
+        self.always = set(always)
+        self.spans = spans or {}
+        self.accounts = sorted(self.always | set(self.spans))
+
+    def covers(self, account: str, at: Optional[dt.datetime]) -> bool:
+        from agentvault_registry.services import org_times
+        return account in self.always or (account in self.spans and org_times.holds(self.spans[account], at))
+
+    def touches(self, evt: Dict[str, Any]) -> bool:
+        """Whether one of the event's parties was the grant's when it happened."""
+        from agentvault_registry.services import org_times
+        at = org_times.aware(evt.get("timestamp"))
+        return any(self.covers(p, at) for p in _parties_of(evt))
+
+
+async def scope_of(db: Any, grant: Any, issuer: Any, start: Optional[str] = None, end: Optional[str] = None) -> Scope:
+    """The scope of a grant's reads between two moments (None: open that way): the agents a developer owns now (owned_agents); an
+    organization's treasury account, and each agent that belonged to it in that window."""
     if grant.scope_kind == "developer":
-        dids = {d for (d, _c) in await owned_agents(db, issuer.id)}
-    elif grant.scope_kind == "organization":
-        rows = (await db.execute(select(models.Agent.did).where(models.Agent.organization_id == grant.scope_ref))).all()
-        dids = {d for (d,) in rows if d}
+        return Scope(d for (d, _c) in await owned_agents(db, issuer.id))
+    if grant.scope_kind == "organization":
+        from agentvault_registry.services import org_times
         from agentvault_registry.services.org_treasury import resolve_org_treasury_did
         treasury = await resolve_org_treasury_did(db, grant.scope_ref)
-        if treasury:
-            dids.add(treasury)
-    else:
-        dids = set()
-    return sorted(dids)
+        return Scope([treasury] if treasury else [], await org_times.agents_of_organization(db, grant.scope_ref, start, end))
+    return Scope([])
+
+
+async def scope_parties(db: Any, grant: Any, issuer: Any, start: Optional[str] = None, end: Optional[str] = None) -> List[str]:
+    """The accounts a grant's ledger reads concern in that window (scope_of)."""
+    return (await scope_of(db, grant, issuer, start, end)).accounts
 
 
 class Names:
     """One answer's names for the parties: the scope's own accounts and the frame's system accounts as they are, every other party
-    "outside party N", the same N for the same party within the answer, numbered in the order the answer first shows it."""
+    "outside party N", the same N for the same party within the answer, numbered in the order the answer first shows it. An account
+    is the scope's own at the moment of the event that is being named (`at`)."""
 
-    def __init__(self, scope: Iterable[str]) -> None:
-        self.scope = set(scope)
+    def __init__(self, scope: Any) -> None:
+        """`scope`: a Scope, or the accounts that are the scope's at every moment."""
+        self.scope = scope if isinstance(scope, Scope) else Scope(scope)
+        self.at: Optional[dt.datetime] = None
         self.outside: Dict[str, str] = {}
 
     def __call__(self, v: Any) -> Any:
-        if not isinstance(v, str) or not v or v in self.scope or v in SYSTEM_ACCOUNTS:
+        if not isinstance(v, str) or not v or v in SYSTEM_ACCOUNTS or self.scope.covers(v, self.at):
             return v
         if v not in self.outside:
             self.outside[v] = f"{OUTSIDE} {len(self.outside) + 1}"
@@ -225,6 +248,8 @@ def _scalar(v: Any) -> Any:
 
 def project(evt: Dict[str, Any], names: Names) -> Dict[str, Any]:
     """One ledger event as a grant's answer carries it: id, type, time, its parties named, and the closed list of money fields."""
+    from agentvault_registry.services import org_times
+    names.at = org_times.aware(evt.get("timestamp"))
     data = evt.get("data") if isinstance(evt.get("data"), dict) else {}
     kept: Dict[str, Any] = {}
     for k in KEPT_KEYS:
@@ -258,16 +283,16 @@ async def _search(params: Dict[str, Any], echo: Dict[str, str]) -> List[Dict[str
     return [e for e in (body.get("events") or []) if isinstance(e, dict)]
 
 
-async def _events(scope: List[str], start: str, end: str, *, types: Optional[List[str]] = None, txid: Optional[str] = None,
-                  order: str = "desc", want: int) -> Tuple[List[Dict[str, Any]], bool]:
+async def _events(scope: Scope, accounts: List[str], start: str, end: str, *, types: Optional[List[str]] = None,
+                  txid: Optional[str] = None, order: str = "desc", want: int) -> Tuple[List[Dict[str, Any]], bool]:
     """The scope's events in the window, newest (or oldest) first, each once, at most `want` of them; and whether more exist. The store is
-    asked per group of accounts, page by page, and the groups' answers merged; every event is checked again here against the scope,
-    whatever the store's filter answered."""
-    scope_set = set(scope)
+    asked per group of `accounts`, page by page, and the groups' answers merged; every event is checked again here against the
+    scope at the moment of the event, whatever the store's filter answered."""
+    asked = set(accounts)
     found: Dict[str, Dict[str, Any]] = {}
     more = False
-    for i in range(0, len(scope), PARTIES_PER_READ):
-        parties = ",".join(scope[i:i + PARTIES_PER_READ])
+    for i in range(0, len(accounts), PARTIES_PER_READ):
+        parties = ",".join(accounts[i:i + PARTIES_PER_READ])
         params: Dict[str, Any] = {"start": start, "end": end, "parties": parties, "order": order}
         echo = {"parties": parties}
         if types:
@@ -278,7 +303,7 @@ async def _events(scope: List[str], start: str, end: str, *, types: Optional[Lis
         while True:
             page = await _search({**params, "limit": PAGE, "offset": offset}, echo)
             for evt in page:
-                if not _parties_of(evt) & scope_set:
+                if not (_parties_of(evt) & asked and scope.touches(evt)):
                     continue
                 found.setdefault(str(evt.get("id", "")), evt)
                 got += 1
@@ -303,19 +328,19 @@ def _expanded(names: Iterable[str]) -> List[str]:
 
 async def search(db: Any, grant: Any, issuer: Any, question: Dict[str, Any]) -> Dict[str, Any]:
     """ledger_search: the scope's ledger events in a window (at most 31 days), filtered by type, transaction or one of the scope's accounts."""
-    covered = await scope_parties(db, grant, issuer)
-    scope = covered
+    covered = await scope_of(db, grant, issuer, question["start"], question["end"])
+    accounts = covered.accounts
     if question.get("party"):
-        if question["party"] not in covered:
+        if question["party"] not in accounts:
             raise _refusal(422, "party_outside_grant", "party names an account this grant does not cover")
-        scope = [question["party"]]
+        accounts = [question["party"]]
     window = {"start": question["start"], "end": question["end"]}
-    if not scope:
+    if not accounts:
         return {"question": question, "window": window, "events": [], "count": 0, "truncated": False}
     types = _expanded(question["event_type"]) if question.get("event_type") else None
     offset, limit = int(question["offset"]), int(question["limit"])
-    rows, more = await _events(scope, question["start"], question["end"], types=types, txid=question.get("transaction_id"),
-                               order=question["order"], want=offset + limit)
+    rows, more = await _events(covered, accounts, question["start"], question["end"], types=types,
+                               txid=question.get("transaction_id"), order=question["order"], want=offset + limit)
     names = Names(covered)
     page = [project(e, names) for e in rows[offset:offset + limit]]
     return {"question": question, "window": window, "events": page, "count": len(page), "truncated": more}
@@ -330,12 +355,12 @@ async def trace(db: Any, grant: Any, issuer: Any, question: Dict[str, Any]) -> D
         raise _refusal(503, "ledger_unreachable", "the ledger did not answer; nothing was served", {"Retry-After": "30"})
     legs = [e for e in ((body.get("events") if isinstance(body, dict) else None) or [])
             if isinstance(e, dict) and isinstance(e.get("data"), dict) and str(e["data"].get("transaction_id", "")) == txid]
-    scope = set(await scope_parties(db, grant, issuer))
-    if not any(_parties_of(e) & scope for e in legs):
+    scope = await scope_of(db, grant, issuer)
+    if not any(scope.touches(e) for e in legs):
         from .audit_grants import NOT_FOUND
         raise _refusal(404, "not_found", NOT_FOUND)     # the same answer as an id that does not exist
     names = Names(scope)
-    out = [{**project(e, names), "in_scope": bool(_parties_of(e) & scope)} for e in legs]
+    out = [{**project(e, names), "in_scope": scope.touches(e)} for e in legs]
     return {"question": question, "transaction_id": txid, "events": out, "count": len(out), "truncated": len(legs) >= TRACE_LIMIT}
 
 
@@ -373,9 +398,10 @@ def _detectors() -> Tuple[List[Tuple[str, str, str, Callable[[Dict[str, Any]], b
 async def findings(db: Any, grant: Any, issuer: Any, question: Dict[str, Any]) -> Dict[str, Any]:
     """ledger_findings: the frame scan's five detectors over the scope's own events in a window of at most 7 days: a count and up to five
     event ids each."""
-    scope = await scope_parties(db, grant, issuer)
+    scope = await scope_of(db, grant, issuer, question["start"], question["end"])
     detectors, types = _detectors()
-    rows, more = (await _events(scope, question["start"], question["end"], types=types, want=FINDINGS_CAP)) if scope else ([], False)
+    rows, more = ((await _events(scope, scope.accounts, question["start"], question["end"], types=types, want=FINDINGS_CAP))
+                  if scope.accounts else ([], False))
     out = []
     for key, severity, title, hit in detectors:
         ids = [str(e.get("id", "")) for e in rows if hit(e)]

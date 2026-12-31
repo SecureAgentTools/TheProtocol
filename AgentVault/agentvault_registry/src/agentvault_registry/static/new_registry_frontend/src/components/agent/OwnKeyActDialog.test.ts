@@ -4,7 +4,7 @@
  * is sent again with the proof. Every refusal is said in the dialog, and the password is kept no longer than the act is under way.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ post: vi.fn() }))
 vi.mock('@/services/api/client', () => ({ apiClient: { post: h.post } }))
@@ -50,7 +50,6 @@ async function confirm(w: any, password = 'my-password') {
 }
 const sent = () => h.post.mock.calls.map(([url, body]: any[]) => [url.split('/').slice(-2).join('/'), body])
 
-enableAutoUnmount(afterEach)
 beforeEach(() => { h.post.mockReset() })
 afterEach(async () => { await setLocale('en') })
 

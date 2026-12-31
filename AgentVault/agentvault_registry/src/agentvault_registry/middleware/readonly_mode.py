@@ -121,6 +121,11 @@ def _exempt_tasks() -> frozenset:
     return _EXEMPT_TASKS_DEFAULT | {t.strip() for t in extra.split(",") if t.strip()}
 
 
+def frozen() -> bool:
+    """Whether the freeze is on, for what counts it as time off (services/asleep)."""
+    return _ENABLED
+
+
 def task_frozen(task_name: str) -> bool:
     """True when READONLY_MODE is engaged and this task is not an exempt observer."""
     if not _ENABLED:

@@ -121,9 +121,8 @@ The frame template ships with the canary off (`CANARY_ENABLED`, `CANARY_RUNNER_E
 | Backend | Endpoint | Required to pass |
 |---|---|---|
 | `intra` | `POST /api/v1/teg/transfer` | `TokensTransferred` seen |
-| `2pc` | `POST /api/v1/teg/cross-registry-transfer?backend=2pc` | `TokensTransferred` or a `CrossFrameTransferSettled` seen |
-| `async` | `POST /api/v1/teg/cross-registry-transfer?backend=async` | `CrossFrameTransferInitiated` and a `CrossFrameTransferSettled` seen |
-| `smartsend` | `POST /api/v1/teg/send` (the registry picks the route) | as for `async` |
+| `2pc` (a path stored as `async` is sent the same way) | `POST /api/v1/teg/cross-registry-transfer?backend=2pc` | `TokensTransferred` or a `CrossFrameTransferSettled` seen |
+| `smartsend` | `POST /api/v1/teg/send` (the registry picks the route) | as for `2pc` |
 
 A path marked as a conversion (its notes start with `fx`) passes on the runner's own record that the conversion settled, read from the synchronous answer, because the conversion's event stays on the sending frame's store. A `CrossFrameTransferRefunded`, or a refused conversion, marks the test failed at once. `TransactionFeeCollected` is stamped when seen, as a latency signal, and never required.
 

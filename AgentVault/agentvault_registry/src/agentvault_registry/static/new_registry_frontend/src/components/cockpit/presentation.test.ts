@@ -118,7 +118,7 @@ describe('presentation hash', () => {
 
   // A change to any of these lists is a change to what a human is shown: move RENDER_VERSION with it and pin the new
   // pair here, so two screens that showed different lines are never read as one showing something else.
-  it('moves its render version with the set of lines (V0683 83-DZ: the hand line is /3)', () => {
+  it('moves its render version with the set of lines (91-CA: an act’s facts and a plan’s steps are /5)', () => {
     const keys = (f: Record<string, any>) => buildPresentation(f, t).map(l => l.key)
     const money = { verb: 'contracts.engage', amount: '1', currency: 'ECU', counterparty_did: 'did:theprotocol:cp',
                     counterparty_home_registry: 'eu.example', action_ref: 'ref-1', agent_did: 'did:theprotocol:a',
@@ -126,11 +126,16 @@ describe('presentation hash', () => {
     const chat = { action: 'chat.approval', decision: 'approve', titles: ['a'], artifact_sha256: ['ab'], production_impact: true }
     const vote = { kind: 'governance.vote', proposal_id: 1, proposal_title: 'p', choice: 'for', season_id: 1,
                    total_points: 3, weight: '2', registry: 'eu.example' }
-    expect({ version: RENDER_VERSION, money: keys(money), chat: keys(chat), vote: keys(vote) }).toEqual({
-      version: 'cockpit-decision/3',
+    const does = { does: ['one', 'two'], where: ['eu'], version: { from: 'V1', to: 'V2' }, way_back: 'None', starts: '2027-01-04T05:05:00Z' }
+    const stated = { ...chat, acts: [{ approval_id: 'a', title: 'a', production: true, act_facts: does }],
+                     plan_steps: [{ approval_id: 'b', step: 1, label: 'one', sha256_tail: 'ab', kind: 'restore', production: true }] }
+    expect({ version: RENDER_VERSION, money: keys(money), chat: keys(chat), vote: keys(vote), stated: keys(stated) }).toEqual({
+      version: 'cockpit-decision/5',
       money: ['verb', 'amount', 'counterparty', 'counterparty_home', 'action_ref', 'agent', 'hand', 'mandate'],
-      chat: ['verb', 'decision', 'requests', 'artifacts', 'production'],
+      chat: ['verb', 'decision', 'requests', 'artifacts', 'production', 'acts_none'],
       vote: ['proposal', 'choice', 'season', 'points', 'weight', 'registry'],
+      stated: ['verb', 'decision', 'requests', 'artifacts', 'production', 'act1_does1', 'act1_does2', 'act1_where', 'act1_version',
+               'act1_way_back', 'act1_starts', 'act1_only', 'step1_label', 'step1_restore', 'step1_production', 'step1_sha', 'step1_none'],
     })
   })
 
@@ -140,8 +145,8 @@ describe('presentation hash', () => {
     const start = src.indexOf('export function buildPresentation')
     const end = src.indexOf('\nexport ', start + 1)
     const body = src.slice(start, end === -1 ? undefined : end)
-    const keys = [...body.matchAll(/t\('(cockpit\.[A-Za-z.]+)',\s*'([^']*)'\)/g)].map(m => [m[1], m[2]] as const)
-    expect(keys.length).toBe(25)
+    const keys = [...body.matchAll(/t\('((?:cockpit|ourstate)\.[A-Za-z.]+)',\s*'([^']*)'\)/g)].map(m => [m[1], m[2]] as const)
+    expect(keys.length).toBe(46)
     // every t( call of the renderer is read: one written another way would otherwise drop out of the pin unseen
     expect(keys.length).toBe((body.match(/\bt\(/g) ?? []).length)
     const at = (o: any, path: string) => path.split('.').reduce((v, k) => (v == null ? v : v[k]), o)
@@ -154,7 +159,7 @@ describe('presentation hash', () => {
     // a changed word, in any bundle, needs a new RENDER_VERSION with this pin: within one version, a phone on the old
     // bundle and a desk on the new one would otherwise hash the same facts differently
     expect({ version: RENDER_VERSION, words: digest }).toEqual({
-      version: 'cockpit-decision/3', words: 'd92b5e93abf26584f404e50ebbaf1bb5f83495368ee265a3149fce23a3c81cd7' })
+      version: 'cockpit-decision/5', words: 'f38c8bbbd9cb7b51265cc95db1b1de17091db450fce5e2feb9edfb332c258908' })
   })
 })
 
@@ -199,5 +204,24 @@ describe('membership decisions', () => {
     const before = buildPresentation(V2, t)
     const after = buildPresentation({ ...V2, registry: 'Sandbox Alpha', weight: '9', choice: 'for' }, t)
     expect(after).toEqual(before)
+  })
+})
+
+/** 91-IN: a chat decision is signed by its own word; a plan that goes on or changes must never read as a refusal. */
+describe('a decision on a request or a plan in a room', () => {
+  const facts = (decision: string, more: Record<string, unknown> = {}) => ({ action: 'chat.approval', decision, titles: ['the bracket'], ...more })
+  const word = (decision: string) => buildPresentation(facts(decision), t).find(l => l.key === 'decision')!.value
+
+  it('each decision word the registry asks a confirmation for has its own words, and an unknown one stands as it is', () => {
+    expect(['approve', 'deny', 'choose', 'resume', 'amend:ama_1'].map(word)).toEqual(
+      ['Approve', 'Deny', 'Choose an option', 'Go on after a failed step', 'Accept a change of one step'])
+    expect(word('something_new')).toBe('something_new')
+  })
+
+  it('a change shows the step, the act it opens now and the act it would open, each with the end of its hash', () => {
+    const lines = buildPresentation(facts('amend:ama_1', { amendment: { amendment_id: 'ama_1', step: 2,
+      old: { label: 'act two', sha256_tail: '000000000002' }, new: { label: 'act two, fixed', sha256_tail: '000000000abc' } } }), t)
+    expect(lines.filter(l => l.key.startsWith('change_')).map(l => [l.key, l.value])).toEqual([
+      ['change_step', '2'], ['change_now', 'act two (…000000000002)'], ['change_new', 'act two, fixed (…000000000abc)']])
   })
 })

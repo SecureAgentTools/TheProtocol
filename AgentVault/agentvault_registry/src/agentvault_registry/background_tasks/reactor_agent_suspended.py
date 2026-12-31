@@ -35,6 +35,7 @@ from .reactor_base import EventStoreReactor
 from .reactor_helpers import (
     block_agent_on_remote_frames,
     block_agent_on_teg,
+    copied_word_counts,
     dispatch_webhook_for_agents,
 )
 
@@ -60,6 +61,11 @@ class AgentSuspendedReactor(EventStoreReactor):
             or event_data.get("agent_did")
             or "?"
         )
+        # V0691 90-SM: a peer's copy counts for the sender's own agents alone, and is not passed on: the agent's network
+        # tells its partners itself
+        copied_from = event_data.get("_foreign_frame_id")
+        if copied_from and not await copied_word_counts(target_did, copied_from, source_label=self.name):
+            return
         # V0687 87-EV: the event names the audit log's row of what was typed. The agent's owner is sent what they were sent
         # before; this registry's administrators read the reason too; another frame is told the act, never the words.
         data, _own = await act_words.told(event_data, act="agent.suspended", about=target_did, actor_as="actor_email")
@@ -101,7 +107,7 @@ class AgentSuspendedReactor(EventStoreReactor):
         # this fanout is redundant-but-safe (TEG endpoint is idempotent).
         # Env-gated so the legacy single-frame behavior is opt-in for now.
         if (
-            target_did and target_did != "?"
+            not copied_from and target_did and target_did != "?"
             and os.getenv("REACTOR_CROSSFRAME_BLOCKLIST_ENABLED", "true").lower() == "true"
         ):
             summary = await block_agent_on_remote_frames(

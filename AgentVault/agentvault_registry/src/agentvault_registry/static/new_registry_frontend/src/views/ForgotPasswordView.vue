@@ -5,6 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 import { apiClient } from '@/services/api/client'
 import { authApi } from '@/services/api/auth'
 import { useI18n } from '@/composables/useI18n'
+import { showRecoveryKeys } from '@/composables/useRecoveryKeysHandover'
 import AuthShell from '@/components/auth/AuthShell.vue'
 
 const { t, tp } = useI18n()
@@ -125,7 +126,7 @@ async function handlePasswordSubmit() {
   error.value = null
 
   try {
-    await apiClient.post('/auth/set-new-password', {
+    const { data } = await apiClient.post('/auth/set-new-password', {
       new_password: newPassword.value
     }, {
       headers: {
@@ -133,10 +134,13 @@ async function handlePasswordSubmit() {
       }
     })
 
-    step.value = 'success'
     // A new password ends every session the old one opened, this console's included: end it here so "sign in" is a
-    // sign-in, not a bounce through a refused token.
+    // sign-in, not a bounce through a refused token. The box with the new recovery keys is up first; "done" comes when
+    // the person says they saved them.
+    const saved = showRecoveryKeys(data?.recovery_keys, email.value.trim())
     if (authStore.token) await authStore.endLocalSession('the password changed')
+    await saved
+    step.value = 'success'
   } catch (err: any) {
     const detail = err.response?.data?.detail
     if (typeof detail === 'string') {

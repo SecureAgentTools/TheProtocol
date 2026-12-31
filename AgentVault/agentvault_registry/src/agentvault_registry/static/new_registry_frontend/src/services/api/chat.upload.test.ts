@@ -66,3 +66,61 @@ describe('the JSON calls are unchanged', () => {
     expect('Content-Type' in seen[0].init.headers).toBe(false)
   })
 })
+
+/** V0691 91-CO (C6): with a watch the upload goes by XMLHttpRequest, so it can say how far it is and be stopped. */
+class Xhr {
+  static last: Xhr
+  method = ''; url = ''; headers: Record<string, string> = {}; body: unknown = null; status = 0; responseText = ''
+  upload: { onprogress: ((e: any) => void) | null } = { onprogress: null }
+  onload: (() => void) | null = null
+  onerror: (() => void) | null = null
+  ontimeout: (() => void) | null = null
+  onabort: (() => void) | null = null
+  constructor() { Xhr.last = this }
+  open(method: string, url: string) { this.method = method; this.url = url }
+  setRequestHeader(k: string, v: string) { this.headers[k] = v }
+  getResponseHeader() { return null }
+  send(body: unknown) { this.body = body }
+  abort() { this.onabort?.() }
+  answer(status: number, data: unknown) { this.status = status; this.responseText = JSON.stringify(data); this.onload?.() }
+}
+
+describe('chatApi.uploadAttachment with a watch', () => {
+  const file = () => new File(['# Plan'], 'plan.md', { type: 'text/markdown' })
+  function watched() {
+    vi.stubGlobal('XMLHttpRequest', Xhr)
+    const shares: number[] = []
+    const stop = new AbortController()
+    const up = chatApi.uploadAttachment('tok', 'conv-1', file(), undefined, { onProgress: (s) => shares.push(s), signal: stop.signal })
+    return { up, shares, stop }
+  }
+
+  it('posts the same multipart, says how far it is, and answers the registry\'s body', async () => {
+    const { up, shares } = watched()
+    expect([Xhr.last.method, Xhr.last.url]).toEqual(['POST', '/api/v1/chat/conversations/conv-1/attachments'])
+    expect(Xhr.last.headers).toEqual({ Authorization: 'Bearer tok' })
+    expect((Xhr.last.body as FormData).get('file')).toBeInstanceOf(File)
+    Xhr.last.upload.onprogress!({ lengthComputable: true, loaded: 25, total: 100 })
+    Xhr.last.upload.onprogress!({ lengthComputable: false, loaded: 99, total: 0 })
+    Xhr.last.answer(201, { attachment_id: 'att_1' })
+    expect(await up).toEqual({ attachment_id: 'att_1' })
+    expect(shares).toEqual([0.25])
+  })
+
+  it('refuses as the other calls do; a lost connection has no status', async () => {
+    const a = watched()
+    Xhr.last.answer(413, { detail: 'files are limited to 5 MB' })
+    await expect(a.up).rejects.toMatchObject({ status: 413, detail: 'files are limited to 5 MB' })
+    const b = watched()
+    Xhr.last.onerror!()
+    const lost = await b.up.catch((e: any) => e)
+    expect(lost.status).toBeUndefined()
+    expect(lost.stopped).toBeUndefined()
+  })
+
+  it('is stopped, and says so', async () => {
+    const { up, stop } = watched()
+    stop.abort()
+    await expect(up).rejects.toMatchObject({ stopped: true })
+  })
+})

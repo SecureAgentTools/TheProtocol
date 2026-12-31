@@ -216,3 +216,44 @@ def test_no_credential_value_reaches_the_page_or_the_verdicts(tmp_path):
     meta, verdicts, notes = tr.collect(str(tmp_path))
     blob = json.dumps(verdicts) + tr.render(meta, verdicts, notes)
     assert token not in blob and "34c48d8c71a0b1c2" not in blob and "eyJhbGciOiJFZERTQSJ9" not in blob and "apt_...[masked]" in blob
+
+
+# -- 90-MV: a mark names a door by its route; the doors part asked it with its {..} parts filled -----------------------------------------
+BLOCK = "registry POST /api/v1/federation/admin/agents/{did}/block"
+
+
+def _doors_with_block(verdict):
+    doors = json.loads(json.dumps(DOORS))
+    doors["directions"][0]["results"].append({"lane": "registry", "method": "POST", "path": "/api/v1/federation/admin/agents/treatysuite0/block",
+                                              "status": 403, "verdict": verdict, "words": "", "why": ""})
+    return doors
+
+
+def test_a_mark_that_names_a_door_by_its_route_finds_the_door_the_doors_part_asked_filled(tmp_path):
+    good(str(tmp_path))
+    w(str(tmp_path), "doors.json", _doors_with_block("refused"))
+    w(str(tmp_path), "console.json", console(("check", "x/y", "one_network", "one_network", "", "", {"doors": [BLOCK]})))
+    _, verdicts, _ = tr.collect(str(tmp_path))
+    x = next(v for v in verdicts if v["id"] == "check/x/y")
+    assert x["outcome"] == "one_network" and [n for n, _ in x["doors_seen"]] == [BLOCK], x
+    w(str(tmp_path), "doors.json", _doors_with_block("open_as_listed"))          # and it is held to that door's verdict
+    _, verdicts, _ = tr.collect(str(tmp_path))
+    x = next(v for v in verdicts if v["id"] == "check/x/y")
+    assert x["outcome"] == "failed" and f"{BLOCK} answers open_as_listed to sbx-alpha" in x["got"]
+
+
+def test_a_templated_door_the_doors_part_does_not_hold_is_still_not_measured(tmp_path):
+    good(str(tmp_path))
+    w(str(tmp_path), "doors.json", _doors_with_block("refused"))
+    unblock = "registry POST /api/v1/federation/admin/agents/{did}/unblock"
+    w(str(tmp_path), "console.json", console(("check", "x/y", "one_network", "one_network", "", "", {"doors": [unblock]})))
+    _, verdicts, _ = tr.collect(str(tmp_path))
+    x = next(v for v in verdicts if v["id"] == "check/x/y")
+    assert x["outcome"] == "not_measured" and "the doors part does not hold: " + unblock in x["reason"]
+
+
+def test_the_report_fills_a_door_the_way_the_doors_part_does():
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "treaty_doors.py"), encoding="utf-8").read()
+    assert rf're.sub(r"\{{[^}}]+\}}", "{tr.DOOR_FILLER}", tpl)' in src
+    assert tr.door_key(BLOCK) == ("registry", "POST", "/api/v1/federation/admin/agents/treatysuite0/block")
+    assert tr.door_key("federation GET /b") == ("federation", "GET", "/b") and tr.door_key("a door") is None

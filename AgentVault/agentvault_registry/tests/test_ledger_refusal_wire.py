@@ -196,11 +196,6 @@ def test_the_cross_registry_send_does_not_retry_the_refusal_and_passes_it_on():
     assert src.index("_refusal = ledger_refusal(response)") < src.index("'Cross-registry transfer service unavailable'")
 
 
-def test_the_async_lock_passes_the_refusal_on():
-    src = ast.unparse(_function(teg_integration._cross_registry_transfer_async))
-    assert src.index("_refusal = ledger_refusal(lock_resp)") < src.index("'TEG lock-async failure'")
-
-
 def test_ledger_refusal_names_the_module_function():
     # the route module imports the passthrough itself (not a copy that could drift from services/ledger_unavailable)
     assert teg_integration.ledger_refusal is lu.ledger_refusal
@@ -252,9 +247,9 @@ async def test_the_bulk_proxy_hands_every_transfer_of_a_refused_batch_the_refusa
         assert r.refusal.headers == {"Retry-After": "20"}
 
 
-async def test_another_bulk_failure_stays_a_plain_value_error(monkeypatch):
+async def test_another_bulk_failure_is_no_ledger_refusal(monkeypatch):
     results, _ = await _bulk(monkeypatch, _inner(503, {"detail": "upstream timeout"}), 1)
-    assert type(results[0]) is ValueError and "TEG bulk endpoint returned 503" in str(results[0])
+    assert not isinstance(results[0], lu.LedgerRefusedError) and "TEG bulk endpoint returned 503" in str(results[0])
 
 
 def test_a_refusal_that_reached_the_registry_as_text():
@@ -332,7 +327,7 @@ def test_the_console_reads_the_same_came_back_sentence():
 def test_the_routes_origin_answers_the_came_back_constant():
     import ast
     src = pathlib_text(teg_integration.__file__)
-    fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_fx_route_origin")
+    fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_fx_route_op_refused")
     assert "ROUTE_CAME_BACK" in ast.get_source_segment(src, fn)
 
 

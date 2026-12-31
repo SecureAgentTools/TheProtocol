@@ -123,6 +123,7 @@
 </template>
 
 <script setup lang="ts">
+import { direction } from '@/utils/ledgerDirection'
 import { appLocale } from '@/services/appLocale'
 import { currentOwnCurrency } from '@/composables/useFrameManifest'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
@@ -231,8 +232,9 @@ async function loadTodayFlow() {
       if (String(tx.status || '').toLowerCase() !== 'completed') continue
       const amt = Number(tx.amount)
       if (!Number.isFinite(amt)) continue
-      if (tx.receiver_agent_id === me) { inn += amt; n++ }
-      if (tx.sender_agent_id === me) { out += amt + (Number(tx.fee_amount) || 0); n++ }
+      const way = direction(tx, me)      // 91-AR: an arrival has sender and receiver me, and is money in only
+      if (way === 'in') { inn += amt; n++ }
+      if (way === 'out') { out += amt + (Number(tx.fee_amount) || 0); n++ }
     }
     const clipped = rows.length >= LIMIT && oldestToday
     flow.value = {

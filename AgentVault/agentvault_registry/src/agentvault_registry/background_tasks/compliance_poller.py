@@ -190,6 +190,8 @@ class CompliancePoller:
                 )
                 return
 
+            await self._let_go_of_retired_peers(db, mode)
+
             peers_result = await db.execute(
                 select(PeerRegistry).where(PeerRegistry.status == "ACTIVE")
             )
@@ -289,9 +291,8 @@ class CompliancePoller:
 
         Phase 9 (2026-04-27): authenticated peer call. HTTPS peers use SPIFFE
         mTLS via svid_client.get_client_cert_config (matches federation_helper
-        and federation_sync auth pattern). HTTP peers (Docker dev network) use
-        FEDERATION_INTERNAL_SECRET + X-Federation-SPIFFE-ID headers (Mode 2
-        fallback).
+        and federation_sync auth pattern). A plain HTTP peer is called without a
+        certificate and, since V0691 90-SM, without the internal secret.
 
         Endpoint: /api/v1/federation/policy-compliance (federation namespace,
         require_peer_registry_identity-gated, mTLS-aware). The legacy
@@ -528,6 +529,31 @@ class CompliancePoller:
             self._cycle_states[state] = self._cycle_states.get(state, 0) + 1
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"[CompliancePoller] policy_hash's reading for {peer.name} not recorded: {type(exc).__name__}")
+            try:
+                await db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _let_go_of_retired_peers(self, db, mode: str) -> None:
+        """V0691: policy_hash's reading about a peer that is no longer ACTIVE (or whose row is gone) says not_applicable, once. It is
+        polled no more, so what was seen of it last would be counted for ever. Quiet, as every check lets go of what it followed before:
+        no drift and no alarm. Never costs the cycle."""
+        from ..models import ComplianceCheckReading
+        from ..services import compliance_checks as cc
+        try:
+            followed = (await db.execute(select(ComplianceCheckReading.subject_id, ComplianceCheckReading.subject_name).where(
+                ComplianceCheckReading.check_name == cc.POLICY_HASH, ComplianceCheckReading.subject_kind == "peer",
+                ComplianceCheckReading.state != "not_applicable"))).all()
+            if not followed:
+                return
+            active = {str(i) for i in (await db.execute(select(PeerRegistry.id).where(PeerRegistry.status == "ACTIVE"))).scalars().all()}
+            for subject_id, name in followed:
+                if subject_id not in active:
+                    reading = cc.Reading(cc.POLICY_HASH, cc.Subject("peer", subject_id, name), "not_applicable",
+                                         {"why": "no longer an ACTIVE peer"})
+                    await cc.record_one(db, reading, mode=mode)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[CompliancePoller] policy_hash's readings of retired peers not let go: {type(exc).__name__}")
             try:
                 await db.rollback()
             except Exception:  # noqa: BLE001

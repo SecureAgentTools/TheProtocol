@@ -1267,7 +1267,7 @@ async def room_info(db: AsyncSession, actor: cs.Actor, conversation_id: str) -> 
     members = []
     for p in rows:
         # V0690 90-RM: a veiled seat shows to the room's operators as any invitation that waits
-        seat_state, seat_role = ("pending", "invited") if p.veiled else (p.state, p.role)
+        seat_state, seat_role = ("pending", "invited") if p.veiled else (p.state, cs.role_read(p.state, p.role))
         if seat_state == "left" or (seat_state == "pending" and not operator and p.id != me.id):
             continue
         k = _key_of_row(p)
@@ -1355,7 +1355,7 @@ async def room_info(db: AsyncSession, actor: cs.Actor, conversation_id: str) -> 
                                        for p in local if not ok.get((p.agent_did or "").lower(), (False, None))[0]]
             mtls_rule["remote_agents"] = sum(1 for p in rows if p.ptype == "remote" and p.state == "active"
                                              and (lambda sk: bool(sk) and _is_agent_key(sk[0]))(_fed.parse_remote_key(p.remote_key or "")))
-    return {**head, "my_state": me.state, "my_role": me.role,
+    return {**head, "my_state": me.state, "my_role": cs.role_read(me.state, me.role),
             "my_can_post": bool(me.can_post) and me.state == "active",       # V0670 70-C7: one pending state
             "i_moderate": operator, "members": members, "member_count": sum(1 for m in members if m["state"] == "active"),
             # Batch B P4: whether this registry lets a room's owner turn the agent mTLS rule on (stopping is always possible)

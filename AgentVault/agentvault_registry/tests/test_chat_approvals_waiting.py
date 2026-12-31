@@ -22,7 +22,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from agentvault_registry.models import ChatApproval, Conversation, Organization, OrganizationMember
+from agentvault_registry.models import (ChatApproval, ChatApprovalAmendment, ChatApprovalStep, Conversation, Organization,
+                                        OrganizationMember)
 from tests._sqlite_db import sqlite_db
 
 NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
@@ -31,7 +32,7 @@ AGENT = "did:theprotocol:eu.example.test:00000000-0000-4000-8000-0000000a6e17"
 
 
 def _seed():
-    db = sqlite_db(Organization, OrganizationMember, Conversation, ChatApproval)
+    db = sqlite_db(Organization, OrganizationMember, Conversation, ChatApproval, ChatApprovalStep, ChatApprovalAmendment)
     s = db.sync
     s.connection().connection.dbapi_connection.create_function("now", 0, lambda: NOW.isoformat(sep=" "))
     for oid, name, owner in (("org-a", "TheProtocol Sessions", OWNER), ("org-b", "Other firm", OUTSIDER)):

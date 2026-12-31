@@ -119,7 +119,7 @@ async def mention_roster(db: AsyncSession, conversation_id: str, *, with_roles: 
         # resolve_handle's predicate: a deleted or suspended account's handle addresses nobody
         rows = (await db.execute(sa_text(
             "SELECT id, handle FROM developers WHERE id IN :ids AND handle IS NOT NULL "
-            "AND deleted_at IS NULL AND is_suspended = false"
+            "AND deleted_at IS NULL AND is_suspended = false AND COALESCE(deletion_status, '') <> 'anonymized'"
         ).bindparams(bindparam("ids", expanding=True)), {"ids": dev_ids})).all()
         handles = {int(r[0]): str(r[1]) for r in rows if r[1]}
     card_names: Dict[str, set] = {}

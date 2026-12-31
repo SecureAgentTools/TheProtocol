@@ -201,7 +201,7 @@ def route_refusal(spiffe_id: Optional[str], method: str, path: str) -> Optional[
     if not td or td not in domains() or fx_peers.is_fx_route(method, path):
         return None
     return (f"{td} is a frame of a partner root: on this TEG it may call GET /api/v1/admin/fx/reserve, "
-            f"POST /api/v1/admin/fx/move and the two reservation routes beside them only")
+            f"POST /api/v1/admin/fx/move, POST /api/v1/admin/fx/move/outcome and the two reservation routes beside them only")
 
 
 def spiffe_uris(cert) -> Tuple[str, ...]:

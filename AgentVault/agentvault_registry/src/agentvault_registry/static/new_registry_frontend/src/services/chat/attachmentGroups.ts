@@ -45,8 +45,9 @@ const at = (m: any): number => { const t = Date.parse(String(m?.created_at || ''
 const WINDOW_MS = 120_000
 
 /** The list as it is drawn: each run of one sender's media cards folded into the text that closes it. `pictures` maps that text's id
- *  to its cards, in order. Cards with no text after them (files sent alone), a text before its pictures, another sender's text, a
- *  card that is not media and a message taken back are left where they are. */
+ *  to its cards, in order. 91-CO: files of one send with no text after them fold into the first of them (`pictures` maps that
+ *  card's id to the others). A text before its pictures, another sender's text, a card that is not media and a message taken back
+ *  are left where they are, and so is a file sent alone before batches were marked. */
 export function foldPictures(list: any[]): { list: any[]; pictures: Map<string, any[]> } {
   const pictures = new Map<string, any[]>()
   const hidden = new Set<string>()
@@ -64,6 +65,16 @@ export function foldPictures(list: any[]): { list: any[]; pictures: Map<string, 
         pictures.set(closer.id, near)
         for (const c of near) hidden.add(c.id)
       }
+    }
+    const alone = new Map<string, any[]>()
+    for (const c of list.slice(i, j + 1)) {
+      const bt = batchOf(c)
+      if (bt && !hidden.has(c.id)) alone.set(bt, [...(alone.get(bt) || []), c])
+    }
+    for (const [first, ...rest] of alone.values()) {
+      if (!rest.length) continue
+      pictures.set(first.id, rest)
+      for (const c of rest) hidden.add(c.id)
     }
     i = j
   }

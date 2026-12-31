@@ -30,7 +30,7 @@ from agentvault_registry import event_emitter, models  # noqa: E402
 from agentvault_registry.background_tasks import fx_router_keeper as fk  # noqa: E402
 from agentvault_registry.routers import federation_sync as fs  # noqa: E402
 from agentvault_registry.routers import teg_integration as ti  # noqa: E402
-from tests._doubles import BackgroundEmitter  # noqa: E402
+from tests._doubles import BackgroundEmitter, keeper_sessions  # noqa: E402
 
 ROUTER = "did:theprotocol:fx-router-sbxb"
 ORIGIN = "did:theprotocol:payer-1"
@@ -46,14 +46,16 @@ class Events(BackgroundEmitter):
 
 
 @pytest.fixture
-async def mk():
+async def mk(monkeypatch):
     engine = create_async_engine(URL)
     async with engine.begin() as c:
         await c.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
         await c.execute(text("CREATE SCHEMA public"))
         await c.run_sync(models.Base.metadata.create_all)
         await c.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_fx_route_dead_letters_route_id ON fx_route_dead_letters (route_id)"))   # migration 0085
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    keeper_sessions(monkeypatch, maker)
+    yield maker
     await engine.dispose()
 
 
@@ -424,7 +426,7 @@ async def test_the_delivery_ends_it_with_its_transfer(mk, events, monkeypatch):
                                   "origin_did": ORIGIN, "memo": None, "created_at": None})
     tx = str(uuid.uuid4())
 
-    async def deliver(keeper, db, router_agent, router_did, rid, receiver, amount, memo=""):
+    async def deliver(keeper, db, router_agent, router_did, rid, receiver, amount, memo="", origin=""):
         return True, None, "0.978958", tx
     monkeypatch.setattr(fk.FxRouterKeeper, "_deliver_one", deliver)
     assert (await recover(mk))["recovered"] == 1

@@ -6,6 +6,7 @@
  * "Approve all" sends: exactly the requests on screen that have not expired by the time the button is pressed.
  */
 
+import { actFactsShowable } from './actFacts'
 import { isPlan, type PlanBlock } from './approvalPlans'
 
 export interface ApprovalItem {
@@ -28,6 +29,22 @@ export interface ApprovalItem {
   chosen?: { index: number; label: string } | null
   // V0678 77-P4: a plan (P1): its steps, which the panel lists before the decision
   plan?: PlanBlock | null
+  /** 91-CA: how many people of this room can decide it (a waiting request only) */
+  deciders_here?: number | null
+  /** 91-CA: what the act will do (a plan states them per step) */
+  act_facts?: unknown
+  /** the digest of the request's facts, which its decision signs */
+  request_digest?: string | null
+}
+
+/** 91-CA: the request states what its act will do (a plan: on any step). The registry approves it only from a page that names it. */
+export function statesFacts(item: ApprovalItem): boolean {
+  return !!item.act_facts || (item.plan?.steps || []).some((s) => !!s.act_facts)
+}
+
+/** 91-CA: every fact of the request (and of its plan's steps) can be shown whole on this page: else its Approve stays off. */
+export function factsShowable(item: ApprovalItem): boolean {
+  return actFactsShowable(item.act_facts) && (item.plan?.steps || []).every((s) => actFactsShowable(s.act_facts))
 }
 
 /** V0652 (ab): a choice is decided by one of its options (or declined), never approved. */
@@ -67,7 +84,8 @@ export function pendingShown(items: ApprovalItem[], nowMs: number): ApprovalItem
  *  them (V0652 (ab)): it is decided by one of its options, one at a time. Nor is a plan (V0678 77-P3's rule, work room seq
  *  2797): it is approved by itself, never in a batch, and the decide route answers 409 to a batch that holds one. */
 export function approveAllIds(items: ApprovalItem[], nowMs: number): string[] {
-  return pendingShown(items, nowMs).filter((i) => i.status === 'pending' && !isExpired(i, nowMs) && !isChoice(i) && !isPlan(i))
+  return pendingShown(items, nowMs).filter((i) => i.status === 'pending' && !isExpired(i, nowMs) && !isChoice(i) && !isPlan(i)
+    && factsShowable(i))
     .map((i) => i.id)
 }
 

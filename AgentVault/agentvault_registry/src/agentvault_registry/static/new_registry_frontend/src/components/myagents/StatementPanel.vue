@@ -177,7 +177,13 @@
               <span class="st-type-pill" :class="typeChipClass(tx)" :title="typeLabel(tx)">{{ typeLabel(tx) }}</span>
               <span v-if="!counts(tx)" class="st-type-pill" :class="stateClass(tx)" :data-testid="`st-state-${tx.transaction_id}`">{{ stateLabel(tx) }}</span>
             </span>
-            <span class="st-cell st-cell--party" :title="counterparty(tx)">{{ shortDid(counterparty(tx)) }}</span>
+            <span class="st-cell st-cell--party" :title="counterparty(tx)">{{ partyShown(tx) }}
+              <span v-if="tx.arrival" class="st-party-more">{{ fromWords(tx.arrival.registry, t) }}</span>
+              <span v-for="note in notesOf(tx)" :key="note.words" class="st-party-more" :title="note.words">
+                <router-link v-if="note.to" :to="note.to" class="st-party-link">{{ note.words }}</router-link>
+                <template v-else>{{ note.words }}</template>
+              </span>
+            </span>
             <span class="st-cell st-cell--amount" :class="amountClass(tx)">
               {{ amountSign(tx) }}{{ formatAmount(amountValue(tx)) }}
             </span>
@@ -207,7 +213,10 @@
 
 <script setup lang="ts">
 import { appLocale } from '@/services/appLocale'
+import { direction, movedBy, otherParty } from '@/utils/ledgerDirection'
+import { fromWords, noteWords, type NoteWords } from '@/utils/arrivalWords'
 import Icon from '@/components/Icon.vue'
+import { downloadCsv } from '@/components/common/csvExport'
 /**
  * StatementPanel — TEG ledger view for the selected agent.
  *
@@ -260,8 +269,8 @@ const gradientId = `st-grad-${Math.random().toString(36).slice(2, 8)}`
 
 const FILTERS: { id: string | null; label: string; title: string }[] = [
   { id: null,         label: 'All',      title: 'All transactions' },
-  { id: 'in',         label: 'In',       title: 'Receiver = this agent (incoming)' },
-  { id: 'out',        label: 'Out',      title: 'Sender = this agent (outgoing)' },
+  { id: 'in',         label: 'In',       title: 'Units that came in' },
+  { id: 'out',        label: 'Out',      title: 'Units that went out' },
   { id: 'transfer',   label: 'Transfer', title: 'Direct transfers' },
   { id: 'stake',      label: 'Lock',     title: 'Locks and unlocks' },
   { id: 'reward',     label: 'Payout',   title: 'Payouts received' },
@@ -354,20 +363,16 @@ const hasMore = computed(() => loadedFullPage.value && transactions.value.length
 // ── Filter + search ───────────────────────────────────────────────
 const filteredTransactions = computed(() => {
   let list = transactions.value
-  if (activeFilter.value === 'in') {
-    list = list.filter(t => t.receiver_agent_id === props.agentDid && t.sender_agent_id !== props.agentDid)
-  } else if (activeFilter.value === 'out') {
-    list = list.filter(t => t.sender_agent_id === props.agentDid)
+  if (activeFilter.value === 'in' || activeFilter.value === 'out') {
+    list = list.filter(t => direction(t, props.agentDid) === activeFilter.value)
   } else if (activeFilter.value) {
     list = list.filter(t => (t.transaction_type || '').toLowerCase().includes(activeFilter.value!.toLowerCase()))
   }
   if (searchQuery.value.trim()) {
     const q = searchQuery.value.trim().toLowerCase()
-    list = list.filter(t =>
-      counterparty(t).toLowerCase().includes(q) ||
-      (t.attached_message || '').toLowerCase().includes(q) ||
-      t.transaction_id.toLowerCase().includes(q)
-    )
+    list = list.filter(tx =>
+      [counterparty(tx), tx.attached_message, tx.transaction_id, tx.arrival?.registry, tx.arrival?.note]
+        .some(said => (said || '').toLowerCase().includes(q)))
   }
   return list
 })
@@ -488,15 +493,12 @@ function stateClass(tx: TEGTransaction): string {
   return (tx.status || '').toLowerCase() === 'failed' ? 'st-type-pill--soft' : 'st-type-pill--muted'
 }
 function signedAmount(tx: TEGTransaction): number {
-  if (!counts(tx)) return 0
-  const a = Number(tx.amount || 0)
-  const f = Number(tx.fee_amount || 0)
-  if (tx.sender_agent_id === props.agentDid) return -(a + f)  // outgoing: amount + fee
-  return a  // incoming
+  return counts(tx) ? movedBy(tx, props.agentDid) : 0       // 91-AR: the one rule for the direction (utils/ledgerDirection)
 }
 
 function amountValue(tx: TEGTransaction): number {
-  return counts(tx) ? Math.abs(signedAmount(tx)) : Number(tx.amount || 0)
+  if (!counts(tx) || direction(tx, props.agentDid) === 'none') return Number(tx.amount || 0)      // listed, without a sign
+  return Math.abs(signedAmount(tx))
 }
 function amountSign(tx: TEGTransaction): string {
   return signedAmount(tx) > 0 ? '+' : signedAmount(tx) < 0 ? '−' : ''
@@ -505,11 +507,25 @@ function amountClass(tx: TEGTransaction): string {
   const s = signedAmount(tx)
   if (s > 0) return 'st-amount--in'
   if (s < 0) return 'st-amount--out'
-  return counts(tx) ? '' : 'st-amount--none'
+  return counts(tx) && direction(tx, props.agentDid) !== 'none' ? '' : 'st-amount--none'
 }
 function counterparty(tx: TEGTransaction): string {
-  if (tx.sender_agent_id === props.agentDid) return tx.receiver_agent_id || '—'
-  return tx.sender_agent_id || 'system'
+  const other = otherParty(tx, props.agentDid)
+  if (other.kind === 'id') return other.id
+  if (other.kind === 'elsewhere') return tx.arrival ? t('arrival.payerUnnamed') : t('statement.fromElsewhere')
+  if (other.kind === 'returned') return t('statement.cameBack')
+  return other.kind === 'system' ? 'system' : ''
+}
+/** An identifier is shortened for the column; a sentence is not, and nobody is shown as the column's empty mark. */
+function partyShown(tx: TEGTransaction): string {
+  const s = counterparty(tx)
+  return !s || s.includes(':') ? shortDid(s) : s
+}
+
+/** 91-WP: the payer's note under the payer; none or one. */
+function notesOf(tx: TEGTransaction): NoteWords[] {
+  const note = noteWords(tx.arrival?.note, tx.arrival?.work, t)
+  return note ? [note] : []
 }
 
 function typeLabel(tx: TEGTransaction): string {
@@ -569,31 +585,28 @@ async function copyText(s: string) {
   } catch { /* expected */ }
 }
 
+/** The saved table's sender: of an arrival its payer, empty where the answer does not name one. */
+function savedSender(tx: TEGTransaction): string {
+  const self = tx.sender_agent_id === tx.receiver_agent_id && (tx.transaction_type || '').toLowerCase() === 'cross_teg_receive'
+  return (self ? tx.arrival?.payer : tx.sender_agent_id) || ''
+}
+
 function exportCsv() {
   const list = filteredTransactions.value
   if (!list.length) return
-  const header = ['timestamp', 'transaction_type', 'sender', 'receiver', 'amount', 'fee_amount', 'status', 'transaction_id', 'message']
-  const rows = list.map(tx => [
-    tx.timestamp,
-    tx.transaction_type || 'transfer',
-    tx.sender_agent_id || '',
-    tx.receiver_agent_id || '',
-    tx.amount,
-    tx.fee_amount || '',
-    tx.status,
-    tx.transaction_id,
-    (tx.attached_message || '').replace(/[\r\n,"]/g, ' '),
-  ])
-  const csv = '﻿' + [header, ...rows].map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n')
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `statement-${(props.agentDid || 'agent').slice(0, 16)}-${new Date().toISOString().slice(0, 10)}.csv`
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  setTimeout(() => URL.revokeObjectURL(url), 4000)
+  const column = (label: string, value: (tx: TEGTransaction) => string | number | null | undefined) => ({ label, value })
+  downloadCsv(list, [
+    column('timestamp', tx => tx.timestamp),
+    column('transaction_type', tx => tx.transaction_type || 'transfer'),
+    column('sender', tx => savedSender(tx)),
+    column('receiver', tx => tx.receiver_agent_id || ''),
+    column('amount', tx => tx.amount),
+    column('fee_amount', tx => tx.fee_amount || ''),
+    column('status', tx => tx.status),
+    column('transaction_id', tx => tx.transaction_id),
+    column('message', tx => (tx.attached_message || tx.arrival?.note || '').replace(/[\r\n,"]/g, ' ')),
+    column('sender_registry', tx => tx.arrival?.registry || ''),      // 91-WP: the last column, so a reader of the old ones keeps them
+  ], `statement-${(props.agentDid || 'agent').slice(0, 16)}-${new Date().toISOString().slice(0, 10)}.csv`)
   uiStore.showSuccess?.('Exported', `${list.length} transactions downloaded.`)
 }
 </script>
@@ -973,6 +986,8 @@ function exportCsv() {
 .st-row--in  { /* could add subtle accent */ }
 .st-row--out { /* could add subtle accent */ }
 
+.st-party-more { display: block; color: var(--nc-text-muted); font-size: 0.65rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-party-link { color: var(--nc-primary); }
 .st-cell--time { color: var(--nc-text-muted); font-size: 0.65rem; }
 /* §TWOAGENT V0441: a long ledger type (reward_fund_guild_refund) spilled out of its 95px track over the counterparty;
    the cell clips and the pill ellipsizes, its full name in the title. */

@@ -271,7 +271,7 @@
 import { identityKind, identityPid } from '@/services/chat/counterparty'
 import { showAtMark } from '@/services/chat/mentions'
 import { readAccessToken } from '@/services/accessToken'
-import { ref, computed, watch, onMounted, inject } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, inject } from 'vue'
 import { OURCHAT_LIST_FOLD } from '@/services/chat/listFold'
 import { useRoute, useRouter } from 'vue-router'
 import { useOurChatBase } from '@/composables/useOurChatBase'
@@ -289,6 +289,7 @@ import RoomDoors from '@/components/ourstate/RoomDoors.vue'
 import { joinAddressFromQuery, roomLinkFromQuery } from '@/services/chat/rooms'
 import RoomLinkCard from '@/components/ourstate/RoomLinkCard.vue'
 import { chatApi } from '@/services/api/chat'
+import { firstPage } from '@/services/guild/pages'
 import { discoveryService } from '@/services/api/discovery'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStream } from '@/composables/useChatStream'
@@ -391,40 +392,95 @@ const unopenedRooms = computed(() => {
    unread count: the threads and the rooms not opened yet, read from the inbox lane (the Requests lane keeps its badge) */
 const listFold = inject(OURCHAT_LIST_FOLD, null)
 const canFoldList = computed(() => !!listFold?.canFold.value)
-const unreadTotal = computed(() => rows.value.reduce((s, r) => s + (Number(r?.unread) || 0), 0)
+/* 91-CO: the number is the registry's (GET /chat/unread-count), the same as everywhere; where it cannot be read, what
+   the loaded rows add up to */
+const serverUnread = ref<number | null>(null)
+const unreadTotal = computed(() => serverUnread.value ?? rows.value.reduce((s, r) => s + (Number(r?.unread) || 0), 0)
   + unopenedRooms.value.reduce((s, r) => s + (Number(r?.unread) || 0), 0))
 watch([unreadTotal, lane], ([n, l]) => { if (l === 'active') listFold?.setUnread(n) }, { immediate: true })
+
+/* 91-CO: the two numbers, in one read. A registry that states no `requests` is asked for the list, as before. */
+async function readCounts() {
+  let c: any = null
+  try { c = await chatApi.unreadCount(token.value) } catch { c = null }
+  serverUnread.value = typeof c?.messages === 'number' ? c.messages : null
+  if (typeof c?.requests === 'number') { requestCount.value = c.requests; requestsRead = true; return }
+  if (lane.value === 'requests') { requestCount.value = rows.value.length; requestsRead = true; return }
+  // The Requests badge is live even while you look at the inbox.
+  const rq = await chatApi.listConversations(token.value, 'requests').catch(() => null)
+  if (rq) { requestCount.value = (rq.conversations || []).length; requestsRead = true }
+  else if (!requestsRead) requestCount.value = null
+}
+
+/* Rooms are additive furniture — a failed fetch renders NO section, never an error over the whole inbox. */
+async function readRooms() {
+  const rm = await chatApi.orgRooms(token.value).catch(() => null)
+  orgRooms.value = rm?.rooms || []
+  enableableRooms.value = rm?.enableable || []
+  const aw = await chatApi.awayDigest(token.value).catch(() => null)
+  awayDigest.value = (aw?.threads || []).filter((d: any) => d.unread > 0)
+}
 
 async function load(reset: boolean) {
   loading.value = true
   if (reset) { err.value = ''; nextCursor.value = null }
   try {
     const r = await chatApi.listConversations(token.value, lane.value, reset ? undefined : nextCursor.value || undefined)
-    rows.value = reset ? (r.conversations || []) : [...rows.value, ...(r.conversations || [])]
+    const have = new Set(rows.value.map((x: any) => x.id))
+    rows.value = reset ? (r.conversations || []) : [...rows.value, ...(r.conversations || []).filter((x: any) => !have.has(x.id))]
     nextCursor.value = r.next_cursor || null
     crossRegistry.value = !!r.cross_registry
-    if (lane.value === 'active') {
-      // The Requests badge is live even while you look at the inbox.
-      const rq = await chatApi.listConversations(token.value, 'requests').catch(() => null)
-      if (rq) { requestCount.value = (rq.conversations || []).length; requestsRead = true }
-      else if (!requestsRead) requestCount.value = null
-    } else if (lane.value === 'requests') {
-      requestCount.value = rows.value.length
-      requestsRead = true
-    }
+    if (reset) await readCounts()
     if (!rows.value.length && lane.value === 'active' && !cast.value.length) await loadCast()
-    if (lane.value === 'active' && reset) {
-      // Rooms are additive furniture — a failed fetch renders NO section,
-      // never an error over the whole inbox.
-      const rm = await chatApi.orgRooms(token.value).catch(() => null)
-      orgRooms.value = rm?.rooms || []
-      enableableRooms.value = rm?.enableable || []
-      const aw = await chatApi.awayDigest(token.value).catch(() => null)
-      awayDigest.value = (aw?.threads || []).filter((d: any) => d.unread > 0)
-    }
+    if (lane.value === 'active' && reset) await readRooms()
   } catch (e: any) {
     err.value = e?.detail || e?.message || t('pocket.common.requestFailed', 'request failed')
   } finally { loading.value = false }
+}
+
+/* 91-CO: a new line reads its one row, and the row goes to the top. Lines within half a second go in one read. What
+   "Load more" had brought stays. */
+const lastAt = (x: any) => String(x?.last_message_at || '')
+const byTime = (list: any[]) => [...list].sort((a, b) => (lastAt(a) < lastAt(b) ? 1 : lastAt(a) > lastAt(b) ? -1 : 0))
+const changed = new Set<string>()
+let changedTimer: ReturnType<typeof setTimeout> | null = null
+function noteChange(env?: { conversation_id?: string }) {
+  const id = env?.conversation_id
+  if (!id) { void load(true); return }
+  changed.add(id)
+  if (!changedTimer) changedTimer = setTimeout(() => { changedTimer = null; void readChanged() }, 500)
+}
+async function readChanged() {
+  const ids = [...changed].slice(0, 20)
+  for (const id of ids) changed.delete(id)
+  if (changed.size && !changedTimer) changedTimer = setTimeout(() => { changedTimer = null; void readChanged() }, 500)
+  if (!ids.length) return
+  const at = lane.value
+  let r: any = null
+  try { r = await chatApi.listConversations(token.value, at, undefined, 30, ids) } catch { return }   // the next line reads again
+  if (at !== lane.value) return
+  if (!r?.by_ids) { void load(true); return }          // a registry that knows no `ids` answered its first page
+  const got: any[] = r.conversations || []
+  const asked = new Set(ids)
+  rows.value = byTime([...rows.value.filter((x: any) => !asked.has(x.id)), ...got])
+  // a room of an organization without a row of its own here (not opened yet): its section is read again
+  if (orgRooms.value.some((o: any) => asked.has(o.conversation_id) && !got.some((x) => x.id === o.conversation_id))) void readRooms()
+  void readCounts()
+}
+onUnmounted(() => { if (changedTimer) clearTimeout(changedTimer) })
+
+/* 91-CO: after a gap in the stream the first page is read again; what was loaded below it stays */
+async function resync() {
+  const at = lane.value
+  let r: any = null
+  try { r = await chatApi.listConversations(token.value, at) } catch { return }
+  if (at !== lane.value) return
+  const now = firstPage({ first: rows.value.slice(0, 30), rows: rows.value.slice(30), next: nextCursor.value },
+    r.conversations || [], r.next_cursor, lastAt)
+  rows.value = [...now.first, ...now.rows]
+  nextCursor.value = now.next
+  await readCounts()
+  if (at === 'active') await readRooms()
 }
 
 async function openRoom(r: any) {
@@ -537,9 +593,9 @@ async function startServiceThread(a: any) {
 }
 
 useChatStream({
-  onMessage: () => { void load(true) },
-  onPing: () => { void load(true) },
-  onResync: () => { void load(true) },
+  onMessage: noteChange,
+  onPing: noteChange,
+  onResync: () => { void resync() },
 })
 
 const ptrEl = ref<HTMLElement | null>(null)

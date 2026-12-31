@@ -710,8 +710,10 @@ async def _start_cycle(rig, cn: Dict[str, Any], home_admin: str, peer: str, host
         return f"not started: this run's local proposal {pid} is {cn.get('local_status')}, not PASSED"
     if nothing_ceiling.gated():
         # 89-MT5: where the target is torn down, through the tool itself. The tool takes no voting window, so the route's
-        # seven days apply; this run finishes the cycle
-        fed, refused = await _call(rig, home_admin, "federationProposeRaise", {"proposal_id": pid})
+        # seven days apply; this run finishes the cycle. 91-MT: a developer's tool, so the developer's endpoint under the same
+        # login (the administrator's carries no such tool: "Tool not found")
+        developer = home_admin.removesuffix("-admin")
+        fed, refused = await _call(rig, developer, "federationProposeRaise", {"proposal_id": pid})
         st_e, fed = (201, fed) if not refused else (0, {"detail": refused})
     else:
         st_e, fed = await _rest(rig, "POST", "/api/v1/governance/federation/propose", label=home_admin,
@@ -814,12 +816,13 @@ async def _veto_once(rig, n: Dict[str, Any], home_admin: str, fid: str) -> Tuple
     """89-MT5, only where the target is torn down after its run: the home's administrator vetoes the proposal that just
     passed, and a second veto is refused because the proposal stands vetoed."""
     args = {"proposal_id": fid, "reason": "federation suite: the veto of the suite's own passed proposal"}
-    first, refused = await _call(rig, home_admin, "federationVetoProposal", args)
+    developer = home_admin.removesuffix("-admin")      # 91-MT: a developer's tool, on the developer's endpoint (same login)
+    first, refused = await _call(rig, developer, "federationVetoProposal", args)
     status = str((first or {}).get("status") or "") if isinstance(first, dict) else ""
     n["veto"] = {"first": refused or status}
     if refused or status.upper() != "VETOED":
         return False, f"the veto of the passed proposal {fid} did not take: {str(refused or first)[:200]}"
-    again, refused_again = await _call(rig, home_admin, "federationVetoProposal", args)
+    again, refused_again = await _call(rig, developer, "federationVetoProposal", args)
     n["veto"]["second"] = str(refused_again or again)[:200]
     if not refused_again or "VETOED" not in refused_again:
         return False, f"a second veto of {fid} was not refused for the proposal standing vetoed: {n['veto']['second']}"

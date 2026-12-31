@@ -291,7 +291,7 @@ class Wait:
 
 
 # V0683 83-FE: the payouts a worker makes again by itself once the hold ends; every other site's caller asks again
-DRIVEN_SITES = ("guild_auto_settle", "guild_reaper", "contract_reaper", "contract_ruling")
+DRIVEN_SITES = ("guild_auto_settle", "guild_reaper", "contract_reaper", "contract_ruling", "a2a_collect")
 
 
 def _again(site: str) -> str:
@@ -1350,7 +1350,7 @@ async def _redrive_ruling_splits(db: AsyncSession, purses: set, spenders: List[s
                 if dispute is None:
                     continue
                 out = await _cs.settle_linked_contract_for_ruling(db, dispute, ruling)
-                if out and out.get("provider_pct") is not None:
+                if out and (out.get("provider_amt") is not None or out.get("provider_pct") is not None):
                     done += 1
                     _count("worker:redrive_ruling_split")
                     logger.info("[FUNDS-HOLD] ruling split of contract %s made after its client's hold", cid)

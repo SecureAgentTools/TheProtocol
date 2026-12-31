@@ -1205,6 +1205,18 @@ class MCPClient:
         return result if isinstance(result, dict) else {}
 
 
+class KeyMCPClient(MCPClient):
+    """91-MT group 6: a person's calls through a developer API key the person made for itself. The key is the bearer and
+    nothing signs in, so a 401 is the answer to the key, never a stale token to mint again."""
+
+    def __init__(self, spec: RegistrySpec, key: str):
+        super().__init__(spec)
+        self._key = key
+
+    async def _ensure_jwt(self) -> str:
+        return self._key
+
+
 # ─── Rig ───────────────────────────────────────────────────────────────────
 
 class FederationTestRig:
@@ -1236,6 +1248,16 @@ class FederationTestRig:
             password_env=f"the password {label} was made with"))
         self._principals[label] = base_label
         return label
+
+    def keyed(self, label: str, key: str) -> str:
+        """91-MT group 6: `<label>#key`, whose calls carry `key`, a developer API key the principal `label` made for itself,
+        as the bearer on the same public path. The key stands in no label, leg or log."""
+        if label not in self._principals or "#" in label:
+            raise KeyError(f"a key belongs to a principal of the flow's own, not {label!r}")
+        keyed = f"{label}#key"
+        self._clients[keyed] = KeyMCPClient(self._clients[label].spec, key)
+        self._principals[keyed] = self._principals[label]
+        return keyed
 
     def base_of(self, label: str) -> str:
         """The registry label a label lives on: itself, or a principal's registry."""

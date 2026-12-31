@@ -9,7 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 
-const h = vi.hoisted(() => ({ push: vi.fn(async () => {}), resetPassword: vi.fn(async () => true) }))
+// the store answers the new recovery keys (V0691 90-KY); none here, so the page goes on at once
+const h = vi.hoisted(() => ({ push: vi.fn(async () => {}), resetPassword: vi.fn(async () => [] as string[]) }))
 vi.mock('vue-router', () => ({
   useRoute: () => reactive({ name: 'reset-password', query: { token: 'tok' } }),
   useRouter: () => ({ push: h.push, replace: vi.fn(async () => {}) }),

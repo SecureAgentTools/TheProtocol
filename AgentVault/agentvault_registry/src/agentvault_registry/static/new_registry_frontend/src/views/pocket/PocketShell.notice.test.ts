@@ -15,7 +15,12 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import { decl, styleRules } from '@/test/sfcStyle'
 import { computed, reactive, ref } from 'vue'
 
-const h = vi.hoisted(() => ({ route: null as any, get: vi.fn(), put: vi.fn(), unread: { n: 0 }, desk: null as any }))
+const h = vi.hoisted(() => ({ route: null as any, get: vi.fn(), put: vi.fn(), unread: { n: 0 }, desk: null as any, waiting: null as any }))
+vi.mock('@/stores/waiting', async () => {
+  const { reactive } = await import('vue')
+  h.waiting = reactive({ number: null as number | null, start: () => {}, stop: () => {}, acted: () => {} })
+  return { useWaitingStore: () => h.waiting }
+})
 vi.mock('vue-router', () => ({
   useRoute: () => h.route,
   useRouter: () => ({ push: vi.fn(async () => {}), replace: vi.fn(async () => {}) }),
@@ -46,7 +51,6 @@ vi.mock('@/composables/useRegistryConfig', async (importOriginal) => {
 })
 
 import PocketShell from './PocketShell.vue'
-import BridgeAttention from '@/components/bridge/BridgeAttention.vue'
 import { _resetPocketMenu } from '@/composables/usePocketMenu'
 
 const nav = navigator as any

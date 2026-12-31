@@ -1,7 +1,8 @@
 """90-MZ: instantiateContractTemplate asked by somebody without the right. The author makes its template private and the sentinel
 instantiates it: refused for who asks (401 or 403 with the door's words), the sentinel's own offers then hold none of the template, and
 the template is unlisted again for the sentinel's own instantiation (earned_agent_public._hidden_template_refused, _template_offer).
-Offline: a stand-in of the routes the step calls, honest and with one lie each."""
+Offline: a stand-in of the routes the step calls, honest and with one lie each. 90-MV: the sentinel already holds the run's own
+engagement offer, whose title carries the tag the list is asked with; it is no offer of the template."""
 from __future__ import annotations
 
 import asyncio
@@ -15,6 +16,7 @@ from agentvault_registry.api_tests.contracts import earned_agent_public as publi
 from agentvault_registry.api_tests.contracts import earned_fixtures as ef
 
 TPL, TAG, AUTHOR, SENTINEL = "tpl-1", "t9z", "jwt-author", "jwt-sentinel"
+ENGAGED = "c-engage"          # 90-MV: the run's own engagement offer, made before the template step
 
 
 def _body(obj: Any) -> Dict[str, Any]:
@@ -33,6 +35,9 @@ class _Routes:
 
     def __init__(self, lie: str = ""):
         self.lie, self.visibility, self.offers, self.calls = lie, "unlisted", {}, []
+        self.offers[ENGAGED] = {"id": ENGAGED, "client_did": "did:sentinel", "origin_surface": "engagement",
+                                "status": "completed", "title": f"MCP tester engagement {TAG}",
+                                "terms": {"probe": "MCP tester, completed in the same run"}}
 
     def _offer(self) -> Dict[str, Any]:
         cid = f"c-{len(self.offers) + 1}"
@@ -92,7 +97,7 @@ def test_the_private_template_is_refused_for_who_asks_and_the_unlisted_one_insta
     w, out, made = _run()
     assert out[ROW].get("healthy") is True, out[ROW]
     assert out[public.INSTANTIATE].get("healthy") is True, out[public.INSTANTIATE]
-    assert w.visibility == "unlisted" and list(w.offers) == [made]
+    assert w.visibility == "unlisted" and list(w.offers) == [ENGAGED, made]
 
 
 @pytest.mark.parametrize("lie, words", [("hidden_taken", "expected 4xx, got 201"),
@@ -103,7 +108,7 @@ def test_a_private_template_let_through_made_or_refused_for_another_reason_is_re
     w, out, made = _run(lie)
     assert out[ROW].get("healthy") is False and words in str(out[ROW].get("fail_reason")), out[ROW]
     assert out[public.INSTANTIATE].get("healthy") is True, out[public.INSTANTIATE]
-    assert list(w.offers) == [made], "an offer the refused ask made is withdrawn"
+    assert list(w.offers) == [ENGAGED, made], "an offer the refused ask made is withdrawn, the run's own offer is kept"
 
 
 @pytest.mark.parametrize("lie, row_says", [("permission_first", "agent permission check answered first"),
@@ -119,3 +124,14 @@ def test_a_template_left_private_leaves_the_instantiation_unmeasured():
     w, out, made = _run("private_stuck")
     assert made is None and "unlisted again" in out[public.INSTANTIATE]["skip_reason"]
     assert w.calls.count(public.INSTANTIATE) == 1
+
+
+def test_90mv_the_runs_own_offer_with_the_tag_in_its_title_is_no_offer_of_the_private_template():
+    """90-MV: the list asked with the tag also gives the run's own engagement offer. Judged by its title it was taken for an
+    offer of the private template, cancelled, and the row went red. Only template_provenance's template_id counts."""
+    w, out, made = _run()
+    assert out[ROW].get("healthy") is True and not out[ROW].get("fail_reason"), out[ROW]
+    assert ENGAGED in w.offers and w.offers[ENGAGED]["status"] == "completed"       # never cancelled
+    w, out, made = _run("hidden_refused_but_made")
+    assert out[ROW].get("healthy") is False and "holds an offer made from the private template" in out[ROW]["fail_reason"]
+    assert ENGAGED in w.offers and list(w.offers) == [ENGAGED, made]               # the template's offer alone is withdrawn

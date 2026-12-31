@@ -32,7 +32,6 @@ CEILING: Dict[str, FrozenSet[str]] = {
     "cloud_operator_logs_envelope": frozenset({'no_ops'}),
     "different_users_different_sub": frozenset({'missing_sub'}),
     "federation_compliance_per_peer_lookup": frozenset({'no_drifts'}),
-    "public_operator_applications_listing": frozenset({'silent'}),
     "relay_status_envelope": frozenset({'silent'}),
     "trust_score_for_picked_agent": frozenset({'silent'}),
 }

@@ -3,11 +3,11 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import Column, DateTime, Numeric, String, Enum as SQLEnum, Index, Integer, UniqueConstraint, Boolean, Text, ForeignKey
+from sqlalchemy import BigInteger, Column, DateTime, Numeric, String, Enum as SQLEnum, Index, Integer, UniqueConstraint, Boolean, Text, ForeignKey
 from sqlalchemy import CheckConstraint, text as sa_text  # V0682 82-FH
 from sqlalchemy.orm import declarative_base  # §DEPS: its home since SQLAlchemy 1.4; the ext.declarative alias is deprecated
 from sqlalchemy.sql import func
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import deferred, relationship
 import enum
 
 Base = declarative_base()
@@ -203,6 +203,11 @@ class TEGTransaction(Base):
     
     # Message attachment field
     attached_message = Column(String(256), nullable=True)
+
+    # V0691 91-JR: when, and in which booking, the row became completed. Written by the database's trigger only
+    # (alembic 0016): what a caller sets is overwritten. Read on demand, no route shows them.
+    booked_at = deferred(Column(DateTime(timezone=True), nullable=True))
+    booked_txid = deferred(Column(BigInteger, nullable=True))
     
     # Composite indexes for common queries
     __table_args__ = (

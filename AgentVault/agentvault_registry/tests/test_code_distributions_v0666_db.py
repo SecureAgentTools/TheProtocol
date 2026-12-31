@@ -171,7 +171,8 @@ async def test_the_migration_creates_exactly_the_models_constraints_and_its_down
         # V0667 D5: a database built from the models also holds the fast lane's tables, which reference code_distributions; the chain downgrades 0236 before 0231
         # V0667 D6 part 3: and the scoped release channel's two tables, which reference code_distributions too; the chain downgrades 0238 first
         # V0677 77-B1: and the backlog's two tables (an organization's item names its line); the chain downgrades 0265 first
-        await conn.execute(text("DROP TABLE IF EXISTS distribution_pull_grants, distribution_releases, content_change_votes, content_changes, "
+        # V0691 91-OL: and a look change's picture, which references content_changes; the chain downgrades 0362 first
+        await conn.execute(text("DROP TABLE IF EXISTS content_change_logos, distribution_pull_grants, distribution_releases, content_change_votes, content_changes, "
                                 "backlog_hands, backlog_items"))
         await conn.run_sync(run, mod.downgrade)
         for col in ("code_distribution_id", "ballot_rule", "ballot_ends", "ballot_result", "org_go"):

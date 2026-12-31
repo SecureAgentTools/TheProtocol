@@ -71,7 +71,7 @@ class _Session:
 def _list_tokens(status):
     db = _Session()
     fn = getattr(AP.list_my_tokens, "__wrapped__", AP.list_my_tokens)
-    _run(fn(current_agent=SimpleNamespace(did="did:theprotocol:x"), db=db, status_filter=status, limit=50))
+    _run(fn(current_agent=SimpleNamespace(did="did:theprotocol:x"), db=db, status_filter=status, limit=50, offset=0))
     return str(db.stmt.compile(compile_kwargs={"literal_binds": True}))
 
 

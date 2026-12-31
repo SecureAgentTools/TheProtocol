@@ -35,6 +35,7 @@ from .arguments import ToolArgumentsRefused, refuse_unbindable  # §MCPTEST30 V0
 from .audit import emit_mcp_audit
 from .protocol_version import negotiate_protocol_version
 from .tool_aliases import resolve_alias  # §AGORAWORDS (V0419)
+from .tools_left import left_sentence  # 90-TL (V0691), for one release
 from .tool_switches import filter_listed, listed as _tool_listed   # W3: the registry's switches decide the listing
 from .tool_compact import compact_schema   # V0669 C6, B2-b: ?schemas=compact
 
@@ -57,6 +58,7 @@ from .tool_categories import (
     PUBLIC_OVERLAY_BUCKETS,
 )
 from .tool_metadata import decorate_schemas, task_tools
+from agentvault_registry import stopping  # DESIGN_90TA: the streams end when the registry stops
 from agentvault_registry.mcp.route_constraints import apply_route_constraints  # §MCPTEST30 (V0548)
 from .tool_result import SaidFirst, is_failure  # §MCPTEST30: one rule for a failed result
 from .refusal import names_the_limits  # V0690 90-MY
@@ -115,9 +117,6 @@ from .tools_discovery import (
     get_federation_health_check,
     get_federation_network_stats,
     list_federation_registries,
-    list_federation_agent_cards,
-    list_federation_registry_cards,
-    get_federation_policy_compliance,
     get_federation_registry_health_profile,
     get_spire_jwks,
     # §pass70 Sprint 17 (Tier 1 — 8 new)
@@ -159,7 +158,6 @@ from .tools_discovery import (
     # §pass70 Sprint 20 (Tier 1)
     get_public_showcase_call,
     auth_recover_2fa,
-    list_public_operator_applications,
     get_agent_by_did_alt,
     DISCOVERY_TOOL_SCHEMAS,
 )
@@ -201,6 +199,9 @@ from .tools_agent import (
     get_agent_contracts,
     get_my_vote_on_proposal,
     get_my_a2a_payment_tokens,
+    say_payment_delivered,
+    get_my_payment_claims,
+    answer_payment_claims,
     # §pass70 Sprint 6 (Tier 2)
     get_my_agent_disputes,
     estimate_my_staking_rewards,
@@ -231,7 +232,6 @@ from .tools_agent import (
     claim_teg_rewards,
     log_teg_dispute,
     withdraw_teg_dispute,
-    cross_teg_balance_sync,
     apply_reputation_signal,
     # §pass70 Sprint 17 (Tier 2)
     get_my_mtls_status,
@@ -254,6 +254,8 @@ from .tools_agent import (
     chat_inbox,
     chat_room_roles,
     what_may_i_do,
+    start_limit_test,
+    act_in_limit_test,
     chat_list_pins,
     chat_search_thread,
     chat_room_info,
@@ -282,6 +284,9 @@ from .tools_agent import (
     create_contract,
     refuse_contract,
     reject_contract_milestone,
+    ask_contract_changes,
+    contract_changes_stay,
+    contract_more_time,
     cancel_contract,
     list_contracts,
     instantiate_contract_template,
@@ -307,9 +312,7 @@ from .tools_agent import (
     teg_unstake_direct,
     teg_cross_registry_transfer_direct,
     # §pass70 Sprint 20 (Tier 2)
-    submit_onboard_register,
     teg_reputation_signal_token,
-    federation_sync_request,
     AGENT_TOOL_SCHEMAS,
 )
 from .tools_developer import (
@@ -322,6 +325,7 @@ from .tools_developer import (
     get_my_api_keys,
     create_api_key,
     get_my_organizations,
+    get_what_waits,
     get_my_agent_bundles,
     # §pass70 Sprint 3 Wave 4 (Tier 3)
     submit_support_ticket,
@@ -421,7 +425,6 @@ from .tools_developer import (
     list_federation_peers,
     get_my_federation_registrations,
     trigger_federation_sync,
-    get_federation_sync_status_dev,
     rotate_federation_license_self,
     logout_session,
     get_auth_profile,
@@ -442,7 +445,6 @@ from .tools_developer import (
     update_teg_policy,
     delete_teg_policy,
     get_teg_policy,
-    resolve_teg_dispute,
     get_teg_dispute_detail,
     get_agent_reputation,
     create_frame_invitation,
@@ -463,8 +465,6 @@ from .tools_developer import (
     update_federation_peer,
     delete_federation_peer_self,
     create_federation_peer,
-    federation_slash_request,
-    federation_slash_confirmation,
     # §pass70 Sprint 15 (Tier 3 — flare mgmt + attestation admin previews)
     set_flare_corner_variant,
     set_flare_overlay,
@@ -648,6 +648,7 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_getMyApiKeys": get_my_api_keys,
     "theprotocol_createApiKey": create_api_key,
     "theprotocol_getMyOrganizations": get_my_organizations,
+    "theprotocol_getWhatWaits": get_what_waits,              # 91-IN
     "theprotocol_getMyAgentBundles": get_my_agent_bundles,
     # ─── §pass70 Sprint 3 Wave 3 (Tier 1 public) ──────────────────────────
     "theprotocol_getRegistryCard": get_registry_card,
@@ -697,6 +698,9 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_getAgentContracts": get_agent_contracts,
     "theprotocol_getMyVoteOnProposal": get_my_vote_on_proposal,
     "theprotocol_getMyPaymentAuthorizations": get_my_a2a_payment_tokens,
+    "theprotocol_sayPaymentDelivered": say_payment_delivered,   # V0691 91-PD
+    "theprotocol_getMyPaymentClaims": get_my_payment_claims,
+    "theprotocol_answerPaymentClaims": answer_payment_claims,
     # ─── §pass70 Sprint 5 (Tier 3 dev) ────────────────────────────────────
     "theprotocol_getMyMcpAuditLog": get_my_mcp_audit_log,
     "theprotocol_getMyDeletionStatus": get_my_deletion_status,
@@ -849,16 +853,12 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_getFederationHealthCheck": get_federation_health_check,
     "theprotocol_getFederationNetworkStats": get_federation_network_stats,
     "theprotocol_listFederationRegistries": list_federation_registries,
-    "theprotocol_listFederationAgentCards": list_federation_agent_cards,
-    "theprotocol_listFederationRegistryCards": list_federation_registry_cards,
-    "theprotocol_getFederationPolicyCompliance": get_federation_policy_compliance,
     "theprotocol_getFederationRegistryHealthProfile": get_federation_registry_health_profile,
     "theprotocol_getSpireJWKS": get_spire_jwks,
     # ─── §pass70 Sprint 12 (Tier 3 — 16 new) ──────────────────────────────
     "theprotocol_listFederationPeers": list_federation_peers,
     "theprotocol_getMyFederationRegistrations": get_my_federation_registrations,
     "theprotocol_triggerFederationSync": trigger_federation_sync,
-    "theprotocol_getFederationSyncStatusDev": get_federation_sync_status_dev,
     "theprotocol_rotateFederationLicenseSelf": rotate_federation_license_self,
     "theprotocol_logoutSession": logout_session,
     "theprotocol_getAuthProfile": get_auth_profile,
@@ -876,7 +876,6 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_claimTegPayouts": claim_teg_rewards,
     "theprotocol_logTegDispute": log_teg_dispute,
     "theprotocol_withdrawTegDispute": withdraw_teg_dispute,
-    "theprotocol_crossTegBalanceSync": cross_teg_balance_sync,
     "theprotocol_applyReputationSignal": apply_reputation_signal,
     # ─── §pass70 Sprint 13 (Tier 3 — 12 new) ──────────────────────────────
     "theprotocol_getTegTransactionDetail": get_teg_transaction_detail,
@@ -886,7 +885,6 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_updateTegPolicy": update_teg_policy,
     "theprotocol_deleteTegPolicy": delete_teg_policy,
     "theprotocol_getTegPolicy": get_teg_policy,
-    "theprotocol_resolveTegDispute": resolve_teg_dispute,
     "theprotocol_getTegDisputeDetail": get_teg_dispute_detail,
     "theprotocol_getAgentReputation": get_agent_reputation,
     "theprotocol_createFrameInvitation": create_frame_invitation,
@@ -907,8 +905,6 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_updateFederationPeer": update_federation_peer,
     "theprotocol_deleteFederationPeerSelf": delete_federation_peer_self,
     "theprotocol_createFederationPeer": create_federation_peer,
-    "theprotocol_federationSlashRequest": federation_slash_request,
-    "theprotocol_federationSlashConfirmation": federation_slash_confirmation,
     # ─── §pass70 Sprint 15 (Tier 3 — 12 new) ──────────────────────────────
     "theprotocol_setFlareCornerVariant": set_flare_corner_variant,
     "theprotocol_setFlareOverlay": set_flare_overlay,
@@ -967,6 +963,8 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_getChatInbox": chat_inbox,                  # V0677 77-L4
     "theprotocol_getChatRoomRoles": chat_room_roles,          # V0678 77-L5
     "theprotocol_whatMayIDo": what_may_i_do,                  # V0690 90-MY
+    "theprotocol_startLimitTest": start_limit_test,           # V0691 91-GL
+    "theprotocol_actInLimitTest": act_in_limit_test,          # V0691 91-GL
     "theprotocol_listChatPins": chat_list_pins,               # V0690 90-MY, the reading tools
     "theprotocol_searchChat": chat_search_thread,
     "theprotocol_getChatRoom": chat_room_info,
@@ -991,6 +989,9 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_createContract": create_contract,
     "theprotocol_refuseContract": refuse_contract,
     "theprotocol_rejectContractMilestone": reject_contract_milestone,
+    "theprotocol_askContractChanges": ask_contract_changes,
+    "theprotocol_contractChangesStay": contract_changes_stay,
+    "theprotocol_contractMoreTime": contract_more_time,
     "theprotocol_cancelContract": cancel_contract,
     "theprotocol_listContracts": list_contracts,
     "theprotocol_instantiateContractTemplate": instantiate_contract_template,
@@ -1078,12 +1079,9 @@ TOOL_DISPATCH: Dict[str, Any] = {
     # ─── §pass70 Sprint 20 (Tier 1 — 5 new) ───────────────────────────────
     "theprotocol_getPublicShowcaseCall": get_public_showcase_call,
     "theprotocol_authRecover2FA": auth_recover_2fa,
-    "theprotocol_listPublicOperatorApplications": list_public_operator_applications,
     "theprotocol_getAgentByDIDAlt": get_agent_by_did_alt,
     # ─── §pass70 Sprint 20 (Tier 2 — 3 new) ───────────────────────────────
-    "theprotocol_submitOnboardRegister": submit_onboard_register,
     "theprotocol_tegReputationSignal": teg_reputation_signal_token,
-    "theprotocol_federationSyncRequest": federation_sync_request,
     # ─── §pass70 Sprint 20 (Tier 3 — 12 new) ──────────────────────────────
     "theprotocol_getMyDeveloperActivityEventstore": get_my_developer_activity_eventstore,
     "theprotocol_listDeveloperApikeysMe": list_developer_apikeys_me,
@@ -1112,7 +1110,6 @@ TOOL_DISPATCH: Dict[str, Any] = {
 TIER2_TOOLS = {
     "theprotocol_getMyBalance",
     "theprotocol_getTegDisputeDetail",  # §MCPTEST30 2026-10-01: GET /teg/disputes/{id} is agent-authed (a party check); as T3 every call was a 401
-    "theprotocol_resolveTegDispute",  # §MCPTEST30 V0538: the request survey's TIER class (its route authenticates an agent: it sent the developer's token)
     "theprotocol_getAgentReputation",  # §pass73.3.19: agent-authed endpoint (was mis-tiered T3)
     "theprotocol_deleteMyAgent",  # §pass73.3.19: agent self-delete (DELETE /agents/me, get_current_agent) — was mis-tiered T3
     "theprotocol_transferUnits",
@@ -1152,6 +1149,9 @@ TIER2_TOOLS = {
     "theprotocol_getAgentContracts",
     "theprotocol_getMyVoteOnProposal",
     "theprotocol_getMyPaymentAuthorizations",
+    "theprotocol_sayPaymentDelivered",   # V0691 91-PD
+    "theprotocol_getMyPaymentClaims",
+    "theprotocol_answerPaymentClaims",
     # §pass70 Sprint 6 (Tier 2 — 2 new)
     "theprotocol_getMyAgentDisputes",
     "theprotocol_estimateMyLockPayouts",
@@ -1181,7 +1181,6 @@ TIER2_TOOLS = {
     "theprotocol_tegSystemTransfer",
     "theprotocol_logTegDispute",
     "theprotocol_withdrawTegDispute",
-    "theprotocol_crossTegBalanceSync",
     "theprotocol_applyReputationSignal",
     # §pass70 Sprint 17 (Tier 2 — 8 new)
     "theprotocol_getMyMtlsStatus",
@@ -1211,6 +1210,8 @@ TIER2_TOOLS = {
     "theprotocol_getChatInbox",             # V0677 77-L4
     "theprotocol_getChatRoomRoles",         # V0678 77-L5
     "theprotocol_whatMayIDo",               # V0690 90-MY
+    "theprotocol_startLimitTest",           # V0691 91-GL
+    "theprotocol_actInLimitTest",           # V0691 91-GL
     "theprotocol_listChatPins",
     "theprotocol_searchChat",
     "theprotocol_getChatRoom",
@@ -1229,6 +1230,9 @@ TIER2_TOOLS = {
     "theprotocol_createContract",
     "theprotocol_refuseContract",
     "theprotocol_rejectContractMilestone",
+    "theprotocol_askContractChanges",
+    "theprotocol_contractChangesStay",
+    "theprotocol_contractMoreTime",
     "theprotocol_cancelContract",
     "theprotocol_listContracts",
     "theprotocol_instantiateContractTemplate",
@@ -1252,9 +1256,7 @@ TIER2_TOOLS = {
     "theprotocol_tegUnlockDirect",
     "theprotocol_tegCrossRegistryTransferDirect",
     # §pass70 Sprint 20 (Tier 2 — 3 new)
-    "theprotocol_submitOnboardRegister",
     "theprotocol_tegReputationSignal",
-    "theprotocol_federationSyncRequest",
 }
 
 # Tier 3 tools require auth context as first positional argument
@@ -1273,6 +1275,7 @@ TIER3_TOOLS = {
     "theprotocol_getMyApiKeys",
     "theprotocol_createApiKey",
     "theprotocol_getMyOrganizations",
+    "theprotocol_getWhatWaits",             # 91-IN
     "theprotocol_getMyAgentBundles",
     # §pass70 Sprint 3 Wave 4 (Tier 3)
     "theprotocol_submitSupportTicket",
@@ -1366,7 +1369,6 @@ TIER3_TOOLS = {
     "theprotocol_listFederationPeers",
     "theprotocol_getMyFederationRegistrations",
     "theprotocol_triggerFederationSync",
-    "theprotocol_getFederationSyncStatusDev",
     "theprotocol_rotateFederationLicenseSelf",
     "theprotocol_logoutSession",
     "theprotocol_getAuthProfile",
@@ -1405,8 +1407,6 @@ TIER3_TOOLS = {
     "theprotocol_updateFederationPeer",
     "theprotocol_deleteFederationPeerSelf",
     "theprotocol_createFederationPeer",
-    "theprotocol_federationSlashRequest",
-    "theprotocol_federationSlashConfirmation",
     # §pass70 Sprint 15 (Tier 3 — 12 new)
     "theprotocol_setFlareCornerVariant",
     "theprotocol_setFlareOverlay",
@@ -1755,7 +1755,7 @@ async def _handle_tools_call(
     """
     tool_name = resolve_alias(tool_name)   # §AGORAWORDS: tasks re-enter here with the name they were given
     if tool_name not in TOOL_DISPATCH:
-        raise ValueError(f"Unknown tool: {tool_name}")
+        raise ValueError(left_sentence(tool_name) or f"Unknown tool: {tool_name}")   # 90-TL: for one release
 
     tool_fn = TOOL_DISPATCH[tool_name]
 
@@ -1799,7 +1799,7 @@ async def _handle_tools_call(
                     if _want not in _allowed:
                         try:
                             await _capmod.note_capability_misuse(
-                                _cdb, _row.id, f"tool_out_of_scope:{_want}", actor_did=None)
+                                _cdb, _row.id, f"tool_out_of_scope:{_want}", actor_did=_row.holder_agent_did)
                         except Exception:  # noqa: BLE001 — the deny itself stands
                             pass
                         return (_tool_result_payload({
@@ -1845,6 +1845,15 @@ def _input_schema(name: str) -> Optional[Dict[str, Any]]:
     return _INPUT_SCHEMA_BY_NAME.get(name)
 
 
+# What a failure keeps beside its sentence on the wire: the registry that refused it, or that did not answer (a route
+# through to another registry names it). Everything else of a failure stays its one sentence.
+_FAILURE_KEEPS = ("refused_by", "no_answer_from")
+
+
+def _kept_of_failure(result: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: result[k] for k in _FAILURE_KEEPS if k in result}
+
+
 def _tool_result_payload(result: Any) -> Dict[str, Any]:
     """Build the CallToolResult (2025-11-25): text content for every client,
     plus structuredContent (the raw JSON object) for typed consumers — the
@@ -1857,13 +1866,16 @@ def _tool_result_payload(result: Any) -> Dict[str, Any]:
     }
     if isinstance(result, dict) and not is_err:
         payload["structuredContent"] = result
+    elif is_err and (kept := _kept_of_failure(result)):
+        payload["structuredContent"] = {"error": result["error"], **kept}
     return payload
 
 
 def _format_tool_result(result: Any) -> str:
     """Convert tool result dict to formatted string for MCP content block."""
     if is_failure(result):
-        return f"Error: {names_the_limits(result['error'])}"
+        kept = "".join(f"\n{k}: {json.dumps(v, default=str)}" for k, v in _kept_of_failure(result).items())
+        return f"Error: {names_the_limits(result['error'])}{kept}"
     try:
         if isinstance(result, SaidFirst):
             return f"{result.sentence}\n\n{json.dumps(result, indent=2, default=str)}"
@@ -1981,8 +1993,7 @@ async def mcp_streamable_get(request: Request) -> StreamingResponse:
         yield f"event: message\ndata: {_json.dumps(info)}\n\n"
         # Keepalive
         try:
-            while True:
-                await _asyncio.sleep(30)
+            while not await stopping.sleep(30):          # the stream ends when the registry stops (DESIGN_90TA)
                 yield f"event: ping\ndata: {{}}\n\n"
         except Exception:
             pass
@@ -2209,7 +2220,8 @@ async def handle_rpc(request: Request) -> JSONResponse:
             if tool_name not in TOOL_DISPATCH:
                 return _jsonrpc_error(
                     request_id, -32601,
-                    f"Tool not found: '{tool_name}'. Use tools/list to see available tools."
+                    left_sentence(tool_name)   # 90-TL: a tool that left the list says so, for one release
+                    or f"Tool not found: '{tool_name}'. Use tools/list to see available tools."
                 )
 
             # §MCPTEST30 (V0524): an argument its tool's inputSchema cannot take is the caller's -32602, before the tool
@@ -2462,8 +2474,7 @@ async def mcp_sse(request: Request) -> StreamingResponse:
 
         # Keep connection alive with periodic pings
         try:
-            while True:
-                await asyncio.sleep(30)
+            while not await stopping.sleep(30):          # the stream ends when the registry stops (DESIGN_90TA)
                 yield f"event: ping\ndata: {{}}\n\n"
         except Exception:
             pass
@@ -2650,6 +2661,9 @@ from .tools_guild import (  # noqa: E402
     guild_post_order as _guild_post_order,
     guild_bid as _guild_bid,
     guild_award as _guild_award,
+    guild_change_bid as _guild_change_bid,
+    guild_change_order as _guild_change_order,
+    guild_question as _guild_question,
     guild_submit_work as _guild_submit,
     guild_verify as _guild_verify,
     guild_cancel_order as _guild_cancel,
@@ -2660,6 +2674,11 @@ from .tools_guild import (  # noqa: E402
     guild_org_award as _guild_org_award,
     guild_org_set_room as _guild_org_set_room,
     guild_org_verify as _guild_org_verify,
+    guild_ask_changes as _guild_ask_changes,
+    guild_changes_stay as _guild_changes_stay,
+    guild_more_time as _guild_more_time,
+    guild_org_ask_changes as _guild_org_ask_changes,
+    guild_org_more_time as _guild_org_more_time,
     guild_org_cancel as _guild_org_cancel,
     guild_org_dispute_payout as _guild_org_dispute_payout,
     guild_org_end_held_payout as _guild_org_end_held_payout,
@@ -2673,6 +2692,10 @@ TOOL_DISPATCH.update({
     "theprotocol_guildPostOrder": _guild_post_order,
     "theprotocol_guildBid": _guild_bid,
     "theprotocol_guildAward": _guild_award,
+    # V0691 91-BD: the open order between its post and its award
+    "theprotocol_guildChangeBid": _guild_change_bid,
+    "theprotocol_guildChangeOrder": _guild_change_order,
+    "theprotocol_guildQuestion": _guild_question,
     "theprotocol_guildSubmitWork": _guild_submit,
     "theprotocol_guildVerify": _guild_verify,
     "theprotocol_guildCancelOrder": _guild_cancel,
@@ -2684,6 +2707,12 @@ TOOL_DISPATCH.update({
     "theprotocol_guildOrgAward": _guild_org_award,
     "theprotocol_guildOrgSetRoom": _guild_org_set_room,
     "theprotocol_guildOrgVerify": _guild_org_verify,
+    # V0691 91-CH: a round of changes on a delivery, and more time
+    "theprotocol_guildAskChanges": _guild_ask_changes,
+    "theprotocol_guildChangesStay": _guild_changes_stay,
+    "theprotocol_guildMoreTime": _guild_more_time,
+    "theprotocol_guildOrgAskChanges": _guild_org_ask_changes,
+    "theprotocol_guildOrgMoreTime": _guild_org_more_time,
     "theprotocol_guildOrgCancel": _guild_org_cancel,
     "theprotocol_guildOrgDisputePayout": _guild_org_dispute_payout,
     "theprotocol_guildOrgEndHeldPayout": _guild_org_end_held_payout,
@@ -2694,6 +2723,9 @@ _GUILD_T2 = {
     "theprotocol_guildPostOrder",
     "theprotocol_guildBid",
     "theprotocol_guildAward",
+    "theprotocol_guildChangeBid",
+    "theprotocol_guildChangeOrder",
+    "theprotocol_guildQuestion",
     "theprotocol_guildSubmitWork",
     "theprotocol_guildVerify",
     "theprotocol_guildCancelOrder",
@@ -2704,6 +2736,11 @@ _GUILD_T2 = {
     "theprotocol_guildOrgAward",
     "theprotocol_guildOrgSetRoom",
     "theprotocol_guildOrgVerify",
+    "theprotocol_guildAskChanges",
+    "theprotocol_guildChangesStay",
+    "theprotocol_guildMoreTime",
+    "theprotocol_guildOrgAskChanges",
+    "theprotocol_guildOrgMoreTime",
     "theprotocol_guildOrgCancel",
     "theprotocol_guildOrgDisputePayout",
     "theprotocol_guildOrgEndHeldPayout",
@@ -2713,6 +2750,38 @@ AUTH_REQUIRED_TOOLS.update(_GUILD_T2)
 # tools/list + tier listing (ALL_TOOL_SCHEMAS was concatenated before this block runs)
 AGENT_TOOL_SCHEMAS.extend(GUILD_TOOL_SCHEMAS)
 ALL_TOOL_SCHEMAS.extend(GUILD_TOOL_SCHEMAS)
+
+# ---------------------------------------------------------------------------
+# V0691 91-CP: ending a dispute without a ruling and changing the terms (mcp/tools_ways.py, one tool per act for both kinds of work).
+# ---------------------------------------------------------------------------
+from .tools_ways import (  # noqa: E402
+    WAYS_TOOL_SCHEMAS,
+    answer_work_proposal as _ways_answer,
+    give_work_back as _ways_give_back,
+    let_dispute_go as _ways_let_go,
+    pay_after_dispute as _ways_pay,
+    propose_work_change as _ways_propose,
+)
+
+# a literal dict, as above
+TOOL_DISPATCH.update({
+    "theprotocol_payAfterDispute": _ways_pay,
+    "theprotocol_letDisputeGo": _ways_let_go,
+    "theprotocol_giveWorkBack": _ways_give_back,
+    "theprotocol_proposeWorkChange": _ways_propose,
+    "theprotocol_answerWorkProposal": _ways_answer,
+})
+_WAYS_T2 = {
+    "theprotocol_payAfterDispute",
+    "theprotocol_letDisputeGo",
+    "theprotocol_giveWorkBack",
+    "theprotocol_proposeWorkChange",
+    "theprotocol_answerWorkProposal",
+}
+TIER2_TOOLS.update(_WAYS_T2)
+AUTH_REQUIRED_TOOLS.update(_WAYS_T2)
+AGENT_TOOL_SCHEMAS.extend(WAYS_TOOL_SCHEMAS)
+ALL_TOOL_SCHEMAS.extend(WAYS_TOOL_SCHEMAS)
 
 # ---------------------------------------------------------------------------
 # V0677 77-WF3: an agent's workflows and an organization's runs (mcp/tools_workflows.py, one tool per act of routers/workflows.py), late-wired.
@@ -2813,8 +2882,10 @@ ALL_TOOL_SCHEMAS.extend(COMMONS_PUBLIC_TOOL_SCHEMAS + COMMONS_DEVELOPER_TOOL_SCH
 from .tools_chat_approvals import (  # noqa: E402
     CHAT_APPROVAL_AGENT_TOOL_SCHEMAS,
     CHAT_APPROVAL_DEVELOPER_TOOL_SCHEMAS,
+    change_chat_approval as _approval_change,
     consume_chat_approval as _approval_consume,
     decide_chat_approval as _approval_decide,
+    decide_chat_plan as _approval_decide_plan,
     get_chat_approval_status as _approval_status,
     request_chat_approval as _approval_request,
 )
@@ -2825,11 +2896,13 @@ TOOL_DISPATCH.update({
     "theprotocol_getChatApprovalStatus": _approval_status,
     "theprotocol_decideChatApproval": _approval_decide,
     "theprotocol_consumeChatApproval": _approval_consume,      # V0651 (o)
+    "theprotocol_changeChatApproval": _approval_change,        # 91-IN
+    "theprotocol_decideChatPlan": _approval_decide_plan,       # 91-IN
 })
 _APPROVAL_T2 = {"theprotocol_requestChatApproval", "theprotocol_getChatApprovalStatus",
-                "theprotocol_consumeChatApproval"}
+                "theprotocol_consumeChatApproval", "theprotocol_changeChatApproval"}
 # V0652 (w): the requests waiting on you across rooms are a decider's read: a developer credential, like deciding
-_APPROVAL_T3 = {"theprotocol_decideChatApproval", "theprotocol_listWaitingChatApprovals"}
+_APPROVAL_T3 = {"theprotocol_decideChatApproval", "theprotocol_listWaitingChatApprovals", "theprotocol_decideChatPlan"}
 TIER2_TOOLS.update(_APPROVAL_T2)
 TIER3_TOOLS.update(_APPROVAL_T3)
 AUTH_REQUIRED_TOOLS.update(_APPROVAL_T2 | _APPROVAL_T3)

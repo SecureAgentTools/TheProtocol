@@ -27,6 +27,8 @@ import pytest
 from fastapi import HTTPException
 
 from agentvault_registry.routers import teg_integration as ti
+from tests._doubles import letters_at_their_turn
+from tests._doubles import no_open_transfers
 from agentvault_registry.services import forensic_outflow, forensic_verdict, transfer_records
 from tests.test_fx_remote_recovery import FakeDb, FakeRedis, ROW, _wire
 from tests.test_fx_unknown_outcomes import ROUTER, RID, _drive, _row
@@ -101,6 +103,7 @@ class _Resp:
 def _hop(monkeypatch, memo, *, local=True, egress=200, rtid=None):
     """The real hop's terminal branch on a reserve frame, the memo the route was asked to carry being `memo`. The receiver lives here
     (`local`) or at a frame `rtid`. Returns what it wrote: the TEG posts (key, body), the two-phase legs, the held rows."""
+    no_open_transfers(monkeypatch)      # 91-SR: the legs' rows (tests/test_route_rows_91sr_db.py proves them)
     router = ROUTER
     monkeypatch.setenv("FX_ROUTER_DID", router)
     monkeypatch.setenv("FRAME_CURRENCY", "SBXA")
@@ -254,6 +257,7 @@ def _the_body_of_an_egress_the_keeper_asks_again(monkeypatch, row_memo):
     monkeypatch.setattr(ti, "get_teg_token_for_agent", _token)
     monkeypatch.setattr(ti, "_record_fx_delivery", _none)
     monkeypatch.setattr(ti.httpx, "AsyncClient", _C)
+    letters_at_their_turn(monkeypatch, None)      # 91-SR: the ledger holds nothing under the move, so it is sent again
     dl = _row()
     dl.memo = row_memo
     asyncio.run(fk.FxRouterKeeper()._finish_unknown_egress(SimpleNamespace(), dl, SimpleNamespace(id=9), ROUTER, 8))
@@ -287,7 +291,7 @@ def _deliver(monkeypatch, *, local, memo):
     from agentvault_registry.background_tasks import fx_router_keeper as fk
     seen = SimpleNamespace(egress=[], legs=[])
 
-    async def _egress(db, router_agent, router_did, receiver_did, amount, route_id, memo=""):
+    async def _egress(db, router_agent, router_did, receiver_did, amount, route_id, memo="", listed=None):
         seen.egress.append((receiver_did, amount, route_id, memo))
         return True, None, amount, "tx-local"
 
@@ -354,7 +358,7 @@ async def test_the_far_keeper_takes_the_reference_from_the_peers_row_only_in_its
     _wire(monkeypatch, keeper, rows=[row], redis=FakeRedis())
     got = []
 
-    async def _deliver_one(self, db, router_agent, router_did, rid, receiver, amount, memo=""):
+    async def _deliver_one(self, db, router_agent, router_did, rid, receiver, amount, memo="", origin=""):
         got.append(memo)
         return True, None, amount, "tx-x"
     monkeypatch.setattr(krp.FxRouterKeeper, "_deliver_one", _deliver_one, raising=False)

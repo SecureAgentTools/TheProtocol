@@ -93,8 +93,13 @@ def guild(monkeypatch):
     async def stake(db, oid, worker, to, action):
         log.append(("stake", worker, to, action))
 
-    async def all_stakes(db, oid, exclude_bidder=None):
-        log.append(("stakes_back", exclude_bidder))
+    async def claim_stakes(db, oid, exclude_bidder=None):     # 91-BD: written down with the claim, sent after the commit
+        log.append(("stakes_claimed", exclude_bidder))
+        return [(1, "did:a:bidder")]
+
+    async def all_stakes(claimed):
+        log.append(("stakes_back", tuple(did for _, did in claimed)))
+        return set()
 
     async def escrow_payout(db, to, amount, oid, leg):
         log.append(("escrow", to, Decimal(str(amount)), leg))
@@ -113,6 +118,7 @@ def guild(monkeypatch):
     monkeypatch.setattr(G, "_audit", audit)
     monkeypatch.setattr(G, "_payout_with_royalty", payout)
     monkeypatch.setattr(G, "_resolve_worker_stake", stake)
+    monkeypatch.setattr(G, "_claim_stakes", claim_stakes)
     monkeypatch.setattr(G, "_refund_all_stakes", all_stakes)
     monkeypatch.setattr(G.guild_escrow, "escrow_payout", escrow_payout)
     monkeypatch.setattr(G.guild_reputation, "fold_work_reputation", fold)
@@ -203,7 +209,8 @@ def test_return_claims_first_then_refunds_the_whole_bounty_and_every_stake(guild
     assert log[0] == ("claim", "cancelled", {"o": "gwo_1", "s": held})
     assert kinds.index("commit") < kinds.index("escrow"), "the claim is committed before any money"
     assert ("escrow", "did:a:poster", Decimal("50"), "refund") in log
-    assert ("stakes_back", None) in log, "every held stake back, the worker's too"
+    assert kinds.index("stakes_claimed") < kinds.index("commit") < kinds.index("stakes_back"), "written down before the commit, sent after it"
+    assert ("stakes_claimed", None) in log and ("stakes_back", ("did:a:bidder",)) in log, "every held stake back, the worker's too"
     assert ("event", "cancelled", "code-change:cc_1") in log
     assert ("notify", ("did:a:bidder",)) in log
     assert out["status"] == "cancelled" and out["from"] == held and out["refund"] == 50.0

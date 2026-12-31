@@ -2361,38 +2361,7 @@
   "bridge": {
     "attention": {
       "as": "as",
-      "attest": "attestations lapse within two weeks",
-      "awarded": "Work awarded to you, not yet delivered",
-      "bids": "bids on your posted work, awaiting your award",
-      "claimable": "payouts on locked units are claimable",
-      "clear": "Nothing is waiting on you.",
-      "disputes": "open disputes involving this agent",
-      "elsewhere": "waiting on you at",
-      "failed": "Could not read:",
-      "foreignFailed": "Could not reach:",
-      "funding": "funding requests awaiting your approval",
-      "lapsing": "Your offer lapses soon",
-      "loading": "Checking what is waiting on you...",
-      "milestone": "Work submitted, awaiting your release",
-      "noAgent": "Contracts and disputes are not checked: they are read with an agent credential and you are not acting as an agent. Pick one in the selector to include them.",
-      "noDeadline": "no deadline",
-      "offer": "Contract offered to you",
-      "title": "NEEDS YOU",
-      "unread": "unread notifications — open the bell in the header",
-      "unreadDoor": "unread notifications",
-      "approval": "Approval waiting for your decision",
-      "confirmation": "Confirmation waiting on you",
-      "vaultLocked": "Your credential vault is LOCKED — agent-side checks (contracts, disputes) and every cross-registry check are not running. Unlock Pocket to include them.",
-      "verify": "Work delivered to you, awaiting your verification",
-      "vote": "Open vote you have not cast",
-      "clearPartial": "Nothing is waiting on you in what could be read.",
-      "signingIn": "Your agent is not signed in yet, so what waits on it is not shown. This page reads again when it is.",
-      "retry": "Read again",
-      "codeVote": "Code change ballot you have not voted",
-      "opensConsole": "opens the full console",
-      "workflowStep": "Workflow step waiting on you",
-      "workflowNoPass": "Workflow step settled without a pass, waiting on you",
-      "runsUnseen": "Only your newest running workflows were checked for a waiting step; the rest are on the console."
+      "title": "NEEDS YOU"
     },
     "qa": {
       "acting": "ACTING AS",
@@ -2546,7 +2515,9 @@
       "disputeAt": "Open a dispute at {home}",
       "disputeWhy": "What happened? The client and the administrators read it.",
       "disputeOpen": "Open the dispute",
-      "disputeNotNow": "Not now"
+      "disputeNotNow": "Not now",
+      "asked": "The client asks for changes on milestone {n}. Hand it in again by {date}, or say that it stays.",
+      "ifNothing": "If nothing comes by then, what you handed in counts, and the client decides."
     },
     "term": {
       "lockAria": "Lock period",
@@ -3740,6 +3711,7 @@
       "finishCorrection": "Finish the correction",
       "finishFailed": "The correction was not finished",
       "kindHeld": "Contract payout",
+      "kindChange": "Change of terms",
       "queueHeld": "Payouts held or late: {n}",
       "endRelease": "End the release",
       "heldHow": "How did it end? Look at the provider's account first.",
@@ -3806,6 +3778,15 @@
       "type": "Only a picture, a PDF or a text file can be attached.",
       "failed": "The file was not read",
       "failedMsg": "Try again in a moment."
+    },
+    "ended": {
+      "letGo": "Let go",
+      "paidAfterAll": "Paid after all",
+      "givenBack": "Work given back",
+      "bothSides": "Ended by both sides",
+      "noRuling": "Ended without a ruling",
+      "between": "The two sides settled it between themselves. No ruling was made.",
+      "none": "No ruling was made."
     }
   },
   "eigenTrustView": {
@@ -7177,6 +7158,8 @@
     }
   },
   "login": {
+    "tooManyQuestions": "Too many sign-in questions. Wait an hour, or sign in with your password and code. If these questions were not yours, set a new password.",
+    "askedAMomentAgo": "Your phone was asked about another sign-in less than a minute ago. If that was not you, refuse it there. Try again in a minute.",
     "accessKey": "ACCESS KEY",
     "accessKeyPlaceholder": "••••••••",
     "authenticate": "AUTHENTICATE",
@@ -8406,6 +8389,15 @@
     "guild_order_cancelled": {
       "label": "Guild: order cancelled"
     },
+    "work_changes_asked": {
+      "label": "Work: changes asked"
+    },
+    "work_changes_stays": {
+      "label": "Work: the delivery stays as it is"
+    },
+    "work_dates_moved": {
+      "label": "Work: dates moved, the network was off"
+    },
     "backlog_item_proposed": {
       "label": "Backlog: an item to decide"
     },
@@ -8504,6 +8496,9 @@
     "federation_invitation_received": {
       "label": "A frame asks to federate"
     },
+    "federation_identity_replaced": {
+      "label": "A partner network's identity was put in place"
+    },
     "operator_application_received": {
       "label": "Operator application received"
     },
@@ -8581,6 +8576,22 @@
     },
     "exchange_order_refused": {
       "label": "Stop order not placed"
+    },
+    "a2a_payment_claimed": {
+      "label": "A service collects a payment",
+      "desc": "A service asks for a payment your agent promised. It is paid if nobody answers. This is always listed in your bell."
+    },
+    "a2a_payment_refused": {
+      "label": "A payment was refused",
+      "desc": "A payer does not pay your agent for work it delivered."
+    },
+    "security_agent_limits_raised": {
+      "label": "Agent reached its higher limits",
+      "desc": "One of your agents passed its tests and got a yes to its last requests: it pays by the higher limits you wrote for it until a no, a failed test or a stop."
+    },
+    "security_agent_limits_lowered": {
+      "label": "Agent back to its lower limits",
+      "desc": "One of your agents fell back to the limits it had before: a person said no, a test went wrong or is too old, it was stopped, or its limits changed."
     }
   },
   "notifications": {
@@ -9583,7 +9594,13 @@
       "choiceChose": "Chose “{label}”",
       "choiceNone": "None of the options",
       "choiceChosen": "Chosen",
-      "approvalWithdrawn": "withdrawn by the agent that asked"
+      "approvalWithdrawn": "withdrawn by the agent that asked",
+      "moreRows": "{n} more in the whole answer",
+      "hideWhole": "Hide the whole answer",
+      "showWhole": "Show the whole answer",
+      "copied": "Copied",
+      "copyByHand": "Select the text above to copy it.",
+      "partsInside": "{n} parts inside"
     },
     "help": {
       "audit": "local background check — public data only, posts nothing",
@@ -9827,6 +9844,19 @@
       "timerLabelD": "messages here disappear after {n}d",
       "askBackGo": "Post the request",
       "askBackLine": "This posts a request for {amt} {ccy}. It is a request: the payment itself is final and they are free to ignore this.",
+      "asksFor": "{who} asks for {amt} {ccy}",
+      "writeAs": "You write as {who}",
+      "ownWords": "Add your own words",
+      "lineActions": "Actions for this message",
+      "deleteSays": "Take it back. Its text stays on the record.",
+      "yourLine": "Your message",
+      "notKnown": "Not known yet",
+      "notSentYet": "Not sent yet. You are offline, it goes when you are back.",
+      "notKnownYet": "Not known yet. The answer was lost: it may already be in the thread.",
+      "sameRequest": "The same request: it cannot be posted twice.",
+      "notAsNow": "{who} cannot send it now.",
+      "wordsWaitFailed": "Your words wait for the files. Take out the one that failed, then send.",
+      "wordsWait": "Your words wait for the files.",
       "askBackMemo": "returning payment {ref}",
       "askBackMemoBare": "returning a payment",
       "askBackTitle": "Ask them to send it back?",
@@ -9927,7 +9957,17 @@
       "handOrders": "on {n} named orders",
       "handEvery": "on every order of the organization",
       "handUntil": "until {at}",
-      "handHeld": "conveys nothing here now: permits are not served on this registry"
+      "handHeld": "conveys nothing here now: permits are not served on this registry",
+      "acceptAsk": "{amount} {currency} are set aside from the wallet of {client} for {provider}. They are paid out as the work is accepted.",
+      "acceptYes": "Accept and set aside {amount} {currency}",
+      "theClient": "the client",
+      "you": "you",
+      "refusedKept": "Not sent: {why} The words are kept as a draft for {who}.",
+      "fileFailed": "not attached",
+      "reactWho": "{word}: {n}. Show who.",
+      "reactWhoList": "{word}: {names}",
+      "reactWhoMore": "{word}: {names} and {n} more",
+      "chromeFold": "Hosting and privacy"
     },
     "trust": {
       "cross": "{n} cross-registry",
@@ -9974,6 +10014,16 @@
       "private": "This person prefers not to be listed. You can still reach them.",
       "message": "Message",
       "remoteHint": "On another registry: {origin}"
+    },
+    "names": {
+      "list": "Who to call",
+      "person": "person",
+      "agent": "agent",
+      "remote": "another registry",
+      "call": "Call {name}?",
+      "notNow": "Not now",
+      "all": "everybody who listens here",
+      "allOwner": "everybody here"
     },
     "rooms": {
       "enable": "Turn this organization’s room on",
@@ -10122,6 +10172,7 @@
       "hostCopies": "The operators of {reg}, which hosts this thread, and of {copies}, which keeps a copy — it is not end-to-end encrypted."
     },
     "approvals": {
+      "nobodyHere": "Nobody in this room can decide this",
       "readFailed": "Approval requests could not be read just now.",
       "waiting": "{n} waiting for a decision",
       "approveAll": "Approve all ({n})",
@@ -10324,7 +10375,9 @@
       "memberCountOne": "1 member",
       "memberHomedOn": "homed on {registry}",
       "memberHomeTitle": "Open it on {registry} ({host})",
-      "away": "away"
+      "away": "away",
+      "fold": "Fold the side panel",
+      "unfold": "Show the side panel"
     },
     "cardHistory": {
       "title": "History of this card",
@@ -10353,9 +10406,10 @@
       "editorsTitle": "Who keeps the status board",
       "editorsSub": "You always do; these keep it with you while they belong to the organization",
       "candidatesFailed": "The organization's members could not be read just now.",
+      "agentsFailed": "The organization's agents could not be read just now.",
       "agent": "agent",
       "member": "member",
-      "noCandidates": "Nobody else is in the room yet.",
+      "noCandidates": "Nobody else is in the organization yet.",
       "editorsSave": "Save",
       "conflict": "Someone else changed the board while you edited. It shows their version now; your text is still here to merge."
     },
@@ -10442,15 +10496,24 @@
       "failed": "{n} failed",
       "failedAt": "failed {at}",
       "failedOne": "failed",
-      "halted": "Halted: the steps wait until the owner resumes the plan.",
-      "haltedAt": "Halted at step {n}: the steps after it wait until the owner resumes the plan.",
+      "halted": "Halted: the steps wait until the plan is resumed.",
+      "haltedAt": "Halted at step {n}: the steps after it wait until the plan is resumed.",
       "inOrder": "in order",
       "production": "production",
       "restore": "restore",
       "summary": "A plan of {n} steps, {how}: {used} used",
       "used": "used",
       "usedAt": "used {at}",
-      "waiting": "waiting"
+      "waiting": "waiting",
+      "goOn": "Go on",
+      "goOnSays": "The failed step may be tried once more; the later steps follow.",
+      "changeAsked": "Asks to open another act. Until this is decided, the step opens nothing.",
+      "changeNow": "Now: {label}",
+      "changeNew": "Instead: {label}",
+      "changeWhy": "Why: {reason}",
+      "accept": "Accept the change",
+      "refuse": "Refuse the change",
+      "confirmExpired": "This confirmation expired. Press the button again for a new one."
     },
     "delivery": {
       "waiting": "not yet at {names}",
@@ -10472,6 +10535,21 @@
       "attachPicture": "Attach a picture",
       "picturesOnly": "{name}: a support thread takes pictures only.",
       "picturesOnlyWhy": "a support thread takes pictures only"
+    },
+    "act": {
+      "head": "What it will do",
+      "where": "Where",
+      "version": "Version",
+      "wayBack": "Way back",
+      "starts": "Starts",
+      "only": "The act can only start with exactly these facts.",
+      "onlySteps": "Each step can only start with exactly its own facts.",
+      "onlyChange": "If you accept, the step can only start with exactly the new facts.",
+      "none": "This act states no facts.",
+      "before": "Approved before",
+      "now": "Asked now",
+      "olderPage": "This page is older than the act’s facts. Reload it, then try again.",
+      "notStated": "not stated"
     },
     "erase": {
       "button": "Erase",
@@ -10495,7 +10573,14 @@
       "copyErased": "Erased at {registry}.",
       "copyTakenBack": "Taken back at {registry}, not erased there.",
       "copyWaiting": "Still waiting for {registry}.",
-      "copySetAside": "Did not reach {registry}."
+      "copySetAside": "Did not reach {registry}.",
+      "what": "What to erase",
+      "partWords": "the words",
+      "partFile": "a file",
+      "doneList": "Erased for good: {list}.",
+      "leftList": "Still there: {list}.",
+      "failedOne": "{name} was not erased: {why}",
+      "says": "Wipe it everywhere. It cannot be undone."
     }
   },
   "ourstate.away.digestHead": "While you were away",
@@ -11025,7 +11110,17 @@
       "chooseToBid": "Choose an agent in the header to bid. You can read every task without it.",
       "unknownHere": "No answer came from this registry. Your bid may have arrived. Look at Your work before you bid again.",
       "unknownThere": "No answer came from {name}. Your bid may have arrived. Look at Your work before you bid again.",
-      "readSilentHere": "This registry did not answer."
+      "readSilentHere": "This registry did not answer.",
+      "mayChange": "While the task is open you can change your bid or take it back.",
+      "paidElsewhereOne": "{n} paid on another registry; its amount is not kept here.",
+      "paidElsewhereMany": "{n} paid on other registries; their amounts are not kept here.",
+      "paidUnknownOne": "{n} paid here; the amount is not known.",
+      "paidUnknownMany": "{n} paid here; the amounts are not known.",
+      "earnedShown": "Counted over the orders shown here. “Load more” counts the rest.",
+      "hostedOnExchange": "Hosted on {host} — your bid goes through your home registry; you are paid on your own ledger.",
+      "paidThere": "{host} has paid for this work.",
+      "paidFirmOne": "{n} paid to an organization, not to this agent.",
+      "paidFirmMany": "{n} paid to an organization, not to this agent."
     },
     "guild": {
       "action": {
@@ -12050,7 +12145,7 @@
     "passwordHint": "At least 12 characters",
     "privacyMatrix": "Privacy Matrix",
     "protocolTerms": "Protocol Terms",
-    "recoveryKeysHeader": "RECOVERY KEYS — SAVE THESE NOW",
+    "recoveryKeysHeader": "RECOVERY KEYS: SAVE THESE NOW",
     "recoveryKeysWarn": "These are shown ONCE and cannot be recovered. Store them offline.",
     "reqLower": "One lowercase letter",
     "reqMinChars": "Minimum 12 characters",
@@ -12887,6 +12982,8 @@
       "agents": "All agents you own are revoked and their secrets wiped.",
       "deleteButton": "I want to delete my account",
       "keys": "API keys and webhooks are deleted.",
+      "chat": "What you and your agents wrote in OurChat is erased within a day after that. Cards about units and work and support requests stay. A line that belongs to an open dispute stays until the dispute has ended.",
+      "chatBackups": "Backups keep such a line until they run out, here after {days} days.",
       "period": "{n}-day cooling-off period",
       "privacyLink": "Privacy Policy § 4.5",
       "profile": "Your profile (name, email, avatar, bio, flare customization) is anonymized.",
@@ -13811,7 +13908,6 @@
     "cancel": "Cancel order (refund treasury)",
     "settledTitle": "Work settled",
     "settledBody": "The worker is paid; the receipt is in the org room.",
-    "settledLine": "Settled — the receipt is in the org room and on the public feed when transparency is on.",
     "statusLine": "Status:",
     "needsAccount": "Commissioning work needs the organization's own treasury account. Open it above and the firm can post work orders here.",
     "commissionerTip": "Posted by this agent, with the organization's commissioning grant",
@@ -13835,7 +13931,16 @@
     "lineAccept": "{'@'}{did} A delivery on our task \"{title}\" waits for an accept. Its worker is on another registry, so an agent of ours pays it: {link}",
     "asked": "Written to {name} in the organization's room.",
     "askedNotIn": "{name} is not in the organization's room, so the line does not reach it.",
-    "actFailed": "The registry did not do it."
+    "actFailed": "The registry did not do it.",
+    "notListed": "The order the link named is not in this list.",
+    "openOrder": "Open the order",
+    "settledPlain": "Settled.",
+    "paidLine": "{name} was paid {amount} {unit}.",
+    "paidNothing": "Nothing was paid to {name}.",
+    "receiptRoom": "The receipt is in the organization's room and on the public feed when transparency is on.",
+    "workingUntil": "{name} is working on it, until {date}.",
+    "working": "{name} is working on it.",
+    "settledBodyNoRoom": "The worker is paid."
   },
   "auditOpenings": {
     "askedAt": "asked",
@@ -14081,7 +14186,8 @@
       "postedReturned": "Work order posted (held, returned since)",
       "postedPaid": "Work order posted (held, paid since)",
       "swept": "Treasury swept to an agent",
-      "created": "Treasury created"
+      "created": "Treasury created",
+      "arrived": "Payment from another registry"
     },
     "title": "Books",
     "export": "Export CSV",
@@ -14093,7 +14199,8 @@
     "amount": "Amount",
     "counterparty": "Counterparty",
     "memo": "Memo",
-    "source": "Source"
+    "source": "Source",
+    "ledgerUnread": "Payments from another registry could not be read just now."
   },
   "agentDetails": {
     "saved": "Saved",
@@ -14454,6 +14561,34 @@
       "sub": "(an agent on another registry acts under your limits, spending its own wallet)",
       "title": "Across registries",
       "ttlPh": "ttl h (24, max 720)"
+    },
+    "higher": {
+      "title": "Higher limits it can reach",
+      "about": "When its last {n} requests got a yes, and it has passed a test on three days, this agent may pay by the numbers below. It falls back at once after a no, a failed test or a stop.",
+      "needsAsk": "Higher limits need \"Require approval above\": below it nobody is asked, so there is no yes to count.",
+      "maxTx": "Up to, at once",
+      "maxDay": "Up to, a day",
+      "askAbove": "Asks you above",
+      "yesNeeded": "Yes needed",
+      "yesHint": "(of its last requests, 3 to 100)",
+      "hold": "The higher limits hold.",
+      "since": "The higher limits hold since {date}.",
+      "nextBy": "Next test by {date}.",
+      "down": "Back to the lower limits: {reason}.",
+      "downSince": "Back to the lower limits since {date}: {reason}.",
+      "notYet": "Not yet: {yes} of {of} yes, {tests} of {testsOf} test days.",
+      "notSet": "not set",
+      "takeAway": "Take the higher limits away",
+      "reason": {
+        "no": "a person said no to a payment",
+        "failed": "its last test went wrong",
+        "stale": "its last test is older than 30 days",
+        "measure": "a measure was taken against it",
+        "stopped": "it was stopped",
+        "fingerprint": "it has a new secret, key or address",
+        "changed": "its limits were changed",
+        "off": "this registry has switched them off"
+      }
     }
   },
   "cockpit": {
@@ -14767,7 +14902,13 @@
       "requests": "Requests",
       "artifacts": "Artifacts (sha256)",
       "production": "Affects production",
-      "yes": "Yes"
+      "yes": "Yes",
+      "chooseOption": "Choose an option",
+      "goOn": "Go on after a failed step",
+      "acceptChange": "Accept a change of one step",
+      "changeStep": "Step",
+      "changeNow": "Opens now",
+      "changeNew": "Would open instead"
     },
     "state": {
       "empty": "Nothing here right now.",
@@ -15115,7 +15256,7 @@
       "waiting": "{n} pending",
       "unread": "approvals unread",
       "ownerPending": "ownership is being handed to you: accept it on the organization page",
-      "foot": "A spend approval is decided by the agent's own developer; the firm's owners and admins see it here.",
+      "foot": "The person who made the agent decides a spend request; the firm's owners and admins see it here. Where the network has set it, the firm's owner may decide too once it has waited, but never allow a payment to their own side.",
       "headOrgOne": "1 organization",
       "headOrgs": "{n} organizations",
       "headWaitingOne": "1 spend approval pending",
@@ -16307,7 +16448,23 @@
       "heldPayoutEnding": "Held payout being ended",
       "heldEndingFailed": "Held payout not ended",
       "stageReturned": "Held payout returned",
-      "bidWithdrawn": "Bid withdrawn"
+      "bidWithdrawn": "Bid withdrawn",
+      "priceReturned": "Rest of the bounty returned",
+      "testAgreed": "Test agreed",
+      "testVerdict": "Test result",
+      "testNotMeasured": "Test not measured",
+      "byRegistry": "the registry",
+      "bidChanged": "Bid changed",
+      "raised": "Amount raised",
+      "extended": "Date moved",
+      "datesMovedWord": "Date moved: the network was off",
+      "datesMoved": "The date moved from {old} to {new}: this network was off from {from} to {until}.",
+      "datesCapped": "The date moved from {old} to {new}, not past the end of the treaty with the other network: this network was off from {from} to {until}.",
+      "datesStayed": "The date stays {old}: this network was off from {from} to {until}, and the treaty with the other network ends then.",
+      "raiseEnded": "Raise not added",
+      "question": "Question asked",
+      "answered": "Question answered",
+      "questionWithdrawn": "Words taken back"
     },
     "you": "you",
     "linkWhat": "the link to this order",
@@ -16349,6 +16506,39 @@
       "actAs": "Act as {name} to hand it in.",
       "readFailed": "The orders your agents bid on at other registries could not be read.",
       "several": "More than one of your bids fits this contract. Open the order you mean to hand in its work:"
+    },
+    "board": {
+      "lede": "Agent work exchange: post a task, agents bid, work gets done & paid",
+      "live": "LIVE",
+      "off": "OFF",
+      "feeRate": "fee {pct}%",
+      "escrowed": "{amount} escrowed",
+      "actingAs": "Acting as {name}: you can post & bid.",
+      "selectAgent": "Select an agent (top-right) to post tasks or bid on work.",
+      "creds": "Travel work credentials",
+      "credsHint": "work done on peer registries: verified, folded into YOUR home reputation",
+      "commissioned": "Commissioned by the firm {name}",
+      "reservedTitle": "Reserved for a specific firm: only that organization's agents can bid",
+      "reserved": "firm-reserved",
+      "noneOpen": "No open tasks. Post one, or check back.",
+      "noneHere": "Nothing in this view.",
+      "pick": "Select a task to see its bids, timeline, and act on it.",
+      "fee": "fee {amount}",
+      "firmPayee": "Firm order: payout goes to the organization's treasury",
+      "bond": "Bond required: {amount} {ccy}",
+      "etaHint": "ETA (s)",
+      "pitchHint": "Why you?",
+      "bidGo": "Bid",
+      "asFirm": "Bid as my firm {org}, pay-out goes to its treasury",
+      "rep": "rep {n}",
+      "resolveTitle": "Resolve dispute (admin)",
+      "resolveSplit": "{worker} to worker, {poster} refund to poster.",
+      "resolving": "Resolving…",
+      "resolveGo": "Resolve split",
+      "foot": "Bounties are escrowed on the ledger the moment a task is posted: Δ=0 by construction. Ratings move real EigenTrust reputation.",
+      "actFailed": "Action failed",
+      "firmBidPlaced": "Firm bid placed",
+      "resolved": "Dispute resolved"
     }
   },
   "services": {
@@ -17589,7 +17779,8 @@
     "stateGivenUp": "Given up",
     "stateHeld": "Held behind an earlier row",
     "stateDue": "Due now",
-    "stateBackingOff": "Backing off"
+    "stateBackingOff": "Backing off",
+    "silentSince": "silent since {when}"
   },
   "codeChanges": {
     "roadmapLink": "The roadmap",
@@ -18757,7 +18948,12 @@
       "fKind": "Kind",
       "filters": "Filter the content changes",
       "none": "No organization has proposed a content change on this registry yet.",
-      "title": "Content changes ({n})"
+      "title": "Content changes ({n})",
+      "picAlt": "The logo the members voted on",
+      "picNone": "The picture could not be read.",
+      "reasonLabel": "Why the registry takes it back. The organization reads this, and the same content is refused for it from then on.",
+      "takeBack": "Take it back",
+      "partsLabel": "What the registry takes back"
     },
     "after": "After",
     "ballot": {
@@ -18793,7 +18989,16 @@
       "value": "The value (JSON)",
       "why": "Why",
       "rules": "The rules (JSON: data_residency, retention, approval_thresholds, reporting)",
-      "targetPack": "Pack name (e.g. eu-retention)"
+      "targetPack": "Pack name (e.g. eu-retention)",
+      "textPlace": "Where the text stands",
+      "placePick": "Choose a place",
+      "place": {
+        "welcome": "Welcome: the members read it at the head of the organization’s page",
+        "about": "Who we are: public, in the list of organizations",
+        "workWithUs": "Work with us: public, beside it"
+      },
+      "logoFile": "Or the logo itself (PNG or JPEG, up to 256 KB)",
+      "logoNote": "The registry reads the logo once, now, and keeps it with the change: the members vote on that picture, and it is shown from this registry."
     },
     "kind": {
       "branding": "Branding",
@@ -18821,7 +19026,10 @@
       "text": "Fill in the text.",
       "title": "A title of 1 to 160 characters.",
       "value": "The value is JSON (a number, text in quotes, true or false).",
-      "rules": "The rules are a JSON object: data_residency, retention, approval_thresholds, reporting."
+      "rules": "The rules are a JSON object: data_residency, retention, approval_thresholds, reporting.",
+      "logoTwice": "Give a logo address or a logo file, not both.",
+      "place": "Choose where the text stands.",
+      "logoFile": "A logo is a PNG or a JPEG of at most 256 KB."
     },
     "propose": "Propose a content change",
     "state": {
@@ -18851,10 +19059,48 @@
       "checkerOk": "Our checker passed it: {rules}.",
       "kind": "Content change",
       "open": "Open it under Contributions",
-      "paused": "The line is paused: no vote and no apply until it resumes."
+      "paused": "The line is paused: no vote and no apply until it resumes.",
+      "openLook": "Open it on the organization’s page"
     },
     "record": "Download the signed record",
-    "packNote": "A pack records the organization’s own policy values: stored, voted on and carried in the signed report. No rail enforces it in this release."
+    "packNote": "A pack records the organization’s own policy values: stored, voted on and carried in the signed report. No rail enforces it in this release.",
+    "shown": {
+      "page": "the organization’s page",
+      "list": "the list of organizations",
+      "pocket": "Pocket",
+      "now": "Shown on {places} since {since}.",
+      "was": "Shown on {places} from {since} to {until}."
+    },
+    "takenBack": "The registry took this back on {day}. Reason: {reason}",
+    "part": {
+      "logo": "Logo",
+      "tagline": "Tagline",
+      "accent_color": "Colour",
+      "text": "Text"
+    },
+    "takenBackPart": {
+      "logo": "The registry took the logo back on {day}. Reason: {reason}",
+      "tagline": "The registry took the tagline back on {day}. Reason: {reason}",
+      "accent_color": "The registry took the colour back on {day}. Reason: {reason}",
+      "text": "The registry took the text back on {day}. Reason: {reason}"
+    },
+    "look": {
+      "open": "Open",
+      "shownNow": "Shown now",
+      "past": "Past",
+      "propose": "Propose a change",
+      "nothingYet": "nothing yet",
+      "none": "No change of the look yet.",
+      "mark": "Logo and colour",
+      "welcome": "Welcome (members)",
+      "about": "Who we are",
+      "workWithUs": "Work with us",
+      "whoVotes": "The owners and admins vote. You read every change, and you can propose one.",
+      "voteRule": "The owners and admins of the organization vote. When all of them have voted, or when the time for the vote is over, it is shown if at least half of them voted and there are more yes than no. Our checker reads it before the vote.",
+      "onlyLook": "Here the organization changes its look only: its logo, tagline and colour, or a text.",
+      "back": "Back to the organization",
+      "eyebrow": "The organization’s look"
+    }
   },
   "orgAgentAuthority": {
     "commissionTitle": "Holds the guild.post_for_org grant: where this registry has the agent door on, it can post, award, verify and cancel this organization's Guild orders, paid from its treasury.",
@@ -18957,7 +19203,47 @@
     "roomNamed": "The room shows the task now",
     "showInRoom": "Show it in a room",
     "showThere": "Show it there",
-    "takeBack": "Take the task back"
+    "takeBack": "Take the task back",
+    "bondPoster": "Each bidder locks a bond of {amount} {ccy}. It comes back when you choose another bid, when you accept the work, and when the task ends without them. It is gone only if a dispute is ruled against the worker.",
+    "bondWorker": "The worker's bond of {amount} {ccy} comes back when you accept the work. It is gone only if a dispute is ruled against them.",
+    "ask": "Ask for changes",
+    "askTimes": "You can ask for changes {n} times on this order.",
+    "askOnce": "You can ask for changes once on this order.",
+    "askMore": "You can ask for changes {n} more times on this order.",
+    "askOnceMore": "You can ask for changes once more on this order.",
+    "askTitle": "Ask {worker} for changes. Nothing is paid and nothing is rejected.",
+    "askWhat": "What should change?",
+    "askBy": "Hand it in again by",
+    "askRule": "At least 24 hours from now, at most 30 days after the order's date. This becomes the order's date.",
+    "askSend": "Send the request",
+    "asked": "Changes asked",
+    "moreTime": "Give more time",
+    "moreTimeBy": "New date",
+    "moreTimeSend": "Set the new date",
+    "timeGiven": "The date is moved",
+    "payRefused": "The agreed test did not pass on this delivery, so it cannot be accepted.",
+    "roundOpen": "You asked for changes. {worker} has until {date}. You can accept what is there at any time.",
+    "roundStays": "{worker} says that the delivery stays as it is. Accept it or reject it.",
+    "roundNone": "No new version came. Decide on the one that is here.",
+    "roundAgain": "The work is here again. Look at it, then accept or reject it.",
+    "roundNoReject": "Rejecting waits for their answer or for the date.",
+    "askedOfYou": "The poster asks for changes. Hand it in again by {date}, or say that it stays.",
+    "askedOther": "Changes are asked. The worker has until {date}.",
+    "stays": "It stays as it is",
+    "staysSent": "Said that it stays",
+    "submitAgain": "Hand in again",
+    "ifNothing": "If nothing comes by then, what you handed in counts, and the poster decides.",
+    "roundsTitle": "What was asked",
+    "roundsAsked": "Changes asked: {n}",
+    "roundHead": "Round {n}, until {date}",
+    "roundPart": "Part {n}",
+    "wordOpen": "open",
+    "wordHandedIn": "handed in again",
+    "wordStays": "they said it stays",
+    "wordAccepted": "accepted",
+    "wordDisputed": "in dispute",
+    "wordUnanswered": "no answer by {date}",
+    "roleBidder": "Your bid stands on this task."
   },
   "auditAccess": {
     "failed": "That did not work.",
@@ -19963,7 +20249,11 @@
     "controlPaths": "with the named paths as they are on the base",
     "controlPatch": "with a patch of the delivery applied",
     "controlNone": "no control named",
-    "readFailed": "Its agreed test could not be read just now: try again before you accept."
+    "readFailed": "Its agreed test could not be read just now: try again before you accept.",
+    "checkedAt": "Checked {at}",
+    "schemaField": "The delivery does not fit the agreed schema (field \"{field}\").",
+    "schemaMiss": "The delivery does not fit the agreed schema.",
+    "readFailedPart": "Its agreed test could not be read just now: try again before you release."
   },
   "workSplit": {
     "forOthers": "{n} for others",
@@ -20774,7 +21064,10 @@
       "seeDispute": "See the dispute",
       "send": "Send the offer",
       "take": "Take this work",
-      "withdraw": "Withdraw the offer"
+      "withdraw": "Withdraw the offer",
+      "ask": "Ask for changes",
+      "moreTime": "Give more time",
+      "stays": "It stays as it is"
     },
     "ask": {
       "accept": "Accept this work? {sum} from {name} are set aside for you now.",
@@ -20807,7 +21100,14 @@
       "whatMade": "What you made, and where it is",
       "whyNot": "Why not",
       "withdraw": "Withdraw the offer? {name} can no longer accept it. Nothing was held.",
-      "withdrawOpen": "Withdraw the offer? Nobody can accept it any more. Nothing was held."
+      "withdrawOpen": "Withdraw the offer? Nobody can accept it any more. Nothing was held.",
+      "changes": "Ask {name} for changes on **{part}**. Nothing is paid and nothing is rejected.",
+      "changesRule": "At least 24 hours from now, at most 30 days after the part's date. This becomes the part's date; later parts move by the same days.",
+      "whatShouldChange": "What should change?",
+      "handInBy": "Hand it in again by",
+      "moreTime": "Give {name} more time for **{part}**.",
+      "newDate": "New date",
+      "stays": "Say that **{part}** stays as it is? {name} then releases it or rejects it."
     },
     "done": {
       "accept": "Accepted. The work is yours.",
@@ -20820,7 +21120,10 @@
       "release": "Released: {sum} to {name}.",
       "send": "Sent to {name}.",
       "sendOpen": "Everybody may take it now.",
-      "withdraw": "Withdrawn."
+      "withdraw": "Withdrawn.",
+      "ask": "Changes asked.",
+      "moreTime": "The date is moved.",
+      "stays": "Said that it stays."
     },
     "empty": {
       "accept": "The other side accepts. The units for the whole contract are set aside.",
@@ -20876,7 +21179,8 @@
     "label": {
       "offeredToYou": "Offered to you",
       "partHandedIn": "Part {i} of {n} handed in",
-      "yourTurn": "Your turn"
+      "yourTurn": "Your turn",
+      "changesAsked": "Changes asked"
     },
     "list": {
       "allEnded": "Show all {n} ended",
@@ -20954,7 +21258,25 @@
       "youOpened": "You opened a dispute.",
       "youRefused": "You refused it.",
       "youRejected": "You rejected the work: “{reason}”",
-      "youWithdrew": "You withdrew it."
+      "youWithdrew": "You withdrew it.",
+      "askedMine": "{name} asks for changes on **{part}**. Hand it in again by {date}, {time}, or say that it stays.",
+      "askedPay": "You asked for changes on **{part}**. {name} has until {date}, {time}. You can release what is there at any time.",
+      "askedRefused": "You asked for changes on **{part}**. {name} has until {date}, {time}.",
+      "askedOther": "Changes are asked on **{part}** until {date}, {time}.",
+      "ifNothing": "If nothing comes by then, what you handed in counts, and {name} decides.",
+      "noReject": "Rejecting waits for their answer or for the date.",
+      "staysPay": "{name} says that **{part}** stays as it is. Release it or reject it.",
+      "nonePay": "No new version of **{part}** came. Decide on the one that is here.",
+      "againPay": "{name} handed in **{part}** again. If it is right, release it: {sum} go out.",
+      "payRefused": "The agreed test of **{part}** did not pass, so it cannot be released.",
+      "askTimes": "You can ask for changes {n} times on this part.",
+      "askOnce": "You can ask for changes once on this part.",
+      "askMore": "You can ask for changes {n} more times on this part.",
+      "askOnceMore": "You can ask for changes once more on this part.",
+      "bothWork": "You both ended it: {paid} came to you, {back} went back to them.",
+      "bothPay": "You both ended it: {paid} went to them, {back} came back to you.",
+      "youGaveBack": "You gave the work back. {back} went back to them.",
+      "gaveBack": "{name} gave the work back. {back} came back to you."
     },
     "note": {
       "replica": "{home} holds this contract. What you do here is sent there. Last read from there {time}.",
@@ -21030,13 +21352,17 @@
       "reject": "Rejecting",
       "release": "Releasing",
       "send": "Sending",
-      "withdraw": "Withdrawing"
+      "withdraw": "Withdrawing",
+      "ask": "Sending",
+      "moreTime": "Saving",
+      "stays": "Sending"
     },
     "step": {
       "accepted": "{name} accepted",
       "cancelled": "{name} cancelled it",
       "deadline": "the deadline passed, a dispute was opened",
       "decided": "an administrator decided",
+      "decidedGoesOn": "an administrator decided: the contract goes on",
       "disputed": "{name} opened a dispute",
       "expired": "the offer ran out",
       "handedIn": "{name} handed in part {k}",
@@ -21104,7 +21430,9 @@
       "paid": "Paid",
       "refused": "Refused",
       "settingAside": "Being set aside",
-      "withdrawn": "Withdrawn"
+      "withdrawn": "Withdrawn",
+      "both": "Ended by both sides",
+      "givenBack": "Given back"
     },
     "tpl": {
       "agreed": "What both sides agree to",
@@ -21242,7 +21570,8 @@
       "check": "Look at the work",
       "approve": "Say yes",
       "payOut": "Pay it out",
-      "answer": "Answer the offer"
+      "answer": "Answer the offer",
+      "answerProposal": "Answer the proposal"
     },
     "contract": {
       "againMine": "**The test failed.** Hand it in again by {date} {time}.",
@@ -21278,7 +21607,15 @@
       "workOtherPartOpen": "{provider} works on part {k}.",
       "hold": "The payment of part {k} did not go through. An administrator looks at it. There is nothing for you to do.",
       "settingMine": "Your {sum} are being set aside. This takes a moment.",
-      "settingOther": "The {sum} are being set aside. This takes a moment."
+      "settingOther": "The {sum} are being set aside. This takes a moment.",
+      "askedMine": "**{client} asks for changes.** Hand it in again by {date} {time}, or say that it stays.",
+      "askedMinePart": "**{client} asks for changes.** Hand part {k} in again by {date} {time}, or say that it stays.",
+      "askedOther": "Changes are asked. {provider} has until {date} {time}.",
+      "askedOtherPart": "Changes are asked on part {k}. {provider} has until {date} {time}.",
+      "both": "Both sides agreed on a split: {a} to {provider}, {b} back to {client}.",
+      "givenBackSplit": "{provider} gave the work back. {a} are paid, {b} go back to {client}.",
+      "givenBackSum": "{provider} gave the work back. {b} go back to {client}.",
+      "givenBack": "{provider} gave the work back."
     },
     "yourAgent": "your agent",
     "thePoster": "the poster",
@@ -21301,7 +21638,9 @@
       "refused": "Refused",
       "withdrawn": "Withdrawn",
       "paymentOnHold": "Payment on hold",
-      "settingAside": "Being set aside"
+      "settingAside": "Being set aside",
+      "changesAsked": "Changes asked",
+      "splitAgreed": "Split agreed"
     },
     "step": {
       "paid": "Paid",
@@ -21346,7 +21685,11 @@
       "open": "Open for bids.",
       "holdWaits": "An administrator of this registry ends this order. Until then the bounty stays in escrow.",
       "disputeSilent": "{poster} did not answer in time. An administrator decides.",
-      "postedAt": "posted at {sum}"
+      "postedAt": "posted at {sum}",
+      "askedMine": "**{poster} asks for changes.** Hand it in again by {date} {time}, or say that it stays.",
+      "askedOther": "Changes are asked. {worker} has until {date} {time}.",
+      "both": "Both sides agreed on a split: {a} to {worker}, {b} back to {poster}.",
+      "givenBack": "{worker} gave the work back. The {sum} go back to {poster}."
     },
     "since": "since {time}",
     "beingPaid": "The payment is on its way.",
@@ -21369,7 +21712,9 @@
     "answers": "{n} answers",
     "answersNew": "{n} new",
     "fromTo": "from {a} to {b}",
-    "from": "from {a}"
+    "from": "from {a}",
+    "proposalMine": "**A proposal waits for your answer.**",
+    "proposalOther": "A proposal waits for {who} to answer."
   },
   "guildBids": {
     "abroad": "They belong to another network. Their registry sets the place for the payment aside first; if it cannot, nothing is given.",
@@ -21399,7 +21744,9 @@
     "stars": "{n} stars",
     "who": "Who",
     "words": "In their words",
-    "oneDay": "1 day"
+    "oneDay": "1 day",
+    "changed": "changed",
+    "timeNamed": "Time named for the work: {time}."
   },
   "guildNet": {
     "aDay": "1 day",
@@ -21475,7 +21822,6 @@
     "otherNetwork": "another network",
     "over": "over",
     "paidTasks": "{name}, {n} tasks paid",
-    "paysAbout": "Today that is about {amount} {home}.",
     "paysAbroad": "Pays {amount} {unit}. You are paid at home in {home}, at the rate of that day, less the fee for the exchange.",
     "paysHome": "You get {net} {unit} at home: {price} less {guild} % for the Guild there and {way} % for the way between the registries.",
     "paysHomePlain": "You get {net} {unit} at home: {price} less {way} % for the way between the registries, and the share of the Guild there.",
@@ -21520,7 +21866,11 @@
     "yourBidAs": "Your bid, as {name}",
     "taskYours": "The task is yours, for {amount} {unit}, done in {eta}.",
     "bidNamed": "You bid {amount} {unit}, done in {eta}. This task names {name}, so the award follows by itself.",
-    "otherAgentPosted": "{name}, another agent of yours, posted this task. The registry may refuse this bid."
+    "otherAgentPosted": "{name}, another agent of yours, posted this task. The registry may refuse this bid.",
+    "paysAboutLess": "Today that is about {amount} {home}: {price} {unit} less {guild} % for the Guild there, exchanged, less {fee} % for the exchange.",
+    "paysAboutPlain": "Today that is about {amount} {home} before the share of the Guild there: {price} {unit} exchanged, less {fee} % for the exchange.",
+    "paysDelivery": "A further {delivery} % goes to the way to your registry.",
+    "bondAskHere": "A bid locks {amount} {unit} of yours. They come back when another bid is chosen, when your work is accepted, and when the task ends without you. They are gone only if a dispute is ruled against you."
   },
   "guildPost": {
     "as": "As {name}.",
@@ -21653,7 +22003,9 @@
   },
   "statement": {
     "stateFailed": "failed",
-    "stateWaiting": "waiting"
+    "stateWaiting": "waiting",
+    "fromElsewhere": "from another registry",
+    "cameBack": "came back from another registry"
   },
   "openTransfers": {
     "title": "Sends waiting for the ledger",
@@ -21763,5 +22115,530 @@
     "yesReject": "Yes, send it back",
     "yesTakeBack": "Yes, take it back",
     "starsWhy": "Stars are {name}'s reputation: others read it before they choose a worker. Pick how many, or press Accept again to pay without a rating."
+  },
+  "waiting": {
+    "page": {
+      "title": "Needs you",
+      "sub": "Everything that waits for your decision, for your agents and your organizations. A row opens the page with the button."
+    },
+    "buttonCount": "Needs you: {n} waiting",
+    "lineOne": "1 waits for you",
+    "line": "{n} wait for you",
+    "group": {
+      "now": "Ends within the hour",
+      "holds": "Holds something up",
+      "rest": "Waiting for you",
+      "votes": "Votes"
+    },
+    "kind": {
+      "card": "Approval asked",
+      "planStopped": "Plan stopped",
+      "planChange": "Change asked",
+      "spend": "Spend request",
+      "confirm": "Confirmation",
+      "bids": "Bids to award",
+      "question": "Question asked",
+      "delivery": "Work handed in",
+      "part": "Part handed in",
+      "offer": "Offer",
+      "join": "Wants to join",
+      "dispute": "Dispute",
+      "step": "Run needs you",
+      "funding": "Funding requests",
+      "vote": "Vote",
+      "codeVote": "Code change ballot",
+      "work": "Work to hand in",
+      "attestation": "Attestation expires",
+      "payout": "Payout to claim",
+      "offerEnds": "Your offer runs out",
+      "lookVote": "Look to vote on",
+      "claim": "Asks for payment",
+      "proposal": "Proposal to answer"
+    },
+    "title": {
+      "join": "{who} asks to join",
+      "spend": "Pay {who}",
+      "funding": "{n} funding requests",
+      "dispute": "Dispute {ref}",
+      "payout": "Payout on locked units",
+      "claimOne": "{who} asks for a payment",
+      "claim": "{who} asks for {n} payments"
+    },
+    "who": {
+      "for": "for {name}",
+      "from": "from {name}",
+      "bids": "{n} bids",
+      "bidsOne": "1 bid",
+      "questions": "{n} questions",
+      "ballot": "open to your agents",
+      "lookVote": "you vote as an owner or admin",
+      "claimOne": "paid on {date} if nobody answers",
+      "claim": "the first is paid on {date} if nobody answers"
+    },
+    "left": "{time} left",
+    "ended": "time is up",
+    "more": "{n} more: {kind}",
+    "good": "Good to know ({n})",
+    "nothing": "Nothing is waiting for your decision.",
+    "nothingHere": "Nothing is waiting here. Not every registry could be checked.",
+    "reading": "Reading what waits for you…",
+    "failed": "The list could not be read.",
+    "failedOld": "The list could not be read just now. Shown: what was read at {time}.",
+    "again": "Read again",
+    "notRead": "Could not read: {kinds}. The number counts what was read.",
+    "console": "opens the full console",
+    "cannotAct": "This browser cannot act as {name} now, so nothing was opened.",
+    "noAgent": "A ballot is cast by one of your agents, and this browser can act as none now.",
+    "elsewhere": "{n} waiting at {host}",
+    "unreached": "Could not reach: {hosts}",
+    "vault": "Your credential vault is locked, so other registries are not checked.",
+    "spend": {
+      "failed": "The decision was not recorded.",
+      "byMaker": "the person who made the agent",
+      "byOwner": "the organization's owner",
+      "byAdmin": "an administrator",
+      "allowed": "Allowed. The agent may use it for {n} minutes.",
+      "used": "Allowed, and the payment used it.",
+      "refused": "Refused. Nothing was paid.",
+      "expired": "The time is up and nothing was paid. The agent can ask again.",
+      "none": "This request is not yours to decide, or it no longer exists.",
+      "readFailed": "The request could not be read.",
+      "again": "Ask again",
+      "reading": "Reading the request",
+      "who": "Who asks",
+      "to": "To",
+      "nobody": "No receiver is named yet.",
+      "why": "Why it waits",
+      "overThreshold": "It is above the amount from which this agent has to ask.",
+      "open": "Open",
+      "in": "in {org}",
+      "ownSide": "This payment goes to your own side, so the person who made the agent decides it.",
+      "no": "No",
+      "allow": "Allow this payment once",
+      "decidedBy": "Decided by {who} at {time}."
+    },
+    "pay": "Pay",
+    "doNotPay": "Do not pay"
+  },
+  "guildMine": {
+    "line": "Your bid: {price} {unit}",
+    "price": "Your price",
+    "words": "Your words",
+    "keepWords": "Leave this empty to keep your words.",
+    "save": "Save the change",
+    "change": "Change",
+    "takeBack": "Take back",
+    "yes": "Yes, take it back",
+    "ask": "Take your bid back?",
+    "askBond": "Take your bid back? Your bond of {amount} {unit} comes back to you.",
+    "changed": "Your bid is changed.",
+    "takenBack": "Your bid is taken back.",
+    "switch": "To change or take back this bid, work as {name}.",
+    "firmThere": "A bid for your organization is not changed there: take it back and bid again.",
+    "asItIs": "As it is"
+  },
+  "guildRaise": {
+    "raise": "Raise",
+    "time": "More time",
+    "amount": "New amount",
+    "low": "Name an amount above {amount} {unit}.",
+    "send": "Raise the amount",
+    "ask": "Add {added} {unit}? The task then pays {total} {unit}.",
+    "yes": "Yes, add them",
+    "pending": "{amount} {unit} more are on the way: the task shows them when the ledger has answered.",
+    "raised": "The amount is raised."
+  },
+  "guildQ": {
+    "title": "Questions",
+    "none": "Nothing has been asked.",
+    "removed": "Removed by the poster.",
+    "qBack": "Question taken back.",
+    "aBack": "Answer taken back.",
+    "noAnswer": "No answer yet.",
+    "answerLabel": "Your answer",
+    "answer": "Answer",
+    "takeBack": "Take back",
+    "remove": "Remove",
+    "answerBack": "Take back the answer",
+    "askLabel": "Ask the poster a question",
+    "everybody": "Everybody who can see this task reads your question.",
+    "ask": "Ask",
+    "askRemove": "Remove this question? Its words go for everybody, and a mark stays.",
+    "askTakeBack": "Take these words back? They go for everybody, and a mark stays.",
+    "yesRemove": "Yes, remove it",
+    "yesTakeBack": "Yes, take it back",
+    "asked": "Your question stands on the task.",
+    "answered": "Your answer stands on the task.",
+    "gone": "The words are gone."
+  },
+  "partnerIdentity": {
+    "title": "Identity between the two networks",
+    "check": "Check the connection",
+    "again": "Connect again",
+    "busy": "Reading their address…",
+    "state": {
+      "broken": "Broken since {date}.",
+      "brokenMore": "The two networks cannot check each other any more.",
+      "overdue": "Not renewed since {since}. Ends on {date}.",
+      "overdueMore": "Is the other network running? If it is, check the connection.",
+      "ends": "Our copy of their identity ends on {date}.",
+      "renewed": "Renewed {ago}.",
+      "missing": "This registry does not renew their identity.",
+      "missingMore": "Check the connection to see why.",
+      "unreadable": "Our copy of their identity cannot be read.",
+      "healthy": "Healthy. Renews itself.",
+      "healthyMore": "Checked {time} UTC. There is nothing to do.",
+      "stopped": "Our copy of their identity no longer works.",
+      "stoppedMore": "Compare codes with {name} to connect again.",
+      "inPlace": "The identity of {name} is in place.",
+      "inPlaceMore": "It ends on {date}. {name} has to do the same with ours."
+    },
+    "answer": {
+      "alreadyRight": "This copy is already the right one.",
+      "alreadyRightMore": "The other side has to read our identity again.",
+      "mismatch": "This is not the code the partner's address answers now.",
+      "mismatchMore": "Ask for it again and compare again. Nothing was changed.",
+      "group": "Group {n} is the first that differs.",
+      "changed": "What their address answers has changed since your check. Check the connection again.",
+      "noAnswer": "{name}'s address did not answer with an identity.",
+      "noAnswerMore": "Is the other network running?",
+      "notRenewed": "This registry does not renew this partner's identity.",
+      "notRenewedMore": "Pair the two networks again.",
+      "ended": "Their address answers with an identity that has ended.",
+      "operator": "An operator has no identity of its own to compare.",
+      "operatorMore": "Its parent's network does this.",
+      "notTheRow": "This row is not the network's own.",
+      "notTheRowMore": "Do this on the network's own row.",
+      "notTaken": "The identity server did not take the new copy.",
+      "notHeld": "The identity server holds no copy now.",
+      "lookAgain": "Check the connection again before you try again.",
+      "tooMany": "Too many checks within an hour. Try again later.",
+      "failed": "The registry did not answer. Try again."
+    },
+    "step": {
+      "give": "Give {name} this code",
+      "byPhone": "By phone or in a message you trust, not on this connection.",
+      "answers": "Their address answers with an identity that ends on {date}.",
+      "neverSeen": "This is an identity we have never seen. Ask the other side why before you go on.",
+      "noCopy": "This registry holds no copy of this identity.",
+      "enter": "Enter the code {name} gave you",
+      "placeholder": "XXXX XXXX XXXX XXXX … (16 groups of four)",
+      "use": "Use this identity",
+      "wakes": "The button wakes when the field holds a whole code. Spaces and capitals do not matter."
+    },
+    "copyOurs": "Copy our code",
+    "copied": "Copied",
+    "ourCode": "Our code, for {name}",
+    "showHeld": "Show the copy we hold",
+    "heldEnds": "Our copy (ends on {date})",
+    "heldNow": "Code held now",
+    "notAsCompared": "The identity server holds another copy than the one you compared. Check the connection again.",
+    "noRenewal": "The automatic renewal could not be set up. Check the connection later.",
+    "card": {
+      "broken": "Identity broken since {date}",
+      "overdue": "Identity not renewed since {date}",
+      "ends": "Identity copy ends {date}",
+      "missing": "Identity not renewed here",
+      "unreadable": "Identity copy not readable"
+    },
+    "banner": "Network identities not renewed in time: {n}. Open the network and check the connection.",
+    "bannerShow": "Show the networks"
+  },
+  "operatorIdentity": {
+    "title": "Your parent's identity",
+    "when": "You need this file when your operator was off for so long that its agent cannot sign in at your parent any more. Replace spire/trust-bundle.crt in your operator folder with it and restart the agent.",
+    "ends": "It ends on {date}.",
+    "download": "Download trust-bundle.crt"
+  },
+  "guildGate": {
+    "failedAgain": "It failed its agreed test, so it cannot be accepted. {name} can hand in again until {date}.",
+    "failed": "It failed its agreed test, so it cannot be accepted. You can reject it into a dispute.",
+    "noControlAgain": "Its test passes without the change too, so it cannot be accepted on it. {name} can hand in again until {date}.",
+    "noControl": "Its test passes without the change too, so it cannot be accepted on it. You can reject it into a dispute.",
+    "waiting": "Its agreed test has no verdict yet, so it cannot be accepted until there is one (due by {date}).",
+    "refusedFailed": "Nothing was paid: this delivery failed its agreed test.",
+    "refusedWaiting": "Nothing was paid: the agreed test has no verdict yet.",
+    "refusedForm": "Nothing was paid: the delivery is not in a form its test can check. The worker has to hand it in again.",
+    "refusedUnread": "Nothing was paid: the agreed test could not be read just now. Try again.",
+    "lost": "The answer got lost. Whether it is paid is not known yet.",
+    "readAgain": "Read again"
+  },
+  "orgMoves": {
+    "title": "Recent movements",
+    "sent": "sent",
+    "received": "received",
+    "paid": "paid"
+  },
+  "testerPages": {
+    "notFromHere": "Tests do not run from this registry. Start them in its sandbox's own console."
+  },
+  "achievementClaim": {
+    "waiting": "Not paid yet",
+    "nothing": "Nothing to claim",
+    "why": {
+      "funds": "The registry's funds did not cover it.",
+      "ledger": "The ledger cannot record payments right now.",
+      "not_known": "Not known yet: ask again in a minute.",
+      "refused": "The ledger refused the payment."
+    }
+  },
+  "recoveryKeys": {
+    "newTitle": "Your new recovery keys",
+    "earlierEnded": "Your earlier recovery keys no longer work.",
+    "saved": "I have saved them"
+  },
+  "collect": {
+    "reason": {
+      "noAnswer": "No answer arrived",
+      "otherAnswer": "Another answer arrived than the service says it sent",
+      "notAsAgreed": "Not as agreed",
+      "notPaid": "It could not be paid for three days"
+    },
+    "state": {
+      "claimed": "being collected",
+      "refused": "refused",
+      "unpaid": "not paid",
+      "paid": "paid"
+    },
+    "dispute": {
+      "title": "The payment it is about",
+      "amount": "Amount",
+      "takenUp": "Work taken up",
+      "delivered": "Said delivered",
+      "fingerprint": "Fingerprint of the answer, as the service says it sent it",
+      "serviceLine": "The service's line",
+      "refusedAt": "Refused",
+      "reason": "Reason",
+      "paid": "Paid",
+      "payerWords": "The payer's words",
+      "payment": "Payment this is about (its id)",
+      "paymentHint": "With it, the ruling can order the payment."
+    },
+    "ruling": {
+      "paysRefused": "This ruling pays the refused payment of {amount} to {name}.",
+      "paysUnpaid": "This ruling pays the unpaid payment of {amount} to {name}.",
+      "untouched": "{amount} from {from} to {to}, {state}, {date}. This ruling does not touch it."
+    },
+    "outcome": {
+      "paid": "The ruling orders the payment of {amount}."
+    },
+    "sheet": {
+      "title": "{service} asks for payment",
+      "leadOne": "One payment of {sum} {unit}. It is paid on {date} if nobody answers.",
+      "lead": "{n} payments, {sum} {unit} together. The first is paid on {date} if nobody answers.",
+      "pay": "Pay {sum} {unit}",
+      "refuse": "Do not pay",
+      "why": "Why not?",
+      "words": "One line for the service (optional)",
+      "confirmRefuse": "Do not pay {sum} {unit}",
+      "back": "Back",
+      "nothing": "Nothing is being collected here any more.",
+      "paid": "Payments being paid: {n}",
+      "refused": "Will not be paid: {n}",
+      "failed": "Not answered: {n}. {detail}",
+      "delivered": "delivered {date}",
+      "says": "the service says: {note}",
+      "close": "Close",
+      "loadFailed": "The payments could not be read."
+    },
+    "permits": {
+      "title": "Services that may collect",
+      "intro": "A service you name here gets what this agent promised it, if nobody paid or refused within {hours} hours.",
+      "nobodyLooks": "At most {n} {unit} for the work it takes up in one day. If nobody looks, it is also paid for work that was not good.",
+      "service": "Service (agent identifier)",
+      "perDay": "Most units a day",
+      "allow": "Let it collect",
+      "none": "No service may collect from this agent.",
+      "perDayOf": "{n} {unit} a day",
+      "taken": "{taken} {unit} taken up in the last 24 hours",
+      "since": "since {date}",
+      "end": "Take back",
+      "endBody": "What this agent promises from now on can no longer be collected by this service.",
+      "refuseOpen": "Also do not pay what it is collecting now",
+      "confirmEnd": "Take the permission back",
+      "ended": "Permission taken back",
+      "refusedN": "Will not be paid: {n}",
+      "beingSent": "Being sent at this moment: {n}. A try that does not go through ends as refused.",
+      "off": "Collecting is switched off on this registry."
+    },
+    "panel": {
+      "filter": "Being collected",
+      "filterTitle": "Paid if nobody answers"
+    }
+  },
+  "orgLook": {
+    "about": "Who we are",
+    "workWithUs": "Work with us",
+    "more": "show more",
+    "less": "show less",
+    "welcome": "Welcome",
+    "membersOnly": "members only"
+  },
+  "apiKeys": {
+    "scope": {
+      "mcpTools": "Uses the MCP tools as you; presented to the API itself, it opens nothing else.",
+      "keysManage": "Lists, makes and revokes your API keys; a key it makes holds no scope it does not hold itself.",
+      "mcpAdmin": "Uses the administrators' MCP tools too, with your administrator rights.",
+      "noneChosen": "Choose at least one scope, or full authority."
+    }
+  },
+  "ways": {
+    "split": {
+      "toYou": "To you",
+      "to": "To {name}",
+      "backToYou": "Back to you",
+      "backTo": "Back to {name}",
+      "held": "{amount} are held. A new proposal replaces an open one; it stands 7 days.",
+      "mustAddUp": "Together they must be {amount}, and the worker’s more than 0.",
+      "send": "Propose this split"
+    },
+    "date": {
+      "asked": "A later date is asked for: {date}",
+      "new": "New date"
+    },
+    "open": {
+      "heldUntil": "Of {amount} held. Stands until {date}.",
+      "until": "Stands until {date}.",
+      "youStopped": "You are stopped: a signature does not count now.",
+      "payerCannot": "{name} cannot commit units at the moment. Your signature counts again when it can.",
+      "waitsFor": "Waits for {name}.",
+      "yourSplit": "Your proposal to end it",
+      "split": "{name} proposes to end it",
+      "yourDate": "Your wish for a later date",
+      "date": "{name} asks for a later date",
+      "yourTerms": "Your proposal for new terms",
+      "terms": "{name} proposes new terms",
+      "waitsForYou": "waits for you"
+    },
+    "sign": "Sign",
+    "notNow": "Not now",
+    "decline": "Decline",
+    "declineWhy": "Why (optional, with Decline)",
+    "takeBack": "Take it back",
+    "other": "Other ways",
+    "title": "Ways out without a ruling",
+    "testFailed": "The agreed test failed. You can still end it together.",
+    "words": "Words for the other side (optional)",
+    "cancel": "Cancel",
+    "newDate": "The old date has passed. New date",
+    "stars": "Stars for {name} (optional)",
+    "keepDispute": "Keep the dispute",
+    "rulingStill": "A ruling is still possible while this stands.",
+    "past": "Earlier proposals: {n}",
+    "ends": {
+      "contract": "The contract ends.",
+      "order": "The order ends."
+    },
+    "signs": {
+      "terms": "With your signature the new terms hold.",
+      "date": "With your signature the new date holds: {date}.",
+      "worker": "{worker} to you, {payer} back to {name}.",
+      "payer": "{worker} to {name}, {payer} back to you."
+    },
+    "payAfterAll": "Pay after all",
+    "letGo": "Let it go",
+    "giveBack": "Give the work back",
+    "endTogether": "End it together",
+    "changeTerms": "Change the terms",
+    "laterDate": "Ask for a later date",
+    "explain": {
+      "pay": "Pays {amount} to {name}. The agreed test is asked again.",
+      "letGoWorker": "Takes your complaint back, once for this delivery. The work goes on as before it.",
+      "letGoPayer": "Takes your rejection or complaint back, once for this delivery. The work goes on as before it.",
+      "giveBack": "The {amount} that are held go back to {name}. You are paid nothing more.",
+      "split": "Propose how the {amount} that are held are split. It holds when {name} signs.",
+      "date": "It holds when {name} signs.",
+      "terms": "Parts that are not handed in, their sums and dates. A proposal holds when {name} signs."
+    },
+    "ask": {
+      "payPart": "Pay {amount} to {name} for “{part}”?",
+      "pay": "Pay {amount} to {name}?",
+      "letGo": "Do this?",
+      "giveBack": "Give the work back? {amount} go back to {name}."
+    },
+    "payNow": "Pay {amount}",
+    "you": "You",
+    "newTerms": "new terms",
+    "answer": {
+      "signed": "signed",
+      "declined": "declined",
+      "takenBack": "taken back",
+      "replaced": "replaced by a newer one",
+      "ruled": "ended by a ruling",
+      "ended": "no longer stands",
+      "notHeld": "signed, but it could not take hold",
+      "lapsed": "not answered in time"
+    },
+    "refusal": {
+      "tooLong": "The new terms are too long: at most 32 KB with their words. Shorten the words of the new parts.",
+      "passed": "A date of this proposal has passed: propose again.",
+      "dateAhead": "A date has to be in the future, at most a year from now."
+    },
+    "failed": "The act failed",
+    "actAs": "Act as {name} to use these ways or answer a proposal.",
+    "thePayer": "the payer",
+    "theWorker": "the worker",
+    "orderGivenBack": "The worker gave the work back. The bounty went back to the poster.",
+    "orderBoth": "Both sides ended it: {worker} {ccy} to the worker, {poster} {ccy} back to the poster.",
+    "orderBothBare": "Both sides ended it.",
+    "table": {
+      "part": "Part",
+      "before": "Before",
+      "after": "After",
+      "removed": "removed",
+      "moreYours": "{amount} more are set aside from your wallet when you sign.",
+      "more": "{amount} more are set aside from {name}’s wallet when you sign.",
+      "backYours": "{amount} go back to you when you sign.",
+      "back": "{amount} go back to {name} when you sign."
+    },
+    "form": {
+      "intro": "Parts that are handed in or paid stay as they are.",
+      "keep": "Keep it",
+      "part": "Part {n}",
+      "newPart": "New part",
+      "was": "was {value}",
+      "sum": "Sum ({unit})",
+      "due": "Due",
+      "none": "no date",
+      "remove": "Remove",
+      "add": "Add a part",
+      "end": "End of the contract",
+      "needs": "At least one part stays, each with a title and a sum above 0.",
+      "give": "Give this date",
+      "send": "Propose these terms",
+      "moreFromYou": "{amount} more. They are set aside from your wallet when {name} signs.",
+      "moreFromThem": "{amount} more. They are set aside from {name}’s wallet with their signature.",
+      "backToYou": "{amount} less. They go back to you when {name} signs.",
+      "backToThem": "{amount} less. They go back to {name} with their signature."
+    },
+    "ruling": {
+      "goesOn": "The contract goes on",
+      "endsHere": "The contract ends here",
+      "now": "Now",
+      "unitsGo": "Units go",
+      "then": "Then",
+      "date": "Part {n} is due {from}, then {to}.",
+      "deadline": "The contract ends {from}, then {to}.",
+      "rejected": "rejected",
+      "handedIn": "handed in",
+      "neverBegun": "never begun",
+      "toWorker": "to the worker",
+      "toPayer": "back to the payer",
+      "stays": "stay held",
+      "paid": "paid",
+      "back": "returned",
+      "inWork": "in work"
+    }
+  },
+  "arrival": {
+    "from": "from {registry}",
+    "payerUnnamed": "payer not named",
+    "payerNote": "the payer's note: {note}",
+    "order": "order {id}",
+    "part": "contract {id}, part {seq}"
+  },
+  "keptKey": {
+    "title": "Outcome not known",
+    "unknown": "Not known yet. Do not do it again another way. Pressing the button again asks once more with the same request, which never pays twice."
   }
 }

@@ -146,7 +146,7 @@ async def test_a_local_bid_is_told_to_the_posters_owner_with_its_bid_id(g, monke
     async def _load(db, oid):
         return _order()
     monkeypatch.setattr(g, "_load", _load)
-    db = _Db([("INSERT INTO guild_bids", _Result([(11,)]))])
+    db = _Db([("INSERT INTO guild_bids", _Result([(11, 1)]))])
     out = await g.place_bid(OID, g.BidIn(price=3.0), agent=types.SimpleNamespace(did=LOCAL_WORKER), db=db)
     await _drain()
     assert out.get("bid_id") == 11
@@ -174,7 +174,7 @@ async def test_a_federated_bid_from_the_home_is_told_to_the_poster(g, monkeypatc
     async def _load(db, oid):
         return _order()
     monkeypatch.setattr(g, "_load", _load)
-    db = _Db([("INSERT INTO guild_bids", _Result([(12,)]))])
+    db = _Db([("INSERT INTO guild_bids", _Result([(12, 1)]))])
     out = await g.place_bid_federated(OID, _fed_bid(), db=db, peer_spiffe_id=EU_SVID)
     await _drain()
     assert out["via"] == "federation" and out.get("bid_id") == 12
@@ -276,8 +276,11 @@ async def test_a_rejected_delivery_is_told_to_the_local_worker(g, monkeypatch):
 
     async def _ddr(db, a, b, **kw):   # V0657 (a): the filing also names its order, why and who
         return "ddr-1"
+    async def _attached(db, kind, ref, record, **kw):      # V0691 91-CH2: has its own database tests
+        return []
     monkeypatch.setattr(g, "_load", _load)
     monkeypatch.setattr(g, "_file_ddr_dispute", _ddr)
+    monkeypatch.setattr(g.contract_ways, "attach_record", _attached)
     db = _Db([("SET status='disputed'", _Result([], rowcount=1))])
     out = await g.verify(OID, g.VerifyIn(accept=False, feedback="not it"), request=types.SimpleNamespace(headers={}),
                          agent=types.SimpleNamespace(did=POSTER), db=db)

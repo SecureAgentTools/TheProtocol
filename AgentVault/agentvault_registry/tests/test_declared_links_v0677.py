@@ -306,6 +306,12 @@ class _Db:
                 return _Res(rows)
         return _Res([])
 
+    async def commit(self):        # 91-BD: the proxy commits its note of what it asks before it sends
+        return None
+
+    async def rollback(self):
+        return None
+
 
 POSTER = rp.Side(did="did:theprotocol:eu:poster", known=True, developer_id=11)
 REMOTE = rp.Side(did="did:theprotocol:asia:worker", known=False)
@@ -383,20 +389,20 @@ async def test_a_federated_bid_stands_whatever_its_owner_reference_and_keeps_onl
         return {"home": "eu", "developer_ref": "7"}, "taken"
     monkeypatch.setenv("DECLARED_LINKS_ENABLED", "true")
     monkeypatch.setattr(dl, "take_owner_reference", refused)
-    db = _G3Db([("INSERT INTO guild_bids", _Result([(12,)]))])
+    db = _G3Db([("INSERT INTO guild_bids", _Result([(12, 1)]))])
     out = await g.place_bid_federated(OID, _fed_bid(owner_reference={"payload": {}, "signature": {}}), db=db, peer_spiffe_id=EU_SVID)
     assert out["bid_id"] == 12 and out["owner_reference"] == "card_signature" and not db.wrote("owner_ref_home"), out
     assert seen == [{"bidder_did": "did:theprotocol:eu.test:worker", "order_id": OID, "payee_did": None}]
 
     monkeypatch.setattr(dl, "take_owner_reference", taken)
-    db = _G3Db([("INSERT INTO guild_bids", _Result([(13,)]))])
+    db = _G3Db([("INSERT INTO guild_bids", _Result([(13, 1)]))])
     out = await g.place_bid_federated(OID, _fed_bid(owner_reference={"payload": {}, "signature": {}}), db=db, peer_spiffe_id=EU_SVID)
     assert out["owner_reference"] == "taken" and db.wrote("UPDATE guild_bids SET owner_ref_home"), db.sql
 
     monkeypatch.delenv("DECLARED_LINKS_ENABLED")                      # off: never read, never kept, and the answer is as before
     monkeypatch.setattr(dl, "take_owner_reference", refused)
     seen.clear()
-    db = _G3Db([("INSERT INTO guild_bids", _Result([(14,)]))])
+    db = _G3Db([("INSERT INTO guild_bids", _Result([(14, 1)]))])
     out = await g.place_bid_federated(OID, _fed_bid(owner_reference={"payload": {}, "signature": {}}), db=db, peer_spiffe_id=EU_SVID)
     assert seen == [] and "owner_reference" not in out and not db.wrote("owner_ref"), out
 

@@ -24,6 +24,7 @@ The rules, each in one place here:
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import hashlib
 import json
@@ -170,7 +171,7 @@ async def _developer_account(db: Any, grant: Any, issuer: Any) -> Any:
     conversations, and the webhook addresses (an address can carry a secret)."""
     from agentvault_registry.routers.developers import export_my_account
     from agentvault_registry.services.audit_ledger import owned_agents
-    body = _plain(await export_my_account(current_developer=issuer, db=db)) or {}
+    body = await asyncio.to_thread(_plain, await export_my_account(current_developer=issuer, db=db)) or {}
     if isinstance(body, dict):
         # V0683 83-GR: the agents the owner owns now (an organization's accounts only while they own it), as every developer grant's read
         owned = {d for (d, _c) in await owned_agents(db, issuer.id)}
@@ -1113,6 +1114,13 @@ def policy_input(grant: Any, read_name: str, *, grant_live: bool, is_grantee: bo
             "scope_kind": grant.scope_kind, "read_name": read_name, **audit_ledger.policy_facts(read_name, params, question, valid)}
 
 
+def _finished(grant_id: str, read_name: str, served_at: str, result: Any) -> Tuple[Dict[str, Any], str, int]:
+    """(the answer as it goes out, withheld of what never leaves; its digest; its row count)."""
+    data = withheld(result)
+    answer = {"grant_id": grant_id, "read": read_name, "served_at": served_at, "data": data}
+    return answer, answer_digest(answer), count_rows(data)
+
+
 async def serve_read(db: Any, actor: Any, grant_id: str, read_name: str, *, endpoint: str, params: Optional[Dict[str, Any]] = None,
                      remote: Optional[Tuple[str, str]] = None, remote_home: Optional[Dict[str, Any]] = None) -> Any:
     """One read under a grant: every check, then the answer withheld of what never leaves, then its row in the read log, then the answer.
@@ -1166,13 +1174,13 @@ async def serve_read(db: Any, actor: Any, grant_id: str, read_name: str, *, endp
     if await _reads_last_hour(db, grant.id) >= int(grant.rate_per_hour or default_rate_per_hour()):
         raise AuditRefusal(429, "rate", f"this grant reads at most {grant.rate_per_hour} times an hour", {"Retry-After": "300"})
     fn = available[read_name][0]
-    data = withheld(await (fn(db, grant, issuer, question) if read_name in audit_ledger.QUESTIONS else fn(db, grant, issuer)))
+    result = await (fn(db, grant, issuer, question) if read_name in audit_ledger.QUESTIONS else fn(db, grant, issuer))
     previous = _aware(grant.last_read_at)
-    # V0671 71-A6: the answer is whole before its row is written, and the row records its digest (the evidence manifest signs it)
-    answer = {"grant_id": grant.id, "read": read_name, "served_at": now.isoformat(), "data": data}
-    digest = answer_digest(answer)
+    # V0671 71-A6: the answer is whole before its row is written, and the row records its digest (the evidence manifest signs it).
+    # V0691 90-SM C8: all of it is plain work over the whole answer, so it runs beside the worker's event loop, not on it
+    answer, digest, rows = await asyncio.to_thread(_finished, grant.id, read_name, now.isoformat(), result)
     try:
-        await _log_read(db, grant, read_name, endpoint, question, count_rows(data), reader_id, reader_remote,
+        await _log_read(db, grant, read_name, endpoint, question, rows, reader_id, reader_remote,
                         answer_sha256=digest, now=now)
     except Exception as e:  # noqa: BLE001 — a read that cannot be logged is not served
         logger.warning("[AUDIT] read of grant %s not logged, so not served: %s", grant.id, type(e).__name__)

@@ -35,7 +35,7 @@ def _req():
 
 
 @pytest.mark.parametrize("posture,allowed", [("production", False), ("sandbox", True), ("", True), ("staging", False)])
-def test_the_target_gate_is_the_second_lock(monkeypatch, posture, allowed):
+def test_the_target_gate_is_the_second_lock(monkeypatch, caplog, posture, allowed):
     monkeypatch.setenv("API_TEST_EXECUTION_ENABLED", "true")
     if posture:
         monkeypatch.setenv("FRAME_POSTURE", posture)
@@ -46,12 +46,13 @@ def test_the_target_gate_is_the_second_lock(monkeypatch, posture, allowed):
     else:
         with pytest.raises(HTTPException) as e:
             asyncio.run(aat.require_api_test_execution(_req()))
-        assert e.value.status_code == 503 and "FRAME_POSTURE" in e.value.detail
+        # 91-ET: the answer is the plain sentence, the log line says which lock it was
+        assert e.value.status_code == 503 and e.value.detail == fp.NOT_FROM_HERE and "FRAME_POSTURE" in caplog.text
 
 
-def test_the_execution_flag_still_refuses_first(monkeypatch):
+def test_the_execution_flag_still_refuses_first(monkeypatch, caplog):
     monkeypatch.setenv("API_TEST_EXECUTION_ENABLED", "false")
     monkeypatch.setenv("FRAME_POSTURE", "sandbox")
     with pytest.raises(HTTPException) as e:
         asyncio.run(aat.require_api_test_execution(_req()))
-    assert "API_TEST_EXECUTION_ENABLED=false" in e.value.detail
+    assert e.value.detail == fp.NOT_FROM_HERE and "API_TEST_EXECUTION_ENABLED=false" in caplog.text

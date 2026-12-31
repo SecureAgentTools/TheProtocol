@@ -353,7 +353,7 @@ function centreTab() {
     if (row && on && row.scrollWidth > row.clientWidth) row.scrollLeft = on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2
   })
 }
-watch([tab, page], centreTab)
+watch([tab, page, () => shownTabs.value.length], centreTab)
 onMounted(centreTab)
 function toggle(k: string, v: string) { void go(keep({ [k]: q.value[k] === v ? undefined : v })) }
 function togglePhase(p: string) {
@@ -497,7 +497,8 @@ const DueCell = defineComponent({
 .wd-tab.on { color: var(--accent); border-bottom-color: var(--accent); }
 /* V0689 89-CP: on a phone the tabs are taller and fade at the edges, so that one sees there are more */
 @media (max-width: 559px) {
-  .wd-tabs { scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 28px), transparent); }
+  /* 90-GD: room after the last tab, so that it can be pushed clear of the faded edge */
+  .wd-tabs { padding-right: 28px; scrollbar-width: none; -webkit-mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 28px), transparent); }
   .wd-tab { display: inline-flex; align-items: center; min-height: 46px; }
 }
 /* V0679 79-GP (B2): the work takes the width; the pane's column exists only while a row is chosen; the filters are a bar above the work */

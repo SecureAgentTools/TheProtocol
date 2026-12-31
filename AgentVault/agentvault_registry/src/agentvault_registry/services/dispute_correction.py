@@ -108,6 +108,8 @@ async def plan(db: AsyncSession, dispute, new_ruling: str) -> Dict[str, Any]:
         raise CorrectionRefused(f"ruling must be one of {', '.join(rules.RULINGS)}")
     if getattr(dispute, "status", None) != "CLOSED" or not getattr(dispute, "ruling", None):
         raise CorrectionRefused("Only a ruled dispute is corrected; rule on an open one")
+    if rules.ended_by_sides(getattr(dispute, "ruled_by", None), getattr(dispute, "outcome", None)):     # V0691 91-CP
+        raise CorrectionRefused("The two sides ended this dispute without a ruling: there is none to correct")
     cid = await applying_correction_id(db, dispute.id)
     if cid is not None:
         raise CorrectionInFlight(_finish_hint(dispute.id, cid), cid)
@@ -124,6 +126,13 @@ async def plan(db: AsyncSession, dispute, new_ruling: str) -> Dict[str, Any]:
                                      f"(POST /api/v1/admin/enforcement/agents/{a.agent_did}/reinstate) lifts it")
         enforcement.append(e)
     filed_by, reason = getattr(dispute, "filed_by", None), getattr(dispute, "reason", None)
+    money = "none: a correction moves no money (the escrow settled when it settled)"
+    token = getattr(dispute, "payment_token_id", None)
+    if token:       # V0691 91-PC: a dispute about a payment: what becomes of the payment, and whether it must wait
+        from . import a2a_collect
+        money, waits = await a2a_collect.correction_would(db, token, new_ruling)
+        if waits:
+            raise CorrectionRefused(money)
     return {
         "dispute_id": dispute.id, "from_ruling": dispute.ruling, "to_ruling": new_ruling,
         "from_words": rules.ruling_words(dispute.ruling), "to_words": rules.ruling_words(new_ruling),
@@ -133,7 +142,7 @@ async def plan(db: AsyncSession, dispute, new_ruling: str) -> Dict[str, Any]:
                              for did, change, why in rules.reputation_deltas(
                                  new_ruling, dispute.complainant_did, dispute.defendant_did, filed_by, reason)],
         "trust_signal": rules.trust_signal_applies(new_ruling, filed_by, reason),
-        "money": "none: a correction moves no money (the escrow settled when it settled)",
+        "money": money,
     }
 
 
@@ -283,6 +292,16 @@ async def _run(db: AsyncSession, corr, d) -> Dict[str, Any]:
     complainant, defendant, by = d.complainant_did, d.defendant_did, corr.corrected_by
     p = dict(corr.plan or {})
     note, old, new_ruling = corr.note, corr.from_ruling, corr.to_ruling
+    token, paid_part = getattr(d, "payment_token_id", None), None
+    if token:       # V0691 91-PC: first, so that nothing else is done while the payment cannot be decided
+        async def _pay(_row):
+            from . import a2a_collect
+            try:
+                return await a2a_collect.corrected(db, token, new_ruling)
+            except a2a_collect.CollectRefused as e:
+                raise CorrectionRefused(f"{e.detail} Finish the correction then: POST /api/v1/admin/disputes/{did_}/corrections/"
+                                        f"{cid}/finish")
+        paid_part, _ = await _step(db, cid, "payment", _pay)
     reversed_rep: List[Dict[str, Any]] = []
     for i, e in enumerate(p.get("reverse_reputation") or []):
         if not e.get("change"):
@@ -337,7 +356,7 @@ async def _run(db: AsyncSession, corr, d) -> Dict[str, Any]:
         dd = (await db.execute(select(Dispute).where(Dispute.id == did_).with_for_update()
                                .execution_options(populate_existing=True))).scalar_one()
         dd.updated_at = at
-        dd.outcome = {**(dd.outcome or {}), "reputation": applied,
+        dd.outcome = {**(dd.outcome or {}), "reputation": applied, **({"money": paid_part} if paid_part else {}),
                       "corrected": {"from": old, "to": new_ruling, "note": note, "by": by, "at": at.isoformat(),
                                     "correction_id": cid}}
         row.reversed, row.applied = summary["reversed"], summary["applied"]

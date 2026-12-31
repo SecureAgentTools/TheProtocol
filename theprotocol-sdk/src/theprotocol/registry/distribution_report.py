@@ -1,8 +1,10 @@
-"""Offline verifier of an organization's signed release report and of a signed change record (V0667 D7, order gwo_0f317438b7dfc6dfacd3e9b7).
+"""Offline verifier of the reports a registry signs: an organization's release report, a signed change record (V0667 D7, order
+gwo_0f317438b7dfc6dfacd3e9b7) and the periodic report of an organization's compliance pack (V0691).
 
 The registry serves, for a release line of an organization (a code distribution), a signed ENVELOPE:
 
-    {"envelope_version": 1, "registry_spiffe_id": ..., "kind": "distribution.release.report" | "distribution.change.record", "subject": <the release or the change id>,
+    {"envelope_version": 1, "registry_spiffe_id": ..., "kind": "distribution.release.report" | "distribution.change.record" |
+     "compliance.pack.report", "subject": <the release, the change id or the organization's report>,
      "digest": <sha256 hex of the canonical JSON of "report">, "report": {...},
      "signature": {"alg": "EdDSA", "kid": "<spiffe_id>#<rotation_seq>", "signed_canonical": [...], "value": <base64url>}}
 
@@ -16,13 +18,16 @@ own: ``json.dumps(doc, sort_keys=True, separators=(",", ":"))`` (non-ASCII escap
   no_key    the JWKS holds no key of that kid (nor the archive, when one is given)
   revoked   the archive publishes the key as revoked: it verifies nothing (V0678 78-JA)
   outside_window the report's own signed generated_at lies outside the archived key's window: retired keys sign nothing
-  no_signed_time the report carries no generated_at with a zone to place it in its archived key's window
-  kind      the kind is not one of the two, or the report does not say the same kind as the envelope
+  no_signed_time the report carries no signed time with a zone (generated_at; the periodic report: issued_at) to place it in its archived key's window
+  kind      the kind is not one of the three, or the report does not say the same kind as the envelope
   counts    the report's own counts disagree with the changes it lists (signed, but the registry's own statement contradicts itself)
   signed_fields the document names another list of signed fields than the four this verifier checks
   malformed anything else wrong with the shape; never an exception
 
 The list of signed fields is THIS module's, never the document's: a document that names any other list (only the digest, say) is refused (signed_fields).
+
+The periodic report has no list of changes: its number and the previous report's digest let a reader who holds the reports see that
+one is missing or changed.
 
 A record signed long ago names a key that may have left the JWKS (a retired key stays there 7 days). Give the registry's
 ARCHIVE (/.well-known/registry-jwks-archive.json) as ``archive`` and it is read ONLY when the JWKS lacks the kid: a key it
@@ -46,6 +51,7 @@ from ._needs import MISSING, cryptography_missing
 
 REPORT_KIND = "distribution.release.report"
 RECORD_KIND = "distribution.change.record"
+PACK_KIND = "compliance.pack.report"
 SIGNED_PATHS = ["registry_spiffe_id", "kind", "subject", "digest"]
 
 
@@ -105,7 +111,7 @@ def key_from_archive(kid: str, archive: Any, signed_at: Any):
 
 
 def verify_distribution_envelope(envelope: Any, jwks: Any, archive: Any = None) -> VerifyResult:
-    """Verify a signed release report or change record against the registry's published keys. Never raises on malformed input; ImportError only when ``cryptography`` is missing."""
+    """Verify a report the registry signed (release report, change record, periodic report) against its published keys. Never raises on malformed input; ImportError only when ``cryptography`` is missing."""
     try:
         from cryptography.exceptions import InvalidSignature
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -117,7 +123,7 @@ def verify_distribution_envelope(envelope: Any, jwks: Any, archive: Any = None) 
     kind, subject = envelope.get("kind"), envelope.get("subject")
     if not isinstance(report, dict) or not isinstance(digest, str) or not isinstance(sig, dict) or not isinstance(sig.get("kid"), str) or not isinstance(sig.get("value"), str):
         return _no("malformed")
-    if kind not in (REPORT_KIND, RECORD_KIND) or report.get("kind") != kind or not isinstance(subject, str):
+    if kind not in (REPORT_KIND, RECORD_KIND, PACK_KIND) or report.get("kind") != kind or not isinstance(subject, str):
         return _no("kind")
     if sig.get("signed_canonical") != SIGNED_PATHS:
         return _no("signed_fields")
@@ -126,7 +132,7 @@ def verify_distribution_envelope(envelope: Any, jwks: Any, archive: Any = None) 
     keys = jwks.get("keys")
     jwk = next((k for k in keys if isinstance(k, dict) and k.get("kid") == sig["kid"]), None) if isinstance(keys, list) else None
     if jwk is None and archive is not None:             # V0678 78-JA: a retired key, from the registry's archive
-        jwk, why = key_from_archive(sig["kid"], archive, report.get("generated_at"))
+        jwk, why = key_from_archive(sig["kid"], archive, report.get("issued_at" if kind == PACK_KIND else "generated_at"))
         if jwk is None:
             return _no(why)
     if jwk is None:
@@ -143,7 +149,7 @@ def verify_distribution_envelope(envelope: Any, jwks: Any, archive: Any = None) 
         if not isinstance(listed, list) or not isinstance(counts, dict) or counts.get("changes") != len(listed):
             return _no("counts")
         changes = len(listed)
-    else:
+    elif kind == RECORD_KIND:
         changes = 1 if isinstance(report.get("change"), dict) else 0
     return VerifyResult(True, None, kind, subject, changes)
 
@@ -174,7 +180,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"NOT VALID: {e}")
         return 1
     if r.ok:
-        print(f"VALID: {r.kind} {r.subject} ({r.changes} change(s)), signed by the registry's published key")
+        counted = "" if r.changes is None else f" ({r.changes} change(s))"
+        print(f"VALID: {r.kind} {r.subject}{counted}, signed by the registry's published key")
         return 0
     print(f"NOT VALID: {r.reason}")
     return 1

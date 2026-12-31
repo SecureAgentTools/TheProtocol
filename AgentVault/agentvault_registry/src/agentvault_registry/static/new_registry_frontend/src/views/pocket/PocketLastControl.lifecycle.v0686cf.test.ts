@@ -12,7 +12,9 @@ import path from 'node:path'
 
 const ROOT = path.resolve(__dirname, '../../..')
 const spec = fs.readFileSync(path.join(ROOT, 'e2e/suite/lifecycles/156-pocket-last-control.spec.ts'), 'utf8')
-const queue = fs.readFileSync(path.join(ROOT, 'src/components/bridge/BridgeAttention.vue'), 'utf8')
+// 91-IN: the queue on Needs you is the one list (WaitingList), its state the store's
+const queue = fs.readFileSync(path.join(ROOT, 'src/components/waiting/WaitingList.vue'), 'utf8')
+const store = fs.readFileSync(path.join(ROOT, 'src/stores/waiting.ts'), 'utf8')
 
 /** The body of a top-level function in the spec. */
 function body(name: string): string {
@@ -26,7 +28,7 @@ function body(name: string): string {
 describe('lifecycle 156 measures a Pocket page at its end', () => {
   it('toTheEnd waits for the attention queue to say its rows have arrived', () => {
     const b = body('toTheEnd')
-    expect(b).toContain('[data-testid="bridge-attention"]')
+    expect(b).toContain('[data-testid="waiting-list"]')
     expect(b).toMatch(/toHaveAttribute\('data-ready', 'true'/)
   })
 
@@ -44,7 +46,7 @@ describe('lifecycle 156 measures a Pocket page at its end', () => {
   })
 
   it('the attribute it waits for is on the panel\'s root, and it is the panel\'s own state, not a timer', () => {
-    expect(queue).toMatch(/data-testid="bridge-attention" :data-ready="ready \? 'true' : 'false'"/)
-    expect(queue).toContain('const ready = computed(() => loadedOnce.value && !loading.value && foreignDone.value)')
+    expect(queue).toMatch(/data-testid="waiting-list" :data-ready="store\.ready \? 'true' : 'false'"/)
+    expect(store).toContain('const ready = computed(() => readOnce.value && !loading.value && foreignDone.value)')
   })
 })

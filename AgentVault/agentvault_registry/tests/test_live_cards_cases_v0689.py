@@ -80,6 +80,13 @@ def order_cases() -> dict:
                                                     _ev(0, "stage_returned", -0.1, HARBOR, to=MARA), status="cancelled"),
         "expired": _order("expired", [_ev(0, "expired", -1, "reaper")]),
         "lapsed": _taken(_ev(0, "cancelled", -1, "reaper", via="reaper_lapse"), status="cancelled", deadline=-200),
+        # V0691 91-CH2: a proposal that waits, and the two new ways an order ends
+        "proposal_waits": _taken(handed, _ev(0, "proposed", -1, TEXTS, number=1, by="worker"), status="submitted"),
+        "proposal_waits_in_dispute": _taken(handed, _ev(0, "disputed", -2), _ev(0, "proposed", -1, number=1, by="payer"),
+                                            status="disputed"),
+        "signed_split": _taken(handed, _ev(0, "proposed", -3, number=1, by="payer"), _ev(0, "split_signed", -2, TEXTS),
+                               _ev(0, "settled", -1, TEXTS, resolution="signed_split", worker="25", poster="10"), status="settled"),
+        "given_back": _taken(_ev(0, "cancelled", -1, TEXTS, via="given_back", given_back=True, refund="35"), status="cancelled"),
     }
 
 
@@ -141,6 +148,14 @@ def contract_cases() -> dict:
         "withdrawn": _contract("cancelled", fresh, [_ev(0, "cancelled", -1, phase="offer")], escrow_ref=None),
         "expired": _contract("expired", fresh, [_ev(0, "expired", -1, "reaper")]),
         "long_contract": _contract("in_progress", long, [taken]),
+        # V0691 91-CH2: a proposal that waits, a split both signed, and work given back with and without a part already paid
+        "proposal_waits": _contract("agreed", fresh, [taken, _ev(0, "proposed", -1, number=1, by="payer")]),
+        "signed_split": _contract("completed", _parts("released", "cancelled", "cancelled"),
+                                  [taken, *one_paid, _ev(0, "proposed", -3, number=1, by="payer"), _ev(0, "resolving", -2, QUILL),
+                                   _ev(0, "split_signed", -1, QUILL, number=1, to_worker="120", to_payer="40")]),
+        "given_back": _contract("cancelled", fresh, [taken, _ev(0, "cancelled", -1, QUILL, given_back=True)]),
+        "given_back_split": _contract("cancelled", _parts("released", "cancelled", "cancelled"),
+                                      [taken, *one_paid, _ev(0, "cancelled", -1, QUILL, given_back=True)]),
     }
 
 

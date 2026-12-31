@@ -51,6 +51,36 @@ def test_verify_and_tamper():
     assert "kind" in rc.verify(_signed(key, _doc(_rel("1.0.0-beta.11", kind="nightly"))), pub)[1]
 
 
+def _twice_signed(first, second, doc):
+    body = dict(doc)
+    for field, key in (("signature_next", second), ("signature", first)):
+        pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        body[field] = {"alg": "Ed25519", "kid": rc.kid_of(pub), "sig": base64.b64encode(key.sign(rc.canonical(body))).decode()}
+    return body
+
+
+def test_a_list_of_keys_and_a_second_signature(monkeypatch):
+    (first, first_pub), (second, second_pub), foreign_pub = _keypair(), _keypair(), _keypair()[1]
+    signed = _twice_signed(first, second, _doc(_rel("1.0.0-beta.12")))
+    only_next = {k: v for k, v in signed.items() if k != "signature"}
+    assert rc.verify(signed, first_pub) == (True, "ok") and rc.verify(signed, second_pub) == (True, "ok")
+    assert rc.verify(only_next, second_pub) == (True, "ok") and rc.verify(only_next, first_pub)[0] is False
+    for doc in (signed, only_next):
+        assert rc.verify(doc, foreign_pub) == (False, "signed by a key this reader does not carry")
+    assert rc.verify({**signed, "version": "9.9.9"}, first_pub)[0] is False
+    monkeypatch.setattr(rc, "RELEASE_PUBKEYS_B64", (foreign_pub, second_pub))
+    assert rc.verify(signed) == (True, "ok")
+    monkeypatch.setattr(rc, "RELEASE_PUBKEYS_B64", (foreign_pub,))
+    assert rc.verify(signed)[0] is False
+
+
+def test_the_kit_reader_is_the_same_code():
+    stack = Path(__file__).resolve().parents[3]
+    kit, cli = (stack / p for p in ("scripts/distribution/release_channel.py", "tools/operator-cli/tp_operator/release_channel.py"))
+    body = lambda p: p.read_text(encoding="utf-8").split("from __future__", 1)[1]  # noqa: E731
+    assert body(kit) == body(cli)
+
+
 def test_version_rules():
     order = ["1.0.0-alpha.3", "1.0.0-beta.9", "1.0.0-beta.10", "1.0.0-rc.1", "1.0.0", "1.0.1"]
     parsed = [rc.parse_kit_version(v) for v in order]

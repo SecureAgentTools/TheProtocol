@@ -73,6 +73,8 @@ export function doorForNotification(e: NotifDoorInput): NotifDoor | null {
   if (t === 'security.spend_approval') return { path: '/pocket/approvals' }
   // V0688 87-KS: whoever did not set the key up resets the agent's credentials first, and Pocket does that on the agent's sheet
   if (t === 'security.agent_key_taken') return { path: '/pocket/agents' }
+  // V0691 91-GL: an agent's higher limits rose or fell: the owner sees them on the agent's sheet
+  if (t === 'security.agent_limits_raised' || t === 'security.agent_limits_lowered') return { path: '/pocket/agents' }
   if (t.startsWith('security.') || t.startsWith('account.')) return { path: '/pocket/approvals' }
 
   // Work record — the WORK modal lanes (A': ?work= opens it on the lane).

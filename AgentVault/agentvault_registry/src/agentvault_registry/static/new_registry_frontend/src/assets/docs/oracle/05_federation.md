@@ -336,11 +336,10 @@ The agent needs the permission `teg.transfer_xreg` (chapter 24). The registry fi
 
 | Path | When | How it settles |
 |---|---|---|
-| **Two-phase commit** | same unit; the default (`TEG_CROSS_FRAME_BACKEND=2pc`) | the two TEGs prepare, then commit (below) |
-| **Asynchronous saga** | same unit, with `TEG_CROSS_FRAME_BACKEND=async` | the sender's TEG locks the units and the call returns; the receiving frame credits them when the replicated event arrives; a transfer still locked after `SAGA_CROSS_FRAME_TIMEOUT_MIN` (default 15 minutes) is refunded, unless the ledger shows it settled |
+| **Two-phase commit** | same unit | the two TEGs prepare, then commit (below) |
 | **FX swap** | different units (`FX_ENABLED`) | the sender pays into its own frame's FX reserve and the receiver's frame pays out of its reserve (see *Frame-to-Frame Federation*) |
 
-Between EU and ASIA every transfer is an FX swap, because the two frames run different units. A transfer between a frame and its own operators, or between two operators of one frame, uses the same-unit rail. A call can choose the backend for one request with `?backend=async` or `?backend=2pc`; a receiver inside the sender's own trust domain always gets the two-phase commit. A cloud operator holds no FX reserve of its own: a transfer from its agent to another unit goes to its frame's FX route where the operator is set up for it (`FX_ROUTE_ENABLED` with its frame as the gateway; the production operators' cards say `fees.fx.route_enabled` true), and is refused with `409` otherwise. When the registry cannot establish the receiver's unit and has no FX route to hand the transfer to, it refuses with `409` rather than guess.
+Between EU and ASIA every transfer is an FX swap, because the two frames run different units. A transfer between a frame and its own operators, or between two operators of one frame, uses the same-unit rail. An older one-way path (`?backend=async`) is gone: a call that names it answers 422 and moves nothing. A cloud operator holds no FX reserve of its own: a transfer from its agent to another unit goes to its frame's FX route where the operator is set up for it (`FX_ROUTE_ENABLED` with its frame as the gateway; the production operators' cards say `fees.fx.route_enabled` true), and is refused with `409` otherwise. When the registry cannot establish the receiver's unit and has no FX route to hand the transfer to, it refuses with `409` rather than guess.
 
 The two-phase commit, step by step:
 

@@ -19,7 +19,7 @@ vi.mock('@/services/api/guild', () => ({
   guildApi: new Proxy({}, { get: (_t, k: string) => (h.guild[k] ??= vi.fn().mockResolvedValue({ orders: [], total: 0 })) }),
 }))
 vi.mock('@/services/api/organizationService', () => ({ organizationService: { listOrganizations: vi.fn(async () => []) } }))
-vi.mock('@/composables/useRegistryConfig', () => ({ loadRegistryConfig: vi.fn(async () => ({})) }))
+vi.mock('@/composables/useRegistryConfig', () => ({ loadRegistryConfig: vi.fn(async () => ({})), useRegistryConfig: () => ({ config: { value: {} } }) }))
 
 import GuildBoard from './GuildBoard.vue'
 
@@ -74,7 +74,7 @@ describe('the board asks before an act', () => {
     await press('bss-choose-7')
     expect(h.guild.award).toBeUndefined()
     await press('bss-give')
-    expect(h.guild.award).toHaveBeenCalledWith('gwo_a', 7)
+    expect(h.guild.award).toHaveBeenCalledWith('gwo_a', 7, 1)
     await press('wdp-take-back')
     expect(h.guild.cancel).toBeUndefined()
     await press('wdp-ask-yes')

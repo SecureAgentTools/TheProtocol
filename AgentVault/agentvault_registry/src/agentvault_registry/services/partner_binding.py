@@ -19,12 +19,12 @@ each of those roots, so the binding is on whichever root the peer belongs to.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from .. import stopping
 from . import federation_licence as fl
 
 logger = logging.getLogger(__name__)
@@ -110,7 +110,7 @@ async def teg_hold(method: str, body: Optional[Dict[str, Any]] = None) -> Dict[s
 
 
 async def ensure(targets: List[Tuple[str, Optional[str]]], *, site: str, by: Optional[int] = None,
-                 wait_max: float = 15.0, keep=keep_hold, teg=teg_hold, sleep=asyncio.sleep,
+                 wait_max: float = 15.0, keep=keep_hold, teg=teg_hold, sleep=stopping.sleep,
                  now=time.time) -> Dict[str, Any]:
     """Hold `targets` here and on this frame's TEG, wait until every worker of both honours the holds, and read both
     back. Returns what was held and how long it waited. Raises BindingNotReady (nothing may be imported): with
@@ -142,8 +142,11 @@ async def ensure(targets: List[Tuple[str, Optional[str]]], *, site: str, by: Opt
     if wait > wait_max:
         raise BindingNotReady(f"the binding holds on {', '.join(tds)} are honoured by every worker in {wait:.1f} s, "
                               f"longer than this call waits ({wait_max:.0f} s)", retry_after=int(math.ceil(wait)))
-    if wait > 0:
-        await sleep(wait)
+    if wait > 0 and await sleep(wait):
+        # the registry was told to stop before the holds are honoured by every worker: not ready, never carry on (DESIGN_90TA)
+        left = max(1, int(math.ceil(ready - now())))
+        raise BindingNotReady(f"the binding holds on {', '.join(tds)} are honoured by every worker in {left} s; this "
+                              "registry is stopping", retry_after=left)
     held = await mtls_auth.refresh_binding_holds(force=True)
     unread = [td for td in tds if td not in held]
     if unread or not mtls_auth.binding_on():

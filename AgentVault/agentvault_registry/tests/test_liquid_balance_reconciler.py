@@ -188,7 +188,7 @@ def test_a_heal_is_a_warning_not_an_info():
 def test_it_is_started_and_stopped():
     src = MAIN.read_text()
     assert "start_liquid_balance_reconciler()" in src, "a worker nobody starts does not exist"
-    assert "await stop_liquid_balance_reconciler()" in src, "and it must be stopped cleanly"
+    assert "(\"liquid balance reconciler\", stop_liquid_balance_reconciler)" in src, "and it must be stopped cleanly"
 
 
 def test_it_can_be_switched_off_without_a_code_change():

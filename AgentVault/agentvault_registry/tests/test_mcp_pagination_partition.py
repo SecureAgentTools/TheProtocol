@@ -30,10 +30,11 @@ class Feed:
     """A paged list. `ties` reorders the four rows that share one sort key on every call (no unique tiebreak)."""
 
     def __init__(self, rows=ROWS, ties=False, ignore_offset=False, ignore_limit=False, grow=False, key="items",
-                 grow_at=4, churn=False):
+                 grow_at=4, churn=False, visit=()):
         self.rows, self.ties, self.ignore_offset, self.ignore_limit, self.grow, self.key = (
             list(rows), ties, ignore_offset, ignore_limit, grow, key)
         self.calls, self.seed, self.grow_at, self.limits, self.churn = 0, 7, grow_at, [], churn
+        self.visit = set(visit)   # the calls during which a row stands on top, made and retired between two reads
 
     async def rpc(self, tool, args, jwt="", timeout=30):
         self.calls += 1
@@ -43,6 +44,8 @@ class Feed:
             rows.insert(0, {"id": "new", "created_at": "2026-10-09T00:00:00Z"})
         if self.churn and self.calls >= self.grow_at:           # V0556: a NEW row before every read from grow_at on
             rows.insert(0, {"id": f"new{self.calls}", "created_at": "2026-10-09T00:00:00Z"})
+        if self.calls in self.visit:
+            rows.insert(0, {"id": f"visitor{self.calls}", "created_at": "2026-10-09T00:00:00Z"})
         off = 0 if self.ignore_offset else int(args.get("offset", 0))
         lim = 1000 if self.ignore_limit else int(args.get("limit", 1000))
         if self.ties:   # the planner's order of tied rows: the same for the same plan, another for another LIMIT/OFFSET
@@ -184,6 +187,37 @@ def test_a_list_that_moved_once_is_judged_on_the_next_quiet_read():
     row = _run(f)
     assert row["healthy"] is True and not row["skip_reason"], row
     assert row["result_excerpt"]["moved_retries"] == 1 and f.calls == 8
+
+
+@pytest.mark.parametrize("visit, where", [((3,), "above page 2 only"), ((2,), "on page 1 only"),
+                                          ((2, 3), "on page 1 and above page 2")])
+def test_a_row_made_and_gone_between_the_two_big_reads_is_asked_again_and_judged_quiet(visit, where):
+    """TESTER_NIGHT_20261229.md: discoverAgents has a unique order, yet the run's own agent came on top between two
+    pages and was gone before the last big read: the two big reads agree, the pages are pushed down. Asked again."""
+    f = Feed(visit=visit)
+    row = _run(f)
+    assert row["healthy"] is True and not row["skip_reason"], (where, row)
+    assert row["result_excerpt"]["moved_retries"] == 1 and f.calls == 8, where
+
+
+def test_rows_pushed_down_on_every_try_are_judged_as_before():
+    """The pattern that stays on every try is not excused: three tries, then the verdict a single read would give."""
+    f = Feed(visit=(3, 7, 11))
+    row = _run(f)
+    assert row["healthy"] is False and "not a partition" in row["fail_reason"], row
+    assert "(asked 3 times" in row["fail_reason"] and f.calls == 12
+
+
+def test_came_on_top_names_only_the_big_pages_own_rows_pushed_down():
+    big = ["a", "b", "c", "d", "e", "f"]
+    assert PP.came_on_top(big, ["a", "b", "c"], ["d", "e", "f"]) == 0                 # a partition
+    assert PP.came_on_top(big, ["a", "b", "c"], ["c", "d", "e"]) == 1                 # one unseen above page 2
+    assert PP.came_on_top(big, ["x", "y", "a"], ["b", "c", "d"]) == 2                 # two on top of page 1
+    assert PP.came_on_top(big, ["a", "b", "c"], ["d", "c", "e"]) == 0                 # another order: not pushed
+    assert PP.came_on_top(big, ["a", "x", "b"], ["c", "d", "e"]) == 0                 # a stranger inside page 1
+    assert PP.came_on_top(big, ["b", "a", "c"], ["c", "d", "e"]) == 0                 # page 1 in another order
+    assert PP.came_on_top(big, ["a", "b", "c"], ["c", "d", "x"]) == 0                 # a stranger on page 2
+    assert PP.came_on_top(big, ["a", "b", "c"], ["a", "b", "c"]) == 0                 # a repeat: `offset` ignored
 
 
 def test_a_bare_list_and_a_refusal():

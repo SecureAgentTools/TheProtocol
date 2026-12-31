@@ -5,7 +5,7 @@
  * The facts' JSON comes back with its keys by length, so a cut of it ended before the provider once the hand was named.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { computed, ref } from 'vue'
 
 const h = vi.hoisted(() => ({ receipts: vi.fn(), pending: vi.fn(), intents: vi.fn() }))
@@ -47,7 +47,6 @@ vi.mock('@/composables/useDeviceSigner', () => ({
 
 import DecisionQueue from './DecisionQueue.vue'
 
-enableAutoUnmount(afterEach)
 
 describe('a contract with a hand, in Approvals', () => {
   it("shows the provider and the hand whole, each on its own line, beside the code field", async () => {

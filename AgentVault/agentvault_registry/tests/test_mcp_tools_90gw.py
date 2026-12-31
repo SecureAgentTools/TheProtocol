@@ -7,6 +7,7 @@ import asyncio
 import inspect
 import types
 
+import httpx
 import pytest
 
 from agentvault_registry.mcp import audit, server, tool_categories, tools_admin
@@ -73,6 +74,65 @@ def test_one_task_of_another_registry_is_read_through_this_one(monkeypatch):
     for at, oid in (("", "gwo_9"), ("https://sister.example", "")):
         assert run(G.guild_network_order(AUTH, at, oid)) == {"error": "target_registry_url and order_id are required"}
     assert len(asked) == 1
+
+
+def test_a_refusal_through_this_registry_keeps_who_refused_or_did_not_answer(monkeypatch):
+    answers = []
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, params=None, headers=None):
+            return answers.pop(0)
+    monkeypatch.setattr(G, "mcp_http_client", lambda **kw: _Client())
+    peer = {"registry": "https://sister.example", "name": "Sister"}
+    answers.append(httpx.Response(404, json={"detail": "Order not found", "refused_by": peer, "other": "of the body"}))
+    answers.append(httpx.Response(503, json={"detail": "No answer", "no_answer_from": {**peer, "may_have_it": False}}))
+    answers.append(httpx.Response(404, json={"detail": "Order not found"}))
+    answers.append(httpx.Response(502, text="<h1>gateway</h1>"))
+
+    def read():
+        return run(G.guild_network_order(AUTH, "https://sister.example", "gwo_9"))
+    assert read() == {"error": "HTTP 404: Order not found", "refused_by": peer}
+    assert read() == {"error": "HTTP 503: No answer", "no_answer_from": {**peer, "may_have_it": False}}
+    assert read() == {"error": "HTTP 404: Order not found"}
+    assert read() == {"error": "HTTP 502: <h1>gateway</h1>"}
+
+
+def test_who_refused_or_did_not_answer_reaches_the_caller(monkeypatch):
+    """The whole way: what the tool really returns for the other registry's refusal, as the server puts it on the wire."""
+    answers = []
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, params=None, headers=None):
+            return answers.pop(0)
+    monkeypatch.setattr(G, "mcp_http_client", lambda **kw: _Client())
+    peer = {"registry": "https://sister.example", "name": "Sister"}
+    silent = {**peer, "may_have_it": False}
+    answers.append(httpx.Response(404, json={"detail": "Order not found", "refused_by": peer, "other": "of the body"}))
+    answers.append(httpx.Response(503, json={"detail": "No answer", "no_answer_from": silent}))
+    answers.append(httpx.Response(404, json={"detail": "Order not found"}))
+
+    def wire():
+        return server._tool_result_payload(run(G.guild_network_order(AUTH, "https://sister.example", "gwo_9")))
+    assert wire() == {"isError": True, "structuredContent": {"error": "HTTP 404: Order not found", "refused_by": peer},
+                      "content": [{"type": "text", "text": "Error: HTTP 404: Order not found\n"
+                                   'refused_by: {"registry": "https://sister.example", "name": "Sister"}'}]}
+    said = wire()
+    assert said["structuredContent"] == {"error": "HTTP 503: No answer", "no_answer_from": silent}
+    assert said["content"][0]["text"].startswith("Error: HTTP 503: No answer\nno_answer_from: {")
+    # a failure that names nobody goes out as it always did
+    assert wire() == {"isError": True, "content": [{"type": "text", "text": "Error: HTTP 404: Order not found"}]}
 
 
 def test_a_rooms_files_are_one_list(monkeypatch):

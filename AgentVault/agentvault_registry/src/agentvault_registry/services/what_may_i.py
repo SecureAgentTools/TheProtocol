@@ -60,6 +60,11 @@ def _iso(d: Any) -> Optional[str]:
     return d.isoformat() if d is not None else None
 
 
+def _cut(amount: Any) -> Decimal:
+    """What is left as the ledger can carry it: never under zero, never more than is there."""
+    return max(Decimal(str(amount)), Decimal(0)).quantize(STEP, rounding=ROUND_DOWN)
+
+
 def _next_hour() -> datetime:
     return datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
 
@@ -105,7 +110,7 @@ class _Reading:
 
     def bound(self, amount: Any, code: str, words: str, none: Optional[str] = None) -> None:
         """The largest amount the ledger can carry that does not pass `amount`."""
-        d = max(Decimal(str(amount)), Decimal(0)).quantize(STEP, rounding=ROUND_DOWN)
+        d = _cut(amount)
         self.bounds.append((d, code, words, none if d < SMALLEST_PAYMENT else None))
 
     def block(self, code: str, words: str) -> None:
@@ -168,7 +173,7 @@ async def limits_now(db: AsyncSession, agent: models.Agent, *, request: Any = No
     for payer in payers:
         own = payer == did
         whose = "your own policy" if own else "the wallet's policy"
-        row = await r.part("spend_policy", lambda: policy_row(db, payer), binds=enforced)
+        row = await r.part("spend_policy", lambda: policy_row(db, payer, own=own and wallet == did), binds=enforced)   # V0691 91-GL
         if row is not _UNREAD and row is not None:
             if row.max_per_tx is not None:
                 per_payment.append((row.max_per_tx, whose))
@@ -224,8 +229,9 @@ async def limits_now(db: AsyncSession, agent: models.Agent, *, request: Any = No
         left = await r.part("permit", lambda: agent_delegation.permit_left(db, cap["id"]), binds=True)
         if left is not _UNREAD:
             if left["budget_left"] is not None:
-                r.bound(left["budget_left"], "permit_budget", "what is left of the permit's budget",
-                        "the permit's budget is used up" if left["budget_left"] <= 0 else None)
+                budget = _cut(left["budget_left"])
+                r.bound(budget, "permit_budget", "what is left of the permit's budget",
+                        "the permit's budget is used up" if budget <= 0 else None)
             if left["uses_left"] == 0:
                 r.block("permit", "the permit's uses are used up")
         for rid, limit in cap.get("rates") or []:
@@ -302,7 +308,7 @@ async def _day(r: _Reading, payer: str, limit: Decimal, whose: str, *, binds: bo
     if got is _UNREAD:
         return None
     used, oldest = got
-    left = max(Decimal(str(limit)) - used, Decimal(0))
+    left = _cut(Decimal(str(limit)) - used)
     if binds:
         r.bound(left, "day", f"what is left of today's limit of {whose}",
                 f"{whose} allows {_plain(Decimal(str(limit)))} a day" if Decimal(str(limit)) < SMALLEST_PAYMENT else None)
@@ -435,7 +441,8 @@ async def _permits(r: _Reading, did: str) -> Optional[List[Dict[str, Any]]]:
         cav = cap.get("caveats") or {}
         out.append({"id": cap["id"], "from": cap["issuer_did"], "for": sorted(cap["permissions"]),
                     "max_per_payment": _num(cav.get("max_per_tx") and Decimal(str(cav["max_per_tx"]))),
-                    "budget_left": _num(left["budget_left"]), "uses_left": left["uses_left"],
+                    "budget_left": None if left["budget_left"] is None else _num(_cut(left["budget_left"])),
+                    "uses_left": left["uses_left"],
                     "currency": cap.get("currency"), "receivers": cav.get("counterparty_allow"),
                     "until": _iso(left["until"])})
     return out

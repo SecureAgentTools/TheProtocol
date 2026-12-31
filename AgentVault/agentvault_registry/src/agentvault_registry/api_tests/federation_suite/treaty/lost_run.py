@@ -43,7 +43,7 @@ from .. import throwaways
 from ...fixture_tags import FEDERATION_SUITE
 from . import at_once, lost_ways, relation, rows
 from . import report as rp
-from .sides import Actor, Answer, Side, to_decimal
+from .sides import Actor, Answer, Side, to_decimal, words_of
 
 LOST_HEADER = "X-SSL-Client-Verify: SUCCESS"     # only what came in from another registry, never the asked registry's own calls
 ALL = 20                        # more lost answers than any sender asks again: the person sees it
@@ -110,13 +110,12 @@ CASES: Tuple[Case, ...] = (
     Case("treaty_contract/one_answer_lost", "treaty_contract", "a", _MOVE, 1, act="milestone"),
     Case("treaty_contract/every_answer_lost", "treaty_contract", "a", _MOVE, ALL, act="milestone"),
     Case("contract_milestone/one_answer_lost", "contract_milestone", "a", _COMMIT, 1, act="milestone", pair="siblings"),
-    Case("contract_milestone/every_answer_lost", "contract_milestone", "a", _COMMIT, ALL, act="milestone", pair="siblings",
-         known="90-HS"),
+    Case("contract_milestone/every_answer_lost", "contract_milestone", "a", _COMMIT, ALL, act="milestone", pair="siblings"),
     Case("order_payout/one_answer_lost", "order_payout", "a", _COMMIT, 1, act="order", pair="siblings"),
-    Case("order_payout/every_answer_lost", "order_payout", "a", _COMMIT, ALL, act="order", pair="siblings", known="90-HS"),
+    Case("order_payout/every_answer_lost", "order_payout", "a", _COMMIT, ALL, act="order", pair="siblings"),
     Case("smart_send/one_answer_lost", "smart_send", "a", _COMMIT, 1, act="smart", pair="siblings", warns=True),
     Case("smart_send/every_answer_lost", "smart_send", "a", _COMMIT, ALL, new_key_too=True, act="smart", pair="siblings",
-         known="90-HS", warns=True),
+         warns=True),
     Case("a2a_payment/one_answer_lost", "a2a_payment", "a", _COMMIT, 1, act="a2a", pair="siblings"),
     Case("a2a_payment/every_answer_lost", "a2a_payment", "a", _COMMIT, ALL, act="a2a", pair="siblings"),
     Case("send/two_phase_accept_lost", "send", "a", r"/cross-teg/accept$", ALL, new_key_too=True, pair="operator"),
@@ -124,6 +123,11 @@ CASES: Tuple[Case, ...] = (
     Case("send/two_phase_one_commit_answer_lost", "send", "a", r"/cross-teg/commit/", 1, pair="operator"),
     Case("send/two_phase_every_commit_answer_lost", "send", "a", r"/cross-teg/commit/", ALL, new_key_too=True, pair="operator"),
     Case("send/two_phase_every_commit_request_lost", "send", "a", r"/cross-teg/commit/", ALL, new_key_too=True, pair="operator", before=True),
+    # 90-MU point 6: every commit request lost, so the paid ledger never credits it, and an administrator has it given back
+    Case("send_given_back/every_commit_request_lost_then_given_back", "send_given_back", "a", r"/cross-teg/commit/", ALL,
+         pair="operator", before=True),
+    Case("send_given_back/one_commit_request_lost_then_pressed", "send_given_back", "a", r"/cross-teg/commit/", 1,
+         pair="operator", before=True),
     Case("send/own_ledger_one_answer_lost", "send", "b", r"/cross-teg/transfer$", 1, pair="operator", at_payer=True),
     Case("send/own_ledger_every_answer_lost", "send", "b", r"/cross-teg/transfer$", ALL, new_key_too=True, pair="operator", at_payer=True),
     # 90-VL: the award asks the partner's ledger for room; with every answer lost the award is refused and that room is given back
@@ -550,14 +554,17 @@ _WARNS = (re.compile(r"on its way|not known|unknown|in flight", re.I),
 
 def _known_picture(one: Change, did: Change, problems: List[str]) -> bool:
     """Paid once, called parked: the payee has the units and nothing is paid or held otherwise than after one press, and the
-    payer's store holds the route's parking (its FxRouteRefunded event) that one press does not."""
-    return (did.payer_events["FxRouteRefunded"] > one.payer_events["FxRouteRefunded"]
-            and all(p.startswith("the payer's store got ") for p in problems))
+    payer's store holds the route's parking that one press does not (its FxRouteDeadLettered event, or FxRouteRefunded from an
+    older side)."""
+    def parked(change: Change) -> int:
+        return change.payer_events["FxRouteDeadLettered"] + change.payer_events["FxRouteRefunded"]
+    return parked(did) > parked(one) and all(p.startswith("the payer's store got ") for p in problems)
 
 
 def _row(case: Case, outcome: str, *, got: str = "", reason: str = "", **extra: Any) -> rp.Verdict:
     words = lost_ways.way(case.way).words
-    return rp.Verdict(f"lost/{case.id}", "row", outcome, expected=f"{words}: the answer lost, the same press again, done once",
+    meant = GIVEN_BACK_MEANT if case.way == "send_given_back" else "the answer lost, the same press again, done once"
+    return rp.Verdict(f"lost/{case.id}", "row", outcome, expected=f"{words}: {meant}",
                       got=got[:600], reason=reason[:400], extra=extra)
 
 
@@ -585,6 +592,98 @@ def _keep(row: rp.Verdict, ready: "Prepared", left: str) -> rp.Verdict:
         f", for {', '.join(ready.also)}" if ready.also else "")
     row.reason = (row.reason + "; " if row.reason else "") + named
     return row
+
+
+# -- 90-MU point 6: a send given back by an administrator ---------------------------------------------------------------
+GIVEN_BACK_MEANT = ("commit requests lost, the administrator's press: given back once where the paid ledger never credited it, "
+                    "nothing taken back where it arrived; a second press gives nothing")
+GIVEN_BACK_REASON = "MCP tester (90-MU point 6): its own send, every commit request lost on the way"
+_TRANSFER_ID = re.compile(r"transfer_id=([0-9A-Za-z_-]{8,})")
+
+
+def give_back_path(transfer_id: str) -> str:
+    return f"/api/v1/teg/open-transfers/{transfer_id}/return"
+
+
+def back_problems(sent: Change, back: Change, again: Change, one: Optional[Change] = None) -> List[str]:
+    """What is wrong after the administrator's press, or nothing: `sent` the send's own move (before it, to after it), `back`
+    from before the send to after the first press, `again` what the second press moved. Given back (`one` None): the payer
+    exactly where it stood, the payee untouched, nothing left held. Arrived (`one` the undisturbed press): paid once, as one
+    press pays. Either way the second press moves nothing."""
+    out: List[str] = []
+    if one is not None:
+        out += [f"after the press on a send that arrived: {p}" for p in once(one, back)]
+    elif sent.liquid("payer") >= 0:
+        out.append(f"the send whose commit was lost did not debit the payer ({sent.liquid('payer')}), so nothing was given back")
+    if one is not None:
+        pass
+    elif back.liquid("payer") != 0:
+        out.append(f"after the give-back the payer's balance stands {back.liquid('payer')} from before the send, not 0")
+    if one is None and back.liquid("payee") != 0:
+        out.append(f"after the give-back the payee's balance stands {back.liquid('payee')} from before the send, not 0")
+    for k in (HELD if one is None else ()):
+        if back.payer.get(k, Decimal(0)) != 0:
+            out.append(f"after the give-back the payer's {k} stands {back.payer[k]} from before the send")
+    if again.liquid("payer") != 0 or again.liquid("payee") != 0:
+        out.append(f"the second press moved the payer by {again.liquid('payer')} and the payee by {again.liquid('payee')}")
+    return out
+
+
+async def _given_back(ctx: Ctx, a: Side, b: Side, lane: Any, case: Case, payer_side: Side, payee_side: Side,
+                      measured: List[Prepared], sleep, one: Change) -> rp.Verdict:
+    """90-MU point 6 (routers/teg_integration.open_transfer_return; the ledger's coordinator.return_refused and the paid
+    ledger's refuse_for_good): a send whose every commit request the lane drops is debited at the payer and never credited.
+    The lane stays armed while the administrator presses the give-back, so the coordinator cannot get a commit through first;
+    the paid ledger's "never" passes it (it drops only commits). The units are back with the payer once, the payee untouched,
+    and the same press again gives nothing; both ledgers stay exact. The transfer id is the one the send's own answer names
+    (a list of open sends shows one only after an hour)."""
+    ready = await ACTS[case.act](ctx, payer_side, payee_side, case)
+    measured.append(ready)
+    snap = reader(a, b, payer_side, payee_side, ready)
+    before = await still(snap, sleep)
+    await lane.arm("POST", case.leg, case.lost, LOST_HEADER, before=True)
+    back, tid = None, None
+    try:
+        first = await ready.press(f"89vl-{uuid.uuid4().hex}")
+        lost = [s for s in await lane.seen() if s.get("dropped")]
+        found = _TRANSFER_ID.search(first.text or "")
+        tid = found.group(1) if found else (str((first.body or {}).get("transfer_id") or "") if isinstance(first.body, dict) else "") or None
+        if lost and tid:
+            sent = change(before, await snap())
+            back = await payer_side.rest("POST", give_back_path(tid), body={"reason": GIVEN_BACK_REASON})
+    finally:
+        await lane.off()
+    if not lost:
+        return _row(case, rp.NOT_MEASURED, reason=f"no commit request was lost: the send answered HTTP {first.status}")
+    if not tid:
+        return _row(case, rp.NOT_MEASURED, reason=f"the send's answer names no transfer id to give back (HTTP {first.status}: "
+                                                  f"{first.text[:160]})")
+    outcome = (back.body or {}).get("outcome") if back is not None and back.status == 200 and isinstance(back.body, dict) else None
+    if outcome not in ("returned", "arrived"):
+        status = back.status if back is not None else -1
+        words = back.text[:200] if back is not None else "no answer"
+        if status == 409 and sent.liquid("payer") < 0:       # the ledger debited it: such a send is open, or ended and says how
+            return _row(case, rp.FAILED, got=f"the payer was debited {sent.liquid('payer')} and the give-back of {tid} answered 409: "
+                                             f"{words}", first=first.as_dict())
+        return _row(case, rp.NOT_MEASURED, reason=f"the give-back of {tid} answered HTTP {status}: {words}")
+    arrived = outcome == "arrived"
+    middle = await still(snap, sleep)
+    second = await payer_side.rest("POST", give_back_path(tid), body={"reason": GIVEN_BACK_REASON})   # pressed again: the same answer
+    await sleep(QUIET_SEC)
+    end = await snap()
+    problems = back_problems(sent, change(before, middle), change(middle, end), one if arrived else None) + exact(end)
+    if not arrived:
+        measured.remove(ready)                   # given back by the press itself: nothing for the tidy to do
+    said = (f"the send answered HTTP {first.status} with {len(lost)} commit request(s) lost; the administrator's press answered "
+            f"{outcome}, the same press again HTTP {second.status} {words_of(second.body) if second.body else second.text}"[:400])
+    more = {"transfer_id": tid, "first": first.as_dict(), "give_back": back.as_dict(), "again": second.as_dict(),
+            "sent": sent.words()}
+    if problems:
+        return _row(case, rp.FAILED, got=f"{said}; {'; '.join(problems)}", **more)
+    if arrived and case.lost == ALL:
+        return _row(case, rp.NOT_MEASURED, reason=f"the paid ledger had credited it after all, so nothing was given back "
+                                                  f"(paid once): {said}", **more)
+    return _row(case, rp.PASSED, got=said, **more)
 
 
 async def run_case(a: Side, b: Side, lane: Any, case: Case, *, sleep=asyncio.sleep, bond=bond_on,
@@ -621,6 +720,8 @@ async def _run_case(a: Side, b: Side, lane: Any, case: Case, *, sleep, bond, clo
         left = await _tidy(ready)                # the undisturbed one is given back before the disturbed one is measured
         if left:
             return _keep(_row(case, rp.NOT_MEASURED, reason=f"the undisturbed probe could not be given back: {left}"), ready, left)
+        if case.way == "send_given_back":
+            return await _given_back(ctx, a, b, lane, case, payer_side, payee_side, measured, sleep, one)
 
         ready = await ACTS[case.act](ctx, payer_side, payee_side, case)          # a fresh one: an act can be pressed once
         measured.append(ready)

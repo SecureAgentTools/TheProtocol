@@ -301,6 +301,15 @@ def _guild_db(creator_of=None, org_member=False, poster_org=None):
 def _detail(db, dev, monkeypatch):
     from agentvault_registry.routers import guild as G
     monkeypatch.setattr(G, "_require_enabled", lambda: None)
+    from agentvault_registry.services import order_ways, work_ways      # V0691 91-CH2: the ways have their own database tests
+
+    async def _ways(db, o, **kw):
+        return {"proposals": [], "ways": work_ways.nothing()}
+
+    async def _not_ended(db, o):
+        return None
+    monkeypatch.setattr(order_ways, "read", _ways)
+    monkeypatch.setattr(order_ways, "ended_as", _not_ended)
     return asyncio.run(G.order_detail(oid="o1", db=db, dev=dev))["order"]
 
 

@@ -7,7 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import { computed, reactive, ref } from 'vue'
 
-const h = vi.hoisted(() => ({ route: null as any, get: vi.fn(), put: vi.fn(), unread: { n: 0 }, desk: null as any }))
+const h = vi.hoisted(() => ({ route: null as any, get: vi.fn(), put: vi.fn(), unread: { n: 0 }, desk: null as any, waiting: null as any }))
+vi.mock('@/stores/waiting', async () => {
+  const { reactive } = await import('vue')
+  h.waiting = reactive({ number: null as number | null, start: () => {}, stop: () => {}, acted: () => {} })
+  return { useWaitingStore: () => h.waiting }
+})
 vi.mock('vue-router', () => ({
   useRoute: () => h.route,
   useRouter: () => ({ push: vi.fn(async () => {}), replace: vi.fn(async () => {}) }),
@@ -38,7 +43,6 @@ vi.mock('@/composables/useRegistryConfig', async (importOriginal) => {
 })
 
 import PocketShell from './PocketShell.vue'
-import BridgeAttention from '@/components/bridge/BridgeAttention.vue'
 import { _resetPocketMenu } from '@/composables/usePocketMenu'
 
 const nav = navigator as any
@@ -51,6 +55,7 @@ beforeEach(() => {
   h.put.mockReset().mockResolvedValue({ data: {} })
   h.unread.n = 0
   h.desk.value = false
+  if (h.waiting) h.waiting.number = null
   at('pocket-home', '/pocket/home')
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503, json: async () => ({}) })))
   nav.setAppBadge = vi.fn(async () => {}); nav.clearAppBadge = vi.fn(async () => {})
@@ -109,18 +114,12 @@ describe('the header', () => {
 describe('the Needs you tab counts decisions; a notice is a dot', () => {
   it('a count of decisions is the number on the tab, and 9+ past nine', async () => {
     const w = await shell()
-    const attention = w.findComponent(BridgeAttention)
-    attention.vm.$emit('count', 3)
+    h.waiting.number = 3
     await flushPromises()
     expect(w.find('[data-testid="pk-attn-badge"]').text()).toBe('3')
-    attention.vm.$emit('count', 12)
+    h.waiting.number = 12
     await flushPromises()
     expect(w.find('[data-testid="pk-attn-badge"]').text()).toBe('9+')
-  })
-
-  it('the hidden queue counts decisions only (a notice never raises the number)', async () => {
-    const w = await shell()
-    expect(w.findComponent(BridgeAttention).props('decisionsOnly')).toBe(true)
   })
 
   it('an unread notice with no decision waiting is a dot, never a number', async () => {
@@ -137,8 +136,8 @@ describe('the Needs you tab counts decisions; a notice is a dot', () => {
   })
 
   it('the app icon follows the decisions count', async () => {
-    const w = await shell()
-    w.findComponent(BridgeAttention).vm.$emit('count', 2)
+    await shell()
+    h.waiting.number = 2
     await flushPromises()
     expect(nav.setAppBadge).toHaveBeenLastCalledWith(2)
   })

@@ -356,7 +356,7 @@ Chapter 16 covers the monitoring stack.
 ## What's Next
 
 - [05: Federation & Cross-Registry](/docs/05): how registries sync cards, admit peers and move units between them
-- [02: Units and Fees](/docs/02#transfer-modes-the-three-paths): the three transfer paths side by side
+- [02: Units and Fees](/docs/02#transfer-modes-the-two-paths): the two transfer paths side by side
 - [07: The Event Store & Supply Audit](/docs/07): where replicated events land and how supply is audited
 - [08: Security & Identity Fabric](/docs/08): SPIRE federation in depth
 - [17: Operators & Self-Hosting](/docs/17): the registries under a frame

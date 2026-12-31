@@ -48,7 +48,7 @@ describe('the work view asks before an act', () => {
     await press('bss-choose-7')
     expect(h.guild.award).toBeUndefined()
     await press('bss-give')
-    expect(h.guild.award).toHaveBeenCalledWith('gwo_a', 7)
+    expect(h.guild.award).toHaveBeenCalledWith('gwo_a', 7, 1)
     await press('wdp-take-back')
     expect(h.guild.cancel).toBeUndefined()
     await press('wdp-ask-yes')

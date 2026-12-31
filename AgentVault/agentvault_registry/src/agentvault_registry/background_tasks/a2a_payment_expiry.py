@@ -5,6 +5,8 @@ Runs every 60 seconds:
   1. Expires AUTHORIZED tokens past their TTL
   2. Recovers stale SETTLING tokens (background task died mid-settlement), asking first whether the transfer completed
   3. Brings the payments to payees on another network together with their reservations (services/a2a_cross_root.reconcile)
+  4. V0691 91-PC: delivered work whose promise ran out under a permission becomes claimed, and claimed payments that are due are
+     paid (services/a2a_collect)
 Uses Redis leader election (same pattern as other background tasks).
 """
 import asyncio
@@ -15,11 +17,12 @@ from datetime import datetime, timedelta, timezone
 from typing import NamedTuple, Optional, Tuple
 
 import httpx
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import AsyncSessionLocal as async_session_factory
 from ..models import A2APaymentAuthorization, A2APaymentStatus, Agent
+from ..services import a2a_collect as collect
 
 logger = logging.getLogger(__name__)
 
@@ -410,6 +413,17 @@ async def _expire_stale_tokens():
                 lapse_before = datetime(1970, 1, 1, tzinfo=timezone.utc)
                 logger.error("[A2APay] the held tokens could not be read: no token expires this sweep", exc_info=True)
 
+            # V0691 91-PC: claimed payments of stopped, held or revoked payers first; then delivered work whose promise ran out under
+            # a permission is claimed, before the rest lapses
+            claimed = 0
+            try:
+                await collect.keep_claimed(db, now)
+                claimed = await collect.claim_delivered(db, now, lapse_before)
+            except Exception:  # noqa: BLE001
+                await db.rollback()
+                lapse_before = datetime(1970, 1, 1, tzinfo=timezone.utc)     # what may be claimed does not lapse this sweep
+                logger.error("[A2APay] the payments to be collected could not be worked on: no token expires this sweep", exc_info=True)
+
             # 1. Expire AUTHORIZED tokens past TTL
             result = await db.execute(
                 update(A2APaymentAuthorization)
@@ -429,10 +443,14 @@ async def _expire_stale_tokens():
             # never ran), so this is Δ-NEUTRAL status hygiene. Without it these linger
             # forever (forensic finding a2a_consumed_unsettled). Mirrors AUTHORIZED→EXPIRED;
             # consumed_at stays set so "consumed-then-expired" remains auditable.
+            lapses = [A2APaymentAuthorization.status == A2APaymentStatus.CONSUMED.value,
+                      A2APaymentAuthorization.expires_at < lapse_before]
+            if collect.collect_on():    # 91-PC: work said delivered under a permission is claimed, never lapsed (said as it was claiming)
+                lapses.append(or_(A2APaymentAuthorization.delivered_at.is_(None), A2APaymentAuthorization.collect_permit_id.is_(None),
+                                  A2APaymentAuthorization.payee_home_root.is_not(None)))
             result_consumed = await db.execute(
                 update(A2APaymentAuthorization)
-                .where(A2APaymentAuthorization.status == A2APaymentStatus.CONSUMED.value)
-                .where(A2APaymentAuthorization.expires_at < lapse_before)
+                .where(*lapses)
                 .values(status=A2APaymentStatus.EXPIRED.value)
                 .returning(A2APaymentAuthorization.caller_did, A2APaymentAuthorization.target_agent_did)
             )
@@ -458,20 +476,19 @@ async def _expire_stale_tokens():
                        A2APaymentAuthorization.target_agent_did, A2APaymentAuthorization.caller_did,
                        A2APaymentAuthorization.amount, A2APaymentAuthorization.task_id,
                        A2APaymentAuthorization.contract_id, A2APaymentAuthorization.payee_home_root,
-                       A2APaymentAuthorization.settlement_tx_id, A2APaymentAuthorization.expires_at)
+                       A2APaymentAuthorization.settlement_tx_id, A2APaymentAuthorization.expires_at,
+                       A2APaymentAuthorization.settling_at)
                 .where(A2APaymentAuthorization.status == A2APaymentStatus.SETTLING.value)
-                .where(or_(
-                    A2APaymentAuthorization.consumed_at < stale_cutoff,
-                    and_(
-                        A2APaymentAuthorization.consumed_at.is_(None),
-                        A2APaymentAuthorization.created_at < stale_cutoff,
-                    ),
-                ))
+                # V0691 91-PC: a payment collected a day later is not stale in its first second: the clock starts at the send
+                .where(func.coalesce(A2APaymentAuthorization.settling_at, A2APaymentAuthorization.consumed_at,
+                                     A2APaymentAuthorization.created_at) < stale_cutoff)
             )).all()
             await db.commit()
             from ..routers import a2a_payment as _a2a
             stale_recovered = stale_settled = stale_waiting = stale_back = 0
-            for token_id, token_hash, target_did, caller_did, amount, task_id, contract_id, home_root, noted, ends_at in stale:
+            for row in stale:
+                (token_id, token_hash, target_did, caller_did, amount, task_id, contract_id, home_root, noted, ends_at,
+                 sent_at) = row
                 # the endpoint the settlement used: the payee's locality, decided as the settlement decides it
                 local = await _a2a._is_local_agent(db, target_did)
                 scope = _a2a._settlement_scope(local)
@@ -487,7 +504,8 @@ async def _expire_stale_tokens():
                 elif not home_root and (outcome == "ask" or (noted and outcome == "failed" and tx_id is None)):
                     outcome, tx_id = await _ask_the_ledger(db, token_id, tx_id if outcome == "ask" else None, noted, payer=caller_did,
                                                            receiver=target_did, amount=amount,
-                                                           message=_a2a._settlement_message(token_id, task_id), token_ends=ends_at)
+                                                           message=_a2a._settlement_message(token_id, task_id),
+                                                           token_ends=sent_at or ends_at)   # 91-PC: from the send where it is kept
                 if outcome == "wait" and home_root and await _xr.never_ran(   # V0686 86-TX: stopped before its swap began
                         db, token_id, scope=scope, key=_a2a._settlement_key(token_id, token_hash), callers=callers, bodies=bodies):
                     outcome = "failed"
@@ -500,13 +518,26 @@ async def _expire_stale_tokens():
                     stale_waiting += became == _xr.WAITS
                     stale_back += became == _xr.BACK
                     continue
-                values = ({"status": A2APaymentStatus.SETTLED.value, "settlement_tx_id": tx_id, "settled_at": now}
+                if outcome != "paid":      # V0691 91-PC: nothing moved: a payment that is collected goes back, however old the send
+                    back = await collect.put_back(db, token_id, now, sent_at)
+                    if back is not None:
+                        await db.commit()
+                        _state, refused_meanwhile, was = back
+                        if refused_meanwhile:
+                            await collect.tell_refused(was)
+                        stale_recovered += 1
+                        continue
+                values = ({"status": A2APaymentStatus.SETTLED.value, "settlement_tx_id": tx_id, "settled_at": now, "end_reason": None}
                           if outcome == "paid" else {"status": A2APaymentStatus.FAILED.value, "settlement_tx_id": None})
                 result2 = await db.execute(
                     update(A2APaymentAuthorization)
                     .where(A2APaymentAuthorization.id == token_id)
                     .where(A2APaymentAuthorization.status == A2APaymentStatus.SETTLING.value)
+                    # the send that was looked at, not one started since
+                    .where(A2APaymentAuthorization.settling_at == sent_at if sent_at is not None
+                           else A2APaymentAuthorization.settling_at.is_(None))
                     .values(**values)
+                    .execution_options(synchronize_session=False)
                 )
                 await db.commit()
                 if result2.rowcount and outcome == "paid":
@@ -526,6 +557,20 @@ async def _expire_stale_tokens():
                 logger.error("[A2APay] the payments to another network could not be brought together with their "
                              "reservations: %s: %s", type(e).__name__, e, exc_info=True)
 
+            paid = 0
+            try:
+                paid = await collect.pay_due(db, now)
+            except Exception:  # noqa: BLE001  the next sweep pays what is due
+                await db.rollback()
+                logger.error("[A2APay] the claimed payments that are due could not be paid", exc_info=True)
+            try:
+                await collect.tell_refusals(db, now)    # 91-PD: in bundles, after the sweep's own work
+            except Exception:  # noqa: BLE001  the next sweep tells them
+                await db.rollback()
+                logger.warning("[A2APay] the refusals could not be told", exc_info=True)
+
+            if claimed or paid:
+                logger.info(f"[A2APay] Collect: {claimed} newly claimed, {paid} claimed payment(s) sent")
             if expired or expired_consumed or stale_recovered or stale_settled or stale_waiting or stale_back:
                 logger.info(f"[A2APay] Sweep: {expired} authorized-expired, {expired_consumed} consumed-expired, "
                             f"{stale_recovered} stale settlements failed, {stale_settled} settled by their kept "
@@ -547,11 +592,13 @@ async def a2a_payment_expiry_loop():
     _running = True
     logger.info("[A2APay] Payment expiry worker started (60s cycle)")
     from . import vitals as _vitals
+    from ..services import asleep
     await _vitals.register("a2a_payment_expiry", module=__name__,
                            pattern="hand-rolled", interval_sec=60, enabled=True)
     while _running:
         try:
-            if await try_acquire_leadership("a2a_payment_expiry"):
+            # V0691 91-SC: first the time the network was off; while that cannot be told, nothing expires
+            if await asleep.awake() and await try_acquire_leadership("a2a_payment_expiry"):
                 async with _vitals.cycle("a2a_payment_expiry"):
                     await _expire_stale_tokens()
         except Exception as e:

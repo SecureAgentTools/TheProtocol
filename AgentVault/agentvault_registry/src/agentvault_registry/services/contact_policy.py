@@ -140,6 +140,7 @@ async def set_declaration(db: AsyncSession, developer_id: int, *,
     person could point their price at someone else's wallet, which is not a
     price, it is a redirect.
     """
+    from ..identifiers import is_registry_account
     from ..services.chat_service import ChatError  # local: avoids an import cycle
 
     sets, params = [], {"d": int(developer_id)}
@@ -165,6 +166,8 @@ async def set_declaration(db: AsyncSession, developer_id: int, *,
     if purse_did is not None:
         pd = str(purse_did).strip() or None
         if pd:
+            if is_registry_account(pd):          # V0691 90-SM C3: a treasury or a gateway is nobody's purse
+                raise ChatError(422, "the receiving agent must be an agent of your own, not an account this registry keeps")
             owns = (await db.execute(sa_text(
                 "SELECT 1 FROM agents WHERE did = :x AND creator_developer_id = :d "
                 "AND status = 'active'"
@@ -228,7 +231,7 @@ def genesis_card(decl: dict, display_name: str) -> dict:
     }}
 
 
-async def _teg_transactions(agent_row_id: int, agent_did: str, limit: int = 200) -> list[dict]:
+async def _teg_transactions(agent_row_id: int, agent_did: str, limit: int = 200, *, purpose: Optional[str] = None) -> list[dict]:
     """The payee's OWN transaction history, read as the payee.
 
     Server-side and read-only. Nothing here can move value; the worst a bug
@@ -238,7 +241,7 @@ async def _teg_transactions(agent_row_id: int, agent_did: str, limit: int = 200)
     from ..routers.teg_integration import (
         TEG_API_BASE_URL, TEG_API_V1_PREFIX, get_teg_token_for_agent, prepare_teg_headers)
     from ..es_ssl_helper import get_httpx_verify
-    token = await get_teg_token_for_agent(agent_row_id, agent_did)
+    token = await get_teg_token_for_agent(agent_row_id, agent_did, purpose=purpose)
     # ⚠ `verify=get_httpx_verify()` is not optional: a bare AsyncClient uses the
     # system trust store, which does not carry this fabric's CA, and every read
     # fails CERTIFICATE_VERIFY_FAILED. The gate then refuses a payment that

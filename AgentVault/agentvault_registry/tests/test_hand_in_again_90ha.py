@@ -44,18 +44,19 @@ def test_other_content_for_a_number_that_is_taken_is_refused_with_the_number_tha
 def test_the_last_delivery_the_setting_allows_takes_no_other(monkeypatch):
     assert judge(NEW, standing_no=9) == "new" and refused(NEW, standing_no=10) == "closed"
     monkeypatch.setenv("WORK_DELIVERIES_MAX", "1")
-    assert refused(NEW) == "closed" and ha.offer(AHEAD, 1) is None, "one delivery, as before"
+    assert refused(NEW) == "closed" and ha.offer(AHEAD, 1, None) is None, "one delivery, as before"
     monkeypatch.setenv("WORK_DELIVERIES_MAX", "3")
     assert judge(NEW, standing_no=2) == "new" and refused(NEW, standing_no=3) == "closed"
-    assert ha.offer(AHEAD, 3) is None
+    assert ha.offer(AHEAD, 3, None) is None
     monkeypatch.setenv("WORK_DELIVERIES_MAX", "nonsense")
     assert ha.max_deliveries() == 10
 
 
 def test_an_answer_says_until_when_and_which_number_comes_next():
-    assert ha.offer(AHEAD, 1) == {"until": AHEAD.isoformat(), "number": 2}
-    assert ha.offer(AHEAD, None) == {"until": AHEAD.isoformat(), "number": 2}
-    assert ha.offer(PAST, 1) is None and ha.offer(None, 1) is None
+    assert ha.offer(AHEAD, 1, "test") == {"until": AHEAD.isoformat(), "number": 2, "by": "test"}
+    assert ha.offer(AHEAD, None, None) == {"until": AHEAD.isoformat(), "number": 2, "by": "test"}     # a time from before 91-CH
+    assert ha.offer(AHEAD, 1, "payer")["by"] == "payer"      # V0691 91-CH: who left the time
+    assert ha.offer(PAST, 1, "payer") is None and ha.offer(None, 1, None) is None
 
 
 def test_an_act_that_names_no_delivery_means_the_first():

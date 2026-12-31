@@ -50,12 +50,14 @@ def test_a_caller_without_credentials_still_meets_the_agent_gate_first():
     assert r.status_code == 401, (r.status_code, r.text[:200])
 
 
-def test_the_contract_does_not_accept_an_answer_that_means_the_call_reached_the_teg():
+def test_the_tool_left_the_list_and_says_why():
+    """90-TL (V0691): resolveTegDispute, which met this refusal on every call, left the MCP list with its contract; the
+    route stays as it is (the two tests above)."""
     from agentvault_registry.api_tests.contracts.mcp_contracts import MCP_CONTRACTS
-    c = MCP_CONTRACTS["theprotocol_resolveTegDispute"]
-    assert c.expect_status == "error_4xx" and "Not authorized to resolve disputes" in c.expect_error_message_contains
-    assert "Dispute not found" not in c.expect_error_message_contains
-    assert c.arguments["dispute_id"] == NULL, "a dispute nobody filed: even a reopened door moves nothing"
+    from agentvault_registry.mcp import server
+    from agentvault_registry.mcp.tools_left import left_sentence
+    assert "theprotocol_resolveTegDispute" not in MCP_CONTRACTS and "theprotocol_resolveTegDispute" not in server.TOOL_DISPATCH
+    assert "not decided yet" in left_sentence("resolveTegDispute")
 
 
 @pytest.fixture(autouse=True)

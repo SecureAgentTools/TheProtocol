@@ -7,7 +7,6 @@ an agent-facing endpoint can auto-detect HOW to move value to any receiver:
 
     local  → POST /api/v1/teg/transfer                    (same registry, same ccy)
     2pc    → POST /api/v1/teg/cross-registry-transfer?backend=2pc   (same ccy, remote; sync)
-    async  → POST /api/v1/teg/cross-registry-transfer?backend=async (same ccy, remote; locked→settled)
     fx     → POST /api/v1/teg/cross-registry-transfer     (cross-currency; the WS-C
              currency-match router inside that endpoint routes the FX swap booth /
              Model-C gateway delegation — it is the authoritative method engine)
@@ -37,6 +36,11 @@ from .. import models
 logger = logging.getLogger(__name__)
 
 CROSS_REGISTRY_ENDPOINT = "/api/v1/teg/cross-registry-transfer"
+
+
+# 91-QR: what a call that still names the older one-way path is told (422); the caller adds that nothing moved
+OLDER_PATH_GONE = ("The one-way path 'async' is gone: a payment between networks is sent in two phases. "
+                   "Leave 'backend' out, or send '2pc'.")
 
 
 @dataclass
@@ -261,11 +265,8 @@ async def derive_route(
         if backend_hint:
             dec.notes.append("backend hint ignored for cross-currency routes (engine decides)")
     else:
-        be = (backend_hint or "2pc").lower()
-        if be not in ("2pc", "async"):
-            be = "2pc"
-        dec.method = be
-        dec.endpoint = f"/api/v1/teg/cross-registry-transfer?backend={be}"
+        dec.method = "2pc"      # 91-QR: the one way between networks with one unit
+        dec.endpoint = "/api/v1/teg/cross-registry-transfer?backend=2pc"
         dec.body = {"receiver_did": receiver_did, "amount": amount}
         if message:
             dec.body["message"] = message

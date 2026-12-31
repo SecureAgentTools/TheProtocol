@@ -13,7 +13,7 @@
     </div>
 
     <!-- OWL29: Sandbox Status Banner -->
-    <div v-if="sandboxActive" class="sandbox-banner glass-card">
+    <div v-if="sandboxActive && !noRunsHere" class="sandbox-banner glass-card">
       <div class="sandbox-banner-content">
         <div class="sandbox-info">
           <NeuralIcon name="test-tube" :size="28" class="sandbox-icon inline-block" />
@@ -131,7 +131,11 @@
 
     <!-- Global Actions -->
     <div class="actions-section">
+      <p v-if="noRunsHere" class="not-here glass-card" data-testid="at-not-here">
+        {{ t('testerPages.notFromHere', "Tests do not run from this registry. Start them in its sandbox's own console.") }}
+      </p>
       <button 
+        v-else
         @click="$emit('run-all-tests')" 
         class="action-button primary glass-button"
         :disabled="runningAllTests"
@@ -188,6 +192,7 @@
             {{ selectedVisualGroup.name }}
           </h2>
           <button
+            v-if="!noRunsHere"
             @click="testVisualCategory"
             class="test-category-button glass-button"
             :disabled="testingCategory"
@@ -217,6 +222,7 @@
                 <code class="endpoint-path">{{ endpoint.path }}</code>
               </div>
               <button
+                v-if="!noRunsHere"
                 @click="$emit('test-endpoint', endpoint)"
                 class="test-button glass-button-small"
                 :disabled="endpoint.testing"
@@ -344,6 +350,8 @@
 <script setup lang="ts">
 import { groupCategories, type GroupDef } from '@/services/apiTesterGroups'
 import { computed, ref } from 'vue'
+import { useI18n } from '@/composables/useI18n'
+const { t } = useI18n()
 import { type Endpoint, KNOWN_EF_ENDPOINTS } from '@/services/ApiTesterLogic'
 
 // Props
@@ -359,6 +367,8 @@ const props = defineProps<{
   sandboxActive?: boolean
   sandboxCredentials?: any
   resettingSandbox?: boolean
+  /** 91-ET: no run starts from this registry: no run button, the sentence in its place */
+  noRunsHere?: boolean
 }>()
 
 // Token masking + reveal + copy state (Phase 13)
@@ -922,6 +932,9 @@ const emit = defineEmits<{
 
 /* ── Actions Section ── */
 /* Phase 13 — sticky so user can trigger run-all after scrolling past the grid */
+.not-here {
+  margin: 0; max-width: 72ch; padding: 0.6rem 0.9rem; font-size: 0.9rem; line-height: 1.5;
+}
 .actions-section {
   display: flex;
   justify-content: flex-start;

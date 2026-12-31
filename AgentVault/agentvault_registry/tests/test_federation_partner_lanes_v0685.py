@@ -312,6 +312,8 @@ def test_the_card_pull_dials_partner_rows_and_leaves_discovered_ones_to_the_fan_
     from agentvault_registry.background_tasks import federation_sync as bfs
     rows = [_row("o", "frame", "licensed"), _row("pframe", "partner", "partner"), _row("far", "discovered", None),
             _row("op-mine", "discovered", None, base_url=f"https://op-mine.{GTD}:8443")]
+    for r in rows[2:]:                                              # a crawl's rows carry its contact address (90-SM B3)
+        r.admin_contact_email = "bfs-discovered@theprotocol.cloud"
 
     async def _list(_db, skip=0, limit=1000, include_partner=False):
         return [r for r in rows if include_partner or r.peer_type != "partner"]

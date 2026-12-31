@@ -1075,10 +1075,9 @@ _CROSS_FRAME_PARITY_TOOLS: List[str] = [
     "theprotocol_getFiatTiers",
     "theprotocol_getFiatProviders",
     "theprotocol_getFiatStatsPublic",
-    # Templates + operator apps
+    # Templates
     "theprotocol_listAgentTemplates",
     "theprotocol_listAgentBuilderTemplates",
-    "theprotocol_listPublicOperatorApplications",
     # ─── Expansion +25 (§pass72-followup, 2026-05-26 evening) ───────────
     # Every entry below was synthetically pre-flighted against sandbox-A vs
     # sandbox-B with empty args — shapes verified identical, no auth-tier
@@ -1137,13 +1136,8 @@ _CROSS_FRAME_PARITY_TOOLS: List[str] = [
     #
     # Agent-locations list (the registry's own agent geo registry)
     "theprotocol_getAgentLocations",
-    # Federation cross-registry agent + registry card lists (no envelope drift now)
-    "theprotocol_listFederationAgentCards",
-    "theprotocol_listFederationRegistryCards",
     # Community announcements (operator-controlled news feed)
     "theprotocol_getCommunityAnnouncements",
-    # Federation policy-compliance roll-up (per-peer adherence summary)
-    "theprotocol_getFederationPolicyCompliance",
 ]
 
 
@@ -1382,6 +1376,11 @@ def _parse_rpc_result(parsed: dict) -> Dict[str, Any]:
             try:
                 return json.loads(text)
             except Exception:
+                # 90-MV: a tool that says its sentence first (mcp/server.py, SaidFirst: whatMayIDo) sends text that is no JSON, and
+                # its fields beside it as structuredContent (only on a success); those fields are its answer
+                fields = result.get("structuredContent")
+                if isinstance(fields, dict) and fields:
+                    return fields
                 # Tools that return non-JSON text fall through
                 return {"_text": text[:400]}
     return result if isinstance(result, dict) else {}
@@ -4418,7 +4417,7 @@ def operator_lifecycles(lifecycles: Iterable[Dict[str, Any]], offers: Iterable[s
 # 11:56Z and 11:58Z, lifecycle_misc_safe's operatorPortalSelfRestart restarted both sandbox operators mid-sweep. No
 # lifecycle an operator run takes may name one (tests/test_mcp_cloudop_earned.py).
 OPERATOR_SELF_TOOLS = frozenset({
-    "theprotocol_operatorPortalSelfRestart", "theprotocol_cloudOperatorSelfRestart",
+    "theprotocol_operatorPortalSelfRestart",
     "theprotocol_restartCloudOperatorService", "theprotocol_rotateFederationLicenseSelf",
     "theprotocol_requestSelfRevocation", "theprotocol_requestFrame", "theprotocol_selfProvisionOperator",
     "theprotocol_activateOperator",
@@ -4953,6 +4952,8 @@ CLOUDOP_GATE_MARKERS = (
     # by the unconditional 503 branch below — i.e. for the right outcome by
     # the wrong route.
     "is disabled on this registry",
+    # 91-ET: the tester doors' sentence where no run starts from a registry (core/frame_posture.NOT_FROM_HERE)
+    "tests do not run from this registry",
     # Docker stats: "Docker stats unavailable on this node (docker socket
     # not reachable — e.g. a consumer cloud-op)". Same class, different noun.
     "unavailable on this node",
@@ -5014,7 +5015,10 @@ _SYNTHETIC_ROW_PREFIXES = ("mcp_protocol: ", "owner_scoping: ", "pagination: ", 
                            "v0690: ",
                            # 89-MT14: an owner's limit, and a door that takes units from an agent, measured against the
                            # gate's own refusal and counter (earned_ad_compared_limits.door_row and its "limit: " rows)
-                           "limit: ", "door: ")
+                           "limit: ", "door: ",
+                           # 91-MT group 5: the same agent's call once its permission was granted
+                           # (earned_ad_permission_who.control_row)
+                           "permission: ")
 
 
 def _real_success(d: Dict[str, Any]) -> bool:

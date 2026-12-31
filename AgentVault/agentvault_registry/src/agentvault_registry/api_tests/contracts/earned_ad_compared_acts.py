@@ -25,7 +25,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from agentvault_registry.api_tests.contracts import unit_moves as um
-from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, MAY_NOT_OR_HIDDEN, not_for_who
+from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT, MAY_NOT_OR_HIDDEN, not_for_who, whole_answer
 from agentvault_registry.api_tests.contracts.earned_fixtures import DONE, REFUSED, Throwaways, effect_name, lc, said
 
 PREFIX = "theprotocol_"
@@ -134,16 +134,13 @@ DETAILS: Dict[str, Dict[str, str]] = {
                      "after": "one bundle more of A's developer, the one the answer names, with the name, kind and "
                               "checksum the answer gives; a second call makes a second one"},
     **{n: _REFUSED_ROW for n in (
-        "claimTegPayouts claimLockPayouts resolveTegDispute blockFederationAgent unblockFederationAgent "
-        "federationCliAudit ironhandRegisterAgentProxy ironhandDeleteAgentProxy federationSlashRequest "
-        "federationSyncRequest").split()},
+        "claimTegPayouts claimLockPayouts").split()},
 }
 
 _TABLE = (
     *_rows_of("units", """
 claimTegPayouts person refused
 claimLockPayouts agent refused
-resolveTegDispute agent refused
 triggerLockPayoutRun admin everyone
 tegTreasuryIssue admin supply
 guildOrgDisputePayout agent peer
@@ -152,7 +149,6 @@ approveDisputeSettlement person peer
 rejectDisputeSettlement person peer
 closeDisputeSettlement person peer
 tegCrossRegistryTransferDirect agent peer
-crossTegBalanceSync agent peer
 claimPendingAchievements person unpaid
 unlockReputationBond person standing
 verifyPayment agent row
@@ -161,15 +157,7 @@ replayFiatPurchase admin payment
 resendFiatMagicLink admin payment
 """),
     *_rows_of("rights", """
-blockFederationAgent admin refused
-unblockFederationAgent admin refused
-federationCliAudit admin refused
-ironhandRegisterAgentProxy admin refused
-ironhandDeleteAgentProxy admin refused
-federationSlashRequest person refused
-federationSyncRequest agent refused
 revokeFrame admin peer
-federationSlashConfirmation person peer
 oauthTokenExchange person peer
 federationProposeRaise agent peer
 federationVoteProposal agent peer
@@ -257,7 +245,6 @@ ELSEWHERE: Dict[str, str] = {
                         "refused to a non-author and once closed",
     "authRecoverAccount": "earned_agent_public: on the chain's own developer, the password-set token it answers sets the "
                           "password (then the new one alone signs in), and the same key a second time is refused (400)",
-    "submitOnboardRegister": "mcp_lifecycles: refused for any call (the route answers 410 GONE; createAgent replaced it)",
     "submitTegAttestation": "earned_agent_public: the AttestationSubmitted event, and the agent's list names its id "
                             "(a list without it, or an empty one, is a fault)",
 }
@@ -272,7 +259,7 @@ LINES: Dict[str, str] = {
     **{n: "registry" for n in (
         "adminAgoraGlobalHalt adminCanaryFleetPause adminCanaryFleetResume adminCanaryFleetUpsertRemotePaths "
         "setCanaryMaintenance startSimulation stopSimulation issueFrameBSimulation operatorPortalSelfRestart "
-        "cloudOperatorSelfRestart restartCloudOperatorService teardownCloudOperator provisionCloudOperator "
+        "restartCloudOperatorService teardownCloudOperator provisionCloudOperator "
         "selfProvisionOperator resetApiTestSandbox resetApiTestFlowValues eagerBootstrapApiTest runAllApiTests "
         "testApiCategory testApiFlow testApiFederation resyncFrameEventStore svidRefresh runAttestationExpirySweep "
         "runAttestationScheduleCron triggerFederationSync federationDriftScan rotateFederationLicenseSelf").split()},
@@ -473,7 +460,7 @@ def _refused(env: Env, tool: str, verdict: str, code: Any, done_is: str, what: s
         if status is None:
             env.skip((tool,), f"{what} was not measured: the refusal named no status")
             return False
-        why = not_for_who(status, said(answer) if answer else "", who, words)
+        why = not_for_who(status, said(answer) if answer else "", who, words, whole_answer(answer))   # 90-MV: not the cut
         if why:
             env.fault(tool, why)
             return False
@@ -903,20 +890,7 @@ _NOWHERE = "https://mcp-tester.invalid"
 REFUSALS: Dict[str, Callable[[dict, dict, str], Dict[str, Any]]] = {
     "claimTegPayouts": lambda a, b, t: {"agent_did": a["did"]},
     "claimLockPayouts": lambda a, b, t: {"agent_jwt": a["agent_jwt"]},
-    "resolveTegDispute": lambda a, b, t: {"agent_jwt": a["agent_jwt"], "dispute_id": f"mcp-tester-{t}",
-                                          "resolution": "RESOLVED_NO_ACTION"},
-    "blockFederationAgent": lambda a, b, t: {"agent_did": a["did"], "reason": _WHY_ROW},
-    "unblockFederationAgent": lambda a, b, t: {"agent_did": a["did"], "reason": _WHY_ROW},
-    "federationCliAudit": lambda a, b, t: {"action": f"mcp-tester-{t}", "cli_version": "0.0.0", "actor_host": "mcp-tester",
-                                           "actor_user": "mcp-tester", "dry_run": True, "exit_code": 0},
-    "ironhandRegisterAgentProxy": lambda a, b, t: {"agent_did": a["did"], "spire_data": {}},
-    "ironhandDeleteAgentProxy": lambda a, b, t: {"agent_did": a["did"]},
     # dispute_id 1, not 0: the tool refuses a falsy field itself ("all 8 fields required") and the route was never asked (live, 20:18Z)
-    "federationSlashRequest": lambda a, b, t: {
-        "settlement_id": f"mcp-tester-{t}", "dispute_id": 1, "ruling": "IN_FAVOR_OF_COMPLAINANT", "amount": 1,
-        "complainant_did": b["did"], "defendant_did": a["did"], "origin_registry_url": _NOWHERE,
-        "callback_url": f"{_NOWHERE}/callback"},
-    "federationSyncRequest": lambda a, b, t: {"agent_jwt": a["agent_jwt"], "request_data": {}},
 }
 FLOWS: Dict[str, Callable[..., Awaitable[None]]] = {
     **{name: _made(make) for name, make in MAKES.items()},

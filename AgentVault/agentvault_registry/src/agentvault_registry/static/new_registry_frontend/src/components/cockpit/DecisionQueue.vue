@@ -25,6 +25,7 @@
  * (The pre-flight banner is the one comparison made line by line: an agent's announcement states only some facts, so
  * its digest rarely equals the ask's. That banner informs; it grants and refuses nothing.)
  */
+import { noteWaitingAct } from '@/services/waiting/number'
 import { ref, shallowRef, computed, onMounted, onUnmounted, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
@@ -36,6 +37,9 @@ import { useDeviceSigner } from '@/composables/useDeviceSigner'
 import { buildPresentation, presentationHash, RENDER_VERSION, type PresentedLine } from './presentation'
 import { announcedOver } from './announced'
 import { challengePlanSteps, planStepsComplete } from '@/services/chat/approvalPlans'   // V0678 77-P4
+import ActFacts from '@/components/chat/ActFacts.vue'   // 91-CA
+import ChallengeActs from '@/components/chat/ChallengeActs.vue'
+import { actFactsShowable, challengeActsShowable, readActFacts } from '@/services/chat/actFacts'
 import { approverLine as sharedApproverLine, approversFor, DEVICE_PROMPT_ACTIONS, isOwnDeviceAdd,
          removalLeftLine as sharedRemovalLeftLine, typedCodeComplete, waitingRemovals, type Approver,
          type RemovalGroup } from '@/services/cockpit/deviceKey'   // V0683 83-PC, 83-DW; V0684 84-DA
@@ -422,8 +426,9 @@ function diffPresented(
   if (wasDigest && nowDigest && wasDigest === nowDigest) return {}
   // V0683 83-DZ: both sides are rendered here, in one pass and so in one language. Lines kept from when the card first
   // showed can be in the language of then, and one fact in two languages is no change.
-  const a = new Map(buildPresentation(wasFacts, t as any).map(l => [l.key, l]))
-  const nowLines = buildPresentation(nowFacts || {}, t as any)
+  // 91-CA: an act's facts are not part of the comparison; their lines repeat one label per request and step
+  const a = new Map(buildPresentation(wasFacts, t as any).filter(l => !l.acts).map(l => [l.key, l]))
+  const nowLines = buildPresentation(nowFacts || {}, t as any).filter(l => !l.acts)
   const out: Record<string, { was: string; now: string }> = {}
   // V0683 83-DZ: a line on one side only is a change as well (a hand that acts now and did not before, or the other
   // way round), said in words: the other side is "not shown".
@@ -552,7 +557,9 @@ const waitMs = computed(() => Math.max(0, eligibleAt.value - now.value))
 // V0678 77-P4: a plan's steps as its challenge names them; the button never works on a plan the phone cannot show whole
 const headPlanSteps = computed(() => challengePlanSteps((head.value as any)?.facts))
 const headPlanComplete = computed(() => planStepsComplete(headPlanSteps.value))
-const canConsent = computed(() => !!head.value && waitMs.value <= 0 && !acting.value && headPlanComplete.value)
+// 91-CA: nor on acts whose facts this page is too old to show whole
+const headActsShowable = computed(() => challengeActsShowable((head.value as any)?.facts))
+const canConsent = computed(() => !!head.value && waitMs.value <= 0 && !acting.value && headPlanComplete.value && headActsShowable.value)
 const secsLeft = computed(() => {
   const c = head.value
   if (!c) return 0
@@ -826,7 +833,7 @@ function absorbRefusal(e: any): boolean {
 
 async function approve() {
   const c = head.value
-  if (!c) return
+  if (!c || !headActsShowable.value) return
   acting.value = true; msg.value = ''
   let signedWithDesk = false
   try {
@@ -872,6 +879,7 @@ async function approve() {
     serverEligibleAt.value = null
     msg.value = tp('cockpit.decide.approvedWhat', 'Approved: {what}.', { what: c.action_type })
     emit('resolved', c.id)
+    noteWaitingAct()
     await Promise.all([load(), loadReceipts()])
   } catch (e: any) {
     // a fingerprint not given (declined, cancelled, timed out: NotAllowedError) sent nothing and was the person's
@@ -912,6 +920,7 @@ async function deny(reason: DenyReason) {
     await liabilityApi.denyChallenge(c.id, reason)
     msg.value = tp('cockpit.decide.deniedWhat', 'Denied: {what}.', { what: c.action_type })
     emit('resolved', c.id)
+    noteWaitingAct()
     await Promise.all([load(), loadReceipts()])
   } catch (e: any) {
     msg.value = refusalMessage(e, t('cockpit.decide.denyFailed', 'Could not deny.'))
@@ -1119,10 +1128,12 @@ defineExpose({ reload: load })
           </span>
         </div>
         <dl class="dq-lines" data-testid="dq-lines">
-          <div v-for="l in linesFor(head)" :key="l.key" class="dq-line">
+          <div v-for="l in linesFor(head).filter((x) => !x.acts)" :key="l.key" class="dq-line">
             <dt>{{ l.label }}</dt><dd>{{ l.value }}</dd>
           </div>
         </dl>
+        <!-- 91-CA: what an approved act will do, from the registry's records (a plan's steps state theirs in the list below) -->
+        <ChallengeActs :facts="(head as any).facts" :with-steps="false" />
         <!-- V0678 77-P4: one presence covers a whole plan, so the phone lists every step by its label and the tail of its hash before
              the button works; a step it cannot name keeps the button shut -->
         <div v-if="headPlanSteps.length" class="dq-plan" data-testid="dq-plan">
@@ -1133,8 +1144,12 @@ defineExpose({ reload: load })
               <span v-if="s.kind === 'restore'" class="dq-plan-tag">{{ t('cockpit.decide.planRestore', 'restore') }}</span>
               <span v-if="s.production" class="dq-plan-tag dq-plan-prod">{{ t('cockpit.decide.planProduction', 'production') }}</span>
               <code class="dq-plan-sha">…{{ s.sha256_tail }}</code>
+              <div v-if="readActFacts(s.act_facts)" class="dq-plan-facts"><ActFacts :facts="readActFacts(s.act_facts)!" /></div>
+              <span v-else-if="s.production && actFactsShowable(s.act_facts)" class="dq-plan-nofacts">{{ t('ourstate.act.none', 'This act states no facts.') }}</span>
             </li>
           </ol>
+          <p v-if="headPlanSteps.some((s) => readActFacts(s.act_facts))" class="dq-plan-h" data-testid="dq-plan-only">
+            {{ t('ourstate.act.onlySteps', 'Each step can only start with exactly its own facts.') }}</p>
           <p v-if="!headPlanComplete" class="dq-plan-incomplete" role="alert" data-testid="dq-plan-incomplete">
             {{ t('cockpit.decide.planIncomplete', 'A step of this plan has no label or no hash to show, so it cannot be confirmed here.') }}</p>
         </div>
@@ -1339,6 +1354,8 @@ defineExpose({ reload: load })
 .dq-plan-tag { padding: 0 6px; border-radius: 999px; font: 600 10px/1.6 'IBM Plex Mono', monospace; background: rgba(255, 255, 255, .06); color: #8b97a8; }
 .dq-plan-prod { color: var(--nc-warning, #ffcf5a); }
 .dq-plan-sha { font-size: 11px; color: #8b97a8; }
+.dq-plan-facts { flex-basis: 100%; }
+.dq-plan-nofacts { flex-basis: 100%; font-size: 11px; color: var(--nc-warning, #ffcf5a); }
 .dq-plan-incomplete { margin: 0; color: var(--nc-danger, #ff9b8a); font-size: 12px; }
 .dq-btn-yes { border-color: rgba(63,185,80,.5); color: var(--nc-success, #3fb950); }
 .dq-btn-no { border-color: rgba(248,81,73,.4); color: var(--nc-danger, #f85149); }

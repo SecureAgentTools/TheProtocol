@@ -5,7 +5,7 @@ import uuid
 from typing import Optional, List, Dict, Any, Union
 import re
 
-from sqlalchemy import select, update, func # Added func
+from sqlalchemy import select, text, update, func # Added func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import selectinload
@@ -22,6 +22,31 @@ logger = logging.getLogger(__name__)
 
 # Define constants
 API_KEY_PREFIX = "avreg_"
+
+async def end_every_session(db: AsyncSession, developer_id: int) -> None:
+    """Raise the account's session number, counted in the statement: a sign-out and a sign-in between a door's read of the row and
+    its write cannot end at the same number (V0691 90-KY). The caller commits."""
+    await db.execute(update(models.Developer).where(models.Developer.id == developer_id)
+                     .values(token_version=func.coalesce(models.Developer.token_version, 0) + 1)
+                     .execution_options(synchronize_session=False))
+
+
+async def set_new_password(db: AsyncSession, developer_id: int, proof: Any, *, hashed_password: str,
+                           hashed_recovery_key: Optional[str]) -> bool:
+    """What each of the three doors of a new password writes (V0691 90-KY), in ONE statement: the password, the recovery keys,
+    no mailed link any more, and the next session number. `proof` is the door's own proof, asked once more where the row is
+    written: False when no row carries it any more, and nothing is to be written then. The caller commits, or rolls back."""
+    # first the sign-ins this account has open at its phone: the phone's exchange takes its row first and the account's second
+    await db.execute(text("UPDATE login_approvals SET status='expired', resolved_at=now() "
+                          "WHERE developer_id = :d AND status IN ('pending', 'approved')"), {"d": developer_id})
+    D = models.Developer
+    written = await db.execute(update(D).where(D.id == developer_id, proof).values(
+        hashed_password=hashed_password, hashed_recovery_key=hashed_recovery_key, must_change_password=False,
+        password_reset_token=None, password_reset_token_expires=None,
+        token_version=func.coalesce(D.token_version, 0) + 1, updated_at=datetime.datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False))
+    return written.rowcount == 1
+
 
 async def get_developer_by_id(db: AsyncSession, developer_id: int) -> Optional[models.Developer]:
     """Get a developer by ID, with eager loading of agent cards.

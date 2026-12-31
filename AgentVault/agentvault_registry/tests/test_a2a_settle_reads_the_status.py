@@ -96,7 +96,7 @@ class _Sess:
     async def __aexit__(self, *a):
         return False
 
-    async def get(self, model, key):
+    async def get(self, model, key, **_):
         return self.auth
 
     async def commit(self):

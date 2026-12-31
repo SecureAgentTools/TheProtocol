@@ -121,6 +121,21 @@ describe('V0674 74-X5 — the console asks the index for a firm\'s record by its
     expect((r.edges[0] as any).memberWork).toBeUndefined()
   })
 
+  it('V0691 91-OL: the look is asked for, and an index before V0691 (no such field) is asked again without it, its V0674 fields kept', async () => {
+    const f = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ errors: [{ message: "Cannot query field 'tagline' on type 'Organization'." }], data: null }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ data: { organizations: { total: 1, edges: [sz] } } }) })
+    ;(globalThis as any).fetch = f
+    const r = await directoryService.organizations('https://d.example')
+    expect(f).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(String(f.mock.calls[0][1].body)).query).toMatch(/tagline accentColor about workWithUs/)
+    const second = JSON.parse(String(f.mock.calls[1][1].body)).query
+    expect(second).toMatch(/memberWork \{ jobs commissioned \} openBooks/)
+    expect(second).not.toMatch(/tagline|accentColor|workWithUs/)
+    expect(r.supported).toBe(true)
+    expect(r.edges).toHaveLength(1)
+  })
+
   it('an index with no organizations at all is still "not supported here", and another error is still an error', async () => {
     mockFetch(200, { errors: [{ message: "Cannot query field 'organizations' on type 'Query'." }], data: null })
     expect((await directoryService.organizations('https://d.example')).supported).toBe(false)

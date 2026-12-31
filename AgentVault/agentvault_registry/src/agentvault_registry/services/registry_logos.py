@@ -16,8 +16,8 @@ What the review made explicit:
     peer relayed it), rows in id order, so one name is one peer;
   - WHERE the dial goes: only an https DNS origin (host and optional port: no path, query, userinfo, IP address or loopback), through the ACTIVE-peer allowlist, with the SVID
     client certificate and NO federation secret and NO SPIFFE header: this route is public, so a row's base_url must never receive a credential;
-  - HOW MUCH is read: decoded bytes capped at card_icons.MAX_BYTES while streaming, one total timeout, no redirect, no compression asked for and any Content-Encoding
-    refused, an error body read for its first 400 bytes only;
+  - HOW MUCH is read: decoded bytes capped at card_icons.MAX_BYTES while streaming, one total timeout, no redirect, an error body read for its first 400 bytes
+    only; which codings are asked for and inflated, and under what budget, is the peer reader's rule (core/peer_reader), as for every call to a peer;
   - HOW LONG it is kept: an hour, keyed on the peer, its base_url and the icon path (a card's etag moves with every solvency and market epoch and says nothing about the logo).
 """
 from __future__ import annotations
@@ -145,7 +145,7 @@ async def dial_plan(db: Any, base_url: str) -> Tuple[str, dict, dict]:
             cfg.update(cert)
     except Exception:  # noqa: BLE001 — no client certificate: the peer will refuse, and that is read as unreachable below
         pass
-    return target, cfg, {"Accept": "image/*", "Accept-Encoding": "identity", "User-Agent": "TheProtocol-Registry registry-logo"}
+    return target, cfg, {"Accept": "image/*", "User-Agent": "TheProtocol-Registry registry-logo"}
 
 
 async def _head(response: httpx.Response, limit: int) -> bytes:
@@ -170,11 +170,6 @@ async def fetch_from_peer(plan: Tuple[str, dict, dict]) -> bytes:
         # this module's own limits, which bite first and name the reason
         async with peer_reader.client("registry_logo", cls="S1", mode="row", **cfg) as client:
             async with client.stream("GET", url, headers=headers) as r:
-                # any Content-Encoding is refused before a byte is read: identity was asked for, so a body that is compressed is a peer ignoring it, and a compressed body is
-                # the only kind whose decoded size the cap below could not bound chunk by chunk
-                encoding = r.headers.get("content-encoding", "").strip().lower()
-                if encoding and encoding != "identity":
-                    raise card_icons.IconUnavailable("unreachable")
                 if r.status_code in (404, 405):
                     detail = (await _head(r, ERROR_BODY_BYTES)).decode("utf-8", "replace")      # an error body is read for its first words, never whole
                     raise card_icons.IconUnavailable("peer_has_none" if NO_ICON_UPLOADED in detail else "not_served")

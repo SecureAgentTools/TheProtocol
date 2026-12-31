@@ -35,7 +35,8 @@
           <tr class="cdp-row" :data-verdict="p.verdict" data-testid="cdp-row">
             <td><span class="cdp-name">{{ p.name || p.peer_base_url }}</span>
               <span class="cdp-url">{{ p.peer_base_url }}</span>
-              <span v-if="!p.active_peer" class="cdp-gone">{{ t('chatDelivery.notAPeer', 'no longer an active peer') }}</span></td>
+              <span v-if="!p.active_peer" class="cdp-gone">{{ t('chatDelivery.notAPeer', 'no longer an active peer') }}</span>
+              <span v-if="p.silent_since" class="cdp-silent" data-testid="cdp-silent">{{ tp('chatDelivery.silentSince', 'silent since {when}', { when: shortTime(p.silent_since) }) }}</span></td>
             <td><span class="cdp-verdict" :data-verdict="p.verdict">{{ verdictWord(p.verdict) }}</span></td>
             <td class="cdp-num">{{ p.waiting }}<span v-if="p.given_up" class="cdp-gave"> ({{ tp('chatDelivery.givenUp', '{n} given up', { n: p.given_up }) }})</span>
               <span v-if="p.dropped" class="cdp-dropped" data-testid="cdp-dropped">{{ tp('chatDelivery.dropped', '{n} dropped', { n: p.dropped }) }}</span>
@@ -88,6 +89,7 @@ interface PeerLine {
   peer_base_url: string; name: string | null; active_peer: boolean; waiting: number; oldest_age_seconds: number | null
   attempts_max: number; given_up: number; last_error: string | null; last_delivered_at: string | null
   dropped?: number
+  silent_since?: string | null
   verdict: 'given_up' | 'late' | 'waiting' | 'clear'
 }
 interface OutboxRow {
@@ -253,6 +255,7 @@ onMounted(load)
 .cdp-name { display: block; color: var(--nc-text-primary, #e8eaed); }
 .cdp-url { display: block; font-family: ui-monospace, monospace; font-size: 0.7rem; color: var(--nc-text-muted, #9aa0a6); overflow-wrap: anywhere; }
 .cdp-gone { display: block; font-size: 0.7rem; color: var(--nc-warning, #f59e0b); }
+.cdp-silent { display: block; font-size: 0.75rem; color: var(--nc-text-muted, #9aa0a6); }
 .cdp-verdict { padding: 1px 6px; border-radius: 3px; border: 1px solid currentColor; font-size: 0.72rem; }
 .cdp-verdict[data-verdict='given_up'] { color: var(--nc-danger, #ef4444); }
 .cdp-verdict[data-verdict='late'] { color: var(--nc-warning, #f59e0b); }

@@ -41,6 +41,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.core.outbound_guard import guarded_client
+from agentvault_registry.core.peer_reader import ANSWER_NOT_READ, PeerAnswerRefused
 from agentvault_registry import models
 from agentvault_registry.config import settings
 from agentvault_registry.database import get_db
@@ -363,6 +364,14 @@ async def instruct_agent(did: str, body: InstructIn, request: Request,
                 agent_reply = {"raw": (resp.text or "")[:500]}
         else:
             outcome, detail = "refused", f"agent answered HTTP {resp.status_code}"
+    except PeerAnswerRefused as e:
+        # V0691 90-SM C18: the agent answered. Told "unreachable", the owner would send it again and the agent would act twice.
+        if e.status is None:
+            outcome, detail = "unreachable", type(e).__name__
+        elif 200 <= e.status < 300:
+            agent_reply, detail = {"raw": ANSWER_NOT_READ}, f"answer not read ({e.reason})"
+        else:
+            outcome, detail = "refused", f"agent answered HTTP {e.status}"
     except Exception as e:  # noqa: BLE001
         outcome, detail = "unreachable", type(e).__name__
     elapsed_ms = int((time.monotonic() - started) * 1000)

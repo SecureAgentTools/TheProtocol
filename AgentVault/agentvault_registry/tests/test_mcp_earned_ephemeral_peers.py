@@ -176,7 +176,7 @@ def test_an_ephemeral_target_earns_all_four_and_closes_its_row(monkeypatch):
                              "RegistryBlacklisted"]
     (peer,) = bridge.peers.values()
     assert peer["status"] == "REJECTED" and peer["base_url"].endswith(".invalid")
-    assert peer["name"].startswith("mcp-earn-peer-")
+    assert peer["name"].startswith("mcp-fixture-partner-")
     assert "theprotocol_completeAdmission" not in [t for t, _a in bridge.calls], "the row must never be made ACTIVE"
     (c,) = bridge.compliance.values()
     assert c["federation_status"] == "blacklisted"

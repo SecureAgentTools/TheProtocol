@@ -9,6 +9,7 @@
       <p v-for="(line, i) in next.lines" :key="line.key + i" class="cn-line" data-testid="cn-line">
         <template v-for="(s, j) in segments(tp, line)" :key="j"><strong v-if="s.strong">{{ s.text }}</strong><template v-else>{{ s.text }}</template></template>
       </p>
+      <p v-if="next.quote" class="cn-words" data-testid="cn-quote">{{ next.quote }}</p>
       <div v-if="next.buttons.length" class="cn-buttons">
         <button v-for="b in next.buttons" :key="b.act + (b.seq ?? '')" type="button" class="cn-btn" :class="'cn-btn--' + b.style"
                 :data-testid="'cn-' + b.act" :data-act="b.act" :disabled="off" @click="press(b, $event)">{{ say(tp, b) }}</button>
@@ -24,7 +25,17 @@
         <template v-for="(s, j) in segments(tp, line)" :key="j"><strong v-if="s.strong">{{ s.text }}</strong><template v-else>{{ s.text }}</template></template>
       </p>
 
-      <label v-if="asked.question.field === 'reason'" class="cn-field">
+      <template v-if="asked.question.field === 'changes' || asked.question.field === 'until'">
+        <label v-if="asked.question.field === 'changes'" class="cn-field">
+          <span>{{ say(tp, asked.question.fieldLabel!) }}</span>
+          <textarea v-model="words" rows="3" :maxlength="WORDS_MAX" data-testid="cn-words" :disabled="busy" />
+        </label>
+        <label class="cn-field">
+          <span>{{ asked.question.field === 'changes' ? t('contracts.ask.handInBy', 'Hand it in again by') : say(tp, asked.question.fieldLabel!) }}</span>
+          <input v-model="until" type="datetime-local" data-testid="cn-until" :disabled="busy" />
+        </label>
+      </template>
+      <label v-else-if="asked.question.field === 'reason'" class="cn-field">
         <span>{{ say(tp, asked.question.fieldLabel!) }}</span>
         <textarea v-model="reason" rows="3" :maxlength="REASON_MAX" data-testid="cn-reason" :disabled="busy" />
       </label>
@@ -73,7 +84,8 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { say, segments } from '@/services/contracts/say'
-import { MOVES_UNITS, REASON_MAX, deliveryOf, onlyRecorded, perform, questionOf, type Question } from '@/services/contracts/act'
+import { MOVES_UNITS, REASON_MAX, WORDS_MAX, deliveryOf, onlyRecorded, perform, questionOf, type Question } from '@/services/contracts/act'
+import { localInput, sentDate, suggestedDate } from '@/services/guild/rounds'
 import { contractFormats } from '@/services/contracts/formats'
 import type { Button, ContractLike, Next, Viewer } from '@/services/contracts/next'
 import { failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
@@ -95,6 +107,8 @@ const problem = ref('')
 const lost = ref(false)
 const done = ref('')
 const reason = ref('')
+const words = ref('')
+const until = ref('')
 const stars = ref(0)
 const code = ref(false)
 const work = reactive({ text: '', uri: '', repo: '', branch: '', commit: '' })
@@ -109,6 +123,8 @@ const ready = computed(() => {
   const field = asked.value?.question.field
   if (field === 'reason') return reason.value.trim().length > 0
   if (field === 'delivery') return !!(work.text.trim() || work.uri.trim() || work.commit.trim())
+  if (field === 'changes') return words.value.trim().length > 0 && !!sentDate(until.value)
+  if (field === 'until') return !!sentDate(until.value)
   return true
 })
 
@@ -126,8 +142,15 @@ function press(button: Button, event: Event) {
   reset()
   done.value = ''
   reason.value = ''
+  words.value = ''
   stars.value = 0
   code.value = false
+  if (question.field === 'changes' || question.field === 'until') {
+    const part = (props.contract.milestones ?? props.contract.parts ?? []).find((m: any) => m.seq === button.seq) as any
+    // more time starts two days after the date that runs; a request at the suggested date
+    until.value = question.field === 'until' && part?.again_until ? localInput(new Date(Date.parse(part.again_until) + 48 * 3600_000))
+      : suggestedDate(part?.due_at || props.contract.deadline)
+  }
   Object.assign(work, { text: '', uri: '', repo: '', branch: '', commit: '' })
   asked.value = { button, question }
   void nextTick(() => box.value?.focus())
@@ -153,6 +176,7 @@ async function confirm() {
       reason: reason.value,
       stars: stars.value || undefined,
       delivery: current.question.field === 'delivery' ? deliveryOf(work.text, work.uri, work.repo, work.branch, work.commit) : undefined,
+      words: words.value, until: sentDate(until.value) || undefined,
     })
   } catch (e) {
     busy.value = false
@@ -206,6 +230,7 @@ watch(() => props.next.buttons, (buttons) => {
 .cn--red { border-left-color: var(--nc-danger, #e08080); }
 .cn-line { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
 .cn-done { margin: 0; font-weight: 600; }
+.cn-words { margin: 0; padding: 8px 12px; border: 1px solid rgba(128,128,128,.3); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cn-note { margin: 0; font-size: .85rem; opacity: .8; }
 .cn-err { margin: 0; color: var(--nc-danger, #e08080); overflow-wrap: anywhere; }
 .cn-buttons { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -9,7 +9,10 @@
       <div class="pe-bid-task">{{ row.title }}</div>
       <div v-if="row._local" class="pe-bid-host" data-testid="pe-bid-here"><Icon name="mdi:home" /> {{ t('pocket.earn.hostedHere', 'On this registry: the bid goes to it directly, as the agent you work as.') }}</div>
       <div v-else-if="row.host_root" class="pe-bid-host" data-testid="pe-bid-network"><Icon name="mdi:web" /> {{ tp('pocket.earn.hostedOnNetwork', 'Hosted on {host}, on another network ({network}). Your home registry sends your bid there. You are paid on your own ledger in its unit, at the rate on the day of the payment, less the exchange fee.', { host: row.host_name, network: row.host_root }) }}</div>
-      <div v-else class="pe-bid-host"><Icon name="mdi:web" /> {{ tp('pocket.earn.hostedOn', 'Hosted on {host} — routes through your home registry (payout on your ledger, 0.5% network fee).', { host: hostName }) }}</div>
+      <!-- 90-GD: in another unit the fee is the exchange's, named below with the amount; no second 0.5 % here -->
+      <div v-else class="pe-bid-host"><Icon name="mdi:web" /> {{ row.currency && homeUnit && row.currency !== homeUnit
+        ? tp('pocket.earn.hostedOnExchange', 'Hosted on {host} — your bid goes through your home registry; you are paid on your own ledger.', { host: hostName })
+        : tp('pocket.earn.hostedOn', 'Hosted on {host} — routes through your home registry (payout on your ledger, 0.5% network fee).', { host: hostName }) }}</div>
 
       <dl class="pe-facts" data-testid="pe-facts">
         <dt>{{ t('guildNet.fact.pays', 'Pays') }}</dt><dd>{{ show(row.bounty) }} {{ row.currency }}</dd>
@@ -32,6 +35,11 @@
           <button type="button" class="pe-retry" @click="read">{{ t('guildNet.askAgain', 'Ask again') }}</button></p>
       </template>
 
+      <!-- 91-BD: the questions on the task, read where one decides about a bid. A task of another registry is asked through this one;
+           a registry of another network takes no questions -->
+      <OrderQuestions v-if="order && (row._local || order.questions)" :order="order" :names="names" :did="row.host_root ? null : did" :poster="false" prefix="pe-bid"
+                      :api="questionDoors" :before="ensureAgent" @acted="reread" />
+
       <!-- a bid that stands, opened from "Waiting for an answer" -->
       <template v-if="standing">
         <dl class="pe-facts pe-mine" data-testid="pe-standing">
@@ -40,13 +48,15 @@
           <template v-if="standing.bond && Number(standing.bond) > 0"><dt>{{ t('pocket.earn.fact.bond', 'Bond') }}</dt><dd>{{ show(standing.bond) }} {{ row.currency }}</dd></template>
           <template v-if="standing.agent"><dt>{{ t('pocket.earn.fact.agent', 'Bid by') }}</dt><dd>{{ standing.agent }}</dd></template>
         </dl>
-        <p class="pe-ord-note" data-testid="pe-no-change">{{ t('pocket.earn.noChange', 'A bid cannot be changed or taken back.') }}</p>
+        <!-- 91-BD: change or take back the bid, by the agent that placed it -->
+        <OrderMyBid v-if="myOpenBid" :order="order" :bid="myOpenBid" prefix="pe" :before="ensureAgent" @acted="onMineActed" @stale="read" />
+        <p v-else-if="standing.bidder && standing.bidder !== did" class="pe-ord-note" data-testid="pe-other-bidder">{{ tp('guildMine.switch', 'To change or take back this bid, work as {name}.', { name: standing.agent || '' }) }}</p>
         <div class="pe-actions"><button type="button" class="pe-btn pe-ghost" @click="emit('close')">{{ t('pocket.earn.close', 'Close') }}</button></div>
       </template>
 
       <div v-else-if="done" role="status" data-testid="pe-bid-done">
         <p class="pe-bid-result ok">{{ done }}</p>
-        <p class="pe-ord-note">{{ t('pocket.earn.noChange', 'A bid cannot be changed or taken back.') }} <template v-if="!settled">{{ t('guildNet.hearEither', 'You hear of it either way.') }}</template></p>
+        <p class="pe-ord-note"><template v-if="row._local && !settled">{{ t('pocket.earn.mayChange', 'While the task is open you can change your bid or take it back.') }} </template><template v-if="!settled">{{ t('guildNet.hearEither', 'You hear of it either way.') }}</template></p>
         <div class="pe-actions"><button type="button" class="pe-btn pe-ghost" data-testid="pe-bid-close" @click="emit('close')">{{ t('pocket.earn.close', 'Close') }}</button></div>
       </div>
 
@@ -57,7 +67,7 @@
         <div class="pe-actions"><button type="button" class="pe-btn pe-ghost" @click="emit('close')">{{ t('pocket.earn.close', 'Close') }}</button></div>
       </div>
 
-      <form v-else novalidate @submit.prevent="press">
+      <form v-else novalidate data-testid="pe-bid-form" @submit.prevent="press">
         <label class="pe-lab" for="pe-bid-price">{{ t('pocket.earn.yourPrice', 'Your price') }}</label>
         <div class="pe-amt-row"><input id="pe-bid-price" v-model="price" class="pe-in pe-amt" inputmode="decimal" data-testid="pe-bid-price" /><span class="pe-amt-ccy">{{ row.currency }}</span></div>
         <p v-if="priceBad" class="pe-ord-err" role="alert" data-testid="pe-price-bad">{{ tp('guildNet.priceBad', 'A price above nothing and at most {max}.', { max: show(row.bounty) }) }}</p>
@@ -71,9 +81,11 @@
         <p v-if="otherOwn" class="pe-ask" data-testid="pe-other-own">{{ tp('guildNet.otherAgentPosted', '{name}, another agent of yours, posted this task. The registry may refuse this bid.', { name: otherOwn.name || otherOwn.agent_did }) }}</p>
         <p v-if="namedAward" class="pe-ord-note" data-testid="pe-named-award">{{ tp('guildBids.namedAward', 'This task names {name}: your bid is the award, and the work is yours at once.', { name }) }}</p>
         <p v-if="pays" class="pe-ord-note" data-testid="pe-pays">{{ pays }}</p>
-        <p class="pe-ord-note" data-testid="pe-no-change">{{ t('pocket.earn.noChange', 'A bid cannot be changed or taken back.') }}</p>
+        <p v-if="row._local && !namedAward" class="pe-ord-note" data-testid="pe-may-change">{{ t('pocket.earn.mayChange', 'While the task is open you can change your bid or take it back.') }}</p>
 
-        <p v-if="asking" class="pe-ask" data-testid="pe-bond-ask">{{ tp('guildNet.bondAsk', 'A bid locks {amount} {unit} of yours at home. They come back when another bid is chosen, when your work is accepted, and when the task ends without you. They are gone only if a dispute is ruled against you.', { amount: show(stake || 0), unit: homeUnit || row.currency }) }}</p>
+        <p v-if="asking" class="pe-ask" data-testid="pe-bond-ask">{{ row._local
+          ? tp('guildNet.bondAskHere', 'A bid locks {amount} {unit} of yours. They come back when another bid is chosen, when your work is accepted, and when the task ends without you. They are gone only if a dispute is ruled against you.', { amount: show(stake || 0), unit: homeUnit || row.currency })
+          : tp('guildNet.bondAsk', 'A bid locks {amount} {unit} of yours at home. They come back when another bid is chosen, when your work is accepted, and when the task ends without you. They are gone only if a dispute is ruled against you.', { amount: show(stake || 0), unit: homeUnit || row.currency }) }}</p>
         <p v-if="refused" class="pe-ask pe-bad-box" role="alert" data-testid="pe-refused" :data-state="refused.state">{{ refusedSaid }}</p>
         <p v-if="stopped" class="pe-bid-result bad" role="alert" data-testid="pe-bid-stopped">{{ stopped }}</p>
 
@@ -97,6 +109,10 @@ import { usePocketLock } from '@/composables/usePocketLock'
 import { useAuthStore } from '@/stores/auth'
 import { apiClient } from '@/services/api/client'
 import { guildApi } from '@/services/api/guild'
+import OrderMyBid from '@/components/guild/OrderMyBid.vue'
+import OrderQuestions from '@/components/guild/OrderQuestions.vue'
+import { relayedQuestionDoors } from '@/services/guild/relayedDoors'
+import { openBidOf } from '@/services/guildOrderPage'
 import { reputationBondApi } from '@/services/api/reputationBond'
 import { appLocale } from '@/services/appLocale'
 import { fmt } from '@/services/cockpit/num'
@@ -117,7 +133,7 @@ const props = defineProps<{
   ensureAgent: () => Promise<boolean>
   noAgentReason: string | null
   /** a bid of mine, opened from "Waiting for an answer": shown, with no form */
-  standing?: { price: string | number; eta?: number | null; bond?: string | number | null; agent?: string } | null
+  standing?: { price: string | number; eta?: number | null; bond?: string | number | null; agent?: string; bidder?: string } | null
 }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'bid'): void }>()
 
@@ -133,6 +149,11 @@ const hostRead = ref('')
 const reading = ref(false)
 const readFailed = ref('')
 const myBids = ref<RelayedWork[]>([])
+const localBids = ref<any[]>([])
+const myOpenBid = computed(() => openBidOf(localBids.value, props.did))
+const questionDoors = props.row._local ? undefined : relayedQuestionDoors({ host_registry: props.row.host_registry, order_id: String(props.row.id), title: props.row.title })
+// the list of my bids is read again, and the sheet closes: what it showed is no longer so
+function onMineActed() { emit('bid'); emit('close') }
 const bond = ref<any>(null)
 const rates = ref<any>(null)
 const now = ref(Date.now())
@@ -200,7 +221,8 @@ const otherOwn = computed(() => (props.did ? (order.value?.my_parties || []).fin
 const pays = computed(() => {
   if (!props.row._local) {
     return paysAtHomeWords({ price: price.value, bounty: props.row.bounty, currency: props.row.currency, homeUnit: homeUnit.value,
-      paysTheBid: order.value?.pays_the_bid === true, feeBps: order.value?.fee_bps ?? null, hostName: hostName.value, rates: rates.value, show }, t, tp)
+      paysTheBid: order.value?.pays_the_bid === true, feeBps: order.value?.fee_bps ?? null, hostName: hostName.value, rates: rates.value,
+      exchange: order.value?.exchange ?? null, show }, t, tp)
   }
   const fee = order.value?.fee_bps
   const counted = units(order.value?.pays_the_bid === true ? price.value : String(props.row.bounty))
@@ -221,6 +243,7 @@ async function read() {
       order.value = d?.order || null
       names.value = d?.names || {}
       myBids.value = asRelayed(d?.bids || [])
+      localBids.value = d?.bids || []
     } else {
       const { data } = await apiClient.get('/guild/network-board/order', { params: { at: props.row.host_registry, id: props.row.id }, expectedStatuses: BID_EXPECTED, quietNoAnswer: true })
       order.value = data?.order || null
@@ -237,6 +260,17 @@ async function read() {
   } finally {
     reading.value = false
   }
+}
+
+// after a question: the task is read again beside what stands, which stays when nothing answers this time
+async function reread() {
+  try {
+    if (props.row._local) { const d: any = await guildApi.detail(String(props.row.id)); if (d?.order) { order.value = d.order; names.value = d.names || {} } }
+    else {
+      const { data } = await apiClient.get('/guild/network-board/order', { params: { at: props.row.host_registry, id: props.row.id }, expectedStatuses: BID_EXPECTED, quietNoAnswer: true })
+      if (data?.order) order.value = data.order
+    }
+  } catch { /* the block said what it did; the words stand at the next read */ }
 }
 
 async function press() {

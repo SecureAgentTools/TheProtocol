@@ -306,6 +306,8 @@ import {
   suspendAgentLocal, reinstateAgentLocal, suspendAgentRemote, reinstateAgentRemote,
 } from '@/services/api/command'
 import type { ActionLogEntry, AttestationStats, AuditorFrame, CloudOperatorRow, DirectoryEntry, FleetProbe, FoundAgent, HostVitals, IronhandTarget, RegistryDirectory, RegistryIntel, SupplyFrameAudit } from '@/services/api/command'
+import { newIdempotencyKey } from '@/services/api/idempotencyKey'
+import { SendKey, failedSendOutcome } from '@/services/money/sendOutcome'
 
 const vp = useViewport()
 const ui = useUIStore()
@@ -879,23 +881,35 @@ let ihTargetsCache: IronhandTarget[] | null = null   // P8 quick-probe roster (l
 const errDetail = (e: any) =>
   e?.response?.data?.detail || e?.response?.data?.title || e?.message || 'request failed'
 
-async function run(target: string, action: string, fn: () => Promise<any>, okDetail?: (r: any) => string) {
+// V0691 cut3 point 7: the acts here that move units keep their key until the registry has answered, one for each request
+const keptByRequest = new Map<string, SendKey>()
+const NOT_KNOWN = 'Not known yet. Do not do it again another way. Confirming the same again asks once more with the same request, which never pays twice.'
+function runKept(target: string, action: string, request: string, fn: (key: string) => Promise<any>, okDetail?: (r: any) => string) {
+  let kept = keptByRequest.get(request)
+  if (!kept) keptByRequest.set(request, (kept = new SendKey(newIdempotencyKey, `command.${request}`)))
+  const key = kept.for(request)
+  return run(target, action, () => fn(key), okDetail, kept)
+}
+
+async function run(target: string, action: string, fn: () => Promise<any>, okDetail?: (r: any) => string, kept?: SendKey) {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
   log.value.unshift({ id, ts: Date.now(), target, action, status: 'pending' })
   const entry = log.value[0]
   busyAction.value = action
   try {
     const r = await fn()
+    kept?.answered()
     entry.status = 'ok'
     entry.detail = okDetail ? okDetail(r) : (typeof r?.status === 'string' ? r.status : 'ok')
     entry.payload = r
     ui.showSuccess(`${action} ✓`, target)
     return r
   } catch (e: any) {
+    const unknown = kept?.failed(failedSendOutcome(e)) === 'unknown'
     entry.status = 'err'
-    entry.detail = errDetail(e)
+    entry.detail = unknown ? `${NOT_KNOWN} ${errDetail(e)}` : errDetail(e)
     entry.payload = e?.response?.data
-    ui.showError(`${action} failed`, `${target} — ${entry.detail}`)
+    ui.showError(unknown ? `${action}: not known yet` : `${action} failed`, `${target} — ${entry.detail}`)
     return null
   } finally {
     busyAction.value = null
@@ -932,7 +946,7 @@ function openFundAgentRemote(key: string, did: string, name?: string) {
   amountCfg.currency = entry?.currency || ''
   amountCfg.defaultReason = 'gcc_fund'
   amountCfg.onConfirm = ({ amount, reason }) =>
-    void run(key, 'fund-agent', () => fundAgentRemote(key, sessions.adminTokenFor(key) || '', { target_agent_did: did, amount, reason }), () => `${amount} → ${name || did.slice(0, 18)} @ ${key}`)
+    void runKept(key, 'fund-agent', `fund|${key}|${did}|${amount}|${reason}`, k => fundAgentRemote(key, sessions.adminTokenFor(key) || '', { target_agent_did: did, amount, reason }, k), () => `${amount} → ${name || did.slice(0, 18)} @ ${key}`)
   amountCfg.show = true
 }
 function openFundAgent(did: string, name?: string) {
@@ -943,7 +957,7 @@ function openFundAgent(did: string, name?: string) {
   amountCfg.currency = local?.currency || ''
   amountCfg.defaultReason = 'gcc_fund'
   amountCfg.onConfirm = ({ amount, reason }) =>
-    void run(did.slice(0, 22), 'fund-agent', () => fundAgentLocal({ target_agent_did: did, amount, reason }), () => `${amount} → ${name || did.slice(0, 18)}`)
+    void runKept(did.slice(0, 22), 'fund-agent', `fund|local|${did}|${amount}|${reason}`, k => fundAgentLocal({ target_agent_did: did, amount, reason }, k), () => `${amount} → ${name || did.slice(0, 18)}`)
   amountCfg.show = true
 }
 
@@ -1128,7 +1142,7 @@ function onAct(a: { id: string; payload?: any }) {
       amountCfg.currency = home.currency
       amountCfg.defaultReason = 'gcc transfer'
       amountCfg.onConfirm = ({ amount, reason }) =>
-        void run(home.key, 'agent-transfer', () => transferAgentRemote(home.key, sessions.activeAgentFor(home.key)?.token || '', { receiver_agent_id: a.payload.toDid, amount, message: reason }), () => `${amount} → ${a.payload.toName || String(a.payload.toDid).slice(0, 16)}`)
+        void runKept(home.key, 'agent-transfer', `transfer|${home.key}|${my.did}|${a.payload.toDid}|${amount}|${reason}`, k => transferAgentRemote(home.key, sessions.activeAgentFor(home.key)?.token || '', { receiver_agent_id: a.payload.toDid, amount, message: reason }, k), () => `${amount} → ${a.payload.toName || String(a.payload.toDid).slice(0, 16)}`)
       amountCfg.show = true
       break
     }

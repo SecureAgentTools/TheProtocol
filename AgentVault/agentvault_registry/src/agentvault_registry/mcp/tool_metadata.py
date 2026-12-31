@@ -126,6 +126,11 @@ ANNOTATION_OVERRIDES: Dict[str, Dict[str, bool]] = {
     "acceptComplianceBaseline": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     # V0690 90-MY: a question in the words an agent would ask it; it reads and writes nothing
     "whatMayIDo":        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    # V0691 91-GL: a test moves nothing; an open one comes back as it is
+    "startLimitTest":    {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "actInLimitTest":    {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    # 91-PA: reads a partner's address and the copy we hold; changes nothing (its route is a POST for the limit and the person it wants)
+    "adminLookAtPeerIdentity": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     # V0690 90-RT: a ban, a removal, an archive, a link or a line taken back cannot simply be undone
     "actInChatRoom":     {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     "chatRoomLinks":     {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
@@ -279,7 +284,7 @@ OUTPUT_SCHEMAS: Dict[str, Dict[str, Any]] = {
 # ---------------------------------------------------------------------------
 
 TASK_TOOLS_PUBLIC = frozenset({
-    "tegCrossRegistryTransferDirect", "crossTegBalanceSync",
+    "tegCrossRegistryTransferDirect",
     "exportTegTransactions", "agentBulkExport", "triggerFederationSync",
     "agentBuilderGenerate",
     "waitForMe",   # V0677 77-LM: 25-second syncs inside a task of up to 15 minutes

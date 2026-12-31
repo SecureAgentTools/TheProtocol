@@ -97,3 +97,26 @@ describe('one key per filled form: sending from the treasury', () => {
     expect(keys()[2]).not.toBe(keys()[1])
   })
 })
+
+describe('the books after a send from the treasury', () => {
+  beforeEach(() => { h.fund.mockReset() })
+
+  it('are told after a send and after a lost answer, not after a refusal', async () => {
+    h.fund.mockRejectedValueOnce(refused(400, 'Insufficient balance')).mockRejectedValueOnce(lost()).mockResolvedValue({ ok: true })
+    const BOOKS = defineComponent({ name: 'OrgBooks', props: ['orgId', 'moved'], template: '<i />' })
+    const w = shallowMount(OrganizationDashboard, { global: { stubs: { ReadFailedNotice: false, Icon: true, OrgBooks: BOOKS } } })
+    await flushPromises()
+    await w.find('[data-tour="org-tab-treasury"]').trigger('click')
+    await flushPromises()
+    const moved = () => w.findComponent(BOOKS).props('moved') as number
+    const at = moved()
+    await fill(w, '7.25')   // no other test's amount: a kept key would make the refusal "not known"
+    await press(w)
+    expect(w.find('.oa-msg').text()).toBe('Insufficient balance')
+    expect(moved(), 'refused: nothing moved').toBe(at)
+    await press(w)
+    expect(moved(), 'lost answer: it may have moved').toBe(at + 1)
+    await press(w)
+    expect(moved()).toBe(at + 2)
+  })
+})

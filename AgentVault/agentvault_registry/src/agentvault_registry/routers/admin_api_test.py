@@ -489,6 +489,8 @@ _REQUIRED_QUERY_DEFAULTS: Dict[str, Any] = {
     "/a2a-payment/quote": lambda dv: "target_agent_did=" + quote(dv.get("agent_002_did") or dv.get("agent_did") or "did:theprotocol:none", safe=":"),
     "/agora/certificate": lambda dv: "symbol=" + quote(os.environ.get("API_TEST_EXCHANGE_LISTING") or "APITESTNONE"),
     "/federation/contract-digest": _peer_contract_query,
+    # 91-BD: whether a bid stands, asked by its bidder's home; the sweep is the home of nobody it can name
+    "/federation/guild/orders/{oid}/bid": "bidder=did:theprotocol:apitest-none&home_registry_url=https%3A%2F%2Fnot-a-peer.example",
     # §SUITES1018 batch 6: a read-only relay to a peer market's holdings view, scoped to the sweep's agent
     "/agora/passport/portfolio": lambda dv: _passport_venue_query(),
     # §SUITES1018 batch 7: reads whose contract sent no query (V0625: each a 422 before its handler). The slash preview is
@@ -1331,6 +1333,7 @@ router = APIRouter(
 # each test-endpoint call to that registry, which runs them with its own sandbox credentials, as it does for a flow.
 # A console whose tester targets itself (every sandbox frame, the `registry-test` alias) runs them here, as before.
 from ..core.frame_posture import targets_itself as _tester_targets_itself  # noqa: E402
+from ..core.frame_posture import NOT_FROM_HERE, where_tests_run, why_no_tests  # noqa: E402
 from ..core.api_test_proxy_key import proxy_headers as _tester_key_headers  # noqa: E402
 _DELEGATE_TIMEOUT_S = float(os.getenv("API_TEST_DELEGATE_TIMEOUT_S", "290"))
 
@@ -1342,7 +1345,7 @@ def _delegation_target() -> Optional[str]:
     return API_TEST_TARGET_URL.rstrip("/")
 
 
-async def _delegate(request: Request, target: str):
+async def _delegate(request: Request, target: str, also: Optional[Dict[str, Any]] = None):
     """The same route on the target, the same query and body, the tester key instead of this console's bearer.
 
     The body is the request's own bytes (Starlette keeps what FastAPI parsed), so a handler hands its call over without
@@ -1368,6 +1371,7 @@ async def _delegate(request: Request, target: str):
         content = {"detail": (r.text or "")[:500]}
     if isinstance(content, dict):
         content.setdefault("delegated_to", target)
+        content.update(also or {})
     return JSONResponse(status_code=r.status_code, content=content)
 
 
@@ -1390,31 +1394,13 @@ async def _delegate(request: Request, target: str):
 _HEAVY_RUN_LOCK_KEY = "api_test:heavy_run"  # registry-scoped via per-registry Redis/db
 
 
-def _api_test_execution_enabled() -> bool:
-    return os.getenv("API_TEST_EXECUTION_ENABLED", "false").lower() == "true"
-
-
 async def require_api_test_execution(request: Request) -> None:
     who = request.headers.get("X-Forwarded-For") or (request.client.host if request.client else "?")
-    if not _api_test_execution_enabled():
-        logger.warning(
-            f"[API-TEST-GATE] DENIED {request.method} {request.url.path} from {who} "
-            f"(API_TEST_EXECUTION_ENABLED=false)"
-        )
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "api-tester execution is disabled on this registry "
-                "(API_TEST_EXECUTION_ENABLED=false — code gate, 2026-06-04 incident; "
-                "enable deliberately together with the sandbox tier)"
-            ),
-        )
-    # §TESTBED P1: the frame's own declaration, second lock (core/frame_posture.py)
-    from ..core.frame_posture import test_execution_refusal
-    refusal = test_execution_refusal()
-    if refusal:
-        logger.warning(f"[API-TEST-GATE] DENIED {request.method} {request.url.path} from {who} ({refusal})")
-        raise HTTPException(status_code=503, detail=refusal)
+    # 91-ET: the switch and the frame's own declaration (§TESTBED P1, the second lock), one question (core/frame_posture.py)
+    why = why_no_tests()
+    if why:
+        logger.warning(f"[API-TEST-GATE] DENIED {request.method} {request.url.path} from {who} ({why})")
+        raise HTTPException(status_code=503, detail=NOT_FROM_HERE)
     logger.warning(f"[API-TEST-GATE] ALLOWED {request.method} {request.url.path} from {who}")
 
 
@@ -2293,6 +2279,8 @@ async def replace_path_placeholders(path: str, developer_token: Optional[str] = 
             path = path.replace("{device_id}", _dev)
     # §SUITES1018 (2026-10-18): two placeholders no map entry knew, so the literal "{oid}" / "{job_id}" went out and the
     # route refused the shape (409 "the 16 hex characters a start returned"). Each resolves to something real here.
+    if "{qid}" in path:
+        path = path.replace("{qid}", "1")       # 91-BD: a question number; the order of nothing in front of it refuses first
     if "{oid}" in path and not path.endswith("{oid}"):
         # a WRITE on an order (bid, submit): a well-formed id of nothing, never a live order (§SUITES1018 peer writes)
         path = path.replace("{oid}", "gwo_apitest_none")
@@ -4743,7 +4731,8 @@ async def get_all_endpoints(
     """
     # §SUITES1018: a console whose tester targets ANOTHER registry runs this there (_delegation_target)
     if (_target := _delegation_target()):
-        return await _delegate(request, _target)
+        # 91-ET: the list is the target's; where THIS console starts no run, it says so over the target's own answer
+        return await _delegate(request, _target, also=where_tests_run() if why_no_tests() else None)
     from agentvault_registry.api_tests.core.catalog_sync import (
         build_catalog,
         get_total_endpoint_count,
@@ -4796,6 +4785,7 @@ async def get_all_endpoints(
         "endpoints": all_endpoints,
         "source": catalog_source,
         "force_enabled": force_enabled_categories,
+        **where_tests_run(),          # 91-ET: the page offers a run only where one starts
     }
 
 # ── AAA+ contract framework ─────────────────────────────────────────────

@@ -497,10 +497,13 @@ export interface Endpoint {
 
 export class ApiTestEngine {
   endpointsData = ref<Record<string, Endpoint[]>>({})
+  /** 91-ET: false where no run starts from this registry (GET /admin/api-test/endpoints says so). */
+  runsHere = ref(true)
   
   async loadEndpoints() {
     const response = await apiClient.get('/admin/api-test/endpoints')
     this.endpointsData.value = response.data.endpoints || {}
+    this.runsHere.value = response.data.runs_here !== false
     
     // Debug: Log all categories to find missing ones
     import.meta.env.DEV && console.log('ALL CATEGORIES FROM BACKEND:', Object.keys(this.endpointsData.value))
@@ -593,7 +596,8 @@ export class ApiTestEngine {
       const noResponse = !error?.response
       endpoint.result = {
         healthy: false,
-        error: error.message,
+        // 91-ET: a refusal in the server's words, never as "Request failed with status code 503"
+        error: (typeof error.response?.data?.detail === 'string' && error.response.data.detail) || error.message,
         statusCode: error.response?.status,
         // Distinguishes "the endpoint answered badly" from "we never reached
         // it". Unmeasured rows are excluded from the real pass rate instead of

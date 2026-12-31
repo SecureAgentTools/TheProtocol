@@ -26,6 +26,21 @@ from .messages import (
 logger = logging.getLogger(__name__)
 
 
+# 91-QR: the statuses that are no answer (the registry's rule, services/silence.py). A connection that never gave an HTTP answer is none either.
+UNANSWERED_STATUSES = frozenset((408, 425, 429, 502, 503, 504))
+
+
+class TEGUnanswered(Exception):
+    """91-QR: the other ledger gave no answer (or this one does not ask it for the moment, after calls that failed)."""
+
+
+def unanswered(e: BaseException) -> bool:
+    """Was `e`, raised by a call to another ledger, no answer at all?"""
+    if isinstance(e, TEGUnanswered):
+        return True
+    return isinstance(e, httpx.HTTPStatusError) and e.response.status_code in UNANSWERED_STATUSES
+
+
 class CrossTEGClient:
     """
     Client for communicating with other TEG layers.
@@ -210,18 +225,6 @@ class CrossTEGClient:
             auth_token=auth_token
         )
     
-    async def get_transfer_status(
-        self,
-        transfer_id: str,
-        auth_token: str
-    ) -> Dict[str, Any]:
-        """Query transfer status from this TEG."""
-        return await self._make_request(
-            method="GET",
-            endpoint=f"/api/v1/cross-teg/transfer/{transfer_id}",
-            auth_token=auth_token
-        )
-    
     async def treasury_fund(
         self,
         amount: str,
@@ -277,7 +280,7 @@ class CrossTEGClient:
                 self.circuit_open = False
                 self.failure_count = 0
             else:
-                raise Exception(
+                raise TEGUnanswered(
                     f"Circuit breaker open for TEG {self.teg_id}. "
                     f"Retry in {self.circuit_breaker_timeout - elapsed:.0f} seconds"
                 )
@@ -377,7 +380,8 @@ class CrossTEGClient:
         # All retries failed
         if count_failure:
             self._record_failure()
-        raise Exception(
+        answered = isinstance(last_error, httpx.HTTPStatusError) and last_error.response.status_code not in UNANSWERED_STATUSES
+        raise (Exception if answered else TEGUnanswered)(
             f"Failed to communicate with TEG {self.teg_id} "
             f"after {self.max_retries} attempts: {last_error}"
         )

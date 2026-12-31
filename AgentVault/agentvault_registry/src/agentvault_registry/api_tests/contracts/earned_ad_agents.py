@@ -24,9 +24,9 @@ the effect (`admin_effect: <tool>`):
   policy        updateEnforcementPolicy writes the active policy back unchanged: a new version, the same rules
 
 Not here, each for its own reason: acknowledgeAgentFlag (a flag is raised only by the card-drift and signature
-reactors, never by a rail the run can call); blockFederationAgent, unblockFederationAgent, ironhandRegisterAgentProxy
-and ironhandDeleteAgentProxy (their routes take only a peer registry's federation identity, which an admin's call
-does not carry: each answers 401 "Federation authentication required" to the admin bridge).
+reactors, never by a rail the run can call). (90-TL, V0691: blockFederationAgent, unblockFederationAgent,
+ironhandRegisterAgentProxy and ironhandDeleteAgentProxy, whose routes take only a peer registry's federation identity,
+left the list.)
 """
 from __future__ import annotations
 
@@ -227,7 +227,7 @@ async def _steps(rpc: Any, parse: Any, bag: Any, outcomes: Dict[str, dict], t: T
     tool = "theprotocol_deleteSpireOrphan"
     if spiffe:
         await _orphan_removed(rpc, parse, bag, outcomes, first, spiffe)
-        await refusal_step(bag.rpc_admin, parse, tool, ADMIN, {"spiffe_id": "spiffe://mcp-earn.invalid/service/x"},
+        await refusal_step(bag.rpc_admin, parse, tool, ADMIN, {"spiffe_id": "spiffe://mcp-fixture.invalid/service/x"},
                            bag.developer_jwt, outcomes, "a SPIFFE id that names no agent entry", codes=(400,),
                            text="agent entries")
     else:
@@ -336,7 +336,7 @@ async def _offenses(bag: Any, parse: Any, outcomes: Dict[str, dict], did: str) -
     rec = "theprotocol_recordAgentOffense"
     pending: List[str] = []
     for n in range(1, 6):
-        args = {"agent_did": did, "reference": f"mcp-earn-offense-{n}", "disputed_amount": 0}
+        args = {"agent_did": did, "reference": f"mcp-fixture-offense-{n}", "disputed_amount": 0}
         if n == 1:
             ok, ans = await effect(bag, parse, rec, args, outcomes,
                                    check=lambda a: None if a.get("action_id") and a.get("status") in ("executed", "pending_approval")
@@ -362,7 +362,7 @@ async def _offenses(bag: Any, parse: Any, outcomes: Dict[str, dict], did: str) -
         if tool.endswith("rejectPendingEnforcement"):
             await effect(bag, parse, tool, {"action_id": aid, "reason": "MCP tester: its own agent's warning"},
                          outcomes, check=_reads("status", "rejected"))
-            ok, ans, _c = await _admin_read(bag, parse, rec, {"agent_did": did, "reference": "mcp-earn-offense-again",
+            ok, ans, _c = await _admin_read(bag, parse, rec, {"agent_did": did, "reference": "mcp-fixture-offense-again",
                                                               "disputed_amount": 0})
             if ok and ans.get("status") == "pending_approval" and ans.get("action_id"):
                 pending.append(str(ans["action_id"]))

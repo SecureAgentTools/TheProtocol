@@ -184,7 +184,7 @@ def local_leg_caller_ok(caller: Optional[str], route: str = "") -> bool:
 # §SECFIX-11 precedent of this module: tighten by default, an env widens) | shadow (log WOULD-DENY, allow) | off.
 # V0686 86-TX: and the two routes a partner root's frame keeps room for its payouts on (core/fx_reservations; the routes
 # themselves refuse every other caller)
-_PEER_ADMIN_ROUTES_DEFAULT = ("GET /api/v1/admin/fx/reserve,POST /api/v1/admin/fx/move,"
+_PEER_ADMIN_ROUTES_DEFAULT = ("GET /api/v1/admin/fx/reserve,POST /api/v1/admin/fx/move,POST /api/v1/admin/fx/move/outcome,"
                               "POST /api/v1/admin/fx/reservation,POST /api/v1/admin/fx/reservations")
 _OWN_ID = {"value": None, "read_at": 0.0, "error": ""}
 

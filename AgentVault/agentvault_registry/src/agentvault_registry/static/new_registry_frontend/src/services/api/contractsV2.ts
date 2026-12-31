@@ -43,6 +43,11 @@ export interface MilestoneV2 {
   /** 90-HA: the number of the delivery that stands, and until when a failed test leaves the part open */
   delivery?: number
   again_until?: string | null
+  /** 91-CH: who left that time ('payer': a round of changes runs), the rounds, and what the read says may be asked or paid */
+  again_by?: string | null
+  changes?: import('@/services/guild/rounds').RoundRow[]
+  may_ask?: { left: number; of: number } | null
+  pay_refused?: { code: string } | null
 }
 
 export interface ContractV2 {
@@ -111,7 +116,7 @@ export interface ContractTemplate {
 
 /** Agent-JWT override for mutations — same auth-store pattern as contracts.ts (mutations are
  *  agent-tier; apiClient defaults to the developer JWT for /contracts/*). */
-async function agentAuth() {
+export async function agentAuth() {
   const { useAuthStore } = await import('@/stores/auth')
   const authStore = useAuthStore()
   let jwt = authStore.agentToken as string | null
@@ -120,6 +125,11 @@ async function agentAuth() {
     if (ok) jwt = authStore.agentToken
   }
   return jwt ? { headers: { Authorization: `Bearer ${jwt}` } } : {}
+}
+
+/** V0691: the template forms say their own refusals, so these calls raise no notice of their own beside it. */
+async function authored() {
+  return { ...(await agentAuth()), expectedStatuses: [400, 403, 404, 409, 422] }
 }
 
 export const contractsV2Api = {
@@ -172,6 +182,19 @@ export const contractsV2Api = {
   },
   async rejectMilestone(cid: string, seq: number, reason?: string, delivery?: number) {
     const { data } = await apiClient.post(`/contracts/v2/${cid}/milestones/${seq}/reject`, { reason, ...(delivery ? { delivery } : {}) }, await agentAuth())
+    return data
+  },
+  /* V0691 91-CH: a round of changes on a delivered part; none of the three moves anything */
+  async askChanges(cid: string, seq: number, body: { words: string; until: string; delivery?: number }) {
+    const { data } = await apiClient.post(`/contracts/v2/${cid}/milestones/${seq}/changes`, body, await agentAuth())
+    return data
+  },
+  async changesStay(cid: string, seq: number) {
+    const { data } = await apiClient.post(`/contracts/v2/${cid}/milestones/${seq}/changes/stays`, {}, await agentAuth())
+    return data
+  },
+  async moreTime(cid: string, seq: number, until: string) {
+    const { data } = await apiClient.post(`/contracts/v2/${cid}/milestones/${seq}/more-time`, { until }, await agentAuth())
     return data
   },
   async cancel(cid: string) {
@@ -259,7 +282,7 @@ export const contractsV2Api = {
     suggested_deadline_seconds?: number
   }) {
     await templatesRunHere()
-    const { data } = await apiClient.post('/contracts/templates', body, await agentAuth())
+    const { data } = await apiClient.post('/contracts/templates', body, await authored())
     return data as { template_id: string; version_id: string; version: number; published: boolean }
   },
 
@@ -273,7 +296,7 @@ export const contractsV2Api = {
     changelog?: string
   }) {
     await templatesRunHere()
-    const { data } = await apiClient.post(`/contracts/templates/${tid}/versions`, body, await agentAuth())
+    const { data } = await apiClient.post(`/contracts/templates/${tid}/versions`, body, await authored())
     return data as { template_id: string; version_id: string; version: number; published: boolean }
   },
 
@@ -281,7 +304,7 @@ export const contractsV2Api = {
    *  the agreements that reference it. 409 = missing or already frozen. */
   async publishTemplateVersion(tid: string, n: number) {
     await templatesRunHere()
-    const { data } = await apiClient.post(`/contracts/templates/${tid}/versions/${n}/publish`, {}, await agentAuth())
+    const { data } = await apiClient.post(`/contracts/templates/${tid}/versions/${n}/publish`, {}, await authored())
     return data as { template_id: string; version: number; published: boolean; version_id: string }
   },
 
@@ -296,7 +319,7 @@ export const contractsV2Api = {
     maintained_by_org_id?: string
   }) {
     await templatesRunHere()
-    const { data } = await apiClient.patch(`/contracts/templates/${tid}`, body, await agentAuth())
+    const { data } = await apiClient.patch(`/contracts/templates/${tid}`, body, await authored())
     return data as ContractTemplate
   },
 
@@ -304,7 +327,7 @@ export const contractsV2Api = {
    *  royalty is NOT inherited (you price your own line). */
   async forkTemplate(tid: string, body: { slug: string; title?: string }) {
     await templatesRunHere()
-    const { data } = await apiClient.post(`/contracts/templates/${tid}/fork`, body, await agentAuth())
+    const { data } = await apiClient.post(`/contracts/templates/${tid}/fork`, body, await authored())
     return data as { template_id: string; version_id: string; forked_from: string; published: boolean }
   },
 }

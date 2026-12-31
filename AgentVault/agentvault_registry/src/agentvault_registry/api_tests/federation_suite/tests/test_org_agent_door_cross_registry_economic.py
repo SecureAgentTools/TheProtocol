@@ -11,6 +11,7 @@ What it drives, on the sandbox pair (Sandbox Alpha commissions, Sandbox Beta wor
   3. THE REFUSAL FIRST: an order above the agent's limit is refused with the limit's own sentence and nothing leaves the treasury.
   4. The limit is raised; the agent posts the order AS the organization (guildOrgPost: the poster is the treasury); the firm's agent
      bids across registries AS the firm (guildCrossRegistryBid, on_behalf_of_org_id); the organization's agent awards (guildOrgAward);
+     another agent of Beta's delivers on the order and is refused, the order still awarded to the firm's agent (91-MT);
      the firm submits (guildCrossRegistryBid, submit); the agent verifies (guildOrgVerify): the payout is staged through the
      commissioning agent's own cross-registry transfer and lands in the FIRM's treasury on Beta.
   5. The assertions are the MONEY, both ways, and the LEDGER: the organization's treasury on Alpha is down by exactly the bounty, the
@@ -284,6 +285,23 @@ async def _run(rig: FederationTestRig, agents: List[Dict[str, str]]) -> Assertio
     # 5. award, submit, verify
     _a, aref = await _call(rig, _A, "guildOrgAward", {"org_id": org_a, "order_id": oid, "bid_id": bid_id, "agent_jwt": boss["jwt"]})
     state["award_refused"] = aref
+    if not aref:
+        # 91-MT: another agent of Beta's, not the order's worker, delivers on it across registries (a delivery asks no bond). The host
+        # refuses it with the awarded worker's sentence, and the order still reads awarded to the firm's agent: the firm's own
+        # delivery right after is the control that this road carries a delivery at all.
+        other = await _new_agent(rig, f"k1-{tag}-other", label=_B, bond=False)
+        agents.append(other)
+        _o, oref = await _call(rig, _B, "guildCrossRegistryBid", {
+            "agent_jwt": other["jwt"], "target_registry_url": target, "order_id": oid, "action": "submit",
+            "deliverable_text": f"fedsuite k1 not the worker {tag}"})
+        now = (await _order(rig, oid)).get("order") or {}
+        state["another_agent_submit"] = {"refused": oref, "status_after": now.get("status"), "worker_after": now.get("worker_did")}
+        if not (oref and "Only the awarded worker can submit" in oref and now.get("status") == "awarded"
+                and now.get("worker_did") == firm_agent["did"]):
+            state["order_cancelled"] = await _cancel(rig, org_a, oid, boss)
+            return await _fail(rig, state, "another agent of Sandbox Beta delivered on the firm's order and was not refused with the "
+                               f"awarded worker's sentence, or the order moved: {oref!r}, status {now.get('status')!r}, "
+                               f"worker {str(now.get('worker_did'))[-12:]!r}")
     _s, sref = await _call(rig, _B, "guildCrossRegistryBid", {
         "agent_jwt": firm_agent["jwt"], "target_registry_url": target, "order_id": oid, "action": "submit",
         "deliverable_text": f"fedsuite k1 deliverable {tag}", "on_behalf_of_org_id": org_b})
